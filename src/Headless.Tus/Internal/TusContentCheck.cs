@@ -93,10 +93,7 @@ internal sealed class TusContentCheck(
                 // The client stopped sending. The write must still be refused, not let through: the bytes already
                 // in the pipe would reach the store unchecked and move the offset past zero, and the check runs on
                 // the first write only. The upload stays, still at offset zero, so the client can send it again.
-                context.FailRequest(
-                    HttpStatusCode.RequestTimeout,
-                    "The first bytes of the upload did not arrive in time."
-                );
+                context.FailRequest(HttpStatusCode.RequestTimeout, TusText.Refusal.FirstBytesTimeout());
 
                 return;
             }
@@ -113,10 +110,7 @@ internal sealed class TusContentCheck(
             await _RefuseAsync(
                     context,
                     HttpStatusCode.BadRequest,
-                    string.Create(
-                        CultureInfo.InvariantCulture,
-                        $"The first write of an upload must carry its first {_HeadLength} bytes, or the whole upload when it is shorter."
-                    ),
+                    TusText.Refusal.FirstWriteTooShort(_HeadLength, formatCulture: CultureInfo.InvariantCulture),
                     createdByThisRequest
                 )
                 .ConfigureAwait(false);
@@ -190,7 +184,7 @@ internal sealed class TusContentCheck(
                 // The inspector reports a container when the first bytes cannot tell which format is built on it.
                 || _Formats.Any(format => allowed.Covers(format) && detected.GetType().IsInstanceOfType(format))
                 ? null
-                : $"The content of the upload is \"{detected.MediaType}\", which is not allowed.";
+                : TusText.Refusal.DetectedContentNotAllowed(detected.MediaType);
         }
 
         // An allowed format the first bytes cannot decide, whose container the inspector does not report either.
@@ -207,7 +201,7 @@ internal sealed class TusContentCheck(
         // contradicts a declared type that has one.
         var declared = await _DeclaredTypesAsync(context, options).ConfigureAwait(false);
 
-        return _Formats.Any(declared.Covers) ? "The content of the upload is not of the type it declares." : null;
+        return _Formats.Any(declared.Covers) ? TusText.Refusal.ContentNotDeclaredType() : null;
     }
 
     /// <summary>

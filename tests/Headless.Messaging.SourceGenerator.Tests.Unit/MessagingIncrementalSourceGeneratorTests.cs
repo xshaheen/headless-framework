@@ -840,6 +840,115 @@ public sealed class MessagingIncrementalSourceGeneratorTests
     }
 
     [Fact]
+    public void should_register_one_batch_entry_per_implemented_batch_message_with_one_batch_dispatcher()
+    {
+        // given
+        const string source =
+            _Usings
+            + """
+                namespace Sales;
+
+                public sealed record OrderPlaced(string Id);
+                public sealed record OrderCancelled(string Id);
+                public sealed record LineAdded(string Sku);
+
+                [BusConsumer("sales.order-projection")]
+                public sealed class OrderProjection : IConsumeBatch<OrderPlaced>, IConsumeBatch<OrderCancelled>
+                {
+                    public ValueTask ConsumeAsync(ConsumeBatchContext<OrderPlaced> context, CancellationToken cancellationToken) => default;
+                    public ValueTask ConsumeAsync(ConsumeBatchContext<OrderCancelled> context, CancellationToken cancellationToken) => default;
+                }
+
+                [QueueConsumer("sales.line-import")]
+                public sealed class LineImport : IConsumeBatch<LineAdded>
+                {
+                    public ValueTask ConsumeAsync(ConsumeBatchContext<LineAdded> context, CancellationToken cancellationToken) => default;
+                }
+                """;
+
+        // when
+        var generated = _GenerateClean(source);
+
+        // then
+        _RegistrationLines(generated)
+            .Should()
+            .Equal(
+                "catalog.AddBusBatchConsumer<global::Sales.OrderProjection, global::Sales.OrderCancelled>(\"sales.order-projection\", everyInstance: false, dispatch: DispatchBatch_Sales_OrderProjection);",
+                "catalog.AddBusBatchConsumer<global::Sales.OrderProjection, global::Sales.OrderPlaced>(\"sales.order-projection\", everyInstance: false, dispatch: DispatchBatch_Sales_OrderProjection);",
+                "catalog.AddQueueBatchConsumer<global::Sales.LineImport, global::Sales.LineAdded>(\"sales.line-import\", dispatch: DispatchBatch_Sales_LineImport);"
+            );
+        generated
+            .Should()
+            .Contain("case global::Headless.Messaging.ConsumeBatchContext<global::Sales.OrderPlaced> typed:")
+            .And.Contain("case global::Headless.Messaging.ConsumeBatchContext<global::Sales.OrderCancelled> typed:")
+            .And.NotContain("Dispatch_Sales_");
+    }
+
+    [Fact]
+    public void should_fail_a_class_that_implements_both_a_consume_and_a_batch_consume_interface()
+    {
+        // given
+        const string source =
+            _Usings
+            + """
+                namespace Sales;
+
+                public sealed record OrderPlaced(string Id);
+                public sealed record LineAdded(string Sku);
+
+                [BusConsumer("sales.order-projection")]
+                public sealed class OrderProjection : IConsume<OrderPlaced>, IConsumeBatch<LineAdded>
+                {
+                    public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) => default;
+                    public ValueTask ConsumeAsync(ConsumeBatchContext<LineAdded> context, CancellationToken cancellationToken) => default;
+                }
+                """;
+
+        // when
+        var driver = GeneratorTestHelper.Run(source);
+
+        // then
+        var diagnostic = _Single(driver, "HM015");
+        diagnostic.Severity.Should().Be(DiagnosticSeverity.Error);
+        diagnostic.GetMessage(CultureInfo.InvariantCulture).Should().Contain("OrderProjection");
+        _Text(diagnostic).Should().Be("BusConsumer(\"sales.order-projection\")");
+        GeneratorTestHelper.GeneratorDiagnostics(driver).Should().ContainSingle();
+        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_fail_a_second_queue_consumer_for_a_message_that_has_a_queue_batch_consumer()
+    {
+        // given
+        const string source =
+            _Usings
+            + """
+                namespace Sales;
+
+                public sealed record LineAdded(string Sku);
+
+                [QueueConsumer("sales.line-import")]
+                public sealed class LineImport : IConsumeBatch<LineAdded>
+                {
+                    public ValueTask ConsumeAsync(ConsumeBatchContext<LineAdded> context, CancellationToken cancellationToken) => default;
+                }
+
+                [QueueConsumer("sales.line-audit")]
+                public sealed class LineAudit : IConsume<LineAdded>
+                {
+                    public ValueTask ConsumeAsync(ConsumeContext<LineAdded> context, CancellationToken cancellationToken) => default;
+                }
+                """;
+
+        // when
+        var driver = GeneratorTestHelper.Run(source);
+
+        // then
+        _Single(driver, "HM004").GetMessage(CultureInfo.InvariantCulture).Should().Contain("Sales.LineAdded");
+        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+    }
+
+    [Fact]
     public void should_emit_nothing_for_an_assembly_without_consumers()
     {
         // when
@@ -866,7 +975,7 @@ public sealed class MessagingIncrementalSourceGeneratorTests
             .OfType<DiagnosticDescriptor>()
             .Select(descriptor => descriptor.Id)
             .Should()
-            .BeEquivalentTo(Enumerable.Range(1, 14).Select(number => $"HM{number:000}"));
+            .BeEquivalentTo(Enumerable.Range(1, 15).Select(number => $"HM{number:000}"));
     }
 
     private static string _GenerateClean(string source)

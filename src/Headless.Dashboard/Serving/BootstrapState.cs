@@ -67,7 +67,15 @@ internal sealed record BootstrapState
             }
 
             viewable.Add(module);
-            modules.Add(_CreateModule(prefix, module, session.MayOperate(module.Id), assets.FindModule(module.Id)));
+            modules.Add(
+                _CreateModule(
+                    prefix,
+                    module,
+                    session.MayOperate(module.Id),
+                    session.MayReadPayload(module.Id),
+                    assets.FindModule(module.Id)
+                )
+            );
         }
 
         return new BootstrapState
@@ -132,6 +140,7 @@ internal sealed record BootstrapState
         string prefix,
         MergedModule module,
         bool canOperate,
+        bool canReadPayload,
         EmbeddedAssetSet? files
     )
     {
@@ -142,6 +151,7 @@ internal sealed record BootstrapState
                 Id = module.Id,
                 DisplayName = module.DisplayName,
                 CanOperate = false,
+                CanReadPayload = false,
                 Css = [],
                 Routes = [],
                 ObjectKinds = FrozenDictionary<string, JsonElement>.Empty,
@@ -172,6 +182,7 @@ internal sealed record BootstrapState
             Id = module.Id,
             DisplayName = module.DisplayName,
             CanOperate = canOperate,
+            CanReadPayload = canReadPayload,
             Entry = url(manifest.Entry),
             Css = [.. manifest.Css.Select(url).OfType<string>()],
             Routes =
@@ -205,6 +216,9 @@ internal sealed record BootstrapModule
     public required string DisplayName { get; init; }
 
     public required bool CanOperate { get; init; }
+
+    /// <summary>Gets a value indicating whether the session may read the module's stored payloads.</summary>
+    public required bool CanReadPayload { get; init; }
 
     /// <summary>The entry chunk's absolute URL; <see langword="null"/> for a refused module.</summary>
     public string? Entry { get; init; }

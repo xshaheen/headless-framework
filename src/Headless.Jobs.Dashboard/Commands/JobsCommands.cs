@@ -20,8 +20,10 @@ internal sealed class JobsCommands(
     string moduleId,
     IJobsDashboardReader reader,
     IJobsDashboardWriter writer,
+    IJobsHostScheduler scheduler,
     JobsChangePublisher publisher,
-    TimeProvider timeProvider
+    TimeProvider timeProvider,
+    JobsForwarding? forwarding = null
 )
 {
     public const string ExpressionArgument = "expression";
@@ -30,6 +32,8 @@ internal sealed class JobsCommands(
     public const string RequestArgument = "request";
     public const string RetriesArgument = "retries";
     public const string RetryIntervalsArgument = "retryIntervals";
+    public const string ExpectedRevisionArgument = "expectedRevision";
+    public const string CompensationJobIdArgument = "compensationJobId";
 
     /// <summary>The longest request JSON, in characters, an edit or a create call accepts.</summary>
     public const int MaxRequestLength = 65_536;
@@ -45,8 +49,10 @@ internal sealed class JobsCommands(
     private readonly string _moduleId = Argument.IsNotNullOrWhiteSpace(moduleId);
     private readonly IJobsDashboardReader _reader = Argument.IsNotNull(reader);
     private readonly IJobsDashboardWriter _writer = Argument.IsNotNull(writer);
+    private readonly IJobsHostScheduler _scheduler = Argument.IsNotNull(scheduler);
     private readonly JobsChangePublisher _publisher = Argument.IsNotNull(publisher);
     private readonly TimeProvider _timeProvider = Argument.IsNotNull(timeProvider);
+    private readonly JobsForwarding? _forwarding = forwarding;
 
     public string RequeueId => _moduleId + ".requeue";
 
@@ -69,6 +75,18 @@ internal sealed class JobsCommands(
     public string ForceDeleteId => _moduleId + ".force-delete";
 
     public string DeleteCronId => _moduleId + ".delete-cron";
+
+    public string StopSchedulerId => _moduleId + ".stop-scheduler";
+
+    public string StartSchedulerId => _moduleId + ".start-scheduler";
+
+    public string ResumeCompensationId => _moduleId + ".resume-compensation";
+
+    public string SkipCompensationId => _moduleId + ".skip-compensation";
+
+    public string ResolveWorkflowId => _moduleId + ".resolve-workflow";
+
+    public string RetryWorkflowId => _moduleId + ".retry-workflow";
 
     public IReadOnlyList<DashboardCommand> Commands =>
         field ??= [
@@ -216,13 +234,116 @@ internal sealed class JobsCommands(
                 Confirmation = DashboardConfirmation.Confirm,
                 RequiresReason = true,
             },
+            new()
+            {
+                Id = StopSchedulerId,
+                Label = "Stop scheduler",
+                ObjectKind = JobsViews.NodeKind,
+                Confirmation = DashboardConfirmation.Confirm,
+                RequiresReason = true,
+                InverseCommandId = StartSchedulerId,
+            },
+            new()
+            {
+                Id = StartSchedulerId,
+                Label = "Start scheduler",
+                ObjectKind = JobsViews.NodeKind,
+                Confirmation = DashboardConfirmation.Confirm,
+                RequiresReason = true,
+                InverseCommandId = StopSchedulerId,
+            },
+            new()
+            {
+                Id = ResumeCompensationId,
+                Label = "Resume compensation",
+                ObjectKind = JobsViews.WorkflowKind,
+                Confirmation = DashboardConfirmation.Confirm,
+                RequiresReason = true,
+                Arguments =
+                [
+                    new()
+                    {
+                        Name = ExpectedRevisionArgument,
+                        Label = "Expected revision",
+                        Kind = DashboardArgumentKind.WholeNumber,
+                        Required = true,
+                        Minimum = 1,
+                    },
+                ],
+            },
+            new()
+            {
+                Id = SkipCompensationId,
+                Label = "Skip compensation",
+                ObjectKind = JobsViews.WorkflowKind,
+                Confirmation = DashboardConfirmation.Confirm,
+                RequiresReason = true,
+                Arguments =
+                [
+                    new()
+                    {
+                        Name = ExpectedRevisionArgument,
+                        Label = "Expected revision",
+                        Kind = DashboardArgumentKind.WholeNumber,
+                        Required = true,
+                        Minimum = 1,
+                    },
+                    new()
+                    {
+                        Name = CompensationJobIdArgument,
+                        Label = "Compensation job ID",
+                        Kind = DashboardArgumentKind.Text,
+                        Required = true,
+                        MaxLength = 64,
+                    },
+                ],
+            },
+            new()
+            {
+                Id = ResolveWorkflowId,
+                Label = "Resolve workflow",
+                ObjectKind = JobsViews.WorkflowKind,
+                Confirmation = DashboardConfirmation.Confirm,
+                RequiresReason = true,
+                Arguments =
+                [
+                    new()
+                    {
+                        Name = ExpectedRevisionArgument,
+                        Label = "Expected revision",
+                        Kind = DashboardArgumentKind.WholeNumber,
+                        Required = true,
+                        Minimum = 1,
+                    },
+                ],
+            },
+            new()
+            {
+                Id = RetryWorkflowId,
+                Label = "Retry workflow",
+                ObjectKind = JobsViews.WorkflowKind,
+                Confirmation = DashboardConfirmation.Confirm,
+                RequiresReason = true,
+                Arguments =
+                [
+                    new()
+                    {
+                        Name = ExpectedRevisionArgument,
+                        Label = "Expected revision",
+                        Kind = DashboardArgumentKind.WholeNumber,
+                        Required = true,
+                        Minimum = 1,
+                    },
+                ],
+            },
         ];
 
     public async Task<IReadOnlyList<DashboardCommandAvailability>> GetAllowedAsync(
-        IReadOnlyList<ObjectRef> targets,
+        DashboardAllowedCommandsRequest request,
         CancellationToken cancellationToken
     )
     {
+        var targets = request.Targets;
         var answers = new List<DashboardCommandAvailability>(targets.Count * 6);
 
         foreach (var target in targets)
@@ -251,6 +372,22 @@ internal sealed class JobsCommands(
                 answers.Add(_Answer(target, ResumeId, resume));
                 answers.Add(_Answer(target, EditCronId, edit));
                 answers.Add(_Answer(target, DeleteCronId, delete));
+            }
+            else if (string.Equals(target.Kind, JobsViews.NodeKind, StringComparison.Ordinal))
+            {
+                var (stop, start) = await _NodeRefusalsAsync(target.Id, request.User, cancellationToken)
+                    .ConfigureAwait(false);
+                answers.Add(_Answer(target, StopSchedulerId, stop));
+                answers.Add(_Answer(target, StartSchedulerId, start));
+            }
+            else if (string.Equals(target.Kind, JobsViews.WorkflowKind, StringComparison.Ordinal))
+            {
+                var (resume, skip, resolve, retry) = await _WorkflowRefusalsAsync(target.Id, cancellationToken)
+                    .ConfigureAwait(false);
+                answers.Add(_Answer(target, ResumeCompensationId, resume));
+                answers.Add(_Answer(target, SkipCompensationId, skip));
+                answers.Add(_Answer(target, ResolveWorkflowId, resolve));
+                answers.Add(_Answer(target, RetryWorkflowId, retry));
             }
         }
 
@@ -467,6 +604,10 @@ internal sealed class JobsCommands(
                 _OnRunAsync(id, (run, token) => _ForceDeleteAsync(run, id, token), cancellationToken),
             [RunNowId] = (_, id, cancellationToken) =>
                 _OnCronJobAsync(id, (cronJob, token) => _RunNowAsync(cronJob, id, token), cancellationToken),
+            [StopSchedulerId] = (request, id, cancellationToken) =>
+                _ControlSchedulerAsync(request, id, stop: true, cancellationToken),
+            [StartSchedulerId] = (request, id, cancellationToken) =>
+                _ControlSchedulerAsync(request, id, stop: false, cancellationToken),
             [PauseId] = (_, id, cancellationToken) =>
                 _OnCronJobAsync(id, (cronJob, token) => _PauseAsync(cronJob, id, token), cancellationToken),
             [ResumeId] = (_, id, cancellationToken) =>
@@ -475,6 +616,29 @@ internal sealed class JobsCommands(
                 _OnCronJobAsync(id, (cronJob, token) => _EditCronAsync(request, cronJob, id, token), cancellationToken),
             [DeleteCronId] = (_, id, cancellationToken) =>
                 _OnCronJobAsync(id, (cronJob, token) => _DeleteCronJobAsync(cronJob, id, token), cancellationToken),
+            [ResumeCompensationId] = (request, id, cancellationToken) =>
+                _ApplyWorkflowRepairAsync(
+                    request,
+                    id,
+                    (wfId, repair, ct) => _writer.ResumeWorkflowCompensationAsync(wfId, repair, ct),
+                    cancellationToken
+                ),
+            [SkipCompensationId] = (request, id, cancellationToken) =>
+                _ApplySkipCompensationAsync(request, id, cancellationToken),
+            [ResolveWorkflowId] = (request, id, cancellationToken) =>
+                _ApplyWorkflowRepairAsync(
+                    request,
+                    id,
+                    (wfId, repair, ct) => _writer.ResolveWorkflowAsync(wfId, repair, ct),
+                    cancellationToken
+                ),
+            [RetryWorkflowId] = (request, id, cancellationToken) =>
+                _ApplyWorkflowRepairAsync(
+                    request,
+                    id,
+                    (wfId, repair, ct) => _writer.RetryWorkflowAsync(wfId, repair, ct),
+                    cancellationToken
+                ),
         };
 
     private async Task<(DashboardRowResult Row, bool Refused)> _OnRunAsync(
@@ -564,7 +728,9 @@ internal sealed class JobsCommands(
         CancellationToken cancellationToken
     )
     {
-        if (JobsRules.Delete(run) is { } refusal)
+        var workflowStatus = await _GetWorkflowStatusAsync(run, cancellationToken).ConfigureAwait(false);
+
+        if (JobsRules.Delete(run, workflowStatus) is { } refusal)
         {
             return (_Skipped(id, refusal), true);
         }
@@ -727,11 +893,12 @@ internal sealed class JobsCommands(
 
         var isChainMember = await _IsChainMemberAsync(run, cancellationToken).ConfigureAwait(false);
         var inChain = await _IsInChainAsync(run, cancellationToken).ConfigureAwait(false);
+        var workflowStatus = await _GetWorkflowStatusAsync(run, cancellationToken).ConfigureAwait(false);
 
         return new RunRefusals(
             JobsRules.Requeue(run, isChainMember),
             JobsRules.Cancel(run),
-            JobsRules.Delete(run),
+            JobsRules.Delete(run, workflowStatus),
             JobsRules.Edit(run),
             _DuplicateRefusal(run, inChain),
             JobsRules.ForceDelete(run, inChain)
@@ -781,8 +948,16 @@ internal sealed class JobsCommands(
             return false;
         }
 
-        return run.ParentId is not null
+        return run.WorkflowId is not null
+            || run.ParentId is not null
             || (await _reader.GetChildIdsAsync(run.Id, cancellationToken).ConfigureAwait(false)).Count != 0;
+    }
+
+    private Task<JobWorkflowStatus?> _GetWorkflowStatusAsync(JobRunSummary run, CancellationToken cancellationToken)
+    {
+        return run.Kind == JobRunKind.TimeJob && run.WorkflowId is { } workflowId && run.ParentId is null
+            ? _reader.GetWorkflowStatusAsync(workflowId, cancellationToken)
+            : Task.FromResult<JobWorkflowStatus?>(null);
     }
 
     // The next scheduled occurrence waits Idle on every active cron job, so only a claimed or running one counts.
@@ -913,7 +1088,8 @@ internal sealed class JobsCommands(
             var now = await _reader.GetRunAsync(run.Id, cancellationToken).ConfigureAwait(false);
             var reason = now is null
                 ? JobsRules.RunGone
-                : JobsRules.ForceDelete(now, isChainMember: false) ?? "Changed while deleting — try again";
+                : JobsRules.ForceDelete(now, isChainMember: now.WorkflowId is not null)
+                    ?? "Changed while deleting — try again";
 
             return (_Skipped(id, reason), true);
         }
@@ -971,7 +1147,8 @@ internal sealed class JobsCommands(
             return false;
         }
 
-        return run.ParentId is not null
+        return run.WorkflowId is not null
+            || run.ParentId is not null
             || (await _reader.GetChildIdsAsync(run.Id, cancellationToken).ConfigureAwait(false)).Count != 0;
     }
 
@@ -1202,7 +1379,305 @@ internal sealed class JobsCommands(
             ? value.GetString()
             : null;
 
+    private static long? _WholeLong(IReadOnlyDictionary<string, JsonElement> arguments, string name) =>
+        arguments.TryGetValue(name, out var value)
+        && value.ValueKind == JsonValueKind.Number
+        && value.TryGetInt64(out var parsed)
+            ? parsed
+            : null;
+
+    private async Task<(string? Resume, string? Skip, string? Resolve, string? Retry)> _WorkflowRefusalsAsync(
+        string id,
+        CancellationToken cancellationToken
+    )
+    {
+        var workflow = Guid.TryParse(id, out var guid)
+            ? await _reader.GetWorkflowAsync(guid, cancellationToken).ConfigureAwait(false)
+            : null;
+
+        if (workflow is null)
+        {
+            const string gone = "Workflow no longer exists.";
+            return (gone, gone, gone, gone);
+        }
+
+        var retry =
+            workflow.AvailableActions.HasFlag(JobWorkflowActions.Retry) ? null
+            : workflow.Status != JobWorkflowStatus.Failed
+                ? $"Workflow is {workflow.Status}; retry is only available when Failed."
+            : workflow.EndReason == JobWorkflowEndReason.Deadline
+                ? "Workflow ended because its deadline elapsed and cannot be retried."
+            : "Workflow is not eligible for forward retry.";
+
+        if (workflow.Status != JobWorkflowStatus.CompensationFailed)
+        {
+            var reason = $"Workflow is {workflow.Status}; repair is only available in CompensationFailed.";
+            return (reason, reason, reason, retry);
+        }
+
+        var resume = workflow.AvailableActions.HasFlag(JobWorkflowActions.ResumeCompensation)
+            ? null
+            : "No failed compensations are available to resume.";
+        var skip = workflow.AvailableActions.HasFlag(JobWorkflowActions.SkipCompensation)
+            ? null
+            : "No failed compensations are available to skip.";
+        var resolve = workflow.AvailableActions.HasFlag(JobWorkflowActions.Resolve)
+            ? null
+            : "Workflow cannot be resolved while rollback attempts are still active.";
+        return (resume, skip, resolve, retry);
+    }
+
+    private Task<(DashboardRowResult Row, bool Refused)> _ApplySkipCompensationAsync(
+        DashboardCommandRequest request,
+        string id,
+        CancellationToken cancellationToken
+    )
+    {
+        var rawUndoId = _Text(request.Arguments, CompensationJobIdArgument);
+        if (!Guid.TryParse(rawUndoId, out var undoId))
+        {
+            return Task.FromResult((_Skipped(id, "Compensation job ID must be a valid GUID."), true));
+        }
+
+        return _ApplyWorkflowRepairAsync(
+            request,
+            id,
+            (wfId, repair, ct) => _writer.SkipWorkflowCompensationAsync(wfId, undoId, repair, ct),
+            cancellationToken
+        );
+    }
+
+    private async Task<(DashboardRowResult Row, bool Refused)> _ApplyWorkflowRepairAsync(
+        DashboardCommandRequest request,
+        string id,
+        Func<Guid, JobWorkflowRepair, CancellationToken, Task<bool>> execute,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!Guid.TryParse(id, out var workflowId))
+        {
+            return (_Skipped(id, "Workflow no longer exists."), true);
+        }
+
+        if (
+            _WholeLong(request.Arguments, ExpectedRevisionArgument) is not { } expectedRevision
+            || expectedRevision <= 0
+        )
+        {
+            return (_Skipped(id, "Expected revision must be a positive integer."), true);
+        }
+
+        var trimmedReason = request.Reason?.Trim() ?? string.Empty;
+        if (trimmedReason.Length is 0 or > JobWorkflowRepair.ReasonMaxLength)
+        {
+            return (
+                _Skipped(id, $"Reason is required and must be at most {JobWorkflowRepair.ReasonMaxLength} characters."),
+                true
+            );
+        }
+
+        if (!_TryResolveSignedInActor(request.User, out var actor, out var actorError))
+        {
+            return (_Skipped(id, actorError!), true);
+        }
+
+        JobWorkflowRepair repair;
+        try
+        {
+            repair = new JobWorkflowRepair
+            {
+                ExpectedRevision = expectedRevision,
+                Actor = actor,
+                Reason = trimmedReason,
+            };
+            repair.Validate();
+        }
+        catch (ArgumentException ex)
+        {
+            return (_Skipped(id, ex.Message), true);
+        }
+
+        var existing = await _reader.GetWorkflowAsync(workflowId, cancellationToken).ConfigureAwait(false);
+        if (existing is null)
+        {
+            return (_Skipped(id, "Workflow no longer exists."), true);
+        }
+
+        var accepted = await execute(workflowId, repair, cancellationToken).ConfigureAwait(false);
+        if (!accepted)
+        {
+            return (_Skipped(id, "Workflow state or revision changed before your repair was applied."), true);
+        }
+
+        // The repair has already committed. A readback or publication failure must never turn a committed repair
+        // into an error response; TryPublishAsync logs the failure and the change reader catches up.
+        await _publisher
+            .TryPublishAsync(JobChangeKind.Workflow, workflowId, affectsAttention: true, cancellationToken)
+            .ConfigureAwait(false);
+
+        return (_Done(id), false);
+    }
+
+    private static bool _TryResolveSignedInActor(
+        System.Security.Claims.ClaimsPrincipal? user,
+        out string actor,
+        out string? refusal
+    )
+    {
+        actor = string.Empty;
+        refusal = null;
+
+        if (user?.Identity is not { IsAuthenticated: true } identity)
+        {
+            refusal = "Workflow repair requires an authenticated operator identity.";
+            return false;
+        }
+
+        static bool IsPlaceholder(string? value) =>
+            string.IsNullOrWhiteSpace(value)
+            || string.Equals(value.Trim(), "anonymous", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value.Trim(), "host-user", StringComparison.OrdinalIgnoreCase);
+
+        // Prefer the display name unless it collides with a host placeholder, in which case fall back to a verified
+        // NameIdentifier or sub claim before refusing unidentified principals.
+        string? candidate = !IsPlaceholder(identity.Name)
+            ? identity.Name
+            : user.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? user.FindFirst("sub")?.Value;
+
+        if (IsPlaceholder(candidate))
+        {
+            refusal = "Workflow repair cannot run under an unidentified or placeholder principal.";
+            return false;
+        }
+
+        var trimmed = candidate!.Trim();
+        if (trimmed.Length > JobWorkflowRepair.ActorMaxLength)
+        {
+            refusal = $"Signed-in operator identity exceeds {JobWorkflowRepair.ActorMaxLength} characters.";
+            return false;
+        }
+
+        actor = trimmed;
+        return true;
+    }
+
     private static DashboardRowResult _Done(string id) => new() { Id = id, Outcome = DashboardRowOutcome.Done };
+
+    private async Task<(string? Stop, string? Start)> _NodeRefusalsAsync(
+        string nodeIdentity,
+        System.Security.Claims.ClaimsPrincipal? user,
+        CancellationToken cancellationToken
+    )
+    {
+        var nodes = await _reader.GetNodesAsync(cancellationToken).ConfigureAwait(false);
+        var node = nodes.FirstOrDefault(n => string.Equals(n.Identity, nodeIdentity, StringComparison.Ordinal));
+
+        if (node is null)
+        {
+            return ("Node is not live.", "Node is not live.");
+        }
+
+        if (node.IsLocal)
+        {
+            if (!JobsForwarding.RunsScheduler(_scheduler))
+            {
+                return (JobsForwarding.SchedulerNotHostedReason, JobsForwarding.SchedulerNotHostedReason);
+            }
+
+            return _scheduler.IsRunning
+                ? (null, "Scheduler is already running.")
+                : ("Scheduler is already stopped.", null);
+        }
+
+        if (_forwarding is null)
+        {
+            return (JobsForwarding.ForwardingDisabledReason, JobsForwarding.ForwardingDisabledReason);
+        }
+
+        var local = nodes.FirstOrDefault(static n => n.IsLocal);
+        var localNodeId = local is not null ? JobsForwarding.NodeIdOf(local.Identity) : string.Empty;
+        var (state, reason) = await _forwarding
+            .GetPeerSchedulerStateAsync(node.Identity, localNodeId, user, cancellationToken)
+            .ConfigureAwait(false);
+
+        return state switch
+        {
+            JobsForwarding.RunningState => (null, "Scheduler is already running."),
+            JobsForwarding.StoppedState => ("Scheduler is already stopped.", null),
+            _ => (reason ?? "Scheduler state is unknown.", reason ?? "Scheduler state is unknown."),
+        };
+    }
+
+    private async Task<(DashboardRowResult Row, bool Refused)> _ControlSchedulerAsync(
+        DashboardCommandRequest request,
+        string id,
+        bool stop,
+        CancellationToken cancellationToken
+    )
+    {
+        if (JobsForwarding.IsForwarded(request.User))
+        {
+            return await _ApplyLocalSchedulerAsync(id, stop, cancellationToken).ConfigureAwait(false);
+        }
+
+        var nodes = await _reader.GetNodesAsync(cancellationToken).ConfigureAwait(false);
+        var target = nodes.FirstOrDefault(n => string.Equals(n.Identity, id, StringComparison.Ordinal));
+
+        if (target is null)
+        {
+            return (_Skipped(id, "Node is not live."), true);
+        }
+
+        if (target.IsLocal)
+        {
+            return await _ApplyLocalSchedulerAsync(id, stop, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (_forwarding is null)
+        {
+            return (_Failed(id, JobsForwarding.ForwardingDisabledReason), true);
+        }
+
+        var local = nodes.FirstOrDefault(static n => n.IsLocal);
+        var localNodeId = local is not null ? JobsForwarding.NodeIdOf(local.Identity) : string.Empty;
+
+        return await _forwarding
+            .ExecuteOnPeerAsync(target.Identity, localNodeId, request, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async Task<(DashboardRowResult Row, bool Refused)> _ApplyLocalSchedulerAsync(
+        string id,
+        bool stop,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!JobsForwarding.RunsScheduler(_scheduler))
+        {
+            return (_Skipped(id, JobsForwarding.SchedulerNotHostedReason), true);
+        }
+
+        if (stop)
+        {
+            if (!_scheduler.IsRunning)
+            {
+                return (_Skipped(id, "Scheduler is already stopped."), true);
+            }
+
+            await _scheduler.StopAsync(cancellationToken).ConfigureAwait(false);
+
+            return (_Done(id), false);
+        }
+
+        if (_scheduler.IsRunning)
+        {
+            return (_Skipped(id, "Scheduler is already running."), true);
+        }
+
+        await _scheduler.StartAsync(cancellationToken).ConfigureAwait(false);
+
+        return (_Done(id), false);
+    }
 
     private static DashboardRowResult _Skipped(string id, string reason) =>
         new()

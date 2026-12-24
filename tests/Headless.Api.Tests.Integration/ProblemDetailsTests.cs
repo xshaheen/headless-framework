@@ -3,11 +3,11 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text;
-using AwesomeAssertions.Extensions;
 using Headless;
 using Headless.Api;
 using Headless.Api.Resources;
 using Headless.Http;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -15,11 +15,14 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
 public sealed class ProblemDetailsTests : TestBase
 {
+    private static readonly DateTimeOffset _ServerNow = new(2024, 6, 1, 12, 0, 0, TimeSpan.Zero);
+
     #region Endpoint Not Found (Middleware rewriter)
 
     /*
@@ -59,7 +62,7 @@ public sealed class ProblemDetailsTests : TestBase
             HeadlessProblemDetailsConstants.Types.EndpointNotFound,
             HeadlessProblemDetailsConstants.Titles.EndpointNotFound,
             StatusCodes.Status404NotFound,
-            Messages.problem_endpoint_not_found.Replace("{0}", "/12345678", StringComparison.Ordinal)
+            ApiMessagesText.Problem.EndpointNotFound("/12345678")
         );
 
         jsonElement.EnumerateObject().Should().HaveCount(9);
@@ -143,10 +146,8 @@ public sealed class ProblemDetailsTests : TestBase
     [InlineData(true, "{}")]
     public async Task minimal_api_unbindable_body(bool throwOnBadRequest, string body)
     {
-        await using var factory = new CustomWebApplicationFactory(
-            LoggerProvider,
-            configureServices: (_, services) =>
-                services.Configure<RouteHandlerOptions>(options => options.ThrowOnBadRequest = throwOnBadRequest)
+        await using var factory = new CustomWebApplicationFactory(LoggerProvider, configureServices: (_, services) =>
+            services.Configure<RouteHandlerOptions>(options => options.ThrowOnBadRequest = throwOnBadRequest)
         );
         using var client = factory.CreateClient();
         using var content = new StringContent(body, Encoding.UTF8, ContentTypes.Applications.Json);
@@ -169,7 +170,7 @@ public sealed class ProblemDetailsTests : TestBase
             HeadlessProblemDetailsConstants.Types.BadRequest,
             HeadlessProblemDetailsConstants.Titles.BadRequest,
             StatusCodes.Status400BadRequest,
-            Messages.problem_bad_request
+            ApiMessagesText.Problem.BadRequest()
         );
 
         jsonElement.TryGetProperty("error", out _).Should().BeFalse();
@@ -228,7 +229,7 @@ public sealed class ProblemDetailsTests : TestBase
             HeadlessProblemDetailsConstants.Types.EntityNotFound,
             HeadlessProblemDetailsConstants.Titles.EntityNotFound,
             StatusCodes.Status404NotFound,
-            Messages.problem_entity_not_found
+            ApiMessagesText.Problem.EntityNotFound()
         );
 
         // Entity/key params removed for security (OWASP A01:2021 - prevents info disclosure)
@@ -292,7 +293,7 @@ public sealed class ProblemDetailsTests : TestBase
             HeadlessProblemDetailsConstants.Types.Conflict,
             HeadlessProblemDetailsConstants.Titles.Conflict,
             StatusCodes.Status409Conflict,
-            Messages.problem_conflict
+            ApiMessagesText.Problem.Conflict()
         );
 
         var errors = jsonElement.GetProperty("errors").EnumerateArray().ToList();
@@ -359,7 +360,7 @@ public sealed class ProblemDetailsTests : TestBase
             HeadlessProblemDetailsConstants.Types.UnprocessableEntity,
             HeadlessProblemDetailsConstants.Titles.UnprocessableEntity,
             StatusCodes.Status422UnprocessableEntity,
-            Messages.problem_unprocessable_entity
+            ApiMessagesText.Problem.UnprocessableEntity()
         );
 
         var errorsObject = jsonElement.GetProperty("errors").EnumerateObject().ToList();
@@ -436,7 +437,7 @@ public sealed class ProblemDetailsTests : TestBase
             HeadlessProblemDetailsConstants.Types.InternalError,
             HeadlessProblemDetailsConstants.Titles.InternalError,
             StatusCodes.Status500InternalServerError,
-            Messages.problem_internal_error
+            ApiMessagesText.Problem.InternalError()
         );
 
         jsonElement.EnumerateObject().Should().HaveCount(9);
@@ -480,7 +481,7 @@ public sealed class ProblemDetailsTests : TestBase
             HeadlessProblemDetailsConstants.Types.Unauthorized,
             HeadlessProblemDetailsConstants.Titles.Unauthorized,
             StatusCodes.Status401Unauthorized,
-            Messages.problem_unauthorized
+            ApiMessagesText.Problem.Unauthorized()
         );
 
         jsonElement.EnumerateObject().Should().HaveCount(9);
@@ -528,7 +529,7 @@ public sealed class ProblemDetailsTests : TestBase
             HeadlessProblemDetailsConstants.Types.Forbidden,
             HeadlessProblemDetailsConstants.Titles.Forbidden,
             StatusCodes.Status403Forbidden,
-            Messages.problem_forbidden
+            ApiMessagesText.Problem.Forbidden()
         );
 
         jsonElement.TryGetProperty("error", out _).Should().BeFalse();
@@ -565,6 +566,70 @@ public sealed class ProblemDetailsTests : TestBase
 
     #endregion
 
+    #region Problem assertion
+
+    // ProblemDetailsHttpAssertions reads these bodies as the framework serializes them, so a change to the wire shape
+    // (the camelCase field key, the error list, the problem content type) breaks the assertion here first.
+
+    [Fact]
+    public async Task problem_assertion_should_read_a_validation_field_error()
+    {
+        await using var factory = _CreateDefaultFactory(EnvironmentNames.Production);
+        using var client = factory.CreateClient();
+        using var stringContent = new StringContent(string.Empty);
+        using var response = await client.PostAsync("/minimal/unprocessable", stringContent, AbortToken);
+
+        await ProblemDetailsHttpAssertions.ShouldBeProblemAsync(
+            response,
+            HttpStatusCode.UnprocessableEntity,
+            "error-code",
+            "property",
+            AbortToken
+        );
+
+        var failure = await _ProblemAssertionFailure(
+            response,
+            HttpStatusCode.UnprocessableEntity,
+            "error-code",
+            "Property"
+        );
+
+        failure.Should().Contain("property: [error-code]");
+    }
+
+    [Fact]
+    public async Task problem_assertion_should_read_a_conflict_error_list()
+    {
+        await using var factory = _CreateDefaultFactory(EnvironmentNames.Production);
+        using var client = factory.CreateClient();
+        using var stringContent = new StringContent(string.Empty);
+        using var response = await client.PostAsync("/minimal/conflict", stringContent, AbortToken);
+
+        await ProblemDetailsHttpAssertions.ShouldBeProblemAsync(
+            response,
+            HttpStatusCode.Conflict,
+            "error-code",
+            cancellationToken: AbortToken
+        );
+    }
+
+    private static async Task<string> _ProblemAssertionFailure(
+        HttpResponseMessage response,
+        HttpStatusCode statusCode,
+        string errorCode,
+        string field
+    )
+    {
+        var act = () =>
+            ProblemDetailsHttpAssertions.ShouldBeProblemAsync(response, statusCode, errorCode, field, AbortToken);
+
+        var failure = await act.Should().ThrowAsync<Exception>();
+
+        return failure.Which.Message;
+    }
+
+    #endregion
+
     #region Helpers
 
     private static void _ValidateErrorDescriptor(JsonElement error)
@@ -593,11 +658,7 @@ public sealed class ProblemDetailsTests : TestBase
         jsonElement.GetProperty("traceId").GetString().Should().NotBeNullOrWhiteSpace();
         jsonElement.GetProperty("buildNumber").GetString().Should().NotBeNullOrWhiteSpace();
         jsonElement.GetProperty("commitNumber").GetString().Should().NotBeNullOrWhiteSpace();
-        // The server stamps the response before the test reads the clock, so the stamp is at or before now; the lower
-        // bound is wide because a loaded run can stall between the two reads, and the check is "now", not latency.
-        var timestamp = jsonElement.GetProperty("timestamp").GetDateTimeOffset();
-        var now = DateTimeOffset.UtcNow;
-        timestamp.Should().BeOnOrBefore(now).And.BeAfter(now - 1.Minutes());
+        jsonElement.GetProperty("timestamp").GetDateTimeOffset().Should().Be(_ServerNow);
     }
 
     private WebApplicationFactory<Program> _CreateDefaultFactory(string environment)
@@ -642,7 +703,13 @@ public sealed class ProblemDetailsTests : TestBase
                 }
             });
 
-            builder.ConfigureServices((ctx, services) => _configureServices?.Invoke(ctx, services));
+            builder.ConfigureServices(
+                (ctx, services) =>
+                {
+                    services.AddSingleton<TimeProvider>(new FakeTimeProvider(_ServerNow));
+                    _configureServices?.Invoke(ctx, services);
+                }
+            );
 
             _configureHost?.Invoke(builder);
         }

@@ -186,6 +186,7 @@ public static class MembershipOracleSeeds
 public abstract class MembershipOracleTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : ICoordinationOracleFixture
 {
+    [Fact]
     public virtual void should_generate_the_same_history_for_one_seed()
     {
         var first = MembershipOracleGenerator.Generate(42);
@@ -195,6 +196,7 @@ public abstract class MembershipOracleTests<TFixture>(TFixture fixture) : TestBa
         second.Ops.Should().Equal(first.Ops);
     }
 
+    [Fact]
     public virtual async Task should_hide_retention_expired_rows_from_the_snapshot_before_they_are_pruned()
     {
         var scope = new MembershipOracleScope(new MembershipOracleHistory(Seed: 0, Nodes: ["node-a"], Ops: []));
@@ -219,6 +221,7 @@ public abstract class MembershipOracleTests<TFixture>(TFixture fixture) : TestBa
         after.Should().Contain("live[n0@", "the throttled prune has not deleted the row yet");
     }
 
+    [Fact]
     public virtual async Task should_match_the_model_at_every_step_of_generated_histories()
     {
         var divergences = new List<MembershipOracleDivergence>();

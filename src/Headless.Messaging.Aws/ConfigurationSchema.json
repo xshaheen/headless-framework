@@ -1,0 +1,56 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Messaging": {
+          "type": "object",
+          "properties": {
+            "Aws": {
+              "type": "object",
+              "description": "Configuration options for the Amazon SQS/SNS messaging transport.",
+              "properties": {
+                "ReceiveWaitTime": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "How long one receive waits for a message to arrive (SQS long polling). Defaults to 5 seconds.",
+                  "default": "00:00:05"
+                },
+                "Region": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The system name of the AWS region where SQS queues and SNS topics reside, such as us-east-1."
+                },
+                "SnsServiceUrl": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Overrides the SNS service URL derived from Region. Useful in local development environments such as LocalStack (for example http://localhost:4566). When null, the standard AWS regional endpoint is used."
+                },
+                "SqsServiceUrl": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Overrides the SQS service URL derived from Region. Useful in local development environments such as LocalStack (for example http://localhost:4566). When null, the standard AWS regional endpoint is used."
+                },
+                "VisibilityTimeout": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "How long a received message stays hidden from other consumers. Defaults to 30 seconds.",
+                  "default": "00:00:30"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

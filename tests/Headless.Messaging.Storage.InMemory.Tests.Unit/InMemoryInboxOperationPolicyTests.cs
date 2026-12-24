@@ -11,12 +11,13 @@ namespace Tests;
 
 public sealed class InMemoryInboxOperationPolicyTests : InboxOperationPolicyConformanceTests
 {
-    protected override TimeProvider CreateHistoryClock() => new FakeTimeProvider(DateTimeOffset.UtcNow);
+    protected override TimeProvider CreateHistoryClock() =>
+        new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
 
     [Fact]
     public async Task should_expire_history_at_exact_retention_boundary()
     {
-        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         await using var provider = _CreateProvider(clock);
         await provider.ApplyMessagingSchemaAsync(AbortToken);
         var storage = provider.GetRequiredService<IDataStorage>();
@@ -47,7 +48,7 @@ public sealed class InMemoryInboxOperationPolicyTests : InboxOperationPolicyConf
     [InlineData(MessageLane.Queue)]
     public async Task should_use_store_clock_and_recover_held_orphan(MessageLane lane)
     {
-        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         await using var provider = _CreateProvider(clock);
         await provider.ApplyMessagingSchemaAsync(AbortToken);
         var storage = provider.GetRequiredService<IDataStorage>();

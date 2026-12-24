@@ -20,6 +20,31 @@ public sealed class SqlServerPermissionsStorageTests(SqlServerPermissionsFixture
     private const string _Schema = "permissions_sql_raw";
 
     [Fact]
+    public async Task should_keep_ordinally_distinct_provider_keys()
+    {
+        // given — two roles whose names differ only in case
+        await fixture.DropSchemaAsync(_Schema, AbortToken);
+        using var host = fixture.CreateHost(_Schema);
+        await host.StartAsync(AbortToken);
+        var repository = host.Services.GetRequiredService<IPermissionGrantRepository>();
+        var lower = new PermissionGrantRecord(Guid.NewGuid(), "Orders.View", "Role", "admin", isGranted: true);
+        var upper = new PermissionGrantRecord(Guid.NewGuid(), "Orders.View", "Role", "Admin", isGranted: false);
+
+        // when — every index accepts both rows
+        await repository.InsertAsync(lower, AbortToken);
+        (await repository.FindAsync("Orders.View", "Role", "Admin", AbortToken)).Should().BeNull();
+        await repository.InsertAsync(upper, AbortToken);
+
+        // then — each read and prefix match returns only its own role's grant
+        ((await repository.FindAsync("Orders.View", "Role", "admin", AbortToken))?.Id).Should().Be(lower.Id);
+        ((await repository.FindAsync("Orders.View", "Role", "Admin", AbortToken))?.Id).Should().Be(upper.Id);
+        var byKeys = await repository.GetListAsync(["Orders.View"], "Role", ["Admin"], AbortToken);
+        byKeys.Should().ContainSingle().Which.Id.Should().Be(upper.Id);
+        var byPrefix = await repository.GetListByProviderKeyPrefixAsync("Role", "adm", AbortToken);
+        byPrefix.Should().ContainSingle().Which.Id.Should().Be(lower.Id);
+    }
+
+    [Fact]
     public async Task should_repair_missing_indexes_when_tables_already_exist()
     {
         // given

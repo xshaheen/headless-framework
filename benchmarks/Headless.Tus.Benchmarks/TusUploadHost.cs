@@ -46,14 +46,14 @@ internal sealed class TusUploadHost : IAsyncDisposable
     /// <summary>Every storage request the store under test sends.</summary>
     public StorageRequestCounter Counter { get; }
 
-    public static async Task<TusUploadHost> StartAsync(TusStoreKind kind, MinioServer minio)
+    public static async Task<TusUploadHost> StartAsync(TusStoreKind kind, RustFsServer rustFs)
     {
         var bucket = kind == TusStoreKind.Headless ? "headless-tus" : "tusdotnet-s3";
-        await minio.CreateBucketAsync(bucket);
+        await rustFs.CreateBucketAsync(bucket);
 
 #pragma warning disable CA2000 // Owned by the host: disposed with the S3 client in DisposeAsync.
         var counter = new StorageRequestCounter();
-        var s3 = minio.CreateClient(new CountingHttpClientFactory(counter));
+        var s3 = rustFs.CreateClient(new CountingHttpClientFactory(counter));
 #pragma warning restore CA2000
 
         var builder = WebApplication.CreateSlimBuilder();
@@ -64,16 +64,14 @@ internal sealed class TusUploadHost : IAsyncDisposable
         var app = builder.Build();
         var store = _CreateStore(kind, s3, bucket, app.Services.GetRequiredService<IHttpContextAccessor>());
 
-        app.MapTus(
-            _Endpoint,
-            _ =>
-                Task.FromResult(
-                    new DefaultTusConfiguration
-                    {
-                        Store = store,
-                        Expiration = new SlidingExpiration(TimeSpan.FromMinutes(30)),
-                    }
-                )
+        app.MapTus(_Endpoint, _ =>
+            Task.FromResult(
+                new DefaultTusConfiguration
+                {
+                    Store = store,
+                    Expiration = new SlidingExpiration(TimeSpan.FromMinutes(30)),
+                }
+            )
         );
 
         await app.StartAsync();

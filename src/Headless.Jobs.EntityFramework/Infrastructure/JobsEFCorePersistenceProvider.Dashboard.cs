@@ -79,7 +79,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         }
     }
 
-    private async Task<IReadOnlyList<JobRunSummary>> _ReadJobRunBatchAsync(
+    private Task<IReadOnlyList<JobRunSummary>> _ReadJobRunBatchAsync(
         JobRunKind kind,
         JobRunQuery query,
         JobRunPosition? after,
@@ -87,38 +87,38 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         CancellationToken cancellationToken
     )
     {
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
+        return ExecuteReadWithDeadlockRetryAsync<IReadOnlyList<JobRunSummary>>(
+            async (dbContext, ct) =>
+            {
+                if (kind == JobRunKind.TimeJob)
+                {
+                    var rows = _Page(
+                        _TimeJobRuns(dbContext, query),
+                        query,
+                        after,
+                        static x => x.ExecutionTime ?? JobRunPosition.Unscheduled,
+                        static x => x.Function,
+                        static x => x.Status,
+                        static x => x.Id
+                    );
 
-        if (kind == JobRunKind.TimeJob)
-        {
-            var rows = _Page(
-                _TimeJobRuns(dbContext, query),
-                query,
-                after,
-                static x => x.ExecutionTime ?? JobRunPosition.Unscheduled,
-                static x => x.Function,
-                static x => x.Status,
-                static x => x.Id
-            );
+                    return await _ProjectTimeJobs(rows.Take(maxCount)).ToArrayAsync(ct).ConfigureAwait(false);
+                }
 
-            return await _ProjectTimeJobs(rows.Take(maxCount)).ToArrayAsync(cancellationToken).ConfigureAwait(false);
-        }
+                var occurrences = _Page(
+                    _OccurrenceRuns(dbContext, query),
+                    query,
+                    after,
+                    static x => x.ExecutionTime,
+                    static x => x.Function,
+                    static x => x.Status,
+                    static x => x.Id
+                );
 
-        var occurrences = _Page(
-            _OccurrenceRuns(dbContext, query),
-            query,
-            after,
-            static x => x.ExecutionTime,
-            static x => x.Function,
-            static x => x.Status,
-            static x => x.Id
+                return await _ProjectOccurrences(occurrences.Take(maxCount)).ToArrayAsync(ct).ConfigureAwait(false);
+            },
+            cancellationToken
         );
-
-        return await _ProjectOccurrences(occurrences.Take(maxCount))
-            .ToArrayAsync(cancellationToken)
-            .ConfigureAwait(false);
     }
 
     public async Task<int> CountJobRunRowsAsync(
@@ -140,96 +140,160 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 ).Count;
         }
 
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
-
         // Take before Count, so the store stops counting at the limit instead of counting every row.
-        return kind == JobRunKind.TimeJob
-            ? await _TimeJobRuns(dbContext, query).Take(limit).CountAsync(cancellationToken).ConfigureAwait(false)
-            : await _OccurrenceRuns(dbContext, query).Take(limit).CountAsync(cancellationToken).ConfigureAwait(false);
-    }
-
-    public async Task<JobRunSummary?> GetJobRunAsync(Guid id, CancellationToken cancellationToken = default)
-    {
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
+        return await ExecuteReadWithDeadlockRetryAsync(
+                (dbContext, ct) =>
+                    kind == JobRunKind.TimeJob
+                        ? _TimeJobRuns(dbContext, query).Take(limit).CountAsync(ct)
+                        : _OccurrenceRuns(dbContext, query).Take(limit).CountAsync(ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
-
-        return await _ProjectTimeJobs(dbContext.Set<TTimeJob>().AsNoTracking().Where(x => x.Id == id))
-                .SingleOrDefaultAsync(cancellationToken)
-                .ConfigureAwait(false)
-            ?? await _ProjectOccurrences(
-                    dbContext.Set<CronJobOccurrenceEntity<TCronJob>>().AsNoTracking().Where(x => x.Id == id)
-                )
-                .SingleOrDefaultAsync(cancellationToken)
-                .ConfigureAwait(false);
     }
 
-    public async Task<CronJobOccurrenceEntity<TCronJob>?> GetCronJobOccurrenceByIdAsync(
+    public Task<JobRunSummary?> GetJobRunAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        return ExecuteReadWithDeadlockRetryAsync(
+            async (dbContext, ct) =>
+                await _ProjectTimeJobs(
+                        dbContext.Set<TTimeJob>().AsNoTracking().WhereVisibleTimeJob().Where(x => x.Id == id)
+                    )
+                    .SingleOrDefaultAsync(ct)
+                    .ConfigureAwait(false)
+                ?? await _ProjectOccurrences(
+                        dbContext.Set<CronJobOccurrenceEntity<TCronJob>>().AsNoTracking().Where(x => x.Id == id)
+                    )
+                    .SingleOrDefaultAsync(ct)
+                    .ConfigureAwait(false),
+            cancellationToken
+        );
+    }
+
+    public Task<IReadOnlyDictionary<Guid, JobRunSummary>> GetJobRunsAsync(
+        JobRunKind kind,
+        IReadOnlyCollection<Guid> ids,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(ids);
+
+        if (ids.Count == 0)
+        {
+            return Task.FromResult<IReadOnlyDictionary<Guid, JobRunSummary>>(new Dictionary<Guid, JobRunSummary>());
+        }
+
+        Guid[] distinctIds = [.. ids.Distinct()];
+
+        return ExecuteReadWithDeadlockRetryAsync<IReadOnlyDictionary<Guid, JobRunSummary>>(
+            async (dbContext, ct) =>
+            {
+                var result = new Dictionary<Guid, JobRunSummary>(distinctIds.Length);
+
+                const int chunkSize = 500;
+                for (var offset = 0; offset < distinctIds.Length; offset += chunkSize)
+                {
+                    var chunk =
+                        offset == 0 && distinctIds.Length <= chunkSize
+                            ? distinctIds
+                            : distinctIds[offset..Math.Min(offset + chunkSize, distinctIds.Length)];
+
+                    var rows =
+                        kind == JobRunKind.TimeJob
+                            ? await _ProjectTimeJobs(
+                                    dbContext
+                                        .Set<TTimeJob>()
+                                        .AsNoTracking()
+                                        .WhereVisibleTimeJob()
+                                        .Where(x => chunk.Contains(x.Id))
+                                )
+                                .ToArrayAsync(ct)
+                                .ConfigureAwait(false)
+                            : await _ProjectOccurrences(
+                                    dbContext
+                                        .Set<CronJobOccurrenceEntity<TCronJob>>()
+                                        .AsNoTracking()
+                                        .Where(x => chunk.Contains(x.Id))
+                                )
+                                .ToArrayAsync(ct)
+                                .ConfigureAwait(false);
+
+                    foreach (var row in rows)
+                    {
+                        result[row.Id] = row;
+                    }
+                }
+
+                return result;
+            },
+            cancellationToken
+        );
+    }
+
+    public Task<CronJobOccurrenceEntity<TCronJob>?> GetCronJobOccurrenceByIdAsync(
         Guid id,
         CancellationToken cancellationToken = default
     )
     {
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
-
-        return await dbContext
-            .Set<CronJobOccurrenceEntity<TCronJob>>()
-            .AsNoTracking()
-            .SingleOrDefaultAsync(x => x.Id == id, cancellationToken)
-            .ConfigureAwait(false);
+        return ExecuteReadWithDeadlockRetryAsync(
+            (dbContext, ct) =>
+                dbContext
+                    .Set<CronJobOccurrenceEntity<TCronJob>>()
+                    .AsNoTracking()
+                    .SingleOrDefaultAsync(x => x.Id == id, ct),
+            cancellationToken
+        );
     }
 
-    public async Task<IReadOnlyList<JobFailureGroup>> ReadJobFailureGroupRowsAsync(
+    public Task<IReadOnlyList<JobFailureGroup>> ReadJobFailureGroupRowsAsync(
         JobRunKind kind,
         DateTimeOffset recentSince,
         string? function,
         CancellationToken cancellationToken = default
     )
     {
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
-
         var actionable = new JobRunQuery
         {
             ActionableFailuresOnly = true,
             Functions = function is null ? null : [function],
         };
 
-        // A run's failure time is when its last execution ended; UpdatedAt stands in for a row stored without it.
-        if (kind == JobRunKind.TimeJob)
-        {
-            return await _TimeJobRuns(dbContext, actionable)
-                .GroupBy(x => new { x.Function, x.FailureFingerprint })
-                .Select(group => new JobFailureGroup
-                {
-                    Function = group.Key.Function,
-                    FailureFingerprint = group.Key.FailureFingerprint,
-                    Count = group.Count(),
-                    FirstFailedAt = group.Min(x => x.ExecutedAt ?? x.UpdatedAt),
-                    LastFailedAt = group.Max(x => x.ExecutedAt ?? x.UpdatedAt),
-                    RecentCount = group.Count(x => (x.ExecutedAt ?? x.UpdatedAt) >= recentSince),
-                })
-                .ToArrayAsync(cancellationToken)
-                .ConfigureAwait(false);
-        }
-
-        return await _OccurrenceRuns(dbContext, actionable)
-            .GroupBy(x => new { x.Function, x.FailureFingerprint })
-            .Select(group => new JobFailureGroup
+        return ExecuteReadWithDeadlockRetryAsync<IReadOnlyList<JobFailureGroup>>(
+            async (dbContext, ct) =>
             {
-                Function = group.Key.Function,
-                FailureFingerprint = group.Key.FailureFingerprint,
-                Count = group.Count(),
-                FirstFailedAt = group.Min(x => x.ExecutedAt ?? x.UpdatedAt),
-                LastFailedAt = group.Max(x => x.ExecutedAt ?? x.UpdatedAt),
-                RecentCount = group.Count(x => (x.ExecutedAt ?? x.UpdatedAt) >= recentSince),
-            })
-            .ToArrayAsync(cancellationToken)
-            .ConfigureAwait(false);
+                // A run's failure time is when its last execution ended; UpdatedAt stands in for a row stored without it.
+                if (kind == JobRunKind.TimeJob)
+                {
+                    return await _TimeJobRuns(dbContext, actionable)
+                        .GroupBy(x => new { x.Function, x.FailureFingerprint })
+                        .Select(group => new JobFailureGroup
+                        {
+                            Function = group.Key.Function,
+                            FailureFingerprint = group.Key.FailureFingerprint,
+                            Count = group.Count(),
+                            FirstFailedAt = group.Min(x => x.ExecutedAt ?? x.UpdatedAt),
+                            LastFailedAt = group.Max(x => x.ExecutedAt ?? x.UpdatedAt),
+                            RecentCount = group.Count(x => (x.ExecutedAt ?? x.UpdatedAt) >= recentSince),
+                        })
+                        .ToArrayAsync(ct)
+                        .ConfigureAwait(false);
+                }
+
+                return await _OccurrenceRuns(dbContext, actionable)
+                    .GroupBy(x => new { x.Function, x.FailureFingerprint })
+                    .Select(group => new JobFailureGroup
+                    {
+                        Function = group.Key.Function,
+                        FailureFingerprint = group.Key.FailureFingerprint,
+                        Count = group.Count(),
+                        FirstFailedAt = group.Min(x => x.ExecutedAt ?? x.UpdatedAt),
+                        LastFailedAt = group.Max(x => x.ExecutedAt ?? x.UpdatedAt),
+                        RecentCount = group.Count(x => (x.ExecutedAt ?? x.UpdatedAt) >= recentSince),
+                    })
+                    .ToArrayAsync(ct)
+                    .ConfigureAwait(false);
+            },
+            cancellationToken
+        );
     }
 
     public async Task<IReadOnlyList<JobOperationTarget>> ReadJobOperationTargetsAsync(
@@ -255,7 +319,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return [.. targets.Select(static x => x.Target)];
     }
 
-    private async Task<IReadOnlyList<ScopedTarget>> _ReadTargetBatchAsync(
+    private Task<IReadOnlyList<ScopedTarget>> _ReadTargetBatchAsync(
         JobRunKind kind,
         JobOperationScope scope,
         Guid? afterId,
@@ -263,55 +327,57 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         CancellationToken cancellationToken
     )
     {
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
-
         var hasPosition = afterId is not null;
         var position = afterId ?? Guid.Empty;
 
-        if (kind == JobRunKind.TimeJob)
-        {
-            var timeJobs = _TimeJobScope(dbContext, scope);
-
-            if (hasPosition)
+        return ExecuteReadWithDeadlockRetryAsync<IReadOnlyList<ScopedTarget>>(
+            async (dbContext, ct) =>
             {
-                timeJobs = timeJobs.Where(x => x.Id.CompareTo(position) > 0);
-            }
-
-            return await timeJobs
-                .OrderBy(x => x.Id)
-                .Take(maxCount)
-                .Select(x => new ScopedTarget
+                if (kind == JobRunKind.TimeJob)
                 {
-                    Kind = JobRunKind.TimeJob,
-                    Id = x.Id,
-                    ChangedAt = x.ChangedAt,
-                    CorrelationId = x.CorrelationId,
-                })
-                .ToArrayAsync(cancellationToken)
-                .ConfigureAwait(false);
-        }
+                    var timeJobs = _TimeJobScope(dbContext, scope);
 
-        var occurrences = _OccurrenceScope(dbContext, scope);
+                    if (hasPosition)
+                    {
+                        timeJobs = timeJobs.Where(x => x.Id.CompareTo(position) > 0);
+                    }
 
-        if (hasPosition)
-        {
-            occurrences = occurrences.Where(x => x.Id.CompareTo(position) > 0);
-        }
+                    return await timeJobs
+                        .OrderBy(x => x.Id)
+                        .Take(maxCount)
+                        .Select(x => new ScopedTarget
+                        {
+                            Kind = JobRunKind.TimeJob,
+                            Id = x.Id,
+                            ChangedAt = x.ChangedAt,
+                            CorrelationId = x.CorrelationId,
+                        })
+                        .ToArrayAsync(ct)
+                        .ConfigureAwait(false);
+                }
 
-        return await occurrences
-            .OrderBy(x => x.Id)
-            .Take(maxCount)
-            .Select(x => new ScopedTarget
-            {
-                Kind = JobRunKind.CronJobOccurrence,
-                Id = x.Id,
-                ChangedAt = x.ChangedAt,
-                CorrelationId = x.CorrelationId,
-            })
-            .ToArrayAsync(cancellationToken)
-            .ConfigureAwait(false);
+                var occurrences = _OccurrenceScope(dbContext, scope);
+
+                if (hasPosition)
+                {
+                    occurrences = occurrences.Where(x => x.Id.CompareTo(position) > 0);
+                }
+
+                return await occurrences
+                    .OrderBy(x => x.Id)
+                    .Take(maxCount)
+                    .Select(x => new ScopedTarget
+                    {
+                        Kind = JobRunKind.CronJobOccurrence,
+                        Id = x.Id,
+                        ChangedAt = x.ChangedAt,
+                        CorrelationId = x.CorrelationId,
+                    })
+                    .ToArrayAsync(ct)
+                    .ConfigureAwait(false);
+            },
+            cancellationToken
+        );
     }
 
     // The scope's correlation filter compares with ==, so a case-insensitive collation answers a superset, and an
@@ -386,16 +452,17 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 ).Count;
         }
 
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
+        return await ExecuteReadWithDeadlockRetryAsync(
+                (dbContext, ct) =>
+                    kind == JobRunKind.TimeJob
+                        ? _TimeJobScope(dbContext, scope).Take(limit).CountAsync(ct)
+                        : _OccurrenceScope(dbContext, scope).Take(limit).CountAsync(ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
-
-        return kind == JobRunKind.TimeJob
-            ? await _TimeJobScope(dbContext, scope).Take(limit).CountAsync(cancellationToken).ConfigureAwait(false)
-            : await _OccurrenceScope(dbContext, scope).Take(limit).CountAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<JobRunWindowFigures> CountJobRunWindowAsync(
+    public Task<JobRunWindowFigures> CountJobRunWindowAsync(
         JobRunKind kind,
         DateTime from,
         DateTime to,
@@ -403,169 +470,177 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         CancellationToken cancellationToken = default
     )
     {
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
-
         var lowerUtc = DateTime.SpecifyKind(from, DateTimeKind.Utc);
         var upperUtc = DateTime.SpecifyKind(to, DateTimeKind.Utc);
         var lower = new DateTimeOffset(lowerUtc);
         var upper = new DateTimeOffset(upperUtc);
         var lateSeconds = lateAfter.TotalSeconds;
 
-        if (kind == JobRunKind.TimeJob)
-        {
-            var jobs = dbContext.Set<TTimeJob>().AsNoTracking();
-            var finished = jobs.Where(x => x.ExecutedAt >= lower && x.ExecutedAt < upper);
-            var succeeded = await finished
-                .CountAsync(x => x.Status == JobStatus.Succeeded || x.Status == JobStatus.DueDone, cancellationToken)
-                .ConfigureAwait(false);
-            var failed = await finished
-                .CountAsync(x => x.Status == JobStatus.Failed, cancellationToken)
-                .ConfigureAwait(false);
-            var late = 0;
-
-            if (JobsAttemptLedger.IsMapped<TimeJobAttemptEntity>(dbContext))
+        return ExecuteReadWithDeadlockRetryAsync(
+            async (dbContext, ct) =>
             {
-                var attempts = dbContext.Set<TimeJobAttemptEntity>();
-                late = await jobs.Where(x => x.ExecutionTime != null)
-                    .Select(x => new
-                    {
-                        Due = x.ExecutionTime!.Value,
-                        Started = attempts.Where(a => a.RunId == x.Id).Min(a => a.StartedAt),
-                    })
-                    .CountAsync(
-                        run =>
-                            run.Started >= lowerUtc
-                            && run.Started < upperUtc
-                            && run.Started > run.Due.AddSeconds(lateSeconds),
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
-            }
-
-            return new JobRunWindowFigures(succeeded, failed, late);
-        }
-
-        var occurrences = dbContext.Set<CronJobOccurrenceEntity<TCronJob>>().AsNoTracking();
-        var finishedOccurrences = occurrences.Where(x => x.ExecutedAt >= lower && x.ExecutedAt < upper);
-        var occurrencesSucceeded = await finishedOccurrences
-            .CountAsync(x => x.Status == JobStatus.Succeeded || x.Status == JobStatus.DueDone, cancellationToken)
-            .ConfigureAwait(false);
-        var occurrencesFailed = await finishedOccurrences
-            .CountAsync(x => x.Status == JobStatus.Failed, cancellationToken)
-            .ConfigureAwait(false);
-        var occurrencesLate = 0;
-
-        if (JobsAttemptLedger.IsMapped<CronJobOccurrenceAttemptEntity>(dbContext))
-        {
-            var attempts = dbContext.Set<CronJobOccurrenceAttemptEntity>();
-            occurrencesLate = await occurrences
-                .Select(x => new
+                if (kind == JobRunKind.TimeJob)
                 {
-                    Due = x.ExecutionTime,
-                    Started = attempts.Where(a => a.RunId == x.Id).Min(a => a.StartedAt),
-                })
-                .CountAsync(
-                    run =>
-                        run.Started >= lowerUtc
-                        && run.Started < upperUtc
-                        && run.Started > run.Due.AddSeconds(lateSeconds),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-        }
+                    var jobs = dbContext.Set<TTimeJob>().AsNoTracking().WhereVisibleTimeJob();
+                    var finished = jobs.Where(x => x.ExecutedAt >= lower && x.ExecutedAt < upper);
+                    var succeeded = await finished
+                        .CountAsync(x => x.Status == JobStatus.Succeeded || x.Status == JobStatus.DueDone, ct)
+                        .ConfigureAwait(false);
+                    var failed = await finished.CountAsync(x => x.Status == JobStatus.Failed, ct).ConfigureAwait(false);
+                    var late = 0;
 
-        return new JobRunWindowFigures(occurrencesSucceeded, occurrencesFailed, occurrencesLate);
+                    if (JobsAttemptLedger.IsMapped<TimeJobAttemptEntity>(dbContext))
+                    {
+                        var attempts = dbContext.Set<TimeJobAttemptEntity>();
+                        late = await jobs.Where(x => x.ExecutionTime != null)
+                            .Select(x => new
+                            {
+                                Due = x.ExecutionTime!.Value,
+                                Started = attempts.Where(a => a.RunId == x.Id).Min(a => a.StartedAt),
+                            })
+                            .CountAsync(
+                                run =>
+                                    run.Started >= lowerUtc
+                                    && run.Started < upperUtc
+                                    && run.Started > run.Due.AddSeconds(lateSeconds),
+                                ct
+                            )
+                            .ConfigureAwait(false);
+                    }
+
+                    return new JobRunWindowFigures(succeeded, failed, late);
+                }
+
+                var occurrences = dbContext.Set<CronJobOccurrenceEntity<TCronJob>>().AsNoTracking();
+                var finishedOccurrences = occurrences.Where(x => x.ExecutedAt >= lower && x.ExecutedAt < upper);
+                var occurrencesSucceeded = await finishedOccurrences
+                    .CountAsync(x => x.Status == JobStatus.Succeeded || x.Status == JobStatus.DueDone, ct)
+                    .ConfigureAwait(false);
+                var occurrencesFailed = await finishedOccurrences
+                    .CountAsync(x => x.Status == JobStatus.Failed, ct)
+                    .ConfigureAwait(false);
+                var occurrencesLate = 0;
+
+                if (JobsAttemptLedger.IsMapped<CronJobOccurrenceAttemptEntity>(dbContext))
+                {
+                    var attempts = dbContext.Set<CronJobOccurrenceAttemptEntity>();
+                    occurrencesLate = await occurrences
+                        .Select(x => new
+                        {
+                            Due = x.ExecutionTime,
+                            Started = attempts.Where(a => a.RunId == x.Id).Min(a => a.StartedAt),
+                        })
+                        .CountAsync(
+                            run =>
+                                run.Started >= lowerUtc
+                                && run.Started < upperUtc
+                                && run.Started > run.Due.AddSeconds(lateSeconds),
+                            ct
+                        )
+                        .ConfigureAwait(false);
+                }
+
+                return new JobRunWindowFigures(occurrencesSucceeded, occurrencesFailed, occurrencesLate);
+            },
+            cancellationToken
+        );
     }
 
-    public async Task<IReadOnlyList<JobFunctionStats>> ReadJobFunctionStatsRowsAsync(
+    public Task<IReadOnlyList<JobFunctionStats>> ReadJobFunctionStatsRowsAsync(
         JobRunKind kind,
         DateTimeOffset since,
         CancellationToken cancellationToken = default
     )
     {
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
-
-        if (kind == JobRunKind.TimeJob)
-        {
-            return await dbContext
-                .Set<TTimeJob>()
-                .AsNoTracking()
-                .GroupBy(x => x.Function)
-                .Select(group => new JobFunctionStats
-                {
-                    Function = group.Key,
-                    Succeeded = group.Count(x =>
-                        x.ExecutedAt >= since && (x.Status == JobStatus.Succeeded || x.Status == JobStatus.DueDone)
-                    ),
-                    Failed = group.Count(x => x.ExecutedAt >= since && x.Status == JobStatus.Failed),
-                    Running = group.Count(x => x.Status == JobStatus.InProgress),
-                    Waiting = group.Count(x => x.Status == JobStatus.Idle || x.Status == JobStatus.Queued),
-                    LastExecutedAt = group.Max(x => x.ExecutedAt),
-                })
-                .ToArrayAsync(cancellationToken)
-                .ConfigureAwait(false);
-        }
-
-        return await dbContext
-            .Set<CronJobOccurrenceEntity<TCronJob>>()
-            .AsNoTracking()
-            .GroupBy(x => x.Function)
-            .Select(group => new JobFunctionStats
+        return ExecuteReadWithDeadlockRetryAsync<IReadOnlyList<JobFunctionStats>>(
+            async (dbContext, ct) =>
             {
-                Function = group.Key,
-                Succeeded = group.Count(x =>
-                    x.ExecutedAt >= since && (x.Status == JobStatus.Succeeded || x.Status == JobStatus.DueDone)
-                ),
-                Failed = group.Count(x => x.ExecutedAt >= since && x.Status == JobStatus.Failed),
-                Running = group.Count(x => x.Status == JobStatus.InProgress),
-                Waiting = group.Count(x => x.Status == JobStatus.Idle || x.Status == JobStatus.Queued),
-                LastExecutedAt = group.Max(x => x.ExecutedAt),
-            })
-            .ToArrayAsync(cancellationToken)
-            .ConfigureAwait(false);
+                if (kind == JobRunKind.TimeJob)
+                {
+                    return await dbContext
+                        .Set<TTimeJob>()
+                        .AsNoTracking()
+                        .WhereVisibleTimeJob()
+                        .GroupBy(x => x.Function)
+                        .Select(group => new JobFunctionStats
+                        {
+                            Function = group.Key,
+                            Succeeded = group.Count(x =>
+                                x.ExecutedAt >= since
+                                && (x.Status == JobStatus.Succeeded || x.Status == JobStatus.DueDone)
+                            ),
+                            Failed = group.Count(x => x.ExecutedAt >= since && x.Status == JobStatus.Failed),
+                            Running = group.Count(x => x.Status == JobStatus.InProgress),
+                            Waiting = group.Count(x => x.Status == JobStatus.Idle || x.Status == JobStatus.Queued),
+                            LastExecutedAt = group.Max(x => x.ExecutedAt),
+                        })
+                        .ToArrayAsync(ct)
+                        .ConfigureAwait(false);
+                }
+
+                return await dbContext
+                    .Set<CronJobOccurrenceEntity<TCronJob>>()
+                    .AsNoTracking()
+                    .GroupBy(x => x.Function)
+                    .Select(group => new JobFunctionStats
+                    {
+                        Function = group.Key,
+                        Succeeded = group.Count(x =>
+                            x.ExecutedAt >= since && (x.Status == JobStatus.Succeeded || x.Status == JobStatus.DueDone)
+                        ),
+                        Failed = group.Count(x => x.ExecutedAt >= since && x.Status == JobStatus.Failed),
+                        Running = group.Count(x => x.Status == JobStatus.InProgress),
+                        Waiting = group.Count(x => x.Status == JobStatus.Idle || x.Status == JobStatus.Queued),
+                        LastExecutedAt = group.Max(x => x.ExecutedAt),
+                    })
+                    .ToArrayAsync(ct)
+                    .ConfigureAwait(false);
+            },
+            cancellationToken
+        );
     }
 
-    public async Task<IReadOnlyList<CronJobLastRun>> ReadCronJobLastRunRowsAsync(
+    public Task<IReadOnlyList<CronJobLastRun>> ReadCronJobLastRunRowsAsync(
         CancellationToken cancellationToken = default
     )
     {
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
-
-        var occurrences = dbContext.Set<CronJobOccurrenceEntity<TCronJob>>().AsNoTracking();
-
-        // One query: each cron job takes the first of its started or ended occurrences in the run list's descending
-        // order, execution time and then identifier, so a cron job with none yields no row.
-        return await dbContext
-            .Set<TCronJob>()
-            .AsNoTracking()
-            .SelectMany(cronJob =>
-                occurrences
-                    .Where(x => x.CronJobId == cronJob.Id && x.Status != JobStatus.Idle && x.Status != JobStatus.Queued)
-                    .OrderByDescending(x => x.ExecutionTime)
-                    .ThenByDescending(x => x.Id)
-                    .Take(1)
-            )
-            .Select(x => new CronJobLastRun
+        return ExecuteReadWithDeadlockRetryAsync<IReadOnlyList<CronJobLastRun>>(
+            async (dbContext, ct) =>
             {
-                CronJobId = x.CronJobId,
-                OccurrenceId = x.Id,
-                Status = x.Status,
-                ExecutedAt = x.ExecutedAt,
-            })
-            .ToArrayAsync(cancellationToken)
-            .ConfigureAwait(false);
+                var occurrences = dbContext.Set<CronJobOccurrenceEntity<TCronJob>>().AsNoTracking();
+
+                // One query: each cron job takes the first of its started or ended occurrences in the run list's
+                // descending order, execution time and then identifier, so a cron job with none yields no row.
+                return await dbContext
+                    .Set<TCronJob>()
+                    .AsNoTracking()
+                    .SelectMany(cronJob =>
+                        occurrences
+                            .Where(x =>
+                                x.CronJobId == cronJob.Id && x.Status != JobStatus.Idle && x.Status != JobStatus.Queued
+                            )
+                            .OrderByDescending(x => x.ExecutionTime)
+                            .ThenByDescending(x => x.Id)
+                            .Take(1)
+                    )
+                    .Select(x => new CronJobLastRun
+                    {
+                        CronJobId = x.CronJobId,
+                        OccurrenceId = x.Id,
+                        Status = x.Status,
+                        ExecutedAt = x.ExecutedAt,
+                    })
+                    .ToArrayAsync(ct)
+                    .ConfigureAwait(false);
+            },
+            cancellationToken
+        );
     }
 
     private static IQueryable<TTimeJob> _TimeJobRuns(TDbContext dbContext, JobRunQuery query)
     {
         var jobs = dbContext.Set<TTimeJob>();
-        var rows = jobs.AsNoTracking();
+        var rows = jobs.AsNoTracking().WhereVisibleTimeJob();
 
         if (!query.IncludesTimeJobs)
         {
@@ -713,15 +788,49 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             JobOperationKind.Requeue => rows.Where(x => x.ChangedAt <= highWater)
                 .Where(JobRequeueRules.RequeueableTimeJob(dbContext.Set<TTimeJob>())),
             // A running job keeps advancing its marker as it reports progress, so cancel freezes on creation.
+            // Undo jobs are immutable to individual operator cancel/delete commands.
             JobOperationKind.Cancel => rows.Where(x =>
                 x.CreatedAt <= confirmedAt
                 && (x.Status == JobStatus.Idle || x.Status == JobStatus.Queued || x.Status == JobStatus.InProgress)
                 && !x.CancelRequested
+                && x.CompensationForStepId == null
             ),
-            // Keyed generations are retained, so a delete refuses them.
-            JobOperationKind.Delete => rows.Where(x =>
-                x.ChangedAt <= highWater && x.Status != JobStatus.InProgress && x.BusinessKey == null
-            ),
+            // Keyed generations are retained, so a delete refuses them. A workflow deletes only through its root once
+            // in a final status (never Running, Compensating, or CompensationFailed), and only when both the root and
+            // the workflow instance changed at or before the high-water mark.
+            JobOperationKind.Delete => _IsWorkflowInstanceMapped(dbContext)
+                ? rows.Where(x =>
+                    x.ChangedAt <= highWater
+                    && x.Status != JobStatus.InProgress
+                    && x.BusinessKey == null
+                    && x.CompensationForStepId == null
+                    && (
+                        x.WorkflowId == null
+                        || (
+                            x.ParentId == null
+                            && dbContext
+                                .Set<JobWorkflowInstanceEntity>()
+                                .Any(instance =>
+                                    instance.Id == x.WorkflowId
+                                    && (
+                                        instance.Status == JobWorkflowStatus.Succeeded
+                                        || instance.Status == JobWorkflowStatus.Failed
+                                        || instance.Status == JobWorkflowStatus.Cancelled
+                                        || instance.Status == JobWorkflowStatus.Compensated
+                                        || instance.Status == JobWorkflowStatus.Resolved
+                                    )
+                                    && instance.ChangedAt <= highWater
+                                )
+                        )
+                    )
+                )
+                : rows.Where(x =>
+                    x.ChangedAt <= highWater
+                    && x.Status != JobStatus.InProgress
+                    && x.BusinessKey == null
+                    && x.CompensationForStepId == null
+                    && x.WorkflowId == null
+                ),
             _ => throw new ArgumentOutOfRangeException(nameof(scope), scope.Kind, "Unknown operation kind."),
         };
     }
@@ -884,8 +993,22 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             CausationId = x.CausationId,
             TraceParent = x.TraceParent,
             TenantId = x.TenantId,
+            Culture = x.Culture,
+            UICulture = x.UICulture,
             Description = x.Description,
             ParentId = x.ParentId,
+            WorkflowId = x.WorkflowId,
+            JoinId = x.JoinId,
+            JoinPolicy = x.JoinPolicy,
+            DecisionPath = x.DecisionPath,
+            SelectedDecisionPath = x.SelectedDecisionPath,
+            SignalName = x.SignalName,
+            SignalOccurrence = x.SignalOccurrence,
+            WaitTimeoutTicks = x.WaitTimeoutTicks,
+            WaitArmedAt = x.WaitArmedAt,
+            CompensationForStepId = x.CompensationForStepId,
+            CompensationOrdinal = x.CompensationOrdinal,
+            CompensationRound = x.CompensationRound,
             BusinessKey = x.BusinessKey,
             CancelRequested = x.CancelRequested,
         });
@@ -921,11 +1044,13 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             CausationId = x.CausationId,
             TraceParent = x.TraceParent,
             TenantId = x.TenantId,
+            Culture = x.Culture,
+            UICulture = x.UICulture,
             CronJobId = x.CronJobId,
         });
     }
 
-    public async Task<IReadOnlyList<JobRunBucket>> CountJobRunBucketRowsAsync(
+    public Task<IReadOnlyList<JobRunBucket>> CountJobRunBucketRowsAsync(
         JobRunKind kind,
         JobRunQuery query,
         IReadOnlyList<DateTime> boundaries,
@@ -937,88 +1062,93 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         var edges = boundaries.Select(static edge => DateTime.SpecifyKind(edge, DateTimeKind.Utc)).ToArray();
 
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
+        return ExecuteReadWithDeadlockRetryAsync<IReadOnlyList<JobRunBucket>>(
+            async (dbContext, ct) =>
+            {
+                var rows =
+                    kind == JobRunKind.TimeJob
+                        ? await _CountBucketsAsync(
+                                _TimeJobRuns(dbContext, query),
+                                static x => x.ExecutionTime,
+                                static x => x.Status,
+                                static x => x.CorrelationId,
+                                query.CorrelationId,
+                                edges,
+                                ct
+                            )
+                            .ConfigureAwait(false)
+                        : await _CountBucketsAsync(
+                                _OccurrenceRuns(dbContext, query),
+                                static x => (DateTime?)x.ExecutionTime,
+                                static x => x.Status,
+                                static x => x.CorrelationId,
+                                query.CorrelationId,
+                                edges,
+                                ct
+                            )
+                            .ConfigureAwait(false);
 
-        var rows =
-            kind == JobRunKind.TimeJob
-                ? await _CountBucketsAsync(
-                        _TimeJobRuns(dbContext, query),
-                        static x => x.ExecutionTime,
-                        static x => x.Status,
-                        static x => x.CorrelationId,
-                        query.CorrelationId,
-                        edges,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false)
-                : await _CountBucketsAsync(
-                        _OccurrenceRuns(dbContext, query),
-                        static x => (DateTime?)x.ExecutionTime,
-                        static x => x.Status,
-                        static x => x.CorrelationId,
-                        query.CorrelationId,
-                        edges,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
+                var counts = new Dictionary<JobStatus, int>[edges.Length - 1];
 
-        var counts = new Dictionary<JobStatus, int>[edges.Length - 1];
+                for (var index = 0; index < counts.Length; index++)
+                {
+                    counts[index] = [];
+                }
 
-        for (var index = 0; index < counts.Length; index++)
-        {
-            counts[index] = [];
-        }
+                foreach (var row in rows)
+                {
+                    counts[row.Bucket][row.Status] = row.Count;
+                }
 
-        foreach (var row in rows)
-        {
-            counts[row.Bucket][row.Status] = row.Count;
-        }
-
-        return
-        [
-            .. counts.Select(
-                (bucket, index) =>
-                    new JobRunBucket
-                    {
-                        Start = edges[index],
-                        End = edges[index + 1],
-                        Counts = bucket,
-                    }
-            ),
-        ];
+                return
+                [
+                    .. counts.Select(
+                        (bucket, index) =>
+                            new JobRunBucket
+                            {
+                                Start = edges[index],
+                                End = edges[index + 1],
+                                Counts = bucket,
+                            }
+                    ),
+                ];
+            },
+            cancellationToken
+        );
     }
 
-    public async Task<IReadOnlyDictionary<string, int>> CountInProgressJobRunRowsByOwnerAsync(
+    public Task<IReadOnlyDictionary<string, int>> CountInProgressJobRunRowsByOwnerAsync(
         JobRunKind kind,
         CancellationToken cancellationToken = default
     )
     {
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
+        return ExecuteReadWithDeadlockRetryAsync<IReadOnlyDictionary<string, int>>(
+            async (dbContext, ct) =>
+            {
+                var rows =
+                    kind == JobRunKind.TimeJob
+                        ? await dbContext
+                            .Set<TTimeJob>()
+                            .AsNoTracking()
+                            .WhereVisibleTimeJob()
+                            .Where(x => x.Status == JobStatus.InProgress && x.Lease.Holder != null)
+                            .GroupBy(x => x.Lease.Holder!)
+                            .Select(group => new OwnerCount { Owner = group.Key, Count = group.Count() })
+                            .ToArrayAsync(ct)
+                            .ConfigureAwait(false)
+                        : await dbContext
+                            .Set<CronJobOccurrenceEntity<TCronJob>>()
+                            .AsNoTracking()
+                            .Where(x => x.Status == JobStatus.InProgress && x.Lease.Holder != null)
+                            .GroupBy(x => x.Lease.Holder!)
+                            .Select(group => new OwnerCount { Owner = group.Key, Count = group.Count() })
+                            .ToArrayAsync(ct)
+                            .ConfigureAwait(false);
 
-        var rows =
-            kind == JobRunKind.TimeJob
-                ? await dbContext
-                    .Set<TTimeJob>()
-                    .AsNoTracking()
-                    .Where(x => x.Status == JobStatus.InProgress && x.Lease.Holder != null)
-                    .GroupBy(x => x.Lease.Holder!)
-                    .Select(group => new OwnerCount { Owner = group.Key, Count = group.Count() })
-                    .ToArrayAsync(cancellationToken)
-                    .ConfigureAwait(false)
-                : await dbContext
-                    .Set<CronJobOccurrenceEntity<TCronJob>>()
-                    .AsNoTracking()
-                    .Where(x => x.Status == JobStatus.InProgress && x.Lease.Holder != null)
-                    .GroupBy(x => x.Lease.Holder!)
-                    .Select(group => new OwnerCount { Owner = group.Key, Count = group.Count() })
-                    .ToArrayAsync(cancellationToken)
-                    .ConfigureAwait(false);
-
-        return rows.ToDictionary(static row => row.Owner, static row => row.Count, StringComparer.Ordinal);
+                return rows.ToDictionary(static row => row.Owner, static row => row.Count, StringComparer.Ordinal);
+            },
+            cancellationToken
+        );
     }
 
     // One grouped read per table: each row's bucket is a CASE over the edges, computed in an inner projection so the

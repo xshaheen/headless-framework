@@ -8,6 +8,38 @@ internal static class CronValidator
     private static readonly int[] _MinValues = [0, 0, 0, 1, 1, 0];
     private static readonly int[] _MaxValues = [59, 59, 23, 31, 12, 6];
 
+    // The scheduler parses with NCrontab, which takes any leading part of an English month or day name in any case:
+    // "JAN", "January", "Thurs", even "M". A part two names share resolves to the earlier one ("MA" is March), so the
+    // order is the calendar's. A name's value is its field's minimum plus its index.
+    private static readonly string[] _MonthNames =
+    [
+        "JANUARY",
+        "FEBRUARY",
+        "MARCH",
+        "APRIL",
+        "MAY",
+        "JUNE",
+        "JULY",
+        "AUGUST",
+        "SEPTEMBER",
+        "OCTOBER",
+        "NOVEMBER",
+        "DECEMBER",
+    ];
+
+    private static readonly string[] _DayNames =
+    [
+        "SUNDAY",
+        "MONDAY",
+        "TUESDAY",
+        "WEDNESDAY",
+        "THURSDAY",
+        "FRIDAY",
+        "SATURDAY",
+    ];
+
+    private static readonly string[]?[] _Names = [null, null, null, null, _MonthNames, _DayNames];
+
     // Performance constants
     private const int _RequiredPartsCount = 6;
 
@@ -35,7 +67,7 @@ internal static class CronValidator
 
         for (var i = 0; i < _RequiredPartsCount; i++)
         {
-            if (!_ValidatePart(parts[i], minSpan[i], maxSpan[i]))
+            if (!_ValidatePart(parts[i], minSpan[i], maxSpan[i], _Names[i]))
             {
                 return false;
             }
@@ -74,7 +106,7 @@ internal static class CronValidator
         return partIndex;
     }
 
-    private static bool _ValidatePart(string part, int min, int max)
+    private static bool _ValidatePart(string part, int min, int max, string[]? names)
     {
         // Fast path for wildcard
         if (part.Length == 1 && part[0] == '*')
@@ -92,45 +124,34 @@ internal static class CronValidator
             var num2 = -1;
             var step = 1;
 
-            // first number or '*'
+            // first value or '*'
             if (span[i] == '*')
             {
                 num1 = min;
                 num2 = max;
                 i++;
             }
-            else if (span[i] is >= '0' and <= '9')
-            {
-                num1 = _ReadNumber(span, ref i);
-                if (num1 == -1)
-                {
-                    return false; // Invalid number
-                }
-            }
             else
             {
-                return false;
+                num1 = _ReadValue(span, ref i, min, names);
+                if (num1 == -1)
+                {
+                    return false; // Invalid number or name
+                }
             }
 
             // optional range "‑"
             if (i < span.Length && span[i] == '-')
             {
                 i++;
-                if (i < span.Length && span[i] >= '0' && span[i] <= '9')
+                num2 = _ReadValue(span, ref i, min, names);
+                if (num2 == -1)
                 {
-                    num2 = _ReadNumber(span, ref i);
-                    if (num2 == -1)
-                    {
-                        return false; // Invalid number
-                    }
-                }
-                else
-                {
-                    return false;
+                    return false; // Invalid number or name
                 }
             }
 
-            // optional step "/"
+            // optional step "/", always a number
             if (i < span.Length && span[i] == '/')
             {
                 i++;
@@ -165,14 +186,88 @@ internal static class CronValidator
                 values.Add(v);
             }
 
-            // skip comma
-            if (i < span.Length && span[i] == ',')
+            // An item ends the part or is followed by a comma and another item. Anything else, such as "MON1", "5*",
+            // or a trailing comma, is a token the scheduler refuses.
+            if (i < span.Length)
             {
+                if (span[i] != ',' || i == span.Length - 1)
+                {
+                    return false;
+                }
+
                 i++;
             }
         }
 
         return values.Count > 0;
+    }
+
+    /// <summary>
+    /// Reads a number, or a month or day name when the field has names, and returns its value or -1 when the token is
+    /// neither.
+    /// </summary>
+    private static int _ReadValue(ReadOnlySpan<char> span, ref int index, int min, string[]? names)
+    {
+        if (index >= span.Length)
+        {
+            return -1;
+        }
+
+        if (span[index] is >= '0' and <= '9')
+        {
+            return _ReadNumber(span, ref index);
+        }
+
+        if (names is null)
+        {
+            return -1;
+        }
+
+        var start = index;
+
+        while (index < span.Length && _IsAsciiLetter(span[index]))
+        {
+            index++;
+        }
+
+        var token = span.Slice(start, index - start);
+
+        if (token.IsEmpty)
+        {
+            return -1;
+        }
+
+        for (var n = 0; n < names.Length; n++)
+        {
+            if (_IsLeadingPartIgnoringCase(token, names[n]))
+            {
+                return min + n;
+            }
+        }
+
+        return -1;
+    }
+
+    private static bool _IsAsciiLetter(char c) => c is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z');
+
+    // The token holds ASCII letters only and the names are upper case, so clearing the lower-case bit compares them
+    // without a culture.
+    private static bool _IsLeadingPartIgnoringCase(ReadOnlySpan<char> token, string name)
+    {
+        if (token.Length > name.Length)
+        {
+            return false;
+        }
+
+        for (var k = 0; k < token.Length; k++)
+        {
+            if ((char)(token[k] & ~0x20) != name[k])
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>

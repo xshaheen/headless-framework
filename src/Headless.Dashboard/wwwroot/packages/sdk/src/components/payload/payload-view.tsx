@@ -5,6 +5,7 @@
 import { SugarHigh, tokenize } from 'sugar-high/core'
 import * as jsonSyntax from 'sugar-high/lang/json'
 import { useMemo } from 'react'
+import type { Formatters } from '../../locale/formatters.ts'
 import { useFormat } from '../../locale/locale.tsx'
 import { CopyButton } from '../copy-button.tsx'
 import { Text } from '../display/text.tsx'
@@ -203,7 +204,7 @@ export function PayloadView({ content, contentType, unsupportedVersion }: Payloa
   return (
     <figure className="rounded-md bg-deep">
       <figcaption className="flex items-center justify-between gap-2 ps-3 pe-1 pt-1">
-        <Text tone="hint">{truncated ? `${format.size(bytes)}, first ${format.size(payloadDisplayLimit)} shown` : format.size(bytes)}</Text>
+        <Text tone="hint">{truncated ? truncatedSize(format, bytes) : format.size(bytes)}</Text>
         <CopyButton text={content} label={truncated ? 'Copy all' : 'Copy'} />
       </figcaption>
       <pre className="hd-mono max-h-(--payload-max) overflow-auto px-3 pt-2 pb-3 whitespace-pre" dir="ltr">
@@ -211,4 +212,17 @@ export function PayloadView({ content, contentType, unsupportedVersion }: Payloa
       </pre>
     </figure>
   )
+}
+
+/**
+ * The size of a cut payload and how much of it shows. A payload just over the limit rounds to the limit's own size, so
+ * there the exact byte counts say that its end was cut.
+ */
+function truncatedSize(format: Formatters, bytes: number) {
+  const total = format.size(bytes)
+  const limit = format.size(payloadDisplayLimit)
+
+  return total === limit
+    ? `${format.number(bytes)} bytes, first ${format.number(payloadDisplayLimit)} shown`
+    : `${total}, first ${limit} shown`
 }

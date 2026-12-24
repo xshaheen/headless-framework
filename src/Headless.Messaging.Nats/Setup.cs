@@ -33,8 +33,37 @@ namespace Headless.Messaging;
 /// </remarks>
 public static class SetupMessagingNats
 {
+    /// <summary>
+    /// The <see cref="IResourceProvisioner.Kind" /> of the NATS JetStream topology (streams and shared durable
+    /// consumers), which <c>resources provision -k</c> selects and a provisioner that needs the topology selects in its
+    /// <c>DependsOn</c>.
+    /// </summary>
+    public const string TopologyResourceKind = "NatsJetStream";
+
     extension(MessagingSetupBuilder setup)
     {
+        /// <summary>
+        /// Registers NATS JetStream as the message transport, binding and validating
+        /// <see cref="NatsMessagingOptions"/> from the <see cref="NatsMessagingOptions.SectionPath"/>
+        /// (<c>Headless:Messaging:Nats</c>) configuration section when <see cref="IConfiguration"/> is registered.
+        /// </summary>
+        /// <returns>The same <paramref name="setup"/> builder for chaining.</returns>
+        public MessagingSetupBuilder UseNats()
+        {
+            return _RegisterNats(setup, static services =>
+                services
+                    .AddOptions<NatsMessagingOptions, NatsMessagingOptionsValidator>()
+                    .Configure<IServiceProvider>(
+                        static (options, serviceProvider) =>
+                            serviceProvider
+                                .GetService<IConfiguration>()
+                                ?.GetSection(NatsMessagingOptions.SectionPath)
+                                .Bind(options)
+                    )
+                    .TrackConfigurationSection(NatsMessagingOptions.SectionPath)
+            );
+        }
+
         /// <summary>
         /// Registers NATS JetStream as the message transport, optionally overriding the server URL.
         /// </summary>
@@ -65,9 +94,8 @@ public static class SetupMessagingNats
         {
             Argument.IsNotNull(config);
 
-            return _RegisterNats(
-                setup,
-                services => services.Configure<NatsMessagingOptions, NatsMessagingOptionsValidator>(config)
+            return _RegisterNats(setup, services =>
+                services.Configure<NatsMessagingOptions, NatsMessagingOptionsValidator>(config)
             );
         }
 
@@ -81,9 +109,8 @@ public static class SetupMessagingNats
         {
             Argument.IsNotNull(configure);
 
-            return _RegisterNats(
-                setup,
-                services => services.Configure<NatsMessagingOptions, NatsMessagingOptionsValidator>(configure)
+            return _RegisterNats(setup, services =>
+                services.Configure<NatsMessagingOptions, NatsMessagingOptionsValidator>(configure)
             );
         }
 
@@ -101,9 +128,8 @@ public static class SetupMessagingNats
         {
             Argument.IsNotNull(configure);
 
-            return _RegisterNats(
-                setup,
-                services => services.Configure<NatsMessagingOptions, NatsMessagingOptionsValidator>(configure)
+            return _RegisterNats(setup, services =>
+                services.Configure<NatsMessagingOptions, NatsMessagingOptionsValidator>(configure)
             );
         }
     }
@@ -141,8 +167,8 @@ public static class SetupMessagingNats
                 static (options, prefix) => options.ApplyHostPrefix(prefix)
             );
 
-            // Validated when first resolved. The stream warm-up, a processing server, depends on it, so the bootstrapper
-            // resolves it before any processor starts and an invalid external subject fails startup before broker I/O.
+            // Validated when first resolved: the transports and consumer clients depend on it, so an invalid external
+            // subject fails before broker I/O.
             services.AddSingleton(sp =>
             {
                 var options = sp.GetRequiredService<IOptions<NatsMessagingOptions>>().Value;
@@ -161,12 +187,27 @@ public static class SetupMessagingNats
                 sp.GetService<IMessageMetadataRegistry>()
             ));
 
-            // Built explicitly so the back-off measures real time rather than a registered TimeProvider.
             services.AddSingleton(sp => new NatsStreamProvisioner(
                 sp.GetRequiredService<IOptions<NatsMessagingOptions>>(),
                 externalSubjects: sp.GetRequiredService<NatsExternalSubjects>()
             ));
-            services.TryAddEnumerable(ServiceDescriptor.Singleton<IProcessingServer, NatsStreamWarmup>());
+
+            // The streams and shared durables are a deploy step (resources provision); a host only checks them.
+            services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<ITransportTopologyProvisioner, NatsTopologyProvisioner>(sp =>
+                {
+                    var pool = sp.GetRequiredService<INatsConnectionPool>();
+
+                    return new NatsTopologyProvisioner(
+                        () => new NATS.Client.JetStream.NatsJSContext(pool.GetConnection()),
+                        sp.GetRequiredService<NatsStreamProvisioner>(),
+                        sp.GetRequiredService<IOptions<NatsMessagingOptions>>().Value,
+                        sp.GetRequiredService<NatsExternalSubjects>(),
+                        sp,
+                        sp.GetRequiredService<ILogger<NatsTopologyProvisioner>>()
+                    );
+                })
+            );
             services.AddSingleton<IBusTransport>(sp => new NatsTransport(
                 sp.GetRequiredService<ILogger<NatsTransport>>(),
                 sp.GetRequiredService<INatsConnectionPool>(),
@@ -198,9 +239,8 @@ public static class SetupMessagingNats
             // A ping on a connection that lost the server waits for the client's reconnect, which never ends while the
             // server is down, so without a limit the health request hangs until the caller gives up. A package default,
             // so configuration and an application's ConfigureHeadlessHealthCheck call override it.
-            services.ConfigureHeadlessHealthCheckDefault(
-                "messaging-nats",
-                static options => options.Timeout = TimeSpan.FromSeconds(5)
+            services.ConfigureHeadlessHealthCheckDefault("messaging-nats", static options =>
+                options.Timeout = TimeSpan.FromSeconds(5)
             );
         }
     }

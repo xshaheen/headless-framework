@@ -32,6 +32,12 @@ internal static class TimeJobEditGuard
         nameof(TimeJobEntity.ProgressMessage),
         nameof(TimeJobEntity.ProgressUpdatedAt),
         nameof(TimeJobEntity.CancelRequested),
+        nameof(TimeJobEntity.CancelRequestedAt),
+        nameof(TimeJobEntity.EligibleAt),
+        nameof(TimeJobEntity.IncompatibleBackoffUntil),
+        nameof(TimeJobEntity.AttemptStartedAt),
+        nameof(TimeJobEntity.SelectedDecisionPath),
+        nameof(TimeJobEntity.WaitArmedAt),
     ];
 
     /// <summary>
@@ -64,6 +70,99 @@ internal static class TimeJobEditGuard
         where TTimeJob : TimeJobEntity<TTimeJob> =>
         Rules<TTimeJob>.IsCarriedDescendantEditable(row, rootOwnerBeforeEdit);
 
+    /// <summary>
+    /// Whether an edit would change the shape of a fan-out. A branch or a join keeps its parent and run condition and
+    /// stays timed, because the join's claim finds its branches by those columns and an untimed row would run in-tree
+    /// with its parent instead of waiting for the group.
+    /// </summary>
+    internal static bool ChangesFanOutShape<TTimeJob>(TTimeJob stored, TTimeJob edited)
+        where TTimeJob : TimeJobEntity<TTimeJob> =>
+        (stored.JoinId is not null || stored.JoinPolicy is not null)
+        && (
+            edited.ParentId != stored.ParentId
+            || edited.RunCondition != stored.RunCondition
+            || edited.ExecutionTime is null
+        );
+
+    internal static InvalidOperationException FanOutShapeRefused() =>
+        new(
+            "The job cannot be edited: it is a branch or the join of a fan-out, which keeps its parent and run "
+                + "condition and stays timed."
+        );
+
+    /// <summary>
+    /// The error for a write that would attach a row to a stored fan-out branch or join, or add a row to a stored
+    /// fan-out group. A group is written whole at enqueue, and its join waits only for the branches written then.
+    /// </summary>
+    internal static InvalidOperationException FanOutAttachRefused() =>
+        new(
+            "A job cannot be added under a fan-out branch or join, or to a fan-out group, after the group was enqueued."
+        );
+
+    /// <summary>The error for a delete that would remove part of a fan-out group without its fan-out node.</summary>
+    internal static InvalidOperationException FanOutPartialDeleteRefused() =>
+        new(
+            "A fan-out branch or join cannot be deleted on its own; delete the job that fans out, which removes the "
+                + "whole group."
+        );
+
+    internal static InvalidOperationException WorkflowMemberEditRefused() =>
+        new("The job cannot be edited: workflow members are immutable once enqueued.");
+
+    internal static InvalidOperationException WorkflowAttachRefused() =>
+        new("A job cannot be attached to a workflow member after the workflow was enqueued.");
+
+    internal static InvalidOperationException WorkflowMemberDeleteRefused() =>
+        new(
+            "A workflow member cannot be deleted on its own; delete the workflow through its root job after it finishes."
+        );
+
+    internal static InvalidOperationException WorkflowRunningDeleteRefused() =>
+        new(
+            "A workflow that is running, compensating, or awaiting compensation repair cannot be deleted; cancel, finish rollback, or resolve it first."
+        );
+
+    internal static InvalidOperationException CompensationJobMutationRefused() =>
+        new(
+            "A workflow compensation undo job cannot be cancelled, edited, requeued, or deleted individually; use the workflow repair commands instead."
+        );
+
+    internal static InvalidOperationException WorkflowCompletionRowRefused() =>
+        new("Internal workflow completion rows cannot be edited, cancelled, requeued, or deleted directly.");
+
+    internal static InvalidOperationException WorkflowIdCallerSuppliedRefused() =>
+        new("Callers cannot supply WorkflowId on ordinary job writes; enqueue a JobWorkflow through IJobScheduler.");
+
+    internal static InvalidOperationException WorkflowMetadataCallerSuppliedRefused() =>
+        new(
+            "Callers cannot supply AuthoredExecutionTime, StepName, ResultName, ResultVersion, DecisionPath, DeclaredDecisionPaths, SelectedDecisionPath, SignalName, SignalVersion, SignalOccurrence, WaitTimeoutTicks, WaitArmedAt, or RunCondition.OnDecision on ordinary job writes; enqueue a JobWorkflow through IJobScheduler."
+        );
+
+    internal static bool HasCallerSuppliedWorkflowMetadata<TTimeJob>(TTimeJob job)
+        where TTimeJob : TimeJobEntity<TTimeJob> =>
+        job.AuthoredExecutionTime is not null
+        || job.StepName is not null
+        || job.ResultName is not null
+        || job.ResultVersion is not null
+        || job.DecisionPath is not null
+        || job.DeclaredDecisionPaths is not null
+        || job.SignalName is not null
+        || job.SignalVersion is not null
+        || job.SignalOccurrence is not null
+        || job.WaitTimeoutTicks is not null
+        || job.HasDirectWaitChild
+        || job.HasStaticCompensation
+        || job.CompensationForStepId is not null
+        || job.CompensationOrdinal is not null
+        || job.CompensationRound is not null
+        || job.CompensationAttemptTimeoutTicks is not null
+        || job.RunCondition == RunCondition.OnDecision
+        || JobContract.IsWorkflowWaitFunction(job.Function);
+
+    internal static bool HasCallerSuppliedWorkflowMetadataOnCreate<TTimeJob>(TTimeJob job)
+        where TTimeJob : TimeJobEntity<TTimeJob> =>
+        HasCallerSuppliedWorkflowMetadata(job) || job.SelectedDecisionPath is not null || job.WaitArmedAt is not null;
+
     internal static InvalidOperationException Refused() =>
         new(
             "The job cannot be edited: only a job that is idle and unclaimed, or queued and not yet started, can be "
@@ -76,13 +175,18 @@ internal static class TimeJobEditGuard
     {
         // String equality in the tree is ordinal when compiled and the column comparison when translated.
         public static readonly Expression<Func<TTimeJob, bool>> Editable = row =>
-            (row.Status == JobStatus.Idle && row.Lease.State != RowLeaseState.Active) || row.Status == JobStatus.Queued;
+            row.WorkflowId == null
+            && (
+                (row.Status == JobStatus.Idle && row.Lease.State != RowLeaseState.Active)
+                || row.Status == JobStatus.Queued
+            );
 
         public static readonly Expression<Func<TTimeJob, string?, bool>> CarriedDescendantEditable = (
             row,
             rootOwnerBeforeEdit
         ) =>
-            row.Status == JobStatus.Idle
+            row.WorkflowId == null
+            && row.Status == JobStatus.Idle
             && (row.Lease.State != RowLeaseState.Active || row.Lease.Holder == rootOwnerBeforeEdit);
 
         public static readonly Func<TTimeJob, bool> IsEditable = Editable.Compile();

@@ -4,7 +4,6 @@ using System.Data;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Data.Sqlite;
-using Microsoft.Extensions.DependencyInjection;
 using Polly;
 using Polly.Retry;
 
@@ -22,15 +21,14 @@ public sealed class SqliteConnectionFactoryReplayTests(SqliteUnitOfWorkFixture f
     public async Task should_replay_a_busy_database_on_a_fresh_connection_with_the_default_classification()
     {
         await fixture.ResetAsync(AbortToken);
-        await using var provider = SqliteUnitOfWorkFixture.BuildProvider();
-        var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+        await using var session = fixture.CreateSession();
         var impatient = new SqliteConnectionStringBuilder(fixture.ConnectionString) { DefaultTimeout = 1 }.ToString();
         var connections = 0;
         await using var blocker = new SqliteConnection(fixture.ConnectionString);
         await blocker.OpenAsync(AbortToken);
         await using var holding = (SqliteTransaction)await blocker.BeginTransactionAsync(AbortToken);
 
-        await factory.RunAsync(
+        await session.Factory.RunAsync(
             async ct =>
             {
                 // The writer lets go when the replay asks for its connection, not on a timer, so the first attempt
@@ -42,21 +40,9 @@ public sealed class SqliteConnectionFactoryReplayTests(SqliteUnitOfWorkFixture f
 
                 return new SqliteConnection(impatient);
             },
-            (unit, connection, ct) =>
-                SqliteUnitOfWorkFixture.InsertProbeRowAsync(
-                    connection,
-                    (SqliteTransaction)((IRelationalUnitOfWorkResource)unit.Resource!).Transaction,
-                    "replayed",
-                    ct
-                ),
+            (unit, _, ct) => fixture.InsertProbeRowAsync(unit, "replayed", ct),
             IsolationLevel.ReadCommitted,
-            new RetryStrategyOptions
-            {
-                ShouldHandle = UnitOfWorkRetryOptions.DefaultShouldHandle,
-                MaxRetryAttempts = 3,
-                Delay = TimeSpan.FromMilliseconds(500),
-                BackoffType = DelayBackoffType.Constant,
-            },
+            _RetryOptions(TimeSpan.FromMilliseconds(500)),
             AbortToken
         );
 
@@ -68,12 +54,11 @@ public sealed class SqliteConnectionFactoryReplayTests(SqliteUnitOfWorkFixture f
     public async Task should_not_replay_a_permanent_fault_with_the_default_classification()
     {
         await fixture.ResetAsync(AbortToken);
-        await using var provider = SqliteUnitOfWorkFixture.BuildProvider();
-        var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+        await using var session = fixture.CreateSession();
         var attempts = 0;
 
         var act = () =>
-            factory.RunAsync(
+            session.Factory.RunAsync(
                 _ => ValueTask.FromResult(new SqliteConnection(fixture.ConnectionString)),
                 async (_, connection, ct) =>
                 {
@@ -83,16 +68,22 @@ public sealed class SqliteConnectionFactoryReplayTests(SqliteUnitOfWorkFixture f
                     await command.ExecuteNonQueryAsync(ct);
                 },
                 IsolationLevel.ReadCommitted,
-                new RetryStrategyOptions
-                {
-                    ShouldHandle = UnitOfWorkRetryOptions.DefaultShouldHandle,
-                    MaxRetryAttempts = 3,
-                    Delay = TimeSpan.Zero,
-                },
+                _RetryOptions(TimeSpan.Zero),
                 AbortToken
             );
 
         await act.Should().ThrowAsync<SqliteException>();
         attempts.Should().Be(1);
+    }
+
+    private static RetryStrategyOptions _RetryOptions(TimeSpan delay)
+    {
+        return new RetryStrategyOptions
+        {
+            ShouldHandle = UnitOfWorkRetryOptions.DefaultShouldHandle,
+            MaxRetryAttempts = 3,
+            Delay = delay,
+            BackoffType = DelayBackoffType.Constant,
+        };
     }
 }

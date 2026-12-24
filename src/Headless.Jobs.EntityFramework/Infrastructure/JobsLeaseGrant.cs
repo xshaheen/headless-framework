@@ -5,7 +5,6 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using Headless.Fencing;
 using Headless.Sql;
-using Headless.Sql.PostgreSql;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -97,7 +96,19 @@ internal static class JobsLeaseGrant
         // The scope returns key, generation and expiry; the takeover count the grant wrote rides along so the claimed
         // entity matches the stored lease.
         string[] returning = [.. scope.Returning, columns.TakeoverCount];
-        var assignments = scope.Assignments(deadline);
+        var effectiveDeadline = deadline;
+        if (effectiveDeadline is null && typeof(TimeJobEntity).IsAssignableFrom(typeof(TEntity)))
+        {
+            var baseDeadline = table.Dialect.ShiftByDuration(SqlDialectTokens.Now, $"{scope.Prefix}Duration");
+            effectiveDeadline = AcquirePredicateSql.ClampedUndoDeadline(
+                set.Column(nameof(TimeJobEntity.CompensationForStepId)),
+                set.Column(nameof(TimeJobEntity.CompensationAttemptTimeoutTicks)),
+                baseDeadline,
+                context.Database.ProviderName
+            );
+        }
+
+        var assignments = scope.Assignments(effectiveDeadline);
 
         if (extra.Set is { } more)
         {
@@ -118,12 +129,23 @@ internal static class JobsLeaseGrant
         }
 
         var where = $"{inIds} AND ({fence})" + (condition is null ? string.Empty : $" AND ({condition})");
+        if (typeof(TimeJobEntity).IsAssignableFrom(typeof(TEntity)))
+        {
+            where +=
+                " AND "
+                + AcquirePredicateSql.NotWorkflowCancelRequested(
+                    set.Column(nameof(TimeJobEntity.WorkflowId)),
+                    set.Column(nameof(TimeJobEntity.CancelRequested)),
+                    context.Database.ProviderName
+                );
+        }
 
         var dialect = table.Dialect;
-        var sql =
-            dialect is PostgreSqlDialect || JobsSqlDialects.IsSqlite(dialect)
-                ? $"UPDATE {columns.Table} SET {assignments} WHERE {where} RETURNING {string.Join(", ", returning)};"
-                : $"UPDATE {columns.Table} SET {assignments} OUTPUT {string.Join(", ", returning.Select(static c => "inserted." + c))} WHERE {where};";
+        // SQL Server takes an index hint on a FROM source only, never on the UPDATE target itself.
+        var byId = JobsSqlDialects.SqlServerSeekHint(set.KeyIndex);
+        var sql = JobsSqlDialects.UsesReturning(context)
+            ? $"UPDATE {columns.Table} SET {assignments} WHERE {where} RETURNING {string.Join(", ", returning)};"
+            : $"UPDATE granted SET {assignments} OUTPUT {string.Join(", ", returning.Select(static c => "inserted." + c))} FROM {columns.Table} AS granted {byId} WHERE {where};";
 
         var connection = JobsLeaseRows.Connection(context);
         var openedHere = connection.State != ConnectionState.Open;
@@ -238,17 +260,14 @@ internal static class JobsLeaseGrant
     public static JobsGrantColumns Columns<TEntity>(DbContext context)
         where TEntity : class
     {
-        var entity =
-            context.Model.FindEntityType(typeof(TEntity))
+        var entity = context.Model.FindEntityType(typeof(TEntity))
             ?? throw new InvalidOperationException($"{typeof(TEntity).Name} is not mapped by the Jobs DbContext.");
-        var tableName =
-            entity.GetTableName()
+        var tableName = entity.GetTableName()
             ?? throw new InvalidOperationException($"{typeof(TEntity).Name} is not mapped to a relational table.");
         var store = StoreObjectIdentifier.Table(tableName, entity.GetSchema());
         var sql = context.GetService<ISqlGenerationHelper>();
         var lease = JobsLeaseColumns.Create(entity, store, sql);
-        var id =
-            entity.FindProperty(nameof(TimeJobEntity.Id))?.GetColumnName(store)
+        var id = entity.FindProperty(nameof(TimeJobEntity.Id))?.GetColumnName(store)
             ?? throw new InvalidOperationException($"{typeof(TEntity).Name}.Id has no column mapping.");
 
         return new JobsGrantColumns(

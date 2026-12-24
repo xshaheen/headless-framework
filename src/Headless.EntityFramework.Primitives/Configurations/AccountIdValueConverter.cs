@@ -10,10 +10,10 @@ public sealed class AccountIdValueConverter : ValueConverter<AccountId, string>
 {
     /// <summary>Initializes the converter with default mapping hints.</summary>
     public AccountIdValueConverter()
-        : base(v => v, v => new AccountId(v)) { }
+        : base(v => (string)v, v => new AccountId(v)) { }
 
     /// <summary>Initializes the converter with custom mapping hints.</summary>
     /// <param name="mappingHints">Optional hints that influence how the provider maps the column.</param>
     public AccountIdValueConverter(ConverterMappingHints? mappingHints)
-        : base(v => v, v => new AccountId(v), mappingHints) { }
+        : base(v => (string)v, v => new AccountId(v), mappingHints) { }
 }

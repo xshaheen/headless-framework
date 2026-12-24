@@ -163,43 +163,40 @@ internal sealed class RecoveryPointScenario
         Func<IServiceProvider, CancellationToken, ValueTask<IUnitOfWork>> beginUnit
     )
     {
-        app.MapPost(
-            "/pay",
-            async ctx =>
+        app.MapPost("/pay", async ctx =>
+        {
+            var idempotency = ctx.GetHttpIdempotencyContext()!;
+            _admittedKey = idempotency.Admission.Key;
+            ctx.Response.Headers["X-Takeover"] = idempotency.IsTakeover.ToString();
+
+            if (idempotency.RecoveryPoint is { Name: _DonePoint } done)
             {
-                var idempotency = ctx.GetHttpIdempotencyContext()!;
-                _admittedKey = idempotency.Admission.Key;
-                ctx.Response.Headers["X-Takeover"] = idempotency.IsTakeover.ToString();
-
-                if (idempotency.RecoveryPoint is { Name: _DonePoint } done)
-                {
-                    // The work committed on an earlier attempt: rebuild the response from what it recorded.
-                    ctx.Response.Headers["X-Resumed-From"] = done.Name;
-                    ctx.Response.StatusCode = StatusCodes.Status201Created;
-                    await ctx.Response.Body.WriteAsync(done.State, ctx.RequestAborted);
-
-                    return;
-                }
-
-                var receipt = Encoding.UTF8.GetBytes($$"""{"charge":{{Interlocked.Increment(ref _charges)}}}""");
-
-                // The charge and its "done" point commit together, so a crash after this line resumes from the point.
-                await using (var unit = await beginUnit(ctx.RequestServices, ctx.RequestAborted))
-                {
-                    await unit.Idempotency.SetRecoveryPointAsync(
-                        idempotency.Admission,
-                        _DonePoint,
-                        receipt,
-                        _ReceiptContract,
-                        ctx.RequestAborted
-                    );
-                    await unit.CompleteAsync(ctx.RequestAborted);
-                }
-
+                // The work committed on an earlier attempt: rebuild the response from what it recorded.
+                ctx.Response.Headers["X-Resumed-From"] = done.Name;
                 ctx.Response.StatusCode = StatusCodes.Status201Created;
-                await ctx.Response.Body.WriteAsync(receipt, ctx.RequestAborted);
+                await ctx.Response.Body.WriteAsync(done.State, ctx.RequestAborted);
+
+                return;
             }
-        );
+
+            var receipt = Encoding.UTF8.GetBytes($$"""{"charge":{{Interlocked.Increment(ref _charges)}}}""");
+
+            // The charge and its "done" point commit together, so a crash after this line resumes from the point.
+            await using (var unit = await beginUnit(ctx.RequestServices, ctx.RequestAborted))
+            {
+                await unit.Idempotency.SetRecoveryPointAsync(
+                    idempotency.Admission,
+                    _DonePoint,
+                    receipt,
+                    _ReceiptContract,
+                    ctx.RequestAborted
+                );
+                await unit.CompleteAsync(ctx.RequestAborted);
+            }
+
+            ctx.Response.StatusCode = StatusCodes.Status201Created;
+            await ctx.Response.Body.WriteAsync(receipt, ctx.RequestAborted);
+        });
     }
 
     private static async Task<HttpResponseMessage> _PostAsync(
@@ -307,6 +304,37 @@ internal sealed class LosingCompletionSwitch
         public ValueTask<IdempotentResult?> GetResultAsync(string key, CancellationToken cancellationToken = default)
         {
             return inner.GetResultAsync(key, cancellationToken);
+        }
+
+        public ValueTask AddTagsAsync(
+            IdempotentAdmission admission,
+            IReadOnlyCollection<string> tags,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return inner.AddTagsAsync(admission, tags, cancellationToken);
+        }
+
+        public ValueTask<bool> ReplaceResultAsync(
+            string key,
+            ReadOnlyMemory<byte> result,
+            string contract,
+            string? expectedContract = null,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return inner.ReplaceResultAsync(key, result, contract, expectedContract, cancellationToken);
+        }
+
+        public ValueTask<int> ReplaceResultsByTagAsync(
+            string tag,
+            ReadOnlyMemory<byte> result,
+            string contract,
+            string? expectedContract = null,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return inner.ReplaceResultsByTagAsync(tag, result, contract, expectedContract, cancellationToken);
         }
     }
 }

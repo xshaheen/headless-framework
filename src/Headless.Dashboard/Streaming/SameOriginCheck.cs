@@ -36,8 +36,7 @@ internal static class SameOriginCheck
             return false;
         }
 
-        var requestPort =
-            request.Host.Port
+        var requestPort = request.Host.Port
             ?? (string.Equals(request.Scheme, "https", StringComparison.OrdinalIgnoreCase) ? 443 : 80);
 
         return string.Equals(origin.Scheme, request.Scheme, StringComparison.OrdinalIgnoreCase)

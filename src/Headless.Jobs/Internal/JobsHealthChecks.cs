@@ -57,9 +57,8 @@ internal static class JobsHealthChecks
             HeadlessHealthCheckTags.HostState
         );
 
-        services.ConfigureHeadlessHealthCheckDefault(
-            SchedulerCheckName,
-            static options => options.FailureStatus = HealthStatus.Degraded
+        services.ConfigureHeadlessHealthCheckDefault(SchedulerCheckName, static options =>
+            options.FailureStatus = HealthStatus.Degraded
         );
     }
 }

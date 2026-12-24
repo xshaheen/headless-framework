@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using Headless;
 using Headless.Caching;
 using Headless.Settings;
@@ -38,13 +39,12 @@ public sealed class SettingValueStoreTests : TestBase
                 )
             );
         _cache
-            .TryInsertAsync(
-                Arg.Any<string>(),
-                Arg.Any<SettingValueCacheItem?>(),
+            .TryInsertAllAsync(
+                Arg.Any<IDictionary<string, SettingValueCacheItem>>(),
                 Arg.Any<TimeSpan?>(),
                 Arg.Any<CancellationToken>()
             )
-            .Returns(ValueTask.FromResult(true));
+            .Returns(call => ValueTask.FromResult(call.ArgAt<IDictionary<string, SettingValueCacheItem>>(0).Count));
 
         var options = Options.Create(new SettingManagementOptions { ValueCacheExpiration = TimeSpan.FromHours(5) });
         _sut = new SettingValueStore(
@@ -96,6 +96,96 @@ public sealed class SettingValueStoreTests : TestBase
                 Arg.Is<IReadOnlyCollection<SettingValueRecord>>(rows => rows.Count == 0),
                 Arg.Is<IReadOnlyCollection<SettingValueRecord>>(rows => rows.Count == 0),
                 AbortToken
+            );
+    }
+
+    [Fact]
+    public async Task should_return_the_version_and_drop_the_entry_when_the_cache_fails_after_a_versioned_save()
+    {
+        // given a save that commits and a cache that then rejects the refresh
+        var version = SettingValueVersion.Compute("Tenant", "t1", ["Theme"], []);
+        _repository
+            .SaveIfVersionAsync(
+                Arg.Any<HashSet<string>>(),
+                "Tenant",
+                "t1",
+                version,
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                AbortToken
+            )
+            .Returns("committed");
+        _cache
+            .TryInsertAllAsync(
+                Arg.Any<IDictionary<string, SettingValueCacheItem>>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .ThrowsAsync(new InvalidOperationException("cache down"));
+
+        // when
+        var result = await _sut.SetAllVersionedAsync(
+            new Dictionary<string, string?>(StringComparer.Ordinal) { ["Theme"] = "Dark" },
+            "Tenant",
+            "t1",
+            version,
+            AbortToken
+        );
+
+        // then the save reports its commit and the stale entry goes
+        result.Should().Be("committed");
+        await _cache
+            .Received(1)
+            .RemoveAllAsync(
+                Arg.Is<IEnumerable<string>>(keys =>
+                    keys.SequenceEqual(new[] { SettingValueCacheItem.CalculateCacheKey("Theme", "Tenant", "t1") })
+                ),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Theory]
+    [InlineData("set")]
+    [InlineData("set-all")]
+    [InlineData("delete")]
+    public async Task should_drop_the_entry_and_rethrow_when_the_cache_fails_after_an_unversioned_write(string call)
+    {
+        // given a write that lands and a cache that then rejects the refresh
+        _repository
+            .FindAllAsync("Theme", "Tenant", "t1", AbortToken)
+            .Returns([new SettingValueRecord(Guid.NewGuid(), "Theme", "Dark", "Tenant", "t1")]);
+        _cache
+            .TryInsertAllAsync(
+                Arg.Any<IDictionary<string, SettingValueCacheItem>>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .ThrowsAsync(new InvalidOperationException("cache down"));
+
+        // when
+        Func<Task> act = call switch
+        {
+            "set" => () => _sut.SetAsync("Theme", "Dark", "Tenant", "t1", AbortToken),
+            "set-all" => () =>
+                _sut.SetAllAsync(
+                    new Dictionary<string, string?>(StringComparer.Ordinal) { ["Theme"] = "Dark" },
+                    "Tenant",
+                    "t1",
+                    AbortToken
+                ),
+            _ => () => _sut.DeleteAsync("Theme", "Tenant", "t1", AbortToken),
+        };
+
+        // then the caller sees the fault, and the stale entry goes so the next read loads the stored value
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("cache down");
+        await _cache
+            .Received(1)
+            .RemoveAllAsync(
+                Arg.Is<IEnumerable<string>>(keys =>
+                    keys.SequenceEqual(new[] { SettingValueCacheItem.CalculateCacheKey("Theme", "Tenant", "t1") })
+                ),
+                Arg.Any<CancellationToken>()
             );
     }
 
@@ -174,9 +264,10 @@ public sealed class SettingValueStoreTests : TestBase
         // then
         await _cache
             .Received(1)
-            .TryInsertAsync(
-                cacheKey,
-                Arg.Is<SettingValueCacheItem>(x => x.Value == expectedValue),
+            .TryInsertAllAsync(
+                Arg.Is<IDictionary<string, SettingValueCacheItem>>(items =>
+                    items.ContainsKey(cacheKey) && items[cacheKey].Value == expectedValue
+                ),
                 Arg.Any<TimeSpan?>(),
                 AbortToken
             );
@@ -194,12 +285,17 @@ public sealed class SettingValueStoreTests : TestBase
 
         _cache.GetAsync(cacheKey, AbortToken).Returns(_ => cached);
         _cache
-            .TryInsertAsync(cacheKey, Arg.Any<SettingValueCacheItem?>(), Arg.Any<TimeSpan?>(), AbortToken)
+            .TryInsertAllAsync(Arg.Any<IDictionary<string, SettingValueCacheItem>>(), Arg.Any<TimeSpan?>(), AbortToken)
             .Returns(call =>
             {
-                cached = new CacheValue<SettingValueCacheItem>(call.Arg<SettingValueCacheItem?>(), hasValue: true);
+                var items = call.ArgAt<IDictionary<string, SettingValueCacheItem>>(0);
 
-                return true;
+                if (items.TryGetValue(cacheKey, out var item))
+                {
+                    cached = new CacheValue<SettingValueCacheItem>(item, hasValue: true);
+                }
+
+                return ValueTask.FromResult(items.Count);
             });
 
         _definitionManager.GetAllAsync(AbortToken).Returns([new SettingDefinition(name)]);
@@ -220,7 +316,11 @@ public sealed class SettingValueStoreTests : TestBase
         await _repository.Received(1).GetListAsync(providerName, providerKey, AbortToken);
         await _cache
             .Received(1)
-            .TryInsertAsync(cacheKey, Arg.Any<SettingValueCacheItem?>(), Arg.Any<TimeSpan?>(), AbortToken);
+            .TryInsertAllAsync(
+                Arg.Is<IDictionary<string, SettingValueCacheItem>>(items => items.ContainsKey(cacheKey)),
+                Arg.Any<TimeSpan?>(),
+                AbortToken
+            );
     }
 
     #endregion
@@ -366,11 +466,40 @@ public sealed class SettingValueStoreTests : TestBase
     }
 
     [Fact]
-    public async Task should_rethrow_a_save_failure_when_no_other_writer_changed_the_rows()
+    public async Task should_plan_again_after_a_deadlock_whose_winner_has_not_committed_yet()
+    {
+        // given the first save is the deadlock victim, and every read still shows the rows it planned over
+        const string providerName = "TestProvider";
+        _repository.GetListAsync(Arg.Any<HashSet<string>>(), providerName, null, AbortToken).Returns([]);
+        _guidGenerator.Create().Returns(Guid.NewGuid());
+        _repository
+            .SaveAsync(
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(Task.FromException(new FakeDbException("40P01")), Task.CompletedTask);
+        var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["A"] = "a" };
+
+        // when
+        await _sut.SetAllAsync(values, providerName, null, AbortToken);
+
+        // then
+        await _repository.ReceivedWithAnyArgs(2).SaveAsync(default!, default!, default!, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_surface_the_save_failure_when_the_check_for_another_writer_fails_too()
     {
         // given
         const string providerName = "TestProvider";
-        _repository.GetListAsync(Arg.Any<HashSet<string>>(), providerName, null, AbortToken).Returns([]);
+        _repository
+            .GetListAsync(Arg.Any<HashSet<string>>(), providerName, null, AbortToken)
+            .Returns(
+                Task.FromResult(new List<SettingValueRecord>()),
+                Task.FromException<List<SettingValueRecord>>(new TimeoutException("read failed"))
+            );
         _guidGenerator.Create().Returns(Guid.NewGuid());
         _repository
             .SaveAsync(
@@ -383,10 +512,74 @@ public sealed class SettingValueStoreTests : TestBase
         var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["A"] = "a" };
 
         // when
-        var act = async () => await _sut.SetAllAsync(values, providerName, null, AbortToken);
+        var act = () => _sut.SetAllAsync(values, providerName, null, AbortToken);
 
         // then
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("value too long");
+    }
+
+    [Fact]
+    public async Task should_surface_the_cancellation_when_the_caller_cancels_the_check_for_another_writer()
+    {
+        // given
+        const string providerName = "TestProvider";
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        _repository
+            .GetListAsync(Arg.Any<HashSet<string>>(), providerName, null, cancellation.Token)
+            .Returns(
+                static _ => Task.FromResult(new List<SettingValueRecord>()),
+                _ =>
+                {
+                    cancellation.Cancel();
+
+                    return Task.FromCanceled<List<SettingValueRecord>>(cancellation.Token);
+                }
+            );
+        _guidGenerator.Create().Returns(Guid.NewGuid());
+        _repository
+            .SaveAsync(
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .ThrowsAsync(new InvalidOperationException("duplicate key"));
+        var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["A"] = "a" };
+
+        // when
+        var act = () => _sut.SetAllAsync(values, providerName, null, cancellation.Token);
+
+        // then
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("23505")]
+    public async Task should_rethrow_a_save_failure_when_no_other_writer_changed_the_rows(string? sqlState)
+    {
+        // given a failure that names no competing writer, which a unique violation on another row does not either
+        Exception failure = sqlState is null
+            ? new InvalidOperationException("value too long")
+            : new FakeDbException(sqlState);
+        const string providerName = "TestProvider";
+        _repository.GetListAsync(Arg.Any<HashSet<string>>(), providerName, null, AbortToken).Returns([]);
+        _guidGenerator.Create().Returns(Guid.NewGuid());
+        _repository
+            .SaveAsync(
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .ThrowsAsync(failure);
+        var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["A"] = "a" };
+
+        // when
+        var act = async () => await _sut.SetAllAsync(values, providerName, null, AbortToken);
+
+        // then
+        (await act.Should().ThrowAsync<Exception>()).Which.Should().BeSameAs(failure);
         await _repository
             .Received(1)
             .SaveAsync(
@@ -400,6 +593,40 @@ public sealed class SettingValueStoreTests : TestBase
     #endregion
 
     #region DeleteAsync
+
+    [Fact]
+    public async Task should_drop_another_scope_entry_whose_refresh_fails_and_still_refresh_the_requested_scope()
+    {
+        // given a delete without a key that removes rows from its own scope and another one, and a cache that rejects
+        // only the other scope's refresh
+        const string name = "Theme";
+        var otherKey = SettingValueCacheItem.CalculateCacheKey(name, "Tenant", "t1");
+        var requestedKey = SettingValueCacheItem.CalculateCacheKey(name, "Tenant", null);
+        List<SettingValueRecord> records =
+        [
+            new(Guid.NewGuid(), name, "value", "Tenant", "t1"),
+            new(Guid.NewGuid(), name, "value", "Tenant", null),
+        ];
+        _repository.FindAllAsync(name, "Tenant", null, AbortToken).Returns(records);
+        _cache
+            .GetAllAsync(Arg.Is<IEnumerable<string>>(keys => keys.Contains(otherKey)), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new InvalidOperationException("cache down"));
+
+        // when
+        var act = () => _sut.DeleteAsync(name, "Tenant", null, AbortToken);
+
+        // then
+        await act.Should().NotThrowAsync();
+        await _cache
+            .Received(1)
+            .RemoveAllAsync(
+                Arg.Is<IEnumerable<string>>(keys => keys.SequenceEqual(new[] { otherKey })),
+                Arg.Any<CancellationToken>()
+            );
+        _InsertedValues()
+            .Should()
+            .Equal(new Dictionary<string, string?>(StringComparer.Ordinal) { [requestedKey] = null });
+    }
 
     [Fact]
     public async Task should_delete_value()
@@ -461,6 +688,53 @@ public sealed class SettingValueStoreTests : TestBase
         _cache.ReceivedCalls().Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task should_delete_all_records_in_a_scope_in_one_batch_and_sync_cache()
+    {
+        // given
+        const string providerName = "Tenant";
+        const string providerKey = "tenant-123";
+        List<SettingValueRecord> records =
+        [
+            new(Guid.NewGuid(), "Setting1", "v1", providerName, providerKey),
+            new(Guid.NewGuid(), "Setting2", "v2", providerName, providerKey),
+            new(Guid.NewGuid(), "Setting3", "v3", providerName, providerKey),
+        ];
+
+        _repository.GetListAsync(providerName, providerKey, AbortToken).Returns(records);
+        _repository
+            .GetListAsync(Arg.Any<HashSet<string>>(), providerName, providerKey, Arg.Any<CancellationToken>())
+            .Returns([]);
+
+        // when
+        var removed = await _sut.DeleteAsync(providerName, providerKey, AbortToken);
+
+        // then
+        removed.Should().BeEquivalentTo(["Setting1", "Setting2", "Setting3"]);
+        await _repository.Received(1).GetListAsync(providerName, providerKey, AbortToken);
+        await _repository.Received(1).DeleteAsync(records, AbortToken);
+        await _repository
+            .DidNotReceive()
+            .FindAllAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_return_empty_and_skip_delete_when_scope_has_no_records()
+    {
+        // given
+        _repository.GetListAsync("Tenant", "empty-tenant", AbortToken).Returns([]);
+
+        // when
+        var removed = await _sut.DeleteAsync("Tenant", "empty-tenant", AbortToken);
+
+        // then
+        removed.Should().BeEmpty();
+        await _repository
+            .DidNotReceive()
+            .DeleteAsync(Arg.Any<IReadOnlyCollection<SettingValueRecord>>(), Arg.Any<CancellationToken>());
+        _cache.ReceivedCalls().Should().BeEmpty();
+    }
+
     #endregion
 
     #region GetAllProviderValuesAsync
@@ -508,6 +782,7 @@ public sealed class SettingValueStoreTests : TestBase
         "set-all-names",
         "set-all-provider-key",
         "delete-provider-key",
+        "delete-scope-provider-key",
     ];
 
     [Theory]
@@ -544,6 +819,7 @@ public sealed class SettingValueStoreTests : TestBase
                     AbortToken
                 ),
             "delete-provider-key" => async () => await _sut.DeleteAsync("Theme", "Tenant", "acme ", AbortToken),
+            "delete-scope-provider-key" => async () => await _sut.DeleteAsync("Tenant", "acme ", AbortToken),
             _ => throw new ArgumentOutOfRangeException(nameof(call), call, null),
         };
 
@@ -583,16 +859,14 @@ public sealed class SettingValueStoreTests : TestBase
         return _cache
             .ReceivedCalls()
             .Where(call =>
-                string.Equals(
-                    call.GetMethodInfo().Name,
-                    nameof(ICache<SettingValueCacheItem>.TryInsertAsync),
-                    StringComparison.Ordinal
-                )
+                string.Equals(call.GetMethodInfo().Name, nameof(ICache<>.TryInsertAllAsync), StringComparison.Ordinal)
             )
-            .ToDictionary(
-                call => (string)call.GetArguments()[0]!,
-                call => ((SettingValueCacheItem)call.GetArguments()[1]!).Value,
-                StringComparer.Ordinal
-            );
+            .SelectMany(call => (IDictionary<string, SettingValueCacheItem>)call.GetArguments()[0]!)
+            .ToDictionary(pair => pair.Key, pair => pair.Value.Value, StringComparer.Ordinal);
+    }
+
+    private sealed class FakeDbException(string sqlState) : DbException("fake database failure")
+    {
+        public override string SqlState => sqlState;
     }
 }

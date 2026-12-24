@@ -13,7 +13,6 @@ namespace Tests;
 
 public sealed class SetupMailkitNamedEmailTests
 {
-    // Build each named instance from its own in-memory configuration so each gets isolated settings.
     private static IConfiguration _SmtpConfig(
         string server,
         int port,
@@ -34,29 +33,25 @@ public sealed class SetupMailkitNamedEmailTests
             .Build();
     }
 
+    private static ServiceProvider _BuildProvider(Action<HeadlessEmailsSetupBuilder> configure)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessEmails(configure);
+
+        return services.BuildServiceProvider();
+    }
+
     [Fact]
     public void should_isolate_options_and_pools_across_named_instances()
     {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-
-        // when
-        services.AddHeadlessEmails(setup =>
+        using var provider = _BuildProvider(static setup =>
         {
             setup.UseNoop();
-            setup.AddNamed(
-                "smtp1",
-                instance => instance.UseMailkit(_SmtpConfig("h1", 25, timeout: "00:00:10", maxPoolSize: 3))
-            );
-            setup.AddNamed(
-                "smtp2",
-                instance => instance.UseMailkit(_SmtpConfig("h2", 587, timeout: "00:00:20", maxPoolSize: 7))
-            );
+            setup.AddNamed("smtp1", static i => i.UseMailkit(_SmtpConfig("h1", 25, "00:00:10", 3)));
+            setup.AddNamed("smtp2", static i => i.UseMailkit(_SmtpConfig("h2", 587, "00:00:20", 7)));
         });
-        using var provider = services.BuildServiceProvider();
 
-        // then - each instance binds its own named options.
         var monitor = provider.GetRequiredService<IOptionsMonitor<MailkitSmtpOptions>>();
         monitor.Get("smtp1").Server.Should().Be("h1");
         monitor.Get("smtp1").Port.Should().Be(25);
@@ -65,13 +60,10 @@ public sealed class SetupMailkitNamedEmailTests
         monitor.Get("smtp2").Port.Should().Be(587);
         monitor.Get("smtp2").MaxPoolSize.Should().Be(7);
 
-        // each instance owns a distinct pool.
         var pool1 = provider.GetRequiredKeyedService<ObjectPool<SmtpClient>>("smtp1");
         var pool2 = provider.GetRequiredKeyedService<ObjectPool<SmtpClient>>("smtp2");
         pool1.Should().NotBeSameAs(pool2);
 
-        // the keyed policy builds clients from its own named Timeout — proving it reads Get(name), not the
-        // default-bound CurrentValue (the bug this seam exists to prevent).
         var client1 = pool1.Get();
         var client2 = pool2.Get();
         try
@@ -86,78 +78,151 @@ public sealed class SetupMailkitNamedEmailTests
         }
     }
 
-    [Fact]
-    public void should_resolve_named_mailkit_sender_from_delegate_overload()
+    [Theory]
+    [InlineData("action")]
+    [InlineData("config")]
+    public void should_resolve_named_mailkit_sender_alongside_default_noop(string mode)
     {
-        // given - the Action<MailkitSmtpOptions> overload (settable options); previously uncompilable.
-        var services = new ServiceCollection();
-        services.AddLogging();
-
-        // when
-        services.AddHeadlessEmails(setup =>
+        using var provider = _BuildProvider(setup =>
         {
             setup.UseNoop();
-            setup.AddNamed(
-                "smtp",
-                instance =>
-                    instance.UseMailkit(o =>
+            setup.AddNamed("smtp", instance =>
+            {
+                if (string.Equals(mode, "action", StringComparison.Ordinal))
+                {
+                    instance.UseMailkit(static o =>
                     {
                         o.Server = "smtp.example.com";
                         o.Port = 2525;
-                    })
-            );
+                    });
+                }
+                else
+                {
+                    instance.UseMailkit(_SmtpConfig("smtp.example.com", 2525));
+                }
+            });
         });
-        using var provider = services.BuildServiceProvider();
 
-        // then
-        provider.GetRequiredKeyedService<IEmailSender>("smtp").Should().BeOfType<MailkitEmailSender>();
-        var monitor = provider.GetRequiredService<IOptionsMonitor<MailkitSmtpOptions>>();
-        monitor.Get("smtp").Server.Should().Be("smtp.example.com");
-        monitor.Get("smtp").Port.Should().Be(2525);
-    }
-
-    [Fact]
-    public void should_resolve_named_mailkit_sender_alongside_default_noop()
-    {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-
-        // when
-        services.AddHeadlessEmails(setup =>
-        {
-            setup.UseNoop();
-            setup.AddNamed("smtp", instance => instance.UseMailkit(_SmtpConfig("relay", 2525)));
-        });
-        using var provider = services.BuildServiceProvider();
-
-        // then
         provider.GetRequiredService<IEmailSender>().Should().BeOfType<NoopEmailSender>();
         provider.GetRequiredKeyedService<IEmailSender>("smtp").Should().BeOfType<MailkitEmailSender>();
         provider.GetRequiredService<IEmailSenderProvider>().GetSender("smtp").Should().BeOfType<MailkitEmailSender>();
+
+        var options = provider.GetRequiredService<IOptionsMonitor<MailkitSmtpOptions>>().Get("smtp");
+        options.Server.Should().Be("smtp.example.com");
+        options.Port.Should().Be(2525);
     }
 
     [Fact]
     public void should_keep_default_and_named_mailkit_settings_isolated()
     {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-
-        // when - a default Mailkit sender (host hd) plus a named Mailkit instance (host hn).
-        services.AddHeadlessEmails(setup =>
+        using var provider = _BuildProvider(static setup =>
         {
             setup.UseMailkit(_SmtpConfig("hd", 1025));
-            setup.AddNamed("relay", instance => instance.UseMailkit(_SmtpConfig("hn", 2025)));
+            setup.AddNamed("relay", static i => i.UseMailkit(_SmtpConfig("hn", 2025)));
         });
-        using var provider = services.BuildServiceProvider();
 
-        // then - the default (unkeyed) options and the named options do not bleed across the keyed boundary.
         var monitor = provider.GetRequiredService<IOptionsMonitor<MailkitSmtpOptions>>();
         monitor.CurrentValue.Server.Should().Be("hd");
         monitor.Get("relay").Server.Should().Be("hn");
 
         provider.GetRequiredService<IEmailSender>().Should().BeOfType<MailkitEmailSender>();
         provider.GetRequiredKeyedService<IEmailSender>("relay").Should().BeOfType<MailkitEmailSender>();
+    }
+
+    [Fact]
+    public void should_bind_default_and_named_sections_via_parameterless_use_mailkit_without_inheriting_defaults()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["Headless:Emails:Mailkit:Server"] = "smtp.default.local",
+                    ["Headless:Emails:Mailkit:Port"] = "2525",
+                    ["Headless:Emails:Mailkit:MaxPoolSize"] = "20",
+                    ["Headless:Emails:Mailkit:marketing:Server"] = "smtp.marketing.local",
+                }
+            )
+            .Build();
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddHeadlessEmails(static setup =>
+        {
+            setup.UseMailkit();
+            setup.AddNamed("marketing", static i => i.UseMailkit());
+        });
+
+        using var provider = services.BuildServiceProvider();
+        var monitor = provider.GetRequiredService<IOptionsMonitor<MailkitSmtpOptions>>();
+
+        var defaultOptions = monitor.CurrentValue;
+        defaultOptions.Server.Should().Be("smtp.default.local");
+        defaultOptions.Port.Should().Be(2525);
+        defaultOptions.MaxPoolSize.Should().Be(20);
+
+        var marketingOptions = monitor.Get("marketing");
+        marketingOptions.Server.Should().Be("smtp.marketing.local");
+        marketingOptions.Port.Should().Be(587);
+        marketingOptions.MaxPoolSize.Should().Be(10);
+
+        provider.GetRequiredService<IEmailSender>().Should().BeOfType<MailkitEmailSender>();
+        provider.GetRequiredKeyedService<IEmailSender>("marketing").Should().BeOfType<MailkitEmailSender>();
+    }
+
+    [Fact]
+    public void should_report_configuration_key_when_parameterless_default_mailkit_options_are_invalid()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal) { ["Headless:Emails:Mailkit:Port"] = "587" }
+            )
+            .Build();
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddHeadlessEmails(static setup => setup.UseMailkit());
+
+        using var provider = services.BuildServiceProvider();
+        var act = () => provider.GetRequiredService<IOptions<MailkitSmtpOptions>>().Value;
+
+        act.Should()
+            .Throw<OptionsValidationException>()
+            .Which.Failures.Should()
+            .Contain(static failure => failure.Contains("Headless:Emails:Mailkit:Server", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void should_report_configuration_key_when_parameterless_named_mailkit_options_are_invalid()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["Headless:Emails:Mailkit:Server"] = "smtp.default.local",
+                    ["Headless:Emails:Mailkit:marketing:Port"] = "2525",
+                }
+            )
+            .Build();
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddHeadlessEmails(static setup =>
+        {
+            setup.UseMailkit();
+            setup.AddNamed("marketing", static i => i.UseMailkit());
+        });
+
+        using var provider = services.BuildServiceProvider();
+        var act = () => provider.GetRequiredService<IOptionsMonitor<MailkitSmtpOptions>>().Get("marketing");
+
+        act.Should()
+            .Throw<OptionsValidationException>()
+            .Which.Failures.Should()
+            .Contain(static failure =>
+                failure.Contains("Headless:Emails:Mailkit:marketing:Server", StringComparison.Ordinal)
+            );
     }
 }

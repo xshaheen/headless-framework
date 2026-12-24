@@ -1,0 +1,52 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "DistributedLocks": {
+          "type": "object",
+          "properties": {
+            "SqlServer": {
+              "type": "object",
+              "description": "Configuration options for the SQL Server distributed-lock provider. Bound via the options pattern; validated on application startup by SqlServerDistributedLockOptionsValidator when registered through the SetupDistributedLocksSqlServer extension members.",
+              "properties": {
+                "CommandTimeout": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "ADO.NET command timeout applied to lock acquisition, release, and liveness-probe commands. Must be greater than TimeSpan.Zero and no greater than 10 minutes; validated on startup. Defaults to 30 seconds.",
+                  "default": "00:00:30"
+                },
+                "ConnectionProbeInterval": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "How often a monitored lock runs its liveness probe on the holding connection. The probe is the only signal for a silently-dead connection (a dropped network path, or a session killed on the server), which never raises StateChange, so this bounds how long such a loss goes unreported through LostToken. Must be greater than TimeSpan.Zero and no greater than 10 minutes; validated on startup. Defaults to 30 seconds.",
+                  "default": "00:00:30"
+                },
+                "ConnectionString": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "SQL Server connection string used to open dedicated connections for lock acquisition and the fencing sequence. Must not be null or empty; validated on startup."
+                },
+                "EnableFencing": {
+                  "type": "boolean",
+                  "description": "When true (the default), the provider creates and uses a SQL Server sequence object to stamp each exclusive acquisition with a strictly-increasing fencing token. Set to false to disable sequence creation and token issuance entirely — handles will carry no fencing token.",
+                  "default": true
+                },
+                "KeyPrefix": {
+                  "type": "string",
+                  "description": "Prefix prepended to every resource name before encoding. Allows multiple logical namespaces to coexist under the same SQL Server instance without colliding on sp_getapplock resources. Defaults to DistributedLockOptions.DefaultKeyPrefix. Must not be empty; validated on startup.",
+                  "default": "distributed-lock:"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

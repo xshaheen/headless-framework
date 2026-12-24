@@ -38,7 +38,7 @@ public readonly partial struct BoolPrimitive : global::System.IEquatable<BoolPri
     public Type GetUnderlyingPrimitiveType() => typeof(bool);
 
     /// <inheritdoc/>
-    public bool GetUnderlyingPrimitiveValue() => this;
+    public bool GetUnderlyingPrimitiveValue() => _valueOrThrow;
 
     private bool _valueOrThrow => _isInitialized ? _value : throw new InvalidPrimitiveValueException("The domain value has not been initialized", this);
 
@@ -169,7 +169,7 @@ public readonly partial struct BoolPrimitive : global::System.IEquatable<BoolPri
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static BoolPrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => bool.Parse(s);
+    public static BoolPrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => new(bool.Parse(s));
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -274,25 +274,25 @@ public readonly partial struct BoolPrimitive : global::System.IEquatable<BoolPri
 
     #endregion
 
-    #region Implicit Operators
+    #region Conversion Operators
 
-    /// <summary>Implicit conversion from <see cref = "bool"/> to <see cref = "BoolPrimitive"/></summary>
+    /// <summary>Explicit conversion from <see cref = "bool"/> to <see cref = "BoolPrimitive"/></summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator BoolPrimitive(bool value) => new(value);
+    public static explicit operator BoolPrimitive(bool value) => new(value);
 
-    /// <summary>Implicit conversion from <see cref = "bool"/> (nullable) to <see cref = "BoolPrimitive"/> (nullable)</summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator BoolPrimitive?(bool? value) => value is null ? null : new(value.Value);
-
-    /// <summary>Implicit conversion from <see cref = "BoolPrimitive"/> to <see cref = "bool"/></summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator bool(BoolPrimitive value) => (bool)value._valueOrThrow;
-
-    /// <summary>Implicit conversion from <see cref = "BoolPrimitive"/> (nullable) to <see cref = "bool"/> (nullable)</summary>
+    /// <summary>Explicit conversion from <see cref = "bool"/> (nullable) to <see cref = "BoolPrimitive"/> (nullable)</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator bool?(BoolPrimitive? value) => value is null ? null : (bool?)value.Value._valueOrThrow;
+    public static explicit operator BoolPrimitive?(bool? value) => value is null ? null : new(value.Value);
+
+    /// <summary>Explicit conversion from <see cref = "BoolPrimitive"/> to <see cref = "bool"/></summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static explicit operator bool(BoolPrimitive value) => (bool)value._valueOrThrow;
+
+    /// <summary>Explicit conversion from <see cref = "BoolPrimitive"/> (nullable) to <see cref = "bool"/> (nullable)</summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    [return: NotNullIfNotNull(nameof(value))]
+    public static explicit operator bool?(BoolPrimitive? value) => value is null ? null : (bool?)value.Value._valueOrThrow;
 
     #endregion
 

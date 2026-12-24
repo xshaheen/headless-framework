@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Dashboard;
 using Headless.Messaging;
 using Headless.Messaging.Dashboard;
 using Microsoft.AspNetCore.Builder;
@@ -16,11 +17,18 @@ namespace Tests.Forwarding;
 internal static class ForwardingHost
 {
     /// <summary>The key every node of a test deployment shares.</summary>
-    public static readonly string Key = new('k', MessagingForwardingOptions.MinimumKeyLength);
+    public static readonly string Key = new('k', DashboardForwardingOptions.MinimumKeyLength);
 
     // The test server's client resolves a relative request against this address, so a call signed here is signed for
     // the target the node receives.
     private static readonly Uri _TestServerAddress = new("http://localhost/");
+
+    /// <summary>
+    /// How long a node's forwarded read, lookup, and ping wait for a peer here. The wait is real time, and a loaded
+    /// machine can take longer than the product's 3 seconds to serve an in-process peer, which reads as a peer that did
+    /// not answer. No test relies on that wait running out: a test of a silent peer hangs it or fails it at once.
+    /// </summary>
+    public static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(20);
 
     /// <summary>
     /// Signs <paramref name="request"/> as a node holding <paramref name="key"/> (default <see cref="Key"/>) would, at
@@ -48,9 +56,10 @@ internal static class ForwardingHost
         TimeProvider time,
         RecordingOperatorLog log,
         CancellationToken cancellationToken,
-        Action<MessagingDashboardOptions>? options = null,
+        Action<DashboardForwardingOptions>? options = null,
         Action<IServiceCollection>? configure = null,
-        Action<MessagingSetupBuilder>? messaging = null
+        Action<MessagingSetupBuilder>? messaging = null,
+        Action<MessagingDashboardOptions>? moduleOptions = null
     )
     {
         return MessagingCommandHost.StartAsync(
@@ -61,11 +70,18 @@ internal static class ForwardingHost
             configure: services =>
             {
                 services.AddSingleton<INodeDiscoveryProvider>(discovery);
-                services.PostConfigure<MessagingDashboardOptions>(module =>
+                services.PostConfigure<HeadlessDashboardOptions>(dashboard =>
                 {
-                    module.Forwarding.Key = Key;
-                    options?.Invoke(module);
+                    dashboard.Forwarding.Key = Key;
+                    dashboard.Forwarding.ReadTimeout = ReadTimeout;
+                    options?.Invoke(dashboard.Forwarding);
                 });
+
+                if (moduleOptions is not null)
+                {
+                    services.PostConfigure(moduleOptions);
+                }
+
                 services
                     .AddHttpClient(ForwardingProtocol.ClientName)
                     .ConfigurePrimaryHttpMessageHandler(() => network.ForCaller(nodeName));

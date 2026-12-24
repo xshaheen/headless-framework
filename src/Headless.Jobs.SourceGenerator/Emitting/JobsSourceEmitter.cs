@@ -154,7 +154,26 @@ internal static class JobsSourceEmitter
             registration.Append(", TimeZoneId = ").Append(HandlerSource.Literal(job.TimeZone));
         }
 
+        if (job.Culture is not null)
+        {
+            registration.Append(", Culture = ").Append(HandlerSource.Literal(job.Culture));
+        }
+
+        if (job.UICulture is not null)
+        {
+            registration.Append(", UICulture = ").Append(HandlerSource.Literal(job.UICulture));
+        }
+
         registration.Append(_RecoveryKnobs(job));
+
+        if (job.TimeoutSeconds is { } timeoutSeconds)
+        {
+            registration.Append(
+                timeoutSeconds == 0
+                    ? ", ExecutionTimeout = TimeSpan.Zero"
+                    : $", ExecutionTimeout = TimeSpan.FromSeconds({timeoutSeconds.ToString(CultureInfo.InvariantCulture)})"
+            );
+        }
 
         // A factory, not the Type, so the runtime never constructs the policy through reflection.
         if (job.FailurePolicyTypeName is { } policyTypeName)

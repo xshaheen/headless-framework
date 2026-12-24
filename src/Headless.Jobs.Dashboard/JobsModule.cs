@@ -28,7 +28,8 @@ internal sealed class JobsModule
         IDashboardPayloadSource,
         IDashboardChangeSource,
         IDashboardCommandSource,
-        IDashboardOperationRunner
+        IDashboardOperationRunner,
+        IDashboardPeerAccess
 {
     private readonly JobsSources _sources;
     private readonly JobsCounts _counts;
@@ -41,14 +42,17 @@ internal sealed class JobsModule
     public JobsModule(
         IJobsDashboardReader reader,
         IJobsDashboardWriter writer,
+        IJobsHostScheduler scheduler,
         JobsChangePublisher publisher,
         JobsDashboardEventNotifier notifier,
         TimeProvider timeProvider,
-        JobsDashboardOptions options
+        JobsDashboardOptions options,
+        JobsForwarding? forwarding = null
     )
     {
         Argument.IsNotNull(reader);
         Argument.IsNotNull(writer);
+        Argument.IsNotNull(scheduler);
         Argument.IsNotNull(publisher);
         Argument.IsNotNull(notifier);
         Argument.IsNotNull(timeProvider);
@@ -57,8 +61,8 @@ internal sealed class JobsModule
         _sources = new JobsSources(Id, reader, timeProvider);
         _counts = new JobsCounts(reader);
         _changes = new JobsChangeSource(Id, reader, timeProvider, options.ChangePageSize, options.ChangeOverlapWindow);
-        _commands = new JobsCommands(Id, reader, writer, publisher, timeProvider);
-        _api = new JobsModuleApi(reader, notifier, timeProvider);
+        _commands = new JobsCommands(Id, reader, writer, scheduler, publisher, timeProvider, forwarding);
+        _api = new JobsModuleApi(reader, scheduler, notifier, timeProvider, forwarding);
         _create = new JobsCreateEndpoints(reader, writer, timeProvider);
         _traceLimit = options.TraceLimit;
         GroupIds = [_sources.SameCorrelationGroupId, _sources.ChainGroupId, _sources.CronJobGroupId];
@@ -167,7 +171,7 @@ internal sealed class JobsModule
     {
         Argument.IsNotNull(request);
 
-        return _commands.GetAllowedAsync(request.Targets, cancellationToken);
+        return _commands.GetAllowedAsync(request, cancellationToken);
     }
 
     public Task<DashboardCommandResult> ExecuteAsync(

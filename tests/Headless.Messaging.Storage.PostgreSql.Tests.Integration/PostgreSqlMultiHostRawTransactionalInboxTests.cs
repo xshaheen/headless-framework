@@ -10,7 +10,7 @@ namespace Tests;
 /// The raw storage's transactional inbox on a multi-host connection string: Npgsql reports no data source for the
 /// storage's unopened connection, so the attempt must still be recognized as running on the storage's own database.
 /// </summary>
-[Collection<PostgreSqlTestFixture>]
+[Collection<PostgreSqlInboxCollection>]
 public sealed class PostgreSqlMultiHostRawTransactionalInboxTests(PostgreSqlTestFixture fixture)
     : RawTransactionalInboxConformanceTests
 {

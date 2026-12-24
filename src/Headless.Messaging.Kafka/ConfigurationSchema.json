@@ -1,0 +1,66 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Messaging": {
+          "type": "object",
+          "properties": {
+            "Kafka": {
+              "type": "object",
+              "description": "Configuration options for the Apache Kafka messaging transport.",
+              "properties": {
+                "MainConfig": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "description": "Raw librdkafka configuration key/value pairs that are merged into the producer and consumer configuration before connecting. Topic-level parameters use the default.topic.config sub-key. See https://github.com/edenhill/librdkafka/blob/master/CONFIGURATION.md for the full parameter reference."
+                },
+                "MaxDeliveryCount": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "The most times one consumer hands a record to the core when the transport itself fails it: a CustomHeadersBuilder that throws, or a message callback that throws without settling the record. Once a record has failed this many times its offset is committed as a handled record's is, and a consume error naming the topic, partition, offset, and delivery count is logged; no handler runs. null redelivers without limit. Must be greater than 0 when set. Defaults to 10.",
+                  "default": 10
+                },
+                "RetriableErrorCodes": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  },
+                  "description": "The set of Kafka error codes that trigger a consume retry, expressed as the integer values of Confluent's Confluent.Kafka.ErrorCode enum. Exposing int instead of the native enum keeps configuring retries free of a compile-time Confluent.Kafka dependency. The defaults include transient errors such as leader elections, rebalances, and network timeouts. See https://docs.confluent.io/platform/current/clients/librdkafka/html/rdkafkacpp_8h.html#a4c6b7af48c215724c323c60ea4080dbf for the enum members and their numeric codes."
+                },
+                "Servers": {
+                  "type": "string",
+                  "description": "The bootstrap.servers value — a comma-separated list of broker host or host:port addresses used to establish the initial connection to the cluster."
+                },
+                "TopicOptions": {
+                  "type": "object",
+                  "description": "The partitions and replication of the topics resources provision creates, and of the topics a subscription added at run time creates. A topic that already exists keeps its own.",
+                  "properties": {
+                    "NumPartitions": {
+                      "type": "integer",
+                      "description": "The number of partitions of a created topic. -1 (default) delegates the decision to the broker's configured default.",
+                      "default": -1
+                    },
+                    "ReplicationFactor": {
+                      "type": "integer",
+                      "description": "The replication factor of a created topic. -1 (default) delegates the decision to the broker's configured default.",
+                      "default": -1
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

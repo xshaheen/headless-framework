@@ -102,6 +102,26 @@ public abstract partial class DataStorageTestsBase
         }
     }
 
+    [Fact]
+    public async Task should_not_block_a_keyed_row_behind_an_earlier_row_of_another_version()
+    {
+        // given: two messaging versions sharing one table, with an unfinished row of the same consumer and key in v1
+        var (storage, options) = CreateSchedulingTestStorage(TimeProvider);
+        var consumer = _SequenceConsumer();
+        options.Version = "v1";
+        _ = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyA);
+
+        // when: a row arrives for the same consumer and key under v2, and another arrives under v1
+        options.Version = "v2";
+        var otherVersion = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyA);
+        options.Version = "v1";
+        var sameVersionLater = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyA);
+
+        // then: v2 is unaffected by v1's row, while v1 remains serialized behind its own earlier row
+        (await storage.GetSequenceBlockAsync(otherVersion, AbortToken)).Should().BeNull();
+        (await storage.GetSequenceBlockAsync(sameVersionLater, AbortToken)).Should().NotBeNull();
+    }
+
     private async Task<string> _GetPersistedVersionAsync(IDataStorage storage, MessageType type, string name)
     {
         var page = await storage

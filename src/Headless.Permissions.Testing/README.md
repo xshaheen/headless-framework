@@ -1,10 +1,10 @@
 # Headless.Permissions.Testing
 
-Test-only doubles that bypass all permission and authorization checks.
+Test-only helpers for permissions: doubles that bypass all permission and authorization checks, an assertion that every endpoint declares a permission, and bulk seeding of real grants.
 
 ## Why use this package
 
-Integration tests often need to exercise endpoints without wiring up real grants. This package supplies always-allow replacements for `IPermissionManager` and `IAuthorizationService`, kept out of `Headless.Permissions` so the production surface never ships an authorization bypass.
+Integration tests often need to exercise endpoints without wiring up real grants. This package supplies always-allow replacements for `IPermissionManager` and `IAuthorizationService`, kept out of `Headless.Permissions` so the production surface never ships an authorization bypass. Its endpoint inventory assertion fails a test when an endpoint ships with no permission, no `[AllowAnonymous]`, and no `[ExemptFromPermissions]`. For tests that do exercise real grants, it seeds a role's permissions through your `DbContext` in one statement instead of one row at a time.
 
 ## Install
 

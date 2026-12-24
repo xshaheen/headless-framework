@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Context;
-using Headless.UnitOfWork;
 
 namespace Headless.Permissions;
 
@@ -11,9 +10,9 @@ namespace Headless.Permissions;
 /// An explicit <c>Prohibited</c> result from any provider overrides grants from all others.
 /// </summary>
 /// <remarks>
-/// New members arrive as default interface members. <see cref="SetEnlistedAsync" /> defaults to throwing
-/// <see cref="NotSupportedException" />, so <c>unit.Permissions</c> refuses a provider that cannot write inside a unit of
-/// work; <see cref="StorePermissionGrantProvider" /> implements it.
+/// The write and delete members are required, because <see cref="IPermissionManager"/> routes every one of them to the
+/// provider that owns the name. A provider whose writes can run inside a unit of work also implements
+/// <see cref="IEnlistablePermissionGrantProvider"/>.
 /// </remarks>
 public interface IPermissionGrantProvider
 {
@@ -60,29 +59,52 @@ public interface IPermissionGrantProvider
     );
 
     /// <summary>
-    /// Grants or explicitly prohibits <paramref name="permissions"/> for the provider target inside
-    /// <paramref name="unitOfWork" />'s transaction.
+    /// Removes the grant or prohibition stored for each of <paramref name="permissionNames"/> under
+    /// <paramref name="providerKey"/>. A name may belong to a permission the application no longer defines.
     /// </summary>
-    /// <param name="unitOfWork">The unit whose transaction holds the writes.</param>
-    /// <param name="permissions">The permissions to write.</param>
-    /// <param name="providerKey">The provider target.</param>
-    /// <param name="isGranted"><see langword="true" /> to grant; <see langword="false" /> to prohibit.</param>
+    /// <param name="permissionNames">The permission names to remove.</param>
+    /// <param name="providerKey">The provider target, for example a role name.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
-    /// <exception cref="InvalidOperationException">The unit cannot host the writes.</exception>
-    /// <exception cref="NotSupportedException">This provider cannot write inside a unit of work.</exception>
-    Task SetEnlistedAsync(
-        IUnitOfWork unitOfWork,
-        IReadOnlyCollection<PermissionDefinition> permissions,
+    /// <returns>The names whose records were removed; empty when the target stored none of them.</returns>
+    Task<IReadOnlyList<string>> UnsetAsync(
+        IReadOnlyCollection<string> permissionNames,
         string providerKey,
-        bool isGranted,
         CancellationToken cancellationToken
-    )
-    {
-        throw new NotSupportedException(
-            $"The permission grant provider '{Name}' cannot write inside a unit of work. Write through the injected "
-                + "IPermissionManager, or implement SetEnlistedAsync."
-        );
-    }
+    );
+
+    /// <summary>Deletes every grant and prohibition this provider stores under <paramref name="providerKey"/>.</summary>
+    /// <param name="providerKey">The provider target, for example a role name.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>The names whose records were deleted; empty when the target stored none.</returns>
+    Task<IReadOnlyList<string>> DeleteAllAsync(string providerKey, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Deletes every grant and prohibition this provider stores under each of <paramref name="providerKeys"/> as one
+    /// operation.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="IPermissionManager"/> announces the deleted names this returns. A call that deletes some keys and then
+    /// throws leaves those deletes unannounced, so a peer keeps serving the grants it cached.
+    /// </remarks>
+    /// <param name="providerKeys">The provider targets.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>The deleted names per provider key; a key that stored nothing is absent.</returns>
+    Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteAllAsync(
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Deletes every grant and prohibition this provider stores under a key that starts with
+    /// <paramref name="providerKeyPrefix"/>, matched literally and ordinally.
+    /// </summary>
+    /// <param name="providerKeyPrefix">The literal prefix.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>The deleted names per provider key; empty when no key matched.</returns>
+    Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixAsync(
+        string providerKeyPrefix,
+        CancellationToken cancellationToken
+    );
 
     /// <summary>
     /// Reads the grants this provider stores for <paramref name="permissions"/> under <paramref name="providerKey"/>,

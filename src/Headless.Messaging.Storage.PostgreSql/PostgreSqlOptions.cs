@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 using Headless.Messaging.Persistence;
 using Headless.Sql.PostgreSql;
 using Npgsql;
@@ -13,8 +14,16 @@ namespace Headless.Messaging.Storage.PostgreSql;
 /// <see cref="Headless.Messaging.MessagingStorageOptions"/>.
 /// </summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true, ExclusionPaths = [nameof(DataSource)])]
 public sealed class PostgreSqlOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for PostgreSQL messaging storage options
+    /// (<c>Headless:Messaging:Storage:PostgreSql</c>). Default registrations bind this section; named outboxes bind
+    /// <c>Headless:Messaging:Storage:PostgreSql:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Messaging:Storage:PostgreSql";
+
     /// <summary>
     /// Gets or sets the database's connection string that will be used to store database entities.
     /// </summary>

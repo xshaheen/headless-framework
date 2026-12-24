@@ -23,6 +23,7 @@ public abstract class TusS3BucketProvisionerTestsBase(IS3TestBackend backend) : 
 
     private TusS3BucketProvisioner _CreateProvisioner() => new(_S3, _options, LoggerFactory);
 
+    [Fact]
     public virtual async Task should_create_missing_bucket_when_provisioning()
     {
         // given
@@ -33,11 +34,10 @@ public abstract class TusS3BucketProvisionerTestsBase(IS3TestBackend backend) : 
         await provisioner.ProvisionAsync(AbortToken);
 
         // then
-        (await _BucketExistsAsync())
-            .Should()
-            .BeTrue();
+        (await _BucketExistsAsync()).Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_fail_verification_when_bucket_is_missing()
     {
         // given
@@ -52,6 +52,7 @@ public abstract class TusS3BucketProvisionerTestsBase(IS3TestBackend backend) : 
             .WithMessage($"*'{_options.Bucket}'*resources provision -k S3Bucket*");
     }
 
+    [Fact]
     public virtual async Task should_verify_existing_bucket_with_one_request()
     {
         // given
@@ -66,6 +67,7 @@ public abstract class TusS3BucketProvisionerTestsBase(IS3TestBackend backend) : 
         _client.Gate.TotalRequests.Should().Be(1, "verification is the start-up check and must stay one cheap read");
     }
 
+    [Fact]
     public virtual async Task should_report_bucket_state_in_status()
     {
         // given
@@ -83,6 +85,7 @@ public abstract class TusS3BucketProvisionerTestsBase(IS3TestBackend backend) : 
         after.Should().Contain(new KeyValuePair<string, string>("prefix", "uploads/"));
     }
 
+    [Fact]
     public virtual async Task should_purge_store_objects_and_keep_foreign_keys()
     {
         // given - one in-progress upload, one completed upload, and objects the store does not own
@@ -92,6 +95,8 @@ public abstract class TusS3BucketProvisionerTestsBase(IS3TestBackend backend) : 
         await _PutAsync(_Prefix + ".tus/in-progress/seg/0-abc");
         await _PutAsync(_Prefix + ".tus-completed/done");
         await _PutAsync(_Prefix + "done");
+        await _PutAsync(_Prefix + ".tus-expiring/29990101000000/done");
+        await _PutAsync(_Prefix + ".tus-expiring/29990101000000/.tenants/acme/theirs");
         await _PutAsync(_Prefix + "foreign");
         await _PutAsync("other/kept");
 
@@ -99,11 +104,10 @@ public abstract class TusS3BucketProvisionerTestsBase(IS3TestBackend backend) : 
         await provisioner.PurgeAsync(AbortToken);
 
         // then
-        (await _KeysAsync())
-            .Should()
-            .BeEquivalentTo(_Prefix + "foreign", "other/kept");
+        (await _KeysAsync()).Should().BeEquivalentTo(_Prefix + "foreign", "other/kept");
     }
 
+    [Fact]
     public virtual async Task should_purge_nothing_when_bucket_is_missing()
     {
         // given
@@ -117,6 +121,7 @@ public abstract class TusS3BucketProvisionerTestsBase(IS3TestBackend backend) : 
         (await _BucketExistsAsync()).Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_delete_bucket_when_it_holds_only_store_objects()
     {
         // given
@@ -131,11 +136,10 @@ public abstract class TusS3BucketProvisionerTestsBase(IS3TestBackend backend) : 
         await provisioner.DeleteAsync(AbortToken);
 
         // then
-        (await _BucketExistsAsync())
-            .Should()
-            .BeFalse();
+        (await _BucketExistsAsync()).Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_keep_bucket_holding_foreign_keys_when_deleting()
     {
         // given
@@ -148,9 +152,7 @@ public abstract class TusS3BucketProvisionerTestsBase(IS3TestBackend backend) : 
         await provisioner.DeleteAsync(AbortToken);
 
         // then
-        (await _BucketExistsAsync())
-            .Should()
-            .BeTrue();
+        (await _BucketExistsAsync()).Should().BeTrue();
         (await _KeysAsync()).Should().Equal("other/kept");
     }
 

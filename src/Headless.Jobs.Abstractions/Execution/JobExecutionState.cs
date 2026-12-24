@@ -59,6 +59,107 @@ public class JobExecutionState
     /// </summary>
     public Guid? ParentId { get; set; }
 
+    /// <summary>
+    /// Identifier of the workflow instance this row belongs to, or <see langword="null"/> when the row is not part of a
+    /// workflow. Carried into execution so terminal writes release the workflow's completion row and cancellation
+    /// settlement covers workflow members.
+    /// </summary>
+    public Guid? WorkflowId { get; set; }
+
+    /// <summary>
+    /// When <see langword="true"/>, the store write refuses to commit if <c>CancelRequested</c> is set on the row,
+    /// leaving the lease active so the caller can settle the row <c>Cancelled</c> under the same generation fence.
+    /// Used by exhaustion and non-terminal release writes on workflow/fan-out members and by fatal failure writes on
+    /// any time job.
+    /// </summary>
+    public bool RequireNotCancelRequested { get; set; }
+
+    /// <summary>
+    /// When <see langword="true"/>, the store refreshes <see cref="TimeJobEntity{TTicker}.AttemptStartedAt"/> to the
+    /// store clock on an already-<see cref="JobStatus.InProgress"/> row so an in-process retry starts a fresh undo
+    /// attempt timeout window without re-entering the initial start guard.
+    /// </summary>
+    public bool ResetAttemptStartedAt { get; set; }
+
+    /// <summary>
+    /// Identifier of the join this row is a fan-out branch of, or <see langword="null"/> when it is not a branch. A
+    /// branch's terminal write is followed by a release of its join.
+    /// </summary>
+    public Guid? JoinId { get; set; }
+
+    /// <summary>
+    /// The join policy when this row is the join of a fan-out, or <see langword="null"/> otherwise. The executor reads
+    /// the branch outcomes before it invokes a join.
+    /// </summary>
+    public JoinPolicy? JoinPolicy { get; set; }
+
+    /// <summary>Optional display label of this workflow step, carried from <see cref="TimeJobEntity{TTicker}.StepName"/>.</summary>
+    public string? StepName { get; set; }
+
+    /// <summary>Bound output key name of this workflow step, carried from <see cref="TimeJobEntity{TTicker}.ResultName"/>.</summary>
+    public string? ResultName { get; set; }
+
+    /// <summary>Bound output key version of this workflow step, carried from <see cref="TimeJobEntity{TTicker}.ResultVersion"/>.</summary>
+    public string? ResultVersion { get; set; }
+
+    /// <summary>
+    /// Declared decision path name when this row is the root of a decision path, carried from
+    /// <see cref="TimeJobEntity{TTicker}.DecisionPath"/>.
+    /// </summary>
+    public string? DecisionPath { get; set; }
+
+    /// <summary>
+    /// Frozen declared decision path names when this row is a decider step, carried from
+    /// <see cref="TimeJobEntity{TTicker}.DeclaredDecisionPaths"/>.
+    /// </summary>
+    public string[]? DeclaredDecisionPaths { get; set; }
+
+    /// <summary>
+    /// Selected decision path recorded by this decider attempt and persisted atomically only on a fresh fenced
+    /// <see cref="JobStatus.Succeeded"/> or <see cref="JobStatus.DueDone"/> transition.
+    /// </summary>
+    public string? SelectedDecisionPath { get; set; }
+
+    /// <summary>
+    /// Hint carried from the frozen workflow graph indicating whether this step has a direct durable wait child.
+    /// <see langword="false"/> lets wait-free steps skip the relational wait-arming probe; <see langword="null"/>
+    /// preserves the fallback probe when a caller constructs state without hydrating the hint.
+    /// </summary>
+    public bool? HasDirectWaitChild { get; set; }
+
+    /// <summary>
+    /// <see langword="true"/> when this forward workflow step has a static <c>CompensateWith</c> descriptor that must
+    /// be durably armed immediately before handler invocation.
+    /// </summary>
+    public bool HasStaticCompensation { get; set; }
+
+    /// <summary>
+    /// Identifier of the forward workflow step this row compensates when executing a materialized undo job, or
+    /// <see langword="null"/> for forward steps and ordinary jobs.
+    /// </summary>
+    public Guid? CompensationForStepId { get; set; }
+
+    /// <summary>
+    /// Per-step descriptor ordinal when executing a materialized undo job, or <see langword="null"/> otherwise.
+    /// </summary>
+    public int? CompensationOrdinal { get; set; }
+
+    /// <summary>
+    /// Frozen per-attempt timeout in <see cref="TimeSpan.Ticks"/> when executing a materialized undo job, or
+    /// <see langword="null"/> otherwise.
+    /// </summary>
+    public long? CompensationAttemptTimeoutTicks { get; set; }
+
+    /// <summary><see langword="true"/> when this execution state represents a materialized workflow undo job.</summary>
+    public bool IsCompensationJob => CompensationForStepId is not null;
+
+    /// <summary>
+    /// Buffered step output produced by this attempt and persisted atomically only on a fresh fenced
+    /// <see cref="JobStatus.Succeeded"/> or <see cref="JobStatus.DueDone"/> transition. Never persisted on any other
+    /// status or on a replayed settlement.
+    /// </summary>
+    public JobPendingStepResult? PendingStepResult { get; set; }
+
     /// <summary>Whether this row is a time job or a cron occurrence.</summary>
     public JobType Type { get; set; }
 
@@ -74,6 +175,18 @@ public class JobExecutionState
     /// silently drops the tenant.
     /// </summary>
     public string? TenantId { get; set; }
+
+    /// <summary>
+    /// Formatting culture tag restored around every execution attempt; <see langword="null"/> leaves host default
+    /// unchanged. Must be carried by every entity-to-state projection.
+    /// </summary>
+    public string? Culture { get; set; }
+
+    /// <summary>
+    /// UI culture tag restored around every execution attempt; <see langword="null"/> leaves host default unchanged.
+    /// Must be carried by every entity-to-state projection.
+    /// </summary>
+    public string? UICulture { get; set; }
 
     /// <summary>Current lifecycle status of the job row.</summary>
     public JobStatus Status { get; set; }
@@ -135,6 +248,13 @@ public class JobExecutionState
     /// <see langword="null" /> while the run owns it.
     /// </summary>
     internal JobsLeaseLossReason? LeaseLossReason { get; private set; }
+
+    /// <summary>
+    /// Transient runtime flag indicating this run and its leased untimed descendants were settled
+    /// <see cref="JobStatus.Cancelled"/> because the owning workflow's deadline elapsed before execution started.
+    /// Prevents parent-terminal child dispatch and timed-child release from running past the deadline.
+    /// </summary>
+    internal bool SettledByWorkflowDeadline { get; set; }
 
     /// <summary>
     /// Flags the run as lease-lost and keeps the first reason. The renewal loop and the membership callback can race to
@@ -240,6 +360,7 @@ public class JobExecutionState
     public JobExecutionState ResetUpdateProps()
     {
         PropertiesToUpdate.Clear();
+        PendingStepResult = null;
         return this;
     }
 }

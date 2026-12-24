@@ -17,6 +17,8 @@ public sealed class PublishOptionsBuilder
     private string? _causationId;
     private string? _messageId;
     private string? _tenantId;
+    private string? _culture;
+    private string? _uiCulture;
     private TimeSpan? _delay;
     private DateTimeOffset? _scheduledAt;
     private TimeSpan? _deliverWithin;
@@ -76,6 +78,18 @@ public sealed class PublishOptionsBuilder
         return this;
     }
 
+    /// <summary>
+    /// Sets explicit culture overrides for this message; passing <see langword="null"/> for both removes the override.
+    /// When <paramref name="culture"/> is set and <paramref name="uiCulture"/> is <see langword="null"/>, both
+    /// formatting and UI culture use <paramref name="culture"/>.
+    /// </summary>
+    public PublishOptionsBuilder WithCulture(string? culture, string? uiCulture = null)
+    {
+        _culture = culture;
+        _uiCulture = uiCulture;
+        return this;
+    }
+
     /// <summary>Sets a delivery delay; null removes it. The publisher validates that supplied delays are positive.</summary>
     public PublishOptionsBuilder WithDelay(TimeSpan? delay)
     {
@@ -112,6 +126,8 @@ public sealed class PublishOptionsBuilder
             CausationId = _causationId,
             MessageId = _messageId,
             TenantId = _tenantId,
+            Culture = _culture,
+            UICulture = _uiCulture,
             Delay = _delay,
             ScheduledAt = _scheduledAt,
             DeliverWithin = _deliverWithin,

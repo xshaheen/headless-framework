@@ -114,16 +114,23 @@ public sealed class HeadlessBlobsTenancyBuilder
             return inner;
         }
 
+        var naming = store is null
+            ? provider.GetService<BlobNamingNormalizerRegistration>()
+            : provider.GetKeyedService<BlobNamingNormalizerRegistration>(store);
         var scope = new TenantBlobScope(
             options.Strategy,
             options.ContainerPrefix,
             provider.GetRequiredService<ICurrentTenant>(),
-            (inner as IBlobNamingNormalizerSource)?.NamingNormalizer
+            naming?.Normalizer
         );
 
-        return inner is IPresignedUrlBlobStorage
-            ? new TenantScopedPresignedBlobStorage(inner, scope)
-            : new TenantScopedBlobStorage(inner, scope);
+        return (inner is IPresignedUrlBlobStorage, inner is IPublicUrlBlobStorage) switch
+        {
+            (true, true) => new TenantScopedPresignedPublicUrlBlobStorage(inner, scope),
+            (true, false) => new TenantScopedPresignedBlobStorage(inner, scope),
+            (false, true) => new TenantScopedPublicUrlBlobStorage(inner, scope),
+            (false, false) => new TenantScopedBlobStorage(inner, scope),
+        };
     }
 }
 

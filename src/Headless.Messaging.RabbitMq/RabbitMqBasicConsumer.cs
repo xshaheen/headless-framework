@@ -402,6 +402,7 @@ internal sealed class RabbitMqBasicConsumer(
         }
 
         TransportMetrics.RecordSettlementFailure(
+            serviceProvider,
             "rabbitmq",
             TransportMetrics.OperationAck,
             TransportMetrics.ErrorTypeChannelClosed

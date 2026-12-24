@@ -81,7 +81,7 @@ public sealed class HeadlessEmailsSetupBuilder
         {
             throw new InvalidOperationException(
                 $"Named email sender '{name}' requires exactly one provider. "
-                    + "Call one of `UseAzure`, `UseAwsSes`, `UseMailkit`, `UseDevelopment`, or `UseNoop`."
+                    + "Call one of `UseAzure`, `UseAwsSes`, `UseMailkit`, `UseResend`, `UseDevelopment`, or `UseNoop`."
             );
         }
 

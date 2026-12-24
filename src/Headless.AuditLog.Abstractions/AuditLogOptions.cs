@@ -19,15 +19,21 @@ public sealed class AuditLogOptions
     public bool AuditByDefault { get; set; }
 
     /// <summary>
-    /// Global default strategy for properties configured as sensitive on the Entity Framework model.
+    /// Strategy for <see cref="SensitiveDataKeys"/> and the default for sensitive Entity Framework properties.
     /// Default: <see cref="SensitiveDataStrategy.Redact"/>.
     /// </summary>
     public SensitiveDataStrategy SensitiveDataStrategy { get; set; } = SensitiveDataStrategy.Redact;
 
     /// <summary>
+    /// JSON property names to protect in <see cref="AuditLogWriteRequest.Data"/> at any depth, including inside
+    /// arrays. Matches whole names ignoring case. Empty by default, leaving explicit payloads unchanged.
+    /// </summary>
+    public HashSet<string> SensitiveDataKeys { get; } = [with(StringComparer.OrdinalIgnoreCase)];
+
+    /// <summary>
     /// Called when the effective strategy is <see cref="SensitiveDataStrategy.Transform"/>.
     /// Must be a pure, synchronous function (mask, hash, truncate — no I/O).
-    /// Runs inside the SaveChanges hot path.
+    /// Runs during change capture or before an explicit write. A failure aborts the explicit write.
     /// </summary>
     public Func<SensitiveValueContext, object?>? SensitiveValueTransformer { get; set; }
 

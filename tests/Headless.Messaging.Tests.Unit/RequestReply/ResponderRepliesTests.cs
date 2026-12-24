@@ -3,6 +3,7 @@
 using Headless.Messaging;
 using Headless.Messaging.RequestReply;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -75,7 +76,7 @@ public sealed class ResponderRepliesTests : TestBase
     public async Task should_send_a_response_not_sent_fault_when_the_response_cannot_be_serialized()
     {
         // given — a serializer that fails on the response body
-        var log = new List<(LogLevel Level, EventId EventId, string Message)>();
+        using var log = new RecordingLoggerProvider();
         var serializer = Substitute.For<IMessageSerializer>();
         serializer
             .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
@@ -83,7 +84,7 @@ public sealed class ResponderRepliesTests : TestBase
         await using var host = ResponderExecutorHost.Create(configureServices: services =>
         {
             services.AddSingleton(serializer);
-            services.AddLogging(logging => logging.AddProvider(new CapturingLoggerProvider(log)));
+            services.AddLogging(logging => logging.AddProvider(log));
         });
         var request = host.Request(TimeSpan.FromSeconds(30)).Origin;
 
@@ -96,7 +97,7 @@ public sealed class ResponderRepliesTests : TestBase
         // then — the consumed message is not at risk, and the caller learns the work ran instead of timing out
         await act.Should().NotThrowAsync();
         _SingleFault(host).Code.Should().Be(RequestFaultCodes.ResponseNotSent);
-        log.Should().Contain(entry => entry.EventId.Id == 117 && entry.Level == LogLevel.Warning);
+        log.Entries.Should().Contain(entry => entry.EventId.Id == 117 && entry.Level == LogLevel.Warning);
     }
 
     [Fact]
@@ -120,9 +121,9 @@ public sealed class ResponderRepliesTests : TestBase
     public async Task should_not_send_a_fault_after_a_response_whose_reply_address_was_refused()
     {
         // given — a reply address outside the reply namespace, which a fault would be refused for too
-        var log = new List<(LogLevel Level, EventId EventId, string Message)>();
+        using var log = new RecordingLoggerProvider();
         await using var host = ResponderExecutorHost.Create(configureServices: services =>
-            services.AddLogging(logging => logging.AddProvider(new CapturingLoggerProvider(log)))
+            services.AddLogging(logging => logging.AddProvider(log))
         );
         var request = host.Request(TimeSpan.FromSeconds(30)).Origin;
         request.Headers[Headers.ReplyTo] = "orders.placed";
@@ -133,7 +134,7 @@ public sealed class ResponderRepliesTests : TestBase
 
         // then — refused once, for the response alone
         host.Replies.Sent.Should().BeEmpty();
-        log.Where(entry => entry.EventId.Id == 112).Should().ContainSingle();
+        log.Entries.Where(entry => entry.EventId.Id == 112).Should().ContainSingle();
     }
 
     [Fact]

@@ -13,11 +13,11 @@ public sealed class RabbitMqTransportConnectivityTests : TransportConnectivityTe
 {
     private readonly FixedPortRabbitMqFixture _broker = new();
 
-    [Fact]
-    public override Task should_report_the_broker_unreachable_while_it_is_down_and_reachable_once_it_is_back()
-    {
-        return base.should_report_the_broker_unreachable_while_it_is_down_and_reachable_once_it_is_back();
-    }
+    // This transport's consumer does not reconnect on its own: each rebuild by the check is one more attempt to reach
+    // the broker, so the reported state follows the broker at the check's pace, and at the 30-second cadence the
+    // suite spent most of its 95 seconds between attempts. The Kafka, Amazon, and Redis suites hold the shared check
+    // to that cadence.
+    protected override TimeSpan? TransportCheckInterval => TimeSpan.FromSeconds(1);
 
     protected override ValueTask StartBrokerAsync(CancellationToken cancellationToken)
     {
@@ -51,7 +51,11 @@ public sealed class RabbitMqTransportConnectivityTests : TransportConnectivityTe
     }
 }
 
-[CollectionDefinition("RabbitMqConnectivity", DisableParallelization = true)]
+/// <summary>
+/// The outage suite. Its test stops and starts a RabbitMQ broker it started for itself, so nothing it does reaches the
+/// broker the <see cref="RabbitMqFixture"/> collections share, and it runs beside them.
+/// </summary>
+[CollectionDefinition("RabbitMqConnectivity")]
 public sealed class RabbitMqConnectivityCollection;
 
 /// <summary>

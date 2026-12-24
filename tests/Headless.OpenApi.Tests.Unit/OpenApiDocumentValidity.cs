@@ -81,8 +81,10 @@ internal static class OpenApiDocumentValidity
 
     private static IEnumerable<string> _UnknownSecuritySchemes(JsonNode document)
     {
-        var schemes =
-            document["components"]?["securitySchemes"]?.AsObject().Select(x => x.Key).ToHashSet(StringComparer.Ordinal)
+        var schemes = document["components"]
+            ?["securitySchemes"]?.AsObject()
+            .Select(x => x.Key)
+            .ToHashSet(StringComparer.Ordinal)
             ?? [];
         var requirements = _Operations(document)
             .SelectMany(operation => operation.Operation["security"]?.AsArray() ?? [])

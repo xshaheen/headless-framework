@@ -19,7 +19,7 @@ namespace Billing.Money.Converters;
 /// <summary>ValueConverter for <see cref = "Amount"/></summary>
 public sealed class AmountValueConverter : global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<Amount, decimal>
 {
-    public AmountValueConverter() : base(v => v, v => v) { }
+    public AmountValueConverter() : base(v => (decimal)v, v => (Amount)v) { }
 
-    public AmountValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => v, v => v, mappingHints) { }
+    public AmountValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => (decimal)v, v => (Amount)v, mappingHints) { }
 }

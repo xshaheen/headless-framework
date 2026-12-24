@@ -448,9 +448,8 @@ public static class DistributedLockExtensions
     )
     {
         var errors = await CompositeDistributedLeaseOperations
-            .CollectReverseAsync(
-                composite.Children,
-                child => provider.ReleaseAsync(child.Resource, child.LeaseId, cancellationToken)
+            .CollectReverseAsync(composite.Children, child =>
+                provider.ReleaseAsync(child.Resource, child.LeaseId, cancellationToken)
             )
             .ConfigureAwait(false);
 

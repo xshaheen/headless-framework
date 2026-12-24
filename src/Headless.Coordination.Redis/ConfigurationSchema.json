@@ -1,0 +1,35 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Coordination": {
+          "type": "object",
+          "properties": {
+            "Redis": {
+              "type": "object",
+              "description": "Options for the Redis coordination backing store.",
+              "properties": {
+                "RedisCleanupInterval": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "How often the background cleanup service scans for and deletes Redis keys belonging to node incarnations that have expired beyond RedisKnownNodeRetention. Must be positive.",
+                  "default": "00:05:00"
+                },
+                "RedisKnownNodeRetention": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "How long a node's Redis keys are retained after the node stops heartbeating. Keys older than this window are eligible for deletion by the cleanup service. Must be positive.",
+                  "default": "7.00:00:00"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

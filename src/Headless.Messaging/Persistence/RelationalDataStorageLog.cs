@@ -47,4 +47,17 @@ internal static partial class RelationalDataStorageLog
         Message = "Could not reconcile an ambiguous transactional inbox commit; recovery will treat the outcome as indeterminate."
     )]
     internal static partial void LogInboxCommitProbeFailed(this ILogger logger, Exception exception);
+
+    [LoggerMessage(
+        EventId = 135,
+        EventName = "ReceivedRowRefusalsUnread",
+        Level = LogLevel.Warning,
+        Message = "Could not read why {Count} received row(s) were refused by a bulk {Operation}; they are reported as held by another writer."
+    )]
+    internal static partial void LogReceivedRowRefusalsUnread(
+        this ILogger logger,
+        int count,
+        string operation,
+        Exception exception
+    );
 }

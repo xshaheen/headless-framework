@@ -16,8 +16,10 @@ namespace Headless.Jobs;
 /// </summary>
 internal sealed class JobsModuleApi(
     IJobsDashboardReader reader,
+    IJobsHostScheduler scheduler,
     JobsDashboardEventNotifier notifier,
-    TimeProvider timeProvider
+    TimeProvider timeProvider,
+    JobsForwarding? forwarding = null
 )
 {
     /// <summary>The most runs one list call returns.</summary>
@@ -38,8 +40,10 @@ internal sealed class JobsModuleApi(
     private const int _DefaultFires = 5;
 
     private readonly IJobsDashboardReader _reader = Argument.IsNotNull(reader);
+    private readonly IJobsHostScheduler _scheduler = Argument.IsNotNull(scheduler);
     private readonly TimeProvider _timeProvider = Argument.IsNotNull(timeProvider);
     private readonly JobsDashboardEventNotifier _notifier = Argument.IsNotNull(notifier);
+    private readonly JobsForwarding? _forwarding = forwarding;
 
     public void Map(DashboardModuleEndpoints endpoints)
     {
@@ -55,7 +59,13 @@ internal sealed class JobsModuleApi(
         routes.MapGet("/cron-preview", _Preview);
         routes.MapGet("/functions", _ListFunctionsAsync);
         routes.MapGet("/nodes", _ListNodesAsync);
+        routes.MapGet("/signals/unmatched", _ListUnmatchedSignalsAsync);
+        routes.MapGet("/workflows", _ListWorkflowsAsync);
+        routes.MapGet("/workflows/{workflowId}", _GetWorkflowAsync);
+        routes.MapGet("/workflows/{workflowId}/compensations", _ListWorkflowCompensationsAsync);
+        routes.MapGet("/workflows/{workflowId}/events", _ListWorkflowEventsAsync);
         routes.MapGet("/series/daily", _DailySeriesAsync);
+        JobsPeerEndpoints.Map(routes, _scheduler);
     }
 
     private Task<Results<JsonHttpResult<JobsRunList>, ValidationProblem>> _ListRunsAsync(
@@ -187,8 +197,19 @@ internal sealed class JobsModuleApi(
                 ? await _reader.GetChildIdsAsync(run.Id, cancellationToken).ConfigureAwait(false)
                 : [];
 
+        // A join shows where each branch of its group stands, which its own status cannot say while it waits.
+        IReadOnlyList<JobsJoinBranchView>? branches = null;
+        if (run.JoinPolicy is not null)
+        {
+            var group = await _reader.GetJoinBranchesAsync(run.Id, cancellationToken).ConfigureAwait(false);
+            branches =
+            [
+                .. group.Select(static branch => new JobsJoinBranchView(branch.Id, branch.Function, branch.Status)),
+            ];
+        }
+
         return TypedResults.Json(
-            new JobsRunDetail(JobsRunView.From(run), children),
+            new JobsRunDetail(JobsRunView.From(run), children, branches),
             JobsDashboardJsonContext.Default.JobsRunDetail
         );
     }
@@ -212,6 +233,356 @@ internal sealed class JobsModuleApi(
             new JobsAttemptList([.. attempts.OrderBy(static a => a.Number).Select(JobsAttemptView.From)]),
             JobsDashboardJsonContext.Default.JobsAttemptList
         );
+    }
+
+    private async Task<Results<JsonHttpResult<JobsUnmatchedSignalList>, ValidationProblem>> _ListUnmatchedSignalsAsync(
+        int? limit,
+        string? after,
+        CancellationToken cancellationToken
+    )
+    {
+        JobUnmatchedSignalCursor? cursor = null;
+        if (!string.IsNullOrEmpty(after))
+        {
+            if (!_TryDecodeUnmatchedCursor(after, out cursor))
+            {
+                return DashboardValidation.Problem(
+                    "after",
+                    DashboardValidation.InvalidRule,
+                    "after is not a valid unmatched-signal cursor; read the first page again."
+                );
+            }
+        }
+
+        var take = Math.Clamp(limit ?? _DefaultListLimit, 1, MaxListLimit);
+        var replies = await _reader
+            .GetUnmatchedSignalRepliesAsync(take + 1, cursor, cancellationToken)
+            .ConfigureAwait(false);
+
+        string? nextCursor = null;
+        IReadOnlyList<JobUnmatchedSignalReply> page = replies;
+        if (replies.Count > take)
+        {
+            page = [.. replies.Take(take)];
+            var last = page[^1];
+            nextCursor = _EncodeUnmatchedCursor(
+                new JobUnmatchedSignalCursor
+                {
+                    ReceivedAt = last.ReceivedAt,
+                    ScopeKey = JobContract.CanonicalScopeKey(last.TenantId),
+                    SignalName = last.SignalName,
+                    Occurrence = last.Occurrence,
+                }
+            );
+        }
+
+        return TypedResults.Json(
+            new JobsUnmatchedSignalList(
+                [.. page.Select(JobsUnmatchedSignalView.From)],
+                nextCursor,
+                _timeProvider.GetUtcNow()
+            ),
+            JobsDashboardJsonContext.Default.JobsUnmatchedSignalList
+        );
+    }
+
+    private async Task<Results<JsonHttpResult<JobsWorkflowList>, ValidationProblem>> _ListWorkflowsAsync(
+        string? status,
+        int? limit,
+        string? after,
+        CancellationToken cancellationToken
+    )
+    {
+        JobWorkflowStatus? parsedStatus = null;
+        if (!string.IsNullOrWhiteSpace(status))
+        {
+            if (!Enum.TryParse<JobWorkflowStatus>(status, ignoreCase: true, out var s) || !Enum.IsDefined(s))
+            {
+                return DashboardValidation.Problem(
+                    "status",
+                    DashboardValidation.InvalidRule,
+                    $"'{status}' is not a recognized workflow status."
+                );
+            }
+
+            parsedStatus = s;
+        }
+
+        JobsWorkflowCursor? cursor = null;
+        if (!string.IsNullOrEmpty(after))
+        {
+            if (!_TryDecodeWorkflowCursor(after, out cursor))
+            {
+                return DashboardValidation.Problem(
+                    "after",
+                    DashboardValidation.InvalidRule,
+                    "after is not a valid workflow cursor; read the first page again."
+                );
+            }
+        }
+
+        var take = Math.Clamp(limit ?? _DefaultListLimit, 1, MaxListLimit);
+        var items = await _reader
+            .ListWorkflowsAsync(parsedStatus, take + 1, cursor?.CreatedAt, cursor?.Id, cancellationToken)
+            .ConfigureAwait(false);
+
+        string? nextCursor = null;
+        IReadOnlyList<JobWorkflowListItem> page = items;
+        if (items.Count > take)
+        {
+            page = [.. items.Take(take)];
+            var last = page[^1];
+            nextCursor = _EncodeWorkflowCursor(new JobsWorkflowCursor(last.CreatedAt, last.Id));
+        }
+
+        int? count = null;
+        bool? countCapped = null;
+        if (cursor is null && parsedStatus is { } statusFilter)
+        {
+            var counted = await _reader
+                .CountWorkflowsByStatusAsync(statusFilter, JobRunCount.DefaultCap, cancellationToken)
+                .ConfigureAwait(false);
+            count = counted.Count;
+            countCapped = counted.Capped;
+        }
+
+        return TypedResults.Json(
+            new JobsWorkflowList(
+                [.. page.Select(JobsWorkflowListItemView.From)],
+                count,
+                countCapped,
+                nextCursor,
+                _timeProvider.GetUtcNow()
+            ),
+            JobsDashboardJsonContext.Default.JobsWorkflowList
+        );
+    }
+
+    private async Task<Results<JsonHttpResult<JobsWorkflowDetailView>, NotFound>> _GetWorkflowAsync(
+        string workflowId,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            !Guid.TryParse(workflowId, out var id)
+            || await _reader.GetWorkflowAsync(id, cancellationToken).ConfigureAwait(false) is not { } run
+        )
+        {
+            return TypedResults.NotFound();
+        }
+
+        return TypedResults.Json(
+            JobsWorkflowDetailView.From(run),
+            JobsDashboardJsonContext.Default.JobsWorkflowDetailView
+        );
+    }
+
+    private async Task<
+        Results<JsonHttpResult<JobsWorkflowCompensationList>, NotFound, ValidationProblem>
+    > _ListWorkflowCompensationsAsync(
+        string workflowId,
+        bool? failedOnly,
+        int? limit,
+        string? after,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            !Guid.TryParse(workflowId, out var id)
+            || await _reader.GetWorkflowStatusAsync(id, cancellationToken).ConfigureAwait(false) is null
+        )
+        {
+            return TypedResults.NotFound();
+        }
+
+        JobsWorkflowCompensationCursor? cursor = null;
+        if (!string.IsNullOrEmpty(after))
+        {
+            if (!_TryDecodeCompensationCursor(after, out cursor))
+            {
+                return DashboardValidation.Problem(
+                    "after",
+                    DashboardValidation.InvalidRule,
+                    "after is not a valid compensation cursor; read the first page again."
+                );
+            }
+        }
+
+        var take = Math.Clamp(limit ?? _DefaultListLimit, 1, MaxListLimit);
+        var items = await _reader
+            .GetWorkflowCompensationsAsync(
+                id,
+                failedOnly ?? false,
+                take + 1,
+                cursor?.StepId,
+                cursor?.Ordinal,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        string? nextCursor = null;
+        IReadOnlyList<JobWorkflowCompensationItem> page = items;
+        if (items.Count > take)
+        {
+            page = [.. items.Take(take)];
+            var last = page[^1];
+            nextCursor = _EncodeCompensationCursor(new JobsWorkflowCompensationCursor(last.StepId, last.Ordinal));
+        }
+
+        return TypedResults.Json(
+            new JobsWorkflowCompensationList(
+                [.. page.Select(JobsWorkflowCompensationView.From)],
+                nextCursor,
+                _timeProvider.GetUtcNow()
+            ),
+            JobsDashboardJsonContext.Default.JobsWorkflowCompensationList
+        );
+    }
+
+    private async Task<
+        Results<JsonHttpResult<JobsWorkflowEventList>, NotFound, ValidationProblem>
+    > _ListWorkflowEventsAsync(string workflowId, long? afterRevision, int? limit, CancellationToken cancellationToken)
+    {
+        if (!Guid.TryParse(workflowId, out var id))
+        {
+            return TypedResults.NotFound();
+        }
+
+        if (afterRevision is < 0)
+        {
+            return DashboardValidation.Problem(
+                "afterRevision",
+                DashboardValidation.InvalidRule,
+                "afterRevision must be non-negative."
+            );
+        }
+
+        var take = Math.Clamp(limit ?? _DefaultListLimit, 1, MaxListLimit);
+        var events = await _reader
+            .GetWorkflowEventsAsync(id, afterRevision, take + 1, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (events is null)
+        {
+            return TypedResults.NotFound();
+        }
+
+        var hasMore = events.Count > take;
+        IReadOnlyList<JobWorkflowEvent> page = hasMore ? [.. events.Take(take)] : events;
+        long? nextAfterRevision = hasMore && page.Count > 0 ? page[^1].Revision : null;
+
+        return TypedResults.Json(
+            new JobsWorkflowEventList(
+                [.. page.Select(JobsWorkflowEventView.From)],
+                nextAfterRevision,
+                hasMore,
+                _timeProvider.GetUtcNow()
+            ),
+            JobsDashboardJsonContext.Default.JobsWorkflowEventList
+        );
+    }
+
+    private static string _EncodeWorkflowCursor(JobsWorkflowCursor cursor)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(cursor, JobsDashboardJsonContext.Default.JobsWorkflowCursor);
+        return System.Buffers.Text.Base64Url.EncodeToString(bytes);
+    }
+
+    private static bool _TryDecodeWorkflowCursor(string token, out JobsWorkflowCursor? cursor)
+    {
+        cursor = null;
+        try
+        {
+            var bytes = System.Buffers.Text.Base64Url.DecodeFromChars(token);
+            var parsed = JsonSerializer.Deserialize(bytes, JobsDashboardJsonContext.Default.JobsWorkflowCursor);
+            if (parsed is null || parsed.Id == Guid.Empty)
+            {
+                return false;
+            }
+
+            cursor = parsed;
+            return true;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static string _EncodeCompensationCursor(JobsWorkflowCompensationCursor cursor)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(
+            cursor,
+            JobsDashboardJsonContext.Default.JobsWorkflowCompensationCursor
+        );
+        return System.Buffers.Text.Base64Url.EncodeToString(bytes);
+    }
+
+    private static bool _TryDecodeCompensationCursor(string token, out JobsWorkflowCompensationCursor? cursor)
+    {
+        cursor = null;
+        try
+        {
+            var bytes = System.Buffers.Text.Base64Url.DecodeFromChars(token);
+            var parsed = JsonSerializer.Deserialize(
+                bytes,
+                JobsDashboardJsonContext.Default.JobsWorkflowCompensationCursor
+            );
+            if (parsed is null || parsed.StepId == Guid.Empty || parsed.Ordinal < 0)
+            {
+                return false;
+            }
+
+            cursor = parsed;
+            return true;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static string _EncodeUnmatchedCursor(JobUnmatchedSignalCursor cursor)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(
+            cursor,
+            JobsDashboardJsonContext.Default.JobUnmatchedSignalCursor
+        );
+        return System.Buffers.Text.Base64Url.EncodeToString(bytes);
+    }
+
+    private static bool _TryDecodeUnmatchedCursor(string token, out JobUnmatchedSignalCursor? cursor)
+    {
+        cursor = null;
+        try
+        {
+            var bytes = System.Buffers.Text.Base64Url.DecodeFromChars(token);
+            var parsed = JsonSerializer.Deserialize(bytes, JobsDashboardJsonContext.Default.JobUnmatchedSignalCursor);
+            if (
+                parsed is null
+                || string.IsNullOrEmpty(parsed.ScopeKey)
+                || string.IsNullOrEmpty(parsed.SignalName)
+                || string.IsNullOrEmpty(parsed.Occurrence)
+            )
+            {
+                return false;
+            }
+
+            cursor = parsed;
+            return true;
+        }
+        catch (Exception ex) when (ex is FormatException or JsonException)
+        {
+            return false;
+        }
     }
 
     private async Task<JsonHttpResult<JobsCronJobList>> _ListCronJobsAsync(
@@ -354,7 +725,8 @@ internal sealed class JobsModuleApi(
                                     string.Equals(cronJob.Function, function.Name, StringComparison.Ordinal)
                                 )
                                 .Select(static cronJob => cronJob.Id),
-                        ]
+                        ],
+                        function.TimeoutMilliseconds
                     );
                 }),
             ]),
@@ -362,19 +734,29 @@ internal sealed class JobsModuleApi(
         );
     }
 
-    private async Task<JsonHttpResult<JobsNodeList>> _ListNodesAsync(CancellationToken cancellationToken)
+    private async Task<JsonHttpResult<JobsNodeList>> _ListNodesAsync(
+        HttpContext context,
+        CancellationToken cancellationToken
+    )
     {
         var nodes = await _reader.GetNodesAsync(cancellationToken).ConfigureAwait(false);
         var running = await _reader.CountRunningByOwnerAsync(cancellationToken).ConfigureAwait(false);
         var hostException = _notifier.LastHostException;
+        var localNodeId = _LocalNodeId(nodes);
 
-        return TypedResults.Json(
-            new JobsNodeList([
-                .. nodes.Select(node =>
+        var items = await Task.WhenAll(
+                nodes.Select(async node =>
                 {
                     var count = running.GetValueOrDefault(node.Owner);
                     // Only this host's exception is known here; a peer keeps its own in its own process.
                     var exception = node.IsLocal ? hostException : null;
+                    var (schedulerState, schedulerStateReason) = await _GetSchedulerStateAsync(
+                            node,
+                            localNodeId,
+                            context.User,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
 
                     return new JobsNodeView(
                         node.Identity,
@@ -387,12 +769,44 @@ internal sealed class JobsModuleApi(
                         count.Capped,
                         node.LastHeartbeatAt,
                         exception?.Message,
-                        exception?.At
+                        exception?.At,
+                        schedulerState,
+                        schedulerStateReason
                     );
-                }),
-            ]),
-            JobsDashboardJsonContext.Default.JobsNodeList
-        );
+                })
+            )
+            .ConfigureAwait(false);
+
+        return TypedResults.Json(new JobsNodeList(items), JobsDashboardJsonContext.Default.JobsNodeList);
+    }
+
+    private Task<(string State, string? Reason)> _GetSchedulerStateAsync(
+        JobsDashboardNode node,
+        string localNodeId,
+        System.Security.Claims.ClaimsPrincipal? user,
+        CancellationToken cancellationToken
+    )
+    {
+        if (node.IsLocal)
+        {
+            return Task.FromResult(JobsForwarding.LocalState(_scheduler));
+        }
+
+        if (_forwarding is null)
+        {
+            return Task.FromResult<(string, string?)>(
+                (JobsForwarding.UnknownState, JobsForwarding.ForwardingDisabledReason)
+            );
+        }
+
+        return _forwarding.GetPeerSchedulerStateAsync(node.Identity, localNodeId, user, cancellationToken);
+    }
+
+    private static string _LocalNodeId(IReadOnlyList<JobsDashboardNode> nodes)
+    {
+        var local = nodes.FirstOrDefault(static node => node.IsLocal);
+
+        return local is not null ? JobsForwarding.NodeIdOf(local.Identity) : string.Empty;
     }
 
     private DateTime _Now() => _timeProvider.GetUtcNow().UtcDateTime;

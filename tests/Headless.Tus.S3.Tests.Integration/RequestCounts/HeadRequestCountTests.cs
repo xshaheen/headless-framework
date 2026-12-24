@@ -24,17 +24,19 @@ public abstract class HeadRequestCountTestsBase(IS3TestBackend backend) : TestBa
     {
         await base.InitializeAsync();
         _options.Provider = _client.Provider;
+        await backend.EnsureBucketExistsAsync(AbortToken);
         await new TusS3BucketProvisioner(_client.S3, _options, LoggerFactory).ProvisionAsync(AbortToken);
         _host = await TusS3TestHost.StartAsync(_client, _options, LoggerFactory, timeProvider: null, AbortToken);
     }
 
     protected override async ValueTask DisposeAsyncCore()
     {
-        _host.Dispose();
+        (_host as IDisposable)?.Dispose();
         _client.Dispose();
         await base.DisposeAsyncCore();
     }
 
+    [Fact]
     public virtual async Task should_answer_head_on_an_incomplete_upload_with_one_request()
     {
         // given
@@ -54,6 +56,7 @@ public abstract class HeadRequestCountTestsBase(IS3TestBackend backend) : TestBa
         _client.Gate.Count(S3Operation.GetObject).Should().Be(1);
     }
 
+    [Fact]
     public virtual async Task should_answer_head_on_a_completed_upload_with_two_requests()
     {
         // given - a zero-length upload completes at creation
@@ -71,6 +74,7 @@ public abstract class HeadRequestCountTestsBase(IS3TestBackend backend) : TestBa
         _client.Gate.Count(S3Operation.GetObject).Should().Be(2);
     }
 
+    [Fact]
     public virtual async Task should_answer_head_on_an_upload_completed_by_a_patch_with_two_requests()
     {
         // given - an upload whose PATCH stored its last byte and assembled the finished object
@@ -92,6 +96,7 @@ public abstract class HeadRequestCountTestsBase(IS3TestBackend backend) : TestBa
         _client.Gate.Count(S3Operation.GetObject).Should().Be(2);
     }
 
+    [Fact]
     public virtual async Task should_create_an_upload_with_expiration_in_two_requests()
     {
         // given
@@ -106,6 +111,7 @@ public abstract class HeadRequestCountTestsBase(IS3TestBackend backend) : TestBa
         (await _host.Store.GetExpirationAsync(TusS3TestHost.FileIdOf(location), AbortToken)).Should().NotBeNull();
     }
 
+    [Fact]
     public virtual async Task should_read_the_state_again_in_a_new_request()
     {
         // given
@@ -132,75 +138,13 @@ public abstract class HeadRequestCountTestsBase(IS3TestBackend backend) : TestBa
     }
 }
 
-[Collection<TusS3MinioFixture>]
-public sealed class MinioHeadRequestCountTests(TusS3MinioFixture fixture) : HeadRequestCountTestsBase(fixture)
-{
-    [Fact]
-    public override Task should_answer_head_on_an_incomplete_upload_with_one_request() =>
-        base.should_answer_head_on_an_incomplete_upload_with_one_request();
-
-    [Fact]
-    public override Task should_answer_head_on_a_completed_upload_with_two_requests() =>
-        base.should_answer_head_on_a_completed_upload_with_two_requests();
-
-    [Fact]
-    public override Task should_answer_head_on_an_upload_completed_by_a_patch_with_two_requests() =>
-        base.should_answer_head_on_an_upload_completed_by_a_patch_with_two_requests();
-
-    [Fact]
-    public override Task should_create_an_upload_with_expiration_in_two_requests() =>
-        base.should_create_an_upload_with_expiration_in_two_requests();
-
-    [Fact]
-    public override Task should_read_the_state_again_in_a_new_request() =>
-        base.should_read_the_state_again_in_a_new_request();
-}
+[Collection<TusS3RustFsFixture>]
+public sealed class RustFsHeadRequestCountTests(TusS3RustFsFixture fixture) : HeadRequestCountTestsBase(fixture);
 
 [Collection<TusS3LocalStackFixture>]
-public sealed class LocalStackHeadRequestCountTests(TusS3LocalStackFixture fixture) : HeadRequestCountTestsBase(fixture)
-{
-    [Fact]
-    public override Task should_answer_head_on_an_incomplete_upload_with_one_request() =>
-        base.should_answer_head_on_an_incomplete_upload_with_one_request();
-
-    [Fact]
-    public override Task should_answer_head_on_a_completed_upload_with_two_requests() =>
-        base.should_answer_head_on_a_completed_upload_with_two_requests();
-
-    [Fact]
-    public override Task should_answer_head_on_an_upload_completed_by_a_patch_with_two_requests() =>
-        base.should_answer_head_on_an_upload_completed_by_a_patch_with_two_requests();
-
-    [Fact]
-    public override Task should_create_an_upload_with_expiration_in_two_requests() =>
-        base.should_create_an_upload_with_expiration_in_two_requests();
-
-    [Fact]
-    public override Task should_read_the_state_again_in_a_new_request() =>
-        base.should_read_the_state_again_in_a_new_request();
-}
+public sealed class LocalStackHeadRequestCountTests(TusS3LocalStackFixture fixture)
+    : HeadRequestCountTestsBase(fixture);
 
 // Cloudflare R2 through a gated client; skips without R2 credentials.
 [Collection<TusS3R2Fixture>]
-public sealed class R2HeadRequestCountTests(TusS3R2Fixture fixture) : HeadRequestCountTestsBase(fixture)
-{
-    [Fact]
-    public override Task should_answer_head_on_an_incomplete_upload_with_one_request() =>
-        base.should_answer_head_on_an_incomplete_upload_with_one_request();
-
-    [Fact]
-    public override Task should_answer_head_on_a_completed_upload_with_two_requests() =>
-        base.should_answer_head_on_a_completed_upload_with_two_requests();
-
-    [Fact]
-    public override Task should_answer_head_on_an_upload_completed_by_a_patch_with_two_requests() =>
-        base.should_answer_head_on_an_upload_completed_by_a_patch_with_two_requests();
-
-    [Fact]
-    public override Task should_create_an_upload_with_expiration_in_two_requests() =>
-        base.should_create_an_upload_with_expiration_in_two_requests();
-
-    [Fact]
-    public override Task should_read_the_state_again_in_a_new_request() =>
-        base.should_read_the_state_again_in_a_new_request();
-}
+public sealed class R2HeadRequestCountTests(TusS3R2Fixture fixture) : HeadRequestCountTestsBase(fixture);

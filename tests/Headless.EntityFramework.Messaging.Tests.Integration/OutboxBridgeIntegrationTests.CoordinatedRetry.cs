@@ -81,7 +81,10 @@ public sealed partial class OutboxBridgeIntegrationTests
     private sealed class CoordinatedRetryEvidence
     {
         public string Key { get; } = $"local-deadline-{Guid.NewGuid():N}";
-        public DateTimeOffset Due { get; } = DateTimeOffset.UtcNow.AddHours(1);
+
+        // Far enough ahead that the deadline is never due, whatever the database clock reads.
+        public DateTimeOffset Due { get; } = new(2100, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
         public bool FailDuringDrain { get; set; }
         public int Calls { get; set; }
         public int Writes { get; set; }
@@ -107,8 +110,7 @@ public sealed partial class OutboxBridgeIntegrationTests
             }
 
             // The save pipeline bound its unit to the context; that unit's receiver is the enlisted one.
-            var unitOfWork =
-                db.UnitOfWork()
+            var unitOfWork = db.UnitOfWork()
                 ?? throw new InvalidOperationException("The save pipeline must have bound a unit to the context.");
             await unitOfWork.Jobs.ScheduleKeyedAsync<DeadlineJob>(
                 new JobKey(evidence.Key),

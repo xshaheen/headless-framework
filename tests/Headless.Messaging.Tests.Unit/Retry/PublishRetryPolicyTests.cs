@@ -18,6 +18,7 @@ namespace Tests.Retry;
 public sealed class PublishRetryPolicyTests : TestBase
 {
     private const string _OrderId = "order-1";
+    private const string _HealthyOrderId = "order-2";
     private const StorageOperation _RelayClaim = StorageOperation.GetPublishedMessagesOfNeedRetry;
 
     // Past the default publish lease, which a send cut off by a crash keeps until it expires.
@@ -30,10 +31,8 @@ public sealed class PublishRetryPolicyTests : TestBase
         // given: two sends per pickup and two persisted retries, so (1 + 1) x (2 + 1) = 6 sends in all; the broker
         // refuses more sends than that
         var probe = new PipelineProbe();
-        await using var host = await PipelineHosts.StartAsync(
-            probe,
-            AbortToken,
-            static setup => _PublishPolicy(setup, inlineRetries: 1, persistedRetries: 2, backoff: TimeSpan.Zero)
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, static setup =>
+            _PublishPolicy(setup, inlineRetries: 1, persistedRetries: 2, backoff: TimeSpan.Zero)
         );
         host.Faults.FailPublishes(20);
 
@@ -72,6 +71,112 @@ public sealed class PublishRetryPolicyTests : TestBase
     }
 
     [Fact]
+    [Guarantee("MSG-RETRY-11")]
+    public async Task should_end_a_publish_the_broker_refuses_for_good_after_one_send_while_the_next_one_is_delivered()
+    {
+        // given: the default-sized budget of three sends per pickup and fifteen persisted retries, and a broker that
+        // refuses the first publish for good
+        var probe = new PipelineProbe();
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, static setup =>
+            _PublishPolicy(setup, inlineRetries: 2, persistedRetries: 15, backoff: TimeSpan.Zero)
+        );
+        host.Faults.RejectPublishes(1);
+
+        // when: the refused message and a healthy one are published
+        await host.EnqueueAsync(_OrderId, AbortToken);
+        await host.EnqueueAsync(_HealthyOrderId, AbortToken);
+        await host.WithinBoundAsync(probe.WhenExhaustedAsync(1), AbortToken);
+        await host.WithinBoundAsync(probe.WhenCompletedAsync(_HealthyOrderId, 1), AbortToken);
+
+        // then: the refused row ended Failed after its one send, with no retry scheduled or counted
+        var terminal = probe.Exhausted.Should().ContainSingle().Subject;
+        terminal.MessageType.Should().Be(MessageType.Publish);
+        terminal.Reason.Should().Be(MessageTerminalReason.PermanentFailure);
+        terminal.Exception.Should().BeOfType<SimulatedBrokerException>().Which.Message.Should().Contain("for good");
+        _Sends(host, BrokerEventKind.PublishRejected).Should().Be(1);
+        _Sends(host, BrokerEventKind.Published).Should().Be(1, "only the healthy message reached the broker");
+
+        // The publisher records the outcome after the broker accepts the message, so the handler can finish first.
+        await host.WaitForPublishedRowAsync(static row => row.StatusName == StatusName.Succeeded, AbortToken);
+        var rows = await host.PublishedRowsAsync(AbortToken);
+        var refused = rows.Should().ContainSingle(row => row.StorageId == terminal.StorageId).Subject;
+        refused.StatusName.Should().Be(StatusName.Failed);
+        refused.NextRetryAt.Should().BeNull("a permanent refusal leaves no retry scheduled");
+        refused.Retries.Should().Be(0);
+        rows.Should().ContainSingle(row => row.StatusName == StatusName.Succeeded);
+
+        // and: nothing sends it again, and OnTerminal does not fire twice
+        await host.RunForAsync(TimeSpan.FromMinutes(2), AbortToken);
+        _Sends(host, BrokerEventKind.PublishRejected).Should().Be(1);
+        _Sends(host, BrokerEventKind.Published).Should().Be(1);
+        probe.Exhausted.Should().ContainSingle();
+    }
+
+    [Fact]
+    [Guarantee("MSG-RETRY-11")]
+    public async Task should_end_a_publish_the_broker_refuses_for_good_even_when_the_retry_strategy_retries_everything()
+    {
+        // given: a custom retry strategy that asks to retry every failure
+        var probe = new PipelineProbe();
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, static setup =>
+        {
+            _PublishPolicy(setup, inlineRetries: 2, persistedRetries: 15, backoff: TimeSpan.Zero);
+            setup.Options.RetryPolicy.RetryStrategy.ShouldHandle = static _ => ValueTask.FromResult(true);
+        });
+        host.Faults.RejectPublishes(1);
+
+        // when
+        await host.EnqueueAsync(_OrderId, AbortToken);
+        await host.WithinBoundAsync(probe.WhenExhaustedAsync(1), AbortToken);
+        await host.RunForAsync(TimeSpan.FromMinutes(2), AbortToken);
+
+        // then: the strategy was not asked, and the row ended after its one send
+        _Sends(host, BrokerEventKind.PublishRejected).Should().Be(1);
+        _Sends(host, BrokerEventKind.Published).Should().Be(0);
+        probe.Exhausted.Should().ContainSingle().Which.Reason.Should().Be(MessageTerminalReason.PermanentFailure);
+        var row = (await host.PublishedRowsAsync(AbortToken)).Should().ContainSingle().Subject;
+        row.StatusName.Should().Be(StatusName.Failed);
+        row.NextRetryAt.Should().BeNull();
+        row.Retries.Should().Be(0);
+    }
+
+    [Fact]
+    [Guarantee("MSG-RETRY-11")]
+    public async Task should_end_a_publish_refused_for_good_on_a_retry_pickup_without_spending_the_rest_of_the_budget()
+    {
+        // given: two sends per pickup and fifteen persisted retries; the broker fails three sends, then refuses the
+        // fourth for good, so the refusal lands mid-burst on the first persisted retry
+        var probe = new PipelineProbe();
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, static setup =>
+            _PublishPolicy(setup, inlineRetries: 1, persistedRetries: 15, backoff: TimeSpan.Zero)
+        );
+        host.Faults.FailPublishes(3).RejectPublishes(1);
+
+        // when: the first dispatch spends its burst and persists a retry, and the retry pickup runs
+        await host.EnqueueAsync(_OrderId, AbortToken);
+        await host.WaitForPublishedRowAsync(row => row.Retries == 1, AbortToken);
+        await host.RunRetryPickupAsync(PipelineHosts.PollInterval, AbortToken, _RelayClaim);
+        await host.WithinBoundAsync(probe.WhenExhaustedAsync(1), AbortToken);
+
+        // then: the row ended Failed at the refusal, counting only the retry persisted before it
+        _Sends(host, BrokerEventKind.PublishFailed).Should().Be(3);
+        _Sends(host, BrokerEventKind.PublishRejected).Should().Be(1);
+        var row = (await host.PublishedRowsAsync(AbortToken)).Should().ContainSingle().Subject;
+        row.StatusName.Should().Be(StatusName.Failed);
+        row.NextRetryAt.Should().BeNull("a permanent refusal leaves no retry scheduled");
+        row.Retries.Should().Be(1);
+        var terminal = probe.Exhausted.Should().ContainSingle().Subject;
+        terminal.Reason.Should().Be(MessageTerminalReason.PermanentFailure);
+        terminal.StorageId.Should().Be(row.StorageId);
+
+        // and: nothing sends it again, and OnTerminal does not fire twice
+        await host.RunForAsync(TimeSpan.FromMinutes(2), AbortToken);
+        _Sends(host, BrokerEventKind.PublishFailed).Should().Be(3);
+        _Sends(host, BrokerEventKind.PublishRejected).Should().Be(1);
+        probe.Exhausted.Should().ContainSingle();
+    }
+
+    [Fact]
     [Guarantee("MSG-RETRY-05")]
     public async Task should_not_send_again_when_recovering_a_row_whose_crashed_dispatch_reserved_the_whole_inline_budget()
     {
@@ -80,11 +185,8 @@ public sealed class PublishRetryPolicyTests : TestBase
         using var lifetime = new StoppingLifetime();
         static void policy(MessagingSetupBuilder setup) =>
             _PublishPolicy(setup, inlineRetries: 1, persistedRetries: 0, backoff: TimeSpan.Zero);
-        await using var host = await PipelineHosts.StartAsync(
-            probe,
-            AbortToken,
-            policy,
-            configureServices: services => services.AddSingleton<IHostApplicationLifetime>(lifetime)
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, policy, configureServices: services =>
+            services.AddSingleton<IHostApplicationLifetime>(lifetime)
         );
         host.Faults.FailPublishes(1).HangPublishes(1);
 
@@ -122,10 +224,8 @@ public sealed class PublishRetryPolicyTests : TestBase
         // given: one send per pickup, a fixed five-second back-off, and a broker that never confirms the first send
         var backoff = TimeSpan.FromSeconds(5);
         var probe = new PipelineProbe();
-        await using var host = await PipelineHosts.StartAsync(
-            probe,
-            AbortToken,
-            setup => _PublishPolicy(setup, inlineRetries: 0, persistedRetries: 3, backoff)
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, setup =>
+            _PublishPolicy(setup, inlineRetries: 0, persistedRetries: 3, backoff)
         );
         host.Faults.HangPublishes(1);
         var publishTimeout = host.GetRequiredService<IOptions<MessagingOptions>>().Value.TransportPublishTimeout;
@@ -167,11 +267,8 @@ public sealed class PublishRetryPolicyTests : TestBase
         using var lifetime = new StoppingLifetime();
         static void policy(MessagingSetupBuilder setup) =>
             _PublishPolicy(setup, inlineRetries: 0, persistedRetries: 3, backoff: TimeSpan.FromSeconds(5));
-        await using var host = await PipelineHosts.StartAsync(
-            probe,
-            AbortToken,
-            policy,
-            configureServices: services => services.AddSingleton<IHostApplicationLifetime>(lifetime)
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, policy, configureServices: services =>
+            services.AddSingleton<IHostApplicationLifetime>(lifetime)
         );
         host.Faults.HangPublishes(1);
 

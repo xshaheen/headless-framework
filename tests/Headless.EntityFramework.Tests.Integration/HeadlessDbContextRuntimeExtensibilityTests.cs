@@ -4,6 +4,7 @@ using System.Data.Common;
 using Headless.AuditLog;
 using Headless.Domain;
 using Headless.EntityFramework;
+using Headless.EntityFramework.Testing;
 using Headless.MultiTenancy;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
@@ -303,9 +304,8 @@ public sealed class HeadlessDbContextRuntimeExtensibilityTests : TestBase
     public async Task should_publish_messages_queued_by_custom_entry_processors_when_save_changes()
     {
         // given
-        var (provider, connection) = await _CreateProviderAsync(
-            _AddRuntimeRecorder,
-            options => options.AddSaveEntryProcessor<RuntimeQueuedMessageSaveEntryProcessor>(ServiceLifetime.Singleton)
+        var (provider, connection) = await _CreateProviderAsync(_AddRuntimeRecorder, options =>
+            options.AddSaveEntryProcessor<RuntimeQueuedMessageSaveEntryProcessor>(ServiceLifetime.Singleton)
         );
         await using var _ = connection;
         await using var __ = provider;
@@ -339,7 +339,7 @@ public sealed class HeadlessDbContextRuntimeExtensibilityTests : TestBase
         // A replay would resume after the handlers and commit the aggregate without re-running them, losing anything
         // they wrote outside the tracker, so the pipeline ends replay once a handler has returned.
         var bus = new CountingDomainEventDispatcher();
-        var interceptor = new OneShotTransientFailureInterceptor();
+        var interceptor = new SaveChangesFailureInterceptor(static _ => new TransientMarkerException());
         var (provider, connection) = await _CreateProviderAsync(
             configureServices: services => services.AddSingleton<IDomainEventDispatcher>(bus),
             configureDbContext: options =>
@@ -360,7 +360,7 @@ public sealed class HeadlessDbContextRuntimeExtensibilityTests : TestBase
 
         // then — the fault surfaces, each domain event was published exactly once, and nothing committed.
         await save.Should().ThrowAsync<TransientMarkerException>();
-        interceptor.InvocationCount.Should().Be(1, "the strategy must not replay after the handlers ran");
+        interceptor.MatchedCount.Should().Be(1, "the strategy must not replay after the handlers ran");
         bus.Occurrences.Should().OnlyHaveUniqueItems(occurrence => occurrence.EventId);
         bus.PublishCount.Should().Be(2, "AggregateRoot.Add emits EntityCreated and EntityChanged once each");
 
@@ -508,9 +508,8 @@ public sealed class HeadlessDbContextRuntimeExtensibilityTests : TestBase
     {
         var entity = new RuntimeEntity { Name = "late-occurrence" };
         var interceptor = new LateOccurrenceInterceptor(entity);
-        var (provider, connection) = await _CreateProviderAsync(
-            _AddRuntimeRecorder,
-            configureDbContext: options => options.AddInterceptors(interceptor)
+        var (provider, connection) = await _CreateProviderAsync(_AddRuntimeRecorder, configureDbContext: options =>
+            options.AddInterceptors(interceptor)
         );
         await using var connectionLifetime = connection;
         await using var providerLifetime = provider;
@@ -563,9 +562,8 @@ public sealed class HeadlessDbContextRuntimeExtensibilityTests : TestBase
     [InlineData(true)]
     public async Task should_honor_removed_collector_inside_caller_transaction(bool synchronous)
     {
-        var (provider, connection) = await _CreateProviderAsync(
-            _AddRuntimeRecorder,
-            options => options.RemoveSaveEntryProcessor<HeadlessMessageCollectorSaveEntryProcessor>()
+        var (provider, connection) = await _CreateProviderAsync(_AddRuntimeRecorder, options =>
+            options.RemoveSaveEntryProcessor<HeadlessMessageCollectorSaveEntryProcessor>()
         );
         await using var connectionLifetime = connection;
         await using var providerLifetime = provider;
@@ -588,10 +586,8 @@ public sealed class HeadlessDbContextRuntimeExtensibilityTests : TestBase
         bool synchronous
     )
     {
-        var (provider, connection) = await _CreateProviderAsync(
-            _AddRuntimeRecorder,
-            configureDbContext: options =>
-                options.ReplaceService<IExecutionStrategyFactory, OneShotRetryExecutionStrategyFactory>()
+        var (provider, connection) = await _CreateProviderAsync(_AddRuntimeRecorder, configureDbContext: options =>
+            options.ReplaceService<IExecutionStrategyFactory, OneShotRetryExecutionStrategyFactory>()
         );
         await using var connectionLifetime = connection;
         await using var providerLifetime = provider;
@@ -629,12 +625,10 @@ public sealed class HeadlessDbContextRuntimeExtensibilityTests : TestBase
     public async Task should_surface_unknown_commit_outcome_without_retrying(bool synchronous)
     {
         var interceptor = new UnknownCommitInterceptor();
-        var (provider, connection) = await _CreateProviderAsync(
-            _AddRuntimeRecorder,
-            configureDbContext: options =>
-                options
-                    .ReplaceService<IExecutionStrategyFactory, OneShotRetryExecutionStrategyFactory>()
-                    .AddInterceptors(interceptor)
+        var (provider, connection) = await _CreateProviderAsync(_AddRuntimeRecorder, configureDbContext: options =>
+            options
+                .ReplaceService<IExecutionStrategyFactory, OneShotRetryExecutionStrategyFactory>()
+                .AddInterceptors(interceptor)
         );
         await using var connectionLifetime = connection;
         await using var providerLifetime = provider;
@@ -882,40 +876,6 @@ public sealed class HeadlessDbContextRuntimeExtensibilityTests : TestBase
 
     // Marker exception the one-shot strategy classifies as transient.
     private sealed class TransientMarkerException() : Exception("Simulated transient save fault.");
-
-    // SaveChanges interceptor that throws the transient marker on its FIRST invocation and passes through on
-    // the second. Because the pipeline runs its domain-event publish loop BEFORE baseSaveChanges (where this
-    // interceptor fires), the throw forces a real replay AFTER the events have already published on attempt 1.
-    private sealed class OneShotTransientFailureInterceptor : ISaveChangesInterceptor
-    {
-        private int _invocationCount;
-
-        public int InvocationCount => _invocationCount;
-
-        public InterceptionResult<int> SavingChanges(DbContextEventData eventData, InterceptionResult<int> result)
-        {
-            if (Interlocked.Increment(ref _invocationCount) == 1)
-            {
-                throw new TransientMarkerException();
-            }
-
-            return result;
-        }
-
-        public ValueTask<InterceptionResult<int>> SavingChangesAsync(
-            DbContextEventData eventData,
-            InterceptionResult<int> result,
-            CancellationToken cancellationToken = default
-        )
-        {
-            if (Interlocked.Increment(ref _invocationCount) == 1)
-            {
-                throw new TransientMarkerException();
-            }
-
-            return new ValueTask<InterceptionResult<int>>(result);
-        }
-    }
 
     // Retries the wrapped operation at most once, treating TransientMarkerException as transient. Zero retry
     // delay keeps the test fast and deterministic.

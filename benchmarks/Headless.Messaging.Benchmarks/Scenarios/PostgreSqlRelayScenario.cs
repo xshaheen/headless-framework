@@ -23,7 +23,7 @@ internal static class PostgreSqlRelayScenario
 
     public static async Task RunAsync()
     {
-        await using var container = new PostgreSqlBuilder("postgres:18.1-alpine3.23").Build();
+        await using var container = new PostgreSqlBuilder("postgres:18.7").Build();
         await container.StartAsync();
         var connectionString = container.GetConnectionString();
 

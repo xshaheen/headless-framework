@@ -17,6 +17,8 @@ namespace Tests.Concurrency;
 [Collection<TusAzureFixture>]
 public sealed class RequestMemoFencingTests(TusAzureFixture fixture) : TestBase
 {
+    private static readonly DateTimeOffset _FarFuture = new(3000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
     private readonly HttpContextAccessor _accessor = new();
     private TusAzureStore _requestStore = null!;
     private TusAzureStore _otherWriter = null!;
@@ -62,9 +64,7 @@ public sealed class RequestMemoFencingTests(TusAzureFixture fixture) : TestBase
         var act = () => _requestStore.SetUploadLengthAsync(fileId, 700, AbortToken);
 
         // then - the stale write is rejected, and the request's next call reads the blob again
-        (await act.Should().ThrowExactlyAsync<RequestFailedException>())
-            .Which.Status.Should()
-            .Be(412);
+        (await act.Should().ThrowExactlyAsync<RequestFailedException>()).Which.Status.Should().Be(412);
         (await _requestStore.GetUploadLengthAsync(fileId, AbortToken)).Should().Be(500);
     }
 
@@ -89,9 +89,7 @@ public sealed class RequestMemoFencingTests(TusAzureFixture fixture) : TestBase
         };
 
         // then - the commit fails instead of replacing the other writer's block list, which stays committed
-        (await act.Should().ThrowExactlyAsync<RequestFailedException>())
-            .Which.Status.Should()
-            .Be(412);
+        (await act.Should().ThrowExactlyAsync<RequestFailedException>()).Which.Status.Should().Be(412);
         (await _requestStore.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(300);
         _accessor.HttpContext = null;
         (await _otherWriter.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(300);
@@ -107,7 +105,7 @@ public sealed class RequestMemoFencingTests(TusAzureFixture fixture) : TestBase
         await _otherWriter.SetUploadLengthAsync(fileId, 500, AbortToken);
 
         // when - the request refreshes the expiration from its earlier read
-        var expires = DateTimeOffset.UtcNow.AddHours(1);
+        var expires = _FarFuture;
         await _requestStore.SetExpirationAsync(fileId, expires, AbortToken);
 
         // then - the write retried against the current metadata, so both writes hold
@@ -124,7 +122,7 @@ public sealed class RequestMemoFencingTests(TusAzureFixture fixture) : TestBase
         // given
         var fileId = await _otherWriter.CreateFileAsync(500, metadata: null, AbortToken);
         _accessor.HttpContext = new DefaultHttpContext();
-        await _requestStore.SetExpirationAsync(fileId, DateTimeOffset.UtcNow.AddHours(1), AbortToken);
+        await _requestStore.SetExpirationAsync(fileId, _FarFuture, AbortToken);
 
         // when - the request appends the whole upload
         await using (var body = new MemoryStream(Faker.Random.Bytes(500)))
@@ -133,9 +131,7 @@ public sealed class RequestMemoFencingTests(TusAzureFixture fixture) : TestBase
         }
 
         // then - its later calls see the length its own commit made: complete, so no expiration
-        (await _requestStore.GetUploadOffsetAsync(fileId, AbortToken))
-            .Should()
-            .Be(500);
+        (await _requestStore.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(500);
         (await _requestStore.GetExpirationAsync(fileId, AbortToken)).Should().BeNull();
     }
 
@@ -151,8 +147,6 @@ public sealed class RequestMemoFencingTests(TusAzureFixture fixture) : TestBase
         await _requestStore.DeleteFileAsync(fileId, AbortToken);
 
         // then
-        (await _requestStore.FileExistAsync(fileId, AbortToken))
-            .Should()
-            .BeFalse();
+        (await _requestStore.FileExistAsync(fileId, AbortToken)).Should().BeFalse();
     }
 }

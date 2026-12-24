@@ -1,11 +1,18 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using System.Net;
 using System.Net.Sockets;
+using System.Runtime.ExceptionServices;
 using System.Security.Claims;
 using Headless.Checks;
+using Headless.Context;
 using Headless.Hosting;
+using Headless.MultiTenancy;
+using Headless.Testing.Database;
+using Headless.Testing.Database.Internal;
 using Headless.Testing.DependencyInjection;
+using Headless.Threading;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -28,9 +35,9 @@ namespace Headless.Testing.AspNetCore;
 /// Dispose is idempotent — safe to call from both xUnit lifecycle and consumer code.
 /// </para>
 /// <para>
-/// The server registers a <see cref="FakeTimeProvider"/> before <c>configureTestServices</c> runs, so a host that
-/// must run on another clock replaces the <see cref="System.TimeProvider"/> registration there. The server then
-/// starts on that clock; only <see cref="AdvanceTime"/> and <see cref="SetTime"/> need the fake one.
+/// Unless <see cref="InitialTimeProvider"/> is set, the server registers a <see cref="FakeTimeProvider"/> before
+/// <c>configureTestServices</c> runs, so the delegate can replace it. Only <see cref="AdvanceTime"/> and
+/// <see cref="SetTime"/> need a fake clock.
 /// </para>
 /// </remarks>
 /// <param name="configureTestServices">DI registrations applied after the application's own.</param>
@@ -54,6 +61,20 @@ namespace Headless.Testing.AspNetCore;
 /// Whether the host runs its seeders when it starts, as <c>AddDeployStepsOnStartup</c> does, so definitions and
 /// scheduled jobs exist before the tests run. Defaults to <see langword="true"/>.
 /// </param>
+/// <param name="verifyResources">
+/// Whether the host runs resource startup checks (<see cref="ResourceStartupCheck.FailStart"/> and
+/// <see cref="ResourceStartupCheck.GateReadiness"/>) when it starts. Defaults to <see langword="true"/>. Pass
+/// <see langword="false"/> for database-free host tests that exercise middleware, routing, rate limiting, CORS,
+/// OpenAPI, or serialization without external stores; this calls
+/// <c>services.DisableResourceStartupChecks()</c> before <paramref name="configureTestServices"/> runs, so a test can
+/// still opt individual kinds back in.
+/// </param>
+/// <param name="waitForWarmup">
+/// Whether <see cref="InitializeAsync"/> waits for gating <see cref="IWarmup"/> steps to complete before returning.
+/// Defaults to <see langword="true"/>. Pass <see langword="false"/> alongside <c>setupResources: false</c>,
+/// <c>seed: false</c>, and <c>verifyResources: false</c> for database-free host tests whose store-backed warm-ups
+/// cannot finish without a database.
+/// </param>
 [PublicAPI]
 public sealed class HeadlessTestServer<TProgram>(
     Action<IServiceCollection>? configureTestServices = null,
@@ -61,7 +82,9 @@ public sealed class HeadlessTestServer<TProgram>(
     Action<IHostBuilder>? configureHost = null,
     TimeSpan? warmupTimeout = null,
     bool setupResources = true,
-    bool seed = true
+    bool seed = true,
+    bool verifyResources = true,
+    bool waitForWarmup = true
 ) : IAsyncLifetime
     where TProgram : class
 {
@@ -79,15 +102,36 @@ public sealed class HeadlessTestServer<TProgram>(
     private DbConnection? _resetConnection;
     private Func<IServiceProvider, DbConnection>? _resetConnectionProvider;
     private Func<Exception, bool>? _additionalTransientExceptionFilter;
+    private int _resetMaxAttempts;
+    private Func<int, TimeSpan>? _resetRetryDelay;
     private volatile bool _disposed;
-    private TimeProvider? _sharedClock;
+    private HostIdentityOptions? _hostIdentity;
+    private HeadlessTestServer<TProgram>? _owner;
+    private int _variantCount;
+
+    // Guards _variants and _disposal together, so a variant is either adopted before disposal takes its list of
+    // variants, or refused after it: never both, which would dispose it from two places at once.
+    private readonly Lock _lifecycleLock = new();
+    private readonly HashSet<HeadlessTestServer<TProgram>> _variants = [];
+    private Task? _disposal;
 
     internal Func<DatabaseReset, DbConnection, CancellationToken, Task> ResetAction { get; set; } =
-        (reset, connection, cancellationToken) => reset.ResetAsync(connection, cancellationToken);
+        (reset, connection, cancellationToken) => reset.ResetOnceAsync(connection, cancellationToken);
 
     /// <summary>
-    /// The <see cref="System.TimeProvider"/> the test host resolves: the <see cref="FakeTimeProvider"/> the server
-    /// registers, unless <c>configureTestServices</c> replaced it.
+    /// Runs inside <see cref="DeriveAsync"/> after the variant started and before this server adopts it, so a test can
+    /// start this server's disposal inside that window.
+    /// </summary>
+    internal Func<Task>? VariantStarted { get; set; }
+
+    /// <summary>
+    /// The clock to install before provisioning and seeding. An explicit clock wins over the host configuration
+    /// delegates, as it does for <see cref="DeriveAsync"/>. Leave unset for the default fake clock.
+    /// </summary>
+    public TimeProvider? InitialTimeProvider { get; init; }
+
+    /// <summary>
+    /// The <see cref="System.TimeProvider"/> the test host resolves after initialization.
     /// </summary>
     public TimeProvider TimeProvider { get; private set; } = null!;
 
@@ -122,6 +166,31 @@ public sealed class HeadlessTestServer<TProgram>(
     public HttpClient CreateClient(WebApplicationFactoryClientOptions options)
     {
         return Factory.CreateClient(options);
+    }
+
+    /// <summary>
+    /// Creates an <see cref="HttpClient"/> whose requests reach the application with
+    /// <see cref="Microsoft.AspNetCore.Http.ConnectionInfo.RemoteIpAddress"/> set to <paramref name="remoteIpAddress"/>,
+    /// for code that reads the client IP, such as rate limiting, audit, or IP allow-lists.
+    /// </summary>
+    /// <remarks>
+    /// The in-memory server sets no remote address, so without this every request reaches the application with a
+    /// <see langword="null"/> <see cref="Microsoft.AspNetCore.Http.ConnectionInfo.RemoteIpAddress"/>. Middleware that
+    /// rewrites the address, such as forwarded-headers handling, still runs after it.
+    /// </remarks>
+    /// <param name="remoteIpAddress">The client address every request from this client carries.</param>
+    /// <param name="options">
+    /// The base address, redirect, and cookie handling. Defaults to <see cref="WebApplicationFactory{TEntryPoint}.ClientOptions"/>,
+    /// the options <see cref="CreateClient()"/> uses.
+    /// </param>
+    /// <returns>The client. Dispose it when the test ends.</returns>
+    /// <exception cref="InvalidOperationException">Thrown when the server is not initialized.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown when the server has been disposed.</exception>
+    public HttpClient CreateClient(IPAddress remoteIpAddress, WebApplicationFactoryClientOptions? options = null)
+    {
+        Argument.IsNotNull(remoteIpAddress);
+
+        return Factory.CreateClient(remoteIpAddress, options);
     }
 
     /// <summary>Advances <see cref="TimeProvider"/> by the specified duration.</summary>
@@ -205,40 +274,68 @@ public sealed class HeadlessTestServer<TProgram>(
     /// The variant runs this server's <c>configureTestServices</c>, <c>configureWebHost</c>, and <c>configureHost</c>
     /// delegates first, then <paramref name="configureTestServices"/>, <paramref name="configureWebHost"/>, and
     /// <paramref name="configureHost"/>, so the extra settings win and the variant reaches the same containers and
-    /// databases. It shares this server's <see cref="TimeProvider"/>, registered after both service delegates so
-    /// neither can replace it: advancing either clock advances both, so rows one host writes and the other reads
-    /// agree on the time.
+    /// databases. It shares this server's <see cref="TimeProvider"/> unless <paramref name="timeProvider"/> gives it
+    /// its own, registered after every delegate so none can replace it: advancing either shared clock advances both,
+    /// so rows one host writes and the other reads agree on the time.
     /// </para>
     /// <para>
-    /// The variant is a separate host with its own background services, connection pools, and DI container. The
-    /// caller owns it: dispose it at the end of the test (<c>await using</c>) to stop its host and release its
-    /// connections. Disposing it never affects this server.
+    /// The variant always gets its own <see cref="IHostIdentityAccessor"/>, registered after every delegate: the same
+    /// <see cref="IHostIdentityAccessor.ApplicationName"/> as this server, and a
+    /// <see cref="IHostIdentityAccessor.HostName"/> of this server's host name followed by <c>-variant-</c> and a
+    /// number. Two hosts with one host name are one cluster node to Coordination, so a variant on this server's name
+    /// would take over its membership.
+    /// </para>
+    /// <para>
+    /// The variant is a separate host with its own background services, connection pools, and DI container. Dispose it
+    /// at the end of the test (<c>await using</c>) to stop its host and release its connections. Disposing it never
+    /// affects this server. Disposing this server disposes every variant still running.
     /// </para>
     /// </remarks>
     /// <param name="configureTestServices">DI registrations applied after this server's own.</param>
     /// <param name="configureWebHost">Web host configuration applied after this server's own.</param>
     /// <param name="configureHost">Generic host configuration applied after this server's own.</param>
+    /// <param name="timeProvider">
+    /// The clock the variant runs on instead of this server's, such as a separate <see cref="FakeTimeProvider"/> for a
+    /// node whose time must not move with this one. When <see langword="null"/>, the variant shares this server's
+    /// clock.
+    /// </param>
     /// <returns>The initialized variant.</returns>
     /// <exception cref="InvalidOperationException">
     /// Thrown when this server is not initialized, or when the variant's initialization fails (see
     /// <see cref="InitializeAsync"/>).
     /// </exception>
-    /// <exception cref="ObjectDisposedException">Thrown when this server has been disposed.</exception>
+    /// <exception cref="ObjectDisposedException">
+    /// Thrown when this server's disposal has begun, including while the variant was starting; such a variant is
+    /// disposed before the exception is thrown.
+    /// </exception>
     /// <exception cref="TimeoutException">
     /// Thrown when the variant's warm-ups or a readiness check of the variant do not complete in time.
     /// </exception>
     public async Task<HeadlessTestServer<TProgram>> DeriveAsync(
         Action<IServiceCollection>? configureTestServices = null,
         Action<IWebHostBuilder>? configureWebHost = null,
-        Action<IHostBuilder>? configureHost = null
+        Action<IHostBuilder>? configureHost = null,
+        TimeProvider? timeProvider = null
     )
     {
-        Ensure.NotDisposed(_disposed, this);
+        // A disposal in progress would refuse the variant anyway, after paying for its host start.
+        Ensure.NotDisposed(_disposed || Volatile.Read(ref _disposal) is not null, this);
 
         if (_factory is null)
         {
             throw new InvalidOperationException("Server not initialized. Call InitializeAsync() before DeriveAsync().");
         }
+
+        var parentIdentity = Services.GetService<IHostIdentityAccessor>();
+        var ordinal = Interlocked.Increment(ref _variantCount);
+        var hostIdentity = new HostIdentityOptions
+        {
+            ApplicationName = parentIdentity?.ApplicationName,
+            HostName = string.Create(
+                CultureInfo.InvariantCulture,
+                $"{parentIdentity?.HostName ?? Environment.MachineName}-variant-{ordinal}"
+            ),
+        };
 
         var baseConfigureTestServices = _configureTestServices;
         var baseConfigureWebHost = _configureWebHost;
@@ -262,11 +359,15 @@ public sealed class HeadlessTestServer<TProgram>(
             },
             _warmupTimeout,
             setupResources,
-            seed
+            seed,
+            verifyResources,
+            waitForWarmup
         )
         {
-            _sharedClock = TimeProvider,
+            InitialTimeProvider = timeProvider ?? TimeProvider,
+            _hostIdentity = hostIdentity,
             _configureDatabaseReset = _configureDatabaseReset,
+            _owner = this,
         };
         variant._readinessChecks.AddRange(_readinessChecks);
 
@@ -278,6 +379,25 @@ public sealed class HeadlessTestServer<TProgram>(
         {
             await variant.DisposeAsync().ConfigureAwait(false);
             throw;
+        }
+
+        if (VariantStarted is { } variantStarted)
+        {
+            await variantStarted().ConfigureAwait(false);
+        }
+
+        bool adopted;
+
+        lock (_lifecycleLock)
+        {
+            adopted = _disposal is null && _variants.Add(variant);
+        }
+
+        if (!adopted)
+        {
+            // This server's disposal already took its list of variants, so it never sees this one.
+            await variant.DisposeAsync().ConfigureAwait(false);
+            throw new ObjectDisposedException(typeof(HeadlessTestServer<TProgram>).FullName);
         }
 
         return variant;
@@ -305,16 +425,18 @@ public sealed class HeadlessTestServer<TProgram>(
     }
 
     /// <summary>
-    /// Resets the database using the configured <see cref="DatabaseReset"/>. The underlying
-    /// <see cref="Respawn.Respawner"/> is created lazily on the first call (after migrations
-    /// have completed during host startup). Thread-safe for concurrent test execution.
+    /// Resets the database using the configured <see cref="DatabaseReset"/>. Schema discovery runs lazily on the first
+    /// call (after migrations have completed during host startup). Thread-safe for concurrent test execution.
     /// </summary>
     /// <exception cref="InvalidOperationException">
-    /// Thrown when <see cref="ConfigureDatabaseReset"/> was not called or
-    /// <see cref="DatabaseResetOptions.ConnectionProvider"/> is <see langword="null"/>.
+    /// Reset is not configured, the connection provider is missing, or all reset attempts failed transiently.
+    /// On exhaustion, the inner exception is the last failure.
+    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <see cref="DatabaseResetOptions.RetryDelay"/> returned a negative delay or one too long for <see cref="Task.Delay(TimeSpan)"/>.
     /// </exception>
     /// <param name="cancellationToken">
-    /// Token used to cancel connection opening, retry delays, and waiting for Respawn. When omitted,
+    /// Token used to cancel connection opening, retry delays, and database reset commands. When omitted,
     /// <see cref="TestContext.Current"/> supplies the active test's cancellation token.
     /// </param>
     public async Task ResetDatabaseAsync(CancellationToken cancellationToken = default)
@@ -326,7 +448,7 @@ public sealed class HeadlessTestServer<TProgram>(
             );
         }
 
-        cancellationToken = DatabaseResetOperation.ResolveCancellationToken(cancellationToken);
+        cancellationToken = DatabaseResetSupport.ResolveCancellationToken(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         Ensure.NotDisposed(_disposed, this);
 
@@ -341,12 +463,13 @@ public sealed class HeadlessTestServer<TProgram>(
                 var options = new DatabaseResetOptions();
                 _configureDatabaseReset(options);
 
-                _resetConnectionProvider =
-                    options.ConnectionProvider
+                _resetConnectionProvider = options.ConnectionProvider
                     ?? throw new InvalidOperationException(
                         $"{nameof(DatabaseResetOptions)}.{nameof(DatabaseResetOptions.ConnectionProvider)} must be set."
                     );
                 _additionalTransientExceptionFilter = options.AdditionalTransientExceptionFilter;
+                _resetMaxAttempts = options.MaxAttempts;
+                _resetRetryDelay = options.RetryDelay;
                 _resetConnection = _resetConnectionProvider(Services);
 
                 try
@@ -376,34 +499,43 @@ public sealed class HeadlessTestServer<TProgram>(
                 }
             }
 
-            // Retry transient database and transport failures under high test load.
-            var retries = 3;
-            var replaceConnection = _resetConnection!.State != System.Data.ConnectionState.Open;
-
-            while (retries > 0)
+            var attempt = 0;
+            try
             {
-                try
-                {
-                    if (replaceConnection)
-                    {
-                        await _ReplaceResetConnectionAsync(cancellationToken).ConfigureAwait(false);
-                    }
+                await TransientRetry
+                    .RunAsync(
+                        async token =>
+                        {
+                            // A failed reset can leave a connection unusable even when it still reports Open.
+                            if (++attempt > 1 || _resetConnection!.State != System.Data.ConnectionState.Open)
+                            {
+                                await _ReplaceResetConnectionAsync(token).ConfigureAwait(false);
+                            }
 
-                    await ResetAction(_databaseReset, _resetConnection!, cancellationToken).ConfigureAwait(false);
-                    break;
-                }
-                catch (Exception ex) when (_IsTransientResetException(ex) && retries > 1)
-                {
-                    retries--;
-                    replaceConnection = true;
-                    await Task.Delay(TimeSpan.FromMilliseconds(100), System.TimeProvider.System, cancellationToken)
-                        .ConfigureAwait(false);
-                }
-                catch (Exception ex) when (_IsTransientResetException(ex))
-                {
-                    // Surface retry-exhaustion context instead of a provider-specific transport exception.
-                    throw new InvalidOperationException("Database reset failed after 3 attempts.", ex);
-                }
+                            await ResetAction(_databaseReset, _resetConnection!, token).ConfigureAwait(false);
+                        },
+                        _IsTransientResetException,
+                        _resetMaxAttempts,
+                        failedAttempt =>
+                            Argument.IsPositiveOrZero(
+                                _resetRetryDelay!(failedAttempt),
+                                paramName: nameof(DatabaseResetOptions.RetryDelay)
+                            ),
+                        System.TimeProvider.System,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex) when (attempt == _resetMaxAttempts && _IsTransientResetException(ex))
+            {
+                var message =
+                    attempt == 1
+                        ? "Database reset failed after 1 attempt."
+                        : string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"Database reset failed after {attempt} attempts."
+                        );
+                throw new InvalidOperationException(message, ex);
             }
         }
         finally
@@ -414,6 +546,11 @@ public sealed class HeadlessTestServer<TProgram>(
 
     private bool _IsTransientResetException(Exception exception)
     {
+        if (exception is OperationCanceledException)
+        {
+            return false;
+        }
+
         return exception is DbException or IOException or SocketException
             || (exception.InnerException is not null && _IsTransientResetException(exception.InnerException))
             || _additionalTransientExceptionFilter?.Invoke(exception) == true;
@@ -450,6 +587,25 @@ public sealed class HeadlessTestServer<TProgram>(
         return await action(scope.ServiceProvider).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Creates a DI scope, makes <paramref name="tenantId"/> the current tenant through the scope's
+    /// <see cref="ICurrentTenant"/>, invokes <paramref name="action"/>, and disposes the scope. The tenant that was
+    /// current before the call is restored afterwards, also when <paramref name="action"/> throws.
+    /// </summary>
+    /// <param name="action">Delegate that receives the scoped <see cref="IServiceProvider"/>.</param>
+    /// <param name="tenantId">The tenant to run as, or <see langword="null"/> to run with no current tenant.</param>
+    /// <returns>The value returned by <paramref name="action"/>.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when the host registers no <see cref="ICurrentTenant"/>, or registers one that does not apply the change,
+    /// such as <see cref="NullCurrentTenant"/>.
+    /// </exception>
+    public async Task<T> ExecuteScopeAsync<T>(Func<IServiceProvider, Task<T>> action, string? tenantId)
+    {
+        await using var scope = Services.CreateAsyncScope();
+        using var tenantScope = _ChangeTenant(scope.ServiceProvider, tenantId);
+        return await action(scope.ServiceProvider).ConfigureAwait(false);
+    }
+
     /// <summary>Creates a DI scope, invokes <paramref name="action"/>, and disposes the scope.</summary>
     /// <param name="action">Delegate that receives the scoped <see cref="IServiceProvider"/>.</param>
     public async Task ExecuteScopeAsync(Func<IServiceProvider, Task> action)
@@ -470,6 +626,49 @@ public sealed class HeadlessTestServer<TProgram>(
         await using var scope = Services.CreateAsyncScope();
         scope.ServiceProvider.SetHttpContext(principal, (System.Net.IPAddress?)null);
         await action(scope.ServiceProvider).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Creates a DI scope, makes <paramref name="tenantId"/> the current tenant through the scope's
+    /// <see cref="ICurrentTenant"/>, invokes <paramref name="action"/>, and disposes the scope. The tenant that was
+    /// current before the call is restored afterwards, also when <paramref name="action"/> throws.
+    /// </summary>
+    /// <param name="action">Delegate that receives the scoped <see cref="IServiceProvider"/>.</param>
+    /// <param name="tenantId">The tenant to run as, or <see langword="null"/> to run with no current tenant.</param>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when the host registers no <see cref="ICurrentTenant"/>, or registers one that does not apply the change,
+    /// such as <see cref="NullCurrentTenant"/>.
+    /// </exception>
+    public async Task ExecuteScopeAsync(Func<IServiceProvider, Task> action, string? tenantId)
+    {
+        await using var scope = Services.CreateAsyncScope();
+        using var tenantScope = _ChangeTenant(scope.ServiceProvider, tenantId);
+        await action(scope.ServiceProvider).ConfigureAwait(false);
+    }
+
+    private static IDisposable _ChangeTenant(IServiceProvider scopedServices, string? tenantId)
+    {
+        var currentTenant = scopedServices.GetService<ICurrentTenant>()
+            ?? throw new InvalidOperationException(
+                $"Running a scope as a tenant needs an {nameof(ICurrentTenant)} registration in the test host. "
+                    + "Register the application's tenancy, or a TestCurrentTenant in configureTestServices."
+            );
+
+        var tenantScope = currentTenant.Change(tenantId);
+
+        // A no-op implementation such as NullCurrentTenant would otherwise run the action with no tenant at all.
+        if (!string.Equals(currentTenant.Id, tenantId, StringComparison.Ordinal))
+        {
+            tenantScope.Dispose();
+
+            throw new InvalidOperationException(
+                $"The test host's {nameof(ICurrentTenant)} ('{currentTenant.GetType().Name}') did not make '{tenantId}' "
+                    + "the current tenant. Register the application's tenancy, or a TestCurrentTenant in "
+                    + "configureTestServices."
+            );
+        }
+
+        return tenantScope;
     }
 
     /// <summary>Starts the test host, registers the fake time provider, and runs readiness checks.</summary>
@@ -509,9 +708,11 @@ public sealed class HeadlessTestServer<TProgram>(
                 _configureTestServices,
                 _configureWebHost,
                 _configureHost,
-                _sharedClock,
+                InitialTimeProvider,
+                _hostIdentity,
                 setupResources,
-                seed
+                seed,
+                verifyResources
             );
 #pragma warning restore CA2000
 
@@ -522,8 +723,10 @@ public sealed class HeadlessTestServer<TProgram>(
 
             // Wait for the warm-ups that gate readiness (definition caches, the topology check, Jobs activation), so a
             // test starts on the same host an orchestrator would send traffic to.
-            using (var cts = new CancellationTokenSource(_warmupTimeout))
+            if (waitForWarmup)
             {
+                using var cts = new CancellationTokenSource(_warmupTimeout);
+
                 try
                 {
                     await factory.Services.WaitForWarmupAsync(cts.Token).ConfigureAwait(false);
@@ -575,13 +778,71 @@ public sealed class HeadlessTestServer<TProgram>(
         }
     }
 
-    /// <summary>Disposes the underlying factory, database connection, and test host. Idempotent.</summary>
+    /// <summary>
+    /// Disposes every variant <see cref="DeriveAsync"/> started that is still running, then the underlying factory,
+    /// database connection, and test host. Idempotent: a call made while a disposal is in progress waits for it to
+    /// finish, and only the first call reports its failures.
+    /// </summary>
+    /// <exception cref="AggregateException">
+    /// Thrown after this server has stopped when one or more derived servers failed to stop, or when both its database
+    /// reset connection and its host failed to stop; holds each derived server's failure first, then this server's.
+    /// A single failure of this server's own, with every derived server stopped, is thrown as it was raised.
+    /// </exception>
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
+        // Never faulted, so a caller that overlaps the first disposal waits for it without repeating its failures.
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? inProgress;
+        HeadlessTestServer<TProgram>[] variants = [];
+
+        lock (_lifecycleLock)
         {
+            inProgress = _disposal;
+
+            if (inProgress is null)
+            {
+                _disposal = completion.Task;
+                variants = [.. _variants];
+            }
+        }
+
+        if (inProgress is not null)
+        {
+            await inProgress.ConfigureAwait(false);
             return;
         }
+
+        try
+        {
+            await _DisposeCoreAsync(variants).ConfigureAwait(false);
+        }
+        finally
+        {
+            completion.SetResult();
+        }
+    }
+
+    private async Task _DisposeCoreAsync(HeadlessTestServer<TProgram>[] variants)
+    {
+        // Variants first: they run against the same containers and databases, and stop cleanly only while those exist.
+        // A variant that fails to stop must not keep this server's host running, so its failure is raised afterwards.
+        List<Exception>? failures = null;
+
+        foreach (var variant in variants)
+        {
+            try
+            {
+                await variant.DisposeAsync().ConfigureAwait(false);
+            }
+#pragma warning disable CA1031 // Rethrown below, once this server's own host has stopped
+            catch (Exception ex)
+#pragma warning restore CA1031
+            {
+                (failures ??= []).Add(ex);
+            }
+        }
+
+        var variantFailureCount = failures?.Count ?? 0;
 
         // Acquire both gates to ensure no initialization or reset is in flight.
         await _initGate.WaitAsync().ConfigureAwait(false);
@@ -589,23 +850,48 @@ public sealed class HeadlessTestServer<TProgram>(
 
         try
         {
-            if (_disposed)
-            {
-                return;
-            }
-
             _disposed = true;
 
+            // Each step runs even when the one before it failed: a reset connection that fails to close must not
+            // keep the host running.
             if (_resetConnection is not null)
             {
-                await _resetConnection.DisposeAsync().ConfigureAwait(false);
+                try
+                {
+                    await _resetConnection.DisposeAsync().ConfigureAwait(false);
+                }
+#pragma warning disable CA1031 // Rethrown below, once the host has stopped
+                catch (Exception ex)
+#pragma warning restore CA1031
+                {
+                    (failures ??= []).Add(ex);
+                }
+
                 _resetConnection = null;
             }
 
             if (_factory is not null)
             {
-                await _factory.DisposeAsync().ConfigureAwait(false);
+                try
+                {
+                    await _factory.DisposeAsync().ConfigureAwait(false);
+                }
+#pragma warning disable CA1031 // Rethrown below, together with the variants' failures
+                catch (Exception ex)
+#pragma warning restore CA1031
+                {
+                    (failures ??= []).Add(ex);
+                }
+
                 _factory = null;
+            }
+
+            if (_owner is { } owner)
+            {
+                lock (owner._lifecycleLock)
+                {
+                    owner._variants.Remove(this);
+                }
             }
         }
         finally
@@ -615,6 +901,18 @@ public sealed class HeadlessTestServer<TProgram>(
             _initGate.Dispose();
             _resetGate.Dispose();
         }
+
+        switch (failures)
+        {
+            case null:
+                return;
+            // A server with no failing variant reports its own failure as it was thrown.
+            case [var ownFailure] when variantFailureCount == 0:
+                ExceptionDispatchInfo.Throw(ownFailure);
+                break;
+            default:
+                throw new AggregateException("Disposing this server or a server derived from it failed.", failures);
+        }
     }
 
     private sealed class ServerFactory(
@@ -622,10 +920,14 @@ public sealed class HeadlessTestServer<TProgram>(
         Action<IWebHostBuilder>? configureWebHost,
         Action<IHostBuilder>? configureHost,
         TimeProvider? sharedClock,
+        HostIdentityOptions? hostIdentity,
         bool setupResources,
-        bool seed
+        bool seed,
+        bool verifyResources
     ) : WebApplicationFactory<TProgram>
     {
+        private readonly HostStartupFaultRecorder _startupFault = new();
+
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             builder.ConfigureTestServices(services =>
@@ -649,15 +951,16 @@ public sealed class HeadlessTestServer<TProgram>(
                     });
                 }
 
+                if (!verifyResources)
+                {
+                    services.DisableResourceStartupChecks();
+                }
+
                 configureTestServices?.Invoke(services);
 
                 // A derived server re-runs the base delegates, and a delegate that constructs its clock inline would
                 // otherwise give the variant a second clock that advancing the base server never moves.
-                if (sharedClock is not null)
-                {
-                    services.RemoveAll<TimeProvider>();
-                    services.AddSingleton(sharedClock);
-                }
+                _ApplyVariantOverrides(services);
             });
 
             configureWebHost?.Invoke(builder);
@@ -667,18 +970,42 @@ public sealed class HeadlessTestServer<TProgram>(
         {
             configureHost?.Invoke(builder);
 
-            // Service callbacks a configureHost delegate adds run after the test services above, so a clock it
-            // registers would otherwise replace the shared one in a derived server.
-            if (sharedClock is not null)
+            // Service callbacks a configureHost delegate adds run after the test services above, so a clock or host
+            // identity it registers would otherwise replace the variant's own.
+            if (sharedClock is not null || hostIdentity is not null)
             {
-                builder.ConfigureServices(services =>
-                {
-                    services.RemoveAll<TimeProvider>();
-                    services.AddSingleton(sharedClock);
-                });
+                builder.ConfigureServices(services => _ApplyVariantOverrides(services));
             }
 
-            return base.CreateHost(builder);
+            // Last, after every test and host callback, so a test that clears or replaces the logging providers keeps
+            // the recorder.
+            builder.ConfigureServices(_startupFault.AddTo);
+
+            // Last for the same reason: it goes ahead of every startup filter registered so far.
+            builder.ConfigureServices(services => services.AddRateLimiterRelease());
+
+            return _startupFault.CreateHost(() => base.CreateHost(builder));
+        }
+
+        private void _ApplyVariantOverrides(IServiceCollection services)
+        {
+            if (sharedClock is not null)
+            {
+                services.RemoveAll<TimeProvider>();
+                services.AddSingleton(sharedClock);
+            }
+
+            // The application's own call registers the identity with TryAdd, and re-running it in the variant would
+            // keep the base server's host name, so the variant's identity replaces it.
+            if (hostIdentity is not null)
+            {
+                services.RemoveAll<IHostIdentityAccessor>();
+                services.AddHeadlessHostIdentity(options =>
+                {
+                    options.ApplicationName = hostIdentity.ApplicationName;
+                    options.HostName = hostIdentity.HostName;
+                });
+            }
         }
     }
 }

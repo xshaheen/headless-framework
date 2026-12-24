@@ -120,19 +120,16 @@ public sealed class SetupTests : TestBase
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>(StringComparer.Ordinal) { ["ViewPolicy"] = "" })
             .Build();
-        await using var app = await DevInboxTestHost.StartAsync(
-            AbortToken,
-            dashboard: setup =>
+        await using var app = await DevInboxTestHost.StartAsync(AbortToken, dashboard: setup =>
+        {
+            _ = overload switch
             {
-                _ = overload switch
-                {
-                    "none" => setup.AddDevInbox(),
-                    "action" => setup.AddDevInbox(static _ => { }),
-                    "action-with-services" => setup.AddDevInbox(static (_, _) => { }),
-                    _ => setup.AddDevInbox(configuration),
-                };
-            }
-        );
+                "none" => setup.AddDevInbox(),
+                "action" => setup.AddDevInbox(static _ => { }),
+                "action-with-services" => setup.AddDevInbox(static (_, _) => { }),
+                _ => setup.AddDevInbox(configuration),
+            };
+        });
         using var client = DevInboxTestHost.Client(app);
 
         // when

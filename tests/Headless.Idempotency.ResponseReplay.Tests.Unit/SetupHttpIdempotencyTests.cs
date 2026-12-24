@@ -41,6 +41,20 @@ public sealed class SetupHttpIdempotencyTests : TestBase
     }
 
     [Fact]
+    public void should_register_the_singleton_idempotency_admission_accessor()
+    {
+        var services = new ServiceCollection();
+
+        services.AddHeadlessHttpIdempotency(_ => { });
+
+        services
+            .Should()
+            .ContainSingle(s => s.ServiceType == typeof(IIdempotencyAdmissionAccessor))
+            .Which.Lifetime.Should()
+            .Be(ServiceLifetime.Singleton);
+    }
+
+    [Fact]
     public async Task should_fail_host_start_when_durable_store_is_not_registered()
     {
         // given

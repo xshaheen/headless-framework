@@ -43,11 +43,74 @@ internal sealed class JobsChangeSource(
         var page = await _reader
             .ReadChangesAsync(parsed, pageSize, overlapWindow, cancellationToken)
             .ConfigureAwait(false);
+
+        if (page.Changes.Count == 0)
+        {
+            return new DashboardChangeBatch
+            {
+                Changes = [],
+                Cursor = page.Cursor.ToString(),
+                HasMore = false,
+            };
+        }
+
+        var timeJobIds = new List<Guid>();
+        var occurrenceIds = new List<Guid>();
+        var cronJobIds = new List<Guid>();
+        var workflowIds = new List<Guid>();
+
+        foreach (var change in page.Changes)
+        {
+            switch (change.Kind)
+            {
+                case JobChangeKind.TimeJob:
+                    timeJobIds.Add(change.Id);
+                    break;
+                case JobChangeKind.CronJobOccurrence:
+                    occurrenceIds.Add(change.Id);
+                    break;
+                case JobChangeKind.CronJob:
+                    cronJobIds.Add(change.Id);
+                    break;
+                case JobChangeKind.Workflow:
+                    workflowIds.Add(change.Id);
+                    break;
+            }
+        }
+
+        var timeJobs =
+            timeJobIds.Count > 0
+                ? await _reader.GetRunsAsync(JobRunKind.TimeJob, timeJobIds, cancellationToken).ConfigureAwait(false)
+                : null;
+        var occurrences =
+            occurrenceIds.Count > 0
+                ? await _reader
+                    .GetRunsAsync(JobRunKind.CronJobOccurrence, occurrenceIds, cancellationToken)
+                    .ConfigureAwait(false)
+                : null;
+        var cronJobs =
+            cronJobIds.Count > 0
+                ? await _reader.GetCronJobsByIdsAsync(cronJobIds, cancellationToken).ConfigureAwait(false)
+                : null;
+        Dictionary<Guid, JobWorkflowRun>? workflows = null;
+        if (workflowIds.Count > 0)
+        {
+            workflows = [with(workflowIds.Count)];
+            foreach (var workflowId in workflowIds.Distinct())
+            {
+                if (await _reader.GetWorkflowAsync(workflowId, cancellationToken).ConfigureAwait(false) is { } wf)
+                {
+                    workflows[workflowId] = wf;
+                }
+            }
+        }
+
+        var nowUtc = cronJobs is { Count: > 0 } ? _timeProvider.GetUtcNow().UtcDateTime : default;
         var changes = new List<DashboardChange>(page.Changes.Count);
 
         foreach (var change in page.Changes)
         {
-            changes.Add(await _ReadBackAsync(change, cancellationToken).ConfigureAwait(false));
+            changes.Add(_Project(change, timeJobs, occurrences, cronJobs, workflows, nowUtc));
         }
 
         return new DashboardChangeBatch
@@ -61,22 +124,47 @@ internal sealed class JobsChangeSource(
     }
 
     // A change read cannot tell whether a row entered or left a Needs-you state, so every read change refreshes it.
-    private async Task<DashboardChange> _ReadBackAsync(JobChange change, CancellationToken cancellationToken)
+    private DashboardChange _Project(
+        JobChange change,
+        IReadOnlyDictionary<Guid, JobRunSummary>? timeJobs,
+        IReadOnlyDictionary<Guid, JobRunSummary>? occurrences,
+        IReadOnlyDictionary<Guid, CronJobEntity>? cronJobs,
+        Dictionary<Guid, JobWorkflowRun>? workflows,
+        DateTime nowUtc
+    )
     {
-        var readBack = await JobsViews
-            .ReadBackAsync(
-                _reader,
-                _timeProvider,
-                _moduleId,
-                change.Kind,
-                change.Id,
-                affectsAttention: true,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        if (change.Kind == JobChangeKind.Workflow)
+        {
+            if (workflows is not null && workflows.TryGetValue(change.Id, out var workflow))
+            {
+                // Both polled and local-published workflow changes use the committed monotonic Revision scale so a
+                // polled ChangedAt tick never outranks a subsequent local repair notice.
+                return JobsViews.Change(_moduleId, workflow);
+            }
 
-        return readBack
-            ?? _Gone(JobsViews.KindOf(change.Kind), change.Id, change.Version.ToString(CultureInfo.InvariantCulture));
+            return _Gone(JobsViews.WorkflowKind, change.Id, JobsViews.RemovedVersion);
+        }
+
+        if (change.Kind == JobChangeKind.CronJob)
+        {
+            if (cronJobs is not null && cronJobs.TryGetValue(change.Id, out var cronJob))
+            {
+                var preview = _reader.Preview(cronJob.Expression, cronJob.TimeZoneId, nowUtc, count: 1);
+
+                return JobsViews.Change(_moduleId, cronJob, preview);
+            }
+
+            return _Gone(JobsViews.CronJobKind, change.Id, change.Version.ToString(CultureInfo.InvariantCulture));
+        }
+
+        var runs = change.Kind == JobChangeKind.TimeJob ? timeJobs : occurrences;
+
+        if (runs is not null && runs.TryGetValue(change.Id, out var run))
+        {
+            return JobsViews.Change(_moduleId, run, affectsAttention: true);
+        }
+
+        return _Gone(JobsViews.RunKind, change.Id, change.Version.ToString(CultureInfo.InvariantCulture));
     }
 
     private DashboardChange _Gone(string kind, Guid id, string version) =>

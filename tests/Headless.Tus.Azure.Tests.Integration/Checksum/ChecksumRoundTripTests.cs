@@ -66,9 +66,7 @@ public sealed class ChecksumRoundTripTests : TestBase
         await _store.AppendDataAsync(fileId, body, AbortToken);
 
         // nothing is committed until verification passes
-        (await _store.GetUploadOffsetAsync(fileId, AbortToken))
-            .Should()
-            .Be(0);
+        (await _store.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(0);
 
         var verified = await _store.VerifyChecksumAsync(fileId, "sha256", expectedDigest, AbortToken);
 

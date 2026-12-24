@@ -12,9 +12,13 @@ internal static class JobsViews
 
     /// <summary>A cron job definition.</summary>
     public const string CronJobKind = "cron-job";
+    public const string NodeKind = "node";
 
     /// <summary>A registered function, identified by its name.</summary>
     public const string FunctionKind = "function";
+
+    /// <summary>A durable workflow instance, identified by its GUID.</summary>
+    public const string WorkflowKind = "workflow";
 
     /// <summary>
     /// The stored occurrences of one cron job, identified by the cron job's id; its stream topic is
@@ -41,6 +45,15 @@ internal static class JobsViews
             Title = run.Function,
             Status = run.Status.ToString(),
             TraceId = TraceIdOf(run.TraceParent),
+        };
+
+    public static DashboardObject ToObject(string moduleId, JobsChildRun child) =>
+        new()
+        {
+            Target = Ref(moduleId, RunKind, child.Id.ToString()),
+            Title = child.Function,
+            Status = child.Status.ToString(),
+            TraceId = TraceIdOf(child.TraceParent),
         };
 
     public static DashboardObject ToObject(string moduleId, CronJobEntity cronJob) =>
@@ -80,6 +93,18 @@ internal static class JobsViews
             AffectsAttention = true,
         };
 
+    public static DashboardChange Change(string moduleId, JobWorkflowRun workflow) =>
+        new()
+        {
+            Target = Ref(moduleId, WorkflowKind, workflow.Id.ToString("D")),
+            Version = workflow.Revision.ToString(CultureInfo.InvariantCulture),
+            Projection = JsonSerializer.SerializeToElement(
+                JobsWorkflowListItemView.From(workflow),
+                JobsDashboardJsonContext.Default.JobsWorkflowListItemView
+            ),
+            AffectsAttention = true,
+        };
+
     /// <summary>
     /// Reads a changed row back for its projection, or returns <see langword="null"/> when the row is gone.
     /// </summary>
@@ -93,6 +118,12 @@ internal static class JobsViews
         CancellationToken cancellationToken
     )
     {
+        if (kind == JobChangeKind.Workflow)
+        {
+            var workflow = await reader.GetWorkflowAsync(id, cancellationToken).ConfigureAwait(false);
+            return workflow is null ? null : Change(moduleId, workflow);
+        }
+
         if (kind == JobChangeKind.CronJob)
         {
             var cronJob = await reader.GetCronJobAsync(id, cancellationToken).ConfigureAwait(false);
@@ -142,7 +173,13 @@ internal static class JobsViews
         };
 
     /// <summary>The object kind a change of the given row kind targets.</summary>
-    public static string KindOf(JobChangeKind kind) => kind == JobChangeKind.CronJob ? CronJobKind : RunKind;
+    public static string KindOf(JobChangeKind kind) =>
+        kind switch
+        {
+            JobChangeKind.CronJob => CronJobKind,
+            JobChangeKind.Workflow => WorkflowKind,
+            _ => RunKind,
+        };
 
     /// <summary>A change that makes views refetch an object that is gone, so they show it no longer exists.</summary>
     public static DashboardChange Removed(string moduleId, string kind, Guid id) =>
@@ -232,9 +269,24 @@ internal sealed record JobsRunView(
     string? CausationId,
     string? TraceId,
     string? TenantId,
+    string? Culture,
+    string? UICulture,
     string? Description,
     Guid? CronJobId,
     Guid? ParentId,
+    Guid? WorkflowId,
+    Guid? JoinId,
+    JoinPolicy? JoinPolicy,
+    string? DecisionPath,
+    string? SelectedDecisionPath,
+    string? SignalName,
+    string? SignalOccurrence,
+    DateTimeOffset? WaitArmedAt,
+    DateTimeOffset? WaitDueAt,
+    string? WaitOutcome,
+    Guid? CompensationForStepId,
+    int? CompensationOrdinal,
+    int? CompensationRound,
     string? BusinessKey,
     bool CancelRequested,
     string Version
@@ -243,6 +295,12 @@ internal sealed record JobsRunView(
     public static JobsRunView From(JobRunSummary run)
     {
         var (type, message, stack) = JobsViews.ReadException(run.ExceptionMessage);
+        var waitDueUtc = JobContract.AuthoritativeWaitDeadlineUtc(
+            run.WaitArmedAt,
+            run.WaitTimeoutTicks,
+            fallbackExecutionTime: null
+        );
+        DateTimeOffset? waitDueAt = waitDueUtc is { } due ? new DateTimeOffset(due, TimeSpan.Zero) : null;
 
         return new(
             run.Id,
@@ -270,18 +328,64 @@ internal sealed record JobsRunView(
             run.CausationId,
             JobsViews.TraceIdOf(run.TraceParent),
             run.TenantId,
+            run.Culture,
+            run.UICulture,
             run.Description,
             run.CronJobId,
             run.ParentId,
+            run.WorkflowId,
+            run.JoinId,
+            run.JoinPolicy,
+            run.DecisionPath,
+            run.SelectedDecisionPath,
+            run.SignalName,
+            run.SignalOccurrence,
+            run.WaitArmedAt,
+            waitDueAt,
+            _WaitOutcomeOf(run),
+            run.CompensationForStepId,
+            run.CompensationOrdinal,
+            run.CompensationRound,
             run.BusinessKey,
             run.CancelRequested,
             run.ChangedAt.Ticks.ToString(CultureInfo.InvariantCulture)
         );
     }
+
+    private static string? _WaitOutcomeOf(JobRunSummary run)
+    {
+        if (!JobContract.IsWorkflowWaitFunction(run.Function))
+        {
+            return null;
+        }
+
+        return run.Status switch
+        {
+            JobStatus.Succeeded or JobStatus.DueDone => "Delivered",
+            JobStatus.Failed
+                when string.Equals(
+                    run.FailureFingerprint,
+                    JobFailureFingerprints.WaitTimedOut,
+                    StringComparison.Ordinal
+                ) => "Timed out",
+            JobStatus.Failed => "Failed",
+            JobStatus.Cancelled => "Cancelled",
+            JobStatus.Skipped => "Skipped",
+            _ => run.WaitArmedAt is not null ? "Armed" : "Reserved",
+        };
+    }
 }
 
 /// <summary>A run with its chain children, as the run page shows it.</summary>
-internal sealed record JobsRunDetail(JobsRunView Run, IReadOnlyList<Guid> Children);
+/// <remarks><see cref="Branches"/> is set only for a fan-out join: each branch of its group and where it stands.</remarks>
+internal sealed record JobsRunDetail(
+    JobsRunView Run,
+    IReadOnlyList<Guid> Children,
+    IReadOnlyList<JobsJoinBranchView>? Branches = null
+);
+
+/// <summary>One branch of a fan-out join's group.</summary>
+internal sealed record JobsJoinBranchView(Guid Id, string Function, JobStatus Status);
 
 /// <summary>
 /// One page of runs and the next page's cursor; the first page also carries the count, capped at
@@ -337,6 +441,8 @@ internal sealed record JobsCronJobView(
     string Expression,
     string? Reading,
     string TimeZoneId,
+    string? Culture,
+    string? UICulture,
     bool IsPaused,
     bool DefinedInCode,
     CronOverlapPolicy OnOverlap,
@@ -361,6 +467,8 @@ internal sealed record JobsCronJobView(
             cronJob.Expression,
             preview?.Reading,
             cronJob.TimeZoneId ?? string.Empty,
+            cronJob.Culture,
+            cronJob.UICulture,
             cronJob.IsPaused,
             JobsRules.IsDefinedInCode(cronJob),
             cronJob.OnOverlap,
@@ -402,7 +510,8 @@ internal sealed record JobsFunctionView(
     int Running,
     int Waiting,
     DateTimeOffset? LastExecutedAt,
-    IReadOnlyList<Guid> CronJobs
+    IReadOnlyList<Guid> CronJobs,
+    long? TimeoutMilliseconds = null
 );
 
 internal sealed record JobsFunctionList(IReadOnlyList<JobsFunctionView> Items);
@@ -418,6 +527,13 @@ internal sealed record JobsFunctionList(IReadOnlyList<JobsFunctionView> Items);
 /// on that node.
 /// </param>
 /// <param name="LastHostExceptionAt">When <paramref name="LastHostException"/> was reported.</param>
+/// <param name="SchedulerState">
+/// Whether this node's scheduler loop is <c>Running</c>, <c>Stopped</c>, or <c>Unknown</c> when a peer cannot be
+/// reached or forwarding is off.
+/// </param>
+/// <param name="SchedulerStateReason">
+/// Why <paramref name="SchedulerState"/> is <c>Unknown</c>; <see langword="null"/> when the state is known.
+/// </param>
 internal sealed record JobsNodeView(
     string Identity,
     string State,
@@ -429,10 +545,18 @@ internal sealed record JobsNodeView(
     bool RunningCapped,
     DateTimeOffset? LastHeartbeatAt,
     string? LastHostException,
-    DateTimeOffset? LastHostExceptionAt
+    DateTimeOffset? LastHostExceptionAt,
+    string SchedulerState,
+    string? SchedulerStateReason
 );
 
 internal sealed record JobsNodeList(IReadOnlyList<JobsNodeView> Items);
+
+/// <summary>
+/// The scheduler state a peer reports over <c>/peer/scheduler</c>. <see cref="RunsScheduler"/> is false on a host
+/// registered without background services, whose scheduler can be neither stopped nor started.
+/// </summary>
+internal sealed record JobsPeerSchedulerState(bool IsRunning, bool RunsScheduler);
 
 /// <summary>
 /// Runs per status for each local day of a range in one zone, by execution time, as of <paramref name="AsOf"/>.
@@ -456,6 +580,303 @@ internal sealed record JobsDailyBucket(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] IReadOnlyDictionary<string, int>? Counts
 );
 
+/// <summary>An unmatched early signal reply awaiting a workflow enqueue; payloads stay hidden.</summary>
+internal sealed record JobsUnmatchedSignalView(
+    string Id,
+    string SignalName,
+    string Occurrence,
+    string Version,
+    string? TenantId,
+    DateTimeOffset ReceivedAt,
+    DateTimeOffset ExpiresAt
+)
+{
+    public static JobsUnmatchedSignalView From(JobUnmatchedSignalReply reply) =>
+        new(
+            ComputeOpaqueId(reply.TenantId, reply.SignalName, reply.Occurrence),
+            reply.SignalName,
+            reply.Occurrence,
+            reply.Version,
+            reply.TenantId,
+            reply.ReceivedAt,
+            reply.ExpiresAt
+        );
+
+    /// <summary>
+    /// Produces a deterministic, URL-safe, opaque row identifier for dashboard selection so raw tenant IDs, signal
+    /// names, and business occurrences never appear in query parameters, browser history, or server logs.
+    /// </summary>
+    internal static string ComputeOpaqueId(string? tenantId, string signalName, string occurrence)
+    {
+        var scopeKey = JobContract.CanonicalScopeKey(tenantId);
+        var canonical = string.Create(
+            CultureInfo.InvariantCulture,
+            $"{scopeKey.Length}:{scopeKey}|{signalName.Length}:{signalName}|{occurrence.Length}:{occurrence}"
+        );
+        return Convert.ToHexStringLower(
+            System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(canonical))
+        )[..32];
+    }
+}
+
+internal sealed record JobsUnmatchedSignalList(
+    IReadOnlyList<JobsUnmatchedSignalView> Items,
+    string? NextCursor,
+    DateTimeOffset SnapshotAt
+);
+
+/// <summary>One workflow instance row in the dashboard workflows list; payloads are never included.</summary>
+internal sealed record JobsWorkflowListItemView(
+    Guid Id,
+    string Name,
+    string RootFunction,
+    JobWorkflowStatus Status,
+    JobWorkflowEndReason? EndReason,
+    DateTimeOffset? DeadlineAt,
+    long Revision,
+    string? TenantId,
+    string? CorrelationId,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset? CompletedAt,
+    int CurrentCompensationRound,
+    int FailedCompensationCount,
+    int WaivedCompensationCount
+)
+{
+    public static JobsWorkflowListItemView From(JobWorkflowListItem item) =>
+        new(
+            item.Id,
+            item.Name,
+            item.RootFunction,
+            item.Status,
+            item.EndReason,
+            item.DeadlineAt,
+            item.Revision,
+            item.TenantId,
+            item.CorrelationId,
+            item.CreatedAt,
+            item.CompletedAt,
+            item.CurrentCompensationRound,
+            item.FailedCompensationCount,
+            item.WaivedCompensationCount
+        );
+
+    public static JobsWorkflowListItemView From(JobWorkflowRun run) =>
+        new(
+            run.Id,
+            run.Name,
+            run.RootFunction,
+            run.Status,
+            run.EndReason,
+            run.DeadlineAt,
+            run.Revision,
+            run.TenantId,
+            run.CorrelationId,
+            run.CreatedAt,
+            run.CompletedAt,
+            CurrentCompensationRound: 0,
+            FailedCompensationCount: run.TotalFailedCompensationCount,
+            WaivedCompensationCount: run.WaivedCompensations.Count
+        );
+}
+
+internal sealed record JobsWorkflowCursor(DateTimeOffset CreatedAt, Guid Id);
+
+internal sealed record JobsWorkflowList(
+    IReadOnlyList<JobsWorkflowListItemView> Items,
+    int? Count,
+    bool? CountCapped,
+    string? NextCursor,
+    DateTimeOffset SnapshotAt
+);
+
+internal sealed record JobsWaivedCompensationView(
+    Guid CompensationJobId,
+    Guid StepId,
+    int Ordinal,
+    string Function,
+    string Actor,
+    string Reason,
+    DateTimeOffset WaivedAt
+)
+{
+    public static JobsWaivedCompensationView From(JobWorkflowWaivedCompensation item) =>
+        new(item.CompensationJobId, item.StepId, item.Ordinal, item.Function, item.Actor, item.Reason, item.WaivedAt);
+}
+
+/// <summary>Full workflow detail view for the dashboard workflow inspector; undo payloads stay hidden.</summary>
+internal sealed record JobsWorkflowDetailView(
+    Guid Id,
+    string Name,
+    string RootFunction,
+    JobWorkflowStatus Status,
+    JobWorkflowEndReason? EndReason,
+    DateTimeOffset? DeadlineAt,
+    long Revision,
+    string? TenantId,
+    string? CorrelationId,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset? CompletedAt,
+    DateTimeOffset? PurgeAfter,
+    IReadOnlyDictionary<string, int> StepCounts,
+    IReadOnlyDictionary<string, int> CompensationStepCounts,
+    IReadOnlyList<Guid> FailedCompensationJobIds,
+    int TotalFailedCompensationCount,
+    bool HasMoreFailedCompensations,
+    IReadOnlyList<JobsWaivedCompensationView> WaivedCompensations,
+    IReadOnlyList<string> AvailableActions
+)
+{
+    public static JobsWorkflowDetailView From(JobWorkflowRun run)
+    {
+        var actions = new List<string>(5);
+        if (run.AvailableActions.HasFlag(JobWorkflowActions.Cancel))
+        {
+            actions.Add("cancel");
+        }
+
+        if (run.AvailableActions.HasFlag(JobWorkflowActions.ResumeCompensation))
+        {
+            actions.Add("resume");
+        }
+
+        if (run.AvailableActions.HasFlag(JobWorkflowActions.SkipCompensation))
+        {
+            actions.Add("skip");
+        }
+
+        if (run.AvailableActions.HasFlag(JobWorkflowActions.Resolve))
+        {
+            actions.Add("resolve");
+        }
+
+        if (run.AvailableActions.HasFlag(JobWorkflowActions.Retry))
+        {
+            actions.Add("retry");
+        }
+
+        return new(
+            run.Id,
+            run.Name,
+            run.RootFunction,
+            run.Status,
+            run.EndReason,
+            run.DeadlineAt,
+            run.Revision,
+            run.TenantId,
+            run.CorrelationId,
+            run.CreatedAt,
+            run.CompletedAt,
+            run.PurgeAfter,
+            run.StepCounts.ToDictionary(static kv => kv.Key.ToString(), static kv => kv.Value, StringComparer.Ordinal),
+            run.CompensationStepCounts.ToDictionary(
+                static kv => kv.Key.ToString(),
+                static kv => kv.Value,
+                StringComparer.Ordinal
+            ),
+            run.FailedCompensationJobIds,
+            run.TotalFailedCompensationCount,
+            run.HasMoreFailedCompensations,
+            [.. run.WaivedCompensations.Select(JobsWaivedCompensationView.From)],
+            actions
+        );
+    }
+}
+
+/// <summary>One compensation descriptor and linked undo job status in the workflow view; payloads stay hidden.</summary>
+internal sealed record JobsWorkflowCompensationView(
+    Guid DescriptorId,
+    Guid StepId,
+    string? StepName,
+    Guid? UndoJobId,
+    int Ordinal,
+    int? Round,
+    bool IsStatic,
+    bool IsArmed,
+    string Function,
+    string ContractVersion,
+    JobCompensationDescriptorState State,
+    JobStatus? UndoStatus,
+    int Retries,
+    int RetryCount,
+    string? FailureFingerprint,
+    string? ExceptionMessage,
+    string? WaivedBy,
+    string? WaivedReason,
+    DateTimeOffset? WaivedAt,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset? ExecutedAt
+)
+{
+    public static JobsWorkflowCompensationView From(JobWorkflowCompensationItem item) =>
+        new(
+            item.DescriptorId,
+            item.StepId,
+            item.StepName,
+            item.UndoJobId,
+            item.Ordinal,
+            item.Round,
+            item.IsStatic,
+            item.IsArmed,
+            item.Function,
+            item.ContractVersion,
+            item.State,
+            item.UndoStatus,
+            item.Retries,
+            item.RetryCount,
+            item.FailureFingerprint,
+            item.ExceptionMessage,
+            item.WaivedBy,
+            item.WaivedReason,
+            item.WaivedAt,
+            item.CreatedAt,
+            item.ExecutedAt
+        );
+}
+
+internal sealed record JobsWorkflowCompensationCursor(Guid StepId, int Ordinal);
+
+internal sealed record JobsWorkflowCompensationList(
+    IReadOnlyList<JobsWorkflowCompensationView> Items,
+    string? NextCursor,
+    DateTimeOffset SnapshotAt
+);
+
+internal sealed record JobsWorkflowEventView(
+    long Revision,
+    JobWorkflowEventKind Kind,
+    JobWorkflowStatus Status,
+    JobWorkflowEndReason? EndReason,
+    int? CompensationRound,
+    Guid? TargetJobId,
+    string? Actor,
+    string? Reason,
+    string? Diagnostics,
+    DateTimeOffset OccurredAt
+)
+{
+    public static JobsWorkflowEventView From(JobWorkflowEvent e) =>
+        new(
+            e.Revision,
+            e.Kind,
+            e.Status,
+            e.EndReason,
+            e.CompensationRound,
+            e.TargetJobId,
+            e.Actor,
+            e.Reason,
+            e.Diagnostics,
+            e.OccurredAt
+        );
+}
+
+internal sealed record JobsWorkflowEventList(
+    IReadOnlyList<JobsWorkflowEventView> Items,
+    long? NextAfterRevision,
+    bool HasMore,
+    DateTimeOffset SnapshotAt
+);
+
 /// <summary>The id a create call returns.</summary>
 internal sealed record JobsCreated(Guid Id);
 
@@ -474,6 +895,20 @@ internal sealed record JobsCreated(Guid Id);
 [JsonSerializable(typeof(JobsFunctionView))]
 [JsonSerializable(typeof(JobsFunctionList))]
 [JsonSerializable(typeof(JobsNodeList))]
+[JsonSerializable(typeof(JobsUnmatchedSignalView))]
+[JsonSerializable(typeof(JobsUnmatchedSignalList))]
+[JsonSerializable(typeof(JobUnmatchedSignalCursor))]
+[JsonSerializable(typeof(JobsWorkflowListItemView))]
+[JsonSerializable(typeof(JobsWorkflowCursor))]
+[JsonSerializable(typeof(JobsWorkflowList))]
+[JsonSerializable(typeof(JobsWaivedCompensationView))]
+[JsonSerializable(typeof(JobsWorkflowDetailView))]
+[JsonSerializable(typeof(JobsWorkflowCompensationView))]
+[JsonSerializable(typeof(JobsWorkflowCompensationCursor))]
+[JsonSerializable(typeof(JobsWorkflowCompensationList))]
+[JsonSerializable(typeof(JobsWorkflowEventView))]
+[JsonSerializable(typeof(JobsWorkflowEventList))]
+[JsonSerializable(typeof(JobsPeerSchedulerState))]
 [JsonSerializable(typeof(JobsDailySeries))]
 [JsonSerializable(typeof(JobsCreated))]
 [JsonSerializable(typeof(JobsTimeJobBody))]

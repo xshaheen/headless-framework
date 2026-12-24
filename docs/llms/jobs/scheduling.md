@@ -9,7 +9,7 @@ packages: Jobs.Abstractions
 
 ## Headless.Jobs.Abstractions
 
-The contracts application code calls: `IJob`, `IJob<TArgs>`, `JobAttribute`, `JobContext`, `IJobScheduler`, `JobOptions`, `JobChain`, the managers, the entity types, and the exceptions. `Headless.Jobs` references it, so install it directly only for a library that targets the Jobs interfaces without the scheduler implementation:
+The contracts application code calls: `IJob`, `IJob<TArgs>`, `JobAttribute`, `JobContext`, `IJobScheduler`, `JobOptions`, `JobWorkflow`, the managers, the entity types, and the exceptions. `Headless.Jobs` references it, so install it directly only for a library that targets the Jobs interfaces without the scheduler implementation:
 
 ```bash
 dotnet add package Headless.Jobs.Abstractions
@@ -80,7 +80,7 @@ Claims decide whether a row is due on the store's clock, so the store also sets 
 
 | Due time | Who sets `ExecutionTime` |
 | --- | --- |
-| Run now (`EnqueueAsync`, a `JobChain`, `ITimeJobManager.AddAsync` with `ExecutionTime` null) | The store, at its instant when it writes the row |
+| Run now (`EnqueueAsync`, a `JobWorkflow`, `ITimeJobManager.AddAsync` with `ExecutionTime` null) | The store, at its instant when it writes the row |
 | Delay (`ScheduleAfterAsync`, `ITimeJobManager.AddAsync(entity, delay)`, `AddIdempotentAsync(entity, key, ttl, delay)`) | The store, at its instant when it writes the row, plus the delay |
 | Retry parked by a graceful stop | The store, at its instant when it settles the row, plus the part of the retry wait still owed |
 | Dashboard cron "Run now" occurrence | The store, at its instant when it writes the occurrence |
@@ -96,7 +96,7 @@ Claims decide whether a row is due on the store's clock, so the store also sets 
 
 ### Set per-call options
 
-`JobOptions` carries per-call values: `Description`, `Retries`, `RetryIntervals`, `OnNodeDeath`, `CorrelationId`, `CausationId`, `TenantId`, `IsSystemJob`, `IdempotencyKey`, and `IdempotencyTtl`. `RecurringJobOptions`, for recurring calls, carries `Description`, `Retries`, `RetryIntervals`, `OnNodeDeath`, `CorrelationId`, `CausationId`, and a nullable IANA `TimeZoneId`. The execution time and the cron expression are method arguments, not options.
+`JobOptions` carries per-call values: `Description`, `Retries`, `RetryIntervals`, `OnNodeDeath`, `CorrelationId`, `CausationId`, `TenantId`, `Culture`, `UICulture`, `IsSystemJob`, `IdempotencyKey`, and `IdempotencyTtl`. `RecurringJobOptions`, for recurring calls, carries `Description`, `Retries`, `RetryIntervals`, `OnNodeDeath`, `CorrelationId`, `CausationId`, `Culture`, `UICulture`, and a nullable IANA `TimeZoneId`. The execution time and the cron expression are method arguments, not options.
 
 - **Nullable fields inherit.** A null `Retries`, `RetryIntervals`, or `OnNodeDeath` inherits the configured default. `Retries = 0` disables retries for that call.
 - **Retries override the policy for one call.** A call's `Retries` or `RetryIntervals` overrides what the job's [failure policy](failures.md#failure-policy) would store for that run.
@@ -123,6 +123,15 @@ public sealed class JobCaller(IJobScheduler scheduler)
 - `Build()` returns a plain `JobOptions` without validation or resolved defaults. Builders copy retry arrays, so mutating an input array or a reused builder never changes an earlier snapshot. Concurrent mutation of one builder is unsupported.
 - `WithIdempotencyKey` and `WithIdempotencyTtl` set the enqueue idempotency window for one call.
 - Keyed, recurring, and chain conveniences are outside this fluent surface. Use `JobOptions` records, or `builder.Build() with { ... }`.
+
+### Culture propagation
+
+By default (`SchedulerOptionsBuilder.PropagateCulture = true`), scheduling a non-system time job captures `CultureInfo.CurrentCulture` and `CultureInfo.CurrentUICulture` on the persisted row and restores both via `CultureHelper.Use(...)` around every handler attempt, retry, `IJobExceptionHandler`, and `OnExhausted` callback. Handlers also see the persisted tags on `JobContext.Culture` and `JobContext.UICulture`.
+
+- **Explicit overrides.** Set `Culture` and `UICulture` on `JobOptions` or call `options.WithCulture(culture, uiCulture)` on `JobOptionsBuilder`. Setting `Culture` alone (`UICulture` omitted) applies that tag to both formatting and UI culture. Explicit values still apply when `PropagateCulture` is `false` or `IsSystemJob` is `true`.
+- **When ambient capture is skipped.** System jobs (`IsSystemJob = true`), `PropagateCulture = false`, `CultureInfo.InvariantCulture`, and all cron definitions skip ambient capture.
+- **Chains and updates.** Chain and workflow descendants inherit their root's resolved `Culture` and `UICulture` unless a descendant sets its own explicit culture. Ordinary updates on existing time jobs cannot overwrite the scheduling culture.
+- **Validation.** Explicit tags are validated strictly at schedule time (`CultureHelper.TryGetCultureInfo`, max `JobContract.CultureMaxLength` = 128); invalid tags throw `JobValidatorException`. Startup scheduling policies (`ConfigureDefaults`, `ConfigureJob<TRequest>`, `Tune(...).Options(...)`) reject `Culture` and `UICulture`. At execute time, an unreadable stored tag logs a warning (EventId 3410) and leaves the host default culture untouched.
 
 ### Set startup defaults
 
@@ -190,7 +199,7 @@ var result = await scheduler.ScheduleKeyedAsync(new JobKey("invoice-42"), new In
 - **Policy of a duplicate.** `Retries`, `RetryIntervals`, and `OnNodeDeath` come from the first successful create. A later matching call returns `Existing` and changes nothing, even when it passes different overrides.
 - **Replace.** `ReplaceKeyedAsync(key, observedGeneration, request, dueInstant, options, ct)` reschedules or changes the arguments or policy. It advances to generation N+1 only while the current run is pending and unclaimed. A lost-response replay reports `StaleGeneration`. A replacement takes the call's policy even when the intent is unchanged.
 - **Cancel.** `CancelKeyedAsync(new JobKeyScope(functionName, tenantId), key, observedGeneration, ct)` targets that generation only. A pending run becomes `Cancelled`. A claimed run reports `CancellationRequested`, which is cooperative and does not prove the handler or its side effects stopped. A missing key returns `NotFound`.
-- **Retention.** Current and earlier keyed rows stay indefinitely. Ordinary edits, resets, retries, requeues, and deletes reject them, and a mixed delete rejects before removing anything. There is no cleanup worker or forget-key API, so size storage and backups for them.
+- **Retention.** Current and earlier keyed rows stay indefinitely. Ordinary edits, resets, retries, requeues, and deletes reject them, and a mixed delete rejects before removing anything. [Finished-run retention](operations.md#finished-run-retention) skips them, and there is no forget-key API, so size storage and backups for them.
 - **Providers.** The in-memory store, PostgreSQL, and SQL Server support keyed scheduling. Other stores reject it before any effect. Relational stores need the keyed model finalized ([storage.md](storage.md#keyed-scheduling-storage)).
 - **Transactions.** Schedule, replace, or cancel a keyed job through `unit.Jobs` to bind it to a business transaction ([atomic-enqueue.md](atomic-enqueue.md)). Results inside a unit carry `IsProvisional = true` until the outer commit.
 
@@ -208,30 +217,447 @@ Cancel a time job by id with `IJobScheduler.CancelAsync(jobId, ct)`, or from ins
 
 **Verify:** after `CancelAsync` on an `Idle` job, the row's status is `Cancelled`.
 
-### Typed job chains
+### Typed job workflows
 
-A job chain composes one root time job with conditional continuation steps into one tree that the scheduler persists atomically. Author it with `JobChain`. Each step names its job by argument type, or by job class for a step without arguments (`Start<TJob>()`, `Then<TJob>()`, `Catch<TJob>()`).
+A job workflow composes one root time job with conditional continuation steps into one tree that the scheduler persists atomically alongside a `JobWorkflowInstanceEntity` row. Author it with `JobWorkflow`. Each step names its job by argument type, or by job class for a step without arguments (`Start<TJob>()`, `Then<TJob>()`, `Catch<TJob>()`).
 
 ```csharp
 using Headless.Jobs;
 
 // processOrder → chargeCard; on success send a receipt, on failure refund.
-var chain = JobChain.Start(new ProcessOrder(orderId));
-var chargeCard = chain.Root.Then(new ChargeCard(orderId)); // runs when ProcessOrder succeeds
+var workflow = JobWorkflow.Named("order-checkout").Start(new ProcessOrder(orderId));
+var chargeCard = workflow.Root.Then(new ChargeCard(orderId)); // runs when ProcessOrder succeeds
 chargeCard.Then(new SendReceipt(orderId)); // runs when ChargeCard succeeds
 chargeCard.Catch(new RefundPayment(orderId)); // runs when ChargeCard fails
 
-var rootJobId = await scheduler.EnqueueAsync(chain.Build(), ct);
+var workflowId = await scheduler.EnqueueAsync(workflow.Build(), ct);
 ```
 
-- **Start.** `JobChain.Start(payload, options?)` or `JobChain.Start<TJob>(options?)` starts an immediate root and returns a `JobChainBuilder`. `builder.Root` is the root's handle. A timed root uses `Start(payload, executionTime, options?)` or `Start<TJob>(executionTime, options?)` with a `DateTimeOffset`. Timed `Then` and `Catch` take the same arguments.
-- **Edges.** `Then(...)` attaches the one on-success child and `Catch(...)` the one on-failure child. Each returns the child's handle. A second `Then` or `Catch` on one node throws `InvalidOperationException`. There is no parallel fan-out. A root-only chain is valid.
-- **Catch does not recover.** A caught parent stays `Failed`. A failing catch step is another failed job, whose own continuations follow the same rules.
+- **Start and naming.** `JobWorkflow.Start(payload, options?)` or `JobWorkflow.Start<TJob>(options?)` starts an immediate root and returns a `JobWorkflowBuilder`. `builder.Root` is the root's handle. Prefix with `JobWorkflow.Named("order-checkout").Start(...)` to give the instance an explicit display name (validated by `JobContract.ValidateName`); without it, the name defaults to the root step's function. A timed root uses `Start(payload, executionTime, options?)` or `Start<TJob>(executionTime, options?)` with a `DateTimeOffset`. Timed `Then` and `Catch` take the same arguments.
+- **Edges.** `Then(...)` attaches the one on-success child and `Catch(...)` the one on-failure child. Each returns the child's handle. A second `Then` or `Catch` on one node throws `InvalidOperationException`. `FanOut(...)` takes the success edge instead of `Then`, so a node has one or the other. A root-only workflow is valid.
+- **Workflow instance and outcome.** Every `EnqueueAsync(JobWorkflow, ct)` creates a workflow instance whose `Id` equals the root step's `Guid`, together with every step row (stamped with `WorkflowId`) and a hidden completion row, in one transaction. Plain single-job enqueues and trees written directly through `ITimeJobManager` create no instance. Once every step ends, the instance settles to a final `JobWorkflowStatus`:
+  1. `Cancelled` (or `Compensated` when armed undos run) when `CancelWorkflowAsync` recorded `JobWorkflowEndReason.Cancellation` on the instance.
+  2. `Failed` (or `Compensated` when armed undos run) when a workflow deadline recorded `JobWorkflowEndReason.Deadline`, or when all work finished before adjudication with any forward step terminal stamp (`ExecutedAt`) at or after `DeadlineAt` (unless cancellation was recorded first).
+  3. `Failed` (or `Compensated` when armed undos run) when any step ended `Failed` and went unhandled. A failed step is handled when its `Catch` child ended `Succeeded` or `DueDone` (or failed and was itself handled by a downstream `Catch`).
+  4. `Cancelled` when any step ended `Cancelled` and went unhandled.
+  5. `Succeeded` otherwise. `Skipped` steps do not fail or cancel a workflow. Work that finished strictly before `DeadlineAt` stands as `Succeeded` even if completion runs late.
+  For a fan-out group, the join's outcome speaks for its branches: an `AllCompleted` join that ran covers failed or cancelled branches, an `AllSucceeded` join that failed counts as a failure its `Catch` may handle, and a cancelled join makes the group cancelled. Only when the join itself ended `Skipped` (for example after reclaim under `NodeDeathPolicy.Skip`) do its branches' own failures and cancellations count directly.
+- **Read and cancel a workflow.** `IJobScheduler.GetWorkflowAsync(workflowId, ct)` returns a `JobWorkflowRun?` with the instance's metadata, status, timestamps, and step counts per `JobStatus`. `IJobScheduler.CancelWorkflowAsync(workflowId, ct)` locks the running instance and every unfinished step in `Id` order, ends `Idle` steps as `Cancelled`, flags `Queued` and `InProgress` steps with `CancelRequested` (so any release, reclaim, retry reschedule, or exhaustion path settles them `Cancelled` instead of retrying or failing), and returns `true` only when at least one unfinished step was cancelled; `OnCancelled` continuations do not start. `CancelAsync(rootId)` keeps its single-row meaning. Both `GetWorkflowAsync` and `CancelWorkflowAsync` validate tenant access against the instance's `TenantId` (`null` or `false` on refusal).
+- **Retention.** Configure `options.SetWorkflowRetention(TimeSpan)` in `AddHeadlessJobs` to stamp `RetentionSeconds` on each enqueued workflow instance and compute `PurgeAfter = CompletedAt + RetentionSeconds` on the store clock when it reaches a final status (`Succeeded`, `Failed`, `Cancelled`, `Compensated`, or `Resolved`). The fallback retention sweep deletes expired final workflows automatically in bounded batches (up to 500 per pass; `Running`, `Compensating`, and `CompensationFailed` workflows are never deleted). Retention defaults to off (`null`), so without it nothing is stamped and nothing is deleted. Standalone time jobs and cron occurrences use `ConfigureRetention` instead ([Finished-run retention](operations.md#finished-run-retention)).
+- **Frozen membership and delete rules.** Every step of a workflow is immutable after enqueue: ordinary edits, attaching children, requeues, and force deletes refuse workflow members (including one-step roots). Single-member deletes are refused; deleting through the root removes the whole workflow and its instance only after the workflow is no longer `Running`.
+- **Single-tenant scope.** Every step of a `JobWorkflow` must resolve to the same `TenantId` (or all run in system scope); mixed tenants reject before writing.
 - **Per-step options.** Each step carries `JobOptions` (description, retries, retry intervals, node-death policy) and an optional execution time. Priority comes from the job's declaration.
-- **Build.** `Build()` returns an immutable `JobChain`. Each `EnqueueAsync` writes a fresh tree, so enqueueing one built chain twice gives two independent trees.
-- **Atomic write.** `EnqueueAsync(JobChain, ct)` writes the root and every descendant in one write and returns the root's id. Through `unit.Jobs` the tree commits with the unit. Through the injected scheduler it commits in the store's own transaction, so a failure leaves no partial chain.
-- **Depth.** `SchedulerOptionsBuilder.MaxChainDepth` (default 10) bounds the longest root-to-leaf path. `EnqueueAsync` rejects a deeper chain before writing, naming the limit. `JobChain.MaxStructuralDepth` (64) is the hard bound, and `MaxChainDepth` cannot exceed it.
-- **No keyed control.** A chain has no keyed identity, signals, joins, waits, or compensation.
+- **Build.** `Build()` returns an immutable `JobWorkflow`. Each `EnqueueAsync` writes a fresh instance and tree, so enqueueing one built workflow twice gives two independent instances.
+- **Atomic write.** `EnqueueAsync(JobWorkflow, ct)` writes the instance, the root, every descendant, and the hidden completion row in one transaction and returns the workflow/root id. Through `unit.Jobs` all of them commit with the unit. Through the injected scheduler they commit in the store's own transaction, so a failure leaves no partial workflow.
+- **Depth and node count.** `SchedulerOptionsBuilder.MaxChainDepth` (default 10) bounds the longest root-to-leaf path, and `SchedulerOptionsBuilder.MaxWorkflowNodes` (default 512) bounds total nodes per workflow. `EnqueueAsync` rejects a deeper or larger workflow before writing, naming the limit. `JobWorkflow.MaxStructuralDepth` (64) is the hard depth bound, and `MaxChainDepth` cannot exceed it.
+- **No keyed control.** A workflow has no keyed identity.
+
+#### Step results and checkpoints
+
+Declare typed output contracts with `JobStepKey<T>(name, version)` and per-job checkpoint contracts with `JobCheckpointKey<T>(name, version)`. Bind a step to an output key with `.Named(key)` (or assign an independent display label with `.Named("label")`; `.Named(key)` defaults the label to `key.Name` when unset). Each output name is unique across scalar producers and fan-out groups in one workflow.
+
+```csharp
+using Headless.Jobs;
+
+public sealed record ReserveStockArgs(string OrderId);
+public sealed record ChargeCardArgs(string OrderId);
+public sealed record StockHold(string HoldId);
+public sealed record BatchCursor(int LastProcessedIndex);
+
+public static class OrderWorkflowKeys
+{
+    public static readonly JobStepKey<StockHold> StockHold = new("orders.stock-hold", "v1");
+    public static readonly JobCheckpointKey<BatchCursor> Cursor = new("orders.cursor", "v1");
+}
+
+[Job("orders.reserve-stock")]
+public sealed class ReserveStockJob : IJob<ReserveStockArgs>
+{
+    public ValueTask ExecuteAsync(JobContext<ReserveStockArgs> context, CancellationToken ct)
+    {
+        context.SetResult(OrderWorkflowKeys.StockHold, new StockHold($"hold-{context.Request.OrderId}"));
+        return ValueTask.CompletedTask;
+    }
+}
+
+[Job("orders.charge-card")]
+public sealed class ChargeCardJob : IJob<ChargeCardArgs>
+{
+    public async ValueTask ExecuteAsync(JobContext<ChargeCardArgs> context, CancellationToken ct)
+    {
+        var hold = await context.GetStepResultAsync(OrderWorkflowKeys.StockHold, ct);
+        if (!hold.TryGetValue(out var reservation))
+        {
+            context.Fail("Cannot charge card without a stock hold.");
+        }
+
+        // Persist resumable progress across retries or crash reclaims; cleared automatically on success.
+        var cursor = await context.GetCheckpointAsync(OrderWorkflowKeys.Cursor, ct);
+        var nextIndex = cursor.TryGetValue(out var saved) ? saved.LastProcessedIndex + 1 : 0;
+        await context.SaveCheckpointAsync(OrderWorkflowKeys.Cursor, new BatchCursor(nextIndex), ct);
+    }
+}
+```
+
+- **Buffer and atomic commit.** `context.SetResult(key, value)` serializes once into the current attempt buffer (shared with `JobContext<TArgs>` via the base copy constructor) and persists atomically only on a fresh fenced `Succeeded` or `DueDone` transition. A replayed settlement writes nothing. Calling `SetResult` on an unbound step, with a mismatched key, twice in one attempt, or with a payload over `SetMaxJobValueBytes` (default 64 KiB before compression) records a non-retryable fatal verdict (`JobFailureFingerprints.InvalidStepOutput`).
+- **Strict-predecessor reads.** `context.GetStepResultAsync(key, ct)` returns `JobStepResult<T>` (`Availability`: `Missing`, `Incompatible`, or `Available`; `Value`; `Status`; `TryGetValue`). Unknown names, cross-tenant lookups, self reads, and non-predecessor reads return `Missing` with `Status == null`. A stored JSON `null` returns `Available` with `Value == null`. Version mismatches return `Incompatible` without deserializing.
+- **Checkpoints on any job.** `GetCheckpointAsync(key, ct)` returns `JobValue<T>` (`Availability`, `Value`, `SavedAt`, `TryGetValue`), and `SaveCheckpointAsync(key, value, ct)` writes in its own generation-fenced transaction (serialized per attempt; stale captured contexts throw). Checkpoints work on standalone time jobs, workflow steps, and cron occurrences, survive retry, reclaim, and requeue, and clear atomically on success, owner deletion, keyed supersede, or an in-place update that changes `Function`, `ContractVersion`, or `Request`. Up to 32 checkpoint keys are stored per row.
+
+#### Decider steps
+
+Use `Decide(...)` on a workflow node to choose one exclusive continuation path at run time. Declare each path once as a `JobDecisionPath` (validated by `JobContract.ValidateName`, ordinal equality, no implicit string conversion) and share those constants between the workflow builder and the decider handler.
+
+```csharp
+using Headless.Jobs;
+
+public sealed record ScoreRiskArgs(string OrderId);
+public sealed record HoldForReviewArgs(string OrderId);
+
+public static class OrderDecisionPaths
+{
+    public static readonly JobDecisionPath Approve = new("approve");
+    public static readonly JobDecisionPath Review = new("review");
+    public static readonly JobDecisionPath SkipFulfilment = new("skip-fulfilment");
+}
+
+[Job("orders.score-risk")]
+public sealed class ScoreRiskJob : IJob<ScoreRiskArgs>
+{
+    public ValueTask ExecuteAsync(JobContext<ScoreRiskArgs> context, CancellationToken ct)
+    {
+        context.Decide(OrderDecisionPaths.Approve);
+        return ValueTask.CompletedTask;
+    }
+}
+
+public static class RiskWorkflowFactory
+{
+    public static JobWorkflow Build(string orderId)
+    {
+        var workflow = JobWorkflow.Named("order-risk").Start(new ScoreRiskArgs(orderId));
+        workflow
+            .Root.Decide(paths =>
+            {
+                paths
+                    .Path(
+                        OrderDecisionPaths.Approve,
+                        path => path.Then(new ChargeCard(orderId)).Then(new ShipOrder(orderId))
+                    )
+                    .Path(OrderDecisionPaths.Review, path => path.Then(new HoldForReviewArgs(orderId)))
+                    .Path(OrderDecisionPaths.SkipFulfilment); // empty path: valid terminal choice
+            })
+            .Catch(new CancelOrder(orderId)); // Decide returns the decider node, so Catch can still follow
+
+        return workflow.Build();
+    }
+}
+```
+
+- **Exclusive paths, no merge, no implicit default.** `Decide(...)` occupies the node's success edge (mutually exclusive with `Then` and `FanOut`) and returns the decider node so `Catch(...)` can still follow. Each `Path(path, configure)` takes a `JobDecisionPathBuilder` whose `Then` overloads mirror `JobWorkflowNodeBuilder` (timed `DateTimeOffset` overloads included); the first `Then` is the path root. `Path(path)` with no callback declares an empty path.
+- **Build-time and runtime validation.** `Decide(...)` and `Path(...)` immediately reject empty `Decide(...)` blocks, duplicate path names (empty paths included), invalid path names, and callbacks that add no step; `Build()` validates the completed workflow graph. `EnqueueAsync` enforces `SchedulerOptionsBuilder.MaxDecisionPaths` (default 64) per decider. At run time, `context.Decide(path)` requires a forward workflow step on a decider node; choosing an undeclared path, choosing a second conflicting path, or finishing `Succeeded`/`DueDone` without calling `Decide(...)` (including via `TerminateExecutionException`) records a non-retryable fatal verdict (`JobFailureFingerprints.InvalidDecision`). Repeating the same choice in one attempt is idempotent.
+- **Durable pruning.** When a decider succeeds, `SelectedDecisionPath` is persisted atomically with its `Succeeded`/`DueDone` status. Every unselected path root and all of its descendants (joins included) are durably marked `Skipped` with persisted skip reasons without invoking any handler. A bounded sweep finishes any skip cascade interrupted by a worker crash.
+
+#### External waits and signals
+
+Use `WaitFor(key, occurrence, timeout)` on a workflow node or decision path builder to pause a workflow for one external reply without occupying a worker thread. Declare each signal contract once with `JobSignalKey<T>(name, version)` (where `T : notnull`) and share it between the workflow builder, the sender (`IJobScheduler.SignalAsync` / `unit.Jobs.SignalAsync`), and downstream readers (`context.GetSignalAsync`).
+
+```csharp
+using Headless.Jobs;
+
+public sealed record PaymentCaptured(string ProviderRef, decimal Amount);
+public sealed record RequestPaymentArgs(string OrderId, string OperationId);
+public sealed record FulfilOrderArgs(string OrderId);
+public sealed record HandlePaymentTimeoutArgs(string OrderId);
+
+public static class PaymentSignalKeys
+{
+    public static readonly JobSignalKey<PaymentCaptured> Captured = new("payments.captured", "v1");
+}
+
+[Job("orders.fulfil-after-payment")]
+public sealed class FulfilAfterPaymentJob : IJob<FulfilOrderArgs>
+{
+    public async ValueTask ExecuteAsync(JobContext<FulfilOrderArgs> context, CancellationToken ct)
+    {
+        var signal = await context.GetSignalAsync(PaymentSignalKeys.Captured, ct);
+        if (!signal.TryGetValue(out var captured))
+        {
+            context.Fail("Payment capture signal was missing.");
+        }
+
+        _ = captured.ProviderRef;
+    }
+}
+
+public static class PaymentWaitWorkflowFactory
+{
+    public static JobWorkflow Build(string orderId, string operationId)
+    {
+        var workflow = JobWorkflow.Named("order-payment").Start(new RequestPaymentArgs(orderId, operationId));
+        var wait = workflow
+            .Root.WaitFor(PaymentSignalKeys.Captured, operationId, TimeSpan.FromMinutes(30))
+            .Named("await-payment");
+
+        wait.Then(new FulfilOrderArgs(orderId));
+        wait.Catch(new HandlePaymentTimeoutArgs(orderId));
+
+        return workflow.Build();
+    }
+
+    public static Task<JobSignalOutcome> DeliverAsync(
+        IJobScheduler scheduler,
+        string operationId,
+        PaymentCaptured payload,
+        string? tenantId,
+        CancellationToken ct
+    )
+    {
+        return scheduler.SignalAsync(
+            PaymentSignalKeys.Captured,
+            operationId,
+            payload,
+            tenantId is null ? null : new JobSignalOptions { TenantId = tenantId },
+            ct
+        );
+    }
+}
+```
+
+- **Occurrence and uniqueness.** `occurrence` is the caller's unique business identity for this reply (validated like `JobContract.ValidateName`, compared ordinally, never reused). Enqueue reserves each `(scope, signalName, occurrence)` key atomically and rejects collisions.
+- **Build-time rules.** Each signal name may appear at most once on any ancestor chain (parallel decision branches may reuse the same signal key name with distinct occurrences). A wait cannot be a fan-out branch or join, cannot carry `Named(JobStepKey<T>)` (use `Named(string)` for a display label), and cannot call `Decide(...)`. `WaitFor` may be followed by `Then`, `FanOut`, another `WaitFor`, or `Catch`.
+- **Outcomes of `SignalAsync`.**
+  - `Delivered`: an armed wait consumed the payload, settled `Succeeded`, and released its successors in one transaction.
+  - `Stored`: no armed wait could consume the payload yet; held on a `Reserved` wait (never expires while owned) or stored as an unmatched early reply for up to `SetSignalEarlyReplyLifetime` (default 24 hours). An identical redelivery returns `Stored`.
+  - `AlreadyDelivered`: the wait already consumed an identical `(version, SHA-256 uncompressed JSON digest)` payload (holds even after workflow deletion while the tombstone is retained).
+  - `Closed`: the wait timed out (`JobFailureFingerprints.WaitTimedOut`), was cancelled or pruned, or its workflow ended without it.
+  - `Conflict`: the key holds a different payload digest or the wait expects a different contract version.
+- **Deterministic payloads.** Derive signal payloads strictly from the incoming event; adding non-deterministic timestamps or fresh GUIDs turns redeliveries into `Conflict`.
+- **Retention and bounds.** `options.SetSignalEarlyReplyLifetime(TimeSpan)` (default 24 hours), `options.SetSignalTombstoneRetention(TimeSpan)` (default 30 days from the later of closing and workflow deletion), and `scheduler.MaxUnmatchedSignalReplies` (default 1,000 active unmatched early replies per scope and signal name). A wait skipped because its parent failed keeps its key `Reserved` (with any held reply) until the workflow is deleted or ends in a non-retryable status (`Succeeded` or `Cancelled`).
+- **Reading signals.** `context.GetSignalAsync(key, ct)` reads the one ancestor wait with that key on the caller's chain and returns `JobValue<T>` (`Missing` on a `Catch` path after timeout or for non-descendants).
+
+#### Saga compensation and operator repair
+
+Attach undo actions to workflow steps so an unhandled failure or explicit cancellation drains forward work and runs armed undos in reverse graph order (`Compensating` -> `Compensated`). Declare a static undo at build time with `CompensateWith`, or register one or more dynamic undos inside a forward step with `context.RegisterCompensationAsync`.
+
+```csharp
+using Headless.Jobs;
+
+public sealed record ReleaseStockArgs(string OrderId, string ReservationOperationId);
+public sealed record CapturePaymentStepArgs(string OrderId, string ChargeOperationId);
+public sealed record RefundPaymentOperationArgs(string OrderId, string ChargeOperationId);
+
+[Job("orders.capture-payment")]
+public sealed class CapturePaymentStepJob : IJob<CapturePaymentStepArgs>
+{
+    public async ValueTask ExecuteAsync(JobContext<CapturePaymentStepArgs> context, CancellationToken ct)
+    {
+        // Register and await the undo BEFORE dispatching the idempotent external effect under the same OperationKey.
+        await context.RegisterCompensationAsync(
+            new RefundPaymentOperationArgs(context.Request.OrderId, context.Request.ChargeOperationId),
+            new JobCompensationOptions
+            {
+                OperationKey = context.Request.ChargeOperationId,
+                Retries = 3,
+                AttemptTimeout = TimeSpan.FromMinutes(2),
+            },
+            ct
+        );
+    }
+}
+
+public static class SagaWorkflowExample
+{
+    public static async Task<Guid> StartAndRepairAsync(IJobScheduler scheduler, string orderId, CancellationToken ct)
+    {
+        var workflow = JobWorkflow
+            .Named("order-checkout")
+            .Start(new ReserveStock(orderId));
+
+        workflow
+            .Root.Named("reserve-stock")
+            .CompensateWith(
+                new ReleaseStockArgs(orderId, $"reserve-{orderId}"),
+                new JobCompensationOptions { Retries = 2 }
+            )
+            .Then(new CapturePaymentStepArgs(orderId, $"charge-{orderId}"))
+            .Named("capture-payment")
+            .Then(new ShipOrder(orderId))
+            .Named("ship-order");
+
+        var workflowId = await scheduler.EnqueueAsync(workflow.Build(), ct);
+
+        // When an undo exhausts its retries, the workflow halts in CompensationFailed for operator repair:
+        var run = await scheduler.GetWorkflowAsync(workflowId, ct);
+        if (run is { Status: JobWorkflowStatus.CompensationFailed })
+        {
+            await scheduler.ResumeCompensationAsync(
+                workflowId,
+                new JobWorkflowRepair
+                {
+                    ExpectedRevision = run.Revision,
+                    Actor = "ops@example.com",
+                    Reason = "Payment gateway recovered",
+                },
+                ct
+            );
+        }
+
+        return workflowId;
+    }
+}
+```
+
+- **Effect-owner contract (required).** The framework enforces durable arming, lease fencing, and reverse-order scheduling inside the Jobs store, but it cannot enforce atomicity at another service. Every compensated external effect must follow three rules:
+  1. **One stable operation ID per effect.** Key both the forward side effect and its undo with one deterministic business operation identity passed in both payloads (never `JobContext.Id`, because the materialized undo job has its own distinct job ID), and await `RegisterCompensationAsync` before invoking the external service so a crash never leaves an uncompensated effect.
+  2. **Undos that are harmless when the effect never happened.** A static undo is durably armed immediately before the forward handler runs, and a dynamic undo is registered before the remote call. If the worker crashes before the remote service sees the request, the undo still runs during rollback and must treat "not found / already released" as success.
+  3. **A cancellation record that rejects a late effect.** If a step is cancelled or times out past `WorkflowCancellationGrace` while an outbound call is still in flight, the undo may run before that remote request arrives. The downstream service must record the cancellation/void against the operation ID and reject any late forward request with the same ID; if a downstream system cannot reject late effects, the effect owner must reconcile asynchronously.
+- **Static vs. dynamic registration.**
+  - `CompensateWith(payload, options?)` or `CompensateWith<TJob>(options?)` attaches at most one static undo per non-wait node (rejected on wait nodes at build time). It starts unarmed and is armed durably immediately before handler invocation on every execution path; if the store refuses arming (lease lost or cancellation requested), the handler does not run.
+  - `context.RegisterCompensationAsync(...)` requires a forward workflow step (refused on standalone jobs, cron jobs, and undo jobs). Repeating the same `(StepId, Function, OperationKey)` with identical contract version, payload digest, and frozen policy is idempotent (`Replayed`); repeating it with a different payload or policy throws `InvalidOperationException`.
+  - `JobCompensationOptions` freezes `OperationKey`, `Retries`, `RetryIntervals`, `Description`, `Culture`, `UICulture`, and `AttemptTimeout` (defaults to `SetDefaultCompensationAttemptTimeout`, 5 minutes). Limits default to 32 per step (`MaxCompensationsPerStep`), 512 per workflow (`MaxCompensationsPerWorkflow`), 64 KiB per undo payload (`MaxCompensationPayloadBytes`), and 8 MiB cumulative per workflow (`MaxWorkflowCompensationBytes`).
+- **Rollback rounds and read visibility.** When forward work drains with an unhandled failure or cancellation (a failure handled by `Catch` runs no undo), the completion transaction closes open signal keys and publishes undo rounds in reverse graph order (within a step, descending registration ordinal). Undos may read step results and signals on their forward step's ancestor chain, a branch undo may read its own branch value, and a join undo may read branch results; undos cannot call `SetResult`, `Decide`, or `RegisterCompensationAsync`.
+- **Attempt timeout, cancellation drain/grace, and dispatch grace.**
+  - Undo attempts are bounded on the store clock by `AttemptTimeout` (enforced on lease renewal and reclaim).
+  - `CancelWorkflowAsync` stamps `EndReason = JobWorkflowEndReason.Cancellation`, cancels idle members, closes waits and signal keys, and marks active members `CancelRequested` with store-clock `CancelRequestedAt`. Any active member that ignores cancellation past `SetWorkflowCancellationGrace` (default 2 minutes) loses its lease on renewal and is force-terminated on reclaim so rollback can begin.
+  - Workflow members (forward and undo, never waits or standalone jobs) carry `EligibleAt`. Hosts that cannot run a member's function or contract version record a short incompatibility backoff (5 s), and an indexed sweep fails members unclaimed past `SetWorkflowDispatchGrace` (default 10 minutes) with `JobFailureFingerprints.DispatchGraceExpired`.
+- **Operator repair and audit trail.** If an undo fails permanently, the workflow halts in `CompensationFailed` and exposes `JobWorkflowRun.AvailableActions`, `FailedCompensationJobIds` (bounded to 50 with `TotalFailedCompensationCount` and `HasMoreFailedCompensations`), and `WaivedCompensations`. Operators act with optimistic concurrency (`ExpectedRevision`), `Actor`, and `Reason`:
+  - `ResumeCompensationAsync`: resets failed undo jobs in place and returns to `Compensating`.
+  - `SkipCompensationAsync`: waives one failed undo job; when the last failed undo in the round is waived, rollback continues to prior rounds.
+  - `ResolveWorkflowAsync`: accepts outstanding rollback risk (requiring no active rollback leases) and ends the workflow in `Resolved`.
+  - `RetryWorkflowAsync`: reopens an eligible `Failed` workflow (`EndReason == Failure`, no rollback jobs, absent or unexpired deadline) from its unhandled failure frontier.
+  - `GetWorkflowEventsAsync`: reads the append-only transition log (`JobWorkflowEvent`) committed in the same transaction as each workflow revision.
+- **Immutability, deletion, and retention.** Undo jobs cannot be cancelled, edited, requeued, duplicated, or deleted individually. Workflows can be deleted only in a final status (`Succeeded`, `Failed`, `Cancelled`, `Compensated`, `Resolved`); deletion cascades to members, undo jobs, attempts, values, descriptors, and events, and detaches signal keys into tombstones. When `SetWorkflowRetention` is configured, `CompletedAt` and `PurgeAfter` are stamped on final statuses and the fallback retention sweep deletes expired final workflows automatically in bounded batches (up to 500 per pass; see [Finished-run retention](operations.md#finished-run-retention)). `Compensating` and `CompensationFailed` workflows are never deleted regardless of age. `IJobPersistenceProvider.PurgeExpiredWorkflowsAsync(maxBatchSize, ct)` also remains available for direct calls.
+
+#### Workflow deadlines
+
+Attach an end-to-end deadline to a workflow with `Deadline(TimeSpan)` (counted from the enqueue store write on the store clock) or `Deadline(DateTimeOffset)` (an absolute UTC instant). Call `Deadline(...)` on `JobWorkflow.Named(...).Deadline(...).Start(...)` or on the returned `JobWorkflowBuilder` before `Build()`. Non-positive durations, duplicate deadline calls, `DateTime` overloads, and overflowing timestamps are rejected at build or enqueue time.
+
+```csharp
+using Headless.Jobs;
+
+public static class WorkflowDeadlineExample
+{
+    public static async Task<Guid> EnqueueWithDeadlineAsync(
+        IJobScheduler scheduler,
+        string orderId,
+        CancellationToken ct
+    )
+    {
+        var workflow = JobWorkflow
+            .Named("order-fulfillment")
+            .Deadline(TimeSpan.FromMinutes(15))
+            .Start(new ReserveStock(orderId));
+
+        workflow
+            .Root.Named("reserve-stock")
+            .CompensateWith(new CancelOrder(orderId), new JobCompensationOptions { Retries = 2 })
+            .Then(new ShipOrder(orderId))
+            .Named("ship-order");
+
+        var workflowId = await scheduler.EnqueueAsync(workflow.Build(), ct);
+        var run = await scheduler.GetWorkflowAsync(workflowId, ct);
+        // run?.DeadlineAt holds the store-computed UTC deadline; run?.EndReason becomes JobWorkflowEndReason.Deadline on expiry.
+        return workflowId;
+    }
+}
+```
+
+- **What a deadline does not do.** A deadline stops forward work in the Jobs store, refuses new claims and pre-execution starts, closes pending waits and signals, and signals cooperative cancellation to running steps, but it cannot recall an outbound call a running step already sent to another service. A step that already called another service may still take effect there, so follow the same idempotent effect-owner and cancellation-record rules as saga compensation.
+- **Store clock authority.** `DeadlineAt` is stored once on `JobWorkflowInstanceEntity` (for both direct and coordinated `unit.Jobs` enqueues) and judged strictly on the store clock across peeks, claims, pre-execution lease renewals, wait arming/timeouts/signal sends, arming/registration writes, and completion adjudication. A worker whose local clock is ahead of or behind the store clock cannot expire a workflow early or start a step past its deadline.
+- **What happens when the deadline passes.**
+  - **Idle steps (including delayed roots and deferred retries):** never claimed once `storeNow >= DeadlineAt`, cancelled when the workflow drains, and never trigger `Catch` or `OnCancelled` continuations.
+  - **Claimed steps before handler entry (and between in-process retries):** the existing pre-execution lease renewal checks `DeadlineAt` in the same database statement (zero extra round trip for workflows without a deadline), skips handler execution, settles the step and any pre-leased untimed descendants `Cancelled`, and wakes completion.
+  - **Running steps:** signalled cooperatively through `CancellationToken` on renewal and drain; a step that ignores cancellation past `WorkflowCancellationGrace` loses its lease and is force-terminated on reclaim so rollback can start.
+  - **Waits and external signals:** `SignalAsync` past `DeadlineAt` cancels the wait, closes its signal key, and returns `JobSignalOutcome.Closed`. A wait timeout firing past `DeadlineAt` settles `Cancelled` without triggering `Catch`.
+  - **Compensation and final outcome:** adjudication records `JobWorkflowEndReason.Deadline` (and appends `JobWorkflowEventKind.DeadlineExceeded` when active work is still draining). If any undo is armed, rollback runs (`Compensating` -> `Compensated`); otherwise the workflow ends `Failed` with `EndReason = JobWorkflowEndReason.Deadline` (and emits `headless.jobs.workflow.completions`). A failure handled by `Catch` before the deadline stays handled; once the deadline passes, `Catch` does not suppress the deadline.
+  - **Race with completion or cancel:** if all forward steps finished with `ExecutedAt < DeadlineAt`, that outcome stands even if completion runs after `DeadlineAt`. If any forward step finished at or after `DeadlineAt` and no cancellation was recorded first, completion stamps `JobWorkflowEndReason.Deadline`. `CancelWorkflowAsync` past `DeadlineAt` returns `false` and changes nothing.
+
+#### Retrying a failed workflow
+
+Reopen an eligible `Failed` workflow from its unhandled failure frontier with `IJobScheduler.RetryWorkflowAsync(workflowId, repair, ct)`. Like the other workflow repair commands, `RetryWorkflowAsync` checks `JobWorkflowRepair.ExpectedRevision`, non-blank bounded `Actor` and `Reason`, and the caller's tenant scope under the workflow locks before changing any row.
+
+```csharp
+using Headless.Jobs;
+
+public static class WorkflowRetryExample
+{
+    public static async Task<bool> RetryFailedWorkflowAsync(
+        IJobScheduler scheduler,
+        Guid workflowId,
+        string operatorId,
+        CancellationToken ct
+    )
+    {
+        var run = await scheduler.GetWorkflowAsync(workflowId, ct);
+        if (run is null || !run.AvailableActions.HasFlag(JobWorkflowActions.Retry))
+        {
+            return false;
+        }
+
+        var repair = new JobWorkflowRepair
+        {
+            ExpectedRevision = run.Revision,
+            Actor = operatorId,
+            Reason = "Downstream payment gateway recovered.",
+        };
+
+        // Never retry automatically with a newer revision; re-read the workflow and decide again when false.
+        return await scheduler.RetryWorkflowAsync(workflowId, repair, ct);
+    }
+}
+```
+
+- **What a retry does not do.** Retrying a workflow reruns the selected forward steps in the Jobs store, but it cannot tell whether an earlier failed attempt already committed a side effect at another service. A step that already called another service may call it again on retry, so every external effect in a retryable workflow must be idempotent (keyed by a stable business operation ID).
+- **Eligibility.** `RetryWorkflowAsync` accepts only a workflow in `JobWorkflowStatus.Failed` with `EndReason == JobWorkflowEndReason.Failure`, no materialized rollback jobs, and a `DeadlineAt` that is absent or still strictly ahead on the store clock (checked inside the locked transition). It never extends the original deadline and always refuses `Compensated`, `Cancelled`, `Resolved`, `CompensationFailed`, `Compensating`, `Running`, `Succeeded`, and `EndReason == Deadline` workflows.
+- **Selection through the outcome evaluator.** Retry reuses `JobWorkflowOutcomeEvaluator` (`PlanRetry`) so it selects the exact unhandled failures that caused the workflow to fail:
+  - A failure handled by a successful `Catch` chain is excluded.
+  - A join that failed by policy (`JobFailureFingerprints.JoinBranchesNotSucceeded` under `JoinPolicy.AllSucceeded`) expands into its unsuccessful branches, leaving succeeded branches untouched; a join whose own handler failed reruns only the join (keeping all branches as they are, including under `JoinPolicy.AllCompleted`).
+  - Overlapping roots (such as a failed parent with a failed `Catch`) reduce to their earliest causal frontier, and the reset includes all causal descendants across both parent-to-child and branch-to-join edges.
+- **Refusals.** Retry returns `false` without modifying any row, revision, or event when the reset set is empty or would include a step that ended `Succeeded` or `DueDone`, a `Cancelled` step, a `Skipped` step not caused by a run condition (such as `NodeDeathPolicy.Skip` or `TerminateExecutionException`), or a wait whose signal occurrence was already armed, consumed, or closed. Delivered signals are never reopened; only untouched `Reserved` waits (and any held early replies) are reinitialized.
+- **What resets and what stays.** Selected rows and the completion row return to `Idle` in one atomic transaction, clearing cancellation flags, terminal timestamps, elapsed time, progress, exception, fingerprint, skip reason, selected decision path, wait armed time, lease holder/expiry, incompatibility backoff, and `RetryCount`, while keeping lease generations (so late writes from old attempts are refused), attempt history, and checkpoints. Untouched steps keep their results, decisions, attempts, and checkpoints, and rerun steps can still read upstream results and signals. Frontier roots become due now with a fresh `EligibleAt`; other timed boundaries keep their future authored `AuthoredExecutionTime` (or become due now); untimed descendants and untouched waits clear `ExecutionTime` to wait for their parent. The instance clears `EndReason`, `CompletedAt`, and `PurgeAfter`, returns to `Running`, advances `Revision` and the root change token, appends `JobWorkflowEventKind.WorkflowRetried`, and wakes the scheduler after commit. When a retried workflow ends again, it stamps a fresh `PurgeAfter` and records another `headless.jobs.workflow.completions` transition. An undo declared or registered on a rerun step arms normally so a later failure rolls back.
+- **`AvailableActions`.** `GetWorkflowAsync` offers `JobWorkflowActions.Retry` only when a retry would currently be accepted. The paged list read (`GetWorkflowsAsync`) omits `AvailableActions` to avoid loading per-workflow graphs across list pages.
+
+#### Fan out and join
+
+Run steps in parallel after one node succeeds, then continue once they all end. `FanOut(...)` adds the parallel branches, and `Join(...)` adds the step that runs after them. Pass a `JobStepKey<T>` to `FanOut(key, branches => ...)` to bind one output contract to every branch; branch labels (`b => b.Named("...")`) stay independent of the group key. A fan-out without a join throws `InvalidOperationException` at `Build()`.
+
+```csharp
+using Headless.Jobs;
+
+public sealed record PriceLineArgs(string Sku);
+public sealed record LineTotal(string Sku, decimal Amount);
+public sealed record SummarizeOrderArgs(string OrderId);
+
+public static class PricingKeys
+{
+    public static readonly JobStepKey<LineTotal> LineTotals = new("orders.line-total", "v1");
+}
+
+// After ProcessOrder succeeds, price every line in parallel, then summarize once all succeed.
+var workflow = JobWorkflow.Start(new ProcessOrder(orderId));
+var summarize = workflow
+    .Root.FanOut(
+        PricingKeys.LineTotals,
+        branches => branches
+            .Add(new PriceLineArgs("SKU-1"), b => b.Named("line-1"))
+            .Add(new PriceLineArgs("SKU-2"), b => b.Named("line-2"))
+    )
+    .Join(new SummarizeOrderArgs(orderId), JoinPolicy.AllSucceeded);
+summarize.Catch(new CancelOrder(orderId)); // runs when a branch did not succeed
+
+await scheduler.EnqueueAsync(workflow.Build(), ct);
+```
+
+- **Branches.** `Add(payload, options?)`, `Add(payload, configure)`, `Add(payload, options, configure)`, and their `<TJob>` counterparts add one branch. Each branch is a single step: it takes no `Then`, `Catch`, or nested fan-out. Branches run on any node, each under its own claim, and each keeps its own retries.
+- **Width.** `SchedulerOptionsBuilder.MaxFanOutWidth` (default 100) bounds the branches of one fan-out. `EnqueueAsync` rejects a wider fan-out before writing, naming the limit. Depth counts the branches as one level.
+- **Join policy.** `Join(payload, policy, options?)` takes a `JoinPolicy`. `JoinPolicy.AllSucceeded` (the default) runs the join only when every branch succeeded. When a branch ends `Failed`, `Cancelled`, or `Skipped`, the join ends `Failed` without running its handler, so its `Catch` runs. `JoinPolicy.AllCompleted` runs the join whatever the branches' outcomes.
+- **Read the outcomes and branch results.** Inside the join's handler, `context.GetJoinBranchesAsync(ct)` returns one `JobJoinBranch` (`Id`, `Function`, `Status`) per branch. For a typed `FanOut(key, ...)`, the join and any strict descendant of the join call `context.GetJoinBranchResultsAsync(key, ct)` to read `IReadOnlyList<JobJoinBranchResult<T>>` (`Id`, `Function`, `Label`, `Status`, `Availability`, `Value`, `TryGetValue`) ordered by branch id in one bounded read. Inside a branch of a typed `FanOut(key, ...)`, a scalar `GetStepResultAsync(key, ct)` resolves to that branch's own row; everywhere else, scalar reads of a group key return `Missing` with `Status == null`.
+- **When the join runs.** The join waits until no branch is still pending or running. A branch's terminal write makes the join due at once, and the scheduler's fallback claim covers a missed wake. If the join is claimed while a branch still runs, it goes back to `Idle` without spending a retry. A cancel requested on the join ends it `Cancelled` before its handler runs.
+- **Timing.** Branches and the join take the fan-out node's execution time when they have none of their own, so each is claimed on its own once its parent succeeded. A branch with its own time waits for it.
+- **Cancellation.** Cancelling the fan-out node before it runs skips the branches and the join. Cancelling it after it succeeded, while its join has not ended, cancels the whole group: `CancelAsync(fanOutId)` returns `true`, each branch or join still waiting ends `Cancelled`, each one already running gets a cooperative cancel, and the join never runs its handler. The join's continuations follow its `Cancelled` status, so an `OnSuccess` step after the join is skipped. Once the join ended, the cancel returns `false`. Cancelling one branch ends that branch only: the join then sees it `Cancelled`.
+- **Node death after a cancel.** A branch or join with a recorded cancel request whose node dies, or whose lease lapses, ends `Cancelled` whatever its `OnNodeDeath` policy, so a cancelled group never runs again or fails its `Catch`.
+- **Stored shape.** After enqueue, a branch or join keeps its parent, run condition, and execution time, and the join keeps its policy: an `UpdateAsync` that changes them fails. A job cannot be added under a branch or join. Deleting a branch or join alone fails; delete the fan-out node to remove the whole group.
+- **Tenancy.** A fan-out's branches and join share one tenant, or all run in system scope.
 
 Timed and run-condition behavior:
 
@@ -240,8 +666,10 @@ Timed and run-condition behavior:
 
 Operational limits:
 
-- The whole chain runs on the node that claimed the root, under the root's claim. If that node crashes mid-chain after the root completed, a descendant without its own execution time can be stranded: reclaim returns it to `Idle` with no execution time, and nothing picks it up again. Treat this as a known limitation. Each node's `OnNodeDeath` policy still applies.
-- A descendant without its own execution time stays `Idle` under the root's claim until it runs, and its start moves it from `Idle` to `InProgress` on every store, so the row and the dashboard show it running. A start the store refuses (the row was cancelled, released, reclaimed, or is already running) ends that child as lease loss (`start_rejected`) without running it.
+- The whole chain runs on the node that claimed the root, under the root's claim. If that node dies or stops renewing mid-chain, reclaim returns each descendant without its own execution time to `Idle` and gives it the store's current time as its execution time, so any live node claims it. A `Then`, `Catch`, or other parent-terminal run condition still holds it until its parent reaches the matching state, and a mismatch skips it with its subtree. Each node's `OnNodeDeath` policy still applies.
+- A descendant added through the entity API with `RunCondition.InProgress` or no run condition keeps no execution time after a reclaim, because no claim gate holds it behind its parent. Give it an execution time if it must survive a node death.
+- A running node that its `OnNodeDeath` policy ends as `Failed` or `Skipped` (node death, a lapsed lease, or a graceful stop) settles its children as a handler failure or skip would. A child whose run condition matches the end, such as a `Catch` under a `Failed` node, gets the store's current time as its execution time and runs on any live node. Every other child, including one with `RunCondition.InProgress` or no run condition, is skipped with its subtree.
+- A descendant without its own execution time stays `Idle` under the root's claim until it runs, and its start moves it from `Idle` to `InProgress` on every store, so the row and the dashboard show it running. A start the store refuses (the row was cancelled, released, reclaimed, or is already running) ends that child as lease loss (`start_rejected`) without running it. If an untimed child stays `Idle` under a terminal parent after its claim lapsed or was released, stalled-lease reclaim settles it through the same run-condition rules without touching any live child claim.
 - Lowering `MaxChainDepth` after deeper chains were stored stops the scheduler from claiming nodes below the new limit. Nothing rejects those chains.
 - Deleting a time job deletes its whole descendant subtree. Deleting a non-root node removes only its subtree.
 

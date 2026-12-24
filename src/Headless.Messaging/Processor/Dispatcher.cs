@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
-using System.Diagnostics;
 using System.Threading.Channels;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
@@ -22,6 +21,7 @@ internal sealed class Dispatcher
         IProcessingServerShutdown
 {
     private readonly ISubscribeExecutor _executor;
+    private readonly MessagingMetrics _metrics;
     private readonly ILogger<Dispatcher> _logger;
     private readonly MessagingOptions _options;
     private readonly IMessageSender _sender;
@@ -32,6 +32,8 @@ internal sealed class Dispatcher
     private readonly MethodMatcherCache? _methodMatcherCache;
     private readonly TimeProvider _backoffClock;
     private readonly ICircuitBreakerStateManager? _circuitBreaker;
+    private readonly IConsumeBatchExecutor? _batchExecutor;
+    private readonly IMessageWorkObserver? _workObserver;
 #pragma warning disable CA2213 // Disposed by deadline-bounded asynchronous finalization.
     private readonly ScheduledMediumMessageQueue _schedulerQueue;
 #pragma warning restore CA2213
@@ -51,8 +53,12 @@ internal sealed class Dispatcher
     private Task? _eventualCleanupTask;
     private Task? _quiesceTask;
 
-    // One set per start: a restarted dispatcher gets fresh sequencers, as it gets fresh channels.
+    // One set per start: a restarted dispatcher gets fresh sequencers and retry queues, as it gets fresh channels.
     private ConsumerKeySequencers? _sequencers;
+    private ConsumerRetryQueues? _retryQueues;
+
+    // One per start, like the sequencers; absent when the dispatcher was built without a batch executor.
+    private ConsumerBatcher? _batcher;
 
     // Volatile because writers (DisposeAsync, _ResetStateIfNeeded) race readers on channel-writer
     // and processing-loop threads. Without the barrier, a stale `false` read can slip past the
@@ -61,6 +67,10 @@ internal sealed class Dispatcher
     private volatile bool _disposed;
 
     internal Action? StartPublicationHookForTest { get; set; }
+
+    internal Func<MediumMessage, Task>? OnScheduledMessageDequeuedForTest { get; set; }
+
+    internal Action<MediumMessage>? OnScheduledMessageQueuedForPublishForTest { get; set; }
 
     /// <summary>
     /// The messages <paramref name="consumerIdentity"/> holds on this host that have not started, behind an earlier
@@ -83,6 +93,19 @@ internal sealed class Dispatcher
         }
 
         return 0;
+    }
+
+    /// <summary>
+    /// Closes every batch the batch consumers are still gathering and hands it to its consumer without waiting for the
+    /// clock, so a test on a frozen clock never waits out a maximum wait.
+    /// </summary>
+    /// <returns>
+    /// A task that completes once no closed batch is waiting or running; already complete while the dispatcher is not
+    /// running or no consumer batches.
+    /// </returns>
+    internal Task FlushBatchesAsync()
+    {
+        return Volatile.Read(ref _batcher)?.FlushAsync() ?? Task.CompletedTask;
     }
 
     // How long a committed publish (or one unit-of-work flush) may wait for room in a full publish channel. Long
@@ -127,6 +150,7 @@ internal sealed class Dispatcher
         IServiceProvider? serviceProvider = null
     )
     {
+        _metrics = serviceProvider?.GetService<MessagingMetrics>() ?? MessagingMetrics.Default;
         _logger = logger;
         _sender = sender;
         _options = options.Value;
@@ -136,9 +160,12 @@ internal sealed class Dispatcher
         _scopeFactory = scopeFactory;
         _hostApplicationLifetime = hostApplicationLifetime;
         _methodMatcherCache = methodMatcherCache;
-        // The bound on a lease call waits out a store that stopped answering, so it runs apart from the app clock.
+        // The bound on a lease call waits out a store that stopped answering, and the committed capacity wait a sender
+        // that fell behind, so both run apart from the app clock.
         _backoffClock = serviceProvider is null ? TimeProvider.System : BackoffClock.Resolve(serviceProvider);
         _circuitBreaker = serviceProvider?.GetService<ICircuitBreakerStateManager>();
+        _batchExecutor = serviceProvider?.GetService<IConsumeBatchExecutor>();
+        _workObserver = serviceProvider?.GetService<IMessageWorkObserver>();
         _schedulerQueue = new ScheduledMediumMessageQueue(timeProvider, _options.SchedulerBatchSize);
         _enableParallelExecute = _options.EnableSubscriberParallelExecute;
         _enableParallelSend = _options.EnablePublishParallelSend;
@@ -173,8 +200,41 @@ internal sealed class Dispatcher
                 _options.RetryPolicy,
                 _timeProvider,
                 _backoffClock,
-                _logger
+                _logger,
+                _metrics,
+                _storage.DeferReceivedDispatchesAsync,
+                _storage.RenewReceiveLeasesAsync
             );
+
+            _retryQueues = new ConsumerRetryQueues(
+                work =>
+                    _ProcessReceivedMessageAsync(
+                        new ReceivedDispatchWork(work.Message, Descriptor: null, work.Attempt)
+                    ),
+                _storage.DeferReceivedDispatchAsync,
+                _storage.RenewReceiveLeaseAsync,
+                _options.RetryPolicy,
+                _timeProvider,
+                _backoffClock,
+                _logger,
+                _storage.DeferReceivedDispatchesAsync,
+                _storage.RenewReceiveLeasesAsync
+            );
+            if (_batchExecutor is not null)
+            {
+                _batcher = new ConsumerBatcher(
+                    _batchExecutor,
+                    _storage.DeferReceivedDispatchesAsync,
+                    _storage.RenewReceiveLeaseAsync,
+                    _storage.RenewReceiveLeasesAsync,
+                    _storage.ReleaseReceiveLeasesAsync,
+                    _options.RetryPolicy,
+                    _timeProvider,
+                    _backoffClock,
+                    _circuitBreaker,
+                    _logger
+                );
+            }
 
             _schedulerTask = _StartSchedulerTaskAsync();
             lock (_retryDispatchGate)
@@ -234,6 +294,7 @@ internal sealed class Dispatcher
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
+        IMessageWorkObserver.Notify(_workObserver, _logger, MessageType.Publish, message.StorageId);
 
         message.ExpiresAt = publishTime;
 
@@ -276,6 +337,8 @@ internal sealed class Dispatcher
 
     bool ICommittedDelayedMessageDispatcher.EnqueueCommittedDelayedMessage(MediumMessage message)
     {
+        IMessageWorkObserver.Notify(_workObserver, _logger, MessageType.Publish, message.StorageId);
+
         if (_IsCancellationRequested())
         {
             _logger.MessagePersistButSystemStopped();
@@ -308,8 +371,12 @@ internal sealed class Dispatcher
         return ((ICommittedDelayedMessageDispatcher)this).EnqueueCommittedDelayedMessage(message);
     }
 
+    long ICommittedMessageDispatcher.StartCommittedCapacityWait() => _backoffClock.GetTimestamp();
+
     async ValueTask ICommittedMessageDispatcher.EnqueueCommittedMessageAsync(MediumMessage message, long waitStartedAt)
     {
+        IMessageWorkObserver.Notify(_workObserver, _logger, MessageType.Publish, message.StorageId);
+
         if (_IsCancellationRequested())
         {
             _logger.MessagePersistButSystemStopped();
@@ -325,16 +392,16 @@ internal sealed class Dispatcher
 
         // A full channel is not a publish failure: the row already committed, so the relay is the recovery
         // authority. But a dropped signal leaves the row idle for InitialDispatchGrace plus a retry poll, so a burst
-        // that briefly outruns the sender waits a short, bounded time for a free slot instead. The bound is real time
-        // and shared by every message of one committing operation.
-        var remaining = CommittedCapacityWait - Stopwatch.GetElapsedTime(waitStartedAt);
+        // that briefly outruns the sender waits a short, bounded time for a free slot instead. The bound runs on
+        // the back-off clock, not the app clock, and is shared by every message of one committing operation.
+        var remaining = CommittedCapacityWait - _backoffClock.GetElapsedTime(waitStartedAt);
 
         if (remaining <= TimeSpan.Zero)
         {
             return;
         }
 
-        using var budget = new CancellationTokenSource(remaining);
+        using var budget = new CancellationTokenSource(remaining, _backoffClock);
 
         try
         {
@@ -348,6 +415,8 @@ internal sealed class Dispatcher
 
     public async ValueTask EnqueueToPublish(MediumMessage message, CancellationToken cancellationToken = default)
     {
+        IMessageWorkObserver.Notify(_workObserver, _logger, MessageType.Publish, message.StorageId);
+
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -384,6 +453,8 @@ internal sealed class Dispatcher
         CancellationToken cancellationToken = default
     )
     {
+        IMessageWorkObserver.Notify(_workObserver, _logger, MessageType.Subscribe, message.StorageId);
+
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -401,6 +472,25 @@ internal sealed class Dispatcher
                 await sequencers
                     .EnqueueAsync(new SequencedWork(message, descriptor, RetryAttempt: null), linked.Token)
                     .ConfigureAwait(false);
+            }
+            else if (
+                descriptor is null
+                && _batchExecutor is { } batchExecutor
+                && _ResolveStoredConsumer(message) is { IsBatch: true } batchConsumer
+            )
+            {
+                // A stored row handed over without its consumer is a retry the pickup could not claim, so it runs as a
+                // batch of one, never through the batcher, which only takes claimed rows from the pickup.
+                await _ExecuteBatchRetryAsync(batchExecutor, message, batchConsumer, new RetryExecutionState())
+                    .ConfigureAwait(false);
+            }
+            else if (descriptor is { IsBatch: true } && _batcher is { } batcher)
+            {
+                // Returns once the message is buffered for its batch; the batch runs on a thread of its own, so the
+                // transport callback that admitted the message is free to admit the next one. A stopped batcher leaves
+                // the stored row to the retry pickup.
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(TasksCts.Token, cancellationToken);
+                _ = await batcher.EnqueueAsync(message, descriptor, linked.Token).ConfigureAwait(false);
             }
             else if (_ShouldUseParallelExecute(message))
             {
@@ -435,6 +525,8 @@ internal sealed class Dispatcher
 
     async ValueTask IRetryDispatcher.DispatchPublishedAsync(MediumMessage message, CancellationToken cancellationToken)
     {
+        IMessageWorkObserver.Notify(_workObserver, _logger, MessageType.Publish, message.StorageId);
+
         var attempt = RetryDispatchAttempt.TryCreate(message.OutboxStorage ?? _storage, MessageType.Publish, message);
         if (attempt is null)
         {
@@ -493,9 +585,14 @@ internal sealed class Dispatcher
         CancellationToken cancellationToken
     )
     {
+        IMessageWorkObserver.Notify(_workObserver, _logger, MessageType.Subscribe, message.StorageId);
+
         // A retry of a sequential consumer takes its turn behind whatever its key has queued, so it never runs beside
-        // another message of that key on this host.
-        var sequential = _ResolveSequentialConsumer(message);
+        // another message of that key on this host. A batch consumer's row that never ran joins a batch; any other
+        // retry of a batch consumer runs as a batch of one.
+        var consumer = _ResolveStoredConsumer(message);
+        var sequential = consumer is { Sequential: true } ? consumer : null;
+        var batch = consumer is { IsBatch: true } && _batchExecutor is not null ? consumer : null;
         var attempt = RetryDispatchAttempt.TryCreate(
             _storage,
             MessageType.Subscribe,
@@ -504,6 +601,12 @@ internal sealed class Dispatcher
         );
         if (attempt is null)
         {
+            if (batch is not null)
+            {
+                await EnqueueToExecute(message, descriptor: null, cancellationToken).ConfigureAwait(false);
+                return true;
+            }
+
             await EnqueueToExecute(message, sequential, cancellationToken).ConfigureAwait(false);
             return true;
         }
@@ -523,36 +626,32 @@ internal sealed class Dispatcher
                     .ConfigureAwait(false);
             }
 
+            if (batch is not null && _batcher is { } batcher && ConsumerBatcher.CanRebatch(message))
+            {
+                // A row a stop or a crash left in some host's buffer batches again, keeping this claim, instead of
+                // making a deploy run every such row alone. A full buffer declines it, and it runs alone below.
+                switch (batcher.TryEnqueueClaimed(message, batch, () => _TryStartRetry(attempt)))
+                {
+                    case ClaimedHandOver.Buffered:
+                        return true;
+                    case ClaimedHandOver.NotTaken:
+                        await attempt.AbandonAsync().ConfigureAwait(false);
+                        return false;
+                    case ClaimedHandOver.Stopped:
+                        // The claim moved to the batcher, which stopped before it buffered the row: let it go.
+                        await attempt.CompleteAsync().ConfigureAwait(false);
+                        return false;
+                }
+            }
+
             if (_ShouldUseParallelExecute(message))
             {
                 return await _WriteReceivedRetryAsync(message, attempt, cancellationToken).ConfigureAwait(false);
             }
 
-            if (!await _TryStartRetryAsync(attempt).ConfigureAwait(false))
-            {
-                return false;
-            }
-
-            var executionState = new RetryExecutionState { RunsOnPickupTask = true };
-            try
-            {
-                await using var dispatchScope = _scopeFactory.CreateAsyncScope();
-                await _executor
-                    .ExecuteRetryAsync(
-                        message,
-                        dispatchScope.ServiceProvider,
-                        executionState,
-                        descriptor: null,
-                        TasksCts.Token
-                    )
-                    .ConfigureAwait(false);
-            }
-            finally
-            {
-                await attempt.CompleteAsync(executionState.LeaseClearedByTransition).ConfigureAwait(false);
-            }
-
-            return true;
+            // Queued behind the consumer's earlier retries and run off the pickup, so a slow handler never holds the
+            // pickup or another consumer's retry.
+            return await _EnqueueRetryAsync(message, attempt).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -568,6 +667,11 @@ internal sealed class Dispatcher
             await attempt.AbandonClaimedAsync().ConfigureAwait(false);
             return false;
         }
+    }
+
+    bool IRetryDispatcher.HasPendingRetries(MessageLane lane, string? consumerIdentity)
+    {
+        return Volatile.Read(ref _retryQueues)?.IsBusy(lane, consumerIdentity) ?? false;
     }
 
     public ValueTask DisposeAsync()
@@ -607,7 +711,7 @@ internal sealed class Dispatcher
 
         if (shutdownCompletion is not null)
         {
-            _ = _CompleteShutdownAsync(shutdownCompletion);
+            _ = _CompleteShutdownAsync(shutdownCompletion, timeout);
         }
 
         await _WaitForShutdownAsync(shutdownTask, timeout).ConfigureAwait(false);
@@ -680,20 +784,40 @@ internal sealed class Dispatcher
         }
     }
 
-    private async Task _FlushSchedulerQueueAsync()
+    private Task _FlushSchedulerQueueAsync()
+    {
+        List<MediumMessage>? remaining = null;
+        if (_schedulerQueue.Count > 0)
+        {
+            remaining = [.. _schedulerQueue.UnorderedItems];
+        }
+
+        // Drain any scheduled work written to PublishedChannel between _AbandonUnreadRetryWorkAsync and
+        // _schedulerTask observing cancellation, now that both the scheduler and sending loops have stopped.
+        if (_tasksCts is not null)
+        {
+            while (PublishedChannel.Reader.TryRead(out var published))
+            {
+                if (published.IsScheduled)
+                {
+                    (remaining ??= []).Add(published.Message);
+                }
+            }
+        }
+
+        return remaining is { Count: > 0 } ? _ReturnScheduledMessagesToDelayedAsync(remaining) : Task.CompletedTask;
+    }
+
+    private async Task _ReturnScheduledMessagesToDelayedAsync(IEnumerable<MediumMessage> scheduledMessages)
     {
         try
         {
-            if (_schedulerQueue.Count == 0)
-            {
-                return;
-            }
-
             // Each row goes back to Delayed in its own outbox; one unreachable database must not keep the others'
-            // rows queued, so every group is attempted. The queue also holds hand-off copies this node never
-            // claimed, so each message carries the lease it recorded and the store resets only rows still under it.
-            var groups = _schedulerQueue
-                .UnorderedItems.GroupBy(x => x.OutboxStorage ?? _storage)
+            // rows queued, so every group is attempted. The rows may hold leases this node claimed or unleased
+            // copies of rows another node may have claimed since, so each carries the lease it recorded and the
+            // store resets only rows still under it.
+            var groups = scheduledMessages
+                .GroupBy(x => x.OutboxStorage ?? _storage)
                 .Select(group => (Storage: group.Key, Messages: group.ToArray()))
                 .ToArray();
 
@@ -760,6 +884,8 @@ internal sealed class Dispatcher
             _processingTasks = [];
             _schedulerTask = null;
             _sequencers = null;
+            _retryQueues = null;
+            _batcher = null;
             _eventualCleanupTask = null;
             _quiesceTask = null;
             _disposed = false;
@@ -890,7 +1016,7 @@ internal sealed class Dispatcher
         return tasks;
     }
 
-    private async Task _CompleteShutdownAsync(TaskCompletionSource completion)
+    private async Task _CompleteShutdownAsync(TaskCompletionSource completion, TimeSpan timeout)
     {
         try
         {
@@ -901,17 +1027,40 @@ internal sealed class Dispatcher
             var tasksCts = _tasksCts;
             var backgroundTasks = _GetBackgroundTasks();
             var sequencers = _sequencers;
+            var retryQueues = _retryQueues;
+            var batcher = _batcher;
 
             if (tasksCts is not null)
             {
                 var cancellationTask = _quiesceTask ?? tasksCts.CancelAsync();
-                await _AbandonUnreadRetryWorkAsync().ConfigureAwait(false);
+
+                // Every open batch closes now and the closed ones run until the shutdown deadline, instead of being
+                // cancelled with the other in-flight work: putting them back would send each buffered row through the
+                // retry pickup one handler call at a time.
+                // A quarter of the budget stays for putting back the rows the deadline finds waiting for a slot, so the
+                // write lands before the host's own wait for this shutdown runs out.
+                if (batcher is not null)
+                {
+                    backgroundTasks.Add(batcher.StopAsync(timeout - (timeout / 4)));
+                }
+
+                var unrecoverableReceived = await _AbandonUnreadRetryWorkAsync().ConfigureAwait(false);
+                if (unrecoverableReceived.Count > 0)
+                {
+                    backgroundTasks.Add(_DrainUnrecoverableReceivedWorkAsync(unrecoverableReceived, timeout));
+                }
                 if (sequencers is not null)
                 {
                     await _AbandonSequencedWorkAsync(sequencers).ConfigureAwait(false);
 
                     // The messages that had started observe the cancelled token and finish with the other loops.
                     backgroundTasks.Add(sequencers.Completion);
+                }
+
+                if (retryQueues is not null)
+                {
+                    await _AbandonQueuedRetryWorkAsync(retryQueues).ConfigureAwait(false);
+                    backgroundTasks.Add(retryQueues.Completion);
                 }
 
                 await cancellationTask.ConfigureAwait(false);
@@ -984,16 +1133,38 @@ internal sealed class Dispatcher
     {
         await foreach (var nextMessage in _schedulerQueue.GetConsumingEnumerable(TasksCts.Token))
         {
-            TasksCts.Token.ThrowIfCancellationRequested();
+            var handedOff = false;
+            try
+            {
+                if (OnScheduledMessageDequeuedForTest is { } onDequeued)
+                {
+                    await onDequeued(nextMessage).ConfigureAwait(false);
+                }
 
-            if (_ShouldUseParallelSend(nextMessage))
-            {
-                await _WriteToChannelAsync(PublishedChannel, new PublishedDispatchWork(nextMessage, RetryAttempt: null))
-                    .ConfigureAwait(false);
+                TasksCts.Token.ThrowIfCancellationRequested();
+
+                if (_ShouldUseParallelSend(nextMessage))
+                {
+                    await _WriteToChannelAsync(
+                            PublishedChannel,
+                            new PublishedDispatchWork(nextMessage, RetryAttempt: null, IsScheduled: true)
+                        )
+                        .ConfigureAwait(false);
+                    handedOff = true;
+                    OnScheduledMessageQueuedForPublishForTest?.Invoke(nextMessage);
+                }
+                else
+                {
+                    handedOff = true;
+                    await _SendScheduledMessageDirectlyAsync(nextMessage).ConfigureAwait(false);
+                }
             }
-            else
+            catch (OperationCanceledException) when (!handedOff)
             {
-                await _SendScheduledMessageDirectlyAsync(nextMessage).ConfigureAwait(false);
+                // The row has already been dequeued from _schedulerQueue and did not reach PublishedChannel or a
+                // direct send; hand it back to Delayed immediately instead of waiting out DispatchTimeout.
+                await _ReturnScheduledMessagesToDelayedAsync([nextMessage]).ConfigureAwait(false);
+                throw;
             }
         }
     }
@@ -1054,6 +1225,12 @@ internal sealed class Dispatcher
             {
                 await window.WaitAsync(TasksCts.Token).ConfigureAwait(false);
 
+                if (TasksCts.Token.IsCancellationRequested)
+                {
+                    window.Release();
+                    break;
+                }
+
                 // The sending loop is the channel's only reader, so a ready channel always yields an item; the
                 // release only covers a reader that completed between the check and the read.
                 if (!PublishedChannel.Reader.TryRead(out var work))
@@ -1062,9 +1239,9 @@ internal sealed class Dispatcher
                     continue;
                 }
 
-#pragma warning disable AsyncFixer04, CA2025 // False positive: the finally block re-acquires every slot, so no send outlives the semaphore.
+#pragma warning disable CA2025 // False positive: the finally block re-acquires every slot, so no send outlives the semaphore.
                 _ = _SendInWindowAsync(work, window);
-#pragma warning restore AsyncFixer04, CA2025
+#pragma warning restore CA2025
             }
         }
         finally
@@ -1091,7 +1268,7 @@ internal sealed class Dispatcher
 
     private async Task _SendBatchSequentialAsync()
     {
-        while (PublishedChannel.Reader.TryRead(out var work))
+        while (!TasksCts.Token.IsCancellationRequested && PublishedChannel.Reader.TryRead(out var work))
         {
             await _SendMessageAsync(work).ConfigureAwait(false);
         }
@@ -1099,7 +1276,7 @@ internal sealed class Dispatcher
 
     private async Task _SendMessageAsync(PublishedDispatchWork work)
     {
-        var (message, retryAttempt) = work;
+        var (message, retryAttempt, _) = work;
         if (retryAttempt is not null && !await _TryStartRetryAsync(retryAttempt).ConfigureAwait(false))
         {
             return;
@@ -1170,7 +1347,7 @@ internal sealed class Dispatcher
         {
             while (await ReceivedChannel.Reader.WaitToReadAsync(TasksCts.Token).ConfigureAwait(false))
             {
-                while (ReceivedChannel.Reader.TryRead(out var work))
+                while (!TasksCts.Token.IsCancellationRequested && ReceivedChannel.Reader.TryRead(out var work))
                 {
                     await _ProcessReceivedMessageAsync(work).ConfigureAwait(false);
                 }
@@ -1182,34 +1359,47 @@ internal sealed class Dispatcher
         }
     }
 
-    private async Task _ProcessReceivedMessageAsync(ReceivedDispatchWork work)
+    private async Task _ProcessReceivedMessageAsync(
+        ReceivedDispatchWork work,
+        CancellationToken? cancellationToken = null
+    )
     {
+        var token = cancellationToken ?? TasksCts.Token;
         var (message, descriptor, retryAttempt) = work;
         if (retryAttempt is not null && !await _TryStartRetryAsync(retryAttempt).ConfigureAwait(false))
         {
             return;
         }
 
-        RetryExecutionState? executionState = retryAttempt is null ? null : new RetryExecutionState();
+        // A persisted retry holds its row's claim, so a throttled one is put back rather than waiting for a permit.
+        RetryExecutionState? executionState = retryAttempt is null
+            ? null
+            : new RetryExecutionState { DefersWhenThrottled = true };
         try
         {
+            // A batch consumer's retry that reaches here runs as a batch of one, never through the single-message path.
+            if (
+                executionState is not null
+                && _batchExecutor is { } batchExecutor
+                && (descriptor ?? _ResolveStoredConsumer(message)) is { IsBatch: true } batchConsumer
+            )
+            {
+                await _ExecuteBatchRetryAsync(batchExecutor, message, batchConsumer, executionState)
+                    .ConfigureAwait(false);
+                return;
+            }
+
             await using var dispatchScope = _scopeFactory.CreateAsyncScope();
             if (executionState is null)
             {
                 await _executor
-                    .ExecuteAsync(message, dispatchScope.ServiceProvider, descriptor, TasksCts.Token)
+                    .ExecuteAsync(message, dispatchScope.ServiceProvider, descriptor, token)
                     .ConfigureAwait(false);
             }
             else
             {
                 await _executor
-                    .ExecuteRetryAsync(
-                        message,
-                        dispatchScope.ServiceProvider,
-                        executionState,
-                        descriptor,
-                        TasksCts.Token
-                    )
+                    .ExecuteRetryAsync(message, dispatchScope.ServiceProvider, executionState, descriptor, token)
                     .ConfigureAwait(false);
             }
         }
@@ -1234,6 +1424,25 @@ internal sealed class Dispatcher
     internal Task WhenSequencedWorkIdleAsync()
     {
         return _sequencers?.WhenIdleAsync() ?? Task.CompletedTask;
+    }
+
+    /// <summary>Completes once every retry handed to a consumer's retry queue has finished.</summary>
+    internal Task WhenRetryQueuesIdleAsync()
+    {
+        return _retryQueues?.WhenIdleAsync() ?? Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Completes once the stop that began has ended every attempt it cancelled, including one it stopped waiting for at
+    /// its bound; at once when no stop began. A stop that returns at its bound leaves such an attempt running until the
+    /// cancellation reaches it, renewing its lease all the while, so a simulated run that moves the clock next awaits this.
+    /// </summary>
+    internal Task WhenStopCompletedAsync()
+    {
+        lock (_shutdownGate)
+        {
+            return _eventualCleanupTask ?? Task.CompletedTask;
+        }
     }
 
     /// <summary>
@@ -1270,8 +1479,7 @@ internal sealed class Dispatcher
                 return false;
             }
 
-            var untilDue = block.DueAt is { } dueAt ? dueAt - _timeProvider.GetUtcNow() : TimeSpan.Zero;
-            wait = untilDue > grace ? untilDue : grace;
+            wait = block.Wait > grace ? block.Wait : grace;
         }
         catch (OperationCanceledException) when (TasksCts.IsCancellationRequested)
         {
@@ -1440,17 +1648,35 @@ internal sealed class Dispatcher
     }
 
     /// <summary>
-    /// The sequential consumer a stored row belongs to, or <see langword="null"/> when its consumer is not sequential
-    /// or is no longer registered.
+    /// The consumer a stored row belongs to, or <see langword="null"/> when it is no longer registered or the
+    /// dispatcher has no consumer cache to ask.
     /// </summary>
-    private ConsumerExecutorDescriptor? _ResolveSequentialConsumer(MediumMessage message)
+    private ConsumerExecutorDescriptor? _ResolveStoredConsumer(MediumMessage message)
     {
         return
             _methodMatcherCache is not null
             && _methodMatcherCache.TryGetStoredMessageExecutor(message, out var descriptor)
-            && descriptor.Sequential
             ? descriptor
             : null;
+    }
+
+    /// <summary>
+    /// Runs a batch consumer's retried row as a batch of one, on the caller's task: a row that already ran, or one the
+    /// batcher declined. It never runs through the single-message executor, which has no handler to call for a batch
+    /// consumer.
+    /// </summary>
+    private async Task _ExecuteBatchRetryAsync(
+        IConsumeBatchExecutor batchExecutor,
+        MediumMessage message,
+        ConsumerExecutorDescriptor descriptor,
+        RetryExecutionState executionState
+    )
+    {
+        // Surfaced to OnTerminal; the handler runs in a scope of each attempt's own.
+        await using var dispatchScope = _scopeFactory.CreateAsyncScope();
+        await batchExecutor
+            .ExecuteRetryAsync(message, descriptor, dispatchScope.ServiceProvider, executionState, TasksCts.Token)
+            .ConfigureAwait(false);
     }
 
     private async ValueTask<bool> _EnqueueSequencedRetryAsync(
@@ -1510,66 +1736,138 @@ internal sealed class Dispatcher
             .ConfigureAwait(false);
     }
 
-    private async ValueTask<bool> _TryStartRetryAsync(RetryDispatchAttempt attempt)
+    private async ValueTask<bool> _EnqueueRetryAsync(MediumMessage message, RetryDispatchAttempt attempt)
     {
+        if (!attempt.TryQueue())
+        {
+            return false;
+        }
+
+        bool accepting;
         lock (_retryDispatchGate)
         {
-            if (_acceptingRetryDispatch && attempt.TryStart())
-            {
-                return true;
-            }
+            accepting = _acceptingRetryDispatch;
+        }
+
+        if (
+            accepting
+            && _retryQueues is { } queues
+            && queues.Enqueue(new RetryQueueWork(message, message.Origin.GetConsumerIdentity(), attempt))
+        )
+        {
+            return true;
+        }
+
+        await attempt.AbandonQueuedAsync().ConfigureAwait(false);
+        return false;
+    }
+
+    /// <summary>
+    /// Stops the retry queues and releases the claims of their unstarted retries in one batch, so another host or the
+    /// next start picks those rows up without waiting out the claim.
+    /// </summary>
+    private async Task _AbandonQueuedRetryWorkAsync(ConsumerRetryQueues queues)
+    {
+        var unstarted = await queues.StopAsync().ConfigureAwait(false);
+
+        await _ReleaseAbandonedAsync(unstarted.Select(static work => work.Attempt)).ConfigureAwait(false);
+    }
+
+    private async ValueTask<bool> _TryStartRetryAsync(RetryDispatchAttempt attempt)
+    {
+        if (_TryStartRetry(attempt))
+        {
+            return true;
         }
 
         await attempt.AbandonAsync().ConfigureAwait(false);
         return false;
     }
 
-    private async Task _AbandonUnreadRetryWorkAsync()
+    /// <summary>
+    /// Starts <paramref name="attempt"/> while retries are still accepted, so a stop that quiesces the retries either
+    /// releases its claim or finds it started, never both; the caller abandons it otherwise.
+    /// </summary>
+    private bool _TryStartRetry(RetryDispatchAttempt attempt)
     {
-        var publishedOrdinary = new List<PublishedDispatchWork>();
+        lock (_retryDispatchGate)
+        {
+            return _acceptingRetryDispatch && attempt.TryStart();
+        }
+    }
+
+    private async Task<List<ReceivedDispatchWork>> _AbandonUnreadRetryWorkAsync()
+    {
+        // Durable ordinary items already committed to storage and fall due on their own for retry pickup; dropping
+        // them avoids post-quiesce dispatch. Scheduled rows already moved to Queued are handed back to Delayed, retry
+        // claims are released in one batch, and process-local runtime subscription items (whose delegates exist only
+        // in this process and whose broker deliveries were already acknowledged) are returned to drain before stop.
         var retryAttempts = new List<RetryDispatchAttempt>();
+        List<MediumMessage>? scheduledToHandBack = null;
         while (PublishedChannel.Reader.TryRead(out var published))
         {
             if (published.RetryAttempt is not null)
             {
                 retryAttempts.Add(published.RetryAttempt);
             }
-            else
+            else if (published.IsScheduled)
             {
-                publishedOrdinary.Add(published);
+                (scheduledToHandBack ??= []).Add(published.Message);
             }
         }
 
-        foreach (var ordinary in publishedOrdinary)
+        var unrecoverableReceived = new List<ReceivedDispatchWork>();
+        if (_enableParallelExecute)
         {
-            _ = PublishedChannel.Writer.TryWrite(ordinary);
-        }
-
-        if (!_enableParallelExecute)
-        {
-            await _ReleaseAbandonedAsync(retryAttempts).ConfigureAwait(false);
-            return;
-        }
-
-        var receivedOrdinary = new List<ReceivedDispatchWork>();
-        while (ReceivedChannel.Reader.TryRead(out var received))
-        {
-            if (received.RetryAttempt is not null)
+            while (ReceivedChannel.Reader.TryRead(out var received))
             {
-                retryAttempts.Add(received.RetryAttempt);
+                if (received.RetryAttempt is not null)
+                {
+                    retryAttempts.Add(received.RetryAttempt);
+                }
+                else if (_IsProcessLocalRuntimeWork(received.Descriptor))
+                {
+                    unrecoverableReceived.Add(received);
+                }
             }
-            else
-            {
-                receivedOrdinary.Add(received);
-            }
-        }
-
-        foreach (var ordinary in receivedOrdinary)
-        {
-            _ = ReceivedChannel.Writer.TryWrite(ordinary);
         }
 
         await _ReleaseAbandonedAsync(retryAttempts).ConfigureAwait(false);
+        if (scheduledToHandBack is not null)
+        {
+            await _ReturnScheduledMessagesToDelayedAsync(scheduledToHandBack).ConfigureAwait(false);
+        }
+
+        return unrecoverableReceived;
+    }
+
+    private static bool _IsProcessLocalRuntimeWork(ConsumerExecutorDescriptor? descriptor) =>
+        descriptor is not null
+        && (
+            string.IsNullOrWhiteSpace(descriptor.ConsumerIdentity)
+            || string.IsNullOrWhiteSpace(descriptor.MessageContractVersion)
+        );
+
+    private async Task _DrainUnrecoverableReceivedWorkAsync(List<ReceivedDispatchWork> items, TimeSpan timeout)
+    {
+        using var drainCts =
+            timeout > TimeSpan.Zero
+                ? new CancellationTokenSource(timeout, _timeProvider)
+                : new CancellationTokenSource();
+        if (timeout <= TimeSpan.Zero)
+        {
+            await drainCts.CancelAsync().ConfigureAwait(false);
+        }
+
+        foreach (var work in items)
+        {
+            if (drainCts.Token.IsCancellationRequested)
+            {
+                break;
+            }
+
+            await _ProcessReceivedMessageAsync(work, drainCts.Token).ConfigureAwait(false);
+        }
     }
 
     private async Task _ReleaseAbandonedAsync(IEnumerable<RetryDispatchAttempt> attempts)
@@ -1659,7 +1957,11 @@ internal sealed class Dispatcher
 
     #endregion
 
-    private readonly record struct PublishedDispatchWork(MediumMessage Message, RetryDispatchAttempt? RetryAttempt);
+    private readonly record struct PublishedDispatchWork(
+        MediumMessage Message,
+        RetryDispatchAttempt? RetryAttempt,
+        bool IsScheduled = false
+    );
 
     private readonly record struct ReceivedDispatchWork(
         MediumMessage Message,

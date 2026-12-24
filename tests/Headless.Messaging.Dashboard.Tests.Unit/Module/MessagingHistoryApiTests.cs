@@ -28,13 +28,8 @@ public sealed class MessagingHistoryApiTests : TestBase
     {
         // given: the main store holds one succeeded published row and one failed received row this hour, and the
         // additional outbox fails every read
-        await using var app = await MessagingModuleTestHost.StartAsync(
-            _time,
-            AbortToken,
-            configure: services =>
-                services.AddSingleton(provider =>
-                    _Stores(provider.GetRequiredService<IDataStorage>(), _FailingOutbox())
-                )
+        await using var app = await MessagingModuleTestHost.StartAsync(_time, AbortToken, configure: services =>
+            services.AddSingleton(provider => _Stores(provider.GetRequiredService<IDataStorage>(), _FailingOutbox()))
         );
         var storage = app.Services.GetRequiredService<IDataStorage>();
         await MessagingRows.PublishedAsync(storage, "order-1", StatusName.Succeeded, AbortToken);
@@ -165,13 +160,10 @@ public sealed class MessagingHistoryApiTests : TestBase
         var store = _QuietStore();
         store.GetMonitoringApi().Returns(monitoring);
         store.GetInboxOperationsApi().Throws(new NotSupportedException("No inbox operations here."));
-        await using var app = await MessagingModuleTestHost.StartAsync(
-            _time,
-            AbortToken,
-            configure: services =>
-                services.AddSingleton(
-                    new MessagingStores("node-a", [new("primary", store, HoldsReceived: true)], TimeSpan.FromSeconds(5))
-                )
+        await using var app = await MessagingModuleTestHost.StartAsync(_time, AbortToken, configure: services =>
+            services.AddSingleton(
+                new MessagingStores("node-a", [new("primary", store, HoldsReceived: true)], TimeSpan.FromSeconds(5))
+            )
         );
         using var client = app.GetTestClient();
 
@@ -192,10 +184,8 @@ public sealed class MessagingHistoryApiTests : TestBase
     public async Task should_serve_each_consumers_implementation_type_and_handler_method()
     {
         // given
-        await using var app = await MessagingModuleTestHost.StartAsync(
-            _time,
-            AbortToken,
-            messaging: setup => setup.AddModule<OrdersModule>()
+        await using var app = await MessagingModuleTestHost.StartAsync(_time, AbortToken, messaging: setup =>
+            setup.AddModule<OrdersModule>()
         );
         using var client = app.GetTestClient();
 
@@ -223,13 +213,8 @@ public sealed class MessagingHistoryApiTests : TestBase
     {
         // given: the main store holds one published and one received row still waiting, and the additional outbox
         // fails every read. The clock stays put: moving it would fire the host's own dispatch of the waiting rows.
-        await using var app = await MessagingModuleTestHost.StartAsync(
-            _time,
-            AbortToken,
-            configure: services =>
-                services.AddSingleton(provider =>
-                    _Stores(provider.GetRequiredService<IDataStorage>(), _FailingOutbox())
-                )
+        await using var app = await MessagingModuleTestHost.StartAsync(_time, AbortToken, configure: services =>
+            services.AddSingleton(provider => _Stores(provider.GetRequiredService<IDataStorage>(), _FailingOutbox()))
         );
         var storage = app.Services.GetRequiredService<IDataStorage>();
         await MessagingRows.PublishedAsync(storage, "order-1", StatusName.Scheduled, AbortToken);
@@ -280,11 +265,8 @@ public sealed class MessagingHistoryApiTests : TestBase
                     OldestPublishedPendingAge = TimeSpan.FromSeconds(90),
                 }
             );
-        await using var app = await MessagingModuleTestHost.StartAsync(
-            _time,
-            AbortToken,
-            configure: services =>
-                services.AddSingleton(provider => _Stores(provider.GetRequiredService<IDataStorage>(), outbox))
+        await using var app = await MessagingModuleTestHost.StartAsync(_time, AbortToken, configure: services =>
+            services.AddSingleton(provider => _Stores(provider.GetRequiredService<IDataStorage>(), outbox))
         );
         using var client = app.GetTestClient();
 
@@ -342,11 +324,13 @@ public sealed class MessagingHistoryApiTests : TestBase
                 ),
         ];
 
+    // Each store's read is bounded in real time. No test here waits for that bound: the outbox either answers or
+    // throws, so a short one only fails the primary's read when a loaded machine serves it slowly.
     private static MessagingStores _Stores(IDataStorage primary, IDataStorage outbox) =>
         new(
             "node-a",
             [new("primary", primary, HoldsReceived: true), new(_Outbox, outbox, HoldsReceived: false)],
-            TimeSpan.FromMilliseconds(200)
+            TimeSpan.FromSeconds(20)
         );
 
     private static IDataStorage _FailingOutbox()
@@ -390,10 +374,8 @@ public sealed class MessagingHistoryApiTests : TestBase
 
         public static void Register(MessagingCatalogBuilder catalog)
         {
-            catalog.AddBusConsumer<OrderPlacedConsumer, OrderPlaced>(
-                Identity,
-                everyInstance: false,
-                static (_, _, _) => ValueTask.CompletedTask
+            catalog.AddBusConsumer<OrderPlacedConsumer, OrderPlaced>(Identity, everyInstance: false, static (_, _, _) =>
+                ValueTask.CompletedTask
             );
         }
     }

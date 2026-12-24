@@ -37,6 +37,7 @@ public abstract class CompletionRecoveryTestsBase(IS3TestBackend backend) : Test
     {
         await base.InitializeAsync();
         _options.Provider = _client.Provider;
+        await backend.EnsureBucketExistsAsync(AbortToken);
         await new TusS3BucketProvisioner(_client.S3, _options, LoggerFactory).ProvisionAsync(AbortToken);
         _raw = new TusS3RawObjects(_client, _options);
         _host = await TusS3TestHost.StartAsync(
@@ -58,7 +59,7 @@ public abstract class CompletionRecoveryTestsBase(IS3TestBackend backend) : Test
     {
         _client.Gate.Disarm();
         _client.Gate.FailWhen(null);
-        _host.Dispose();
+        (_host as IDisposable)?.Dispose();
         _client.Dispose();
         await base.DisposeAsyncCore();
     }
@@ -75,6 +76,7 @@ public abstract class CompletionRecoveryTestsBase(IS3TestBackend backend) : Test
         TusS3StateStore.IsStaleWrite(exception).Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_write_an_upload_below_one_part_as_one_object_and_remove_its_working_set()
     {
         // given - two PATCHes that together stay below one part
@@ -87,9 +89,7 @@ public abstract class CompletionRecoveryTestsBase(IS3TestBackend backend) : Test
         await _PatchExpectingOffsetAsync(location, content[1000..], 1000, content.Length);
 
         // then - one object written in one request, the record kept, and nothing left in the working set
-        (await _raw.ReadFinishedObjectAsync(fileId, AbortToken))
-            .Should()
-            .Equal(content);
+        (await _raw.ReadFinishedObjectAsync(fileId, AbortToken)).Should().Equal(content);
         (await _raw.GetFinishedObjectPartSizesAsync(fileId, AbortToken)).Should().Equal(content.Length);
         _client.Gate.Count(S3Operation.CreateMultipartUpload).Should().Be(0);
         (await _raw.ReadCompletedRecordAsync(fileId, AbortToken))!.UploadLength.Should().Be(content.Length);
@@ -98,6 +98,7 @@ public abstract class CompletionRecoveryTestsBase(IS3TestBackend backend) : Test
         _fileCompleteEvents.Should().Be(1);
     }
 
+    [Fact]
     public virtual async Task should_assemble_a_multipart_upload_from_equal_parts_and_a_shorter_last_one()
     {
         // given - 12 MiB in 5 MiB parts, sent in three 4 MiB PATCHes
@@ -117,9 +118,7 @@ public abstract class CompletionRecoveryTestsBase(IS3TestBackend backend) : Test
         }
 
         // then
-        (await _raw.ReadFinishedObjectAsync(fileId, AbortToken))
-            .Should()
-            .Equal(content);
+        (await _raw.ReadFinishedObjectAsync(fileId, AbortToken)).Should().Equal(content);
         (await _raw.GetFinishedObjectPartSizesAsync(fileId, AbortToken)).Should().Equal(5 * _MiB, 5 * _MiB, 2 * _MiB);
         (await _raw.ReadStateAsync(fileId, AbortToken)).Should().BeNull();
         (await _raw.ListSegmentKeysAsync(fileId, AbortToken)).Should().BeEmpty();
@@ -127,6 +126,7 @@ public abstract class CompletionRecoveryTestsBase(IS3TestBackend backend) : Test
         _fileCompleteEvents.Should().Be(1);
     }
 
+    [Fact]
     public virtual async Task should_finish_on_the_resent_final_patch_after_complete_failed()
     {
         // given - 3 MiB stored, and a final PATCH whose multipart complete fails after the Completing write
@@ -158,6 +158,7 @@ public abstract class CompletionRecoveryTestsBase(IS3TestBackend backend) : Test
         (await _raw.ReadStateAsync(fileId, AbortToken)).Should().BeNull();
     }
 
+    [Fact]
     public virtual async Task should_finish_on_a_redeclared_length_after_completing_from_a_declared_length_failed()
     {
         // given - a deferred upload holding one part and a 1 MiB tail
@@ -190,6 +191,7 @@ public abstract class CompletionRecoveryTestsBase(IS3TestBackend backend) : Test
         (await _raw.ListSegmentKeysAsync(fileId, AbortToken)).Should().BeEmpty();
     }
 
+    [Fact]
     public virtual async Task should_complete_a_deferred_upload_whose_fourth_patch_declares_the_length()
     {
         // given - three PATCHes before the client knows the length
@@ -223,6 +225,7 @@ public abstract class CompletionRecoveryTestsBase(IS3TestBackend backend) : Test
         head.Headers.GetValues("Upload-Offset").Should().ContainSingle().Which.Should().Be($"{content.Length}");
     }
 
+    [Fact]
     public virtual async Task should_let_one_of_two_finishers_win_the_completing_write()
     {
         // given - two final appends that both read the same state of an upload below one part
@@ -261,6 +264,7 @@ public abstract class CompletionRecoveryTestsBase(IS3TestBackend backend) : Test
         (await store.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(1_000);
     }
 
+    [Fact]
     public virtual async Task should_complete_the_multipart_upload_once_when_two_finishers_race()
     {
         // given - one part stored, and two final appends that both read that state
@@ -297,6 +301,7 @@ public abstract class CompletionRecoveryTestsBase(IS3TestBackend backend) : Test
         (await _raw.ReadFinishedObjectAsync(fileId, AbortToken)).Should().Equal([.. head, .. winner]);
     }
 
+    [Fact]
     public virtual async Task should_treat_a_missing_multipart_upload_as_done_when_the_finished_object_is_whole()
     {
         // given - a final PATCH whose complete failed, then an earlier attempt's complete landed after all
@@ -319,6 +324,7 @@ public abstract class CompletionRecoveryTestsBase(IS3TestBackend backend) : Test
         (await _raw.ReadStateAsync(fileId, AbortToken)).Should().BeNull();
     }
 
+    [Fact]
     public virtual async Task should_report_the_upload_gone_when_its_multipart_upload_was_aborted_out_of_band()
     {
         // given - one part stored, then the provider aborts the multipart upload
@@ -342,6 +348,7 @@ public abstract class CompletionRecoveryTestsBase(IS3TestBackend backend) : Test
         head.StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
 
+    [Fact]
     public virtual async Task should_report_the_upload_gone_when_complete_rejects_a_recorded_part()
     {
         // given - a recorded part whose ETag no longer matches what the provider holds
@@ -366,6 +373,7 @@ public abstract class CompletionRecoveryTestsBase(IS3TestBackend backend) : Test
         _fileCompleteEvents.Should().Be(0);
     }
 
+    [Fact]
     public virtual async Task should_read_a_completed_upload_and_only_the_metadata_of_an_incomplete_one()
     {
         // given
@@ -405,6 +413,7 @@ public abstract class CompletionRecoveryTestsBase(IS3TestBackend backend) : Test
         (await store.GetFileAsync(Guid.NewGuid().ToString("N"), AbortToken)).Should().BeNull();
     }
 
+    [Fact]
     public virtual async Task should_read_an_empty_file_when_a_zero_byte_upload_completes()
     {
         // given - a completion handler that reads the file, as an application does
@@ -523,110 +532,12 @@ public abstract class CompletionRecoveryTestsBase(IS3TestBackend backend) : Test
     }
 }
 
-[Collection<TusS3MinioFixture>]
-public sealed class MinioCompletionRecoveryTests(TusS3MinioFixture fixture) : CompletionRecoveryTestsBase(fixture)
-{
-    [Fact]
-    public override Task should_write_an_upload_below_one_part_as_one_object_and_remove_its_working_set() =>
-        base.should_write_an_upload_below_one_part_as_one_object_and_remove_its_working_set();
-
-    [Fact]
-    public override Task should_assemble_a_multipart_upload_from_equal_parts_and_a_shorter_last_one() =>
-        base.should_assemble_a_multipart_upload_from_equal_parts_and_a_shorter_last_one();
-
-    [Fact]
-    public override Task should_finish_on_the_resent_final_patch_after_complete_failed() =>
-        base.should_finish_on_the_resent_final_patch_after_complete_failed();
-
-    [Fact]
-    public override Task should_finish_on_a_redeclared_length_after_completing_from_a_declared_length_failed() =>
-        base.should_finish_on_a_redeclared_length_after_completing_from_a_declared_length_failed();
-
-    [Fact]
-    public override Task should_complete_a_deferred_upload_whose_fourth_patch_declares_the_length() =>
-        base.should_complete_a_deferred_upload_whose_fourth_patch_declares_the_length();
-
-    [Fact]
-    public override Task should_let_one_of_two_finishers_win_the_completing_write() =>
-        base.should_let_one_of_two_finishers_win_the_completing_write();
-
-    [Fact]
-    public override Task should_complete_the_multipart_upload_once_when_two_finishers_race() =>
-        base.should_complete_the_multipart_upload_once_when_two_finishers_race();
-
-    [Fact]
-    public override Task should_treat_a_missing_multipart_upload_as_done_when_the_finished_object_is_whole() =>
-        base.should_treat_a_missing_multipart_upload_as_done_when_the_finished_object_is_whole();
-
-    [Fact]
-    public override Task should_report_the_upload_gone_when_its_multipart_upload_was_aborted_out_of_band() =>
-        base.should_report_the_upload_gone_when_its_multipart_upload_was_aborted_out_of_band();
-
-    [Fact]
-    public override Task should_report_the_upload_gone_when_complete_rejects_a_recorded_part() =>
-        base.should_report_the_upload_gone_when_complete_rejects_a_recorded_part();
-
-    [Fact]
-    public override Task should_read_a_completed_upload_and_only_the_metadata_of_an_incomplete_one() =>
-        base.should_read_a_completed_upload_and_only_the_metadata_of_an_incomplete_one();
-
-    [Fact]
-    public override Task should_read_an_empty_file_when_a_zero_byte_upload_completes() =>
-        base.should_read_an_empty_file_when_a_zero_byte_upload_completes();
-}
+[Collection<TusS3RustFsFixture>]
+public sealed class RustFsCompletionRecoveryTests(TusS3RustFsFixture fixture) : CompletionRecoveryTestsBase(fixture);
 
 [Collection<TusS3LocalStackFixture>]
 public sealed class LocalStackCompletionRecoveryTests(TusS3LocalStackFixture fixture)
-    : CompletionRecoveryTestsBase(fixture)
-{
-    [Fact]
-    public override Task should_write_an_upload_below_one_part_as_one_object_and_remove_its_working_set() =>
-        base.should_write_an_upload_below_one_part_as_one_object_and_remove_its_working_set();
-
-    [Fact]
-    public override Task should_assemble_a_multipart_upload_from_equal_parts_and_a_shorter_last_one() =>
-        base.should_assemble_a_multipart_upload_from_equal_parts_and_a_shorter_last_one();
-
-    [Fact]
-    public override Task should_finish_on_the_resent_final_patch_after_complete_failed() =>
-        base.should_finish_on_the_resent_final_patch_after_complete_failed();
-
-    [Fact]
-    public override Task should_finish_on_a_redeclared_length_after_completing_from_a_declared_length_failed() =>
-        base.should_finish_on_a_redeclared_length_after_completing_from_a_declared_length_failed();
-
-    [Fact]
-    public override Task should_complete_a_deferred_upload_whose_fourth_patch_declares_the_length() =>
-        base.should_complete_a_deferred_upload_whose_fourth_patch_declares_the_length();
-
-    [Fact]
-    public override Task should_let_one_of_two_finishers_win_the_completing_write() =>
-        base.should_let_one_of_two_finishers_win_the_completing_write();
-
-    [Fact]
-    public override Task should_complete_the_multipart_upload_once_when_two_finishers_race() =>
-        base.should_complete_the_multipart_upload_once_when_two_finishers_race();
-
-    [Fact]
-    public override Task should_treat_a_missing_multipart_upload_as_done_when_the_finished_object_is_whole() =>
-        base.should_treat_a_missing_multipart_upload_as_done_when_the_finished_object_is_whole();
-
-    [Fact]
-    public override Task should_report_the_upload_gone_when_its_multipart_upload_was_aborted_out_of_band() =>
-        base.should_report_the_upload_gone_when_its_multipart_upload_was_aborted_out_of_band();
-
-    [Fact]
-    public override Task should_report_the_upload_gone_when_complete_rejects_a_recorded_part() =>
-        base.should_report_the_upload_gone_when_complete_rejects_a_recorded_part();
-
-    [Fact]
-    public override Task should_read_a_completed_upload_and_only_the_metadata_of_an_incomplete_one() =>
-        base.should_read_a_completed_upload_and_only_the_metadata_of_an_incomplete_one();
-
-    [Fact]
-    public override Task should_read_an_empty_file_when_a_zero_byte_upload_completes() =>
-        base.should_read_an_empty_file_when_a_zero_byte_upload_completes();
-}
+    : CompletionRecoveryTestsBase(fixture);
 
 // Cloudflare R2 through a gated client; skips without R2 credentials.
 [Collection<TusS3R2Fixture>]
@@ -639,52 +550,4 @@ public sealed class R2CompletionRecoveryTests(TusS3R2Fixture fixture) : Completi
         exception.StatusCode.Should().Be(HttpStatusCode.PreconditionFailed);
         exception.ErrorCode.Should().Be("PreconditionFailed");
     }
-
-    [Fact]
-    public override Task should_write_an_upload_below_one_part_as_one_object_and_remove_its_working_set() =>
-        base.should_write_an_upload_below_one_part_as_one_object_and_remove_its_working_set();
-
-    [Fact]
-    public override Task should_assemble_a_multipart_upload_from_equal_parts_and_a_shorter_last_one() =>
-        base.should_assemble_a_multipart_upload_from_equal_parts_and_a_shorter_last_one();
-
-    [Fact]
-    public override Task should_finish_on_the_resent_final_patch_after_complete_failed() =>
-        base.should_finish_on_the_resent_final_patch_after_complete_failed();
-
-    [Fact]
-    public override Task should_finish_on_a_redeclared_length_after_completing_from_a_declared_length_failed() =>
-        base.should_finish_on_a_redeclared_length_after_completing_from_a_declared_length_failed();
-
-    [Fact]
-    public override Task should_complete_a_deferred_upload_whose_fourth_patch_declares_the_length() =>
-        base.should_complete_a_deferred_upload_whose_fourth_patch_declares_the_length();
-
-    [Fact]
-    public override Task should_let_one_of_two_finishers_win_the_completing_write() =>
-        base.should_let_one_of_two_finishers_win_the_completing_write();
-
-    [Fact]
-    public override Task should_complete_the_multipart_upload_once_when_two_finishers_race() =>
-        base.should_complete_the_multipart_upload_once_when_two_finishers_race();
-
-    [Fact]
-    public override Task should_treat_a_missing_multipart_upload_as_done_when_the_finished_object_is_whole() =>
-        base.should_treat_a_missing_multipart_upload_as_done_when_the_finished_object_is_whole();
-
-    [Fact]
-    public override Task should_report_the_upload_gone_when_its_multipart_upload_was_aborted_out_of_band() =>
-        base.should_report_the_upload_gone_when_its_multipart_upload_was_aborted_out_of_band();
-
-    [Fact]
-    public override Task should_report_the_upload_gone_when_complete_rejects_a_recorded_part() =>
-        base.should_report_the_upload_gone_when_complete_rejects_a_recorded_part();
-
-    [Fact]
-    public override Task should_read_a_completed_upload_and_only_the_metadata_of_an_incomplete_one() =>
-        base.should_read_a_completed_upload_and_only_the_metadata_of_an_incomplete_one();
-
-    [Fact]
-    public override Task should_read_an_empty_file_when_a_zero_byte_upload_completes() =>
-        base.should_read_an_empty_file_when_a_zero_byte_upload_completes();
 }

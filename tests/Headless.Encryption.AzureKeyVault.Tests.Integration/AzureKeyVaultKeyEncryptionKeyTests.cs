@@ -31,9 +31,10 @@ public sealed class AzureKeyVaultKeyEncryptionKeyTests(LowkeyVaultFixture fixtur
     }
 
     [Theory]
-    [InlineData("charity-b", DataKeyKind.Data)]
-    [InlineData("charity-a", DataKeyKind.Lookup)]
-    public async Task should_refuse_a_wrapped_key_moved_to_another_context(string scope, DataKeyKind kind)
+    [InlineData("charity-b", DataKeyKind.Data, 1)]
+    [InlineData("charity-a", DataKeyKind.Lookup, 1)]
+    [InlineData("charity-a", DataKeyKind.Data, 2)]
+    public async Task should_refuse_a_wrapped_key_moved_to_another_context(string scope, DataKeyKind kind, int version)
     {
         var key = await fixture.CreateKeyAsync(_KeyName(), AbortToken);
         var provider = _Provider(key.Name);
@@ -44,6 +45,7 @@ public sealed class AzureKeyVaultKeyEncryptionKeyTests(LowkeyVaultFixture fixtur
             Scope = scope,
             KeyId = original.KeyId,
             Kind = kind,
+            Version = version,
         };
 
         var act = () => provider.UnwrapAsync(wrapped, moved, AbortToken).AsTask();
@@ -115,14 +117,12 @@ public sealed class AzureKeyVaultKeyEncryptionKeyTests(LowkeyVaultFixture fixtur
         }
 
         await using (
-            var migrating = _Host(
-                store,
-                setup =>
-                    setup
-                        .UseAzureKeyVault(o => o.KeyName = key.Name, _ => fixture.CreateKeyClient())
-                        .KeepPreviousKeyEncryptionKey(previous =>
-                            previous.UseLocalKey(EncryptionFixtureExtensions.UseKeyOne)
-                        )
+            var migrating = _Host(store, setup =>
+                setup
+                    .UseAzureKeyVault(o => o.KeyName = key.Name, _ => fixture.CreateKeyClient())
+                    .KeepPreviousKeyEncryptionKey(previous =>
+                        previous.UseLocalKey(EncryptionFixtureExtensions.UseKeyOne)
+                    )
             )
         )
         {
@@ -139,9 +139,8 @@ public sealed class AzureKeyVaultKeyEncryptionKeyTests(LowkeyVaultFixture fixtur
                 k.KekProvider == "AzureKeyVault" && k.WrappedKey.KekId.Contains(key.Name, StringComparison.Ordinal)
             );
 
-        await using var vaultOnly = _Host(
-            store,
-            setup => setup.UseAzureKeyVault(o => o.KeyName = key.Name, _ => fixture.CreateKeyClient())
+        await using var vaultOnly = _Host(store, setup =>
+            setup.UseAzureKeyVault(o => o.KeyName = key.Name, _ => fixture.CreateKeyClient())
         );
         (await vaultOnly.GetRequiredService<IFieldEncryptor>().DecryptStringAsync(before, context, AbortToken))
             .Should()
@@ -180,6 +179,7 @@ public sealed class AzureKeyVaultKeyEncryptionKeyTests(LowkeyVaultFixture fixtur
             Scope = scope,
             KeyId = Guid.CreateVersion7(),
             Kind = DataKeyKind.Data,
+            Version = 1,
         };
 
     private static string _KeyName() => "kek-" + Guid.NewGuid().ToString("N")[..12];

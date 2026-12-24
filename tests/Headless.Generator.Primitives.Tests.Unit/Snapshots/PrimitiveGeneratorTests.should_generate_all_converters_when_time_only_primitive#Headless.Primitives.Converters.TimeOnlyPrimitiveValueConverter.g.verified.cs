@@ -19,7 +19,7 @@ namespace Headless.Primitives.Converters;
 /// <summary>ValueConverter for <see cref = "TimeOnlyPrimitive"/></summary>
 public sealed class TimeOnlyPrimitiveValueConverter : global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<TimeOnlyPrimitive, TimeOnly>
 {
-    public TimeOnlyPrimitiveValueConverter() : base(v => v, v => v) { }
+    public TimeOnlyPrimitiveValueConverter() : base(v => (TimeOnly)v, v => (TimeOnlyPrimitive)v) { }
 
-    public TimeOnlyPrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => v, v => v, mappingHints) { }
+    public TimeOnlyPrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => (TimeOnly)v, v => (TimeOnlyPrimitive)v, mappingHints) { }
 }

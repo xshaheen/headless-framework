@@ -42,26 +42,16 @@ internal static class SpanScenarios
 {
     public static readonly IReadOnlyDictionary<string, SpanScenario> All = new SpanScenario[]
     {
-        new(
-            "s1",
-            "span attribute: app tag with an e-mail",
-            Pii.Email("s1"),
-            (activity, _, _) => activity.SetTag("enduser.email", Pii.Email("s1"))
+        new("s1", "span attribute: app tag with an e-mail", Pii.Email("s1"), (activity, _, _) =>
+            activity.SetTag("enduser.email", Pii.Email("s1"))
         ),
-        new(
-            "s2",
-            "span attribute: app tag with a known shape (national ID)",
-            Pii.NationalId(201),
-            (activity, _, _) => activity.SetTag("app.national_id", Pii.NationalId(201))
+        new("s2", "span attribute: app tag with a known shape (national ID)", Pii.NationalId(201), (activity, _, _) =>
+            activity.SetTag("app.national_id", Pii.NationalId(201))
         ),
-        new(
-            "s3",
-            "span event: app event tag with an e-mail",
-            Pii.Email("s3"),
-            (activity, _, _) =>
-                activity.AddEvent(
-                    new ActivityEvent("signup", tags: new ActivityTagsCollection { ["user.email"] = Pii.Email("s3") })
-                )
+        new("s3", "span event: app event tag with an e-mail", Pii.Email("s3"), (activity, _, _) =>
+            activity.AddEvent(
+                new ActivityEvent("signup", tags: new ActivityTagsCollection { ["user.email"] = Pii.Email("s3") })
+            )
         ),
         new(
             "s4",
@@ -70,17 +60,11 @@ internal static class SpanScenarios
             (activity, _, _) =>
                 activity.AddException(new InvalidOperationException("failed for " + Pii.NationalId(204)))
         ),
-        new(
-            "s5",
-            "span status: description with a known shape",
-            Pii.NationalId(205),
-            (activity, _, _) => activity.SetStatus(ActivityStatusCode.Error, "failed for " + Pii.NationalId(205))
+        new("s5", "span status: description with a known shape", Pii.NationalId(205), (activity, _, _) =>
+            activity.SetStatus(ActivityStatusCode.Error, "failed for " + Pii.NationalId(205))
         ),
-        new(
-            "s6",
-            "span attribute: exception.message tag with a known shape",
-            Pii.NationalId(206),
-            (activity, _, _) => activity.SetTag("exception.message", "failed for " + Pii.NationalId(206))
+        new("s6", "span attribute: exception.message tag with a known shape", Pii.NationalId(206), (activity, _, _) =>
+            activity.SetTag("exception.message", "failed for " + Pii.NationalId(206))
         ),
         new(
             "b1",
@@ -107,17 +91,13 @@ internal static class SpanScenarios
             {
                 activity.AddBaggage("leak.marker", Pii.Marker("b2"));
                 activity.AddBaggage("user.email", Pii.Email("b2"));
-                propagation.Runtime.Inject(
-                    activity,
-                    carrier,
-                    static (headers, key, value) =>
+                propagation.Runtime.Inject(activity, carrier, static (headers, key, value) =>
+                {
+                    if (headers is IDictionary<string, string> dictionary && value is not null)
                     {
-                        if (headers is IDictionary<string, string> dictionary && value is not null)
-                        {
-                            dictionary[key] = value;
-                        }
+                        dictionary[key] = value;
                     }
-                );
+                });
             }
         ),
     }.ToDictionary(s => s.Id, StringComparer.Ordinal);

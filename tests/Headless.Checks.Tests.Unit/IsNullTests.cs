@@ -7,78 +7,44 @@ namespace Tests;
 public sealed class IsNullTests
 {
     [Fact]
-    public void is_null_collection_with_items_does_not_null()
+    public void is_null_returns_null_for_null_reference_and_nullable_struct()
     {
-        // given
         ICollection<int>? collection = null;
-
-        // when & then
-        Argument.IsNull(collection).Should().BeNull();
-    }
-
-    [Fact]
-    public void is_collection_not_null_throws_argument_null_exception()
-    {
-        // given
-        var collection = new List<int> { 1, 2, 3, 4 };
-        const string customMessage = $"Error {nameof(collection)} is not null";
-
-        // when
-        Action action = () => Argument.IsNull(collection);
-        Action actionWithCustomMessage = () => Argument.IsNull(collection, customMessage);
-
-        // then
-        action
-            .Should()
-            .ThrowExactly<ArgumentNullException>()
-            .WithMessage("The argument \"collection\" must be null. (Parameter 'collection')");
-
-        actionWithCustomMessage
-            .Should()
-            .ThrowExactly<ArgumentNullException>()
-            .WithMessage($"{customMessage} (Parameter 'collection')");
-    }
-
-    [Fact]
-    public void is_null_string_with_null_does_not_throw()
-    {
-        // given
         const string? str = null;
-
-        // when & then
-        Argument.IsNull(str).Should().BeNull(str);
-    }
-
-    [Fact]
-    public void is_null_nullable_struct_with_null_returns_null()
-    {
-        // given
         int? value = null;
 
-        // when & then
+        Argument.IsNull(collection).Should().BeNull();
+        Argument.IsNull(str).Should().BeNull();
         Argument.IsNull(value).Should().BeNull();
     }
 
     [Fact]
-    public void is_null_nullable_struct_with_value_throws()
+    public void is_null_throws_when_reference_or_nullable_struct_is_not_null()
     {
-        // given
+        var collection = new List<int> { 1, 2, 3, 4 };
+        const string collectionMessage = $"Error {nameof(collection)} is not null";
+
+        ((Action)(() => Argument.IsNull(collection)))
+            .Should()
+            .ThrowExactly<ArgumentNullException>()
+            .WithMessage("The argument \"collection\" must be null. (Parameter 'collection')");
+
+        ((Action)(() => Argument.IsNull(collection, collectionMessage)))
+            .Should()
+            .ThrowExactly<ArgumentNullException>()
+            .WithMessage($"{collectionMessage} (Parameter 'collection')");
+
         int? value = 5;
-        const string customMessage = "value must be null";
+        const string valueMessage = "value must be null";
 
-        // when
-        Action action = () => Argument.IsNull(value);
-        Action actionWithCustomMessage = () => Argument.IsNull(value, customMessage);
-
-        // then
-        action
+        ((Action)(() => Argument.IsNull(value)))
             .Should()
             .ThrowExactly<ArgumentNullException>()
             .WithMessage("The argument \"value\" must be null. (Parameter 'value')");
 
-        actionWithCustomMessage
+        ((Action)(() => Argument.IsNull(value, valueMessage)))
             .Should()
             .ThrowExactly<ArgumentNullException>()
-            .WithMessage($"{customMessage} (Parameter 'value')");
+            .WithMessage($"{valueMessage} (Parameter 'value')");
     }
 }

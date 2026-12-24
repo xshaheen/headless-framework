@@ -18,6 +18,7 @@ Use `Headless.Jobs` for every background job in an app built on Headless. Do not
 | `Headless.Jobs.EntityFramework` | The durable EF Core store | Jobs must survive a restart or run on several nodes |
 | `Headless.Jobs.EntityFramework.PostgreSql` / `.SqlServer` | Native atomic claims and a one-call setup on your application `DbContext` | The database is PostgreSQL or SQL Server (the usual case) |
 | `Headless.Jobs.Dashboard` | The Jobs module of the unified dashboard | Operators need to see and act on runs |
+| `Headless.Jobs.Testing` | In-process `JobWorkflowTestHarness` with controllable clock, step stubs, and invocation counts | Unit-testing workflows without external infrastructure |
 | `Headless.Jobs.Abstractions` | The contracts | Only in a library that targets the Jobs interfaces without the scheduler |
 
 The default path:
@@ -40,9 +41,11 @@ The default path:
 - **Declare startup-known cron jobs in code.** Use `[Job(..., Cron = ...)]` or `options.SeedRecurringJob(key, ...)`, applied by the `seed` deploy step. `ScheduleRecurringAsync` and `ICronJobManager.AddAsync` insert a new definition on every call, so calling them at startup on N replicas creates N definitions that each fire. See [recurring.md](jobs/recurring.md#seeded-recurring-jobs).
 - **Set a distinct `options.SeedOwner("...")` per app** when apps share one Jobs store, and the same owner on every host of one app. Otherwise apps delete each other's seeded rows.
 - **Give cron definitions no tenant.** Cron is always system scope. Fan out to tenant-scoped time jobs with an explicit `JobOptions.TenantId`. See [tenancy.md](jobs/tenancy.md).
+- **Culture propagates to time jobs by default, never ambiently to cron.** `SchedulerOptionsBuilder.PropagateCulture` (`true` by default) captures `CultureInfo.CurrentCulture` and `CultureInfo.CurrentUICulture` when scheduling non-system time jobs and restores them around handler attempts, retries, and failure callbacks. Cron definitions never capture ambient culture; set `[Job(Culture = ..., UICulture = ...)]` or `RecurringJobOptions.Culture`/`UICulture` explicitly when a recurring job needs a fixed culture. See [scheduling.md](jobs/scheduling.md#culture-propagation).
 - **Treat `(Function, ContractVersion, Request bytes)` as a durable contract.** Bump `[Job(ContractVersion = ...)]` when the argument schema changes. Nothing infers it from CLR names.
 - **Use a durable store for real work.** Without `Headless.Jobs.EntityFramework` jobs live in memory and are lost on restart.
 - **Register coordination on the advanced EF path.** `UsePostgreSql<TContext>` and `UseSqlServer<TContext>` register coordination for you: do not also call `AddHeadlessCoordination`. With `UseEntityFramework(...)`, call `AddHeadlessCoordination(c => c.Use…(conn))` first. Without it, startup throws `InvalidOperationException` naming `AddHeadlessCoordination`.
+- **Select one claim strategy for the Jobs context.** On the advanced EF path call `UsePostgreSqlClaims()`, `UseSqlServerClaims()`, or `UsePortableClaims(dialect)`. See [storage.md](jobs/storage.md#headlessjobsentityframework) for the matching dialect and design-time setup.
 - **Do not install a Jobs cache package.** Cron-expression caching reuses the host's `ICache` when one is registered.
 - **Use `ClusterMaxConcurrency` for a cluster-wide limit.** `MaxConcurrency` limits one node, so N nodes run N times the limit. A cluster limit needs a native claim package. See [execution.md](jobs/execution.md#cluster-wide-concurrency).
 - **Prevent overlapping cron runs with `OnOverlap = CronOverlapPolicy.Skip`.** A check inside the job sees only its own node.
@@ -60,9 +63,17 @@ The default path:
 | A recurring job a user creates | `ScheduleRecurringAsync` | A seeded declaration |
 | Deduplicate repeated enqueues for a while | `JobOptions.IdempotencyKey` plus `IdempotencyTtl` | A keyed schedule |
 | One deadline per business key, replaceable | `ScheduleKeyedAsync`, `ReplaceKeyedAsync`, `CancelKeyedAsync` | An idempotency key |
-| Run step B after A succeeds or fails | `JobChain` with `Then` and `Catch` | Scheduling B from inside A |
+| Run step B after A succeeds or fails | `JobWorkflow` with `Then` and `Catch` | Scheduling B from inside A |
+| Branch exclusively onto one named workflow path | `Decide(...)`, `JobDecisionPath`, and `context.Decide(path)` | Conditional enqueueing or empty-step flags |
+| Pass durable typed data between workflow steps | `JobStepKey<T>`, `Named(key)`, `SetResult`, `GetStepResultAsync`, or typed `FanOut(key, ...)` + `GetJoinBranchResultsAsync` | Stashing results in an ad-hoc table or mutating arguments |
+| Pause a workflow for an external reply with a timeout | `JobSignalKey<T>`, `WaitFor`, `IJobScheduler.SignalAsync` (or `unit.Jobs.SignalAsync`), `context.GetSignalAsync` | Polling loops or ad-hoc correlation tables |
+| Undo prior workflow steps on unhandled failure, cancellation, or deadline | `CompensateWith`, `context.RegisterCompensationAsync`, `JobCompensationOptions` | Ad-hoc cleanup inside `Catch` or swallowing failures |
+| Bound how long a whole workflow may run | `JobWorkflow.Named(...).Deadline(TimeSpan)` or `.Deadline(DateTimeOffset)` | Checking wall-clock time inside handlers or cancelling from a cron job |
+| Repair a halted rollback (`CompensationFailed`), retry a failed workflow, or audit transitions | `ResumeCompensationAsync`, `SkipCompensationAsync`, `ResolveWorkflowAsync`, `RetryWorkflowAsync`, `GetWorkflowEventsAsync` | Manually editing database rows or requeuing workflow steps or undo jobs |
+| Resume a long job across retries or crashes | `JobCheckpointKey<T>`, `SaveCheckpointAsync`, `GetCheckpointAsync` | Storing progress in static or in-memory state |
 | Bring back a failed run | `RequeueAsync` or `RequeueOccurrenceAsync` | Re-enqueueing a copy |
-| Stop without retrying | `throw new TerminateExecutionException(...)` | Swallowing the exception and returning |
+| Fail a run permanently without retrying | `context.Fail("reason")` | Swallowing the exception or letting retries burn |
+| Stop a run with an explicit status (e.g., `Skipped`) without retrying | `throw new TerminateExecutionException(...)` | Swallowing the exception and returning |
 
 ## Headless.Jobs
 
@@ -145,11 +156,32 @@ builder.Services.AddHeadlessJobs(options =>
         scheduler.SchedulerTimeZone = TimeZoneInfo.Utc; // default: UTC; must be an IANA zone, the same on every node
         scheduler.DeadNodeReconcileInterval = null; // durable store; null → coordination DeadRetentionWindow / 2 (15s)
         scheduler.StartMode = JobsStartMode.Immediate; // or Manual
-        scheduler.MaxChainDepth = 10; // default: 10; range 1..JobChain.MaxStructuralDepth (64)
+        scheduler.MaxChainDepth = 10; // default: 10; range 1..JobWorkflow.MaxStructuralDepth (64)
+        scheduler.MaxWorkflowNodes = 512; // default: 512; total nodes allowed per workflow enqueue
+        scheduler.MaxDecisionPaths = 64; // default: 64; maximum declared paths per decider step
+        scheduler.MaxUnmatchedSignalReplies = 1_000; // default: 1,000; active unmatched early replies per (scope, signal)
+        scheduler.MaxCompensationsPerStep = 32; // default: 32; descriptors allowed on one workflow step
+        scheduler.MaxCompensationsPerWorkflow = 512; // default: 512; descriptors allowed across one workflow
+        scheduler.MaxCompensationPayloadBytes = 64 * 1024; // default: 64 KiB uncompressed per undo payload
+        scheduler.MaxWorkflowCompensationBytes = 8 * 1024 * 1024; // default: 8 MiB cumulative undo payload bytes per workflow
         scheduler.NodeId = "my-node"; // in-memory store only; the durable store uses the coordination owner tag
     });
+    options.SetSignalEarlyReplyLifetime(TimeSpan.FromHours(24)); // default: 24 hours
+    options.SetSignalTombstoneRetention(TimeSpan.FromDays(30)); // default: 30 days
+    options.SetDefaultCompensationAttemptTimeout(TimeSpan.FromMinutes(5)); // default: 5 min per undo attempt
+    options.SetWorkflowCancellationGrace(TimeSpan.FromMinutes(2)); // default: 2 min before store force-terminates cancelled steps
+    options.SetWorkflowDispatchGrace(TimeSpan.FromMinutes(10)); // default: 10 min before unclaimed workflow members expire Failed
 
     options.ConfigureStorage(storage => storage.Schema = "background"); // default: "headless"
+    options.ConfigureRetention(retention =>
+    {
+        retention.Succeeded = TimeSpan.FromDays(1); // default: null (kept forever); also DueDone, Cancelled, Skipped
+        retention.Failed = TimeSpan.FromDays(15); // default: null (kept forever)
+        retention.CronOccurrenceSucceeded = TimeSpan.FromDays(15); // default: null (follows Succeeded)
+        retention.CronOccurrenceFailed = TimeSpan.FromDays(30); // default: null (follows Failed)
+    });
+    options.SetWorkflowRetention(TimeSpan.FromDays(7)); // default: off (null); deletes expired final workflows automatically
+    options.SetMaxJobValueBytes(64 * 1024); // default: 64 KiB before compression; caps step results and checkpoints
     options.SetExceptionHandler<MyJobExceptionHandler>();
     options.UseGZipCompression(); // compress stored arguments; decompression capped at 64 MiB
     options.SeedOwner("billing"); // default: "default"; distinct per app that shares the Jobs store
@@ -162,8 +194,8 @@ builder.Services.AddHeadlessJobs(options =>
 
 | Setting | Where it is described |
 | --- | --- |
-| `MaxConcurrency`, `MaxLongRunningConcurrency`, priorities | [execution.md](jobs/execution.md#concurrency-and-priority-on-one-node) |
-| `LeaseDuration`, `LeaseRenewalInterval`, `FallbackIntervalChecker` | [execution.md](jobs/execution.md#leases) |
+| `MaxConcurrency`, `MaxLongRunningConcurrency`, priorities, `DefaultTimeout`, execution timeouts | [execution.md](jobs/execution.md#concurrency-and-priority-on-one-node) |
+| `LeaseDuration`, `LeaseRenewalInterval`, `CancellationObservationInterval`, `FallbackIntervalChecker` | [execution.md](jobs/execution.md#leases) |
 | `ShutdownTimeout` | [execution.md](jobs/execution.md#shutdown-and-drain) |
 | `SchedulerTimeZone`, `DefaultMissedRunPolicy`, `DefaultMissedRunGraceSeconds`, `DefaultOverlapPolicy`, `FingerprintSweepInterval`, `FingerprintSweepBatchSize` | [recurring.md](jobs/recurring.md) |
 | `MaxChainDepth` | [scheduling.md](jobs/scheduling.md#typed-job-chains) |
@@ -172,6 +204,7 @@ builder.Services.AddHeadlessJobs(options =>
 | `Tune`, `RunOnly`, `Headless:Jobs:Jobs:{identity}` | [declaring.md](jobs/declaring.md#tune-jobs-and-filter-what-a-host-runs) |
 | `SeedRecurringJob`, `SeedOwner`, `IgnoreSeedDefinedCronJobs`, `UseJobsSeeder` | [recurring.md](jobs/recurring.md#seeded-recurring-jobs) |
 | `ConfigureStorage`, `UseEntityFramework` | [storage.md](jobs/storage.md) |
+| `ConfigureRetention`, `SetWorkflowRetention` | [operations.md](jobs/operations.md#finished-run-retention) |
 | `DisableBackgroundServices`, `DisableStartupInitialization` | [testing.md](jobs/testing.md) |
 
 - `UseGZipCompression()` caps decompression at 64 MiB. Use `UseGZipCompression(maxDecompressedBytes)` only when the app deliberately supports a different bounded size.
@@ -194,7 +227,7 @@ Every `Headless.Jobs.SourceGenerator` rule is a compile error in category `Headl
 | Rule | Reported when | Fix |
 | --- | --- | --- |
 | <a id="hf001"></a>HF001 | The `[Job]` class is neither public nor internal, or is `file`-local. | Make the class `public` or `internal` (no modifier on a top-level class is internal). |
-| <a id="hf003"></a>HF003 | The `Cron` value is not a valid six-field (seconds-first) expression. A value starting with `%` names a configuration key and is checked at startup instead. | Use six fields, for example `"0 */5 * * * *"`, or a `%Section:Key` configuration key. |
+| <a id="hf003"></a>HF003 | The `Cron` value is not a valid six-field (seconds-first) expression. A value starting with `%` names a configuration key and is checked at startup instead. | Use six fields, for example `"0 */5 * * * *"` or `"0 0 9 * * MON-FRI"`, or a `%Section:Key` configuration key. Month and day names follow the [cron rules](jobs/recurring.md#cron-expressions-and-time-zones). |
 | <a id="hf004"></a>HF004 | The identity is not in `owner.name` form: it is empty, longer than 200 characters, has no `.` separator or an empty segment, has surrounding white space, or contains a control character. | Pass an identity such as `"billing.close-day"`, whose first segment names the owning module. |
 | <a id="hf005"></a>HF005 | Two `[Job]` classes in one compilation use the same identity. Nothing is generated. | Give each job a unique identity; use `ContractVersion` to version one job, not a second identity. |
 | <a id="hf007"></a>HF007 | The `[Job]` class is abstract or generic, so a run cannot construct it. | Put `[Job]` on a concrete, non-generic class. |
@@ -213,6 +246,7 @@ Every `Headless.Jobs.SourceGenerator` rule is a compile error in category `Headl
 | <a id="hf021"></a>HF021 | `MissedRunGraceSeconds` is zero or negative. | Pass a positive number of seconds, or leave it unset to inherit the scheduler default. |
 | <a id="hf022"></a>HF022 | `OnOverlap` is not a defined `CronOverlapPolicy` value. | Pass a `CronOverlapPolicy` member. |
 | <a id="hf023"></a>HF023 | The `FailurePolicy` type does not derive from `Headless.Reliability.FailurePolicy`, is not a class, is abstract, still has an open type parameter (its own or a containing type's), is private, protected, or `file`-local, or has no public parameterless constructor, so the generated factory cannot construct it. A closed generic such as `RetryTwice<Payments>` is accepted. Nothing is generated. | Point `FailurePolicy` at a concrete, closed `public` or `internal` class derived from `FailurePolicy` with a public parameterless constructor. |
+| <a id="hf024"></a>HF024 | `TimeoutSeconds` is negative or greater than 2,592,000 seconds (30 days). | Pass `0` to turn off any host default, a value between `1` and `2_592_000`, or omit `TimeoutSeconds` to inherit the host default. |
 
 ## Topics
 
@@ -224,10 +258,10 @@ Read this file on every Jobs task. Read a topic file when its row matches the ta
 | Scheduling a job now, later, or at an instant; setting per-call or startup options; deduplicating enqueues; scheduling a keyed deadline; cancelling a job; building a job chain; or using `ITimeJobManager` or `ICronJobManager` | [scheduling.md](jobs/scheduling.md) |
 | Committing a job in the same transaction as business writes, or deciding between `unit.Jobs` and the injected scheduler | [atomic-enqueue.md](jobs/atomic-enqueue.md) |
 | Running jobs in a multi-tenant host, or fanning a cron job out per tenant | [tenancy.md](jobs/tenancy.md) |
-| Adding a cron job, seeding recurring jobs, creating one at run time, pausing or resuming one, or handling missed runs, overlap, time zones, or DST | [recurring.md](jobs/recurring.md) |
+| Adding a cron job, seeding recurring jobs, creating one at run time, publishing a message from one, pausing or resuming one, or handling missed runs, overlap, time zones, or DST | [recurring.md](jobs/recurring.md) |
 | Configuring retries and failure policies, handling exceptions, alerting on failed runs, choosing what a node crash does, or requeueing a failed run | [failures.md](jobs/failures.md) |
 | Limiting concurrency per node or across the cluster, reporting progress, sizing leases, draining on shutdown, or diagnosing node identity and dead-node recovery | [execution.md](jobs/execution.md) |
 | Choosing or wiring the durable store, the PostgreSQL or SQL Server claim package, the schema, or a model you manage yourself | [storage.md](jobs/storage.md) |
-| Wiring readiness checks, reading the `describe` manifest, adding OpenTelemetry, reading attempt history or failure fingerprints, or adding the Jobs dashboard | [operations.md](jobs/operations.md) |
+| Wiring readiness checks, reading the `describe` manifest, adding OpenTelemetry, deleting finished runs after a retention window, reading attempt history or failure fingerprints, or adding the Jobs dashboard | [operations.md](jobs/operations.md) |
 | Unit-testing a job handler or configuring a test host that uses Jobs | [testing.md](jobs/testing.md) |
 | Implementing your own `IJobPersistenceProvider` | [custom-persistence.md](jobs/custom-persistence.md) |

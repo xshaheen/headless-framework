@@ -29,14 +29,19 @@ internal sealed class HeadlessTenantModelConvention(DbContext db) : IModelFinali
             _ValidateMapping(root);
             var name = root.GetTenantPropertyName()!;
             var property = root.FindProperty(name);
-            var clrPropertyType =
-                root.ClrType.GetProperty(name)?.PropertyType ?? root.ClrType.GetField(name)?.FieldType;
-            if (
-                (property is not null && property.ClrType != typeof(string))
-                || (property is null && clrPropertyType is not null && clrPropertyType != typeof(string))
-            )
+            var clrPropertyType = root.ClrType.GetProperty(name)?.PropertyType
+                ?? root.ClrType.GetField(name)?.FieldType;
+            if (property is not null && !HeadlessTenantKey.IsSupported(property))
             {
-                throw new InvalidOperationException($"Tenant property '{root.Name}.{name}' must be a string.");
+                throw new InvalidOperationException(HeadlessTenantKey.GetUnsupportedTypeMessage(property));
+            }
+
+            if (property is null && clrPropertyType is not null && clrPropertyType != typeof(string))
+            {
+                throw new InvalidOperationException(
+                    $"Tenant property '{root.Name}.{name}' is not mapped. It must be a string, or be mapped with a "
+                        + "value converter that stores a string."
+                );
             }
 
             property ??= root.AddProperty(name, typeof(string));
@@ -247,19 +252,25 @@ internal sealed class HeadlessTenantModelConvention(DbContext db) : IModelFinali
     private void _ConfigureFilter(IMutableEntityType entity, IMutableProperty property)
     {
         var parameter = Expression.Parameter(entity.ClrType, "entity");
-        var tenant = HeadlessTenantQueryFilter.CreateTenantAccess(db, required: !property.IsNullable);
+        var tenant = HeadlessTenantQueryFilter.CreateTenantAccess(db, property, required: !property.IsNullable);
         var value = Expression.Call(
             typeof(EF),
             nameof(EF.Property),
-            [typeof(string)],
+            [property.ClrType],
             parameter,
             Expression.Constant(property.Name)
         );
         // One tenant read per execution: EF Core evaluates each tenant access as its own query parameter, and a
         // separate null guard would read the ambient tenant a second time. Comparing a required column to a null
         // tenant already matches no row.
-        var predicate = Expression.Equal(value, tenant);
+        var filter = Expression.Lambda(HeadlessTenantKey.CreateEquality(value, tenant), parameter);
 
-        entity.SetQueryFilter(HeadlessQueryFilters.MultiTenancyFilter, Expression.Lambda(predicate, parameter));
+        HeadlessQueryFilterGuard.ThrowIfAppDeclared(
+            entity,
+            HeadlessQueryFilters.MultiTenancyFilter,
+            filter,
+            "multi-tenancy"
+        );
+        entity.SetQueryFilter(HeadlessQueryFilters.MultiTenancyFilter, filter);
     }
 }

@@ -1,12 +1,25 @@
-# Headless .NET Framework — Agent Guide
+# Headless — Agent Guide
 
-Route a task in an application that uses Headless to the guide that owns it. Each domain guide is the consumer contract for its packages: how to choose, wire, call, observe, verify, and test them.
+Route a task in an application that uses Headless to the guide that owns it. This is the one index for the whole Headless family: the framework, the build SDK, the web packages, and the templates. Each guide is the consumer contract for its packages: how to choose, wire, call, observe, verify, and test them.
 
-The package catalog is in [README.md](../../README.md).
+## Headless family
+
+Start with the row that matches what the task touches. A task can match more than one row.
+
+| The task touches | Read | Versioned by |
+| --- | --- | --- |
+| A `Headless.*` NuGet package, except `Headless.NET.Sdk*` | The [task router](#task-router) below. The package catalog is in [README.md](../../README.md). | The framework's Git tag |
+| A `Headless.NET.Sdk*` build SDK: project files, analyzer or banned-API errors (RS0030), HSDK warnings, CI-only build failures, test project setup, packing | [Headless SDK agent guide](https://raw.githubusercontent.com/xshaheen/headless-sdk/main/docs/llms/index.md) | The SDK's own Git tag |
+| An `@xshaheen/headless-*` npm package: the API client, sessions, generated clients and hooks, forms, front-end tests | `node_modules/@xshaheen/headless-client/docs/llms/index.md`, or the same path in another installed package of the family | The installed package, which carries its own copy from version 0.6.0 |
+| A new application from the `headless-shop` template | [Template README](https://github.com/xshaheen/headless-framework-templates#readme). In a generated application, read its own `AGENTS.md` and `docs/`. | The template package |
+
+The framework, the SDK, and the web packages release separately, each with its own version number. Take each version from the application's own files.
+
+The rest of this file covers the framework.
 
 ## How to use these docs
 
-1. Read the exact `Headless.*` packages and versions from the application's project files.
+1. Read the exact `Headless.*` packages and versions from the application's project files and `Directory.Packages.props`.
 2. Find the task in the [task router](#task-router) and read the linked guide's Orientation and Agent Rules before you pick a provider or write setup code.
 3. If the guide has a **Topics** table, read only the topic files whose "Read when" row matches the task.
 4. Finish each setup recipe with its **Verify** step. The wiring is done when that check passes, not when the code compiles.
@@ -24,7 +37,7 @@ Package READMEs only route to these guides; they are not API reference.
 - Create tables, broker topology, and seed data as deploy steps, not at startup: run `resources provision` and `seed`, or `deploy` for both. The host only verifies those resources when it starts. Run `check` before you route traffic to a new build. [Utilities](utilities.md#resource-provisioning) owns the verbs.
 - When environments share one Redis, give each host a `Headless:Prefix`. Every key-value feature puts it in front of its names. Relational storage and blob containers separate environments by database, schema, or bucket instead. [Utilities](utilities.md#isolation-prefix) owns the contract and how to [prefix your own names](utilities.md#prefix-your-own-names) with `HeadlessPrefixOptions.Apply`.
 - Expect a readiness health check, tagged `ready` and `headless`, from each provider package with an external dependency. It stays off the liveness endpoint. Remove one with `RemoveHealthChecks`. [Utilities](utilities.md#health-checks) owns the list.
-- Use in-memory and `*.Dev` providers only for tests, development, or work you accept losing. They do not replace durable providers in production.
+- Use in-memory and `*.Dev` providers only for tests, development, or work you accept losing. They do not replace durable providers in production. A `Production` host that registers one fails to start until you replace it or acknowledge its rule; see [Production guard](utilities.md#production-guard).
 - Pass cancellation tokens end to end.
 - Use the registered `TimeProvider` for times the application records and for schedules a test drives by advancing a fake clock: due times, leases, and retention. Waits that ride out a failure (a retry back-off, a reconnect, an I/O timeout) run on `TimeProvider.System`, so a host whose fake clock never advances still recovers. Two exceptions change how you write tests:
   - Messaging takes its back-off waits from a separate clock registration (`MessagingOptions.BackoffClockServiceKey`, default `TimeProvider.System`), so a test can step through retries with its own fake clock. [Messaging](messaging.md) owns the list of waits.
@@ -39,13 +52,14 @@ Package READMEs only route to these guides; they are not API reference.
 
 | Task | Read |
 | --- | --- |
-| Bootstrap an ASP.NET Core host; Problem Details; validation; Minimal API or MVC; JWT, ASP.NET Core Identity, or User-Agent parsing | [API & Web](api.md) |
+| Bootstrap an ASP.NET Core host; Problem Details; validation; Minimal API or MVC; ASP.NET Core Identity helpers, Basic/API-key auth, or User-Agent parsing | [API & Web](api.md) |
+| Sign-in infrastructure (Identity-independent): hashed purpose-bound challenges (OTP, magic links, invitations), encrypted TOTP & single-use recovery codes, credential verifiers (OTP, magic link, TOTP, recovery code, optional Identity password/passkey), rotating sessions, JWT/JWKS issuance, RFC 8693 impersonation, flow policy, refresh-token cookies, query-string JWT transport, and MVC/Minimal API step-up and same-origin CSRF gates | [Authentication](authentication.md) |
 | Generate OpenAPI or expose Scalar UI | [OpenAPI](openapi.md) |
-| Use ASP.NET Core Identity with the Headless EF pipeline | [Identity](identity.md) |
+| Use ASP.NET Core Identity as the user/password/lockout/passkey directory with the Headless EF pipeline | [Identity](identity.md) |
 | Resolve tenants from claims, host, route, or catalog; enforce tenant reads/writes | [Multi-tenancy](multi-tenancy.md) |
 | Define and evaluate runtime permissions; integrate with ASP.NET Core authorization | [Permissions](permissions.md) |
-| Serve the operations dashboard shell, write a dashboard module, or add the Jobs or Messaging module, or protect a dashboard a host writes | [Dashboards](dashboards.md) |
-| Verify reCAPTCHA or Turnstile tokens | [CAPTCHA](captcha.md) |
+| Serve the operations dashboard shell, write a dashboard module, add built-in modules (Jobs, Messaging, Notifications, Cluster, Leases, Rate limits, Idempotency, Sequences, Dev inbox), or protect a dashboard a host writes | [Dashboards](dashboards.md) |
+| Verify reCAPTCHA or Turnstile tokens, or require one on an endpoint | [CAPTCHA](captcha.md) |
 
 ### Data, state, and transactions
 
@@ -83,13 +97,17 @@ Package READMEs only route to these guides; they are not API reference.
 | Task | Read |
 | --- | --- |
 | Send email | [Email](emails.md) |
+| Render typed HTML documents (printable pages) and RTL/LTR email layouts from Razor components | [HTML Rendering](html-rendering.md) |
 | Send SMS | [SMS](sms.md) |
 | Send push notifications | [Push Notifications](push-notifications.md) |
+| Dispatch notifications with an at-most-once send ledger, channel preferences, outbox fan-out, and delivery-status webhooks | [Notifications](notifications.md) |
 | Process Paymob cash-in, cash-out, or service operations | [Payments](payments.md) |
 | Implement resumable TUS uploads | [TUS](tus.md) |
 | Resize, encode, or inspect images | [Imaging](imaging.md) |
 | Find the country, city, or network owner of an IP address | [IP Geolocation](ip-geolocation.md) |
+| Trust Cloudflare edge addresses and headers, take the visitor's address behind Cloudflare, lock the origin to Cloudflare, set Cloudflare cache headers and tags, purge a Cloudflare zone's cache, or authenticate users from Cloudflare Access tokens | [Cloudflare](cloudflare.md) |
 | Extract text from documents for indexing | [Media Indexing](media.md) |
+| Import or export CSV and `.xlsx` files with streaming, zip/encoding guards, and a preview-then-confirm pipeline | [Tabular Import and Export](tabular.md) |
 
 ### Foundations and tooling
 
@@ -106,6 +124,13 @@ Package READMEs only route to these guides; they are not API reference.
 | Keep credential paths out of HTTP logging and spans, classify HTTP logging fields | [Logging](logging.md#headlessloggingredactionaspnetcore) |
 | Use hosting helpers, validators, health checks, the on-demand health check monitor and its probe history, the host manifest (`describe` command), the pre-start health check (`check` command), background warm-up behind readiness, source-generated primitives, Redis scripts, geospatial helpers, sitemaps, or slugs | [Utilities](utilities.md) |
 | Write unit/integration tests or use Testcontainers and the messaging harness | [Testing](testing.md) |
+| Create a project, set its MSBuild SDK, or resolve a build, analyzer, or packing error that the SDK reports | [Headless SDK agent guide](https://raw.githubusercontent.com/xshaheen/headless-sdk/main/docs/llms/index.md) |
+
+### Front end
+
+| Task | Read |
+| --- | --- |
+| Call a Headless API from TypeScript: create the client, refresh a session, send ETags or idempotency keys, handle errors, generate a typed client, bind a form, or test without a server | The web guide in `node_modules/@xshaheen/headless-client/docs/llms/index.md` |
 
 ## Choosing a coordination primitive
 
@@ -131,6 +156,7 @@ Load every row touched by the behavior, not just the package being edited:
 | Atomic database write plus message or job | [ORM](orm.md), [Unit of Work](unit-of-work.md), and [Messaging](messaging.md) or [Jobs](jobs.md) |
 | Dashboard exposure or a feature dashboard module | Owning domain guide, such as [Jobs](jobs.md) or [Messaging](messaging.md), plus [Dashboards](dashboards.md) |
 | Provider-backed integration test | Owning domain plus [Testing](testing.md) |
+| HTTP contract that a front end calls through `@xshaheen/headless-client`: problem details and error codes, ETags, idempotency keys, sessions | [API](api.md), plus [Idempotency](idempotency.md) or [Authentication](authentication.md) when involved, and the web guide in `node_modules` |
 
 ## When the docs and code disagree
 

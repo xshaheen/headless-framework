@@ -196,6 +196,11 @@ internal sealed class JobsSeeder(
     )
     {
         var (onMissedRun, graceSeconds, onOverlap) = _ResolveCreationPolicies(function, registration, schedulerOptions);
+        var (culture, uiCulture) = JobCultureValidation.ResolveForSchedule(
+            registration.Culture,
+            registration.UICulture,
+            captureAmbient: false
+        );
 
         return CronSeedDefinition.ForCronFunction(
             seedOwner,
@@ -208,7 +213,9 @@ internal sealed class JobsSeeder(
             contractVersion,
             registration.TimeZoneId,
             flattenedFailurePolicy.Retries,
-            flattenedFailurePolicy.RetryIntervals
+            flattenedFailurePolicy.RetryIntervals,
+            culture,
+            uiCulture
         );
     }
 
@@ -239,8 +246,8 @@ internal sealed class JobsSeeder(
         for (var i = 0; i < declarations.Count; i++)
         {
             var declaration = declarations[i];
-            var descriptor =
-                declaration.TryResolve(functionRegistry, out var error) ?? throw new InvalidOperationException(error);
+            var descriptor = declaration.TryResolve(functionRegistry, out var error)
+                ?? throw new InvalidOperationException(error);
             var function = descriptor.FunctionName;
             var (onMissedRun, graceSeconds, onOverlap) = _ResolveCreationPolicies(
                 function,
@@ -253,11 +260,16 @@ internal sealed class JobsSeeder(
             // The seed compares this hash with the stored payload's to decide whether the arguments drifted. Hashing
             // the canonical form, not the bytes, keeps hosts that serialize the same arguments differently, or compress
             // them, from rewriting each other's row on every seed.
-            var requestHash =
-                JobsHelper.TryComputeCanonicalRequestHash(request ?? [])
+            var requestHash = JobsHelper.TryComputeCanonicalRequestHash(request ?? [])
                 ?? throw new InvalidOperationException(
                     $"The arguments of the recurring job declaration '{declaration.Key}' did not serialize to valid JSON."
                 );
+
+            var (culture, uiCulture) = JobCultureValidation.ResolveForSchedule(
+                options?.Culture,
+                options?.UICulture,
+                captureAmbient: false
+            );
 
             seeds[i] = CronSeedDefinition.ForDeclaration(
                 seedOwner,
@@ -277,7 +289,9 @@ internal sealed class JobsSeeder(
                 options?.Description,
                 resolved.OnNodeDeath ?? NodeDeathPolicy.Retry,
                 options?.CorrelationId,
-                options?.CausationId
+                options?.CausationId,
+                culture,
+                uiCulture
             );
         }
 

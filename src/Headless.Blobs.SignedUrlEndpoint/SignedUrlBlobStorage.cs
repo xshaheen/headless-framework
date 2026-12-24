@@ -13,17 +13,13 @@ namespace Headless.Blobs;
 /// It wraps the store rather than registering a separate service so that the documented capability check,
 /// <c>storage is IPresignedUrlBlobStorage</c>, answers the same way for every provider.
 /// </remarks>
-internal sealed class SignedUrlBlobStorage(IBlobStorage inner, string? store, BlobSignedUrlSigner signer)
+internal class SignedUrlBlobStorage(IBlobStorage inner, string? store, BlobSignedUrlSigner signer)
     : IBlobStorage,
-        IPresignedUrlBlobStorage,
-        IBlobNamingNormalizerSource
+        IPresignedUrlBlobStorage
 {
     private bool _disposed;
 
     public bool RequiresContainerProvisioning => inner.RequiresContainerProvisioning;
-
-    IBlobNamingNormalizer? IBlobNamingNormalizerSource.NamingNormalizer =>
-        (inner as IBlobNamingNormalizerSource)?.NamingNormalizer;
 
     public PresignedUploadConstraintKinds SupportedUploadConstraints =>
         PresignedUploadConstraintKinds.ContentType | PresignedUploadConstraintKinds.MaxLength;
@@ -37,20 +33,17 @@ internal sealed class SignedUrlBlobStorage(IBlobStorage inner, string? store, Bl
         CancellationToken cancellationToken = default
     )
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        Argument.IsPositive(expiry);
+        return ValueTask.FromResult(_CreateDownloadUrl(location, expiry, options, cancellationToken).Url);
+    }
 
-        // The token is encrypted and authenticated, so the overrides travel inside it and the holder cannot alter them.
-        return ValueTask.FromResult(
-            signer.CreateUrl(
-                BlobSignedUrlAccess.Download,
-                store,
-                location,
-                expiry,
-                contentType: options?.ContentType,
-                fileName: options?.FileName
-            )
-        );
+    public ValueTask<PresignedBlobUrl> GetPresignedDownloadUrlWithExpiryAsync(
+        BlobLocation location,
+        TimeSpan expiry,
+        PresignedDownloadOptions? options = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return ValueTask.FromResult(_CreateDownloadUrl(location, expiry, options, cancellationToken));
     }
 
     public ValueTask<Uri> GetPresignedUploadUrlAsync(
@@ -58,6 +51,47 @@ internal sealed class SignedUrlBlobStorage(IBlobStorage inner, string? store, Bl
         TimeSpan expiry,
         PresignedUploadConstraints? constraints = null,
         CancellationToken cancellationToken = default
+    )
+    {
+        return ValueTask.FromResult(_CreateUploadUrl(location, expiry, constraints, cancellationToken).Url);
+    }
+
+    public ValueTask<PresignedBlobUrl> GetPresignedUploadUrlWithExpiryAsync(
+        BlobLocation location,
+        TimeSpan expiry,
+        PresignedUploadConstraints? constraints = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return ValueTask.FromResult(_CreateUploadUrl(location, expiry, constraints, cancellationToken));
+    }
+
+    private PresignedBlobUrl _CreateDownloadUrl(
+        BlobLocation location,
+        TimeSpan expiry,
+        PresignedDownloadOptions? options,
+        CancellationToken cancellationToken
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Argument.IsPositive(expiry);
+
+        // The token is encrypted and authenticated, so the overrides travel inside it and the holder cannot alter them.
+        return signer.CreateUrl(
+            BlobSignedUrlAccess.Download,
+            store,
+            location,
+            expiry,
+            contentType: options?.ContentType,
+            fileName: options?.FileName
+        );
+    }
+
+    private PresignedBlobUrl _CreateUploadUrl(
+        BlobLocation location,
+        TimeSpan expiry,
+        PresignedUploadConstraints? constraints,
+        CancellationToken cancellationToken
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -85,15 +119,13 @@ internal sealed class SignedUrlBlobStorage(IBlobStorage inner, string? store, Bl
             );
         }
 
-        return ValueTask.FromResult(
-            signer.CreateUrl(
-                BlobSignedUrlAccess.Upload,
-                store,
-                location,
-                expiry,
-                constraints?.ContentType,
-                constraints?.MaxLength
-            )
+        return signer.CreateUrl(
+            BlobSignedUrlAccess.Upload,
+            store,
+            location,
+            expiry,
+            constraints?.ContentType,
+            constraints?.MaxLength
         );
     }
 
@@ -197,5 +229,18 @@ internal sealed class SignedUrlBlobStorage(IBlobStorage inner, string? store, Bl
         _disposed = true;
 
         return inner.DisposeAsync();
+    }
+}
+
+internal sealed class SignedUrlPublicUrlBlobStorage(
+    IBlobStorage inner,
+    IPublicUrlBlobStorage publicUrlInner,
+    string? store,
+    BlobSignedUrlSigner signer
+) : SignedUrlBlobStorage(inner, store, signer), IPublicUrlBlobStorage
+{
+    public Uri? GetPublicUrl(BlobLocation location)
+    {
+        return publicUrlInner.GetPublicUrl(location);
     }
 }

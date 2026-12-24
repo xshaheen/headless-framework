@@ -72,15 +72,13 @@ public static class SetupBlobSignedUrl
 
                 foreach (var name in storeNames)
                 {
-                    services.TryDecorateKeyedWith<IBlobStorage>(
-                        name,
-                        (inner, provider) => _Wrap(inner, name, provider)
+                    services.TryDecorateKeyedWith<IBlobStorage>(name, (inner, provider) =>
+                        _Wrap(inner, name, provider)
                     );
 
                     // AWS, Azure, and R2 already register this forward; the rest gain it through the wrapper.
-                    services.TryAddKeyedSingleton<IPresignedUrlBlobStorage>(
-                        name,
-                        (provider, _) => (IPresignedUrlBlobStorage)provider.GetRequiredKeyedService<IBlobStorage>(name)
+                    services.TryAddKeyedSingleton<IPresignedUrlBlobStorage>(name, (provider, _) =>
+                        (IPresignedUrlBlobStorage)provider.GetRequiredKeyedService<IBlobStorage>(name)
                     );
                 }
             });
@@ -91,8 +89,15 @@ public static class SetupBlobSignedUrl
 
     private static IBlobStorage _Wrap(IBlobStorage inner, string? store, IServiceProvider provider)
     {
-        return inner is IPresignedUrlBlobStorage
-            ? inner
-            : new SignedUrlBlobStorage(inner, store, provider.GetRequiredService<BlobSignedUrlSigner>());
+        if (inner is IPresignedUrlBlobStorage)
+        {
+            return inner;
+        }
+
+        var signer = provider.GetRequiredService<BlobSignedUrlSigner>();
+
+        return inner is IPublicUrlBlobStorage publicUrlInner
+            ? new SignedUrlPublicUrlBlobStorage(inner, publicUrlInner, store, signer)
+            : new SignedUrlBlobStorage(inner, store, signer);
     }
 }

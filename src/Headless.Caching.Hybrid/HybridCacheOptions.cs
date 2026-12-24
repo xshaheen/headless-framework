@@ -1,13 +1,21 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Caching;
 
 /// <summary>Configuration options for the hybrid cache.</summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class HybridCacheOptions : CacheOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for hybrid cache options (<c>Headless:Caching:Hybrid</c>).
+    /// Default registrations bind this section; named registrations bind <c>Headless:Caching:Hybrid:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Caching:Hybrid";
+
     /// <summary>
     /// Default local (L1) cache TTL. If null, uses the same expiration as the distributed (L2) cache.
     /// </summary>
@@ -104,7 +112,8 @@ public sealed class HybridCacheOptions : CacheOptions
     /// </summary>
     /// <remarks>
     /// Scope: governs the central L2 read chokepoint (direct <see cref="ICache.GetAsync{T}"/>,
-    /// <c>GetAllAsync</c>, <c>ExistsAsync</c>, <c>GetExpirationAsync</c>, <c>GetSetAsync</c>) and the
+    /// <c>GetAllAsync</c>, <c>ExistsAsync</c>, <c>GetExpirationAsync</c>, <c>GetSetAsync</c>,
+    /// <c>GetAllSetMembersAsync</c>) and the
     /// factory/<c>UpsertEntryAsync</c> store-write chokepoint. It does NOT change three things: a
     /// timeout or open circuit still degrades (no exception to re-throw); a sliding re-arm hiccup stays
     /// best-effort (never fails a successful read); and a <c>GetOrAddAsync</c> store-read

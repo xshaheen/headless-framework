@@ -16,36 +16,6 @@ public sealed class SqliteConnectionFactoryTests : SqlConnectionFactoryTestBase
     }
 
     [Fact]
-    public override Task should_return_connection_string()
-    {
-        return base.should_return_connection_string();
-    }
-
-    [Fact]
-    public override Task should_create_new_connection()
-    {
-        return base.should_create_new_connection();
-    }
-
-    [Fact]
-    public override Task should_get_open_connection()
-    {
-        return base.should_get_open_connection();
-    }
-
-    [Fact]
-    public override Task should_dispose_connection()
-    {
-        return base.should_dispose_connection();
-    }
-
-    [Fact]
-    public override Task should_get_open_connection_concurrently()
-    {
-        return base.should_get_open_connection_concurrently();
-    }
-
-    [Fact]
     public async Task should_execute_sql_command()
     {
         // given
@@ -63,35 +33,5 @@ public sealed class SqliteConnectionFactoryTests : SqlConnectionFactoryTestBase
         command.CommandText = "SELECT COUNT(*) FROM test";
         var result = await command.ExecuteScalarAsync(AbortToken);
         result.Should().Be(1);
-    }
-
-    [Fact]
-    public override Task should_return_open_connection_for_all_providers()
-    {
-        return base.should_return_open_connection_for_all_providers();
-    }
-
-    [Fact]
-    public override Task should_support_concurrent_connection_creation()
-    {
-        return base.should_support_concurrent_connection_creation();
-    }
-
-    [Fact]
-    public override Task should_reuse_connection_across_operations()
-    {
-        return base.should_reuse_connection_across_operations();
-    }
-
-    [Fact]
-    public override Task should_handle_parallel_access_correctly()
-    {
-        return base.should_handle_parallel_access_correctly();
-    }
-
-    [Fact]
-    public override Task should_reconnect_after_connection_drop()
-    {
-        return base.should_reconnect_after_connection_drop();
     }
 }

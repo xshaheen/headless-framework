@@ -63,6 +63,46 @@ public interface IUnitOfWorkPermissions : IUnitOfWorkFeature
     );
 
     /// <summary>
+    /// Removes the grant or explicit denial recorded for one permission on one provider subject inside
+    /// <paramref name="unitOfWork" />'s transaction, returning it to its undefined (inherited) state. A name that is no
+    /// longer defined is accepted, so the grant of a retired permission can be removed; a name with no grant does nothing.
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="unitOfWork" /> is <see langword="null" />.</exception>
+    /// <exception cref="ConflictException">
+    /// No grant provider with that name is registered, or the permission is defined but disabled or does not allow the
+    /// provider.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">The unit cannot host the write.</exception>
+    /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
+    Task UnsetAsync(
+        IUnitOfWork unitOfWork,
+        string permissionName,
+        string providerName,
+        string providerKey,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Removes the grants or explicit denials recorded for <paramref name="permissionNames" /> on one provider subject
+    /// inside <paramref name="unitOfWork" />'s transaction, returning only those permissions to their undefined
+    /// (inherited) state while leaving other grants intact. Names that are no longer defined are accepted.
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="unitOfWork" /> or <paramref name="permissionNames" /> is <see langword="null" />.</exception>
+    /// <exception cref="ConflictException">
+    /// No grant provider with that name is registered, or a defined permission is disabled or does not allow the
+    /// provider.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">The unit cannot host the write.</exception>
+    /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
+    Task UnsetAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyCollection<string> permissionNames,
+        string providerName,
+        string providerKey,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
     /// Deletes every grant and denial of one provider subject inside <paramref name="unitOfWork" />'s transaction.
     /// </summary>
     /// <param name="unitOfWork">The unit whose transaction holds the delete.</param>
@@ -72,11 +112,51 @@ public interface IUnitOfWorkPermissions : IUnitOfWorkFeature
     /// <returns>A task that completes when the delete ran inside the unit's transaction.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="unitOfWork" /> is <see langword="null" />.</exception>
     /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>
-    /// <exception cref="NotSupportedException">The configured storage cannot write inside a unit of work.</exception>
+    /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
     Task DeleteAsync(
         IUnitOfWork unitOfWork,
         string providerName,
         string providerKey,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Deletes every grant and denial of all specified <paramref name="providerKeys" /> for
+    /// <paramref name="providerName" /> inside <paramref name="unitOfWork" />'s transaction, syncing the grant cache
+    /// and announcing affected subjects after the unit commits.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction holds the delete.</param>
+    /// <param name="providerName">The grant provider name.</param>
+    /// <param name="providerKeys">The provider-specific subject keys to delete.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the delete ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="unitOfWork" />, <paramref name="providerName" />, or <paramref name="providerKeys" /> is <see langword="null" />.</exception>
+    /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>
+    /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
+    Task DeleteAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Deletes every grant and denial whose provider key starts with <paramref name="providerKeyPrefix" /> for
+    /// <paramref name="providerName" /> inside <paramref name="unitOfWork" />'s transaction, syncing the grant cache
+    /// and announcing affected subjects after the unit commits.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction holds the delete.</param>
+    /// <param name="providerName">The grant provider name.</param>
+    /// <param name="providerKeyPrefix">The literal provider-key prefix to match.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the delete ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="unitOfWork" />, <paramref name="providerName" />, or <paramref name="providerKeyPrefix" /> is <see langword="null" />.</exception>
+    /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>
+    /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
+    Task DeleteByProviderKeyPrefixAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        string providerKeyPrefix,
         CancellationToken cancellationToken = default
     );
 }

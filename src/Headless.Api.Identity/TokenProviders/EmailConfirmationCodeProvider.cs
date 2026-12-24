@@ -38,8 +38,7 @@ public sealed class EmailConfirmationCodeProvider<TUser>(
         Argument.IsNotNull(manager);
         Argument.IsNotNull(user);
 
-        var email =
-            await manager.GetEmailAsync(user).ConfigureAwait(false)
+        var email = await manager.GetEmailAsync(user).ConfigureAwait(false)
             ?? throw new InvalidOperationException("The user does not have an email.");
 
         return $"{_emailOptions.Name}:{purpose}:{email}";

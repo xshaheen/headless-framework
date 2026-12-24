@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
-using Headless.FluentValidation.Resources;
 
 namespace Headless.FluentValidation;
 
@@ -21,7 +20,7 @@ internal static class FileRules
     {
         return builder
             .SetValidator(new FileSizeValidator<T, TFile>(getLength, minBytes: 1, maxBytes: null, formatSizes: false))
-            .WithErrorDescriptor(FluentValidatorErrorDescriber.Files.NotEmpty);
+            .WithErrorDescriptor(() => FluentValidatorErrors.FileNotEmpty());
     }
 
     public static IRuleBuilderOptions<T, TFile?> MinSize<T, TFile>(
@@ -33,7 +32,7 @@ internal static class FileRules
     {
         return builder
             .SetValidator(new FileSizeValidator<T, TFile>(getLength, minBytes, maxBytes: null, formatSizes: true))
-            .WithErrorDescriptor(FluentValidatorErrorDescriber.Files.GreaterThanOrEqualTo);
+            .WithErrorDescriptor(() => FluentValidatorErrors.FileGreaterThanOrEqualTo());
     }
 
     public static IRuleBuilderOptions<T, TFile?> MaxSize<T, TFile>(
@@ -45,7 +44,7 @@ internal static class FileRules
     {
         return builder
             .SetValidator(new FileSizeValidator<T, TFile>(getLength, minBytes: null, maxBytes, formatSizes: true))
-            .WithErrorDescriptor(FluentValidatorErrorDescriber.Files.LessThanOrEqualTo);
+            .WithErrorDescriptor(() => FluentValidatorErrors.FileLessThanOrEqualTo());
     }
 
     public static IRuleBuilderOptions<T, TFile?> ContentTypes<T, TFile>(
@@ -57,6 +56,6 @@ internal static class FileRules
     {
         return builder
             .SetValidator(new FileContentTypeValidator<T, TFile>(getContentType, contentTypes))
-            .WithErrorDescriptor(FluentValidatorErrorDescriber.Files.UnexpectedContentType);
+            .WithErrorDescriptor(() => FluentValidatorErrors.FileUnexpectedContentType());
     }
 }

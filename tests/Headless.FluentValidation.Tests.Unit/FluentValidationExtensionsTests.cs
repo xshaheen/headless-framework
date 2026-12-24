@@ -1,7 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Text.Json;
 using FluentValidation;
 using FluentValidation.Results;
+using FluentValidation.TestHelper;
 using Headless;
 using Headless.Primitives;
 using FluentSeverity = FluentValidation.Severity;
@@ -20,11 +22,10 @@ public sealed class FluentValidationExtensionsTests
         FluentSeverity expectedSeverity
     )
     {
-        var validator = new InlineValidator<TestModel>();
         var descriptor = new ErrorDescriptor("custom:failure", "Value is required.", descriptorSeverity);
-        validator.RuleFor(x => x.Value).NotEmpty().WithErrorDescriptor(() => descriptor);
+        var validator = ValidatorAssert.Rule<string>(r => r.NotEmpty().WithErrorDescriptor(() => descriptor));
 
-        var failure = validator.Validate(new TestModel(Value: "")).Errors.Single();
+        var failure = validator.Validate(new Box<string>("")).Errors.Single();
 
         failure.Severity.Should().Be(expectedSeverity);
     }
@@ -38,7 +39,7 @@ public sealed class FluentValidationExtensionsTests
         HeadlessValidationSeverity expectedSeverity
     )
     {
-        var failure = new ValidationFailure(nameof(TestModel.Value), "Value is invalid.")
+        var failure = new ValidationFailure(nameof(Box<string>.Value), "Value is invalid.")
         {
             ErrorCode = "custom:failure",
             Severity = failureSeverity,
@@ -52,14 +53,14 @@ public sealed class FluentValidationExtensionsTests
     [Fact]
     public void should_describe_failure_in_current_culture_when_validator_was_built_in_another()
     {
-        var validator = new InlineValidator<TestModel>();
+        InlineValidator<Box<string>> validator;
 
         using (CultureHelper.Use("en", "en"))
         {
-            validator.RuleFor(x => x.Value).OnlyIntegers();
+            validator = ValidatorAssert.Rule<string>(r => r.OnlyIntegers());
         }
 
-        var invalid = new TestModel(Value: "12a");
+        var invalid = new Box<string>("12a");
 
         using (CultureHelper.Use("ar", "ar"))
         {
@@ -76,5 +77,156 @@ public sealed class FluentValidationExtensionsTests
         }
     }
 
-    private sealed record TestModel(string Value);
+    [Fact]
+    public void should_keep_descriptor_params_in_converted_errors_when_custom_rule_adds_descriptor_failure()
+    {
+        var validator = new InlineValidator<CountModel>();
+        validator
+            .RuleFor(x => x.Count)
+            .Custom(
+                (count, context) =>
+                {
+                    if (count > 5)
+                    {
+                        var descriptor = new ErrorDescriptor(
+                            "order:too_many_items",
+                            "Too many items.",
+                            HeadlessValidationSeverity.Warning,
+                            ("max", 5)
+                        );
+
+                        context.AddFailure(descriptor.ToValidationFailure(context.PropertyPath, count));
+                    }
+                }
+            );
+
+        var failure = validator.Validate(new CountModel(Count: 7)).Errors.Single();
+        var converted = new[] { failure }.ToErrorDescriptors();
+
+        failure.AttemptedValue.Should().Be(7);
+        failure.Severity.Should().Be(FluentSeverity.Warning);
+        converted.Should().ContainKey("count");
+        var error = converted["count"].Single();
+        error.Code.Should().Be("order:too_many_items");
+        error.Description.Should().Be("Too many items.");
+        error.Severity.Should().Be(HeadlessValidationSeverity.Warning);
+        error.Params.Should().NotBeNull().And.ContainKey("max").WhoseValue.Should().Be(5);
+    }
+
+    [Fact]
+    public void should_convert_to_error_without_params_when_descriptor_has_no_params()
+    {
+        var descriptor = new ErrorDescriptor("order:closed", "The order is closed.");
+
+        var failure = descriptor.ToValidationFailure("status");
+        var error = new[] { failure }.ToErrorDescriptors()["status"].Single();
+
+        failure.FormattedMessagePlaceholderValues.Should().BeNull();
+        failure.AttemptedValue.Should().BeNull();
+        error.Code.Should().Be("order:closed");
+        error.Description.Should().Be("The order is closed.");
+        error.Params.Should().BeNull();
+    }
+
+    [Fact]
+    public void should_keep_null_param_value_when_descriptor_param_is_null()
+    {
+        var descriptor = new ErrorDescriptor("order:no_coupon", "No coupon applies.", ("couponCode", null));
+
+        var error = new[] { descriptor.ToValidationFailure("coupon") }.ToErrorDescriptors()["coupon"].Single();
+
+        error.Params.Should().NotBeNull().And.ContainKey("couponCode").WhoseValue.Should().BeNull();
+    }
+
+    [Fact]
+    public void should_drop_property_value_and_keep_scalar_params_when_converting_rule_failure()
+    {
+        var validator = ValidatorAssert.Rule<string>(r => r.Length(3, 5));
+
+        var failure = validator.Validate(new Box<string>("submitted-secret")).Errors.Single();
+        var error = new[] { failure }.ToErrorDescriptors()["value"].Single();
+
+        failure.FormattedMessagePlaceholderValues.Should().ContainKey("PropertyValue");
+        error.Params.Should().NotBeNull().And.NotContainKey("propertyValue");
+        error.Params!["maxLength"].Should().Be(5);
+        error.Params["propertyName"].Should().NotBeNull();
+        error.Params.Values.Should().NotContain("submitted-secret");
+    }
+
+    [Fact]
+    public void should_return_serializable_errors_when_validator_refuses_nested_object_with_null_property()
+    {
+        var validator = ValidatorAssert.Rule<NameModel>(r => r.Must(name => name.First is not null));
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web) { RespectNullableAnnotations = true };
+
+        var failure = validator.Validate(new Box<NameModel>(new NameModel())).Errors.Single();
+        var converted = new[] { failure }.ToErrorDescriptors();
+        var serialize = () => JsonSerializer.Serialize(converted, options);
+
+        var error = converted["value"].Single();
+        error.Params.Should().NotBeNull().And.NotContainKey("propertyValue");
+        serialize.Should().NotThrow();
+    }
+
+    [Fact]
+    public void should_drop_non_scalar_param_when_descriptor_param_is_an_object()
+    {
+        var descriptor = new ErrorDescriptor(
+            "order:invalid_items",
+            "The items are invalid.",
+            ("max", 5),
+            ("items", new[] { "a", "b" }),
+            ("owner", new NameModel())
+        );
+
+        var error = new[] { descriptor.ToValidationFailure("items") }.ToErrorDescriptors()["items"].Single();
+
+        error.Params.Should().NotBeNull();
+        error.Params.Should().ContainKey("max").And.NotContainKey("items").And.NotContainKey("owner");
+    }
+
+    private sealed record CountModel(int Count);
+
+    // Non-nullable on purpose: the serializer refuses to write its null when it respects nullable annotations.
+    private sealed class NameModel
+    {
+        public string First { get; set; } = null!;
+    }
+}
+
+internal sealed record Box<T>(T Value);
+
+internal static class ValidatorAssert
+{
+    public static InlineValidator<Box<T>> Rule<T>(Action<IRuleBuilderInitial<Box<T>, T>> configure)
+    {
+        var validator = new InlineValidator<Box<T>>();
+        configure(validator.RuleFor(x => x.Value));
+
+        return validator;
+    }
+
+    public static void AssertValid<T>(
+        this InlineValidator<Box<T>> validator,
+        T value,
+        bool isValid,
+        string? errorCode = null
+    )
+    {
+        var result = validator.TestValidate(new Box<T>(value));
+
+        if (isValid)
+        {
+            result.ShouldNotHaveValidationErrorFor(x => x.Value);
+
+            return;
+        }
+
+        var continuation = result.ShouldHaveValidationErrorFor(x => x.Value);
+
+        if (errorCode is not null)
+        {
+            continuation.WithErrorCode(errorCode);
+        }
+    }
 }

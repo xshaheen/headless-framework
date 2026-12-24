@@ -3,6 +3,7 @@
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -49,18 +50,15 @@ public sealed class ConsumerHostControlTests : TestBase
     {
         // given
         var factory = new RecordingConsumerClientFactory();
-        await using var provider = _BuildTransportProvider(
-            factory,
-            services =>
+        await using var provider = _BuildTransportProvider(factory, services =>
+        {
+            services.ConfigureMessaging(messaging =>
             {
-                services.ConfigureMessaging(messaging =>
-                {
-                    messaging.AddModule<Fixture.MessagingModule>();
-                    messaging.Message<Fixture.LedgerEntryPosted>("fixture.ledger-entry-posted");
-                    messaging.Message<Fixture.LedgerEntryReversed>("fixture.ledger-entry-reversed");
-                });
-            }
-        );
+                messaging.AddModule<Fixture.MessagingModule>();
+                messaging.Message<Fixture.LedgerEntryPosted>("fixture.ledger-entry-posted", MessageLanes.Bus);
+                messaging.Message<Fixture.LedgerEntryReversed>("fixture.ledger-entry-reversed", MessageLanes.Bus);
+            });
+        });
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         var bus = provider.GetRequiredService<IBus>();
 
@@ -73,7 +71,11 @@ public sealed class ConsumerHostControlTests : TestBase
         // and that instance records its disposal, so only the consumed calls are counted.
         IEnumerable<string> consumed() =>
             probe.Calls.Where(x => !string.Equals(x, "projection disposed", StringComparison.Ordinal));
-        await _WaitUntilAsync(() => consumed().Skip(1).Any());
+        await Eventually.UntilAsync(
+            () => consumed().Skip(1).Any(),
+            TimeSpan.FromSeconds(10),
+            cancellationToken: AbortToken
+        );
 
         // then
         consumed().Should().BeEquivalentTo("posted L-1", "reversed L-1");
@@ -341,8 +343,8 @@ public sealed class ConsumerHostControlTests : TestBase
                 services.ConfigureMessaging(messaging =>
                 {
                     messaging.AddModule<BillingModule>().AddModule<OrdersModule>();
-                    messaging.Message<InvoiceIssued>("billing.invoice-issued");
-                    messaging.Message<OrderShipped>("orders.order-shipped");
+                    messaging.Message<InvoiceIssued>("billing.invoice-issued", MessageLanes.Bus);
+                    messaging.Message<OrderShipped>("orders.order-shipped", MessageLanes.Bus);
                 }),
             setup => setup.ConsumeOnly("orders.*")
         );
@@ -355,7 +357,11 @@ public sealed class ConsumerHostControlTests : TestBase
             await bus.PublishAsync(new InvoiceIssued("INV-9"), cancellationToken: AbortToken);
         await publishInvoice.Should().NotThrowAsync();
         await bus.PublishAsync(new OrderShipped("ORD-9"), cancellationToken: AbortToken);
-        await _WaitUntilAsync(() => probe.Calls.Contains("orders ORD-9", StringComparer.Ordinal));
+        await Eventually.UntilAsync(
+            () => probe.Calls.Contains("orders ORD-9", StringComparer.Ordinal),
+            TimeSpan.FromSeconds(10),
+            cancellationToken: AbortToken
+        );
 
         // then
         factory.Created.Select(x => x.SubscriptionName).Should().OnlyContain(x => x == TestConsumers.Shipment);
@@ -381,9 +387,9 @@ public sealed class ConsumerHostControlTests : TestBase
                 services.ConfigureMessaging(messaging =>
                 {
                     messaging.AddModule<BillingModule>().AddModule<OrdersModule>().AddModule<BillingPriceCacheModule>();
-                    messaging.Message<InvoiceIssued>("billing.invoice-issued");
-                    messaging.Message<OrderShipped>("orders.order-shipped");
-                    messaging.Message<PriceChanged>("billing.price-changed");
+                    messaging.Message<InvoiceIssued>("billing.invoice-issued", MessageLanes.Bus);
+                    messaging.Message<OrderShipped>("orders.order-shipped", MessageLanes.Bus);
+                    messaging.Message<PriceChanged>("billing.price-changed", MessageLanes.Bus);
                 }),
             setup => setup.ConsumeOnly("orders.*")
         );
@@ -393,7 +399,11 @@ public sealed class ConsumerHostControlTests : TestBase
 
         // when
         await bus.PublishAsync(new PriceChanged("SKU-1"), cancellationToken: AbortToken);
-        await _WaitUntilAsync(() => probe.Calls.Contains("price SKU-1", StringComparer.Ordinal));
+        await Eventually.UntilAsync(
+            () => probe.Calls.Contains("price SKU-1", StringComparer.Ordinal),
+            TimeSpan.FromSeconds(10),
+            cancellationToken: AbortToken
+        );
 
         // then
         factory
@@ -516,16 +526,6 @@ public sealed class ConsumerHostControlTests : TestBase
             .AddInMemoryCollection(values.Select(x => new KeyValuePair<string, string?>(x.Key, x.Value)))
             .Build();
 
-    private static async Task _WaitUntilAsync(Func<bool> condition)
-    {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(10));
-        while (!condition())
-        {
-            await Task.Delay(20, timeout.Token);
-        }
-    }
-
     private static ConsumerExecutorDescriptor _Descriptor(IServiceProvider provider, string identity) =>
         provider
             .GetRequiredService<IConsumerServiceSelector>()
@@ -551,7 +551,7 @@ public sealed class ConsumerHostControlTests : TestBase
                 Origin = origin,
                 Content = "{}",
                 Lane = descriptor.Lane,
-                Added = DateTimeOffset.UtcNow,
+                Added = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
             }
         );
     }

@@ -6,7 +6,8 @@ namespace Headless.EntityFramework;
 
 internal readonly record struct HeadlessAuditSaveResult(
     bool RequiresManualAcceptAllChanges,
-    IReadOnlyList<IAuditLogStoreEntry>? AuditEntries
+    IReadOnlyList<IAuditLogStoreEntry>? AuditEntries,
+    bool PersistedThroughContextSave = false
 )
 {
     /// <summary>The number of audit rows this result added to the saving context.</summary>
@@ -26,7 +27,8 @@ internal readonly record struct HeadlessAuditSaveResult(
 
         return new(
             RequiresManualAcceptAllChanges || other.RequiresManualAcceptAllChanges,
-            [.. AuditEntries ?? [], .. other.AuditEntries ?? []]
+            [.. AuditEntries ?? [], .. other.AuditEntries ?? []],
+            PersistedThroughContextSave || other.PersistedThroughContextSave
         );
     }
 }

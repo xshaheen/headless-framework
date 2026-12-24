@@ -1,12 +1,13 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Globalization;
+using Headless.Dashboard;
 
 namespace Headless.Messaging.Dashboard;
 
 /// <summary>
 /// Pings discovered Messaging nodes: one signed call to each node's <c>/peer/ping</c>, a few at a time, each bounded by
-/// <see cref="Timeout"/>, answering one result per node.
+/// <see cref="ForwardingClient.ReadTimeout"/>, answering one result per node.
 /// </summary>
 /// <remarks>
 /// A ping changes nothing, so it is not a command: it needs no confirmation and writes no operator-log entry. It
@@ -17,16 +18,12 @@ internal static class NodePing
     /// <summary>The most nodes pinged at once.</summary>
     internal const int MaxConcurrency = 8;
 
-    /// <summary>
-    /// How long one node gets to answer, across all its discovered instances; the same as a forwarded read waits.
-    /// </summary>
-    internal static readonly TimeSpan Timeout = ForwardingClient.ReadTimeout;
-
     /// <summary>Pings each of <paramref name="peers"/> and returns their results in the same order.</summary>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
     public static async Task<IReadOnlyList<MessagingPingAnswer>> PingAsync(
         ForwardingClient client,
-        IReadOnlyList<MessagingPeer> peers,
+        string fromNode,
+        IReadOnlyList<DiscoveredPeer> peers,
         TimeProvider timeProvider,
         CancellationToken cancellationToken
     )
@@ -34,7 +31,9 @@ internal static class NodePing
         Func<Task<MessagingPingAnswer>>[] operations =
         [
             .. peers.Select(peer =>
-                (Func<Task<MessagingPingAnswer>>)(() => _PingOneAsync(client, peer, timeProvider, cancellationToken))
+                (Func<Task<MessagingPingAnswer>>)(
+                    () => _PingOneAsync(client, fromNode, peer, timeProvider, cancellationToken)
+                )
             ),
         ];
 
@@ -43,26 +42,39 @@ internal static class NodePing
 
     private static async Task<MessagingPingAnswer> _PingOneAsync(
         ForwardingClient client,
-        MessagingPeer peer,
+        string fromNode,
+        DiscoveredPeer peer,
         TimeProvider timeProvider,
         CancellationToken cancellationToken
     )
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        // A real wait: the node's answer arrives on the wall clock whatever the app clock says.
-        timeout.CancelAfter(Timeout);
+        // A real wait: the node's answer arrives on the wall clock whatever the app clock says. One node gets as long as
+        // a forwarded read, across all its discovered instances.
+        timeout.CancelAfter(client.ReadTimeout);
         var started = timeProvider.GetTimestamp();
         ForwardResponse response;
 
         try
         {
             response = await client
-                .SendAsync(peer, HttpMethod.Get, "/peer/ping", user: null, operate: false, json: null, timeout.Token)
+                .SendAsync(
+                    peer,
+                    MessagingDashboardOptions.ModuleId,
+                    fromNode,
+                    HttpMethod.Get,
+                    "/peer/ping",
+                    user: null,
+                    operate: false,
+                    payload: false,
+                    json: null,
+                    timeout.Token
+                )
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return MessagingPingAnswer.Timeout(peer.Name);
+            return MessagingPingAnswer.Timeout(peer.Name, client.ReadTimeout);
         }
 
         var latency = timeProvider.GetElapsedTime(started);
@@ -81,7 +93,7 @@ internal static class NodePing
 
         if (response.TimedOut)
         {
-            return MessagingPingAnswer.Timeout(peer.Name);
+            return MessagingPingAnswer.Timeout(peer.Name, client.ReadTimeout);
         }
 
         // A node that answered without serving the ping, such as one that does not have it yet, is not answering it.
@@ -130,7 +142,7 @@ internal sealed record MessagingPingAnswer(
 
     public const string Failed = "failed";
 
-    public static MessagingPingAnswer Timeout(string node) =>
+    public static MessagingPingAnswer Timeout(string node, TimeSpan waited) =>
         new(
             node,
             TimedOut,
@@ -139,7 +151,7 @@ internal sealed record MessagingPingAnswer(
             Status: null,
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"Node {node} did not answer within {NodePing.Timeout.TotalSeconds:0.#} s"
+                $"Node {node} did not answer within {waited.TotalSeconds:0.#} s"
             )
         );
 }

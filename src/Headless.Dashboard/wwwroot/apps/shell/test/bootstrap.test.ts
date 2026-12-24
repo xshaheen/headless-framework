@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  fetchAuthInfo,
   moduleSidebarEntries,
   readBootstrapState,
   restoreFragment,
@@ -37,7 +38,7 @@ const signedIn: AuthInfo = {
   authenticated: true,
   name: 'Mona Haddad',
   canOperate: true,
-  modules: { diag: { canView: true, canOperate: true } },
+  modules: { diag: { canView: true, canOperate: true, canReadPayload: true } },
 }
 
 describe('bootstrap', () => {
@@ -47,6 +48,24 @@ describe('bootstrap', () => {
 
     document.body.innerHTML = `<script type="application/json" id="${stateElementId}">{"basePath":"/x"}</script>`
     expect(() => readBootstrapState(document)).toThrow(/does not hold the dashboard's page state/)
+  })
+
+  it('reads each module’s payload permission, and a module the server sends without one as refused', () => {
+    // A module from a server that predates the payload permission carries no flag.
+    const older = Object.fromEntries(
+      Object.entries(moduleManifest('legacy')).filter(([key]) => key !== 'canReadPayload'),
+    )
+    const state = shellState([
+      moduleManifest('diag', { canReadPayload: true }),
+      moduleManifest('audit', { canReadPayload: false }),
+    ])
+    document.body.innerHTML = `<script type="application/json" id="${stateElementId}">${JSON.stringify({ ...state, modules: [...state.modules, older] })}</script>`
+
+    expect(readBootstrapState(document).modules.map((module) => [module.id, module.canReadPayload])).toEqual([
+      ['diag', true],
+      ['audit', false],
+      ['legacy', false],
+    ])
   })
 
   it('reads each product with its sidebar, and refuses a sidebar entry without a route', () => {
@@ -115,6 +134,20 @@ describe('bootstrap', () => {
     expect(sessionMatches(state, signedIn)).toBe(false)
   })
 
+  it('reads a module the server sends without a payload permission as one whose payloads stay hidden', async () => {
+    const older = { ...signedIn, modules: { diag: { canView: true, canOperate: true } } } as unknown as AuthInfo
+
+    const info = await fetchAuthInfo('/headless/api', fakeFetch(older))
+
+    expect(info.modules?.diag?.canReadPayload).toBe(false)
+  })
+
+  it('treats a changed payload permission as a different session', () => {
+    const state = shellState([moduleManifest('diag', { canReadPayload: false })])
+
+    expect(sessionMatches(state, signedIn)).toBe(false)
+  })
+
   it('follows only return URLs under the base path', () => {
     expect(safeReturnUrl('/headless', '/headless/diag/runs?x=1')).toBe('/headless/diag/runs?x=1')
     expect(safeReturnUrl('/headless', 'https://evil.example/headless')).toBe('/headless/')
@@ -135,6 +168,7 @@ describe('bootstrap', () => {
     expect(await streamScope(shellState([moduleManifest('diag', { canOperate: true })]))).toBe(scope)
     expect(await streamScope(sami)).not.toBe(scope)
     expect(await streamScope(monaViewOnly)).not.toBe(scope)
+    expect(await streamScope(shellState([moduleManifest('diag', { canReadPayload: false })]))).not.toBe(scope)
     expect(scope).toMatch(/^headless-dashboard:\/headless:[0-9a-f]{24}$/)
     expect(scope).not.toContain('Mona')
   })

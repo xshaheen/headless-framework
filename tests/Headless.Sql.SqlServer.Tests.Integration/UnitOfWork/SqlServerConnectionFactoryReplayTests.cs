@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
@@ -32,10 +33,16 @@ public sealed class SqlServerConnectionFactoryReplayTests(SqlServerUnitOfWorkFix
     public async Task should_replay_a_real_lock_timeout_on_a_fresh_connection_with_the_default_classification()
     {
         await fixture.ResetAsync(AbortToken);
-        await _EnsureLockProbeAsync();
-        await using var provider = _BuildProvider(configureReplay: true);
+        await RelationalUnitOfWorkFixtureSupport.ExecuteNonQueryAsync(
+            () => new SqlConnection(fixture.ConnectionString),
+            static command => command.CommandText = _EnsureLockProbe,
+            AbortToken
+        );
+        await using var provider = RelationalUnitOfWorkFixtureSupport.BuildProvider(configure: static services =>
+            RelationalUnitOfWorkFixtureSupport.ConfigureDefaultReplay(services)
+        );
         var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
-        var connections = new List<SqlConnection>();
+        List<SqlConnection> connections = [];
         SqlException? firstAttemptFault = null;
         var firstAttemptFailed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var holderReleased = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -43,7 +50,7 @@ public sealed class SqlServerConnectionFactoryReplayTests(SqlServerUnitOfWorkFix
         // Another session holds the probe row for as long as the first attempt needs to time out on it.
         await using var holder = new SqlConnection(fixture.ConnectionString);
         await holder.OpenAsync(AbortToken);
-        var holding = (SqlTransaction)await holder.BeginTransactionAsync(AbortToken);
+        await using var holding = (SqlTransaction)await holder.BeginTransactionAsync(AbortToken);
         await using (var hold = new SqlCommand(_TouchLockProbe, holder, holding))
         {
             await hold.ExecuteNonQueryAsync(AbortToken);
@@ -83,12 +90,7 @@ public sealed class SqlServerConnectionFactoryReplayTests(SqlServerUnitOfWorkFix
                     await holderReleased.Task.WaitAsync(ct);
                 }
 
-                await SqlServerUnitOfWorkFixture.InsertProbeRowAsync(
-                    connection,
-                    transaction,
-                    $"attempt-{connections.Count}",
-                    ct
-                );
+                await fixture.InsertProbeRowAsync(unitOfWork, $"attempt-{connections.Count}", ct);
 
                 try
                 {
@@ -111,11 +113,11 @@ public sealed class SqlServerConnectionFactoryReplayTests(SqlServerUnitOfWorkFix
         result.Should().Be(2, "a lock-request timeout is in the SQL Server set DefaultShouldHandle replays");
         firstAttemptFault.Should().NotBeNull();
         firstAttemptFault!.Number.Should().Be(_LockRequestTimeoutNumber);
-        (await _DefaultShouldHandleAsync(firstAttemptFault))
+        (await _DefaultShouldHandleAsync(firstAttemptFault, AbortToken))
             .Should()
             .BeTrue("the real SqlException is classified by type name and error number");
         connections[1].Should().NotBeSameAs(connections[0], "each attempt opens its own connection");
-        connections.Should().OnlyContain(connection => connection.State == System.Data.ConnectionState.Closed);
+        connections.Should().OnlyContain(connection => connection.State == ConnectionState.Closed);
         (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(1, "the timed-out attempt's row rolled back");
     }
 
@@ -123,7 +125,9 @@ public sealed class SqlServerConnectionFactoryReplayTests(SqlServerUnitOfWorkFix
     public async Task should_not_replay_a_permanent_fault_with_the_default_classification()
     {
         await fixture.ResetAsync(AbortToken);
-        await using var provider = _BuildProvider(configureReplay: true);
+        await using var provider = RelationalUnitOfWorkFixtureSupport.BuildProvider(configure: static services =>
+            RelationalUnitOfWorkFixtureSupport.ConfigureDefaultReplay(services)
+        );
         var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
         var attempts = 0;
 
@@ -145,42 +149,16 @@ public sealed class SqlServerConnectionFactoryReplayTests(SqlServerUnitOfWorkFix
 
         var thrown = (await act.Should().ThrowAsync<SqlException>()).Which;
         thrown.Number.Should().Be(50001);
-        (await _DefaultShouldHandleAsync(thrown)).Should().BeFalse();
+        (await _DefaultShouldHandleAsync(thrown, AbortToken)).Should().BeFalse();
         attempts.Should().Be(1);
     }
 
-    private async Task _EnsureLockProbeAsync()
+    private static async ValueTask<bool> _DefaultShouldHandleAsync(
+        Exception exception,
+        CancellationToken cancellationToken
+    )
     {
-        await using var connection = new SqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        await using var command = new SqlCommand(_EnsureLockProbe, connection);
-        await command.ExecuteNonQueryAsync(AbortToken);
-    }
-
-    private static ServiceProvider _BuildProvider(bool configureReplay)
-    {
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddUnitOfWork();
-
-        if (configureReplay)
-        {
-            services.Configure<UnitOfWorkRetryOptions>(options =>
-                options.RetryStrategy = new RetryStrategyOptions
-                {
-                    MaxRetryAttempts = 2,
-                    Delay = TimeSpan.Zero,
-                    ShouldHandle = UnitOfWorkRetryOptions.DefaultShouldHandle,
-                }
-            );
-        }
-
-        return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-    }
-
-    private static async ValueTask<bool> _DefaultShouldHandleAsync(Exception exception)
-    {
-        var context = ResilienceContextPool.Shared.Get(CancellationToken.None);
+        var context = ResilienceContextPool.Shared.Get(cancellationToken);
 
         try
         {

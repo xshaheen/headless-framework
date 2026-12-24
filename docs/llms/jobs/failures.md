@@ -90,8 +90,8 @@ Scheduling flattens the resolved policy into the row's durable `Retries` and `Re
 
 ### How a retry runs
 
-- **Short waits stay in process.** A retry whose delay is at most one second runs on the same node under the job's lease, with the row `InProgress`. So does every retry of a cron occurrence or a chain node, whatever its delay.
-- **Long waits go back to the store.** A standalone time job whose retry delay is longer returns to `Idle` with `ExecutionTime` set to the store's clock plus the delay, and frees its worker and cluster slot while it waits. If the node that wrote it stops, another node claims the retry at its next poll or fallback sweep, up to `FallbackIntervalChecker` late. `OnNodeDeath` does not apply to that wait.
+- **Short waits stay in process.** A retry whose delay is at most one second runs on the same node under the job's lease, with the row `InProgress`, except after an abandoned execution timeout on a standalone time job (which always defers through the store so the next attempt advances `ClaimGeneration`). Every retry of a cron occurrence or a chain node stays in process, whatever its delay.
+- **Long waits go back to the store.** A standalone time job whose retry delay is longer—or whose previous attempt was abandoned after an execution timeout—returns to `Idle` with `ExecutionTime` set to the store's clock plus the delay, and frees its worker and cluster slot while it waits. If the node that wrote it stops, another node claims the retry at its next poll or fallback sweep, up to `FallbackIntervalChecker` late. `OnNodeDeath` does not apply to that wait.
 - **The budget survives crashes.** `RetryCount` is persisted before each wait, so a run resumed after a crash continues from the spent budget. `JobContext.RetryCount` reports it.
 - **Each attempt has its own DI scope.** An attempt ends only when its scope disposes. A scoped service whose `DisposeAsync` throws, such as a unit of work that flushes on dispose, fails the attempt, and the policy retries it, so the handler can run again after it returned.
 - **Fail rules end the run.** A failure a fail rule matches ends the run `Failed` without its remaining retries. A `FailWhen` predicate that throws counts as a match and is logged.
@@ -106,6 +106,7 @@ Cancellation of the run's own token and `TerminateExecutionException` never reac
   - Lease loss leaves the row non-terminal for reclaim and does not call `OnExhausted`.
   - Host shutdown settles the run by its node-death policy without charging the budget ([graceful stop](#graceful-stop)).
 - **An `OperationCanceledException` while the token is live**, such as an `HttpClient` timeout or the handler's own `CancelAfter`, is an ordinary failure. Fail rules see it, and the budget retries it. Declare `FailOn<OperationCanceledException>()` to end it at once. The rule also matches `TaskCanceledException`.
+- **An execution timeout** cancels the handler's token and raises `JobTimeoutException` (which derives from `TimeoutException`, fingerprint `JobFailureFingerprints.ExecutionTimedOut`). Unlike run-level cancellation, fail rules see it and the retry budget applies; declare `FailOn<JobTimeoutException>()` to end a timed-out job `Failed` without retrying ([execution.md](execution.md#execution-timeouts)).
 - Never serialize fail-rule predicates or callback delegates into job arguments.
 
 Handle an expected failure inside the job when it should complete instead of retry:
@@ -136,6 +137,32 @@ public sealed class ProcessOrderJob(ILogger<ProcessOrderJob> logger) : IJob<Orde
 }
 ```
 
+## Fail a run without retrying (JobContext.Fail)
+
+Call `context.Fail(reason)` when the handler hits a permanent business refusal that must end `Failed` immediately without spending remaining retries:
+
+```csharp
+using Headless.Jobs;
+
+[Job("orders.validate")]
+public sealed class ValidateOrderJob : IJob<OrderRequest>
+{
+    public ValueTask ExecuteAsync(JobContext<OrderRequest> context, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(context.Request.OrderId))
+        {
+            context.Fail("OrderId is required.");
+        }
+
+        return ValueTask.CompletedTask;
+    }
+}
+```
+
+- **`[DoesNotReturn]` with an attempt-local fatal verdict.** `Fail` records a fatal verdict on the attempt before throwing `JobFailedException`. Retry predicates and failure-policy rules are bypassed even if execute middleware catches `JobFailedException`, returns normally, or throws `TerminateExecutionException`.
+- **Fingerprint and callbacks.** The failure is recorded with `JobFailureFingerprints.IntentionalFailure`, fires `IJobExceptionHandler` and `OnExhausted`, and triggers workflow `Catch` handlers normally.
+- **Precedence.** Accepted durable cancellation and a lost lease fence still take precedence over `Fail`.
+
 ## Stop a run with TerminateExecutionException
 
 Throw `TerminateExecutionException` to stop a run at once without spending retry budget:
@@ -162,6 +189,7 @@ private static void StopIfUnrecoverable(bool configurationValid, bool permanentF
 
 - `TerminateExecutionException("message")` ends the run `Skipped`.
 - `TerminateExecutionException(JobStatus status, "message")` ends it with `Succeeded`, `DueDone`, `Failed`, `Cancelled`, or `Skipped`. Any other status throws `ArgumentOutOfRangeException`.
+- On a workflow decider step, ending `Succeeded` or `DueDone` (whether by returning normally or by throwing `TerminateExecutionException` with `Succeeded`/`DueDone`) without calling `context.Decide(...)` records a non-retryable fatal verdict (`JobFailureFingerprints.InvalidDecision`) instead of succeeding. Calling `context.Decide(...)` with an undeclared path or calling it with a second conflicting path also records `JobFailureFingerprints.InvalidDecision`.
 - Both have an overload that takes an `innerException`.
 - It does not call `OnExhausted`.
 
@@ -262,8 +290,8 @@ await scheduler.EnqueueAsync(
     ct
 );
 
-// Per node in a typed JobChain
-var chain = JobChain.Start(
+// Per node in a typed JobWorkflow
+var chain = JobWorkflow.Start(
     new ChargeCard(orderId),
     new JobOptions { OnNodeDeath = NodeDeathPolicy.MarkFailed }
 );

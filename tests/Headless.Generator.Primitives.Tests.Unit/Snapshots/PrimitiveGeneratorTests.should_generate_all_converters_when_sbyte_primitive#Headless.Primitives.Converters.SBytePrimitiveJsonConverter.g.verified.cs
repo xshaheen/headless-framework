@@ -26,7 +26,7 @@ public sealed class SBytePrimitiveJsonConverter : JsonConverter<SBytePrimitive>
     {
         try
         {
-            return JsonInternalConverters.SByteConverter.Read(ref reader, typeToConvert, options);
+            return (SBytePrimitive)JsonInternalConverters.SByteConverter.Read(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {
@@ -45,7 +45,7 @@ public sealed class SBytePrimitiveJsonConverter : JsonConverter<SBytePrimitive>
     {
         try
         {
-            return JsonInternalConverters.SByteConverter.ReadAsPropertyName(ref reader, typeToConvert, options);
+            return (SBytePrimitive)JsonInternalConverters.SByteConverter.ReadAsPropertyName(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {

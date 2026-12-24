@@ -7,11 +7,11 @@ using Headless.Dashboard;
 using Headless.Messaging;
 using Headless.Messaging.Dashboard;
 using Headless.Messaging.Persistence;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Time.Testing;
 using Tests.Module;
 
 namespace Tests.Forwarding;
@@ -22,12 +22,15 @@ namespace Tests.Forwarding;
 /// </summary>
 public sealed class PeerChangeReaderTests : TestBase
 {
-    private static readonly TimeSpan _Step = TimeSpan.FromMilliseconds(50);
+    private static readonly TimeSpan _WaitTimeout = TimeSpan.FromSeconds(10);
 
     // The local change reader's cap on pages per interval, which the peer reader shares.
     private const int _MaxReadsPerInterval = 10;
 
-    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 11, 8, 12, 0, 0, TimeSpan.Zero));
+    private readonly TimerSignalingFakeTimeProvider _time = new(
+        new DateTimeOffset(2026, 11, 8, 12, 0, 0, TimeSpan.Zero)
+    );
+
     private readonly PeerNetwork _network = new();
     private readonly StaticDiscovery _discoveryA = new();
     private readonly RecordingOperatorLog _log = new();
@@ -47,7 +50,7 @@ public sealed class PeerChangeReaderTests : TestBase
         using var reader = _Reader(nodeA);
         var started = _network.NextCallAsync(call => _IsStart(call, "node-b"));
         reader.Watch("node-b");
-        await _AdvanceUntilAsync(started);
+        await started.WaitAsync(_WaitTimeout, AbortToken);
         var change = _publisher.NextAsync(e =>
             string.Equals(e.Kind, "change", StringComparison.Ordinal)
             && string.Equals(e.Node, "node-b", StringComparison.Ordinal)
@@ -59,7 +62,8 @@ public sealed class PeerChangeReaderTests : TestBase
             "order-1",
             AbortToken
         );
-        await _AdvanceUntilAsync(change);
+        _time.Advance(PeerChangeReader.PollInterval);
+        await change.WaitAsync(_WaitTimeout, AbortToken);
 
         // then
         var relayed = (await change).Change!;
@@ -75,10 +79,13 @@ public sealed class PeerChangeReaderTests : TestBase
         await using var nodeB = await _StartPeerAsync("node-b");
         await using var nodeA = await _StartAAsync();
         using var reader = _Reader(nodeA);
+        var started = _network.NextCallAsync(call => _IsStart(call, "node-b"));
+        reader.Watch("node-b");
+        await started.WaitAsync(_WaitTimeout, AbortToken);
         // The first change read carries the cursor node B issued, so its circuit position is taken by then.
         var reading = _network.NextCallAsync(_IsChangesRead);
-        reader.Watch("node-b");
-        await _AdvanceUntilAsync(reading);
+        _time.Advance(PeerChangeReader.PollInterval);
+        await reading.WaitAsync(_WaitTimeout, AbortToken);
         var change = _publisher.NextAsync(e =>
             string.Equals(e.Kind, "change", StringComparison.Ordinal)
             && string.Equals(e.Change!.Target.Kind, MessagingViews.CircuitKind, StringComparison.Ordinal)
@@ -88,7 +95,8 @@ public sealed class PeerChangeReaderTests : TestBase
         await nodeB
             .Services.GetRequiredService<ICircuitBreakerStateManager>()
             .ReportFailureAsync("1:orders", 0, new TimeoutException("transient"), AbortToken);
-        await _AdvanceUntilAsync(change);
+        _time.Advance(PeerChangeReader.PollInterval);
+        await change.WaitAsync(_WaitTimeout, AbortToken);
 
         // then
         var relayed = (await change).Change!;
@@ -113,18 +121,28 @@ public sealed class PeerChangeReaderTests : TestBase
         var startedC = _network.NextCallAsync(call => _IsStart(call, "node-c"));
         reader.Watch("node-b");
         reader.Watch("node-c");
-        await _AdvanceUntilAsync(Task.WhenAll(startedB, startedC));
+        await Task.WhenAll(startedB, startedC).WaitAsync(_WaitTimeout, AbortToken);
+
+        // One poll ensures both initial /start calls returned cursors before node-b leaves discovery.
+        var firstReadB = _network.NextCallAsync(call => _IsChangesRead(call, "node-b"));
+        var firstReadC = _network.NextCallAsync(call => _IsChangesRead(call, "node-c"));
+        _time.Advance(PeerChangeReader.PollInterval);
+        await Task.WhenAll(firstReadB, firstReadC).WaitAsync(_WaitTimeout, AbortToken);
+
         var stale = _publisher.NextAsync(e => string.Equals(e.Kind, "stale", StringComparison.Ordinal));
 
-        // when
+        // when: step one poll interval per node-c read so simulated time never outruns the reader loops
         var leftAt = _time.GetUtcNow();
         _discoveryA.Set(ForwardingHost.Entry("node-c", "https://node-c"));
-        await _AdvanceUntilAsync(stale);
+        for (var tick = 0; tick < 5 && !stale.IsCompleted; tick++)
+        {
+            var nextReadC = _network.NextCallAsync(call => _IsChangesRead(call, "node-c"));
+            _time.Advance(PeerChangeReader.PollInterval);
+            _ = await Task.WhenAny(stale, nextReadC).WaitAsync(_WaitTimeout, AbortToken);
+        }
 
         // then
-        (await stale)
-            .Node.Should()
-            .Be("node-b");
+        (await stale.WaitAsync(_WaitTimeout, AbortToken)).Node.Should().Be("node-b");
         (_time.GetUtcNow() - leftAt).Should().BeLessThanOrEqualTo(TimeSpan.FromSeconds(5));
         _publisher
             .Events.Should()
@@ -144,22 +162,23 @@ public sealed class PeerChangeReaderTests : TestBase
         using var reader = _Reader(nodeA);
         var started = _network.NextCallAsync(call => _IsStart(call, "node-b"));
         reader.Watch("node-b");
-        await _AdvanceUntilAsync(started);
+        await started.WaitAsync(_WaitTimeout, AbortToken);
         var stale = _publisher.NextAsync(e => string.Equals(e.Kind, "stale", StringComparison.Ordinal));
         _discoveryA.Set();
-        await _AdvanceUntilAsync(stale);
+        _time.Advance(PeerDirectory.DiscoveryLifetime);
+        await stale.WaitAsync(_WaitTimeout, AbortToken);
         _publisher.Events.Should().NotContain(e => string.Equals(e.Kind, "reset", StringComparison.Ordinal));
         var reset = _publisher.NextAsync(e => string.Equals(e.Kind, "reset", StringComparison.Ordinal));
         var restarted = _network.NextCallAsync(call => _IsStart(call, "node-b"));
+        var rediscovered = _discoveryA.NextReadAsync();
 
         // when: node B comes back, and its feed starts again at its latest change
         _discoveryA.Set(ForwardingHost.Entry("node-b", "https://node-b"));
-        await _AdvanceUntilAsync(Task.WhenAll(reset, restarted));
+        await _AdvanceUntilDiscoveryReadAsync(rediscovered);
+        await Task.WhenAll(reset, restarted).WaitAsync(_WaitTimeout, AbortToken);
 
         // then: node B's views refetch, because changes made while it was gone are not in the new feed
-        (await reset)
-            .Node.Should()
-            .Be("node-b");
+        (await reset).Node.Should().Be("node-b");
     }
 
     [Fact]
@@ -171,24 +190,23 @@ public sealed class PeerChangeReaderTests : TestBase
         using var reader = _Reader(nodeA);
         var started = _network.NextCallAsync(call => _IsStart(call, "node-b"));
         reader.Watch("node-b");
-        await _AdvanceUntilAsync(started);
+        await started.WaitAsync(_WaitTimeout, AbortToken);
         var reset = _publisher.NextAsync(e => string.Equals(e.Kind, "reset", StringComparison.Ordinal));
         var restarted = _network.NextCallAsync(call => _IsStart(call, "node-b"));
 
         // when: node B answers every read with a cursor it does not know, as after a restart
-        _network.Answer(
-            "node-b",
-            request =>
-                request.RequestUri!.AbsolutePath.EndsWith("/peer/changes", StringComparison.Ordinal)
-                    ? new HttpResponseMessage(HttpStatusCode.Gone)
-                    : null
+        _network.Answer("node-b", request =>
+            request.RequestUri!.AbsolutePath.EndsWith("/peer/changes", StringComparison.Ordinal)
+                ? new HttpResponseMessage(HttpStatusCode.Gone)
+                : null
         );
-        await _AdvanceUntilAsync(Task.WhenAll(reset, restarted));
+        _time.Advance(PeerChangeReader.PollInterval);
+        await reset.WaitAsync(_WaitTimeout, AbortToken);
+        _time.Advance(PeerChangeReader.PollInterval);
+        await restarted.WaitAsync(_WaitTimeout, AbortToken);
 
         // then
-        (await reset)
-            .Node.Should()
-            .Be("node-b");
+        (await reset).Node.Should().Be("node-b");
         _publisher.Events.Should().NotContain(e => string.Equals(e.Kind, "stale", StringComparison.Ordinal));
     }
 
@@ -233,11 +251,17 @@ public sealed class PeerChangeReaderTests : TestBase
         await _WatchForOneIntervalAsync(reader, firstRead);
 
         // when: the clock stops after the interval's first read
-        await lastAllowed.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
-        await Task.Delay(TimeSpan.FromMilliseconds(200), AbortToken);
+        await lastAllowed.WaitAsync(_WaitTimeout, AbortToken);
+        await Task.Run(static () => { }, AbortToken);
 
-        // then
+        // then: no 11th page is read until the next interval opens
         _network.Calls.Count(_IsChangesRead).Should().Be(_MaxReadsPerInterval);
+
+        var nextIntervalPage = _publisher.NextAsync(e =>
+            string.Equals(e.Change?.Target.Id, $"run-{_MaxReadsPerInterval + 1}", StringComparison.Ordinal)
+        );
+        _time.Advance(PeerChangeReader.PollInterval);
+        await nextIntervalPage.WaitAsync(_WaitTimeout, AbortToken);
     }
 
     [Fact]
@@ -268,7 +292,9 @@ public sealed class PeerChangeReaderTests : TestBase
         using var reader = _Reader(nodeA);
 
         // when: a stream names a node no discovery entry has, and the reader is given time to read it
+        var timersBefore = _time.TimersCreated;
         reader.Watch("node-x");
+        await _time.WhenTimersCreated(timersBefore + 1).WaitAsync(_WaitTimeout, AbortToken);
         await _AdvanceForAsync(TimeSpan.FromSeconds(6));
 
         // then
@@ -286,7 +312,9 @@ public sealed class PeerChangeReaderTests : TestBase
         await using var nodeB = await _StartPeerAsync("node-b");
         await using var nodeA = await _StartAAsync();
         using var reader = _Reader(nodeA);
+        var timersBefore = _time.TimersCreated;
         reader.Watch("node-b");
+        await _time.WhenTimersCreated(timersBefore + 1).WaitAsync(_WaitTimeout, AbortToken);
         await _AdvanceForAsync(TimeSpan.FromSeconds(4));
         var relayingBefore = reader.IsRelaying("node-b");
         var callsBefore = _network.Calls.Count;
@@ -294,7 +322,8 @@ public sealed class PeerChangeReaderTests : TestBase
 
         // when: node B joins discovery, and time passes with no other call reading discovery
         _discoveryA.Set(ForwardingHost.Entry("node-b", "https://node-b"));
-        await _AdvanceUntilAsync(started);
+        _time.Advance(PeerDirectory.DiscoveryLifetime);
+        await started.WaitAsync(_WaitTimeout, AbortToken);
 
         // then
         relayingBefore.Should().BeFalse();
@@ -306,8 +335,10 @@ public sealed class PeerChangeReaderTests : TestBase
     private PeerChangeReader _Reader(WebApplication node) =>
         ActivatorUtilities.CreateInstance<PeerChangeReader>(node.Services, _publisher);
 
-    private static bool _IsChangesRead(PeerNetwork.SentCall call) =>
-        string.Equals(call.Uri.Host, "node-b", StringComparison.Ordinal)
+    private static bool _IsChangesRead(PeerNetwork.SentCall call) => _IsChangesRead(call, "node-b");
+
+    private static bool _IsChangesRead(PeerNetwork.SentCall call, string host) =>
+        string.Equals(call.Uri.Host, host, StringComparison.Ordinal)
         && call.Uri.AbsolutePath.EndsWith("/peer/changes", StringComparison.Ordinal);
 
     // Answers node B's change reads from a feed of one change per page: the start cursor reads page 1, and page N's
@@ -363,28 +394,30 @@ public sealed class PeerChangeReaderTests : TestBase
     private Task<WebApplication> _StartAAsync() =>
         ForwardingHost.StartAsync("node-a", _network, _discoveryA, _time, _log, AbortToken);
 
-    // Moves the shared clock in small steps, as real time would pass, by duration.
+    // Moves the shared clock in whole poll intervals while yielding to the thread pool between ticks.
     private async Task _AdvanceForAsync(TimeSpan duration)
     {
-        for (var passed = TimeSpan.Zero; passed < duration; passed += _Step)
+        for (var passed = TimeSpan.Zero; passed < duration; passed += PeerChangeReader.PollInterval)
         {
-            _time.Advance(_Step);
-            await Task.Delay(10, AbortToken);
+            _time.Advance(PeerChangeReader.PollInterval);
+            await Task.Run(static () => { }, AbortToken);
         }
     }
 
-    // Moves the shared clock in small steps, as real time would pass, until the task completes or 15 s of real time pass.
-    private async Task _AdvanceUntilAsync(Task awaited)
+    // Steps the clock across back-off ticks until discovery is read again, stopping before any forwarded call is signed
+    // so simulated time never outruns ForwardingAuthenticationHandler's clock-skew window.
+    private async Task _AdvanceUntilDiscoveryReadAsync(Task discoveryRead)
     {
-        var limit = DateTime.UtcNow + TimeSpan.FromSeconds(15);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
 
-        while (!awaited.IsCompleted && DateTime.UtcNow < limit)
+        while (!discoveryRead.IsCompleted && !timeout.IsCancellationRequested)
         {
-            _time.Advance(_Step);
-            await Task.Delay(10, AbortToken);
+            _time.Advance(PeerChangeReader.PollInterval);
+            await Task.Run(static () => { }, AbortToken);
         }
 
-        awaited.IsCompleted.Should().BeTrue("the reader should get there");
+        discoveryRead.IsCompleted.Should().BeTrue("the reader should refresh discovery");
     }
 
     // Watches node B and lets exactly one poll interval pass. The start call needs no clock, so it is awaited in real
@@ -395,9 +428,9 @@ public sealed class PeerChangeReaderTests : TestBase
     {
         var started = _network.NextCallAsync(call => _IsStart(call, "node-b"));
         reader.Watch("node-b");
-        await started.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+        await started.WaitAsync(_WaitTimeout, AbortToken);
 
         _time.Advance(PeerChangeReader.PollInterval);
-        await firstRead.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+        await firstRead.WaitAsync(_WaitTimeout, AbortToken);
     }
 }

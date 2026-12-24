@@ -1,0 +1,82 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Tus": {
+          "type": "object",
+          "properties": {
+            "S3": {
+              "type": "object",
+              "description": "Configuration for the TUS S3 store.",
+              "properties": {
+                "Bucket": {
+                  "type": "string",
+                  "description": "The bucket that holds the uploads. Required.",
+                  "default": ""
+                },
+                "MaxConcurrentPartUploads": {
+                  "type": "integer",
+                  "description": "The number of parts one PATCH request uploads in parallel. Defaults to 2; must be at least 1.",
+                  "default": 2
+                },
+                "MaxPartSize": {
+                  "type": "integer",
+                  "description": "The largest part size, in bytes, the store picks for a large upload of known length. Defaults to 64 MiB; must be at least PartSize and at most 1 GiB. An upload that would need larger parts is rejected at creation.",
+                  "default": 67108864
+                },
+                "MaxTailSegments": {
+                  "type": "integer",
+                  "description": "The number of tail segments an upload may hold before the store folds them into a part. Defaults to 16; must be at least 1.",
+                  "default": 16
+                },
+                "MultipartUploadLifetime": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "How long the provider keeps an incomplete multipart upload before aborting it, when the bucket has such a rule. null (the default) means no known limit."
+                },
+                "PartClaimWindow": {
+                  "type": "integer",
+                  "description": "How many part numbers a PATCH request reserves with one state write before uploading parts. Defaults to 64; must be between 1 and 250.",
+                  "default": 64
+                },
+                "PartSize": {
+                  "type": "integer",
+                  "description": "The part size, in bytes, for an upload whose length is deferred or small enough to fit the part budget at this size. Defaults to 8 MiB and must be at least 5 MiB.",
+                  "default": 8388608
+                },
+                "PersistTimeout": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "How long the store keeps trying to persist bytes it already received after the client disconnects. Defaults to 30 seconds; must be positive.",
+                  "default": "00:00:30"
+                },
+                "Prefix": {
+                  "type": "string",
+                  "description": "The key prefix the store owns inside Bucket. Do not share it with other writers.",
+                  "default": "uploads/"
+                },
+                "Provider": {
+                  "type": "string",
+                  "enum": [
+                    "Aws",
+                    "S3Compatible",
+                    "R2"
+                  ],
+                  "description": "The kind of endpoint the injected client talks to. Defaults to TusS3Provider.Aws.",
+                  "default": "Aws"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

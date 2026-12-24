@@ -6,6 +6,7 @@ using Amazon.SQS;
 using Amazon.SQS.Model;
 using Headless.Messaging;
 using Headless.Messaging.Aws;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -67,14 +68,11 @@ public sealed class AmazonSqsConsumerVisibilityTests : TestBase
                 polled.TrySetResult(call.Arg<ReceiveMessageRequest>());
                 return new ReceiveMessageResponse { Messages = [] };
             });
-        await using var client = _CreateClient(
-            concurrency: 1,
-            options =>
-            {
-                options.VisibilityTimeout = TimeSpan.FromMinutes(2);
-                options.ReceiveWaitTime = TimeSpan.FromSeconds(20);
-            }
-        );
+        await using var client = _CreateClient(concurrency: 1, options =>
+        {
+            options.VisibilityTimeout = TimeSpan.FromMinutes(2);
+            options.ReceiveWaitTime = TimeSpan.FromSeconds(20);
+        });
         using var cts = new CancellationTokenSource();
 
         // when
@@ -233,9 +231,7 @@ public sealed class AmazonSqsConsumerVisibilityTests : TestBase
         finishBeat.TrySetResult(new ChangeMessageVisibilityBatchResponse());
 
         // then: the short reject visibility is the last word
-        (await rejectSentAfterBeat.Task.WaitAsync(TimeSpan.FromSeconds(10), AbortToken))
-            .Should()
-            .BeTrue();
+        (await rejectSentAfterBeat.Task.WaitAsync(TimeSpan.FromSeconds(10), AbortToken)).Should().BeTrue();
         await cts.CancelAsync();
         await _IgnoreCancellationAsync(listening);
     }
@@ -483,7 +479,7 @@ public sealed class AmazonSqsConsumerVisibilityTests : TestBase
     {
         var options = new AmazonSqsMessagingOptions
         {
-            Region = Amazon.RegionEndpoint.USEast1,
+            Region = "us-east-1",
             SqsServiceUrl = "http://localhost:4566",
             SnsServiceUrl = "http://localhost:4566",
         };

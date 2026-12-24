@@ -3,6 +3,7 @@
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Linq.Expressions;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -81,6 +82,15 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
     private static readonly ConcurrentDictionary<Type, bool> _DeclaredSafe = new();
 
     /// <summary>
+    /// Fast scalar check that rules out primitives, strings, enums, and common framework value types before the shape
+    /// lookup.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool MayNeedProjection(object value) =>
+        Type.GetTypeCode(value.GetType()) == TypeCode.Object
+        && value is not (Guid or DateTimeOffset or TimeSpan or DateOnly or TimeOnly);
+
+    /// <summary>
     /// Returns the projected text when <paramref name="value"/> needs one; otherwise <see langword="false"/> and no
     /// allocation.
     /// </summary>
@@ -91,9 +101,9 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
     {
         projection = null!;
 
-        // Most logged values are strings, numbers, dates, and enums: a type-code check rules them out without the
-        // shape lookup, which every entry would otherwise pay once per value.
-        if (value is null || Type.GetTypeCode(value.GetType()) != TypeCode.Object)
+        // Most logged values are strings, numbers, dates, GUIDs, and enums: rule them out before the shape lookup,
+        // which every entry would otherwise pay once per value.
+        if (value is null || !MayNeedProjection(value))
         {
             return false;
         }
@@ -164,6 +174,11 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
     /// </param>
     private static bool _Needs(object value, bool captured, int depth, Walk walk, bool inProjection)
     {
+        if (!MayNeedProjection(value))
+        {
+            return false;
+        }
+
         var shape = _GetShape(value.GetType());
 
         switch (shape.Kind)
@@ -231,7 +246,7 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
                 return true;
             }
 
-            if (!member.StaticallySafe && _TryGet(member.Member, value, walk, out var nested) && nested is not null)
+            if (!member.StaticallySafe && _TryGet(member, value, walk, out var nested) && nested is not null)
             {
                 if (_Needs(nested, captured, depth + 1, walk, inProjection))
                 {
@@ -338,7 +353,7 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
             first = false;
             builder.Append(member.Member.Name).Append(" = ");
 
-            if (!_TryGet(member.Member, value, walk, out var memberValue))
+            if (!_TryGet(member, value, walk, out var memberValue))
             {
                 builder.Append(memberValue);
                 continue;
@@ -365,6 +380,13 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
     private void _Format(object value, bool captured, int depth, Walk walk)
     {
         var builder = walk.Builder;
+
+        if (!MayNeedProjection(value))
+        {
+            _AppendPlain(builder, value);
+
+            return;
+        }
 
         // An instance met again inside its own projection is a cycle; its type name ends it.
         if (walk.Projecting.Contains(value))
@@ -483,10 +505,10 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
 
     // A getter runs once per log call: the check and the projection see the same value, and a re-check of a subtree
     // does not run its getters again.
-    private static bool _TryGet(MemberInfo member, object instance, Walk walk, out object? value)
+    private static bool _TryGet(MemberShape member, object instance, Walk walk, out object? value)
     {
         var getters = walk.Getters;
-        var key = new GetterKey(instance, member);
+        var key = new GetterKey(instance, member.Member);
 
         if (getters.TryGetValue(key, out var read))
         {
@@ -502,15 +524,36 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
     }
 
     // A throwing getter becomes a value naming the exception type, so one bad member does not fail the log call.
-    private static bool _Invoke(MemberInfo member, object instance, out object? value)
+    private static bool _Invoke(MemberShape member, object instance, out object? value)
     {
+        if (member.Getter is { } getter)
+        {
+            try
+            {
+                value = getter(instance);
+
+                return true;
+            }
+#pragma warning disable CA1031 // A log call is the boundary: a throwing getter becomes a placeholder, never fails the log call.
+            catch (Exception ex) when (RedactionFailure.IsContained(ex))
+#pragma warning restore CA1031
+            {
+                value = "The property accessor threw an exception: " + ex.GetType().Name;
+
+                return false;
+            }
+        }
+
         try
         {
-            value = member is FieldInfo field ? field.GetValue(instance) : ((PropertyInfo)member).GetValue(instance);
+            value = member.Member is FieldInfo field
+                ? field.GetValue(instance)
+                : ((PropertyInfo)member.Member).GetValue(instance);
 
             return true;
         }
         catch (TargetInvocationException ex)
+            when (ex.InnerException is null || RedactionFailure.IsContained(ex.InnerException))
         {
             value = "The property accessor threw an exception: " + ex.InnerException?.GetType().Name;
 
@@ -521,6 +564,38 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
             value = "Accessing this property is not supported via Reflection API";
 
             return false;
+        }
+    }
+
+    private static Func<object, object?>? _CompileGetter(MemberInfo member)
+    {
+        if (!RuntimeFeature.IsDynamicCodeSupported)
+        {
+            return null;
+        }
+
+        var declaringType = member.DeclaringType;
+        var memberType = _MemberType(member);
+
+        if (declaringType is null || memberType.IsByRefLike || memberType.IsPointer || memberType.IsByRef)
+        {
+            return null;
+        }
+
+        try
+        {
+            var instance = Expression.Parameter(typeof(object), "instance");
+            var typedInstance = Expression.Convert(instance, declaringType);
+            Expression access = member is FieldInfo field
+                ? Expression.Field(typedInstance, field)
+                : Expression.Property(typedInstance, (PropertyInfo)member);
+            var boxed = access.Type.IsValueType ? Expression.Convert(access, typeof(object)) : access;
+
+            return Expression.Lambda<Func<object, object?>>(boxed, instance).Compile();
+        }
+        catch (Exception ex) when (ex is NotSupportedException or ArgumentException or InvalidOperationException)
+        {
+            return null;
         }
     }
 
@@ -612,19 +687,29 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
 
             var memberSafe = classifications is null && _IsStaticallySafeDeclared(_MemberType(member), inProgress);
             allSafe &= memberSafe;
-            members.Add(new MemberShape(member, classifications, memberSafe));
+            members.Add(new MemberShape(member, classifications, memberSafe, Getter: null));
         }
+
+        var expandsWhenCaptured = members.Count > 0 && _PrintsOnlyItsName(type);
+
+        // Compile member getters once per shape only when the type's members can actually be walked.
+        MemberShape[] orderedMembers =
+        [
+            .. members
+                .OrderBy(m => _InheritanceDepth(m.Member.DeclaringType))
+                .Select(m => !allSafe || expandsWhenCaptured ? m with { Getter = _CompileGetter(m.Member) } : m),
+        ];
 
         // Base members first, as a record prints them. Reflection keeps no order between a type's fields and its
         // properties, so a type that interleaves them prints its properties first.
         return new TypeShape(
             allSafe ? ShapeKind.Safe : ShapeKind.Members,
             TypeClassifications: null,
-            [.. members.OrderBy(m => _InheritanceDepth(m.Member.DeclaringType))],
+            orderedMembers,
             _IsRecord(type)
         )
         {
-            ExpandsWhenCaptured = members.Count > 0 && _PrintsOnlyItsName(type),
+            ExpandsWhenCaptured = expandsWhenCaptured,
         };
     }
 
@@ -927,7 +1012,12 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
     private readonly record struct GetterRead(bool Succeeded, object? Value);
 
     // A public property or a public instance field.
-    private sealed record MemberShape(MemberInfo Member, DataClassificationSet? Classifications, bool StaticallySafe);
+    private sealed record MemberShape(
+        MemberInfo Member,
+        DataClassificationSet? Classifications,
+        bool StaticallySafe,
+        Func<object, object?>? Getter
+    );
 
     // The elements each collection gave during one log call, so detection and rendering see the same elements even
     // when another thread changes the collection between them, and each collection is enumerated once. A logged

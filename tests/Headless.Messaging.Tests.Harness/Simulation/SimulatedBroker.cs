@@ -26,6 +26,9 @@ public enum BrokerEventKind
     /// <summary>A publish the broker will never confirm by script (<see cref="FaultScript.HangPublishes"/>).</summary>
     PublishHung,
 
+    /// <summary>A publish refused for good by script (<see cref="FaultScript.RejectPublishes"/>).</summary>
+    PublishRejected,
+
     /// <summary>A consumer client received a delivery.</summary>
     Delivered,
 
@@ -438,7 +441,12 @@ public sealed class SimulatedBroker
         }
 
         Record(
-            kind is PublishFaultKind.Fail ? BrokerEventKind.PublishFailed : BrokerEventKind.PublishHung,
+            kind switch
+            {
+                PublishFaultKind.Fail => BrokerEventKind.PublishFailed,
+                PublishFaultKind.Reject => BrokerEventKind.PublishRejected,
+                _ => BrokerEventKind.PublishHung,
+            },
             subscription: null,
             MessageIdOf(message),
             deliveryCount: 0
@@ -780,6 +788,11 @@ internal static class SimulatedTransportCore
             PublishFaultKind.Fail => Task.FromResult(
                 OperateResult.Failed(
                     new SimulatedBrokerException("The simulated broker refused the publish by script.")
+                )
+            ),
+            PublishFaultKind.Reject => Task.FromResult(
+                OperateResult.Permanent(
+                    new SimulatedBrokerException("The simulated broker refused the publish for good by script.")
                 )
             ),
             PublishFaultKind.Hang => _HangAsync(cancellationToken),

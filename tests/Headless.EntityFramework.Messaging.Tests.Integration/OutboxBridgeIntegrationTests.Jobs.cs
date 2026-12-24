@@ -5,11 +5,13 @@ using Headless.Coordination;
 using Headless.Jobs;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Sql.PostgreSql;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 using Npgsql;
 
 namespace Tests;
@@ -19,12 +21,17 @@ public sealed partial class OutboxBridgeIntegrationTests
     [Fact]
     public async Task should_not_treat_a_durable_messaging_delay_as_atomic_jobs_enlistment()
     {
-        await using var provider = await _BuildProviderAsync(includeJobs: true);
+        // The store picks the row's status by comparing its expiry with the database clock, so the app clock is
+        // frozen at the database's own instant rather than at an arbitrary one.
+        var publishedAt = await _ReadDatabaseNowAsync();
+        await using var provider = await _BuildProviderAsync(
+            services => services.AddSingleton<TimeProvider>(new FakeTimeProvider(publishedAt)),
+            includeJobs: true
+        );
         await _CreateJobsSchemaAsync(provider);
         await using var scope = provider.CreateAsyncScope();
         var marker = $"delayed-deadline-{Guid.NewGuid():N}";
         var delay = TimeSpan.FromHours(1);
-        var beforePublish = DateTimeOffset.UtcNow;
         await scope
             .ServiceProvider.GetRequiredService<IBus>()
             .PublishAsync(
@@ -50,13 +57,11 @@ public sealed partial class OutboxBridgeIntegrationTests
             await using var reader = await command.ExecuteReaderAsync(AbortToken);
             (await reader.ReadAsync(AbortToken)).Should().BeTrue();
             reader.GetString(0).Should().Be("Delayed");
-            (await reader.GetFieldValueAsync<DateTimeOffset>(1, AbortToken)).Should().BeAfter(beforePublish);
+            (await reader.GetFieldValueAsync<DateTimeOffset>(1, AbortToken)).Should().Be(publishedAt + delay);
         }
 
         // A durable delay is a Messaging row the relay releases later, never a Jobs row.
-        (await _ReadDeadlineRowsAsync(provider, marker))
-            .Should()
-            .BeEmpty();
+        (await _ReadDeadlineRowsAsync(provider, marker)).Should().BeEmpty();
         (await _ReadPublishedAsync(provider, marker)).Should().ContainSingle();
     }
 
@@ -179,7 +184,8 @@ public sealed partial class OutboxBridgeIntegrationTests
             options.DisableBackgroundServices();
             options.AddModule<DeadlineModule>();
             options.UseEntityFramework(ef =>
-                ef.UseJobsDbContext<JobsDbContext>(db => db.UseNpgsql(fixture.ConnectionString))
+                ef.UsePortableClaims(PostgreSqlDialect.Instance)
+                    .UseJobsDbContext<JobsDbContext>(db => db.UseNpgsql(fixture.ConnectionString))
             );
         });
         services.AddSingleton<DeadlineEvidence>();
@@ -199,6 +205,18 @@ public sealed partial class OutboxBridgeIntegrationTests
         {
             // Another theory case already created this collection's Jobs schema.
         }
+    }
+
+    private async Task<DateTimeOffset> _ReadDatabaseNowAsync()
+    {
+        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT clock_timestamp()";
+        await using var reader = await command.ExecuteReaderAsync(AbortToken);
+        (await reader.ReadAsync(AbortToken)).Should().BeTrue();
+
+        return await reader.GetFieldValueAsync<DateTimeOffset>(0, AbortToken);
     }
 
     private async Task<TimeJobEntity[]> _ReadDeadlineRowsAsync(IServiceProvider provider, string key)

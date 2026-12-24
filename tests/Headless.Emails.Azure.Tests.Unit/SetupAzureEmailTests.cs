@@ -11,22 +11,50 @@ namespace Tests;
 
 public sealed class SetupAzureEmailTests
 {
-    // Well-formed but non-functional connection string; EmailClient parses it at construction without contacting ACS.
     private const string _ConnectionString =
         "endpoint=https://my-resource.communication.azure.com/;accesskey=bm90LWEtcmVhbC1rZXk=";
 
-    [Fact]
-    public void should_resolve_azure_sender_and_email_client_for_connection_string_mode()
+    [Theory]
+    [InlineData("connection-string")]
+    [InlineData("access-key")]
+    [InlineData("token-credential")]
+    [InlineData("config")]
+    [InlineData("factory")]
+    public void should_resolve_azure_sender_and_email_client_for_all_overloads_and_auth_modes(string mode)
     {
-        // given
         var services = new ServiceCollection();
         services.AddLogging();
-
-        // when
-        services.AddHeadlessEmails(setup => setup.UseAzure(options => options.ConnectionString = _ConnectionString));
+        services.AddHeadlessEmails(setup =>
+        {
+            _ = mode switch
+            {
+                "connection-string" => setup.UseAzure(static o => o.ConnectionString = _ConnectionString),
+                "access-key" => setup.UseAzure(static o =>
+                {
+                    o.Endpoint = new Uri("https://my-resource.communication.azure.com/");
+                    o.AccessKey = Convert.ToBase64String("not-a-real-key"u8);
+                }),
+                "token-credential" => setup.UseAzure(static o =>
+                {
+                    o.Endpoint = new Uri("https://my-resource.communication.azure.com/");
+                    o.TokenCredential = Substitute.For<TokenCredential>();
+                }),
+                "config" => setup.UseAzure(
+                    new ConfigurationBuilder()
+                        .AddInMemoryCollection(
+                            new Dictionary<string, string?>(StringComparer.Ordinal)
+                            {
+                                ["ConnectionString"] = _ConnectionString,
+                            }
+                        )
+                        .Build()
+                ),
+                "factory" => setup.UseAzure(static (o, _) => o.ConnectionString = _ConnectionString),
+                _ => throw new ArgumentOutOfRangeException(nameof(mode)),
+            };
+        });
         using var provider = services.BuildServiceProvider();
 
-        // then
         provider
             .GetServices<IEmailSender>()
             .Should()
@@ -34,88 +62,5 @@ public sealed class SetupAzureEmailTests
             .Which.Should()
             .BeOfType<AzureCommunicationEmailSender>();
         provider.GetServices<EmailClient>().Should().ContainSingle();
-    }
-
-    [Fact]
-    public void should_resolve_azure_sender_for_endpoint_and_access_key_mode()
-    {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-
-        // when
-        services.AddHeadlessEmails(setup =>
-            setup.UseAzure(options =>
-            {
-                options.Endpoint = new Uri("https://my-resource.communication.azure.com/");
-                options.AccessKey = "bm90LWEtcmVhbC1rZXk=";
-            })
-        );
-        using var provider = services.BuildServiceProvider();
-
-        // then
-        provider.GetRequiredService<IEmailSender>().Should().BeOfType<AzureCommunicationEmailSender>();
-        provider.GetRequiredService<EmailClient>().Should().NotBeNull();
-    }
-
-    [Fact]
-    public void should_resolve_azure_sender_for_endpoint_and_token_credential_mode()
-    {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-
-        // when
-        services.AddHeadlessEmails(setup =>
-            setup.UseAzure(options =>
-            {
-                options.Endpoint = new Uri("https://my-resource.communication.azure.com/");
-                options.TokenCredential = Substitute.For<TokenCredential>();
-            })
-        );
-        using var provider = services.BuildServiceProvider();
-
-        // then
-        provider.GetRequiredService<IEmailSender>().Should().BeOfType<AzureCommunicationEmailSender>();
-        provider.GetRequiredService<EmailClient>().Should().NotBeNull();
-    }
-
-    [Fact]
-    public void should_resolve_azure_sender_for_configuration_binding_overload()
-    {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-        var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(
-                new Dictionary<string, string?>(StringComparer.Ordinal) { ["ConnectionString"] = _ConnectionString }
-            )
-            .Build();
-
-        // when
-        services.AddHeadlessEmails(setup => setup.UseAzure(configuration));
-        using var provider = services.BuildServiceProvider();
-
-        // then
-        provider.GetRequiredService<IEmailSender>().Should().BeOfType<AzureCommunicationEmailSender>();
-        provider.GetRequiredService<EmailClient>().Should().NotBeNull();
-    }
-
-    [Fact]
-    public void should_resolve_azure_sender_for_service_provider_delegate_overload()
-    {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-
-        // when
-        services.AddHeadlessEmails(setup =>
-            setup.UseAzure((options, _) => options.ConnectionString = _ConnectionString)
-        );
-        using var provider = services.BuildServiceProvider();
-
-        // then
-        provider.GetRequiredService<IEmailSender>().Should().BeOfType<AzureCommunicationEmailSender>();
-        provider.GetRequiredService<EmailClient>().Should().NotBeNull();
     }
 }

@@ -4,6 +4,7 @@ using System.Net;
 using Headless.Dashboard;
 using Headless.Messaging.Dashboard;
 using Headless.Messaging.Persistence;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
@@ -37,7 +38,7 @@ public sealed class ForwardingSearchOperationTests : TestBase
     public async Task should_keep_the_searched_text_out_of_node_b_logs_when_node_a_forwards_a_search_operation()
     {
         // given: two failures on node B, one holding the order number; every log line of node B is captured
-        using var logsB = new CapturingLoggerProvider();
+        using var logsB = new RecordingLoggerProvider();
         await using var nodeB = await _StartBAsync(logsB);
         await using var nodeA = await ForwardingHost.StartAsync(
             "node-a",
@@ -115,15 +116,68 @@ public sealed class ForwardingSearchOperationTests : TestBase
                 && !_Mentions(entry.Scope, _Searched)
                 && !_Mentions(entry.Reason, _Searched)
             );
-        logsB.Lines.Should().NotBeEmpty();
-        logsB.Lines.Should().NotContain(line => _Mentions(line, _Searched));
+        logsB.Entries.Should().NotBeEmpty();
+        logsB.Entries.Select(static e => e.Rendered).Should().NotContain(line => _Mentions(line, _Searched));
 
         // then: node A's own record of the Operation, built from node B's scope, is redacted the same way
         _logA.Entries.Should().NotBeEmpty();
         _logA.Entries.Should().OnlyContain(entry => !_Mentions(entry.Scope, _Searched));
+
+        // then: node A told node B, on the scope and the chunk alike, that its operator may read payloads
+        _network
+            .Calls.Where(call => call.Uri.AbsolutePath.Contains("/peer/operations/", StringComparison.Ordinal))
+            .Should()
+            .HaveCount(2)
+            .And.OnlyContain(call => call.Payload == ForwardingProtocol.PayloadAllowed);
     }
 
-    private async Task<WebApplication> _StartBAsync(CapturingLoggerProvider logs)
+    [Fact]
+    public async Task should_refuse_a_forwarded_content_operation_on_node_a_when_its_operator_may_not_read_payloads()
+    {
+        // given: nobody on node A passes the payload policy, so its operator may operate but not read payloads
+        using var logsB = new RecordingLoggerProvider();
+        await using var nodeB = await _StartBAsync(logsB);
+        await using var nodeA = await ForwardingHost.StartAsync(
+            "node-a",
+            _network,
+            _discoveryA,
+            _time,
+            _logA,
+            AbortToken,
+            configure: services =>
+                services
+                    .AddAuthorizationBuilder()
+                    .AddPolicy("PrivacyOfficers", policy => policy.RequireRole("privacy")),
+            moduleOptions: module => module.PayloadPolicy = "PrivacyOfficers"
+        );
+        using var client = MessagingCommandHost.Client(nodeA);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var confirm = await MessagingCommandHost.PostAsync(
+            client,
+            $"{_Commands}/{MessagingCommands.ReExecuteId}/confirm",
+            new
+            {
+                filter = new
+                {
+                    node = "node-b",
+                    status = "Failed",
+                    content = _Searched,
+                },
+                reason = "card service back",
+            },
+            cookie,
+            AbortToken
+        );
+
+        // then: node A refuses before any call reaches node B
+        confirm.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await confirm.Content.ReadAsStringAsync(AbortToken)).Should().Contain("Needs payload permission");
+        _network.Calls.Should().NotContain(call => call.Uri.AbsolutePath.Contains("/peer/", StringComparison.Ordinal));
+    }
+
+    private async Task<WebApplication> _StartBAsync(RecordingLoggerProvider logs)
     {
         var app = await ForwardingHost.StartAsync(
             "node-b",
@@ -132,7 +186,7 @@ public sealed class ForwardingSearchOperationTests : TestBase
             _time,
             _logB,
             AbortToken,
-            options => options.ForwardedAccess = MessagingForwardedAccess.Operate,
+            options => options.ForwardedAccess = DashboardForwardedAccess.Operate,
             services => services.AddLogging(logging => logging.SetMinimumLevel(LogLevel.Trace).AddProvider(logs))
         );
         _network.Add("node-b", app);

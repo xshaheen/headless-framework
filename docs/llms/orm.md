@@ -1,6 +1,6 @@
 ---
 domain: ORM
-packages: EntityFramework.Primitives, EntityFramework, EntityFramework.Messaging, Couchbase
+packages: EntityFramework.Primitives, EntityFramework, EntityFramework.PostgreSql, EntityFramework.SqlServer, EntityFramework.Messaging, Couchbase
 ---
 
 # ORM
@@ -14,6 +14,7 @@ Choose by storage model:
 - `Headless.EntityFramework`: the default for any relational store (PostgreSQL, SQL Server, SQLite). It provides `HeadlessDbContext` with audit fields, EF model-driven audit-log capture, soft delete, tenant filters, domain and integration events, and a save pipeline that joins the unit of work. Unit-of-work support is built in: `IUnitOfWorkFactory.BeginAsync(db)`, `Enlist(db, transaction)`, and `RunAsync(db, …)` work with no extra package. [Unit of Work](unit-of-work.md) owns that contract.
 - `Headless.EntityFramework.Primitives`: provider-neutral EF Core converters, primitive mappings, and query helpers, with no `HeadlessDbContext` and no save pipeline. Reference it alone when you need only those helpers.
 - `Headless.EntityFramework.Messaging`: an add-on to `Headless.EntityFramework`, never an alternative. It supplies `IHeadlessOutboxDispatcher`, so integration events that entities emit are written to the messaging outbox in the same transaction as the business rows. Add it when entities emit integration events.
+- `Headless.EntityFramework.PostgreSql` or `Headless.EntityFramework.SqlServer`: an add-on for any EF Core context on that engine. It enables `ForUpdate` and `ForShare` row-lock queries. Add it when a transaction must read rows and hold them against other writers.
 - `Headless.Couchbase`: document storage through `CouchbaseBucketContext`, `IBucketContextProvider`, `ICouchbaseClustersProvider`, `DocumentSetExtensions`, and `ICouchbaseManager`. It has no global filters, no auditing, and no events.
 
 For raw SQL connection factories and Dapper-style access, use the [SQL](sql.md) packages.
@@ -39,12 +40,14 @@ Neither tier is registered by default. No startup check covers them: a save thro
 - Chain `.AddDomainEvents()` and `.AddIntegrationEventOutbox()` off `AddHeadlessDbContextServices(...)`, which returns `IHeadlessDbContextBuilder`. `.AddIntegrationEventOutbox()` lives in `Headless.EntityFramework.Messaging` and takes no parameters.
 - Keep domain-event handlers replay-safe and keep external effects out of them. After the first handler returns, a pipeline-owned save no longer retries. See [Retry and replay](#retry-and-replay).
 - Customize the save pipeline with `options.AddSaveEntryProcessor<TProcessor>(ServiceLifetime)` on `HeadlessDbContextOptions`, and opt out of a built-in processor with `options.RemoveSaveEntryProcessor<TProcessor>()`. Replace `IHeadlessSaveChangesPipeline` only when you need full control of the save.
-- Insert a row that no signed-in user authored, such as a bulk import inside a request, with `db.Set<T>().Add(entity).SkipCreatedByIdStamp()` (namespace `Microsoft.EntityFrameworkCore.ChangeTracking`). The save keeps `CreatedById` as the entity holds it and still stamps `CreatedAt`. For a change no signed-in user made to an existing row, call `db.Entry(entity).SkipUpdatedByIdStamp()`, `SkipDeletedByIdStamp()`, or `SkipRestoredByIdStamp()` before the save. Do not null an actor ID back out in a second save, and do not change the current principal around the save: that also strips the actor from every other entity the save stamps.
-- Declare a member that only the save stamps (`CreatedAt`, `CreatedById`, `UpdatedAt`, `UpdatedById`, `DeletedAt`, `DeletedById`, `RestoredAt`, `RestoredById`, `ConcurrencyStamp`) as a get-only auto-property, `{ get; }`, or keep `{ get; private set; }` when your own code also assigns it. The `HeadlessDbContext` conventions map each of these members by name, so EF Core stores and loads a get-only one through its backing field, and the save writes the stamp through the change tracker. Accept Roslynator's RCS1170 fix on these members; do not suppress it with `#pragma warning disable RCS1170`. A get-only property that no convention or `entity.Property(...)` call maps is not a column, so map any other EF-written member explicitly or keep a setter on it.
+- Wrap an operation whose rows no signed-in user authored, such as a bulk import inside a request, in `using (stampActor.Change(StampActor.None)) { … }` on the injected `ICurrentStampActor`. Every entity the operation saves then records no `CreatedById`, `UpdatedById`, `DeletedById`, or `RestoredById`, whatever its type, and the timestamps are still stamped. Pass `new StampActor(serviceUserId, null)` instead to attribute the rows to a service account. Do not mark each `Add` call, because an entity type you miss is silently attributed to the signed-in user. Do not change the current principal around the save, because that also removes the actor from the audit log and turns authorization checks inside the operation anonymous. Do not null an actor ID back out in a second save. See [Setting the recorded actor](#setting-the-recorded-actor).
+- Declare a member that only the save stamps (`CreatedAt`, `CreatedById`, `UpdatedAt`, `UpdatedById`, `DeletedAt`, `DeletedById`, `RestoredAt`, `RestoredById`, `ConcurrencyStamp`) as a get-only auto-property, `{ get; }`, or keep `{ get; private set; }` when your own code also assigns it. The `HeadlessDbContext` conventions map each of these members by name, so EF Core stores and loads a get-only one through its backing field, and the save writes the stamp through the change tracker. A get-only property that no convention or `entity.Property(...)` call maps is not a column, so map any other EF-written member explicitly or keep a setter on it.
 - Configure audit capture in the EF model with `IsAudited()`, `ExcludeFromAudit()`, and `IsAuditSensitive(...)`. Domain entities carry no audit marker or attribute. Unconfigured entities follow `AuditLogOptions.AuditByDefault`.
-- Page a list query with `ToIndexPageAsync(index, size, ct)` or `ToIndexPageAsync(request, ct)`, and give an optional query-string page a default before the call. There is no overload that takes a nullable index, size, or request. The overloads that take no page input read every row: `ToIndexPageAsync(ct)`, `ToIndexPageAsync(orderBy, ascending, ct)`, and `ToIndexPageAsync(orderBy, ascending, selector, ct)`. Call them only on a query you have already bounded. `IDataGridRequest.Page` is required for the same reason.
+- Order a paged query explicitly with `OrderBy` and a unique tie-breaker (`ThenBy(x => x.Id)`) before calling `ToIndexPageAsync`, so page boundaries stay stable when rows share a timestamp or display name.
+- Page a list query with `ToIndexPageAsync(index, size, ct)`, `ToIndexPageAsync(request, ct)`, `ToIndexPageAsync(selector, index, size, ct)`, or `ToIndexPageAsync(selector, request, ct)`, and give an optional query-string page a default before the call. There is no overload that takes a nullable index, size, or request. The overloads that take no page input read every row: `ToIndexPageAsync(ct)` and `ToIndexPageAsync(selector, ct)`. Call them only on a query you have already bounded. `IDataGridRequest.Page` is required for the same reason.
 - Load a soft-deleted row with `IgnoreNotDeletedFilter()`, then call `Restore(...)` or set `IsDeleted = false`. The soft-delete filter hides it otherwise.
 - Put `IDeleteAudit` on the root of an inheritance hierarchy. EF Core filters only hierarchy roots, so a derived-only `IDeleteAudit` type is never filtered and `IgnoreNotDeletedFilter()` changes nothing. Model building logs the `HeadlessDerivedDeleteAuditNotFiltered` warning naming the type and its root. If the root must stay hard-deleted, filter `IsDeleted` yourself in each query on the derived set.
+- Name your own query filter anything but a Headless filter name: not `HeadlessQueryFilters.NotDeletedFilter` on an `IDeleteAudit` root, and not `HeadlessQueryFilters.MultiTenancyFilter` on a tenant-owned root. Use your own name, for example `entity.HasQueryFilter("ActiveOnly", x => x.IsActive)`. EF Core applies every named filter, so yours and the Headless filter both apply. A filter of your own under a Headless name fails the model build with `InvalidOperationException` naming the entity, because the Headless filter would otherwise replace it.
 - Model suspension as your own domain state with your own filter. The framework has no suspension audit or filter.
 - Make a navigation to a filtered principal optional, or bypass the filter on that query. A required navigation becomes an inner join and drops the dependent row too.
 - Declare tenant ownership of a third-party root with `IsTenantOwned()` after `base.OnModelCreating(modelBuilder)`. `IMultiTenant` is the default ownership signal, and `IsNotTenantOwned()` excludes a root.
@@ -52,12 +55,17 @@ Neither tier is registered by default. No startup check covers them: a save thro
 - Create a fresh `DbContext` for each tenant scope. The tenant filter reads the current tenant on every query, but `FindAsync` can return an entity already tracked under another tenant.
 - Add explicit tenant predicates and authorization to raw SQL and stored procedures. They bypass the query filters and the write guard, and `BeginBypass()` has no effect on them. Bulk `ExecuteUpdate` and `ExecuteDelete` apply the query filters but skip the write guard.
 - Answer a lost uniqueness race with your own error through `db.SaveChangesOrConflictAsync(indexName, descriptor, ct)`, not a hand-written `catch (DbUpdateException)` that parses the provider exception, and not a pre-save existence check alone, which a concurrent writer can pass at the same time. See [Unique conflicts](#unique-conflicts).
+- Answer a delete of a row that other rows still reference with your own error through `db.SaveChangesOrConflictAsync(foreignKeyName, descriptor, ct)`, not a catch filter that matches PostgreSQL `23503` alone, which misses the `23001` a `DeleteBehavior.Restrict` key raises. See [Unique conflicts](#unique-conflicts).
+- Answer a write that a PostgreSQL `EXCLUDE` constraint refuses (an overlapping reservation) with your own error through `db.SaveChangesOrConflictAsync(constraintName, descriptor, ct)`, not a hand-written catch that reads `PostgresException.SqlState` for `23P01`. See [Unique conflicts](#unique-conflicts).
 - Treat a zero-row update or delete as `DbUpdateConcurrencyException`, as EF Core reports it. Never translate it into a tenancy exception, and never assume that domain-event handlers did not run.
 - Write your own migrations for tenant columns, keys, and indexes. Headless supplies no backfill and no default tenant. See [Tenant schema rollout](#tenant-schema-rollout).
 - Leave `ConcurrencyStamp` on ASP.NET Identity entities to Identity. Do not add framework concurrency stamping to them.
 - Run SQL Server 2022 or later, or Azure SQL, under an EF Core context on SQL Server. EF Core 11's `UseSqlServer` targets compatibility level 160 and translates `Math.Min`, `Math.Max`, and similar calls to `LEAST` and `GREATEST`, which SQL Server 2019 rejects with "'LEAST' is not a recognized built-in function name". On an older engine, call `UseSqlServer(connection, sql => sql.UseCompatibilityLevel(150))` yourself.
 - Map concurrency versions natively: a `uint` property to `xmin` with `IsRowVersion()` on PostgreSQL, and a `byte[]` property to `rowversion` on SQL Server. Derive HTTP entity tags at the API boundary. Do not model a provider-neutral `byte[]` as a database-generated row version.
+- Lock rows with `query.ForUpdate()`, not `FromSql` with a hand-written `FOR UPDATE` or `UPDLOCK`, which drops the lock from composed queries and needs its own tenant predicate. Enable it with `UsePostgreSqlRowLocks()` or `UseSqlServerRowLocks()`, and run it inside a transaction. See [Row-lock queries](#row-lock-queries).
 - Map feature storage tables with the `ModelBuilder` extensions inside `OnModelCreating`: `ConfigureHeadlessAuditLog(...)`, `ConfigureHeadlessFeatures(...)`, `ConfigureHeadlessPermissions(...)`, and `ConfigureHeadlessSettings(...)`.
+- Query `LocalizedText` columns in SQL with `LocalizedTextFunctions.Value(e.Name, culture)`, `LocalizedTextFunctions.PickExpression(...)`, `OrderByLocalized`, `ThenByLocalized`, `WhereHasTranslation`, `WhereLocalizedEquals`, and `WhereLocalizedContains` instead of pulling rows into memory to call `.Pick(...)`. On a plain `DbContext` that does not derive from `HeadlessDbContext`, call `configurationBuilder.AddHeadlessLocalizedText(Database.ProviderName)` in `ConfigureConventions` (or call `modelBuilder.HasHeadlessLocalizedText(Database.ProviderName)` in `OnModelCreating` after all entity, owned-type, and complex-type configurations) and add `LocalizedSearchSaveChangesInterceptor` if you use `HasLocalizedSearchColumn`. Pass canonical culture tags (or normalize via `LocalizedText.NormalizeCultureKey`) when calling `LocalizedTextFunctions.Value` with a runtime variable; compile-time constant culture strings are normalized automatically.
+- Keep values queried with `LocalizedTextFunctions.Value` under 4,000 characters on SQL Server. SQL Server's `JSON_VALUE` returns `nvarchar(4000)` and yields `NULL` for longer strings; full `LocalizedText` materialization through `LocalizedTextValueConverter` reads the complete `nvarchar(max)` JSON document.
 - Clamp a page size that comes from a request before you page with it: `query.ToIndexPageAsync(index, Math.Clamp(size, 1, MaxPageSize), ct)`, not `query.ToIndexPageAsync(index, size, ct)` with the query-string value passed through. Nothing in the framework caps a page size, so `ToIndexPageAsync(0, int.MaxValue, ct)` reads every row. Clamp the `Size` of an `IIndexPageRequest` or a `DataGridRequest.Page` the same way before you pass it to `ToIndexPageAsync(request, ct)` or `ToDataGridAsync(request, ct)`. Choose the cap per endpoint.
 - Preserve each `EventContext<object>` in a custom `IHeadlessOutboxDispatcher`: keep its IDs and business context, including a null root cause or system tenant, across save and retry. Never recapture at dispatch.
 - For Couchbase, use `CouchbaseBucketContext` with `IBucketContextProvider` and name the cluster and bucket explicitly. `DocumentSetExtensions` accept only `IEntity` models.
@@ -70,7 +78,7 @@ Neither tier is registered by default. No startup check covers them: a save thro
 - **The Guid generator resolves `IGuidGenerator` from the context's application service provider.** A per-scope context resolves a scoped generator per scope. A pooled context uses the root provider, so register a replacement generator as a singleton: a scoped one fails DI scope validation, and without validation one instance serves the whole host.
 - **Headless does not generate numeric keys.** An `IEntity<long>` or other numeric key uses your own EF, database, or provider strategy.
 - **`DefaultSchema` sets the schema of every entity.** `null` or empty uses the provider default.
-- **`ConfigureConventions` adds value converters** for `Money`, `Month`, `AccountId`, `UserId`, `Locale`, `ExtraProperties`, and `DateTime` normalization.
+- **`ConfigureConventions` adds value converters** for `Money`, `Month`, `AccountId`, `UserId`, `LocalizedText`, `ExtraProperties`, and `DateTime` normalization. `HeadlessDbContext` also registers the `LocalizedText` relational column convention (`jsonb` on PostgreSQL, `nvarchar(max)` on SQL Server, `TEXT` on SQLite), the `LocalizedTextFunctions.Value` SQL translation, and automatic save-time syncing of `HasLocalizedSearchColumn` columns.
 - **Entity mapping is a model convention.** For every non-owned `IEntity` it maps the `ICreateAudit`, `IUpdateAudit`, `IDeleteAudit`, `IHasConcurrencyStamp`, and `IHasExtraProperties` columns, maps each audit actor navigation (`CreatedBy`, `UpdatedBy`, `DeletedBy`, `RestoredBy`) as an optional one-way reference with `DeleteBehavior.Restrict`, and adds the Guid key generator. It normalizes `DateTime` properties on every entity type, owned types and TPH-derived properties included, and adds `NotDeletedFilter` to `IDeleteAudit` roots. The convention reaches entity types added with `modelBuilder.Entity<T>()` after the base call.
 - **Your explicit configuration wins.** Configure a facet before or after `base.OnModelCreating`, and the convention leaves it alone: rename the `IsDeleted` column, map the key as store-generated, or replace a `DateTime` converter. Fluent configuration of an audit actor navigation replaces the Headless one-way reference.
 - **`IDbContextFactory<TDbContext>` is registered as a singleton** by both `AddHeadlessDbContext<TDbContext>` and `AddHeadlessDbContextPool<TDbContext>`, so background services create contexts without `AddDbContextFactory`.
@@ -107,7 +115,7 @@ Plain EF registrations (`AddDbContext<TDbContext>()`, `AddDbContextFactory<TDbCo
 | `IsTenantOwned()` roots, or `IMultiTenant` by default | `HeadlessQueryFilters.MultiTenancyFilter` | `IgnoreMultiTenancyFilter()` |
 | `IDeleteAudit` roots | `HeadlessQueryFilters.NotDeletedFilter` | `IgnoreNotDeletedFilter()` |
 
-The constants are EF Core named-filter names (for example, `"MultiTenantFilter"`). Your own filters stay in place. A bypass applies to one `IQueryable<T>` chain and writes a `[SECURITY AUDIT]` trace through `Debug.WriteLine` with the caller member and file.
+The constants are EF Core named-filter names (for example, `"MultiTenantFilter"`). Your own filters under other names stay in place. A filter of your own under the Headless name for its root fails the model build: `NotDeletedFilter` on an `IDeleteAudit` root, or `MultiTenantFilter` on a tenant-owned root. A bypass applies to one `IQueryable<T>` chain and writes a `[SECURITY AUDIT]` trace through `Debug.WriteLine` with the caller member and file.
 
 `ExecuteUpdate(...)` and `ExecuteDelete(...)` apply the same filters, so bulk operations are tenant-scoped by default. They skip `SaveChanges`, so they skip the write guard and the tenant concurrency predicates.
 
@@ -116,24 +124,54 @@ The constants are EF Core named-filter names (for example, `"MultiTenantFilter"`
 `SaveChanges` and `SaveChangesAsync` run `IHeadlessSaveChangesPipeline`, which runs this chain of `IHeadlessSaveEntryProcessor` instances before the EF save:
 
 1. `HeadlessEntitySaveEntryProcessor`: stamps tenant IDs and concurrency stamps. Guid keys were already assigned when the entity was added.
-2. `HeadlessAuditSaveEntryProcessor`: stamps the create, update, and delete audit fields of `ICreateAudit`, `IUpdateAudit`, and `IDeleteAudit` entities. Every modified save restamps `UpdatedAt` and `UpdatedById`. An `IsDeleted` transition stamps the delete or restore pair and keeps the opposite pair as history. A non-null value the save set explicitly wins. A delete, restore, or update with no actor, neither given nor resolved from `ICurrentUser`, records a null actor ID, not the previous actor; a same-save `Update(now, byId, by)` still wins. The [`Skip{Property}Stamp()` extensions](#skipping-an-actor-stamp) override it for one entity.
+2. `HeadlessAuditSaveEntryProcessor`: stamps the create, update, and delete audit fields of `ICreateAudit`, `IUpdateAudit`, and `IDeleteAudit` entities. Every modified save restamps `UpdatedAt` and `UpdatedById`. An `IsDeleted` transition stamps the delete or restore pair and keeps the opposite pair as history. A non-null value the save set explicitly wins. A delete, restore, or update with no actor, neither given nor resolved, records a null actor ID, not the previous actor; a same-save `Update(now, byId, by)` still wins. The actor comes from `ICurrentStampActor`, which defaults to the ids of `ICurrentUser`. See [Setting the recorded actor](#setting-the-recorded-actor).
 3. `HeadlessLocalEventSaveEntryProcessor`: emits the `EntityCreated`, `EntityUpdated`, `EntityDeleted`, and `EntityChanged` lifecycle domain events on `IDomainEventEmitter` entities. With the built-in dispatcher, it emits a lifecycle event only when an `IDomainEventHandler<>` for that exact type is registered, closed or open generic. A custom `IDomainEventDispatcher` receives every lifecycle event.
 4. `HeadlessMessageCollectorSaveEntryProcessor`: collects pending domain and integration events.
 
 A processor you add with `AddSaveEntryProcessor<TProcessor>` runs before the last two, so lifecycle events and collected messages see its changes. It also costs every transactional save a second change-tracker scan before the final audit capture, because a custom processor may change entities without the change tracker seeing it. An audited save that opens its own transaction then captures its audit rows twice. The built-in chain skips both. Adding the same type again replaces the earlier entry.
 
-#### Skipping an actor stamp
+With the tenant write guard active, the pipeline reuses that scan to recheck tenant ownership before persisting transactional saves. A save outside an explicit transaction takes a fresh scan for the same check when the chain includes a custom processor.
 
-The `Skip{Property}Stamp()` extensions on `EntityEntry`, in `Microsoft.EntityFrameworkCore.ChangeTracking`, stop the processor from filling one actor ID from `ICurrentUser` for one entity. The matching timestamp is still stamped, and an explicitly set actor ID still wins.
+#### Setting the recorded actor
 
-| Call | Effect | How long the mark lasts |
-| --- | --- | --- |
-| `SkipCreatedByIdStamp()` | `CreatedById` keeps the value the entity holds on insert. | Every insert of that instance, through failed saves and an explicit unit of work. |
-| `SkipUpdatedByIdStamp()` | The update records a null `UpdatedById`. | The next save that stamps `UpdatedAt`. |
-| `SkipDeletedByIdStamp()` | The soft delete records a null `DeletedById`. | The next save that stamps `DeletedAt`. |
-| `SkipRestoredByIdStamp()` | The restore records a null `RestoredById`. | The next save that stamps `RestoredAt`. |
+The recorded actor is who a row is attributed to: the value the save writes in `CreatedById`, `UpdatedById`, `DeletedById`, and `RestoredById`. It is separate from the acting principal in `ICurrentUser`, which authorization and the audit log read. The save takes the recorded actor from the first of these that applies:
 
-A save that reaches an update, delete, or restore stamp removes that mark, whether the save commits or throws. If a save fails and you call `SaveChanges` again, the retry stamps the current user unless you mark the entry again. Mark the entry inside a `RunAsync` block, so a replay by the execution strategy marks it again. A soft delete or restore is also an update, so mark `UpdatedById` too when the change should carry no actor at all. Each call throws `ArgumentException` when the entity does not implement the matching `ICreateAudit<TId>`, `IUpdateAudit<TId>`, or `IDeleteAudit<TId>` with `UserId` or `AccountId`.
+1. An actor ID the save sets explicitly, directly or through `Update`, `Delete`, or `Restore(now, byId, by)`.
+2. The entity's own override, set with `entry.StampAs(actor)`.
+3. The innermost open `ICurrentStampActor.Change(actor)` scope.
+4. The user and account IDs of `ICurrentUser`.
+
+To change the actor for a whole operation, open a scope. `ICurrentStampActor` is in `Headless.Context.Abstractions`, so application code calls it without a reference to EF Core. `AddHeadlessDbContextServices()` and `AddHeadless()` register it.
+
+```csharp
+using (stampActor.Change(StampActor.None))
+{
+    await unitOfWorkFactory.RunAsync(db, async (_, ct) =>
+    {
+        db.Customers.AddRange(importedCustomers); // CreatedById stays null
+        db.Orders.AddRange(importedOrders);       // CreatedById stays null
+        await db.SaveChangesAsync(ct);            // the audit log still records the signed-in user
+    }, cancellationToken);
+}
+```
+
+- The scope open when `SaveChanges` runs governs the whole save. An entity added inside the scope but saved after it closes records the signed-in user. Save inside the scope.
+- The override is total. With `new StampActor(userId, null)`, an entity whose actor IDs are `AccountId` records no actor, never the signed-in account.
+- The scope flows with the async context. A unit of work, a mediator send, a domain-event handler that runs during the save, and a save on another context in the same flow all see it. An integration message or a job enqueued inside the scope does not carry it, and its consumer stamps under its own context.
+- Disposing the scope restores the outer actor. It also ends the scope in every task the scope started, so a task that outlives the scope records the signed-in user.
+
+To change the actor for one entity, call `StampAs(actor)` on its entry, in namespace `Microsoft.EntityFrameworkCore.ChangeTracking`. Use it when one save must leave one entity's actor null while it stamps the others.
+
+```csharp
+db.Tests.Add(imported).StampAs(StampActor.None);
+db.Entry(existing).StampAs(new StampActor(serviceUserId, null));
+```
+
+- One call covers every actor ID the save stamps on that entity, so a soft delete records a null `DeletedById` and a null `UpdatedById`.
+- The override lasts until a save that includes the entity succeeds. A save that throws keeps it, so a retry records the same actor. A save that does not include the entity, because it is unchanged, also keeps it.
+- `StampAs` throws `ArgumentException` when the entity implements none of `ICreateAudit<TId>`, `IUpdateAudit<TId>`, or `IDeleteAudit<TId>` with `UserId` or `AccountId`.
+
+**Verify:** in a test, open `Change(StampActor.None)` under a signed-in `TestCurrentUser`, save an insert, and assert the reloaded row's `CreatedById` is null while its `CreatedAt` is set.
 
 An audited save issues one database save when every audit row's entity ID is known at capture: inserts with client-assigned keys, updates, and deletes. Audit rows for inserts whose key the store generates (identity, sequence, database default) follow in a second save. `SaveChanges` returns the count of your rows only, never audit rows. This holds for the EF audit store; the raw ADO.NET audit stores write after the entity save succeeds.
 
@@ -154,6 +192,7 @@ Within a pipeline-owned transaction, a save runs in this order:
 - Handlers of domain events can change more entities in the same `SaveChanges`, because dispatch runs before the business save. Each drain pass picks up newly emitted events and newly tracked emitters. Each tracked entity gets lifecycle events once per save.
 - A save rejects more than 1,024 domain events, lifecycle events included, before any business row is written, which stops recursive emission. Final audit capture includes handler changes and newly tracked entities.
 - A successful save clears only the batch it captured. Events emitted after the drain stay pending.
+- If a save collects a domain event without an `IDomainEventDispatcher`, it throws `InvalidOperationException` before writing the business rows. The message identifies the event type, including the entity type for a lifecycle event. Register the built-in dispatcher with `services.AddHeadlessDbContextServices().AddDomainEvents();` or supply your own.
 - With the built-in dispatcher, a domain event that no registered handler observes is not dispatched and does not open a transaction. An aggregate save with no handlers, no integration events, and no audit rows runs as one plain EF Core save, and its pending domain events are still cleared. A handler registered as an open generic counts. A container that cannot answer `IServiceProviderIsService` is treated as having handlers.
 
 ### Outbox-within-save-transaction bridge
@@ -174,12 +213,57 @@ Change Data Capture (for example, Debezium reading the transaction log) is a hos
 These rules apply when the execution strategy retries (for example, SQL Server `EnableRetryOnFailure`).
 
 - **No replay after commit starts.** Both a pipeline-owned `SaveChanges` and `IUnitOfWorkFactory.RunAsync(db, …)` retry eligible failures only before commit. Once commit begins, or after `IUnitOfWork.PreventRetry()`, the exception reaches you without replay. A pipeline-owned save whose commit may have reached the database throws `UnitOfWorkInDoubtException` (the driver's fault as `InnerException`), and its unit fails with `InDoubt`. A commit that certainly failed throws its own exception and fails the unit with `Faulted`. Reconcile an in-doubt commit with your own idempotency before you repeat the operation. A fault in an `OnCompleted` callback is logged, and the save returns its count, because the rows are already durable.
-- **`RunAsync(db, …)` replays on a cleared change tracker.** Each replay starts with an empty tracker, so the block re-reads its rows. A context that tracked entities before `RunAsync` began does not replay; the transient fault reaches you.
+- **`RunAsync(db, …)` replays on a cleared change tracker.** Each replay starts with an empty tracker, so the block re-reads its rows. A context that tracked entities before `RunAsync` began does not replay; the transient fault reaches you. Neither does a block whose second `HeadlessDbContext` over the unit's connection still tracks an entity when the attempt fails, joined or not, because the replay would save that context's rows twice. A plain `DbContext` second context must join the unit before it tracks anything; see the second-context rule in [Unit of Work](unit-of-work.md#agent-rules).
 - **A pipeline-owned save stops replaying once a domain-event handler returns.** A replay re-runs only the save, not the handlers that already returned, so anything such a handler wrote outside the change tracker (`db.Database.ExecuteSql…`, a raw-ADO block on `db.Database.GetDbConnection()`, `unit.TransactionLocks`, a Jobs write, a `unit.Outbox` publish) would be lost while the aggregate commits. The pipeline therefore calls `IUnitOfWork.PreventRetry()` after the first handler returns. A later transient fault (a deadlock in the business save, a dropped connection, a fault in a later handler) reaches you; retry with a fresh context and aggregate graph. A fault before any handler returned, including inside the first handler, still replays, and the handler runs again from its start.
 - **Saves that keep replay**: a save whose events have no handlers, a save that carries only integration events, and Jobs or `unit.Outbox` writes issued directly in your own `RunAsync(db, …)` block, because the replay re-runs the block.
 - **A caller-owned save that dispatched events ends replay of its `RunAsync` block.** The save clears the emitters, so a replayed block would have nothing to dispatch.
 - **Save completion is not commit.** A pipeline-owned save accepts changes only after commit succeeds. Inside a caller-owned transaction, each successful save clears its own event batch before the caller commits, and later saves capture only new events. After a known rollback of the caller's transaction, dispose the context, drop its aggregate graph, and recover through a fresh unit and your own idempotency. Replaying a command can create new event IDs.
 - **Delivery stays at-least-once.** The outbox commits atomically with your rows, but broker delivery and external effects can repeat. Make handlers idempotent.
+
+### Row-lock queries
+
+`ForUpdate()` and `ForShare()` lock the rows an EF Core query reads until the current transaction ends. Any statement of another transaction respects them, including raw SQL and other applications. The operators work on any `DbContext` once a provider package enables them: [`Headless.EntityFramework.PostgreSql`](#headlessentityframeworkpostgresql) or [`Headless.EntityFramework.SqlServer`](#headlessentityframeworksqlserver).
+
+```csharp
+await factory.RunAsync(db, async (unit, ct) =>
+{
+    var wallet = await db.Wallets.Where(x => x.Id == id).ForUpdate().SingleAsync(ct);
+    wallet.Withdraw(amount);
+    await db.SaveChangesAsync(ct);
+}, cancellationToken: ct);
+```
+
+| Operator | Other transactions cannot | Other transactions can |
+| --- | --- | --- |
+| `ForUpdate()` | update, delete, or `ForUpdate` the row | read it without a lock; on SQL Server, also `ForShare` it |
+| `ForNoKeyUpdate()` (PostgreSQL only) | the same as `ForUpdate()` | also insert rows whose foreign key references the row |
+| `ForShare()` | update or delete the row | `ForShare` it |
+
+"Read it without a lock" has one exception: on SQL Server with `READ_COMMITTED_SNAPSHOT` off, a plain read waits for a row that has an uncommitted change.
+
+Each operator takes a `RowLockWait` that decides what happens to a row another transaction holds:
+
+- `RowLockWait.Wait` (the default) waits until that transaction ends. There is no timeout argument: the wait ends with the engine's lock timeout or the command timeout.
+- `RowLockWait.SkipLocked` leaves the row out of the result. Use it to claim queue work, never to read a complete set.
+- `RowLockWait.NoWait` fails the query at once. Recognize the failure with `RelationalFaults.IsLockNotAvailable(exception)` in `Headless.Extensions`. The unit of work and the retrying EF Core strategies classify it as transient, so with retries on, the operation runs again before the failure reaches you. On PostgreSQL the failure also aborts the transaction.
+
+```csharp
+var batch = await db.Jobs.Where(x => x.Status == JobStatus.Pending)
+    .OrderBy(x => x.CreatedAt).ForUpdate(RowLockWait.SkipLocked).Take(20).ToListAsync(ct);
+
+var exists = await db.Orders.Where(x => x.Id == id).ForUpdate().Select(x => (Guid?)x.Id).SingleOrDefaultAsync(ct);
+```
+
+- **Only the table the query starts from is locked.** Rows of joined and included tables are read without a lock, and so are owned types in their own table. Lock a joined entity with its own query. EF Core cannot query an owned type directly, so lock its owner everywhere you change it. The lock keeps the query's tenant and other filters, its order, and its concurrency column.
+- **Rows that `Skip` or `ElementAt` passes over are locked too.** `OrderBy(...).Skip(2).Take(2)` locks at least the first four rows, not two. When a `Take` comes before the lock and another after it, every row of the first `Take` is locked. Page by key (`Where(x => x.Id > lastId)`) to leave earlier rows out of the query.
+- **A missing row locks nothing.** Another transaction can insert it. Protect an absent row with a unique index or `unit.TransactionLocks`.
+- **An entity the context already tracks keeps its old values.** EF Core returns the tracked instance, not the values the lock read. Lock before the first read of the entity, or call `await db.Entry(entity).ReloadAsync(ct)` after the lock.
+- **Lock rows in one order everywhere.** When one query locks several rows, add `OrderBy` on the key, because two transactions that lock the same rows in opposite orders deadlock. Never take `ForShare` on a row you will update: two holders that both update deadlock.
+- **A query that cannot lock its rows throws `InvalidOperationException`** when it runs, and never runs unlocked. That covers a call without a transaction, a context that did not enable row locks, SQLite and every other engine, set operations, `Distinct`, `GroupBy`, aggregates and `Any`, `AsSplitQuery`, `ExecuteUpdate` and `ExecuteDelete`, raw SQL, views, temporal history, a lock inside a subquery or on the inner side of a join, and an entity stored in several tables (TPT, TPC, or entity splitting). For an aggregate, lock and load the rows, then compute. A context that splits queries by default still runs a row-lock query as one command.
+- **A `TransactionScope` counts when the connection enlists in it.** With `Enlist=false` in a PostgreSQL connection string it does not, and the query throws. `db.Database.EnlistTransaction(...)` counts too.
+- **In a compiled query, write the `RowLockWait` as a constant.** `EF.CompileAsyncQuery` with the wait as a parameter throws.
+
+Choose the lock by what you protect. Use a row lock when the protected state is rows that exist in this database, because it also stops writers that know nothing about your locking. Use [`unit.TransactionLocks`](distributed-locks.md#locks-inside-a-unit-of-work) when the state is a name, an absent row, or a rule across many rows; it is cooperative, so it stops only code that asks for the same name.
 
 ## Choosing a Provider
 
@@ -222,7 +306,11 @@ modelBuilder.Entity<ScheduledWork>(entity =>
     entity.Property(x => x.CompletedAt).HasConversion(new NullableNormalizeDateTimeValueConverter());
 });
 
-var page = await dbContext.Set<ScheduledWork>().ToIndexPageAsync(0, 25, cancellationToken);
+var page = await dbContext
+    .Set<ScheduledWork>()
+    .OrderByDescending(x => x.CreatedAt)
+    .ThenBy(x => x.Id)
+    .ToIndexPageAsync(0, 25, cancellationToken);
 ```
 
 **Verify:** no startup signal; the package registers nothing. Assert the mapping in a test: `db.Model.FindEntityType(typeof(ScheduledWork))!.FindProperty(nameof(ScheduledWork.CreatedAt))!.GetValueConverter()` is a `NormalizeDateTimeValueConverter`.
@@ -233,9 +321,11 @@ Converters accept optional EF Core mapping hints. Query and model helpers need n
 
 ### Design and runtime behavior
 
-- Provides converters and comparers for dates, JSON-backed values, locales, extra properties, and Headless primitives; money and phone model configuration; and pagination, ordering, data-grid, date aggregation, and lookup helpers.
+- Provides converters and comparers for dates, JSON-backed values, `LocalizedText`, extra properties, and Headless primitives; money, phone, and localized-field model configuration; and pagination, ordering, data-grid, date aggregation, and lookup helpers.
+- **`LocalizedText` mapping and querying.** `LocalizedTextValueConverter` and `LocalizedTextValueComparer` map `LocalizedText` to a flat JSON object (`{"ar":"...","en":"..."}`). `configurationBuilder.AddHeadlessLocalizedText(Database.ProviderName)` (registered automatically by `HeadlessDbContext`) installs `HeadlessLocalizedTextModelConvention`, which maps `LocalizedText` properties (including owned and complex types) to `jsonb` on PostgreSQL, `nvarchar(max)` on SQL Server, and `TEXT` on SQLite, and translates `LocalizedTextFunctions.Value(e.Name, culture)` to `jsonb_extract_path_text`, `JSON_VALUE(col, '$."<culture>"')`, and `json_extract(col, '$."<culture>"')`. `PickExpression<TEntity>(selector, culture, defaultCulture)` emits a SQL `COALESCE` chain over `LocalizedText.GetFallbackChain(culture, defaultCulture)` for `Select`, `OrderByLocalized`, and `ThenByLocalized`. `WhereHasTranslation`, `WhereLocalizedEquals`, and `WhereLocalizedContains` filter in SQL on a specific culture (blank values are absent in JSON, so existence checks exclude whitespace).
+- **Cross-language search column.** `entity.HasLocalizedSearchColumn(e => e.Name, e => e.NameSearch)` (or the shadow-property overload) syncs a flattened `ToSearchText()` column on every insert and update. `HeadlessDbContext` runs the sync automatically in `HeadlessEntitySaveEntryProcessor`; a plain `DbContext` adds `LocalizedSearchSaveChangesInterceptor` on `DbContextOptionsBuilder`. Query it with `WhereLocalizedSearchContains(e => e.NameSearch, term)` across PostgreSQL, SQL Server, and SQLite. On PostgreSQL, prefer database-generated keys with `Headless.Search.PostgreSql.EntityFramework` (`HasArabicSearchKey` or `HasLocalizedTextSearchKey` with `localized_text_v1`, see [search.md](search.md)) for GIN trigram indexes and Arabic normalization.
 - `FirstByIdAsync(id, ct)` loads an `IEntity<TKey>` by key. `FirstOrNotFoundAsync(entity, key, ct)` returns the first element of any query, typically a projection, and requires a reference-type element. Both throw `EntityNotFoundException` (404 through the API exception handler) naming the entity type and key when nothing matches.
-- `ToIndexPageAsync(index, size)` and `ToIndexPageAsync(request)` run one `COUNT` and one `Skip`/`Take` query and return that page with `TotalItems`. A `null` request throws `ArgumentNullException`, and a size below 1 throws `ArgumentOutOfRangeException`. `ToDataGridAsync(request)` applies `request.Orders`, then pages by `request.Page`.
+- `ToIndexPageAsync(index, size)` and `ToIndexPageAsync(request)` run one `COUNT` and one `Skip`/`Take` query and return that page with `TotalItems`. The `selector` overloads (`ToIndexPageAsync(selector, index, size)` and `ToIndexPageAsync(selector, request)`) count and slice the query before applying `Select(selector)`. Apply `OrderBy` and a unique `ThenBy` tie-breaker on the query before paging. A `null` request or selector throws `ArgumentNullException`, and a size below 1 throws `ArgumentOutOfRangeException`. `ToDataGridAsync(request)` applies `request.Orders`, then pages by `request.Page`.
 - `ToIndexPageAsync(index: -1, size: N)` returns the final page, not the last `N` rows, and sets the returned `IndexPage.Index` to the real zero-based page index. EF queries use `Skip` and `Take`, so the provider translates the slice to SQL.
 - `ToDataGridAsync(request, ct)` takes an `IDataGridRequest`. Derive your request from `DataGridRequest` and bind it from a JSON body (`{"page":{"index":1,"size":5}}`) or, in MVC, from the query string (`?page.index=1&page.size=5`). `Page` is the concrete, sealed `IndexPageRequest`, so the binder creates it without a converter. `ToDataGridAsync` throws `ArgumentOutOfRangeException` when `Page.Size` is zero or less, which the API exception handler answers with a 500, whatever the binding path. Validate the page with `RuleFor(x => x.Page).IndexPage()` from `Headless.Api.FluentValidation`, so a bad size answers 422. A JSON body whose `page` omits `index` or `size` fails binding with a 400. MVC query-string binding skips `required`, so a missing `page.size` binds as `0` and only the validator rejects it.
 - The audit policy extensions `IsAudited()`, `ExcludeFromAudit()`, and `IsAuditSensitive(...)` (`HeadlessAuditPolicyExtensions`, namespace `Microsoft.EntityFrameworkCore`) only write model annotations; `Headless.EntityFramework` reads them at save. `model.GetAuditPolicies(options)` and `entityType.GetAuditPolicy(options)` (`HeadlessAuditModelPolicyExtensions`) return the resolved `AuditEntityPolicy` and `AuditPropertyPolicy` by the same rules capture uses.
@@ -322,7 +412,7 @@ var productId = await unitOfWork.RunAsync(
 
 `RunAsync(db, …)` begins a unit of work on the context inside the execution strategy and passes it to the operation as `unit`. Work enlisted on `unit` (outbox rows, job writes, `OnCompleted` registrations) commits with the entity rows and runs or sends after commit. It works the same for a `HeadlessDbContext`, a `HeadlessIdentityDbContext`, and a plain `DbContext`, and `RunAsync(connection, …)` covers `SqlConnection` and `NpgsqlConnection`.
 
-`RunAsync(db, …)` on a context that already carries a live unit joins that unit, so a service can wrap itself and still compose under a caller's transaction. Code that receives only the context reads the unit with `db.UnitOfWork()`. A raw-ADO helper that receives `db.Database.GetDbConnection()` joins the same unit through `RunAsync(connection, …)`. Replay rules are in [Retry and replay](#retry-and-replay); the full contract is in [Unit of Work](unit-of-work.md).
+`RunAsync(db, …)` joins a live unit by default. Pass `UnitOfWorkScopeOption.RejectAmbient` when a service needs to own the transaction, for example to call `await unit.RollbackAsync()` and return a validation result. Code that receives only the context reads the unit with `db.UnitOfWork()`. A raw-ADO helper that receives `db.Database.GetDbConnection()` joins the same unit through `RunAsync(connection, …)`. Replay rules are in [Retry and replay](#retry-and-replay); the full contract is in [Unit of Work](unit-of-work.md).
 
 **Verify:** in an integration test, throw inside the operation after `SaveChangesAsync` and assert that the row is absent afterward.
 
@@ -394,7 +484,7 @@ builder.AddHeadlessTenancy(tenancy => tenancy.EntityFramework(ef => ef.GuardTena
 - With the guard on, a missing tenant is stamped from `ICurrentTenant.Id` when the entry becomes `Added`, including a detached-to-Added transition. A supplied tenant value is kept. Adding under tenant A and saving under tenant B fails instead of changing ownership.
 - A missing ambient tenant, or a missing required tenant on an `Added` entry, throws `MissingTenantContextException`. A cross-tenant write, or a mismatch between an existing row's original and current tenant, throws `CrossTenantWriteException`. This covers updates, physical deletes, soft deletes, and changes inside supported owned graphs. A required tenant key can fail during tracking, before `SaveChanges`.
 - Entities owned only through metadata (`IsTenantOwned()` with no `IMultiTenant`) are stamped only under the guard. Without it, assign the tenant property before tracking. Without the guard, save-time stamping covers only `IMultiTenant` entities.
-- Guard errors raise before domain-event handlers run. A SQL concurrency failure can raise after handlers ran, because the business save follows dispatch. A failed save prevents the outbox rows from persisting, but does not undo local or external handler effects.
+- The first guard check runs before domain-event handlers. When a handler or custom processor runs, the guard checks the resulting writes again before EF Core persists them. A final guard error or SQL concurrency failure can occur after handlers ran. A failed save prevents the outbox rows from persisting, but does not undo local or external handler effects.
 
 For an intentional host or admin write, use `ITenantWriteGuardBypass.BeginBypass()`:
 
@@ -452,11 +542,48 @@ protected override void OnModelCreating(ModelBuilder modelBuilder)
 - `IsTenantOwned(propertyName = "TenantId")` and `IsNotTenantOwned()` work on generic and non-generic entity builders. Explicit root configuration overrides interface defaults. The metadata readers `IsTenantOwned()`, `GetTenantPropertyName()`, and `GetTenantOwnerEntityType()` return the resolved policy.
 - Roots owned only through metadata require a tenant. `IMultiTenant` keeps its existing nullability outside tenant-owned Identity, so nullable host rows remain.
 - Configure ownership on the hierarchy root. Shared-row and JSON owned graphs inherit it and cannot declare their own.
-- Supported roots are keyed, non-shared CLR types mapped to one table, with TPH for inheritance. Model finalization rejects keyless or shared CLR types, TPT and TPC, table fragments, separate roots sharing a table, and separately stored owned entities. The tenant property must be a `string` and must not be database-generated.
+- Supported roots are keyed, non-shared CLR types mapped to one table, with TPH for inheritance. Model finalization rejects keyless or shared CLR types, TPT and TPC, table fragments, separate roots sharing a table, and separately stored owned entities. The tenant property must be a `string`, or a [strongly typed key](#strongly-typed-tenant-keys) whose value converter stores a string. It must not be database-generated.
 - `IsTenantScoped()` adds the tenant column once, ascending, to one selected unique index. It keeps the index's property order, directions, names, filters, uniqueness, and supported annotations. Other indexes, primary keys, and relationships stay unchanged. An unsupported positional provider annotation fails model validation instead of changing the index.
 - You configure tenant column types, conversions, collations, and database validation in your own model and migrations. Headless picks no collation, adds no check constraint, rejects no trailing spaces, and never trims or normalizes tenant IDs. The write guard compares IDs ordinally in memory, while queries, concurrency predicates, unique indexes, and foreign keys use database equality, so make sure distinct IDs stay distinct under that equality.
 
 **Verify:** in a test, `db.Model.FindEntityType(typeof(TenantRow))!.GetTenantPropertyName()` returns `"Owner"`.
+
+#### Strongly typed tenant keys
+
+Use a typed tenant property when tenant-owned rows reference an entity whose primary key is a strongly typed ID. EF rejects a foreign key between a `string` property and a typed key, so with a `string` tenant property it cannot model the relationship or order the inserts.
+
+Give the key a value converter that stores a string, then map the tenant property and the relationship as usual:
+
+```csharp
+protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+{
+    base.ConfigureConventions(configurationBuilder);
+    configurationBuilder.Properties<OrganizationId>().HaveConversion<OrganizationIdConverter>().HaveMaxLength(41);
+}
+
+protected override void OnModelCreating(ModelBuilder modelBuilder)
+{
+    base.OnModelCreating(modelBuilder);
+    var member = modelBuilder.Entity<Member>();
+    member.IsTenantOwned(nameof(Member.OrganizationId));
+    member.HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId);
+}
+
+public sealed class OrganizationIdConverter()
+    : ValueConverter<OrganizationId, string>(id => id.Value, value => new OrganizationId(value));
+```
+
+`Organization.Id` and `Member.OrganizationId` are both of type `OrganizationId`. `Organization` defines the tenant, so leave it unowned.
+
+- `ICurrentTenant.Id` stays a string. Headless converts it to the key for the query filter and for stamping, and converts the key back for the write guard.
+- The converter must return every tenant ID unchanged: ID to key to the same string, compared ordinally. When it throws, changes the ID (for example by lowercasing it), or drops it, queries and stamping under that tenant throw `InvalidOperationException`. They never fall back to an unfiltered query or to host rows.
+- `HasConversion<string>()` works for types EF Core converts itself, such as `Guid`. EF Core writes a `Guid` in lowercase with hyphens, so `ICurrentTenant.Id` must use that format.
+- A struct key's default value means "no tenant assigned", like `null` on a string, so the struct's `Equals` must treat two default values as equal. For host rows, make the property nullable (`OrganizationId?`).
+- `IMultiTenant.TenantId` stays a string. To use the interface with a typed property, implement the member explicitly: `string? IMultiTenant.TenantId => TenantId?.Value;`. Write LINQ against the typed property: a query that compares the interface member with a string throws when it runs.
+- A property type with no converter, or one that stores anything but a string, fails the model build with `InvalidOperationException` naming the property.
+- Tenant-owned Identity accepts only `string` tenant properties.
+
+**Verify:** in a test inside `currentTenant.Change("a")`, add a `Member` before the `Organization` with ID `a`, then save once. The save succeeds, and a query inside `currentTenant.Change("b")` returns no members.
 
 #### Tenant schema rollout
 
@@ -543,9 +670,12 @@ await db.SaveChangesOrConflictAsync("IX_Members_Email", MemberErrors.EmailTaken(
 
 - A violation of the named constraint or unique index throws `ConflictException` with your descriptor, and the provider failure as `InnerException`. The Headless API exception handler returns it as 409 with your `errors[].code`.
 - Pass an `IReadOnlyDictionary<string, ErrorDescriptor>` to map several names in one save. The dictionary's comparer matches the reported name; use `StringComparer.Ordinal`.
-- A violation of any other constraint, and every other failure, propagates unchanged, so the generic 409 still answers it.
+- Pass `Func<ConstraintViolation, ErrorDescriptor?>` when the conflict error is built from the failed save itself (such as naming the duplicate value held by `violation.Entries` or matching `violation.Kind`: `ConstraintViolationKind.Unique`, `Reference`, `Check`, or `Exclusion`, including unnamed violations where `ConstraintName` is `null`); returning `null` lets the original exception propagate.
+- A violation of any other constraint, and every other failure, propagates unchanged, so the generic 409 still answers a unique violation.
+- Name a foreign key the same way to answer a refused delete of a row still in use, such as a category a product references: `db.SaveChangesOrConflictAsync("FK_Products_Categories_CategoryId", CatalogErrors.CategoryInUse(), ct)`. The key refuses the delete even when a referencing row was added after your check. Name the key with `HasConstraintName(...)`, or use EF's default `FK_<Dependent>_<Principal>_<Column>`. The match covers PostgreSQL `23503` and `23001` and SQL Server `547`; under a localizing SQL Server language no name is read, and the failure propagates. Without a mapping, the Headless API exception handler answers a foreign-key violation with 500.
+- Name a PostgreSQL `EXCLUDE` constraint the same way to answer a row that conflicts with an existing one, such as two overlapping bookings of one room: `db.SaveChangesOrConflictAsync("EX_Bookings_Room_During", BookingErrors.RoomTaken(), ct)`. EF Core has no model API for an exclusion constraint, so declare it in a migration with `migrationBuilder.Sql(...)` and give it an explicit name there; `CONSTRAINT "EX_Bookings_Room_During" EXCLUDE USING gist ("RoomId" WITH =, tstzrange("StartsAt", "EndsAt") WITH &&)` needs the `btree_gist` extension for the `=` on a plain column. The match covers SQLSTATE `23P01`, and the violation's `Kind` is `ConstraintViolationKind.Exclusion`. SQL Server and SQLite have no exclusion constraints and never report it. Without a mapping, the Headless API exception handler answers an exclusion violation with 500.
 - Name the constraint as the database holds it: `HasDatabaseName(...)` for an index, `HasName(...)` for a key or alternate key. EF's default names (`IX_<Table>_<Column>`, `AK_...`, `PK_...`) work too, but a naming convention such as snake_case rewrites them.
-- The constraint name comes from `RelationalFaults.IsUniqueViolation(exception, out var constraintName)` in `Headless.Extensions`, which you can call from your own catch filter. PostgreSQL reports the name in its own field. SQL Server reports it only in the message text, so the name is read from the English message (errors `2627` and `2601`). Under a session or login language that localizes the message (`SET LANGUAGE`, or a non-English default language), no name is read: the mapping does not apply, and the violation propagates as the generic 409. SQLite reports no name, so the mapping never applies there.
+- For custom handling, read the constraint name with `RelationalFaults.IsUniqueViolation`, `RelationalFaults.IsReferenceViolation`, `RelationalFaults.IsCheckViolation`, or `RelationalFaults.IsExclusionViolation` in `Headless.Extensions`. PostgreSQL reports it in its own field. SQL Server reports it in the English message for errors `2627`, `2601`, and `547`. Localized SQL Server messages and SQLite failures propagate unchanged because the helpers return no constraint name.
 
 **Verify:** in an integration test against your engine, insert a row, add a second row with the same value, and assert that `SaveChangesOrConflictAsync` throws `ConflictException` whose `Errors[0].Code` is your code.
 
@@ -558,10 +688,74 @@ await db.SaveChangesOrConflictAsync("IX_Members_Email", MemberErrors.EmailTaken(
 - Registers the singleton `IUnitOfWorkFactory` (through `Headless.UnitOfWork.EntityFramework`).
 - `.AddDomainEvents()` registers `IDomainEventDispatcher`. `.AddIntegrationEventOutbox()` registers `IHeadlessOutboxDispatcher`.
 - Registers `TenantGuardOptions` and `ITenantWriteGuardBypass` always, with both guards off. The bypass registration is `TryAddSingleton`, shared with `AddHeadlessTenancy`, so your earlier registration wins.
-- Registers with `TryAddSingleton`, so your own registration wins: `TimeProvider.System`; keyed `IGuidGenerator` strategies (`Version7` and `SqlServer`) plus an unkeyed `Version7` default; `ICurrentTenantAccessor`; `ICurrentUser` as `NullCurrentUser`, which `AddHeadless()` replaces with the HTTP user in either call order; and `ICorrelationIdProvider`.
+- Registers with `TryAddSingleton`, so your own registration wins: `TimeProvider.System`; keyed `IGuidGenerator` strategies (`Version7` and `SqlServer`) plus an unkeyed `Version7` default; `ICurrentTenantAccessor`; `ICurrentUser` as `NullCurrentUser`, which `AddHeadless()` replaces with the HTTP user in either call order; `ICurrentStampActor` as `CurrentStampActor`; and `ICorrelationIdProvider`.
 - Registers `ICurrentTenant` as `CurrentTenant`, replacing only the framework fallback `NullCurrentTenant` and keeping your own implementation.
 - Registers `IAmbientDbTransactionAccessor` and `IAuditChangeCapture`, which reads the audit policy from the finalized EF model.
 - One compiled query plan serves every tenant; the tenant filter passes the current tenant as a query parameter.
+
+---
+
+## Headless.EntityFramework.PostgreSql
+
+Enables [row-lock queries](#row-lock-queries) for an EF Core context on PostgreSQL.
+
+### Setup
+
+```bash
+dotnet add package Headless.EntityFramework.PostgreSql
+```
+
+```csharp
+builder.Services.AddHeadlessDbContext<AppDbContext>(options =>
+    options.UseNpgsql(connectionString).UsePostgreSqlRowLocks()
+);
+```
+
+A plain `DbContext` registered with `AddDbContext` takes the same call.
+
+**Verify:** no startup signal. Assert the SQL in a test: `db.Orders.ForUpdate().ToQueryString()` ends with `FOR UPDATE OF` and the table alias. A context without the call throws `InvalidOperationException` ("could not be translated") from the same line.
+
+### Design and runtime behavior
+
+- `ForUpdate`, `ForNoKeyUpdate`, and `ForShare` add `FOR UPDATE`, `FOR NO KEY UPDATE`, and `FOR SHARE` with `OF` the queried table.
+- Prefer `ForNoKeyUpdate()` for a parent row. `ForUpdate()` blocks every insert of a child row, because the foreign-key check takes a key-share lock on the parent.
+- `ForUpdate()` and `ForShare()` block each other.
+- After a wait, PostgreSQL checks the filter again on the new row version, so a row that no longer matches is left out. It does not sort again, so a row whose `OrderBy` column changed during the wait can come back out of order.
+- The call replaces EF Core's `IQuerySqlGeneratorFactory` with one derived from an Npgsql internal type. Upgrade `Npgsql.EntityFrameworkCore.PostgreSQL` only to a version this package was released for. When another package replaces the same service, the row-lock query throws.
+
+---
+
+## Headless.EntityFramework.SqlServer
+
+Enables [row-lock queries](#row-lock-queries) for an EF Core context on SQL Server.
+
+### Setup
+
+```bash
+dotnet add package Headless.EntityFramework.SqlServer
+```
+
+```csharp
+builder.Services.AddHeadlessDbContext<AppDbContext>(options =>
+    options.UseSqlServer(connectionString).UseSqlServerRowLocks()
+);
+```
+
+A plain `DbContext` registered with `AddDbContext` takes the same call.
+
+**Verify:** no startup signal. Assert the SQL in a test: `db.Orders.ForUpdate().ToQueryString()` contains `WITH (UPDLOCK, ROWLOCK)`. A context without the call throws `InvalidOperationException` ("could not be translated") from the same line.
+
+### Design and runtime behavior
+
+- `ForUpdate` adds `UPDLOCK, ROWLOCK` and `ForShare` adds `REPEATABLEREAD, ROWLOCK` to the queried table. It also joins the table to its own clustered index on the primary key with the same hints, because SQL Server otherwise locks only the entry of a nonclustered index that covers the query, and an `UPDATE` of the row goes through. `SkipLocked` adds `READPAST` (with `REPEATABLEREAD` for `ForUpdate`), and `NoWait` adds `NOWAIT`. `ForNoKeyUpdate` throws: use `ForUpdate`.
+- `ForUpdate` admits `ForShare` readers. When readers must wait for the writer, have them use `ForUpdate` too.
+- Lock tables whose primary key is the clustered index, the EF Core default. With another clustered index, the lock scans that index. A table with no clustered index fails with SQL error 307, and an entity without a key throws `InvalidOperationException`.
+- Index the columns the lock query filters and orders by. SQL Server locks rows as it reads them, before a sort or `Take`, so without the index the query can lock, or wait for, rows it does not return.
+- A lock query that seeks a nonclustered index can deadlock (error `1205`) with an `UPDATE` that changes a column of that index. Run the operation through `RunAsync` with retries, or look the row up by its primary key.
+- A transaction that holds about 5,000 locks on one table can escalate to a table lock, which blocks every other writer. Lock in small batches.
+- The locks add no range lock, so another transaction can insert a new row that matches the filter. `ForShare` and `SkipLocked` name their own isolation level for the locked table, so that holds in a `Serializable` transaction too, which is the `TransactionScope` default. `ForUpdate()` and `ForUpdate(RowLockWait.NoWait)` keep the transaction's level and its range locks.
+- In a `Snapshot` transaction, `ForShare` and `SkipLocked` return the last committed values, not the snapshot's. `ForUpdate()` fails with error `3960` when the row changed after the snapshot began. `RelationalFaults.IsConcurrencyConflict` recognizes it.
+- The call replaces EF Core's `IQuerySqlGeneratorFactory` with one derived from an internal type of the SQL Server provider. Upgrade `Microsoft.EntityFrameworkCore.SqlServer` only to a version this package was released for. When another package replaces the same service, the row-lock query throws.
 
 ---
 
@@ -601,10 +795,10 @@ None. Configure messaging through `AddHeadlessMessaging`.
 ### Design and runtime behavior
 
 - Registers `IHeadlessOutboxDispatcher` as scoped with `TryAdd`. The dispatcher is stateless and publishes through the `Outbox` of the unit the save pipeline passes to it. It throws before publishing when that unit has no resource. See [Outbox-within-save-transaction bridge](#outbox-within-save-transaction-bridge).
-- Keeps each `EventContext<object>`: `EventId` becomes the Messaging `MessageId`, and correlation, immediate causation, and tenant stay the values captured at emission. Each durable publish sets `SuppressAmbientBusinessContext = true`, so consume or tenant state at save time cannot replace a captured null root cause or system tenant. `TenantContextRequired = true` still rejects a captured null tenant.
+- Keeps each `EventContext<object>`: `EventId` becomes the Messaging `MessageId`, and correlation, immediate causation, and tenant stay the values captured at emission (from `EventEmissionScope`, else the entity's `IMultiTenant.TenantId` on `AggregateRoot` or `new EventBuffer(this)`, else the ambient tenant in `AsyncLocalCurrentTenantAccessor.Instance`). A non-null captured `TenantId` is passed as `OutboxOptions.TenantId`, so the outbox row carries `Headers.TenantId` (and is validated against `MessageOptions.TenantIdMaxLength`) even when `PropagateTenant()` is off; restoring `ICurrentTenant` in consumers still requires `PropagateTenant()` or manual `ICurrentTenant.Change(...)`. Each durable publish sets `SuppressAmbientBusinessContext = true`, so consume or tenant state at save time cannot replace a captured null root cause or explicit system tenant. `TenantContextRequired = true` still rejects an occurrence captured with `TenantId = null`.
 - Publishes each concrete payload through Messaging's contract name and version resolver. Handlers that derive new facts get new event IDs with the domain parent as causation; forwarding an existing event keeps its ID.
 - Sends a save's integration events in one batch: on PostgreSQL and SQL Server the rows go to the database as one batch of insert statements (split under SQL Server's parameter limit), in event order, while the save's transaction holds its locks. A store failure surfaces from `SaveChanges` as the driver exception, before commit. SQLite, and any provider without `DbBatch`, sends one statement per row.
-- Publish middleware turns batching off. A publish that middleware may wrap is stored on its own. Any Bus-lane publish middleware registered through the messaging builder applies to every message type, so it turns batching off for the whole save. Messaging tenant propagation (`tenancy.Messaging(m => m.PropagateTenant())`) registers publish middleware on both lanes, so it turns batching off for every event.
+- Your publish middleware turns batching off for the publishes it wraps. Such a publish is stored on its own, after the rows held before it. Middleware registered for one message type (`AddPublishMiddlewareFor<TMiddleware, TMessage>`) wraps only that type, so the save's other events stay batched. Bus-lane publish middleware, registered through the messaging builder or straight into DI, wraps every message type, so it turns batching off for the whole save. Messaging tenant propagation (`tenancy.Messaging(m => m.PropagateTenant())`) keeps batching on: its middleware only stamps the tenant, and each batched row carries the tenant header.
 - Retry inside a pipeline-owned save reuses the captured IDs and the completed local drain. [Retry and replay](#retry-and-replay) covers recovery after rollback or an in-doubt commit.
 
 ---
@@ -675,7 +869,7 @@ Bootstrap scopes, collections, and indexes with `ICouchbaseManager` from a deplo
 
 - Implement and register `ICouchbaseClusterOptionsProvider` to supply cluster options (connection string, credentials) per cluster key.
 - Implement and register `ICouchbaseTransactionConfigProvider` to supply transaction configuration per cluster key.
-- Tune the manager's retry policy with `CouchbaseManagerOptions` through the `AddHeadlessCouchbase(IConfiguration)`, `AddHeadlessCouchbase(Action<CouchbaseManagerOptions>)`, or `AddHeadlessCouchbase(Action<CouchbaseManagerOptions, IServiceProvider>)` overload:
+- Tune the manager's retry policy with `CouchbaseManagerOptions` under the canonical `Headless:Couchbase` section (`CouchbaseManagerOptions.SectionPath`, bound automatically by parameterless `AddHeadlessCouchbase()` when `IConfiguration` is registered) or through the `AddHeadlessCouchbase(IConfiguration)`, `AddHeadlessCouchbase(Action<CouchbaseManagerOptions>)`, or `AddHeadlessCouchbase(Action<CouchbaseManagerOptions, IServiceProvider>)` overload. `Headless.Couchbase` ships a generated `ConfigurationSchema.json` for IDE completion; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion):
 
 | Option | Default | Validation |
 | --- | --- | --- |

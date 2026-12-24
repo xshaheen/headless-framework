@@ -22,7 +22,7 @@ public sealed class MessagingLaneSplitTests : TestBase
     {
         var services = new ServiceCollection();
 
-        services.ConfigureMessaging(messaging => messaging.Message<TestMessage>("events.orders"));
+        services.ConfigureMessaging(messaging => messaging.Message<TestMessage>("events.orders", MessageLanes.Bus));
         services.AddHeadlessMessaging(setup => setup.AddConsumer<TestBusConsumer>());
 
         var metadata = services.BuildServiceProvider().GetRequiredService<ConsumerRegistry>().GetAll().Single();
@@ -36,7 +36,7 @@ public sealed class MessagingLaneSplitTests : TestBase
     {
         var services = new ServiceCollection();
 
-        services.ConfigureMessaging(messaging => messaging.Message<TestMessage>("jobs.orders"));
+        services.ConfigureMessaging(messaging => messaging.Message<TestMessage>("jobs.orders", MessageLanes.Queue));
         services.AddHeadlessMessaging(setup => setup.AddConsumer<TestQueueConsumer>());
 
         var metadata = services.BuildServiceProvider().GetRequiredService<ConsumerRegistry>().GetAll().Single();
@@ -409,7 +409,7 @@ public sealed class MessagingLaneSplitTests : TestBase
         return new()
         {
             MessageName = messageName,
-            PublishAt = DateTimeOffset.UtcNow,
+            PublishAt = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
             Message = new Message(
                 new Dictionary<string, string?>(StringComparer.Ordinal)
                 {

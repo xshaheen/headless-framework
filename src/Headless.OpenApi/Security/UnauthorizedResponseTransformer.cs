@@ -12,14 +12,18 @@ namespace Headless.OpenApi;
 /// </remarks>
 internal sealed class UnauthorizedResponseTransformer : IOpenApiOperationTransformer
 {
-    public Task TransformAsync(
+    public async Task TransformAsync(
         OpenApiOperation operation,
         OpenApiOperationTransformerContext context,
         CancellationToken cancellationToken
     )
     {
-        if (EndpointAuthorization.RequiresAuthentication(context.Description, context.ApplicationServices))
+        var policy = await EndpointAuthorization
+            .ResolveAsync(context.Description, context.ApplicationServices)
+            .ConfigureAwait(false);
+        if (policy is not null)
         {
+            EndpointAuthorization.SetPolicy(operation, policy);
             (operation.Responses ??= []).TryAdd(
                 OpenApiStatusCodes.Unauthorized,
                 new OpenApiResponse
@@ -29,7 +33,5 @@ internal sealed class UnauthorizedResponseTransformer : IOpenApiOperationTransfo
                 }
             );
         }
-
-        return Task.CompletedTask;
     }
 }

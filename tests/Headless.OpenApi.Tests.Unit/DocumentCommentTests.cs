@@ -1,10 +1,14 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Runtime.Loader;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using Headless.OpenApi;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -16,9 +20,8 @@ namespace Tests;
 /// </summary>
 public sealed class DocumentCommentTests : TestBase
 {
-    private static Task<JsonNode> _GetDocumentAsync()
-    {
-        return OpenApiTestHost.GetDocumentAsync(
+    private static readonly SharedDocuments _Documents = new(cancellationToken =>
+        OpenApiTestHost.GetDocumentsAsync(
             builder =>
             {
                 builder
@@ -29,10 +32,12 @@ public sealed class DocumentCommentTests : TestBase
                 builder.Services.AddHeadlessOpenApi();
             },
             app => app.MapControllers(),
-            "v1",
-            AbortToken
-        );
-    }
+            ["v1"],
+            cancellationToken
+        )
+    );
+
+    private static Task<JsonNode> _GetDocumentAsync() => _Documents.ReadAsync("v1", AbortToken);
 
     [Fact]
     public async Task should_describe_a_type_and_its_properties_from_their_xml_comments()
@@ -103,6 +108,149 @@ public sealed class DocumentCommentTests : TestBase
         // The property comment moved onto the oneOf, so the reference inside it carries none.
         alternatives[0]!.ShouldBeJson("""{"$ref":"#/components/schemas/MemberAddress"}""");
     }
+
+    [Fact]
+    public void should_not_compile_the_xml_comments_into_the_package()
+    {
+        // Microsoft's generator emits XmlCommentCache with every comment in one method; compiling that method adds
+        // well over 100 MB to a host's peak memory. eng/OpenApiXmlComments.targets removes the generator.
+        typeof(HeadlessOpenApiOptions)
+            .Assembly.GetTypes()
+            .Should()
+            .NotContain(x => x.Name.Contains("XmlCommentCache", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task should_describe_a_headless_type_and_render_inline_code_as_markdown()
+    {
+        var document = await _GetCommentTagsDocumentAsync();
+
+        ((string?)document.Schema("ErrorDescriptor")["description"]).Should().NotBeNullOrEmpty();
+        ((string?)document.Schema("ErrorDescriptor")["properties"]!["params"]!["description"])
+            .Should()
+            .StartWith(
+                "Object containing parameter values related to the error. Keys are stored camelCase (`MinLength`"
+            );
+        ((string?)document.Schema("CommentTags")["description"]).Should().Be("Uses `code`, or `null` when unset.");
+    }
+
+    [Fact]
+    public async Task should_publish_an_xml_example_as_a_value_of_the_schema_type()
+    {
+        var document = await _GetCommentTagsDocumentAsync();
+
+        var properties = document.Schema("CommentTags")["properties"]!;
+        properties["name"]!["examples"]!.ShouldBeJson("""["Sara"]""");
+        properties["postalCode"]!["examples"]!.ShouldBeJson("""["01234"]""");
+        properties["count"]!["examples"]!.ShouldBeJson("[42]");
+        properties["prose"]!["examples"].Should().BeNull("text that is not JSON is no value of a number");
+        properties["flag"]!["examples"].Should().BeNull("a number is no value of a boolean");
+        properties["digits"]!["examples"]!.ShouldBeJson("""["42"]""");
+        properties["nothing"]!["examples"].Should().BeNull("null is not the text null");
+        properties["anything"]!["examples"].Should().BeNull("C# code is no value of a schema without a type");
+        properties["spaced"]!["examples"]!.ShouldBeJson("""["a   b"]""");
+        properties["account"]!["examples"]!.ShouldBeJson("""["user-1234"]""");
+        document.Schema("CommentTagsLevel")["examples"]!.ShouldBeJson("""["High"]""");
+        ((string?)document.Schema("CommentTagsLevel")["description"]).Should().Be("How much.");
+        properties["optionalLevel"]!.ShouldBeJson(
+            """{"oneOf":[{"$ref":"#/components/schemas/CommentTagsLevel"},{"type":"null"}],"description":"How much."}"""
+        );
+        properties["optionalPart"]!.ShouldBeJson(
+            """{"oneOf":[{"$ref":"#/components/schemas/CommentTagsPart"},{"type":"null"}],"examples":[{"size":3}]}"""
+        );
+        properties["part"]!.ShouldBeJson("""{"$ref":"#/components/schemas/CommentTagsPart","examples":[{"size":2}]}""");
+        document.Schema("CommentTagsPart")["examples"]!.ShouldBeJson("""[{"size":1}]""");
+    }
+
+    [Fact]
+    public async Task should_read_the_comments_of_an_assembly_without_a_location()
+    {
+        // An assembly bundled into a single-file host has an empty Location, as one loaded from bytes does.
+        var context = new AssemblyLoadContext(nameof(DocumentCommentTests), isCollectible: true);
+
+        try
+        {
+            var bytes = await System.IO.File.ReadAllBytesAsync(typeof(ErrorDescriptor).Assembly.Location, AbortToken);
+            using var stream = new MemoryStream(bytes);
+            var type = context.LoadFromStream(stream).GetType(typeof(ErrorDescriptor).FullName!, throwOnError: true)!;
+
+            type.Assembly.Location.Should().BeEmpty();
+            XmlDocumentation.Summary(type).Should().Be(XmlDocumentation.Summary(typeof(ErrorDescriptor)));
+            XmlDocumentation.Summary(type).Should().NotBeNullOrEmpty();
+        }
+        finally
+        {
+            context.Unload();
+        }
+    }
+
+    private static readonly SharedDocuments _CommentTagsDocuments = new(cancellationToken =>
+        OpenApiTestHost.GetDocumentsAsync(
+            builder => builder.Services.AddHeadlessOpenApi(),
+            app =>
+            {
+                app.MapGet("/tags", () => "").Produces<CommentTags>();
+                app.MapGet("/errors", () => "").Produces<ErrorDescriptor>();
+            },
+            ["v1"],
+            cancellationToken
+        )
+    );
+
+    private static Task<JsonNode> _GetCommentTagsDocumentAsync() => _CommentTagsDocuments.ReadAsync("v1", AbortToken);
+}
+
+/// <summary>Uses <c>code</c>, or <see langword="null"/> when unset.</summary>
+public sealed class CommentTags
+{
+    /// <example>Sara</example>
+    public required string Name { get; init; }
+
+    /// <example>01234</example>
+    public required string PostalCode { get; init; }
+
+    /// <example>42</example>
+    public int Count { get; init; }
+
+    /// <example>E.g. forty-two</example>
+    public int Prose { get; init; }
+
+    /// <example>42</example>
+    public bool Flag { get; init; }
+
+    /// <example>42</example>
+    public required string Digits { get; init; }
+
+    /// <example>null</example>
+    public string? Nothing { get; init; }
+
+    /// <example>new Cat("Milo")</example>
+    public object? Anything { get; init; }
+
+    /// <example><c>a   b</c></example>
+    public required string Spaced { get; init; }
+
+    public required AccountId Account { get; init; }
+
+    public CommentTagsLevel? OptionalLevel { get; init; }
+
+    /// <example>{"size":3}</example>
+    public CommentTagsPart? OptionalPart { get; init; }
+
+    /// <example>{"size":2}</example>
+    public required CommentTagsPart Part { get; init; }
+}
+
+/// <example>{"size":1}</example>
+public sealed record CommentTagsPart(int Size);
+
+/// <summary>How much.</summary>
+/// <example>High</example>
+[JsonConverter(typeof(JsonStringEnumConverter<CommentTagsLevel>))]
+public enum CommentTagsLevel
+{
+    Low,
+    High,
 }
 
 /// <summary>A charity staff member as the portal shows it.</summary>

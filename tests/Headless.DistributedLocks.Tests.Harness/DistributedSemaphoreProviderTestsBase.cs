@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.DistributedLocks;
+using Headless.Testing;
 using Headless.Testing.Tests;
 
 namespace Tests;
@@ -27,25 +28,8 @@ public abstract class DistributedSemaphoreProviderTestsBase : TestBase
     protected abstract TimeProvider TimeProvider { get; }
     protected abstract Task AdvanceTimeAsync(TimeSpan amount, CancellationToken cancellationToken);
 
-    /// <summary>
-    /// Drives <paramref name="pending"/> to completion when it is blocked on the provider's TimeProvider-driven
-    /// backoff — the only safe way to await a composite that must wait for another holder to release. A fake clock
-    /// does not advance on its own, so a naive await would hang the fake-clock leaf instead of failing it; the
-    /// wall-clock leaf simply waits real time and absorbs the extra advance. The bounded <c>WaitAsync</c> turns a
-    /// genuine deadlock into a test failure rather than a hang.
-    /// </summary>
-    protected async Task<T> PumpUntilCompletedAsync<T>(Task<T> pending, TimeSpan step)
-    {
-        for (var i = 0; i < 20 && !pending.IsCompleted; i++)
-        {
-            await AdvanceTimeAsync(step, AbortToken);
-            await Task.Yield();
-        }
-
-        return await pending.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
-    }
-
     /// <summary>Covers SC2: one slot of each named semaphore, whatever their individual capacities.</summary>
+    [Fact]
     public virtual async Task should_acquire_composite_slots_across_differently_sized_semaphores()
     {
         var provider = GetSemaphoreProvider();
@@ -76,6 +60,7 @@ public abstract class DistributedSemaphoreProviderTestsBase : TestBase
     /// Covers SC3: maxCount is a property of the semaphore, not of the acquisition, so one resource cannot carry two
     /// capacities. The set is rejected before any semaphore is created, so nothing is acquired.
     /// </summary>
+    [Fact]
     public virtual async Task should_reject_conflicting_max_count_for_one_resource()
     {
         var provider = GetSemaphoreProvider();
@@ -95,6 +80,7 @@ public abstract class DistributedSemaphoreProviderTestsBase : TestBase
     /// Out-of-order and duplicated input collapses to the canonical ordinal set: one slot per distinct resource, and
     /// the composite identity is the plain ordinal join.
     /// </summary>
+    [Fact]
     public virtual async Task should_acquire_composite_slots_in_canonical_order_and_deduplicate()
     {
         var provider = GetSemaphoreProvider();
@@ -114,9 +100,7 @@ public abstract class DistributedSemaphoreProviderTestsBase : TestBase
             handle.Resource.Should().Be($"{first}+{second}");
 
             // A duplicate request collapses to a single child; it does not take two permits.
-            (await provider.GetHolderCountAsync(first, AbortToken))
-                .Should()
-                .Be(1);
+            (await provider.GetHolderCountAsync(first, AbortToken)).Should().Be(1);
             (await provider.GetHolderCountAsync(second, AbortToken)).Should().Be(1);
         }
         finally
@@ -129,6 +113,7 @@ public abstract class DistributedSemaphoreProviderTestsBase : TestBase
     /// Rollback proof by observable effect: the earlier slot is taken, the later semaphore is saturated, and the
     /// failed composite leaves no residue behind — neither its own slot nor the blocker's.
     /// </summary>
+    [Fact]
     public virtual async Task should_release_earlier_slots_when_later_semaphore_is_saturated()
     {
         var provider = GetSemaphoreProvider();
@@ -156,6 +141,7 @@ public abstract class DistributedSemaphoreProviderTestsBase : TestBase
     }
 
     /// <summary>Renew and release fan out over every child slot.</summary>
+    [Fact]
     public virtual async Task should_renew_and_release_composite_slot_lease()
     {
         var provider = GetSemaphoreProvider();
@@ -188,6 +174,7 @@ public abstract class DistributedSemaphoreProviderTestsBase : TestBase
     /// A canonical set naming one resource is not a composite: the semaphore's own slot lease is returned, keeping
     /// its bare resource name and its real fencing token (a composite's is <see langword="null"/>).
     /// </summary>
+    [Fact]
     public virtual async Task should_return_child_lease_for_single_canonical_semaphore_resource()
     {
         var provider = GetSemaphoreProvider();
@@ -231,6 +218,7 @@ public abstract class DistributedSemaphoreProviderTestsBase : TestBase
     /// lives in the unit tests.
     /// </para>
     /// </remarks>
+    [Fact]
     public virtual async Task should_not_deadlock_when_two_callers_request_opposite_semaphore_orders_concurrently()
     {
         var provider = GetSemaphoreProvider();
@@ -238,7 +226,9 @@ public abstract class DistributedSemaphoreProviderTestsBase : TestBase
         for (var iteration = 0; iteration < 20; iteration++)
         {
             var (first, second) = CompositeTestResources.CreatePair();
-            var options = new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.FromSeconds(5) };
+            // No run reaches this limit. A short one fails on a busy machine without any deadlock: the clock passes it
+            // while the first caller still compiles its first acquire and release.
+            var options = new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.FromHours(1) };
 
             using var startLine = new SemaphoreSlim(0, 2);
             using var callerSource = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
@@ -283,21 +273,29 @@ public abstract class DistributedSemaphoreProviderTestsBase : TestBase
             try
             {
                 // The blocked caller re-probes on the provider's TimeProvider-driven backoff, so advance the clock
-                // until both settle. The bounded WaitAsync means a genuine deadlock FAILS rather than hangs.
-                for (var i = 0; i < 60 && !race.IsCompleted; i++)
-                {
-                    await AdvanceTimeAsync(TimeSpan.FromMilliseconds(200), AbortToken);
-                    await Task.Yield();
-                }
+                // until both settle. The real-time bound means a genuine deadlock FAILS rather than hangs.
+                await Eventually.UntilAsync(
+                    async _ =>
+                    {
+                        if (!race.IsCompleted)
+                        {
+                            await AdvanceTimeAsync(TimeSpan.FromMilliseconds(200), AbortToken);
+                        }
 
-                await race.WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
+                        return race.IsCompleted;
+                    },
+                    TimeSpan.FromSeconds(30),
+                    TimeSpan.FromMilliseconds(1),
+                    cancellationToken: AbortToken,
+                    conditionExpression: "both callers to finish"
+                );
 
                 acquiredX = await callerX;
                 acquiredY = await callerY;
             }
             finally
             {
-                // On an ordering regression the callers deadlock and the WaitAsync above throws while they are still
+                // On an ordering regression the callers deadlock and the wait above throws while they are still
                 // running against a real backend. Cancel and drain them, or an abandoned caller would hold real slots
                 // past the end of this test and turn one honest failure into a cascade of unrelated ones.
                 await callerSource.CancelAsync();

@@ -48,7 +48,7 @@ internal sealed class MessagingStores
     {
         Argument.IsNotNull(options);
 
-        return new MessagingStores(options.NodeName, [], options.StoreTimeout, logger);
+        return new MessagingStores(options.EffectiveNodeName, [], options.StoreTimeout, logger);
     }
 
     /// <summary>Builds the store set of a host from the outboxes <c>AddHeadlessMessaging</c> registered.</summary>
@@ -62,8 +62,7 @@ internal sealed class MessagingStores
         Argument.IsNotNull(outboxes);
         Argument.IsNotNull(options);
 
-        var primary =
-            outboxes.Primary
+        var primary = outboxes.Primary
             ?? throw new InvalidOperationException(
                 "The Messaging dashboard module (AddMessaging) reads the messaging storage, and this host has none. "
                     + "Configure a storage inside AddHeadlessMessaging(...), such as UsePostgreSql(...)."
@@ -79,7 +78,7 @@ internal sealed class MessagingStores
             )),
         ];
 
-        return new MessagingStores(options.NodeName, stores, options.StoreTimeout, logger);
+        return new MessagingStores(options.EffectiveNodeName, stores, options.StoreTimeout, logger);
     }
 
     /// <summary>Gets the name this node writes into the ids of the objects it serves.</summary>

@@ -4,6 +4,7 @@ using System.Net;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Options;
+using tusdotnet.Constants;
 using tusdotnet.FileLocks;
 using tusdotnet.Interfaces;
 using tusdotnet.Models;
@@ -21,45 +22,109 @@ internal sealed class TusConfigurationFactory(
     IOptionsMonitor<TusUploadEndpointOptions> options,
     TusUploadAuthorizer authorizer,
     TusContentCheck contentCheck,
+    TusUploadFinishing finishing,
+    TusMetrics metrics,
     ITusFileLockProvider? fileLockProvider = null
 )
 {
-    private readonly TusExtensions _allowedExtensions = _ExtensionsOf(store);
-
     public async Task<DefaultTusConfiguration> CreateAsync(HttpContext context, TusEndpointRegistration endpoint)
     {
         var endpointOptions = options.Get(endpoint.Name);
 
         _SetRequestBodyLimit(context, endpointOptions.MaxSize);
 
-        var caller = await TusUploadBinding.ResolveCallerAsync(context, endpoint).ConfigureAwait(false);
+        var caller = await TusUploadBinding.GetCallerAsync(context, endpoint).ConfigureAwait(false);
 
-        var stampedStore = new TusStampedStore(store, caller);
+        var stampedStore = new TusStampedStore(store, caller, bytes => metrics.BytesReceived(endpoint.Name, bytes));
 
         var configuration = new DefaultTusConfiguration
         {
             Store = stampedStore,
             MaxAllowedUploadSizeInBytesLong = endpointOptions.MaxSize,
             Expiration = new SlidingExpiration(endpointOptions.Expiration),
-            AllowedExtensions = _allowedExtensions,
+            AllowedExtensions = _ExtensionsOf(store, endpointOptions),
         };
 
         configuration.Events = new Events
         {
-            OnAuthorizeAsync = authorize => authorizer.AuthorizeAsync(authorize, caller),
+            OnAuthorizeAsync = async authorize =>
+            {
+                await authorizer.AuthorizeAsync(authorize, endpoint, caller).ConfigureAwait(false);
+
+                if (!authorize.HasFailed && _RefuseDeclaredLengthAboveMaxSize(authorize, endpointOptions.MaxSize))
+                {
+                    metrics.UploadRefused(endpoint.Name, TusMetrics.StageCreate);
+                }
+            },
             OnBeforeDeleteAsync = authorizer.AuthorizeDeleteAsync,
-            OnBeforeCreateAsync = create =>
+            OnDeleteCompleteAsync = _ =>
+            {
+                metrics.UploadsRemoved(TusUploadRemovalReason.ClientDeleted);
+
+                return Task.CompletedTask;
+            },
+            OnCreateCompleteAsync = _ =>
+            {
+                metrics.UploadCreated(endpoint.Name);
+
+                // tusdotnet copies Location from its own response after this event. Leave the request path
+                // untouched for authorization, finish handlers, and link generation elsewhere in the host.
+                var prefix = endpointOptions.Prefix;
+                if (
+                    prefix.HasValue
+                    && !context.Request.PathBase.StartsWithSegments(prefix, StringComparison.OrdinalIgnoreCase)
+                )
+                {
+                    context.Response.OnStarting(() =>
+                    {
+                        var response = context.Response;
+                        if (
+                            response.StatusCode == StatusCodes.Status201Created
+                            && response.Headers.Location.ToString() is ['/', ..] location
+                        )
+                        {
+                            response.Headers.Location = prefix.Value + location;
+                        }
+
+                        return Task.CompletedTask;
+                    });
+                }
+
+                return Task.CompletedTask;
+            },
+            OnFileCompleteAsync = complete =>
+            {
+                // Counted before the finish handlers: the upload is finished whether or not a handler fails.
+                metrics.UploadFinished(endpoint.Name);
+
+                return finishing.FinishAsync(complete.FileId, endpoint, complete.HttpContext);
+            },
+            OnBeforeCreateAsync = async create =>
+            {
                 // Authorization has already refused a creating request that has no owner.
-                TusCreateValidation.ValidateAsync(
-                    create,
-                    endpoint,
-                    endpointOptions,
-                    TusUploadStamp.RequireOwner(caller)
-                ),
+                await TusCreateValidation
+                    .ValidateAsync(create, endpoint, endpointOptions, TusUploadStamp.RequireOwner(caller))
+                    .ConfigureAwait(false);
+
+                if (create.HasFailed)
+                {
+                    _CountRefusal(create, endpoint);
+
+                    return;
+                }
+
+                if (store is ITusCapacityStore capacityStore)
+                {
+                    await _ReserveCapacityAsync(create, endpoint, capacityStore, endpointOptions.MaxSize)
+                        .ConfigureAwait(false);
+                }
+            },
             OnBeforeWriteAsync = async write =>
             {
                 if (await _ExceedsMaxSizeAsync(write, endpointOptions.MaxSize).ConfigureAwait(false))
                 {
+                    _CountRefusal(write, endpoint);
+
                     return;
                 }
 
@@ -76,6 +141,8 @@ internal sealed class TusConfigurationFactory(
                         )
                     )
                     .ConfigureAwait(false);
+
+                _CountRefusal(write, endpoint);
             },
         };
 
@@ -87,6 +154,81 @@ internal sealed class TusConfigurationFactory(
             : lockProvider;
 
         return configuration;
+    }
+
+    private void _CountRefusal(BeforeCreateContext context, TusEndpointRegistration endpoint)
+    {
+        if (context.HasFailed)
+        {
+            metrics.UploadRefused(endpoint.Name, TusMetrics.StageCreate);
+        }
+    }
+
+    /// <summary>
+    /// Asks the store for room after every other rule accepted the creating request, so a request refused for its
+    /// content never holds a reservation. A deferred length reserves the endpoint's maximum size, the most the
+    /// upload can grow to.
+    /// </summary>
+    private async Task _ReserveCapacityAsync(
+        BeforeCreateContext context,
+        TusEndpointRegistration endpoint,
+        ITusCapacityStore capacityStore,
+        long maxSize
+    )
+    {
+        var bytes = context.UploadLengthIsDeferred ? maxSize : context.UploadLength;
+
+        var refusal = await capacityStore
+            .ReserveCapacityAsync(context.HttpContext, bytes, context.CancellationToken)
+            .ConfigureAwait(false);
+
+        if (refusal is null)
+        {
+            return;
+        }
+
+        context.FailRequest(HttpStatusCode.InsufficientStorage, refusal);
+        metrics.UploadRefused(endpoint.Name, TusMetrics.StageCapacity);
+    }
+
+    private void _CountRefusal(BeforeWriteContext context, TusEndpointRegistration endpoint)
+    {
+        if (context.HasFailed)
+        {
+            metrics.UploadRefused(endpoint.Name, TusMetrics.StageWrite);
+        }
+    }
+
+    /// <summary>
+    /// Refuses a creating request that declares more bytes than the endpoint allows, with the same status tusdotnet
+    /// would answer. tusdotnet checks the declared length only after authorization, and words its refusal in
+    /// English whatever the request's culture, so the check runs here first, once the caller is authorized.
+    /// </summary>
+    /// <returns>Whether the request was refused.</returns>
+    private static bool _RefuseDeclaredLengthAboveMaxSize(AuthorizeContext context, long maxSize)
+    {
+        // A malformed header is left to tusdotnet, which refuses it with its own 400.
+        if (
+            context.Intent != IntentType.CreateFile
+            || !long.TryParse(
+                context.HttpContext.Request.Headers[HeaderConstants.UploadLength],
+                NumberStyles.None,
+                CultureInfo.InvariantCulture,
+                out var length
+            )
+            || length <= maxSize
+        )
+        {
+            return false;
+        }
+
+        TusProtocol.Fail(
+            context,
+            HttpStatusCode.RequestEntityTooLarge,
+            TusText.Refusal.DeclaredLengthTooLarge(length, maxSize, formatCulture: CultureInfo.InvariantCulture)
+        );
+
+        return true;
     }
 
     /// <summary>
@@ -107,10 +249,7 @@ internal sealed class TusConfigurationFactory(
 
         context.FailRequest(
             HttpStatusCode.RequestEntityTooLarge,
-            string.Create(
-                CultureInfo.InvariantCulture,
-                $"The upload is {length} bytes long, which is more than the {maxSize} bytes the endpoint allows."
-            )
+            TusText.Refusal.StoredLengthTooLarge(length.Value, maxSize, formatCulture: CultureInfo.InvariantCulture)
         );
 
         return true;
@@ -122,17 +261,21 @@ internal sealed class TusConfigurationFactory(
     /// every capability, so they are read off the host's store here. Leaving concatenation out stops tusdotnet
     /// from accepting an <c>Upload-Concat</c> request, not only from advertising the extension.
     /// </summary>
-    private static TusExtensions _ExtensionsOf(ITusStore store)
+    private static TusExtensions _ExtensionsOf(ITusStore store, TusUploadEndpointOptions endpointOptions)
     {
         List<TusExtensions> extensions = [];
 
         if (store is ITusCreationStore)
         {
             extensions.Add(TusExtensions.Creation);
-            extensions.Add(TusExtensions.CreationWithUpload);
+
+            if (endpointOptions.AllowCreationWithUpload)
+            {
+                extensions.Add(TusExtensions.CreationWithUpload);
+            }
         }
 
-        if (store is ITusCreationDeferLengthStore)
+        if (store is ITusCreationDeferLengthStore && endpointOptions.AllowDeferredLength)
         {
             extensions.Add(TusExtensions.CreationDeferLength);
         }

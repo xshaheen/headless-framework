@@ -19,18 +19,35 @@ public static class SetupInMemoryCache
         /// Uses the in-memory cache as the default (unkeyed) <see cref="ICache"/>. Also registers the
         /// <see cref="CacheConstants.MemoryCacheProvider"/> role key.
         /// </summary>
-        /// <param name="setupAction">Optional configuration for <see cref="InMemoryCacheOptions"/>.</param>
+        /// <param name="setupAction">
+        /// Optional configuration for <see cref="InMemoryCacheOptions"/>. When <see langword="null"/>, options are
+        /// bound from the <see cref="InMemoryCacheOptions.SectionPath"/> (<c>Headless:Caching:InMemory</c>)
+        /// configuration section when <see cref="IConfiguration"/> is registered in DI.
+        /// </param>
         /// <returns>The setup builder for chaining.</returns>
         public HeadlessCachingSetupBuilder UseInMemory(Action<InMemoryCacheOptions>? setupAction = null)
         {
-            setup.RegisterDefaultProvider(
-                CacheConstants.MemoryCacheProvider,
-                services =>
+            setup.RegisterDefaultProvider(CacheConstants.MemoryCacheProvider, services =>
+            {
+                if (setupAction is null)
+                {
+                    services
+                        .AddOptions<InMemoryCacheOptions, InMemoryCacheOptionsValidator>()
+                        .Configure<IServiceProvider>(
+                            static (options, sp) =>
+                                sp.GetService<IConfiguration>()
+                                    ?.GetSection(InMemoryCacheOptions.SectionPath)
+                                    .Bind(options)
+                        )
+                        .TrackConfigurationSection(InMemoryCacheOptions.SectionPath);
+                }
+                else
                 {
                     services.Configure<InMemoryCacheOptions, InMemoryCacheOptionsValidator>(setupAction);
-                    _AddCacheCore(services, isDefault: true);
                 }
-            );
+
+                _AddCacheCore(services, isDefault: true);
+            });
 
             return setup;
         }
@@ -45,14 +62,11 @@ public static class SetupInMemoryCache
         {
             Argument.IsNotNull(setupAction);
 
-            setup.RegisterDefaultProvider(
-                CacheConstants.MemoryCacheProvider,
-                services =>
-                {
-                    services.Configure<InMemoryCacheOptions, InMemoryCacheOptionsValidator>(setupAction);
-                    _AddCacheCore(services, isDefault: true);
-                }
-            );
+            setup.RegisterDefaultProvider(CacheConstants.MemoryCacheProvider, services =>
+            {
+                services.Configure<InMemoryCacheOptions, InMemoryCacheOptionsValidator>(setupAction);
+                _AddCacheCore(services, isDefault: true);
+            });
 
             return setup;
         }
@@ -67,14 +81,11 @@ public static class SetupInMemoryCache
         {
             Argument.IsNotNull(configuration);
 
-            setup.RegisterDefaultProvider(
-                CacheConstants.MemoryCacheProvider,
-                services =>
-                {
-                    services.Configure<InMemoryCacheOptions, InMemoryCacheOptionsValidator>(configuration);
-                    _AddCacheCore(services, isDefault: true);
-                }
-            );
+            setup.RegisterDefaultProvider(CacheConstants.MemoryCacheProvider, services =>
+            {
+                services.Configure<InMemoryCacheOptions, InMemoryCacheOptionsValidator>(configuration);
+                _AddCacheCore(services, isDefault: true);
+            });
 
             return setup;
         }
@@ -84,26 +95,35 @@ public static class SetupInMemoryCache
         /// <see cref="IInMemoryCache"/> and the <see cref="CacheConstants.MemoryCacheProvider"/> role key
         /// without touching the default (unkeyed) <see cref="ICache"/>.
         /// </summary>
-        /// <param name="setupAction">Optional configuration for <see cref="InMemoryCacheOptions"/>.</param>
+        /// <param name="setupAction">
+        /// Optional configuration for <see cref="InMemoryCacheOptions"/>. When <see langword="null"/>, options are
+        /// bound from the <see cref="InMemoryCacheOptions.SectionPath"/> (<c>Headless:Caching:InMemory</c>)
+        /// configuration section when <see cref="IConfiguration"/> is registered in DI.
+        /// </param>
         /// <returns>The setup builder for chaining.</returns>
         public HeadlessCachingSetupBuilder AddMemoryTier(Action<InMemoryCacheOptions>? setupAction = null)
         {
-            setup.RegisterTierProvider(
-                CacheConstants.MemoryCacheProvider,
-                services =>
+            setup.RegisterTierProvider(CacheConstants.MemoryCacheProvider, services =>
+            {
+                if (setupAction is null)
                 {
-                    if (setupAction is null)
-                    {
-                        services.AddOptions<InMemoryCacheOptions, InMemoryCacheOptionsValidator>();
-                    }
-                    else
-                    {
-                        services.Configure<InMemoryCacheOptions, InMemoryCacheOptionsValidator>(setupAction);
-                    }
-
-                    _AddCacheCore(services, isDefault: false);
+                    services
+                        .AddOptions<InMemoryCacheOptions, InMemoryCacheOptionsValidator>()
+                        .Configure<IServiceProvider>(
+                            static (options, sp) =>
+                                sp.GetService<IConfiguration>()
+                                    ?.GetSection(InMemoryCacheOptions.SectionPath)
+                                    .Bind(options)
+                        )
+                        .TrackConfigurationSection(InMemoryCacheOptions.SectionPath);
                 }
-            );
+                else
+                {
+                    services.Configure<InMemoryCacheOptions, InMemoryCacheOptionsValidator>(setupAction);
+                }
+
+                _AddCacheCore(services, isDefault: false);
+            });
 
             return setup;
         }
@@ -118,14 +138,11 @@ public static class SetupInMemoryCache
         {
             Argument.IsNotNull(setupAction);
 
-            setup.RegisterTierProvider(
-                CacheConstants.MemoryCacheProvider,
-                services =>
-                {
-                    services.Configure<InMemoryCacheOptions, InMemoryCacheOptionsValidator>(setupAction);
-                    _AddCacheCore(services, isDefault: false);
-                }
-            );
+            setup.RegisterTierProvider(CacheConstants.MemoryCacheProvider, services =>
+            {
+                services.Configure<InMemoryCacheOptions, InMemoryCacheOptionsValidator>(setupAction);
+                _AddCacheCore(services, isDefault: false);
+            });
 
             return setup;
         }
@@ -140,14 +157,11 @@ public static class SetupInMemoryCache
         {
             Argument.IsNotNull(configuration);
 
-            setup.RegisterTierProvider(
-                CacheConstants.MemoryCacheProvider,
-                services =>
-                {
-                    services.Configure<InMemoryCacheOptions, InMemoryCacheOptionsValidator>(configuration);
-                    _AddCacheCore(services, isDefault: false);
-                }
-            );
+            setup.RegisterTierProvider(CacheConstants.MemoryCacheProvider, services =>
+            {
+                services.Configure<InMemoryCacheOptions, InMemoryCacheOptionsValidator>(configuration);
+                _AddCacheCore(services, isDefault: false);
+            });
 
             return setup;
         }
@@ -164,17 +178,15 @@ public static class SetupInMemoryCache
             static (options, prefix) => options.KeyPrefix = prefix + ":" + options.KeyPrefix
         );
 
-        services.AddKeyedSingleton<ICache>(
-            name,
-            (provider, _) =>
-                new InMemoryCache(
-                    provider.GetRequiredService<TimeProvider>(),
-                    provider.GetRequiredService<IOptionsMonitor<InMemoryCacheOptions>>().Get(name),
-                    provider.GetService<ILogger<InMemoryCache>>(),
-                    provider.GetService<ICacheFactoryLockProvider>(),
-                    provider.GetService<CacheInstrumentationConfig>(),
-                    provider.GetService<CacheEventsConfig>()
-                )
+        services.AddKeyedSingleton<ICache>(name, (provider, _) =>
+            new InMemoryCache(
+                provider.GetRequiredService<TimeProvider>(),
+                provider.GetRequiredService<IOptionsMonitor<InMemoryCacheOptions>>().Get(name),
+                provider.GetService<ILogger<InMemoryCache>>(),
+                provider.GetService<ICacheFactoryLockProvider>(),
+                provider.GetService<CacheInstrumentationConfig>(),
+                provider.GetService<CacheEventsConfig>()
+            )
         );
 
         return services;
@@ -196,9 +208,8 @@ public static class SetupInMemoryCache
 
         if (!isDefault)
         {
-            services.AddKeyedSingleton<ICache>(
-                CacheConstants.MemoryCacheProvider,
-                provider => provider.GetRequiredService<IInMemoryCache>()
+            services.AddKeyedSingleton<ICache>(CacheConstants.MemoryCacheProvider, provider =>
+                provider.GetRequiredService<IInMemoryCache>()
             );
         }
         else
@@ -220,6 +231,26 @@ public static class SetupInMemoryCacheNamed
 {
     extension(HeadlessCacheInstanceBuilder instance)
     {
+        /// <summary>
+        /// Uses the in-memory cache for this named instance, binding <see cref="InMemoryCacheOptions"/> from the
+        /// <c>Headless:Caching:InMemory:{name}</c> configuration section. Named instances read only their own
+        /// sub-section and never inherit values from the default section.
+        /// </summary>
+        /// <returns>The instance builder for chaining.</returns>
+        public HeadlessCacheInstanceBuilder UseInMemory()
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(InMemoryCacheOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+            {
+                services.Configure<InMemoryCacheOptions, InMemoryCacheOptionsValidator>(sectionPath, name);
+                SetupInMemoryCache.AddNamedCacheCore(services, name);
+            });
+
+            return instance;
+        }
+
         /// <summary>
         /// Uses the in-memory cache for this named instance, resolvable as a keyed <see cref="ICache"/>
         /// service or through <see cref="ICacheProvider"/>. Named instances never touch the default

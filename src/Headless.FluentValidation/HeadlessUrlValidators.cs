@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using FluentValidation.Results;
-using Headless.FluentValidation.Resources;
+using Headless.FluentValidation;
 using Headless.Primitives;
 
 namespace FluentValidation;
@@ -21,7 +20,7 @@ public static class HeadlessUrlValidators
         public IRuleBuilderOptions<T, string> Url()
         {
             return rule.Must(maybeUrl => maybeUrl is null || Uri.TryCreate(maybeUrl, UriKind.Absolute, out _))
-                .WithErrorDescriptor(FluentValidatorErrorDescriber.Urls.InvalidUrl);
+                .WithErrorDescriptor(() => FluentValidatorErrors.InvalidUrl());
         }
 
         /// <summary>
@@ -31,11 +30,9 @@ public static class HeadlessUrlValidators
         /// <returns>The rule builder options for chaining.</returns>
         public IRuleBuilderOptions<T, string> HttpUrl()
         {
-            return _SchemeUrl(
-                rule,
-                scheme =>
-                    string.Equals(scheme, Uri.UriSchemeHttp, StringComparison.Ordinal)
-                    || string.Equals(scheme, Uri.UriSchemeHttps, StringComparison.Ordinal)
+            return _SchemeUrl(rule, scheme =>
+                string.Equals(scheme, Uri.UriSchemeHttp, StringComparison.Ordinal)
+                || string.Equals(scheme, Uri.UriSchemeHttps, StringComparison.Ordinal)
             );
         }
 
@@ -73,7 +70,7 @@ public static class HeadlessUrlValidators
                         )
                     )
                 )
-                .WithErrorDescriptor(FluentValidatorErrorDescriber.Urls.InvalidUrl);
+                .WithErrorDescriptor(() => FluentValidatorErrors.InvalidUrl());
         }
 
         /// <summary>
@@ -130,11 +127,7 @@ public static class HeadlessUrlValidators
                     // Surrounding whitespace parses (Uri.TryCreate trims) but never matches a real Origin header.
                     if (maybeOrigin.AsSpan().Trim().Length != maybeOrigin.Length)
                     {
-                        _BuildOriginFailure(
-                            context,
-                            maybeOrigin,
-                            FluentValidatorErrorDescriber.Urls.InvalidOriginFormat()
-                        );
+                        _BuildOriginFailure(context, maybeOrigin, FluentValidatorErrors.InvalidOriginFormat());
 
                         return;
                     }
@@ -146,11 +139,7 @@ public static class HeadlessUrlValidators
 
                     if (!Uri.TryCreate(maybeOrigin, UriKind.Absolute, out var uri))
                     {
-                        _BuildOriginFailure(
-                            context,
-                            maybeOrigin,
-                            FluentValidatorErrorDescriber.Urls.InvalidOriginFormat()
-                        );
+                        _BuildOriginFailure(context, maybeOrigin, FluentValidatorErrors.InvalidOriginFormat());
 
                         return;
                     }
@@ -163,7 +152,7 @@ public static class HeadlessUrlValidators
                         _BuildOriginFailure(
                             context,
                             maybeOrigin,
-                            FluentValidatorErrorDescriber.Urls.InvalidOriginScheme(),
+                            FluentValidatorErrors.InvalidOriginScheme(),
                             uri.Scheme
                         );
 
@@ -173,11 +162,7 @@ public static class HeadlessUrlValidators
                     // A serialized origin (RFC 6454) is scheme://host[:port] only; userinfo is never part of it.
                     if (!string.IsNullOrEmpty(uri.UserInfo))
                     {
-                        _BuildOriginFailure(
-                            context,
-                            maybeOrigin,
-                            FluentValidatorErrorDescriber.Urls.InvalidOriginFormat()
-                        );
+                        _BuildOriginFailure(context, maybeOrigin, FluentValidatorErrors.InvalidOriginFormat());
 
                         return;
                     }
@@ -188,22 +173,14 @@ public static class HeadlessUrlValidators
                         || !string.IsNullOrEmpty(uri.Fragment)
                     )
                     {
-                        _BuildOriginFailure(
-                            context,
-                            maybeOrigin,
-                            FluentValidatorErrorDescriber.Urls.InvalidOriginNotRootPath()
-                        );
+                        _BuildOriginFailure(context, maybeOrigin, FluentValidatorErrors.InvalidOriginPath());
 
                         return;
                     }
 
                     if (maybeOrigin.EndsWith('/', StringComparison.Ordinal))
                     {
-                        _BuildOriginFailure(
-                            context,
-                            maybeOrigin,
-                            FluentValidatorErrorDescriber.Urls.InvalidOriginTrailingSlash()
-                        );
+                        _BuildOriginFailure(context, maybeOrigin, FluentValidatorErrors.InvalidOriginTrailingSlash());
                     }
                 }
             );
@@ -221,7 +198,7 @@ public static class HeadlessUrlValidators
                 maybeUrl is null
                 || (Uri.TryCreate(maybeUrl, UriKind.Absolute, out var uri) && schemeMatches(uri.Scheme))
             )
-            .WithErrorDescriptor(FluentValidatorErrorDescriber.Urls.InvalidUrl);
+            .WithErrorDescriptor(() => FluentValidatorErrors.InvalidUrl());
     }
 
     private static void _BuildOriginFailure<TObj>(
@@ -237,18 +214,20 @@ public static class HeadlessUrlValidators
         // rather than leaving literal "{PropertyValue}"/"{Scheme}" tokens in the rendered message.
         var message = description.Replace("{PropertyValue}", origin, StringComparison.Ordinal);
 
+        // The scheme goes to the 422 as a param. The origin stays out: a 422 never echoes the caller's submitted value.
+        var parameters = new Dictionary<string, object?>(
+            descriptor.Params ?? new Dictionary<string, object?>(),
+            StringComparer.OrdinalIgnoreCase
+        );
+
         if (scheme is not null)
         {
             message = message.Replace("{Scheme}", scheme, StringComparison.Ordinal);
+            parameters["Scheme"] = scheme;
         }
 
         context.AddFailure(
-            new ValidationFailure(context.PropertyPath, message)
-            {
-                AttemptedValue = origin,
-                ErrorCode = code,
-                Severity = severity.ToSeverity(),
-            }
+            new ErrorDescriptor(code, message, parameters, severity).ToValidationFailure(context.PropertyPath, origin)
         );
     }
 }

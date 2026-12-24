@@ -13,46 +13,27 @@ public sealed class MoneyTests
     [Fact]
     public void should_store_amount_and_currency_code()
     {
-        // when
-        var currency = new Money(100.50m, "USD");
+        var money = new Money(100.50m, "USD");
 
-        // then
-        currency.Amount.Should().Be(100.50m);
-        currency.CurrencyCode.Should().Be("USD");
+        money.Amount.Should().Be(100.50m);
+        money.CurrencyCode.Should().Be("USD");
+    }
+
+    [Theory]
+    [InlineData(null, typeof(ArgumentNullException))]
+    [InlineData("   ", typeof(ArgumentException))]
+    public void should_throw_when_currency_code_is_null_or_whitespace(string? currencyCode, Type expectedException)
+    {
+        var action = () => new Money(100m, currencyCode!);
+
+        action.Should().Throw<Exception>().Which.Should().BeOfType(expectedException);
     }
 
     [Fact]
-    public void should_throw_when_currency_code_is_null()
+    public void should_provide_zero_static_instances()
     {
-        // when
-        var action = () => new Money(100m, null!);
-
-        // then
-        action.Should().Throw<ArgumentNullException>();
-    }
-
-    [Fact]
-    public void should_throw_when_currency_code_is_whitespace()
-    {
-        // when
-        var action = () => new Money(100m, "   ");
-
-        // then
-        action.Should().Throw<ArgumentException>();
-    }
-
-    [Fact]
-    public void should_have_zero_egp_static_instance()
-    {
-        // then
         Money.ZeroEgp.Amount.Should().Be(0m);
         Money.ZeroEgp.CurrencyCode.Should().Be("EGP");
-    }
-
-    [Fact]
-    public void should_have_zero_usd_static_instance()
-    {
-        // then
         Money.ZeroUsd.Amount.Should().Be(0m);
         Money.ZeroUsd.CurrencyCode.Should().Be("USD");
     }
@@ -61,222 +42,115 @@ public sealed class MoneyTests
 
     #region Equality
 
-    [Fact]
-    public void should_return_true_for_same_amount_and_code_when_equals()
+    public static readonly TheoryData<decimal, string, decimal, string, bool> EqualityData = new()
     {
-        // given
-        var currency1 = new Money(100m, "USD");
-        var currency2 = new Money(100m, "USD");
+        { 100m, "USD", 100m, "USD", true },
+        { 100m, "USD", 200m, "USD", false },
+        { 100m, "USD", 100m, "EUR", false },
+    };
 
-        // then
-        currency1.Equals(currency2).Should().BeTrue();
-        (currency1 == currency2).Should().BeTrue();
-        (currency1 != currency2).Should().BeFalse();
+    [Theory]
+    [MemberData(nameof(EqualityData))]
+    public void should_evaluate_equality_and_hash_code(
+        decimal leftAmount,
+        string leftCode,
+        decimal rightAmount,
+        string rightCode,
+        bool expectedEqual
+    )
+    {
+        var left = new Money(leftAmount, leftCode);
+        var right = new Money(rightAmount, rightCode);
+
+        left.Equals(right).Should().Be(expectedEqual);
+        (left == right).Should().Be(expectedEqual);
+        (left != right).Should().Be(!expectedEqual);
+
+        if (expectedEqual)
+        {
+            left.GetHashCode().Should().Be(right.GetHashCode());
+        }
     }
 
-    [Fact]
-    public void should_return_false_for_different_amounts_when_equals()
+    [Theory]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, false, true)]
+    public void should_handle_null_operands_in_equality(bool leftHasValue, bool rightHasValue, bool expectedEqual)
     {
-        // given
-        var currency1 = new Money(100m, "USD");
-        var currency2 = new Money(200m, "USD");
+        var left = leftHasValue ? new Money(100m, "USD") : null;
+        var right = rightHasValue ? new Money(100m, "USD") : null;
 
-        // then
-        currency1.Equals(currency2).Should().BeFalse();
-        (currency1 == currency2).Should().BeFalse();
-        (currency1 != currency2).Should().BeTrue();
-    }
+        (left == right).Should().Be(expectedEqual);
+        (left != right).Should().Be(!expectedEqual);
 
-    [Fact]
-    public void should_return_false_for_different_codes_when_equals()
-    {
-        // given
-        var currency1 = new Money(100m, "USD");
-        var currency2 = new Money(100m, "EUR");
-
-        // then
-        currency1.Equals(currency2).Should().BeFalse();
-    }
-
-    [Fact]
-    public void should_return_false_for_null_when_equals()
-    {
-        // given
-        var currency = new Money(100m, "USD");
-
-        // then
-        currency.Equals(null).Should().BeFalse();
-    }
-
-    [Fact]
-    public void should_handle_null_left_when_equality_operator()
-    {
-        // given
-        Money? left = null;
-        var right = new Money(100m, "USD");
-
-        // then
-        (left == right)
-            .Should()
-            .BeFalse();
-        (left != right).Should().BeTrue();
-    }
-
-    [Fact]
-    public void should_handle_null_right_when_equality_operator()
-    {
-        // given
-        var left = new Money(100m, "USD");
-        Money? right = null;
-
-        // then
-        (left == right)
-            .Should()
-            .BeFalse();
-        (left != right).Should().BeTrue();
-    }
-
-    [Fact]
-    public void should_handle_both_null_when_equality_operator()
-    {
-        // given
-        Money? left = null;
-        Money? right = null;
-
-        // then
-        (left == right)
-            .Should()
-            .BeTrue();
-        (left != right).Should().BeFalse();
-    }
-
-    [Fact]
-    public void should_be_equal_for_equal_currencies_when_get_hash_code()
-    {
-        // given
-        var currency1 = new Money(100m, "USD");
-        var currency2 = new Money(100m, "USD");
-
-        // then
-        currency1.GetHashCode().Should().Be(currency2.GetHashCode());
+        if (left is not null && right is null)
+        {
+            left.Equals(null).Should().BeFalse();
+        }
     }
 
     #endregion
 
     #region Comparison
 
-    [Fact]
-    public void should_return_zero_for_equal_amounts_when_compare_to()
+    public static readonly TheoryData<decimal, string, decimal?, string?, int> CompareToData = new()
     {
-        // given
-        var currency1 = new Money(100m, "USD");
-        var currency2 = new Money(100m, "USD");
+        { 100m, "USD", 100m, "USD", 0 },
+        { 200m, "USD", 100m, "USD", 1 },
+        { 100m, "USD", 200m, "USD", -1 },
+        { 100m, "USD", null, null, 1 },
+        // Total ordering across currencies: EUR sorts before USD ordinally, regardless of amount.
+        { 1000m, "EUR", 1m, "USD", -1 },
+        { 1m, "USD", 1000m, "EUR", 1 },
+    };
 
-        // then
-        currency1.CompareTo(currency2).Should().Be(0);
-    }
-
-    [Fact]
-    public void should_return_positive_for_greater_amount_when_compare_to()
+    [Theory]
+    [MemberData(nameof(CompareToData))]
+    public void should_compare_money_values(
+        decimal leftAmount,
+        string leftCode,
+        decimal? rightAmount,
+        string? rightCode,
+        int expectedSign
+    )
     {
-        // given
-        var currency1 = new Money(200m, "USD");
-        var currency2 = new Money(100m, "USD");
+        var left = new Money(leftAmount, leftCode);
+        var right = rightAmount.HasValue ? new Money(rightAmount.Value, rightCode!) : null;
 
-        // then
-        currency1.CompareTo(currency2).Should().BePositive();
-    }
-
-    [Fact]
-    public void should_return_negative_for_lesser_amount_when_compare_to()
-    {
-        // given
-        var currency1 = new Money(100m, "USD");
-        var currency2 = new Money(200m, "USD");
-
-        // then
-        currency1.CompareTo(currency2).Should().BeNegative();
-    }
-
-    [Fact]
-    public void should_return_positive_for_null_when_compare_to()
-    {
-        // given
-        var currency = new Money(100m, "USD");
-
-        // then
-        currency.CompareTo(null).Should().BePositive();
-    }
-
-    [Fact]
-    public void should_order_by_code_then_amount_across_currencies_when_compare_to()
-    {
-        // given - EUR sorts before USD ordinally, regardless of amount
-        var eur = new Money(1000m, "EUR");
-        var usd = new Money(1m, "USD");
-
-        // then - total ordering: code first, so it never throws on a code mismatch
-        eur.CompareTo(usd).Should().BeNegative();
-        usd.CompareTo(eur).Should().BePositive();
-    }
-
-    [Fact]
-    public void should_order_by_amount_within_same_code_when_compare_to()
-    {
-        // given
-        var small = new Money(100m, "USD");
-        var large = new Money(200m, "USD");
-
-        // then
-        small.CompareTo(large).Should().BeNegative();
+        Math.Sign(left.CompareTo(right)).Should().Be(expectedSign);
     }
 
     [Fact]
     public void should_not_throw_for_mixed_currency_codes_when_sort()
     {
-        // given - the old behavior threw from List.Sort on a code mismatch
+        // Total ordering keeps Sort safe; result is grouped by code then ascending amount.
         var list = new List<Money> { new(5m, "USD"), new(10m, "EUR"), new(1m, "USD"), new(2m, "EUR") };
 
-        // when
         var sort = () => list.Sort();
 
-        // then - total ordering keeps Sort safe; result is grouped by code then ascending amount
         sort.Should().NotThrow();
-        list.Select(c => c.ToString()).Should().ContainInOrder("2EUR", "10EUR", "1USD", "5USD");
+        list.Select(static c => c.ToString()).Should().ContainInOrder("2EUR", "10EUR", "1USD", "5USD");
     }
 
     [Fact]
-    public void should_compare_amounts_when_compare_to_decimal()
+    public void should_compare_amounts_when_compare_to_decimal_or_boxed_decimal()
     {
-        // given
-        var currency = new Money(100m, "USD");
+        var money = new Money(100m, "USD");
 
-        // then
-        currency.CompareTo(50m).Should().BePositive();
-        currency.CompareTo(100m).Should().Be(0);
-        currency.CompareTo(150m).Should().BeNegative();
-    }
-
-    [Fact]
-    public void should_handle_decimal_when_compare_to_object()
-    {
-        // given
-        var currency = new Money(100m, "USD");
-
-        // then
-        currency.CompareTo((object)50m).Should().BePositive();
+        money.CompareTo(50m).Should().BePositive();
+        money.CompareTo(100m).Should().Be(0);
+        money.CompareTo(150m).Should().BeNegative();
+        money.CompareTo((object)50m).Should().BePositive();
     }
 
     [Fact]
     public void should_throw_for_invalid_type_when_compare_to_object()
     {
-        // given
-        var currency = new Money(100m, "USD");
+        var money = new Money(100m, "USD");
 
-        // when
-        var action = () => currency.CompareTo("invalid");
+        var action = () => money.CompareTo("invalid");
 
-        // then
         action.Should().Throw<ArgumentException>();
     }
 
@@ -284,265 +158,149 @@ public sealed class MoneyTests
 
     #region Comparison Operators
 
-    [Fact]
-    public void should_compare_currencies_when_greater_than_operator()
+    public static readonly TheoryData<decimal, decimal, bool, bool, bool, bool> ComparisonOperatorData = new()
     {
-        // given
-        var currency1 = new Money(200m, "USD");
-        var currency2 = new Money(100m, "USD");
+        { 200m, 100m, true, false, true, false },
+        { 100m, 200m, false, true, false, true },
+        { 200m, 200m, false, false, true, true },
+    };
 
-        // then
-        (currency1 > currency2)
-            .Should()
-            .BeTrue();
-        (currency2 > currency1).Should().BeFalse();
-    }
-
-    [Fact]
-    public void should_compare_currencies_when_less_than_operator()
+    [Theory]
+    [MemberData(nameof(ComparisonOperatorData))]
+    public void should_evaluate_money_comparison_operators(
+        decimal leftAmount,
+        decimal rightAmount,
+        bool expectedGreater,
+        bool expectedLess,
+        bool expectedGreaterOrEqual,
+        bool expectedLessOrEqual
+    )
     {
-        // given
-        var currency1 = new Money(100m, "USD");
-        var currency2 = new Money(200m, "USD");
+        var left = new Money(leftAmount, "USD");
+        var right = new Money(rightAmount, "USD");
 
-        // then
-        (currency1 < currency2)
-            .Should()
-            .BeTrue();
-        (currency2 < currency1).Should().BeFalse();
-    }
-
-    [Fact]
-    public void should_compare_currencies_when_greater_than_or_equal_operator()
-    {
-        // given
-        var currency1 = new Money(200m, "USD");
-        var currency2 = new Money(100m, "USD");
-        var currency3 = new Money(200m, "USD");
-
-        // then
-        (currency1 >= currency2)
-            .Should()
-            .BeTrue();
-        (currency1 >= currency3).Should().BeTrue();
-    }
-
-    [Fact]
-    public void should_compare_currencies_when_less_than_or_equal_operator()
-    {
-        // given
-        var currency1 = new Money(100m, "USD");
-        var currency2 = new Money(200m, "USD");
-        var currency3 = new Money(100m, "USD");
-
-        // then
-        (currency1 <= currency2)
-            .Should()
-            .BeTrue();
-        (currency1 <= currency3).Should().BeTrue();
+        (left > right).Should().Be(expectedGreater);
+        (left < right).Should().Be(expectedLess);
+        (left >= right).Should().Be(expectedGreaterOrEqual);
+        (left <= right).Should().Be(expectedLessOrEqual);
     }
 
     [Fact]
     public void should_work_when_decimal_comparison_operators()
     {
-        // given
-        var currency = new Money(100m, "USD");
+        var money = new Money(100m, "USD");
 
-        // then
-        (currency > 50m)
-            .Should()
-            .BeTrue();
-        (currency < 150m).Should().BeTrue();
-        (currency >= 100m).Should().BeTrue();
-        (currency <= 100m).Should().BeTrue();
-        (50m < currency).Should().BeTrue();
-        (150m > currency).Should().BeTrue();
-        (100m >= currency).Should().BeTrue();
-        (100m <= currency).Should().BeTrue();
+        (money > 50m).Should().BeTrue();
+        (money < 150m).Should().BeTrue();
+        (money >= 100m).Should().BeTrue();
+        (money <= 100m).Should().BeTrue();
+        (50m < money).Should().BeTrue();
+        (150m > money).Should().BeTrue();
+        (100m >= money).Should().BeTrue();
+        (100m <= money).Should().BeTrue();
     }
 
     #endregion
 
     #region Math Operators
 
-    [Fact]
-    public void should_add_amounts_when_addition_operator()
+    public static readonly TheoryData<string, decimal, decimal, decimal> AddSubtractData = new()
     {
-        // given
-        var currency1 = new Money(100m, "USD");
-        var currency2 = new Money(50m, "USD");
+        { "+", 100m, 50m, 150m },
+        { "add", 100m, 50m, 150m },
+        { "-", 100m, 30m, 70m },
+        { "subtract", 100m, 30m, 70m },
+    };
 
-        // when
-        var result = currency1 + currency2;
+    [Theory]
+    [MemberData(nameof(AddSubtractData))]
+    public void should_add_and_subtract_same_currency_amounts(
+        string op,
+        decimal leftAmount,
+        decimal rightAmount,
+        decimal expectedAmount
+    )
+    {
+        var left = new Money(leftAmount, "USD");
+        var right = new Money(rightAmount, "USD");
 
-        // then
-        result.Amount.Should().Be(150m);
+        var result = op switch
+        {
+            "+" => left + right,
+            "add" => Money.Add(left, right),
+            "-" => left - right,
+            "subtract" => Money.Subtract(left, right),
+            _ => throw new ArgumentOutOfRangeException(nameof(op), op, null),
+        };
+
+        result.Amount.Should().Be(expectedAmount);
         result.CurrencyCode.Should().Be("USD");
     }
 
-    [Fact]
-    public void should_throw_for_different_currencies_when_addition()
+    [Theory]
+    [InlineData("+")]
+    [InlineData("-")]
+    public void should_throw_for_different_currencies_when_adding_or_subtracting(string op)
     {
-        // given
-        var currency1 = new Money(100m, "USD");
-        var currency2 = new Money(50m, "EUR");
+        var usd = new Money(100m, "USD");
+        var eur = new Money(50m, "EUR");
 
-        // when
-        var action = () => currency1 + currency2;
+        Func<Money> action = op switch
+        {
+            "+" => () => usd + eur,
+            "-" => () => usd - eur,
+            _ => throw new ArgumentOutOfRangeException(nameof(op), op, null),
+        };
 
-        // then
         action.Should().Throw<InvalidOperationException>().WithMessage("*different currency codes*");
     }
 
-    [Fact]
-    public void should_add_amounts_when_add_method()
+    public static readonly TheoryData<string, decimal, decimal, MidpointRounding?, decimal> ScaleData = new()
     {
-        // given
-        var currency1 = new Money(100m, "USD");
-        var currency2 = new Money(50m, "USD");
+        { "*", 10m, 5m, null, 50m },
+        // 10.005 * 1 sits at the cent midpoint and rounds to even (10.00).
+        { "multiply", 10.005m, 1m, null, 10.00m },
+        { "multiply", 10.005m, 1m, MidpointRounding.AwayFromZero, 10.01m },
+        { "/", 100m, 4m, null, 25m },
+        // 10 / 3 = 3.3333... rounds to two decimals.
+        { "/", 10m, 3m, null, 3.33m },
+        // 2 / 3 = 0.6666... truncates toward zero at the cent scale.
+        { "divide", 2m, 3m, MidpointRounding.ToZero, 0.66m },
+    };
 
-        // when
-        var result = Money.Add(currency1, currency2);
-
-        // then
-        result.Amount.Should().Be(150m);
-    }
-
-    [Fact]
-    public void should_subtract_amounts_when_subtraction_operator()
+    [Theory]
+    [MemberData(nameof(ScaleData))]
+    public void should_scale_and_round_when_multiplying_or_dividing(
+        string op,
+        decimal amount,
+        decimal factor,
+        MidpointRounding? rounding,
+        decimal expectedAmount
+    )
     {
-        // given
-        var currency1 = new Money(100m, "USD");
-        var currency2 = new Money(30m, "USD");
+        var money = new Money(amount, "USD");
 
-        // when
-        var result = currency1 - currency2;
+        var result = (op, rounding) switch
+        {
+            ("*", null) => money * factor,
+            ("multiply", null) => Money.Multiply(money, factor),
+            ("multiply", { } mode) => Money.Multiply(money, factor, mode),
+            ("/", null) => money / factor,
+            ("divide", { } mode) => Money.Divide(money, factor, mode),
+            _ => throw new ArgumentOutOfRangeException(nameof(op), op, null),
+        };
 
-        // then
-        result.Amount.Should().Be(70m);
+        result.Amount.Should().Be(expectedAmount);
         result.CurrencyCode.Should().Be("USD");
-    }
-
-    [Fact]
-    public void should_throw_for_different_currencies_when_subtraction()
-    {
-        // given
-        var currency1 = new Money(100m, "USD");
-        var currency2 = new Money(50m, "EUR");
-
-        // when
-        var action = () => currency1 - currency2;
-
-        // then
-        action.Should().Throw<InvalidOperationException>().WithMessage("*different currency codes*");
-    }
-
-    [Fact]
-    public void should_subtract_amounts_when_subtract_method()
-    {
-        // given
-        var currency1 = new Money(100m, "USD");
-        var currency2 = new Money(30m, "USD");
-
-        // when
-        var result = Money.Subtract(currency1, currency2);
-
-        // then
-        result.Amount.Should().Be(70m);
-    }
-
-    [Fact]
-    public void should_scale_amount_by_decimal_when_multiplication_operator()
-    {
-        // given
-        var currency = new Money(10m, "USD");
-
-        // when
-        var result = currency * 5m;
-
-        // then
-        result.Amount.Should().Be(50m);
-        result.CurrencyCode.Should().Be("USD");
-    }
-
-    [Fact]
-    public void should_scale_amount_and_round_to_even_when_multiply_method()
-    {
-        // given - 10.005 * 1 sits at the cent midpoint and rounds to even (10.00)
-        var currency = new Money(10.005m, "USD");
-
-        // when
-        var result = Money.Multiply(currency, 1m);
-
-        // then
-        result.Amount.Should().Be(10.00m);
-        result.CurrencyCode.Should().Be("USD");
-    }
-
-    [Fact]
-    public void should_honor_explicit_rounding_mode_when_multiply_method()
-    {
-        // given
-        var currency = new Money(10.005m, "USD");
-
-        // when
-        var result = Money.Multiply(currency, 1m, MidpointRounding.AwayFromZero);
-
-        // then - away-from-zero rounds the cent up
-        result.Amount.Should().Be(10.01m);
-    }
-
-    [Fact]
-    public void should_scale_amount_by_decimal_when_division_operator()
-    {
-        // given
-        var currency = new Money(100m, "USD");
-
-        // when
-        var result = currency / 4m;
-
-        // then
-        result.Amount.Should().Be(25m);
-        result.CurrencyCode.Should().Be("USD");
-    }
-
-    [Fact]
-    public void should_round_sub_cents_to_the_currency_scale_when_division()
-    {
-        // given - 10 / 3 = 3.3333... rounds to two decimals
-        var currency = new Money(10m, "USD");
-
-        // when
-        var result = currency / 3m;
-
-        // then
-        result.Amount.Should().Be(3.33m);
-        result.CurrencyCode.Should().Be("USD");
-    }
-
-    [Fact]
-    public void should_honor_explicit_rounding_mode_when_divide_method()
-    {
-        // given - 2 / 3 = 0.6666...
-        var currency = new Money(2m, "USD");
-
-        // when
-        var result = Money.Divide(currency, 3m, MidpointRounding.ToZero);
-
-        // then - truncates toward zero at the cent scale
-        result.Amount.Should().Be(0.66m);
     }
 
     [Fact]
     public void should_throw_when_division_by_zero()
     {
-        // given
-        var currency = new Money(100m, "USD");
+        var money = new Money(100m, "USD");
 
-        // when
-        var action = () => currency / 0m;
+        var action = () => money / 0m;
 
-        // then
         action.Should().Throw<DivideByZeroException>();
     }
 
@@ -550,109 +308,55 @@ public sealed class MoneyTests
 
     #region Parsing
 
-    [Fact]
-    public void should_parse_amount_and_currency_code_when_try_parse()
+    public static readonly TheoryData<string, decimal, string> ValidTryParseData = new()
     {
-        // when
-        var success = Money.TryParse("100USD", CultureInfo.InvariantCulture, out var result);
+        { "100USD", 100m, "USD" },
+        { "100.5USD", 100.5m, "USD" },
+        { "-100USD", -100m, "USD" },
+        // Trailing letter run "USD" is the code; "1E5" parses as the amount (100000).
+        { "1E5USD", 100_000m, "USD" },
+    };
 
-        // then
+    [Theory]
+    [MemberData(nameof(ValidTryParseData))]
+    public void should_parse_valid_input_when_try_parse(string input, decimal expectedAmount, string expectedCode)
+    {
+        var success = Money.TryParse(input, CultureInfo.InvariantCulture, out var result);
+
         success.Should().BeTrue();
         result.Should().NotBeNull();
-        result!.Amount.Should().Be(100m);
-        result.CurrencyCode.Should().Be("USD");
+        result!.Amount.Should().Be(expectedAmount);
+        result.CurrencyCode.Should().Be(expectedCode);
     }
 
-    [Fact]
-    public void should_parse_decimal_amount_when_try_parse()
+    [Theory]
+    [InlineData("10.5.5USD")]
+    [InlineData("100")]
+    [InlineData("USD")]
+    public void should_return_false_for_invalid_input_when_try_parse(string input)
     {
-        // when
-        var success = Money.TryParse("100.5USD", CultureInfo.InvariantCulture, out var result);
+        var success = Money.TryParse(input, CultureInfo.InvariantCulture, out var result);
 
-        // then
-        success.Should().BeTrue();
-        result!.Amount.Should().Be(100.5m);
-        result.CurrencyCode.Should().Be("USD");
-    }
-
-    [Fact]
-    public void should_parse_negative_amount_when_try_parse()
-    {
-        // when
-        var success = Money.TryParse("-100USD", CultureInfo.InvariantCulture, out var result);
-
-        // then
-        success.Should().BeTrue();
-        result!.Amount.Should().Be(-100m);
-        result.CurrencyCode.Should().Be("USD");
+        success.Should().BeFalse();
+        result.Should().BeNull();
     }
 
     [Fact]
     public void should_round_trip_to_string_output_when_try_parse()
     {
-        // given
         var original = new Money(1234.56m, "EUR");
 
-        // when
         var success = Money.TryParse(original.ToString(), CultureInfo.InvariantCulture, out var parsed);
 
-        // then
         success.Should().BeTrue();
         parsed.Should().Be(original);
     }
 
     [Fact]
-    public void should_scan_code_from_the_end_and_keep_exponent_in_amount_when_try_parse()
-    {
-        // when - the trailing letter run "USD" is the code; the "1E5" prefix parses as the amount (100000)
-        var success = Money.TryParse("1E5USD", CultureInfo.InvariantCulture, out var result);
-
-        // then
-        success.Should().BeTrue();
-        result!.Amount.Should().Be(100_000m);
-        result.CurrencyCode.Should().Be("USD");
-    }
-
-    [Fact]
-    public void should_return_false_for_malformed_amount_when_try_parse()
-    {
-        // when - "10.5.5" is not a valid decimal prefix
-        var success = Money.TryParse("10.5.5USD", CultureInfo.InvariantCulture, out var result);
-
-        // then
-        success.Should().BeFalse();
-        result.Should().BeNull();
-    }
-
-    [Fact]
-    public void should_return_false_when_try_parse_currency_code_is_missing()
-    {
-        // when
-        var success = Money.TryParse("100", CultureInfo.InvariantCulture, out var result);
-
-        // then
-        success.Should().BeFalse();
-        result.Should().BeNull();
-    }
-
-    [Fact]
-    public void should_return_false_when_try_parse_amount_is_missing()
-    {
-        // when
-        var success = Money.TryParse("USD", CultureInfo.InvariantCulture, out var result);
-
-        // then
-        success.Should().BeFalse();
-        result.Should().BeNull();
-    }
-
-    [Fact]
     public void should_return_currency_for_valid_input_when_parse()
     {
-        // when
         var result = Money.Parse("100USD", CultureInfo.InvariantCulture);
 
-        // then
         result.Amount.Should().Be(100m);
         result.CurrencyCode.Should().Be("USD");
     }
@@ -660,22 +364,9 @@ public sealed class MoneyTests
     [Fact]
     public void should_throw_for_input_without_a_currency_code_when_parse()
     {
-        // when
         var action = () => Money.Parse("100", CultureInfo.InvariantCulture);
 
-        // then
         action.Should().Throw<FormatException>();
-    }
-
-    [Fact]
-    public void should_delegate_to_span_when_try_parse_string_overload()
-    {
-        // when
-        var success = Money.TryParse("100USD", CultureInfo.InvariantCulture, out var result);
-
-        // then
-        success.Should().BeTrue();
-        result!.CurrencyCode.Should().Be("USD");
     }
 
     #endregion
@@ -685,26 +376,18 @@ public sealed class MoneyTests
     [Fact]
     public void should_format_amount_and_code_when_to_string()
     {
-        // given
-        var currency = new Money(100.5m, "USD");
+        var money = new Money(100.5m, "USD");
 
-        // when
-        var result = currency.ToString();
-
-        // then
-        result.Should().Be("100.5USD");
+        money.ToString().Should().Be("100.5USD");
     }
 
     [Fact]
     public void should_use_provider_when_to_string_with_format_provider()
     {
-        // given
-        var currency = new Money(1000.5m, "USD");
+        var money = new Money(1000.5m, "USD");
 
-        // when
-        var result = currency.ToString(null, CultureInfo.InvariantCulture);
+        var result = money.ToString(null, CultureInfo.InvariantCulture);
 
-        // then
         result.Should().Contain("1000.5");
         result.Should().Contain("USD");
     }
@@ -712,14 +395,11 @@ public sealed class MoneyTests
     [Fact]
     public void should_write_to_destination_when_try_format_span()
     {
-        // given
-        var currency = new Money(100m, "USD");
+        var money = new Money(100m, "USD");
         Span<char> destination = stackalloc char[20];
 
-        // when
-        var success = currency.TryFormat(destination, out var charsWritten, default, CultureInfo.InvariantCulture);
+        var success = money.TryFormat(destination, out var charsWritten, default, CultureInfo.InvariantCulture);
 
-        // then
         success.Should().BeTrue();
         charsWritten.Should().BePositive();
         destination[..charsWritten].ToString().Should().Be("100USD");
@@ -728,14 +408,11 @@ public sealed class MoneyTests
     [Fact]
     public void should_write_to_destination_when_try_format_utf8_span()
     {
-        // given
-        var currency = new Money(100m, "USD");
+        var money = new Money(100m, "USD");
         Span<byte> destination = stackalloc byte[20];
 
-        // when
-        var success = currency.TryFormat(destination, out var bytesWritten, default, CultureInfo.InvariantCulture);
+        var success = money.TryFormat(destination, out var bytesWritten, default, CultureInfo.InvariantCulture);
 
-        // then
         success.Should().BeTrue();
         bytesWritten.Should().BePositive();
     }

@@ -100,7 +100,8 @@ internal sealed class RuntimeConsumerRegistry(
     IOptions<MessagingOptions> options,
     IConsumerRegistry consumerRegistry,
     ILogger<RuntimeConsumerRegistry> logger,
-    IMessageCapabilityGate? capabilityGate = null
+    IMessageCapabilityGate? capabilityGate = null,
+    ConsumerRegistry? hostRegistry = null
 ) : IRuntimeConsumerRegistry
 {
     private readonly Lock _lock = new();
@@ -131,11 +132,15 @@ internal sealed class RuntimeConsumerRegistry(
         Argument.IsNotNull(handler);
 
         const MessageLane lane = MessageLane.Bus;
+        var lanePolicy = hostRegistry?.LanePolicy ?? MessageLanePolicy.Empty;
+        lanePolicy.EnsureTypeAllowed(typeof(TMessage), lane, "subscribe to");
+
         var everyInstance = options?.EveryInstance ?? false;
 
         var method = handler.Method;
         var handlerId = _ResolveHandlerId(method, typeof(TMessage), options?.HandlerId);
         var messageName = _ResolveMessageName(typeof(TMessage), lane, options?.MessageName);
+        lanePolicy.EnsureMessageNameAllowed(messageName, lane, "subscribe to");
         var identity = string.IsNullOrWhiteSpace(options?.Identity)
             ? MessagingConventions.NormalizeSegment(handlerId)
             : options.Identity;

@@ -35,8 +35,8 @@ public sealed partial class HeadlessDashboardSetupBuilder
     );
 
     private readonly List<Action<DashboardContentSecurityPolicy>> _contentSecurityPolicyActions = [];
-    private readonly List<Action<ContributionOverrides>> _contributionActions = [];
-    private readonly List<IConfiguration> _contributionSections = [];
+    private readonly List<Action<ContributionOverrides, IServiceProvider>> _contributionConfigurators = [];
+    private readonly List<Action<DashboardForwardingOptions, IServiceProvider>> _forwardingConfigurators = [];
     private string _basePath = HeadlessDashboardOptions.DefaultBasePath;
     private string? _traceLinkTemplate;
 
@@ -201,6 +201,25 @@ public sealed partial class HeadlessDashboardSetupBuilder
         return this;
     }
 
+    /// <summary>
+    /// Binds contribution overrides from the <see cref="ContributionOverrides.SectionPath"/>
+    /// (<c>Headless:Dashboard:Contributions</c>) configuration section, with the keys <c>Disable</c> and <c>Order</c>.
+    /// Adds to any overrides set in code.
+    /// </summary>
+    /// <returns>The same builder for chaining.</returns>
+    public HeadlessDashboardSetupBuilder Contributions()
+    {
+        _contributionConfigurators.Add(
+            static (overrides, serviceProvider) =>
+                serviceProvider
+                    .GetRequiredService<IConfiguration>()
+                    .GetSection(ContributionOverrides.SectionPath)
+                    .Bind(overrides)
+        );
+
+        return this;
+    }
+
     /// <summary>Disables or reorders module contributions by id.</summary>
     /// <param name="configure">Sets the overrides, such as <c>c =&gt; c.Disable("messaging.nav.gateway")</c>.</param>
     /// <returns>The same builder for chaining.</returns>
@@ -209,7 +228,7 @@ public sealed partial class HeadlessDashboardSetupBuilder
     {
         Argument.IsNotNull(configure);
 
-        _contributionActions.Add(configure);
+        _contributionConfigurators.Add((overrides, _) => configure(overrides));
 
         return this;
     }
@@ -225,7 +244,56 @@ public sealed partial class HeadlessDashboardSetupBuilder
     {
         Argument.IsNotNull(configuration);
 
-        _contributionSections.Add(configuration);
+        _contributionConfigurators.Add((overrides, _) => configuration.Bind(overrides));
+
+        return this;
+    }
+
+    /// <summary>
+    /// Binds node-to-node forwarding settings from the <see cref="DashboardForwardingOptions.SectionPath"/>
+    /// (<c>Headless:Dashboard:Forwarding</c>) configuration section.
+    /// </summary>
+    /// <returns>The same builder for chaining.</returns>
+    public HeadlessDashboardSetupBuilder ConfigureForwarding()
+    {
+        Services.TrackOptionsConfigurationSection<HeadlessDashboardOptions>("Headless:Dashboard");
+        _forwardingConfigurators.Add(
+            static (forwarding, serviceProvider) =>
+                serviceProvider
+                    .GetRequiredService<IConfiguration>()
+                    .GetSection(DashboardForwardingOptions.SectionPath)
+                    .Bind(forwarding)
+        );
+
+        return this;
+    }
+
+    /// <summary>
+    /// Configures how this node calls other discovered nodes and admits their forwarded calls.
+    /// </summary>
+    /// <param name="configure">Sets the forwarding key or policy, clock skew, access ceiling, and response limit.</param>
+    /// <returns>The same builder for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
+    public HeadlessDashboardSetupBuilder ConfigureForwarding(Action<DashboardForwardingOptions> configure)
+    {
+        Argument.IsNotNull(configure);
+
+        _forwardingConfigurators.Add((forwarding, _) => configure(forwarding));
+
+        return this;
+    }
+
+    /// <summary>
+    /// Binds node-to-node forwarding settings from configuration, usually the <c>Headless:Dashboard:Forwarding</c> section.
+    /// </summary>
+    /// <param name="configuration">The configuration section.</param>
+    /// <returns>The same builder for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configuration"/> is <see langword="null"/>.</exception>
+    public HeadlessDashboardSetupBuilder ConfigureForwarding(IConfiguration configuration)
+    {
+        Argument.IsNotNull(configuration);
+
+        _forwardingConfigurators.Add((forwarding, _) => configuration.Bind(forwarding));
 
         return this;
     }
@@ -308,7 +376,7 @@ public sealed partial class HeadlessDashboardSetupBuilder
         }
     }
 
-    internal void ApplyTo(HeadlessDashboardOptions options)
+    internal void ApplyTo(HeadlessDashboardOptions options, IServiceProvider serviceProvider)
     {
         options.AuthMode = Auth.Mode;
         options.BasePath = _basePath;
@@ -319,17 +387,21 @@ public sealed partial class HeadlessDashboardSetupBuilder
             configure(options.ContentSecurityPolicy);
         }
 
-        foreach (var section in _contributionSections)
+        foreach (var configure in _contributionConfigurators)
         {
-            section.Bind(options.Contributions);
+            configure(options.Contributions, serviceProvider);
         }
 
-        foreach (var configure in _contributionActions)
+        foreach (var configure in _forwardingConfigurators)
         {
-            configure(options.Contributions);
+            configure(options.Forwarding, serviceProvider);
         }
     }
 
-    [GeneratedRegex("^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$", RegexOptions.None, matchTimeoutMilliseconds: 100)]
+    [GeneratedRegex(
+        "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$",
+        RegexOptions.None,
+        matchTimeoutMilliseconds: RegexPatterns.MatchTimeoutMilliseconds
+    )]
     private static partial Regex _ModuleIdRegex { get; }
 }

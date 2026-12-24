@@ -27,6 +27,24 @@ public static class SetupTusS3
     extension(HeadlessTusSetupBuilder setup)
     {
         /// <summary>
+        /// Uses <see cref="TusS3Store"/> as the host's tus store, binding <see cref="TusS3StoreOptions"/> from the
+        /// <see cref="TusS3StoreOptions.SectionPath"/> (<c>Headless:Tus:S3</c>) configuration section and validating
+        /// it at startup.
+        /// </summary>
+        /// <returns>The builder for chaining.</returns>
+        /// <remarks><inheritdoc cref="UseS3(HeadlessTusSetupBuilder, IConfiguration)" path="/remarks"/></remarks>
+        public HeadlessTusSetupBuilder UseS3()
+        {
+            setup.RegisterStore<TusS3Store>(static services =>
+            {
+                services.Configure<TusS3StoreOptions, TusS3StoreOptionsValidator>(TusS3StoreOptions.SectionPath);
+                AddStoreCore(services, static provider => provider.GetRequiredService<IAmazonS3>());
+            });
+
+            return setup;
+        }
+
+        /// <summary>
         /// Uses <see cref="TusS3Store"/> as the host's tus store, with options bound from
         /// <paramref name="configuration"/> and validated at startup.
         /// </summary>
@@ -48,7 +66,7 @@ public static class SetupTusS3
             setup.RegisterStore<TusS3Store>(services =>
             {
                 services.Configure<TusS3StoreOptions, TusS3StoreOptionsValidator>(configuration);
-                _AddStoreCore(services);
+                AddStoreCore(services, static provider => provider.GetRequiredService<IAmazonS3>());
             });
 
             return setup;
@@ -64,7 +82,7 @@ public static class SetupTusS3
             setup.RegisterStore<TusS3Store>(services =>
             {
                 services.Configure<TusS3StoreOptions, TusS3StoreOptionsValidator>(setupAction);
-                _AddStoreCore(services);
+                AddStoreCore(services, static provider => provider.GetRequiredService<IAmazonS3>());
             });
 
             return setup;
@@ -80,14 +98,14 @@ public static class SetupTusS3
             setup.RegisterStore<TusS3Store>(services =>
             {
                 services.Configure<TusS3StoreOptions, TusS3StoreOptionsValidator>(setupAction);
-                _AddStoreCore(services);
+                AddStoreCore(services, static provider => provider.GetRequiredService<IAmazonS3>());
             });
 
             return setup;
         }
     }
 
-    private static void _AddStoreCore(IServiceCollection services)
+    internal static void AddStoreCore(IServiceCollection services, Func<IServiceProvider, IAmazonS3> resolveS3)
     {
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<ITusS3ObjectHeadersProvider, DefaultTusS3ObjectHeadersProvider>();
@@ -95,7 +113,7 @@ public static class SetupTusS3
         services.AddHttpContextAccessor();
 
         services.AddSingleton(provider => new TusS3Store(
-            provider.GetRequiredService<IAmazonS3>(),
+            resolveS3(provider),
             provider.GetRequiredService<IOptions<TusS3StoreOptions>>().Value,
             // Registered by AddHeadlessTus: the store keeps each tenant's uploads apart once the application's
             // tenancy setup scopes uploads by tenant.
@@ -107,8 +125,8 @@ public static class SetupTusS3
             provider.GetService<IHttpContextAccessor>()
         ));
 
-        services.AddResourceProvisioner(static provider => new TusS3BucketProvisioner(
-            provider.GetRequiredService<IAmazonS3>(),
+        services.AddResourceProvisioner(provider => new TusS3BucketProvisioner(
+            resolveS3(provider),
             provider.GetRequiredService<IOptions<TusS3StoreOptions>>().Value,
             provider.GetService<ILoggerFactory>()
         ));

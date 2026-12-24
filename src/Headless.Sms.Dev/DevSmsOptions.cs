@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Sms.Dev;
 
@@ -10,11 +11,20 @@ namespace Headless.Sms.Dev;
 /// change an instance the options system already constructed.
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class DevSmsOptions
 {
     /// <summary>
+    /// The canonical configuration section path for development SMS options (<c>Headless:Sms:Dev</c>).
+    /// Default registrations bind this section when <c>IConfiguration</c> is registered; named registrations bind
+    /// <c>Headless:Sms:Dev:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Sms:Dev";
+
+    /// <summary>
     /// Gets or sets the file to append a plain-text copy of each message to, or <see langword="null"/> to keep
-    /// messages in the capture store only. The file is created when missing; existing content is preserved.
+    /// messages in the capture store only. The first send creates the file and its parent folders when they are
+    /// missing; existing content is preserved.
     /// </summary>
     public string? FilePath { get; set; }
 

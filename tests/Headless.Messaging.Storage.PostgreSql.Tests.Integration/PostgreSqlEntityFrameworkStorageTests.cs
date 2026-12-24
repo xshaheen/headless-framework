@@ -13,7 +13,8 @@ namespace Tests;
 /// <c>UsePostgreSqlEntityFramework&lt;TContext&gt;()</c>: the data source or connection string EF Core holds for the
 /// context, rather than settings the application passes to messaging.
 /// </summary>
-[Collection<PostgreSqlTestFixture>]
+// Non-generic so that it replaces the collection inherited from the base suite; see the note there.
+[Collection(typeof(PostgreSqlEntityFrameworkStorageCollection))]
 public sealed class PostgreSqlEntityFrameworkStorageTests(PostgreSqlTestFixture fixture)
     : PostgreSqlStorageTests(fixture)
 {

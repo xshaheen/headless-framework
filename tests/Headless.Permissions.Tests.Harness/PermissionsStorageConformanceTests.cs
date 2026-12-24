@@ -8,6 +8,7 @@ using Headless.Hosting.Schema;
 using Headless.MultiTenancy;
 using Headless.Permissions;
 using Headless.Primitives;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
@@ -70,7 +71,15 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
         var definitionRepository = host.Services.GetRequiredService<IPermissionDefinitionRecordRepository>();
         var record = new PermissionGrantRecord(Guid.NewGuid(), "Users.Create", "Role", "admin", isGranted: true);
         var group = new PermissionGroupDefinitionRecord(Guid.NewGuid(), "Users", "Users");
-        var permission = new PermissionDefinitionRecord(Guid.NewGuid(), "Users", "Users.Create", null, "Create users");
+        var permission = new PermissionDefinitionRecord(
+            Guid.NewGuid(),
+            "Users",
+            "Users.Create",
+            null,
+            "Create users",
+            isSecurityCritical: true,
+            dependsOn: """["Users.View","Roles.View"]"""
+        );
 
         await grantRepository.InsertAsync(record, AbortToken);
         await definitionRepository.SaveAsync([group], [], [], [permission], [], [], AbortToken);
@@ -102,7 +111,10 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
         stored.Should().NotBeNull();
         stored!.IsGranted.Should().BeTrue();
         storedGroups.Should().ContainSingle(x => x.Name == "Users");
-        storedPermissions.Should().ContainSingle(x => x.Name == "Users.Create");
+        var storedPermission = storedPermissions.Should().ContainSingle(x => x.Name == "Users.Create").Subject;
+        storedPermission.IsSecurityCritical.Should().BeTrue();
+        storedPermission.DependsOn.Should().Be("""["Users.View","Roles.View"]""");
+        storedPermission.HasSameData(permission).Should().BeTrue();
     }
 
     [Theory]
@@ -186,6 +198,42 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
             .Which.Should()
             .Match<Exception>(x => RelationalFaults.IsUniqueViolation(x));
         (await grantRepository.GetListAsync("Role", "atomic-admin", AbortToken)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_let_every_concurrent_writer_of_a_new_name_succeed()
+    {
+        // given
+        await fixture.DropSchemaAsync(_Schema, AbortToken);
+        using var host = fixture.CreateHost(_Schema);
+        await host.StartAsync(AbortToken);
+        var repository = host.Services.GetRequiredService<IPermissionGrantRepository>();
+        // The store reads definitions only to warm its cache; the storage-only host does not register the definition
+        // manager's dependencies, so the store is built over the host's real repository and cache.
+        var store = new PermissionGrantStore(
+            Substitute.For<IPermissionDefinitionManager>(),
+            repository,
+            new SequentialGuidGenerator(SequentialGuidType.Version7),
+            host.Services.GetRequiredService<ICache<PermissionGrantCacheItem>>(),
+            host.Services.GetRequiredService<ICurrentTenant>(),
+            Options.Create(new PermissionManagementOptions()),
+            NullLogger<PermissionGrantStore>.Instance
+        );
+
+        // when several writers grant the same, not yet stored, names at once
+        var writes = Enumerable
+            .Range(0, 8)
+            .Select(i =>
+                i % 2 == 0
+                    ? store.GrantAsync("Orders.View", "Role", "racing-admin", AbortToken)
+                    : store.GrantAsync(["Orders.View", "Orders.Edit"], "Role", "racing-admin", AbortToken)
+            );
+        await Task.WhenAll(writes);
+
+        // then every write succeeds and exactly one row per name is left
+        var stored = await repository.GetListAsync("Role", "racing-admin", AbortToken);
+        stored.Select(x => x.Name).Should().BeEquivalentTo("Orders.View", "Orders.Edit");
+        stored.Should().OnlyContain(x => x.IsGranted);
     }
 
     [Fact]
@@ -284,10 +332,9 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
     {
         // given
         await fixture.DropSchemaAsync(_Schema, AbortToken);
-        var currentTenant = new TestCurrentTenant("tenant-a");
-        using var host = fixture.CreateHost(
-            _Schema,
-            configureServices: services => services.AddSingleton<ICurrentTenant>(currentTenant)
+        var currentTenant = new TestCurrentTenant { Id = "tenant-a" };
+        using var host = fixture.CreateHost(_Schema, configureServices: services =>
+            services.AddSingleton<ICurrentTenant>(currentTenant)
         );
         await host.StartAsync(AbortToken);
         var grantRepository = host.Services.GetRequiredService<IPermissionGrantRepository>();
@@ -324,10 +371,9 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
     public async Task should_refuse_padded_raw_scope_keys_before_writing_any_enlisted_rows()
     {
         await fixture.DropSchemaAsync(_Schema, AbortToken);
-        var tenant = new TestCurrentTenant("tenant-a");
-        using var host = fixture.CreateHost(
-            _Schema,
-            configureServices: services => services.AddSingleton<ICurrentTenant>(tenant)
+        var tenant = new TestCurrentTenant { Id = "tenant-a" };
+        using var host = fixture.CreateHost(_Schema, configureServices: services =>
+            services.AddSingleton<ICurrentTenant>(tenant)
         );
         await host.StartAsync(AbortToken);
         var repository = host.Services.GetRequiredService<IPermissionGrantRepository>();
@@ -449,21 +495,18 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
     {
         // given — a distinct length per option, so a column wired to the wrong option shows
         await fixture.DropSchemaAsync(_Schema, AbortToken);
-        using var host = fixture.CreateHost(
-            _Schema,
-            options =>
-            {
-                options.PermissionGrantsNameMaxLength = 201;
-                options.PermissionGrantsProviderNameMaxLength = 202;
-                options.PermissionGrantsProviderKeyMaxLength = 203;
-                options.PermissionGrantsTenantIdMaxLength = 204;
-                options.PermissionDefinitionsNameMaxLength = 205;
-                options.PermissionDefinitionsDisplayNameMaxLength = 206;
-                options.PermissionDefinitionsProvidersMaxLength = 207;
-                options.PermissionGroupDefinitionsNameMaxLength = 208;
-                options.PermissionGroupDefinitionsDisplayNameMaxLength = 209;
-            }
-        );
+        using var host = fixture.CreateHost(_Schema, options =>
+        {
+            options.PermissionGrantsNameMaxLength = 201;
+            options.PermissionGrantsProviderNameMaxLength = 202;
+            options.PermissionGrantsProviderKeyMaxLength = 203;
+            options.PermissionGrantsTenantIdMaxLength = 204;
+            options.PermissionDefinitionsNameMaxLength = 205;
+            options.PermissionDefinitionsDisplayNameMaxLength = 206;
+            options.PermissionDefinitionsProvidersMaxLength = 207;
+            options.PermissionGroupDefinitionsNameMaxLength = 208;
+            options.PermissionGroupDefinitionsDisplayNameMaxLength = 209;
+        });
 
         // when
         await host.StartAsync(AbortToken);
@@ -541,9 +584,7 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
         var act = () => repository.InsertAsync(grant, AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<Exception>())
-            .Which.Should()
-            .BeAssignableTo(fixture.ProviderExceptionType);
+        (await act.Should().ThrowAsync<Exception>()).Which.Should().BeAssignableTo(fixture.ProviderExceptionType);
     }
 
     // Keys are lower-cased with underscores removed, so one expectation reads on either naming style.
@@ -552,7 +593,7 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
     {
         // given a role's group read with its version, then one permission prohibited by someone else
         await fixture.DropSchemaAsync(_Schema, AbortToken);
-        var tenant = new TestCurrentTenant("tenant-a");
+        var tenant = new TestCurrentTenant { Id = "tenant-a" };
         using var host = _CreateTenantHost(tenant);
         await host.StartAsync(AbortToken);
         var store = _CreateStore(host, tenant);
@@ -582,7 +623,7 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
     {
         // given
         await fixture.DropSchemaAsync(_Schema, AbortToken);
-        var tenant = new TestCurrentTenant("tenant-a");
+        var tenant = new TestCurrentTenant { Id = "tenant-a" };
         using var host = _CreateTenantHost(tenant);
         await host.StartAsync(AbortToken);
         var store = _CreateStore(host, tenant);
@@ -625,7 +666,7 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
     {
         // given
         await fixture.DropSchemaAsync(_Schema, AbortToken);
-        var tenant = new TestCurrentTenant("tenant-a");
+        var tenant = new TestCurrentTenant { Id = "tenant-a" };
         using var host = _CreateTenantHost(tenant);
         await host.StartAsync(AbortToken);
         var store = _CreateStore(host, tenant);
@@ -641,9 +682,7 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
         }
 
         // then a version read for one tenant never authorizes a save in another
-        new[] { admin.Version, editor.Version, otherTenant.Version }
-            .Should()
-            .OnlyHaveUniqueItems();
+        new[] { admin.Version, editor.Version, otherTenant.Version }.Should().OnlyHaveUniqueItems();
         var crossTenantSave = () =>
             store.SetVersionedAsync(_Grants(("Users.Create", true)), "Role", "admin", otherTenant.Version, AbortToken);
         await crossTenantSave.Should().ThrowExactlyAsync<DBConcurrencyException>();
@@ -655,7 +694,7 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
         // given two forms read the same empty group; each grants a different permission, a pair of writes that touch
         // no common row
         await fixture.DropSchemaAsync(_Schema, AbortToken);
-        var tenant = new TestCurrentTenant("tenant-a");
+        var tenant = new TestCurrentTenant { Id = "tenant-a" };
         using var host = _CreateTenantHost(tenant);
         await host.StartAsync(AbortToken);
         var store = _CreateStore(host, tenant);
@@ -677,7 +716,7 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
     public async Task should_preserve_an_unchanged_version_and_accept_an_absent_set_cleared_version()
     {
         await fixture.DropSchemaAsync(_Schema, AbortToken);
-        var tenant = new TestCurrentTenant("tenant-a");
+        var tenant = new TestCurrentTenant { Id = "tenant-a" };
         using var host = _CreateTenantHost(tenant);
         await host.StartAsync(AbortToken);
         var store = _CreateStore(host, tenant);
@@ -720,9 +759,8 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
 
     private IHost _CreateTenantHost(TestCurrentTenant tenant)
     {
-        return fixture.CreateHost(
-            _Schema,
-            configureServices: services => services.AddSingleton<ICurrentTenant>(tenant)
+        return fixture.CreateHost(_Schema, configureServices: services =>
+            services.AddSingleton<ICurrentTenant>(tenant)
         );
     }
 
@@ -831,31 +869,6 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
                 storage,
                 HeadlessStorageNaming.ForProvider(Database.ProviderName)
             );
-        }
-    }
-
-    private sealed class TestCurrentTenant(string? tenantId) : ICurrentTenant
-    {
-        public bool IsAvailable => Id is not null;
-
-        public string? Id { get; private set; } = tenantId;
-
-        public string? Name => null;
-
-        public IDisposable Change(string? id, string? name = null)
-        {
-            var previousId = Id;
-            Id = id;
-
-            return new RestoreAction(() => Id = previousId);
-        }
-    }
-
-    private sealed class RestoreAction(Action action) : IDisposable
-    {
-        public void Dispose()
-        {
-            action();
         }
     }
 }

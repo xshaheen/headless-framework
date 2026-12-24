@@ -1,0 +1,52 @@
+{
+  "errors": {
+    "auth": {
+      "invalid_token": "الرمز ده مش صالح.",
+      "login_already_linked": "طريقة تسجيل الدخول دي مربوطة بحساب تاني بالفعل. تسجيل الدخول الخارجي ينفع يرتبط بحساب واحد بس.",
+      "invalid_username": "اسم المستخدم \"{userName}\" مش صالح، لازم يكون حروف أو أرقام بس.",
+      "invalid_email": "الإيميل \"{email}\" مش صحيح.",
+      "invalid_role": "اسم الدور \"{role}\" مش صالح.",
+      "duplicate_role_name": "فيه دور اسمه \"{role}\" بالفعل.",
+      "user_already_has_password": "الحساب ده ليه كلمة سر بالفعل.",
+      "lockout_not_enabled": "القفل المؤقت مش مفعّل للمستخدم ده.",
+      "already_in_role": "المستخدم عنده الدور \"{role}\" بالفعل.",
+      "not_in_role": "المستخدم معندوش الدور \"{role}\".",
+      "password_mismatch": "كلمة السر مش صحيحة.",
+      "password_too_short": "كلمة السر لازم تكون {length} حرف على الأقل.",
+      "password_requires_unique_chars": "كلمة السر لازم يكون فيها {uniqueChars} حرف مختلف على الأقل.",
+      "password_requires_non_alphanumeric": "كلمة السر لازم يكون فيها رمز واحد على الأقل غير الحروف والأرقام.",
+      "password_requires_digit": "كلمة السر لازم يكون فيها رقم واحد على الأقل ['0'_'9'].",
+      "password_requires_lower": "كلمة السر لازم يكون فيها حرف إنجليزي صغير واحد على الأقل ['a'_'z'].",
+      "password_requires_upper": "كلمة السر لازم يكون فيها حرف إنجليزي كبير واحد على الأقل ['A'_'Z'].",
+      "email_already_linked": "الإيميل ده مربوط بالحساب ده بالفعل.",
+      "user_locked_out": "عدد المحاولات كتير، فالحساب اتوقف مؤقتًا. جرّب تاني بعد شوية.",
+      "login_requires_confirmation": "مينفعش تسجّل دخول قبل ما الحساب يتأكد.",
+      "login_requires_two_factor": "تسجيل الدخول محتاج تحقق بخطوتين.",
+      "login_failed": "تعذّر تسجيل الدخول. الإيميل أو كلمة السر مش صحيحة.",
+      "user_requires_alternate_login_or_password": "مينفعش تحذف طريقة تسجيل الدخول الخارجية دي، لأن مفيش طريقة دخول تانية للحساب. حدد كلمة سر الأول.",
+      "email_already_confirmed": "الإيميل ده اتأكد قبل كده.",
+      "login_not_found": "حساب تسجيل الدخول ده مش مربوط بأي مستخدم.",
+      "invalid_login_token": "رمز تسجيل الدخول مش صالح.",
+      "remove_password_requires_alternate_login": "علشان تحذف كلمة السر، لازم يكون للحساب طريقة تانية لتسجيل الدخول.",
+      "invalid_login_identifier": "بيانات الدخول دي مش معروفة. لتسجيل الدخول استخدم رقم الموبايل أو الرقم القومي أو الإيميل.",
+      "expired_token": "الرمز ده انتهت صلاحيته.",
+      "request_forget_password_cooldown": "ينفع تطلب استعادة كلمة السر مرة واحدة بس كل {cooldown}. استنى {wait} وجرّب تاني.",
+      "request_forget_password_attempts_exceeded": "وصلت للحد الأقصى من محاولات طلب استعادة كلمة السر. جرّب تاني بعد {period}.",
+      "email_already_linked_to_other_user": "الإيميل {email} مربوط بمستخدم تاني بالفعل.",
+      "request_verify_email_attempts_exceeded": "وصلت للحد الأقصى من المحاولات `{maxAttempts}` لتأكيد الإيميل. جرّب تاني بعد {period}.",
+      "request_verify_email_cooldown": "ينفع تطلب تأكيد الإيميل مرة واحدة بس كل {cooldown}. استنى {wait} وجرّب تاني.",
+      "already_unlocked": "المستخدم ده مش مقفول.",
+      "used_before_password": "مينفعش تستخدم كلمة سر استخدمتها قبل كده."
+    },
+    "user": {
+      "duplicate_username": "اسم المستخدم \"{userName}\" مستخدم قبل كده.",
+      "duplicate_email": "الإيميل \"{email}\" مستخدم قبل كده.",
+      "duplicated_phone_number": "رقم الموبايل ده متسجل قبل كده.",
+      "duplicated_national_id": "الرقم القومي ده متسجل قبل كده.",
+      "phone_number_already_linked_to_other_user": "رقم الموبايل {phoneNumber} مربوط بمستخدم تاني بالفعل.",
+      "already_unblocked": "المستخدم ده مش محظور.",
+      "already_blocked": "المستخدم ده محظور بالفعل.",
+      "phone_number_already_linked": "رقم الموبايل ده مربوط بالمستخدم ده بالفعل."
+    }
+  }
+}

@@ -85,25 +85,20 @@ public sealed class SetupTests : TestBase
         services.AddHeadlessCaching(setup =>
         {
             setup.AddMemoryTier();
-            setup.RegisterTierProvider(
-                CacheConstants.RemoteCacheProvider,
-                svc =>
-                {
-                    var remote = new InMemoryRemoteCacheAdapter(l2);
-                    svc.AddSingleton<IRemoteCache>(remote);
-                    svc.AddKeyedSingleton<ICache>(CacheConstants.RemoteCacheProvider, remote);
-                }
-            );
+            setup.RegisterTierProvider(CacheConstants.RemoteCacheProvider, svc =>
+            {
+                var remote = new InMemoryRemoteCacheAdapter(l2);
+                svc.AddSingleton<IRemoteCache>(remote);
+                svc.AddKeyedSingleton<ICache>(CacheConstants.RemoteCacheProvider, remote);
+            });
             setup.UseHybrid();
             setup.UseMessagingBackplane();
-            setup.AddNamed(
-                "tenant",
-                instance =>
-                    instance.UseHybrid(options =>
-                    {
-                        options.LocalCacheName = "tenant-l1";
-                        options.RemoteCacheName = "tenant-l2";
-                    })
+            setup.AddNamed("tenant", instance =>
+                instance.UseHybrid(options =>
+                {
+                    options.LocalCacheName = "tenant-l1";
+                    options.RemoteCacheName = "tenant-l2";
+                })
             );
         });
         services.AddHeadlessMessaging(_ => { });
@@ -142,23 +137,19 @@ public sealed class SetupTests : TestBase
         using var l2 = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
 
         // when
-        _AddDefaultHybrid(
-            services,
-            new InMemoryRemoteCacheAdapter(l2),
-            setup =>
+        _AddDefaultHybrid(services, new InMemoryRemoteCacheAdapter(l2), setup =>
+        {
+            if (messagingLast)
             {
-                if (messagingLast)
-                {
-                    setup.UseSingleInstanceBackplane();
-                    setup.UseMessagingBackplane();
-                }
-                else
-                {
-                    setup.UseMessagingBackplane();
-                    setup.UseSingleInstanceBackplane();
-                }
+                setup.UseSingleInstanceBackplane();
+                setup.UseMessagingBackplane();
             }
-        );
+            else
+            {
+                setup.UseMessagingBackplane();
+                setup.UseSingleInstanceBackplane();
+            }
+        });
         using var provider = services.BuildServiceProvider();
 
         // then
@@ -180,10 +171,8 @@ public sealed class SetupTests : TestBase
         // given - messaging in the host, but the hybrid's invalidations travel elsewhere
         var services = _CreateServices();
         using var l2 = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
-        _AddDefaultHybrid(
-            services,
-            new InMemoryRemoteCacheAdapter(l2),
-            static setup => setup.UseSingleInstanceBackplane()
+        _AddDefaultHybrid(services, new InMemoryRemoteCacheAdapter(l2), static setup =>
+            setup.UseSingleInstanceBackplane()
         );
         services.AddHeadlessMessaging(_ => { });
 
@@ -218,14 +207,11 @@ public sealed class SetupTests : TestBase
         services.AddHeadlessCaching(setup =>
         {
             setup.AddMemoryTier();
-            setup.RegisterTierProvider(
-                CacheConstants.RemoteCacheProvider,
-                svc =>
-                {
-                    svc.AddSingleton<IRemoteCache>(remote);
-                    svc.AddKeyedSingleton<ICache>(CacheConstants.RemoteCacheProvider, remote);
-                }
-            );
+            setup.RegisterTierProvider(CacheConstants.RemoteCacheProvider, svc =>
+            {
+                svc.AddSingleton<IRemoteCache>(remote);
+                svc.AddKeyedSingleton<ICache>(CacheConstants.RemoteCacheProvider, remote);
+            });
             setup.UseHybrid();
             configure?.Invoke(setup);
         });

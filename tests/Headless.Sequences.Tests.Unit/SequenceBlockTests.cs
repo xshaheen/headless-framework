@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Sequences;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.Options;
@@ -161,9 +162,7 @@ public sealed class SequenceBlockTests : TestBase
         var aAgain = await generator.NextAsync("a", cancellationToken: AbortToken);
 
         // then: "a" was the coldest when "c" arrived, so its next value comes from a fresh block
-        (a, b, c, bAgain)
-            .Should()
-            .Be((1, 1, 1, 3));
+        (a, b, c, bAgain).Should().Be((1, 1, 1, 3));
         aAgain.Should().Be(11);
         blocks.Count.Should().BeLessThanOrEqualTo(2);
     }
@@ -198,9 +197,7 @@ public sealed class SequenceBlockTests : TestBase
         var range = await generator.ReserveAsync("batch", 3, cancellationToken: AbortToken);
 
         // then
-        (range.First, range.Last)
-            .Should()
-            .Be((1, 3));
+        (range.First, range.Last).Should().Be((1, 3));
         store.Calls.Should().Equal((3L, 3L));
     }
 
@@ -226,7 +223,7 @@ public sealed class SequenceBlockTests : TestBase
         var monitor = Substitute.For<IOptionsMonitor<SequencesOptions>>();
         monitor.CurrentValue.Returns(_ => options);
         var blocks = new SequenceBlocks(store, monitor);
-        var resolver = new SequenceRequestResolver(new MutableCurrentTenant(), monitor);
+        var resolver = new SequenceRequestResolver(new TestCurrentTenant(), monitor);
 
         return (new SequenceGenerator(resolver, store, blocks, clock), blocks);
     }

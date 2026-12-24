@@ -17,9 +17,12 @@ internal sealed class RequestClient(
     PendingRequests pending,
     IConsumeContextAccessor consumeContextAccessor,
     TimeProvider timeProvider,
-    IOptions<MessagingOptions> messagingOptions
+    IOptions<MessagingOptions> messagingOptions,
+    MessagingMetrics? metrics = null
 ) : IRequestClient
 {
+    private readonly MessagingMetrics _metrics = metrics ?? MessagingMetrics.Default;
+
     private readonly TimeSpan _defaultTimeout = messagingOptions.Value.RequestReply.DefaultTimeout;
 
     public async Task<TResponse> RequestAsync<TRequest, TResponse>(
@@ -83,7 +86,7 @@ internal sealed class RequestClient(
         }
         finally
         {
-            MessagingMetrics.RecordRequest(outcome, timeProvider.GetElapsedTime(startedAt));
+            _metrics.RecordRequest(outcome, timeProvider.GetElapsedTime(startedAt));
         }
     }
 
@@ -130,10 +133,10 @@ internal sealed class RequestClient(
         where TRequest : class
         where TResponse : class
     {
-        var (expectedName, expectedVersion) = publishRequestFactory.ResolveContract(
-            typeof(TResponse),
-            MessageLane.Queue
-        );
+        // Reject an excluded Queue request immediately, before waiting for reply listener readiness or registering a
+        // pending call. Reply lookup reads the response contract schema independently of messaging lanes.
+        publishRequestFactory.EnsureLaneAllowed(typeof(TRequest), MessageLane.Queue, options: null);
+        var (expectedName, expectedVersion) = publishRequestFactory.ResolveReplyContract(typeof(TResponse));
         var replyTo = await _WaitForAddressAsync(timeout, cancellationToken).ConfigureAwait(false);
 
         // The readiness wait spends the same budget, so the reply wait gets only what is left of it.
@@ -167,22 +170,17 @@ internal sealed class RequestClient(
                 );
         }
 
-        var stamp = new RequestStamp(
-            requestId,
-            replyTo,
-            sentAt + timeout,
-            tenantId =>
+        var stamp = new RequestStamp(requestId, replyTo, sentAt + timeout, tenantId =>
+        {
+            // Shutdown can begin while publish middleware runs; a request that has not reached the transport yet
+            // is held back rather than sent for a call that already failed.
+            if (pending.IsClosed)
             {
-                // Shutdown can begin while publish middleware runs; a request that has not reached the transport yet
-                // is held back rather than sent for a call that already failed.
-                if (pending.IsClosed)
-                {
-                    throw ReplyListenerHost.Stopping(requestId);
-                }
-
-                call.Prepare(tenantId);
+                throw ReplyListenerHost.Stopping(requestId);
             }
-        );
+
+            call.Prepare(tenantId);
+        });
 
         PublishReceipt receipt;
         try
@@ -238,6 +236,8 @@ internal sealed class RequestClient(
 
     private async Task<string> _WaitForAddressAsync(TimeSpan timeout, CancellationToken cancellationToken)
     {
+        // This wait spends the caller's request timeout, whose pending timer and remaining budget run on the app clock,
+        // so it stays on that clock: a test that advances it sees one consistent request deadline.
         using var readiness = new CancellationTokenSource(timeout, timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, readiness.Token);
 
@@ -263,6 +263,8 @@ internal sealed class RequestClient(
         {
             DeliveryMode = DeliveryMode.Direct,
             TenantId = options?.TenantId,
+            Culture = options?.Culture,
+            UICulture = options?.UICulture,
             CorrelationId = options?.CorrelationId,
             Headers = options?.Headers,
         };

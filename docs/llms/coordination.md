@@ -22,9 +22,10 @@ The store is the clock. PostgreSQL uses `clock_timestamp()`, SQL Server uses `SY
 - Read `IMembershipEventLog.GetEntries()` for display and diagnostics only. It is not a recovery path: entries are evicted and lost on restart, so recovery reconciles from `GetLivenessSnapshotAsync()`.
 - Make recovery updates idempotent, and guard them by owner identity plus a non-terminal state.
 - Do not use Coordination as Raft, Paxos, RedLock, leader election, or a generic ownership ledger.
+- Put only idempotent periodic work behind `IClusterDutyElection`. It runs a duty on one host per interval in steady state, but two hosts can run it at once during a takeover or a cold start. For mutual exclusion, use a [distributed lock](distributed-locks.md) or a [fenced lease](fencing.md).
 - Choose stable node ids. Kubernetes StatefulSet ordinal names are the strongest default. A Deployment pod name plus namespace is stable for the pod lifetime. Generated ids are for local development only: every process start leaves one permanent generation entry, so generated ids grow the store without bound.
-- Keep `MembershipLostBehavior.StopApplication` unless every ownership-sensitive worker observes `LocalMembershipLostToken`.
-- Give each Jobs store its own `ClusterName`. Jobs publishes node metadata that gates cron rebases across every node in a cluster; see [Node Metadata](#node-metadata).
+- Keep `MembershipLostBehavior.StopApplication` unless every ownership-sensitive worker observes `LocalMembershipLostToken`. To survive a store outage without a restart, set `Rejoin`, not a longer `DeadThreshold`; see [Survive a store outage](#survive-a-store-outage).
+- Give each Jobs store and each Messaging storage its own `ClusterName`. Jobs publishes node metadata that gates cron rebases across every node in a cluster; see [Node Metadata](#node-metadata). Jobs and Messaging also run their maintenance sweeps on one host per cluster, so two apps that share a cluster name but not a database leave one database unswept; see [Cluster Duties](#cluster-duties).
 - When environments share one Redis, give each host a `Headless:Prefix`. The Redis provider puts it in front of `CoordinationOptions.KeyPrefix` (`wt1:coordination:{cluster}:known`). Relational providers ignore the key prefix and separate clusters by `ClusterName`. Hosts that share a Jobs database must share the prefix, and changing it on such a fleet needs a full stop, not a rolling deploy. See [Isolation prefix](utilities.md#isolation-prefix).
 
 ## How this differs from locks and leases
@@ -53,6 +54,8 @@ No provider purges the per-node generation counter, because a purged counter wou
 
 Each `NodeLivenessSnapshot` carries `LastHeartbeatAt` (`DateTimeOffset`, UTC), the store-clock instant of the incarnation's latest accepted heartbeat or registration. Compare it with another store-clock instant, never with the application clock. After a graceful leave, the relational providers keep the last real beat, while Redis backdates it by one `DeadThreshold`.
 
+`NodeLivenessSnapshot.DutyAges` maps each [cluster duty](#cluster-duties) the node declared to how long ago it last made progress, measured by the node when it sent the beat stamped `LastHeartbeatAt`. To compare two nodes' ages, add each node's time since its own `LastHeartbeatAt`. It is empty for a node that declares no duty or has not heartbeated since it registered.
+
 Reads see only the current incarnation of each node. `GetLiveNodesAsync()` never offers a retained `node@old-incarnation` as an ownership candidate.
 
 ### Node Metadata
@@ -68,6 +71,57 @@ Jobs publishes `headless.jobs.cron-rules-digest` and `headless.jobs.fingerprint-
 ### Events And Reconcile
 
 Events are best-effort local observations derived from snapshots: `NodeJoined`, `NodeSuspected`, `NodeRecovered`, and `NodeLeft`, read through `IMembershipEventSource.WatchAsync(...)`. The same events, with the snapshot state behind each, stay readable for a while in the [membership event log](#membership-event-log). A missed event must not block recovery. Reconcile periodically against live identities and recover stale owner rows yourself, or implement `IDeadOwnerReclaimer` and let [Headless.Coordination](#headlesscoordination) drive it.
+
+### Cluster Duties
+
+`IClusterDutyElection` runs a periodic maintenance duty on one host per interval, for work every host could do against the same shared store, such as a cleanup sweep. Jobs and Messaging run their sweeps through it; see [Jobs maintenance sweeps](jobs/execution.md#maintenance-sweeps) and [Messaging collector](messaging/operations.md#operation-history-retention).
+
+```csharp
+public sealed class ExportCleanup(IClusterDutyElection election, IExportStore store, TimeProvider clock)
+    : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        var interval = TimeSpan.FromMinutes(1);
+        using var duty = election.Declare("myapp.export-cleanup", interval); // same name on every host
+
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            if (duty.ShouldRun())
+            {
+                await store.DeleteExpiredAsync(stoppingToken);
+                duty.RecordProgress(); // only after the run returned, never in a finally
+            }
+
+            await Task.Delay(interval, clock, stoppingToken);
+        }
+    }
+}
+```
+
+`AddHeadlessCoordination` registers the cluster-wide election. Without Coordination, register `LocalClusterDutyElection`, which runs every duty on every host; Jobs and Messaging register it for you.
+
+How a host decides:
+
+- Each heartbeat publishes, for every declared duty, how long ago the host last called `RecordProgress()` (`DutyAges`). A duty that never made progress publishes at least one takeover window `T`, so a host that just declared it never looks fresher than a stalled holder.
+- The candidates are the `Alive` nodes whose `DutyAges` contain the duty. Every host ranks them by a stable hash of the duty name and `node@incarnation`, and the top-ranked node holds the duty. Different duties spread across nodes, and a node joining or leaving moves only the duties it held or would hold.
+- The node at rank `r` also runs once the freshest progress published by candidates ranked above it is older than `r × T`, where `T = 2 × interval + DeadThreshold`. Ages are anchored to the store clock through `LastHeartbeatAt`, so skewed application clocks do not change who runs.
+- Every host runs every duty when Coordination is not registered, when the host runs no membership heartbeat (`DisableMembershipHeartbeat()`), when its latest liveness snapshot is missing or older than `DeadThreshold`, or when no `Alive` node has published the duty yet. A host that declared a duty but has not published it yet skips while other candidates hold it.
+
+Bounds and cadence, with `interval` the duty's own interval:
+
+| Situation | Another host runs the duty within | At default thresholds, 30-second interval |
+| --- | --- | --- |
+| The holder's loop hangs or every run throws, while its heartbeat continues | `T + HeartbeatInterval + interval` | 125 seconds |
+| The holder stops heartbeating | `SuspicionThreshold + HeartbeatInterval + interval` | 50 seconds |
+
+While a hung holder keeps heartbeating, the standby keeps running the duty at its normal `interval` until a higher-ranked host records progress again, while lower-ranked hosts stay quiet because the standby's own progress stays fresh. A cold cluster can run a duty on two hosts in its first interval, before the holder's first progress is published.
+
+Hosts that share a `ClusterName` must share the store behind every duty name they declare: the election spreads each name over the whole cluster.
+
+The election logs EventId 16 `ClusterDutyTakenOver` (Warning) when a node below rank 0 begins taking over a duty, and EventId 17 `ClusterDutyHandedBack` (Information) when it stops because a higher-ranked host made progress. Skips log at Debug (EventIds 18 and 19). The [Cluster dashboard module](dashboards/cluster-module.md#views) shows each duty's holder, the node that last made progress on it, and when.
+
+**Verify:** start two hosts on one cluster that declare the same duty. After one heartbeat, `GetLivenessSnapshotAsync()` lists the duty in both nodes' `DutyAges`, and `ShouldRun()` returns `true` on exactly one of them.
 
 ### Safety Ceiling
 
@@ -90,19 +144,20 @@ Coordination is fencing-safe, fail-stop, and fail-closed when backed by an autho
 
 - `NodeIdentity`, `NodeId`, and `NodeIncarnation`.
 - `NodeOwnerTag`: `Format(clusterName, identity)` builds the `cluster/node@incarnation` owner tag, `IsInCluster(tag, clusterName)` tests a stored tag against a cluster, `GetOwnerTag(this INodeMembership)` returns the local node's tag or `null` when it has no identity, and `MaxLength` sizes an owner column.
-- `INodeMembership`: `RegisterAsync`, `HeartbeatAsync`, `LeaveAsync`, `IsAliveAsync`, `GetLiveNodesAsync`, `GetLivenessSnapshotAsync`, and event watch. `Identity` is the local identity or `null`. `ClusterName` names the cluster of every identity it reports. `LocalMembershipLostToken` fires when the local membership is lost.
+- `INodeMembership`: `RegisterAsync`, `WaitForRegistrationAsync`, `HeartbeatAsync`, `LeaveAsync`, `IsAliveAsync`, `GetLiveNodesAsync`, `GetLivenessSnapshotAsync`, and event watch. `Identity` is the local identity or `null`. `ClusterName` names the cluster of every identity it reports. `LocalMembershipLostToken` fires when the current incarnation loses its membership. Each incarnation has its own token, and a fired token never resets.
 - Heartbeats are incarnation-fenced. An incarnation that is dead, gracefully left, or pruned is terminal and cannot be revived; the process must register a higher incarnation.
 - `NodeJoined`, `NodeSuspected`, `NodeRecovered`, `NodeLeft`, and `LocalMembershipLost` event contracts, and `IMembershipEventSource.WatchAsync(...)` to read them.
 - `INodeDrainParticipant` (`Task WaitUntilDrainedAsync(CancellationToken)`): register it as a singleton to keep the node in membership during host stop until the work it owns has drained and written its outcome. The token is the host stop token, so return or throw `OperationCanceledException` promptly when it fires. Jobs registers one on hosts that claim work.
 - `IDeadOwnerReclaimer`: the reclaim sink the dead-owner recovery bridge in `Headless.Coordination` drives. `TimeSpan? ReconcileInterval` is the reconcile cadence (`null` means half of `CoordinationOptions.DeadRetentionWindow`). `ReclaimAsync(owners, ct)` receives a single owner from the event path or the whole dead set from a reconcile tick, so you can reclaim in one batched write. `ct` is always `CancellationToken.None`. Jobs and Messaging implement it; register your own with `AddDeadOwnerReclaimer<TReclaimer>()`.
 - `CoordinationOptions` for thresholds, cluster name, role, metadata, and membership-loss behavior. The node id is not an option here: it is `IHostIdentityAccessor.HostName` from `Headless.Context`.
 - `NullNodeMembership`: a membership that reports no node leaving and no dead node.
+- `IClusterDutyElection`, `IClusterDuty`, and `LocalClusterDutyElection`: run an idempotent periodic duty on one host per interval; see [Cluster Duties](#cluster-duties). `Declare(name, interval)` throws `ArgumentException` for an empty name, a name with leading or trailing white space, or one longer than 200 characters, `ArgumentOutOfRangeException` for a negative interval, and `InvalidOperationException` when the name is already declared on this host and its handle is not disposed. Dispose the handle to withdraw the host; `ShouldRun()` on a disposed handle throws `ObjectDisposedException`.
 
 ### Design constraints
 
 The abstraction is a liveness substrate, not an ownership store. Consumers own their domain rows and stamp the cluster-qualified owner tag.
 
-`HeartbeatAsync()` returns `false` when the local incarnation has been superseded or is terminal, or when the node is past its self-fence deadline. Stop ownership-sensitive work when it does. A process whose membership was lost must restart: `RegisterAsync` throws `InvalidOperationException` once local membership is lost.
+`HeartbeatAsync()` returns `false` when the local incarnation has been superseded or is terminal, or when the node is past its self-fence deadline. Stop ownership-sensitive work when it does. Once local membership is lost, `RegisterAsync` and `WaitForRegistrationAsync` throw `InvalidOperationException` and the process must restart, unless `MembershipLostBehavior` is `Rejoin`.
 
 `RegisterAsync` throws `MembershipRegistrationRejectedException` (a `CoordinationException`) when the store refuses the registration because a newer incarnation of the same node id was allocated first: another process is registering with the same `NodeId`. `Identity` stays unset, and startup fails without a retry. Concurrent `RegisterAsync` calls in one process share one registration and get the same identity.
 
@@ -141,17 +196,18 @@ None.
 
 ### API and behavior
 
-- Registers `INodeMembership`, `IMembershipEventSource`, `IMembershipEventLog`, `CoordinationClusterSummary`, `INodeIdProvider`, `IHostIdentityAccessor` (from `Headless.Context`), `TimeProvider.System`, and a heartbeat hosted service.
-- Inspection types for operators and dashboards ship here, not in `Headless.Coordination.Abstractions`, because only a host that registers coordination has them:
+- Registers `INodeMembership`, `IMembershipEventSource`, `IMembershipEventLog`, `IMembershipHeartbeat` (when the heartbeat service is enabled), `IClusterDutyElection` (replacing the `LocalClusterDutyElection` that Jobs and Messaging register), `CoordinationClusterSummary`, `INodeIdProvider`, `IHostIdentityAccessor` (from `Headless.Context`), `TimeProvider.System`, and a heartbeat hosted service.
+- Inspection and testability types for operators, dashboards, and tests ship here, not in `Headless.Coordination.Abstractions`, because only a host that registers coordination has them:
   - `IMembershipEventLog.GetEntries()` and `MembershipEventLogEntry`: the last events this process published. See [Membership event log](#membership-event-log).
+  - `IMembershipHeartbeat`: observes completed heartbeat cycles (`CompletedCycles`, `WaitForNextCycleAsync`, `WaitForCycleAsync`) and triggers a serialized heartbeat + liveness-diff cycle on demand (`TriggerAsync`), so tests do not sleep on wall-clock time waiting for heartbeats or peer-departure diffs. Not registered when `DisableMembershipHeartbeat()` is called.
   - `NodeMetadataAgreement.Compare(snapshots, key)`, returning `NodeMetadataAgreementResult` and `NodeMetadataValueGroup`. See [Metadata agreement](#metadata-agreement).
   - `CoordinationClusterSummary`: the settings a node runs under. See [Cluster summary](#cluster-summary).
-- **Start.** The heartbeat starts before any hosted service's `StartAsync`. The node registers once: Jobs registers it at its startup gate, and on hosts without Jobs the heartbeat service registers it. `RegisterAsync` writes the descriptor and an initial liveness entry together, so the node reads `Alive`, with its role and metadata visible, before the first heartbeat. A transient store failure during registration is retried, up to 5 attempts with a back-off from 200 ms doubling to at most 5 seconds; the last failure then fails startup, or under `StopMembershipOnly` is logged and the node stays unregistered. A registration the store refuses (`MembershipRegistrationRejectedException`) fails startup without a retry.
+- **Start.** The heartbeat starts before any hosted service's `StartAsync`. The node registers once: Jobs registers it at its startup gate, and on hosts without Jobs the heartbeat service registers it. `RegisterAsync` writes the descriptor and an initial liveness entry together, so the node reads `Alive`, with its role and metadata visible, before the first heartbeat. A transient store failure during registration is retried, up to 5 attempts with a back-off from 200 ms doubling to at most 5 seconds; the last failure then fails startup, or under `StopMembershipOnly` is logged and the node stays unregistered. A registration the store refuses (`MembershipRegistrationRejectedException`) fails startup without a retry. When the node loses its membership while registration retries are pending, the next attempt is refused and the heartbeat service stops registering after that one attempt, with one critical log entry and no retry warnings. The loss already applied `MembershipLostBehavior`, so the refusal does not fault the service again. Restart the process to register a new incarnation. Under `Rejoin`, on a host where the heartbeat service registers the node, neither a store that is down nor a membership lost in between ends the service: it keeps retrying until the store answers. A refused registration still fails startup. Jobs registers at its startup gate, so on a Jobs host a store that is down at startup still fails the start.
 - **Stop order.** The heartbeat keeps beating through every hosted service's `StopAsync`. Then it awaits every `INodeDrainParticipant`, bounded by the host stop token, and only then stops beating and leaves. Registration order and `HostOptions.ServicesStopConcurrently` do not change this. If the stop token cuts the wait short, it logs once and leaves anyway. A participant that throws is logged and does not block the leave or the other participants. The leave has its own 5-second budget, so it still reaches the store after a cut-short wait. A node that left reads as dead to peers, which reclaim its rows.
-- **Self-fence.** On a host that runs the heartbeat, the node fences itself at its last accepted beat (or its registration) plus `DeadThreshold` minus `SelfFenceMargin`, even when no beat runs. It stops before any peer can classify it `Dead` and reclaim its work. From that instant `Identity` reads `null`, so stamp sites stop handing out an owner, and a beat the store accepts after the deadline does not bring the identity back. A store call that keeps failing or hangs fences the node at the deadline. A snapshot-read failure does not fence a node whose heartbeats still succeed. `LeaveAsync` still writes the departure for a node past its deadline, so peers see `NodeLeft` instead of waiting out `DeadThreshold`.
-- **Membership lost.** The default `MembershipLostBehavior.StopApplication` asks the host to stop. `StopMembershipOnly` is for hosts where every worker observes `LocalMembershipLostToken`.
+- **Self-fence.** On a host that runs the heartbeat, the node fences itself once `DeadThreshold` minus `SelfFenceMargin` of real elapsed time passes since its last accepted beat (or its registration) started, even when no beat runs. It stops before any peer can classify it `Dead` and reclaim its work. From that instant `Identity` reads `null`, so stamp sites stop handing out an owner, and a beat the store accepts after the deadline does not bring the identity back. A store call that keeps failing or hangs fences the node at the deadline. A snapshot-read failure does not fence a node whose heartbeats still succeed. `LeaveAsync` still writes the departure for a node past its deadline, so peers see `NodeLeft` instead of waiting out `DeadThreshold`.
+- **Membership lost.** The default `MembershipLostBehavior.StopApplication` asks the host to stop. `StopMembershipOnly` is for hosts where every worker observes `LocalMembershipLostToken`; the node never registers again until the process restarts. `Rejoin` keeps the host running and registers a higher incarnation once the store answers; see [Survive a store outage](#survive-a-store-outage).
 - `setup.DisableMembershipHeartbeat()` skips the heartbeat service. Use it on test hosts and tools that must not join the cluster on their own. `INodeMembership` stays registered, so a test can call `RegisterAsync` and `HeartbeatAsync` itself. Such a host never self-fences, and peers read it as `Dead` once `DeadThreshold` passes, so production nodes keep the heartbeat. `AddHeadlessJobs` on the durable store refuses the switch unless Jobs background services are off. A feature package that needs the same guard calls `services.IsMembershipHeartbeatDisabled()` after `AddHeadlessCoordination`: it returns `true` only when the coordination membership is registered without its heartbeat service, and `false` when coordination is not registered, such as on a host that registers its own `INodeMembership` instead.
-- **Clocks.** The registered `TimeProvider` paces beats, the dead-owner reconcile, and the self-fence, so a test advances a `FakeTimeProvider` to drive liveness. The registration retry back-off, the leave on shutdown, the event re-subscribe back-off, and the reconcile's read timeout (the reconcile interval, at least 5 seconds) wait real time, so a host with a `FakeTimeProvider` it never advances still registers after a transient store failure and still stops.
+- **Clocks.** Membership runs on real elapsed time, never on the registered `TimeProvider`: beat pacing, the bound on each beat, the self-fence, the registration retry back-off, and the leave on shutdown. The store judges a node `Dead` on its own clock, so the node's own deadline has to pass in real time too. Advancing or freezing a registered `FakeTimeProvider` therefore neither fences a node whose beats the store still accepts, nor stops its beats. To drive a beat and a liveness diff in a test, call `IMembershipHeartbeat.TriggerAsync` instead of advancing the app clock, and wait for the next beat with `WaitForNextCycleAsync`. The registered `TimeProvider` paces the dead-owner reconcile and stamps `ObservedAt`. The event re-subscribe back-off and the reconcile's read timeout (the reconcile interval, at least 5 seconds) wait real time.
 - A slow event subscriber never delays heartbeats.
 - The default `INodeIdProvider` returns `IHostIdentityAccessor.HostName`, the same host name that stamps message origins and logs. To pin it, call `services.AddHeadlessHostIdentity(o => o.HostName = "orders-worker-0")` before any feature registration. The discovery order (`POD_NAMESPACE/POD_NAME`, machine name, generated) is in [context.md](context.md).
 
@@ -206,7 +262,7 @@ public sealed class LeaseReclaimer(ILeaseStore leases) : IDeadOwnerReclaimer
 | `DeadThreshold` | 30 seconds | At least three heartbeat intervals. |
 | `DeadRetentionWindow` | 30 seconds | At least two heartbeat intervals. How long relational providers keep a dead identity observable. |
 | `SelfFenceMargin` | `null` | `null` uses the smaller of 5 seconds and one sixth of `DeadThreshold`. |
-| `MembershipLostBehavior` | `StopApplication` | |
+| `MembershipLostBehavior` | `StopApplication` | `StopApplication`, `StopMembershipOnly`, or `Rejoin`. |
 | `KeyPrefix` | `coordination:` | Redis key prefix. |
 
 Set `HeartbeatInterval < SuspicionThreshold < DeadThreshold`. Startup validation fails otherwise.
@@ -237,11 +293,61 @@ services.AddHeadlessCoordination(setup =>
 });
 ```
 
-`setup.ConfigureStorage(configuration)` binds the same options; pass the `Headless:Coordination:Storage` section to bind `Headless:Coordination:Storage:Schema`. The provider validates the schema at startup against its own identifier rules (PostgreSQL: 63-character unquoted identifiers; SQL Server: 128-character regular identifiers), so a name valid on one engine can fail on the other. Redis ignores the option.
+`setup.Configure()` binds `CoordinationOptions` from `Headless:Coordination` (`CoordinationOptions.SectionPath`), and `setup.ConfigureStorage()` binds `CoordinationStorageOptions` from `Headless:Coordination:Storage` (`CoordinationStorageOptions.SectionPath`). `setup.ConfigureStorage(configuration)` binds a custom section. The provider validates the schema at startup against its own identifier rules (PostgreSQL: 63-character unquoted identifiers; SQL Server: 128-character regular identifiers), so a name valid on one engine can fail on the other. Redis ignores the option. `Headless.Coordination` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
 
 ### Runtime behavior
 
 `AddHeadlessCoordination` registers the heartbeat service unless `DisableMembershipHeartbeat()` is called, whichever store backs it.
+
+### Survive a store outage
+
+With the default options, a store outage longer than about 25 seconds (`DeadThreshold` minus `SelfFenceMargin`) costs the node its membership. Set `Rejoin` when the host must keep serving other requests and resume its work without a restart:
+
+```csharp
+services.AddHeadlessCoordination(setup =>
+{
+    setup.UsePostgreSql(connectionString);
+    setup.Configure(options => options.MembershipLostBehavior = MembershipLostBehavior.Rejoin);
+});
+```
+
+- **On the loss,** `Identity` becomes `null`, `LocalMembershipLostToken` fires, and the host keeps running.
+- **Once the store answers,** the heartbeat service registers a higher incarnation, retrying with a back-off of 1 second growing to 30. A node that fenced itself first waits out the rest of `DeadThreshold`, so it never replaces an incarnation its peers still count as alive.
+- **The lost incarnation stays dead.** Its heartbeats are refused, and dead-owner recovery reclaims its work as after a crash.
+- **A node id another live process holds is not taken over.** The node stays out, logs an error (EventId 23, `MembershipRejoinBlocked`), and tries again until that process leaves or dies.
+- **Do not block in a callback registered on the token.** The node rejoins only after every callback has returned.
+- Once the host starts to stop, the node no longer rejoins. A registration still being written then leaves the store again.
+- With `DisableMembershipHeartbeat()`, nothing rejoins for you. Call `RegisterAsync` yourself.
+
+Jobs restarts its own loops after a rejoin. Your own ownership-sensitive worker must run once per incarnation: wait for the registration, read the token once, and start again when it fires.
+
+```csharp
+public sealed class PartitionWorker(INodeMembership membership) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            await membership.WaitForRegistrationAsync(stoppingToken);
+
+            // Read the token once. A later read can return the token of the next incarnation.
+            var lost = membership.LocalMembershipLostToken;
+            using var run = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, lost);
+
+            try
+            {
+                await RunPartitionsAsync(run.Token);
+            }
+            catch (OperationCanceledException) when (lost.IsCancellationRequested)
+            {
+                // This incarnation's work is over. Wait for the next one.
+            }
+        }
+    }
+}
+```
+
+**Verify:** block the store for longer than `DeadThreshold`, then restore it. The host keeps running, the log holds event 21 (`MembershipRejoined`), and `membership.Identity` has a higher incarnation than before.
 
 ### Membership event log
 
@@ -333,10 +439,10 @@ Every member decides with the store's own clock, never the application clock, an
 | Member | What it must do |
 | --- | --- |
 | `AllocateIncarnationAsync(nodeId, ct)` | Return an incarnation strictly greater than every incarnation ever issued for `nodeId`. Keep the per-node generation forever: purging it would let a returning node reuse an incarnation. |
-| `UpsertDescriptorAsync(descriptor, ct)` | In one guarded write, store the write-once `NodeDescriptor` (`Identity`, `HostName`, `Endpoints`, `Role`, `Metadata`) and an initial `Alive` liveness entry for the descriptor's incarnation, so the node is live before its first heartbeat. Return `false`, writing neither, when the incarnation is no longer current (another process allocated a newer one for the same node id) or the generation is missing. A `false` makes `RegisterAsync` throw `MembershipRegistrationRejectedException`. |
-| `HeartbeatAsync(identity, ct)` | Refresh a live current incarnation. Return `false` when it is superseded, dead, gracefully left, missing, or pruned. Never recreate terminal liveness. |
+| `UpsertDescriptorAsync(descriptor, ct)` | In one guarded write, store the write-once `NodeDescriptor` (`Identity`, `HostName`, `Endpoints`, `Role`, `Metadata`) and an initial `Alive` liveness entry with no duty ages for the descriptor's incarnation, so the node is live before its first heartbeat. Return `false`, writing neither, when the incarnation is no longer current (another process allocated a newer one for the same node id) or the generation is missing. A `false` makes `RegisterAsync` throw `MembershipRegistrationRejectedException`. |
+| `HeartbeatAsync(heartbeat, ct)` | Refresh the live current incarnation `heartbeat.Identity`, and in the same write replace its duty ages with `heartbeat.DutyAges` (whole milliseconds are enough; an empty map clears them). Return `false`, writing nothing, when it is superseded, dead, gracefully left, missing, or pruned. Never recreate terminal liveness. |
 | `LeaveAsync(identity, ct)` | Move the incarnation to the terminal left state. Do nothing for an identity that is already terminal, superseded, or absent, and never recreate liveness for it. |
-| `ReadLivenessAsync(ct)` | Return every known node's `NodeLivenessSnapshot`, ordered by `Identity` ascending; the service does not re-sort. Report only the current incarnation of each node, classify with the store clock against `SuspicionThreshold` and `DeadThreshold`, and omit rows at or past the retention window (`DeadThreshold + DeadRetentionWindow`). |
+| `ReadLivenessAsync(ct)` | Return every known node's `NodeLivenessSnapshot`, with the `DutyAges` of its latest accepted heartbeat, ordered by `Identity` ascending; the service does not re-sort. Read a missing or unreadable duty-age value as empty instead of failing the read. Report only the current incarnation of each node, classify with the store clock against `SuspicionThreshold` and `DeadThreshold`, and omit rows at or past the retention window (`DeadThreshold + DeadRetentionWindow`). |
 | `ReadNodeLivenessAsync(identity, ct)` | Return the `NodeLivenessState?` that `ReadLivenessAsync` would give for that one identity at the same instant, or `null` when it is absent from the current-generation view (never registered, stale, superseded, or past retention). Read one row only: no pruning, no backfill. |
 | `ReadLiveNodesAsync(ct)` | Return exactly the `Alive` identities `ReadLivenessAsync` would give, current generation only, ordered ascending by `node@incarnation`. Read-only. |
 
@@ -391,7 +497,7 @@ None.
 ### API and behavior
 
 - The relational store over PostgreSQL. Liveness classification uses `clock_timestamp()`.
-- The membership tables are one schema step (`Coordination/1`) applied by the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts). Tables and columns are snake_case, and every statement names its tables as `"schema"."table"`, so `search_path` does not matter.
+- The membership tables are two schema steps applied by the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts): `Coordination/1` creates the tables, and `Coordination/2` adds the liveness table's `duty_ages` (`jsonb`) column. Tables and columns are snake_case, and every statement names its tables as `"schema"."table"`, so `search_path` does not matter.
 
 ### Design constraints
 
@@ -430,7 +536,7 @@ The parameterless overload and the shared `headless` schema are described in [sq
 
 ### Configuration
 
-Configure shared `CoordinationOptions` with `setup.Configure(...)`. Configure `PostgreSqlCoordinationOptions.ConnectionString`, optional `DataSource`, and `CommandTimeout` with `setup.UsePostgreSql(...)`.
+Configure shared `CoordinationOptions` with `setup.Configure(...)` (or parameterless `setup.Configure()` for `Headless:Coordination`). Configure `PostgreSqlCoordinationOptions.ConnectionString`, optional `DataSource`, and `CommandTimeout` with `setup.UsePostgreSql(...)`; parameterless `setup.UsePostgreSql()` binds `Headless:Coordination:PostgreSql` (`PostgreSqlCoordinationOptions.SectionPath`) when present and falls back to the shared `AddPostgreSqlSql` connection when `ConnectionString` is not set there. `Headless.Coordination.PostgreSql` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion.
 
 Set the schema with `setup.ConfigureStorage(storage => storage.Schema = "…")` (default `"headless"`). The schema runner creates the schema when absent.
 
@@ -452,9 +558,9 @@ Set the schema with `setup.ConfigureStorage(storage => storage.Schema = "…")` 
 
 ### Design constraints
 
-**Run on a Redis that never evicts coordination keys.** The `:gen:<node-id>` counters carry no TTL, so an `allkeys-*` `maxmemory-policy` can evict a live node's counter under memory pressure. The next heartbeat then fails, the node treats its membership as lost, and under the default `MembershipLostBehavior.StopApplication` the host stops. Use an instance or logical database with `noeviction` or a `volatile-*` policy; coordination keys carry no TTL, so `volatile-*` never evicts them.
+**Run on a Redis that never evicts coordination keys.** The `:gen:<node-id>` counters carry no TTL, so an `allkeys-*` `maxmemory-policy` can evict a live node's counter under memory pressure. The next heartbeat then fails, the node treats its membership as lost, and under the default `MembershipLostBehavior.StopApplication` the host stops (under `Rejoin` it registers again). Use an instance or logical database with `noeviction` or a `volatile-*` policy; coordination keys carry no TTL, so `volatile-*` never evicts them.
 
-**Run on a Redis with persistence** (AOF, `appendfsync everysec` or stricter). The counters are the only record of which incarnations were issued. A reset (`FLUSHALL`, a restart without persistence) or a failover to a replica that missed recent writes loses or rolls them back. Every live node's next heartbeat then fails and logs `RedisCoordinationStoreReset`, and under `StopApplication` every host stops.
+**Run on a Redis with persistence** (AOF, `appendfsync everysec` or stricter). The counters are the only record of which incarnations were issued. A reset (`FLUSHALL`, a restart without persistence) or a failover to a replica that missed recent writes loses or rolls them back. Every live node's next heartbeat then fails and logs `RedisCoordinationStoreReset`, and under `StopApplication` every host stops. Under `Rejoin` every node registers a new incarnation instead, and all work in progress is cancelled.
 
 **Dead and left nodes stay visible longer than on relational stores.** Redis keeps Dead and Left descriptors for `RedisKnownNodeRetention` (default 7 days), so `GetLivenessSnapshotAsync` keeps returning them with `State = Dead` until then. Filter by `NodeLivenessState`. The relational providers prune them shortly after `DeadThreshold + DeadRetentionWindow`. Lower `RedisKnownNodeRetention` to match.
 
@@ -489,7 +595,7 @@ services.AddHeadlessCoordination(setup =>
 
 ### Configuration
 
-Configure shared `CoordinationOptions` with `setup.Configure(...)`. Configure `RedisCleanupInterval` (default 5 minutes) and `RedisKnownNodeRetention` (default 7 days) with `setup.UseRedis(...)`. `RedisKnownNodeRetention` is treated as at least `DeadThreshold + DeadRetentionWindow`.
+Configure shared `CoordinationOptions` with `setup.Configure(...)`. Configure `RedisCleanupInterval` (default 5 minutes) and `RedisKnownNodeRetention` (default 7 days) with `setup.UseRedis(...)`; parameterless `setup.UseRedis()` binds `Headless:Coordination:Redis` (`RedisCoordinationOptions.SectionPath`). `Headless.Coordination.Redis` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion. `RedisKnownNodeRetention` is treated as at least `DeadThreshold + DeadRetentionWindow`.
 
 ### Runtime behavior
 
@@ -502,7 +608,7 @@ Registers the Redis membership store and a cleanup hosted service, and requires 
 ### API and behavior
 
 - The relational store over SQL Server. Liveness classification uses `SYSUTCDATETIME()`. Every instant is stored as `datetimeoffset(7)`.
-- The membership tables are one schema step (`Coordination/1`) applied by the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts). Tables and columns are PascalCase.
+- The membership tables are two schema steps applied by the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts): `Coordination/1` creates the tables, and `Coordination/2` adds the liveness table's `DutyAges` (`nvarchar(max)`) column. Tables and columns are PascalCase.
 
 ### Design constraints
 
@@ -538,7 +644,7 @@ The parameterless overload and the shared `headless` schema are described in [sq
 
 ### Configuration
 
-Configure shared `CoordinationOptions` with `setup.Configure(...)`. Configure `ConnectionString` and `CommandTimeout` with `setup.UseSqlServer(...)`.
+Configure shared `CoordinationOptions` with `setup.Configure(...)`. Configure `ConnectionString` and `CommandTimeout` with `setup.UseSqlServer(...)`; parameterless `setup.UseSqlServer()` binds `Headless:Coordination:SqlServer` (`SqlServerCoordinationOptions.SectionPath`) when present and falls back to the shared `AddSqlServerSql` connection when `ConnectionString` is not set there. `Headless.Coordination.SqlServer` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion.
 
 Set the schema with `setup.ConfigureStorage(storage => storage.Schema = "…")`. The default is `"headless"`, not `dbo`. The schema runner creates the schema when absent.
 
@@ -553,7 +659,7 @@ Set the schema with `setup.ConfigureStorage(storage => storage.Schema = "…")`.
 ### API and behavior
 
 - The relational store over SQLite. Liveness classification uses SQLite's `'now'`: the clock of the host that runs the statement, at millisecond resolution.
-- The membership tables are one schema step (`Coordination/1`) applied by the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts). Tables and columns are snake_case.
+- The membership tables are two schema steps applied by the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts): `Coordination/1` creates the tables, and `Coordination/2` rebuilds the liveness table with a `duty_ages` column, keeping its rows. Tables and columns are snake_case.
 
 ### Design constraints
 
@@ -580,7 +686,7 @@ services.AddHeadlessCoordination(setup =>
 
 ### Configuration
 
-Configure `ConnectionString` and `CommandTimeout` with `setup.UseSqlite(...)`. Use a database file: a private `:memory:` database vanishes between the store's connections.
+Configure `ConnectionString` and `CommandTimeout` with `setup.UseSqlite(...)`; parameterless `setup.UseSqlite()` binds `Headless:Coordination:Sqlite` (`SqliteCoordinationOptions.SectionPath`) when present and falls back to the shared `AddSqliteSql` connection when `ConnectionString` is not set there. `Headless.Coordination.Sqlite` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion. Use a database file: a private `:memory:` database vanishes between the store's connections.
 
 Set the schema with `setup.ConfigureStorage(storage => storage.Schema = "…")` (default `"headless"`). SQLite has no schemas, so the schema becomes the tables' name prefix: `headless_coordination_liveness`. It is validated against PostgreSQL's identifier rules.
 

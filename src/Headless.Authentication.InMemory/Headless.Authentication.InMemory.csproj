@@ -1,0 +1,16 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>In-memory challenge and session storage provider for Headless authentication, intended for development and tests.</Description>
+    <PackageTags>headless;authentication;sessions;challenges;in-memory;dotnet</PackageTags>
+    <RootNamespace>Headless.Authentication.InMemory</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="FluentValidation" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Authentication\Headless.Authentication.csproj" />
+    <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
+    <ProjectReference Include="..\Headless.Hosting\Headless.Hosting.csproj" />
+    <ProjectReference Include="..\Headless.UnitOfWork.Abstractions\Headless.UnitOfWork.Abstractions.csproj" />
+  </ItemGroup>
+</Project>

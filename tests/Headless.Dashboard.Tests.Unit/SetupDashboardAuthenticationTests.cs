@@ -20,14 +20,11 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging();
 
-        services.AddDashboardAuthentication(
-            _Name,
-            cfg =>
-            {
-                cfg.Mode = AuthMode.ApiKey;
-                cfg.ApiKey = "secret";
-            }
-        );
+        services.AddDashboardAuthentication(_Name, cfg =>
+        {
+            cfg.Mode = AuthMode.ApiKey;
+            cfg.ApiKey = "secret";
+        });
 
         using var provider = services.BuildServiceProvider();
         using var scope = provider.CreateScope();
@@ -44,14 +41,11 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddDashboardAuthentication(_Name, cfg => cfg.Mode = AuthMode.None);
-        services.AddDashboardAuthentication(
-            _OtherName,
-            cfg =>
-            {
-                cfg.Mode = AuthMode.Basic;
-                cfg.BasicCredentials = "admin:pass".ToBase64();
-            }
-        );
+        services.AddDashboardAuthentication(_OtherName, cfg =>
+        {
+            cfg.Mode = AuthMode.Basic;
+            cfg.BasicCredentials = "admin:pass".ToBase64();
+        });
 
         await using var provider = services.BuildServiceProvider();
         await using var scope = provider.CreateAsyncScope();
@@ -105,14 +99,11 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
         services.AddLogging();
         services.AddSingleton(new ApiKeySource("from-services"));
 
-        services.AddDashboardAuthentication(
-            _Name,
-            (cfg, sp) =>
-            {
-                cfg.Mode = AuthMode.ApiKey;
-                cfg.ApiKey = sp.GetRequiredService<ApiKeySource>().Key;
-            }
-        );
+        services.AddDashboardAuthentication(_Name, (cfg, sp) =>
+        {
+            cfg.Mode = AuthMode.ApiKey;
+            cfg.ApiKey = sp.GetRequiredService<ApiKeySource>().Key;
+        });
 
         using var provider = services.BuildServiceProvider();
         provider.GetRequiredService<IOptionsMonitor<AuthConfig>>().Get(_Name).ApiKey.Should().Be("from-services");
@@ -202,6 +193,20 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
             { "RevalidationInterval", host => host.RevalidationInterval = TimeSpan.Zero },
             { "SessionCookieName", host => host.SessionCookieName = "dashboard session" },
             { "SessionCookieName", host => host.SessionCookieName = "dashboard;path=/" },
+            { "SignInUrl", host => host.SignInUrl = "https://console.example/operations" },
+            { "SignInUrl", host => host.SignInUrl = "//console.example/operations" },
+            { "SignInUrl", host => host.SignInUrl = "/\\console.example/operations" },
+            { "SignInUrl", host => host.SignInUrl = "console/operations" },
+            { "SignInUrl", host => host.SignInUrl = "javascript:alert(1)" },
+            { "SignInUrl", host => host.SignInUrl = "/console/operations#top" },
+            {
+                "SignInUrl",
+                host =>
+                {
+                    host.SignInUrl = "/console/operations";
+                    host.ChallengeScheme = "Idp";
+                }
+            },
         };
 
     [Theory]
@@ -235,6 +240,7 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
                 cfg.Host.RevalidationInterval = TimeSpan.FromMinutes(5);
                 cfg.Host.Revalidate = (_, _) => ValueTask.FromResult(true);
                 cfg.Host.SessionCookieName = "__Host-ops-dashboard";
+                cfg.Host.SignInUrl = "/console/operations?tab=jobs";
             });
 
         act.Should().NotThrow();

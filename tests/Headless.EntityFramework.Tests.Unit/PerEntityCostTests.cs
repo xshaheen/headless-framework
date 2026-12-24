@@ -140,9 +140,32 @@ public sealed class PerEntityCostTests : TestBase
         var large = _AllocatedSavingOwnedLedgers(harness, 400);
 
         // then: four times the rows cost about four times the bytes, where a tracker scan per owned entry costs sixteen
-        ((double)large / small)
-            .Should()
-            .BeLessThan(6);
+        ((double)large / small).Should().BeLessThan(6);
+    }
+
+    [Fact]
+    public async Task should_observe_tenant_write_guard_bypass_changes_with_cached_singleton()
+    {
+        // given
+        var tenant = Substitute.For<ICurrentTenant>();
+        tenant.Id.Returns((string?)null);
+        await using var harness = await Harness.CreateAsync(services =>
+        {
+            services.AddSingleton(tenant);
+            services.PostConfigure<TenantGuardOptions>(options => options.GuardWrites = true);
+        });
+        var bypass = harness.Provider.GetRequiredService<ITenantWriteGuardBypass>();
+        var db = harness.CreateContext();
+
+        // when: bypass is active, adding tenant-owned entities without ambient tenant succeeds
+        using (bypass.BeginBypass())
+        {
+            db.Add(new Ledger { Id = Guid.CreateVersion7() });
+        }
+
+        // then: once bypass ends, the cached singleton immediately reports inactive and enforces ambient tenant
+        var addWithoutBypass = () => db.Add(new Ledger { Id = Guid.CreateVersion7() });
+        addWithoutBypass.Should().Throw<MissingTenantContextException>();
     }
 
     private static long _AllocatedSavingOwnedLedgers(Harness harness, int count)
@@ -176,7 +199,8 @@ public sealed class PerEntityCostTests : TestBase
 
         public UserId? CreatedById { get; private set; }
 
-        public static Note CreatedBy(string userId) => new() { Id = Guid.CreateVersion7(), CreatedById = userId };
+        public static Note CreatedBy(string userId) =>
+            new() { Id = Guid.CreateVersion7(), CreatedById = new UserId(userId) };
     }
 
     public sealed class Folder : AggregateRoot<Guid>
@@ -223,6 +247,8 @@ public sealed class PerEntityCostTests : TestBase
         private readonly SqliteConnection _connection = new("Data Source=:memory:");
         private readonly List<AsyncServiceScope> _scopes = [];
         private ServiceProvider _provider = null!;
+
+        public IServiceProvider Provider => _provider;
 
         public static async Task<Harness> CreateAsync(
             Action<IServiceCollection> configure,

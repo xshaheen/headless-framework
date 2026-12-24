@@ -1,0 +1,59 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Messaging": {
+          "type": "object",
+          "properties": {
+            "ClaimCheck": {
+              "type": "object",
+              "description": "Configures where claimed message bodies are stored and how long they are kept.",
+              "properties": {
+                "Cleanup": {
+                  "type": "object",
+                  "description": "Gets the settings of the built-in pass that deletes bodies older than Retention.",
+                  "properties": {
+                    "Enabled": {
+                      "type": "boolean",
+                      "description": "Gets or sets a value indicating whether this host runs the cleanup pass. Defaults to true. Set it to false when a lifecycle rule on the headless-claim-check/ prefix deletes old bodies instead; the retention is still checked at startup.",
+                      "default": true
+                    },
+                    "Interval": {
+                      "type": "string",
+                      "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "description": "Gets or sets how often the pass runs. Defaults to one hour, because each pass lists the prefix and a listing is a billed call on most object stores. One host of the cluster runs each pass.",
+                      "default": "01:00:00"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "Container": {
+                  "type": "string",
+                  "description": "Gets or sets the blob container claimed bodies are written to. Every publisher and consumer of a claimed message names the same container. Required.",
+                  "default": ""
+                },
+                "Retention": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Gets or sets how long a claimed body is kept after it is written. Required, and at least the longest replay window of the host's claimed messages: the longest of the failed-message expiry and the inbox retention of the host's consumers, plus the longest delivery deadline of its claimed lanes. Startup fails when it is shorter.",
+                  "default": "00:00:00"
+                },
+                "StorageKey": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the service key of a keyed IBlobStorage registration to store bodies in, or null (the default) for the unkeyed registration."
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -80,6 +80,27 @@ internal interface IJobsDashboardWriter
     /// <returns>The cron job's id.</returns>
     /// <exception cref="ArgumentException">The draft names no registered function, or its request does not bind.</exception>
     Task<Guid> AddCronJobAsync(JobsDashboardCronJobDraft draft, CancellationToken cancellationToken);
+
+    /// <summary>Resets failed undo jobs in place and returns the workflow to <see cref="JobWorkflowStatus.Compensating"/>.</summary>
+    Task<bool> ResumeWorkflowCompensationAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>Waives a single failed undo job on a <see cref="JobWorkflowStatus.CompensationFailed"/> workflow.</summary>
+    Task<bool> SkipWorkflowCompensationAsync(
+        Guid workflowId,
+        Guid compensationJobId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>Accepts outstanding rollback risk and marks a <see cref="JobWorkflowStatus.CompensationFailed"/> workflow as <see cref="JobWorkflowStatus.Resolved"/>.</summary>
+    Task<bool> ResolveWorkflowAsync(Guid workflowId, JobWorkflowRepair repair, CancellationToken cancellationToken);
+
+    /// <summary>Reopens an eligible <see cref="JobWorkflowStatus.Failed"/> workflow for forward retry.</summary>
+    Task<bool> RetryWorkflowAsync(Guid workflowId, JobWorkflowRepair repair, CancellationToken cancellationToken);
 }
 
 /// <summary>A time job, or the root of a chain, an operator is creating.</summary>

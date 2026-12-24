@@ -317,6 +317,78 @@ describe('jobs runs list', () => {
     expect(field(panel(step.id), 'Runs after')).toBe(quiet.id)
   })
 
+  it('withholds the arguments from a user who may not read payloads, without asking the server for them', async () => {
+    const loud = run('Succeeded', { function: 'a.loud' })
+    const failed = run('Failed', { function: 'a.failed', exceptionMessage: 'Card declined' })
+    const actor = user()
+    const view = list(
+      {
+        runs: [loud, failed],
+        extra: (request) =>
+          request.path === 'payload' ? { content: '{"amount":12}', contentType: 'application/json' } : undefined,
+      },
+      '',
+      { permissions: { canReadPayload: false } },
+    )
+
+    await actor.click(await screen.findByRole('row', { name: /a\.loud/ }))
+    await actor.click(await within(panel(loud.id)).findByRole('tab', { name: 'Arguments' }))
+    expect(within(panel(loud.id)).getByText('Needs payload permission')).toBeTruthy()
+
+    // The failure is not the payload: the viewer still reads it.
+    await actor.click(screen.getByRole('row', { name: /a\.failed/ }))
+    expect(await within(panel(failed.id)).findByText('Needs payload permission')).toBeTruthy()
+    await actor.click(within(panel(failed.id)).getByRole('tab', { name: 'Exception' }))
+    expect(within(panel(failed.id)).getByText(/Card declined/)).toBeTruthy()
+
+    // The panel has read each run's detail by now, so a payload request would have gone out with it.
+    await waitFor(() => expect(view.requests.some((request) => request.path === `jobs/runs/${failed.id}`)).toBe(true))
+    expect(view.requests.filter((request) => request.path === 'payload')).toEqual([])
+  })
+
+  it('withholds the arguments when the server refuses them after the page read the permission', async () => {
+    const loud = run('Succeeded', { function: 'a.loud' })
+    const actor = user()
+    list({
+      runs: [loud],
+      extra: (request) => {
+        if (request.path === 'payload') {
+          throw new DashboardApiError(403, 'Forbidden')
+        }
+
+        return undefined
+      },
+    })
+
+    await actor.click(await screen.findByRole('row', { name: /a\.loud/ }))
+    await actor.click(await within(panel(loud.id)).findByRole('tab', { name: 'Arguments' }))
+    expect(within(panel(loud.id)).getByText('Needs payload permission')).toBeTruthy()
+  })
+
+  it('shows a join its policy and where each branch of its group stands, and a branch its join', async () => {
+    const start = run('Succeeded', { function: 'a.start' })
+    const join = run('Idle', { function: 'a.join', parentId: start.id, joinPolicy: 'AllSucceeded' })
+    const done = run('Succeeded', { function: 'a.done', parentId: start.id, joinId: join.id })
+    const busy = run('InProgress', { function: 'a.busy', parentId: start.id, joinId: join.id })
+    const actor = user()
+    list({ runs: [start, join, done, busy] })
+
+    await actor.click(await screen.findByRole('row', { name: /a\.join/ }))
+    await actor.click(await within(panel(join.id)).findByRole('tab', { name: 'Chain' }))
+    expect(field(panel(join.id), 'Join policy')).toBe('Runs when every branch succeeds')
+    await waitFor(() => expect(field(panel(join.id), 'Branches')).toContain('1 of 2 ended'))
+    expect(
+      within(panel(join.id)).getByRole('link', { name: new RegExp(`^a\\.busy, In progress ${busy.id}$`) }),
+    ).toBeTruthy()
+    expect(
+      within(panel(join.id)).getByRole('link', { name: new RegExp(`^a\\.done, Succeeded ${done.id}$`) }),
+    ).toBeTruthy()
+
+    await actor.click(screen.getByRole('row', { name: /a\.busy/ }))
+    await actor.click(await within(panel(busy.id)).findByRole('tab', { name: 'Chain' }))
+    expect(field(panel(busy.id), 'Joins into')).toBe(join.id)
+  })
+
   it('reads Cancelling… on a run with a pending cancel and keeps its stored status until the stream changes it', async () => {
     const running = run('InProgress', { function: 'a.running', cancelRequested: true })
     const view = list({ runs: [running] })
@@ -1057,7 +1129,7 @@ describe('jobs runs list reads', () => {
         ...running,
         progressPercent: 62.5,
         progressMessage: 'step 25 of 40',
-        progressUpdatedAt: new Date().toISOString(),
+        progressUpdatedAt: vi.getMockedSystemTime()!.toISOString(),
         version: '2',
       }),
     )
@@ -1504,5 +1576,215 @@ describe('jobs create form', () => {
 
     expect(await within(form).findByText('Retry intervals must be whole seconds, such as 30, 60, 300.')).toBeTruthy()
     expect(view.requests.some((request) => request.path === 'jobs/time-jobs')).toBe(false)
+  })
+
+  it('shows culture and UI culture in the run inspector when stored, and omits them when absent', async () => {
+    const localized = run('Succeeded', { function: 'a.localized', culture: 'fr-FR', uiCulture: 'ar-EG' })
+    const plain = run('Succeeded', { function: 'a.plain' })
+    const actor = user()
+
+    list({ runs: [localized, plain] })
+
+    await actor.click(await screen.findByRole('row', { name: /a\.localized/ }))
+    await actor.click(within(panel(localized.id)).getByRole('tab', { name: 'Overview' }))
+    expect(field(panel(localized.id), 'Culture')).toBe('fr-FR')
+    expect(field(panel(localized.id), 'UI culture')).toBe('ar-EG')
+
+    await actor.click(screen.getByRole('row', { name: /a\.plain/ }))
+    await actor.click(within(panel(plain.id)).getByRole('tab', { name: 'Overview' }))
+    expect(within(panel(plain.id)).queryByText('Culture', { selector: 'dt' })).toBeNull()
+    expect(within(panel(plain.id)).queryByText('UI culture', { selector: 'dt' })).toBeNull()
+  })
+
+  it('shows selected decision path on a decider and decision path plus skip reason on a pruned path run', async () => {
+    const decider = run('Succeeded', { function: 'orders.score', selectedDecisionPath: 'approve' })
+    const nestedDecider = run('Succeeded', {
+      function: 'orders.route',
+      parentId: decider.id,
+      decisionPath: 'manual  review',
+      selectedDecisionPath: 'escalate  tier',
+    })
+    const pruned = run('Skipped', {
+      function: 'orders.review',
+      parentId: decider.id,
+      decisionPath: 'manual review',
+      skippedReason: 'Decision path was not selected.',
+    })
+    const actor = user()
+
+    list({ runs: [decider, nestedDecider, pruned] })
+
+    await actor.click(await screen.findByRole('row', { name: /orders\.score/ }))
+    await actor.click(within(panel(decider.id)).getByRole('tab', { name: 'Overview' }))
+    expect(field(panel(decider.id), 'Selected path')).toBe('approve')
+
+    await actor.click(screen.getByRole('row', { name: /orders\.route/ }))
+    await actor.click(within(panel(nestedDecider.id)).getByRole('tab', { name: 'Overview' }))
+    const overviewDecision = within(panel(nestedDecider.id)).getByText(
+      (_, el) => el?.tagName === 'BDI' && el.textContent === 'manual  review',
+    )
+    expect(overviewDecision.style.whiteSpace).toBe('break-spaces')
+    const overviewSelected = within(panel(nestedDecider.id)).getByText(
+      (_, el) => el?.tagName === 'BDI' && el.textContent === 'escalate  tier',
+    )
+    expect(overviewSelected.style.whiteSpace).toBe('break-spaces')
+
+    await actor.click(within(panel(nestedDecider.id)).getByRole('tab', { name: 'Chain' }))
+    const chainDecision = within(panel(nestedDecider.id)).getByText(
+      (_, el) => el?.tagName === 'BDI' && el.textContent === 'manual  review',
+    )
+    expect(chainDecision.style.whiteSpace).toBe('break-spaces')
+    const chainSelected = within(panel(nestedDecider.id)).getByText(
+      (_, el) => el?.tagName === 'BDI' && el.textContent === 'escalate  tier',
+    )
+    expect(chainSelected.style.whiteSpace).toBe('break-spaces')
+
+    await actor.click(screen.getByRole('row', { name: /orders\.review/ }))
+    await actor.click(within(panel(pruned.id)).getByRole('tab', { name: 'Overview' }))
+    expect(field(panel(pruned.id), 'Decision path')).toBe('manual review')
+    expect(field(panel(pruned.id), 'Skipped because')).toBe('Decision path was not selected.')
+  })
+
+  it('shows wait details using immutable waitDueAt without exposing payloads', async () => {
+    const wait = run('Idle', {
+      function: '__headless_workflow_wait',
+      signalName: 'payment.captured',
+      signalOccurrence: 'pay  001',
+      waitArmedAt: '2026-11-05T10:00:00Z',
+      waitDueAt: '2026-11-05T10:30:00Z',
+      // Retry backoff moved executionTime past the immutable wait deadline; Wait due must still show waitDueAt.
+      executionTime: '2026-11-05T12:00:00Z',
+      waitOutcome: 'Armed',
+    })
+    const actor = user()
+    const view = list({ runs: [wait] })
+
+    await actor.click(await screen.findByRole('row', { name: /__headless_workflow_wait/ }))
+    await actor.click(within(panel(wait.id)).getByRole('tab', { name: 'Overview' }))
+
+    expect(field(panel(wait.id), 'Signal')).toBe('payment.captured')
+    expect(field(panel(wait.id), 'Occurrence')).toBe('pay  001')
+    const occurrenceEl = within(panel(wait.id)).getByText(
+      (_, el) => el?.tagName === 'BDI' && el.textContent === 'pay  001',
+    )
+    expect(occurrenceEl.style.whiteSpace).toBe('break-spaces')
+    expect(field(panel(wait.id), 'Wait outcome')).toBe('Armed')
+    expect(within(panel(wait.id)).getByText('Armed', { selector: 'dt' })).toBeTruthy()
+    const waitDueDt = within(panel(wait.id)).getByText('Wait due', { selector: 'dt' })
+    const waitDueTime = waitDueDt.nextElementSibling?.querySelector('time')
+    expect(waitDueTime?.getAttribute('dateTime')).toBe('2026-11-05T10:30:00Z')
+    expect(within(panel(wait.id)).queryByRole('tab', { name: 'Arguments' })).toBeNull()
+    expect(view.requests.some((request) => request.path === 'payload')).toBe(false)
+  })
+
+  it('lists unmatched early signal replies with opaque URL selection, paging, refresh, and removed-row sync', async () => {
+    const actor = user()
+    const requestedLimits: (string | readonly string[] | undefined)[] = []
+    // Use a 20-row mocked page (22 total) so the virtualizer keeps the load-more sentinel below the fold while
+    // staying well under Vitest's 5s timeout on slower CI runners.
+    let current = Array.from({ length: 22 }, (_, index) => ({
+      id: `opaque${index.toString(16).padStart(8, '0')}`,
+      signalName: 'payment.captured',
+      occurrence: index === 0 ? 'early  42' : `early-${index}`,
+      version: 'v1',
+      tenantId: index % 2 === 0 ? 'tenant-a' : 'tenant-b',
+      receivedAt: '2026-11-05T09:55:00Z',
+      expiresAt: '2026-11-06T09:55:00Z',
+    }))
+
+    const view = open(
+      {
+        extra: (request) => {
+          if (request.method === 'GET' && request.path === 'jobs/signals/unmatched') {
+            requestedLimits.push(request.query?.limit)
+            const offset = request.query?.after ? Number(request.query.after) : 0
+            const items = current.slice(offset, offset + 20)
+            const nextCursor = offset + items.length < current.length ? String(offset + items.length) : undefined
+            return { items, nextCursor, snapshotAt: '2026-11-05T10:00:00Z' }
+          }
+
+          return undefined
+        },
+      },
+      { path: 'signals/unmatched' },
+    )
+
+    const tableOccurrenceEl = await screen.findByText(
+      (_, el) => el?.tagName === 'BDI' && el.textContent === 'early  42',
+    )
+    expect(requestedLimits).toEqual(['100'])
+    expect(tableOccurrenceEl.style.whiteSpace).toBe('break-spaces')
+    const firstRow = tableOccurrenceEl.closest('[role="row"]') as HTMLElement
+    expect(firstRow).toBeTruthy()
+    expect(firstRow.textContent).toContain('tenant-a')
+
+    await actor.click(firstRow)
+    const detail = screen.getByRole('region', { name: /Unmatched signal payment\.captured early\s+42/ })
+    expect(detail.textContent).toContain('Hidden in the dashboard')
+    const panelOccurrenceEls = within(detail).getAllByText(
+      (_, el) => el?.tagName === 'BDI' && el.textContent === 'early  42',
+    )
+    expect(panelOccurrenceEls.some((el) => el.style.whiteSpace === 'break-spaces')).toBe(true)
+    // Selection uses opaque IDs; raw tenant, signal name, and occurrence never enter the URL.
+    expect(view.location().search).toContain('open=opaque00000000')
+    expect(view.location().search).not.toContain('tenant-a')
+    expect(view.location().search).not.toContain('early')
+
+    // Load more reaches the oldest reply on page 2 via nextCursor.
+    await actor.click(screen.getByRole('button', { name: /Load more/i }))
+    expect(await screen.findByText('early-21')).toBeTruthy()
+
+    // Removing the open row and clicking persistent Refresh clears ?open= so the inspector stays in sync.
+    current = current.slice(1)
+    await actor.click(screen.getByRole('button', { name: 'Refresh' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('region', { name: /Unmatched signal payment\.captured early\s+42/ })).toBeNull()
+      expect(view.location().search).not.toContain('open=')
+    })
+
+    // Pressing J moves row focus without re-opening a phantom inspector panel.
+    await actor.keyboard('j')
+    expect(view.location().search).not.toContain('open=')
+  })
+
+  it('omits the Arguments tab for a workflow wait even when the viewer lacks payload permission', async () => {
+    const wait = run('Idle', {
+      function: '__headless_workflow_wait',
+      signalName: 'payment.captured',
+      signalOccurrence: 'pay-no-perm',
+      waitArmedAt: '2026-11-05T10:00:00Z',
+      waitDueAt: '2026-11-05T10:30:00Z',
+      waitOutcome: 'Armed',
+    })
+    const actor = user()
+    const view = list({ runs: [wait] }, '', { permissions: { canReadPayload: false } })
+
+    await actor.click(await screen.findByRole('row', { name: /__headless_workflow_wait/ }))
+    expect(within(panel(wait.id)).queryByRole('tab', { name: 'Arguments' })).toBeNull()
+    expect(within(panel(wait.id)).queryByText('Needs payload permission')).toBeNull()
+    expect(view.requests.some((request) => request.path === 'payload')).toBe(false)
+  })
+
+  it('shows terminal missing-timestamp copy on skipped un-armed waits and distinguishes :: occurrences', async () => {
+    const skippedWait = run('Skipped', {
+      function: '__headless_workflow_wait',
+      signalName: 'payment.captured',
+      signalOccurrence: 'pay-skipped',
+      waitOutcome: 'Skipped',
+      waitDueAt: undefined,
+      executionTime: undefined,
+    })
+    const actor = user()
+    list({ runs: [skippedWait] })
+
+    await actor.click(await screen.findByRole('row', { name: /__headless_workflow_wait/ }))
+    await actor.click(within(panel(skippedWait.id)).getByRole('tab', { name: 'Overview' }))
+    expect(field(panel(skippedWait.id), 'Armed')).toBe('Never armed')
+    expect(field(panel(skippedWait.id), 'Wait due')).toBe('Not set')
+  })
+
+  it('shows empty state and unambiguous row keys for unmatched signals', async () => {
+    open({ unmatchedSignals: [] }, { path: 'signals/unmatched' })
+    expect(await screen.findByText('No unmatched early replies')).toBeTruthy()
   })
 })

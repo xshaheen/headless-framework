@@ -169,9 +169,7 @@ public sealed class SmsCaptureStoreTests : TestBase
         store.Add(_Draft("a"));
 
         // then
-        (await wait)
-            .Should()
-            .Be(1);
+        (await wait).Should().Be(1);
     }
 
     [Fact]
@@ -189,9 +187,7 @@ public sealed class SmsCaptureStoreTests : TestBase
         store.Clear();
 
         // then
-        (await deleteWait)
-            .Should()
-            .Be(3);
+        (await deleteWait).Should().Be(3);
         (await clearWait).Should().Be(4);
     }
 
@@ -205,6 +201,91 @@ public sealed class SmsCaptureStoreTests : TestBase
         await cts.CancelAsync();
 
         await FluentActions.Awaiting(() => wait).Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task should_wait_for_a_matching_sms_and_leave_it_available_to_other_readers()
+    {
+        var store = new SmsCaptureStore(3, _time);
+        store.Add(_Draft("unrelated"));
+        static bool isCode(CapturedSms sms) => sms.Text.Equals("code", StringComparison.Ordinal);
+
+        var wait = store.WaitForSmsAsync(isCode, TimeSpan.FromSeconds(5), AbortToken);
+        wait.IsCompleted.Should().BeFalse();
+
+        var first = store.Add(_Draft("code"));
+        store.Add(_Draft("code"));
+
+        (await wait).Should().BeSameAs(first);
+        var existing = await store.WaitForSmsAsync(isCode, TimeSpan.Zero, AbortToken);
+        existing.Should().BeSameAs(first);
+    }
+
+    [Fact]
+    public async Task should_scan_only_once_when_the_timeout_is_zero()
+    {
+        var store = new SmsCaptureStore(1, _time);
+        store.Add(_Draft("initial"));
+
+        var wait = store.WaitForSmsAsync(
+            item =>
+            {
+                store.Add(_Draft("next"));
+                return item.Text.Equals("next", StringComparison.Ordinal);
+            },
+            TimeSpan.Zero,
+            AbortToken
+        );
+
+        await FluentActions.Awaiting(() => wait).Should().ThrowAsync<TimeoutException>();
+        store.Version.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_honor_pre_cancellation_before_matching_an_existing_sms()
+    {
+        var store = new SmsCaptureStore(1, _time);
+        store.Add(_Draft("existing"));
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        await cancellation.CancelAsync();
+
+        var act = () => store.WaitForSmsAsync(_ => true, TimeSpan.Zero, cancellation.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task should_cancel_a_pending_sms_wait_with_the_callers_token()
+    {
+        var store = new SmsCaptureStore(1, _time);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var wait = store.WaitForSmsAsync(_ => true, TimeSpan.FromSeconds(5), cancellation.Token);
+
+        await cancellation.CancelAsync();
+
+        var error = await FluentActions.Awaiting(() => wait).Should().ThrowAsync<OperationCanceledException>();
+        error.Which.CancellationToken.Should().Be(cancellation.Token);
+    }
+
+    [Fact]
+    public async Task should_propagate_the_predicate_error()
+    {
+        var store = new SmsCaptureStore(1, _time);
+        store.Add(_Draft("initial"));
+        var failure = new InvalidOperationException();
+
+        var act = () => store.WaitForSmsAsync(_ => throw failure, TimeSpan.Zero, AbortToken);
+
+        (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(failure);
+    }
+
+    [Fact]
+    public async Task should_reject_a_null_predicate_before_waiting()
+    {
+        var store = new SmsCaptureStore(1, _time);
+        var act = () => store.WaitForSmsAsync(null!, TimeSpan.Zero, AbortToken);
+
+        await act.Should().ThrowAsync<ArgumentNullException>().WithParameterName("predicate");
     }
 
     [Fact]

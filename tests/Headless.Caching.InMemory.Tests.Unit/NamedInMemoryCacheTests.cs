@@ -20,24 +20,20 @@ public sealed class NamedInMemoryCacheTests : TestBase
         {
             setup.UseInMemory();
 
-            setup.AddNamed(
-                "orders",
-                instance =>
-                    instance.UseInMemory(options =>
-                    {
-                        options.MaxItems = 100;
-                        options.DefaultEntryOptions = new CacheEntryOptions { Duration = TimeSpan.FromMinutes(5) };
-                    })
+            setup.AddNamed("orders", instance =>
+                instance.UseInMemory(options =>
+                {
+                    options.MaxItems = 100;
+                    options.DefaultEntryOptions = new CacheEntryOptions { Duration = TimeSpan.FromMinutes(5) };
+                })
             );
 
-            setup.AddNamed(
-                "catalog",
-                instance =>
-                    instance.UseInMemory(options =>
-                    {
-                        options.MaxItems = 50;
-                        options.DefaultEntryOptions = new CacheEntryOptions { Duration = TimeSpan.FromMinutes(30) };
-                    })
+            setup.AddNamed("catalog", instance =>
+                instance.UseInMemory(options =>
+                {
+                    options.MaxItems = 50;
+                    options.DefaultEntryOptions = new CacheEntryOptions { Duration = TimeSpan.FromMinutes(30) };
+                })
             );
         });
 
@@ -57,9 +53,7 @@ public sealed class NamedInMemoryCacheTests : TestBase
         await orders.UpsertAsync("key", "orders-value", TimeSpan.FromMinutes(5), AbortToken);
 
         // then
-        (await orders.GetAsync<string>("key", AbortToken))
-            .Value.Should()
-            .Be("orders-value");
+        (await orders.GetAsync<string>("key", AbortToken)).Value.Should().Be("orders-value");
         (await catalog.GetAsync<string>("key", AbortToken)).HasValue.Should().BeFalse();
         (await defaultCache.GetAsync<string>("key", AbortToken)).HasValue.Should().BeFalse();
     }

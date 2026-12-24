@@ -1,0 +1,103 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Coordination": {
+          "type": "object",
+          "description": "Defines shared options for coordination: cluster identity, key prefixing, heartbeat and liveness thresholds, dead-record retention, and behavior when the local node loses membership. Provider packages layer their own options on top.",
+          "properties": {
+            "ClusterName": {
+              "type": "string",
+              "description": "Gets or sets the logical cluster name. Only nodes that share the cluster name participate in mutual membership tracking. Must match [A-Za-z0-9._:-]+ and not exceed CoordinationOptions.ClusterNameMaxLength characters.",
+              "default": "default"
+            },
+            "DeadRetentionWindow": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets or sets the minimum duration dead node records are retained in the backing store before becoming eligible for removal. Must be at least twice HeartbeatInterval, so a reader is guaranteed to see the dead record at least once before it disappears. This value is a floor, not a ceiling: a provider may retain dead records longer. The relational providers prune shortly after DeadThreshold, while the Redis store keeps records for its RedisKnownNodeRetention (7 days by default). Consumers must classify by NodeLivenessState rather than assume dead records are removed immediately after this window.",
+              "default": "00:00:30"
+            },
+            "DeadThreshold": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets or sets the elapsed time since the last heartbeat before a node is permanently classified as NodeLivenessState.Dead. Once dead, the incarnation is ineligible for recovery.",
+              "default": "00:00:30"
+            },
+            "Endpoints": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Gets named service endpoints written to the node descriptor during RegisterAsync, keyed by endpoint name (for example, headless.dashboard)."
+            },
+            "HeartbeatInterval": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets or sets how often the heartbeat background service calls HeartbeatAsync. Must be positive and less than SuspicionThreshold.",
+              "default": "00:00:05"
+            },
+            "KeyPrefix": {
+              "type": "string",
+              "description": "Gets or sets the prefix prepended to every coordination key written to the backing store. Changing this value after data is written leaves orphaned keys under the previous prefix.",
+              "default": "coordination:"
+            },
+            "MembershipLostBehavior": {
+              "type": "string",
+              "enum": [
+                "StopApplication",
+                "StopMembershipOnly",
+                "Rejoin"
+              ],
+              "description": "Gets or sets the action taken when the local process detects that its own membership identity is lost, such as when another node supersedes the incarnation, the store evicts the heartbeat, or the store stays unreachable until the process fences itself.",
+              "default": "StopApplication"
+            },
+            "Metadata": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Gets arbitrary key and value metadata pairs written to the node descriptor during RegisterAsync, such as datacenter or version information."
+            },
+            "Role": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Gets or sets the optional role label for this node, written to the node descriptor during RegisterAsync. Roles are informational; the system does not enforce topology based on roles."
+            },
+            "SelfFenceMargin": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets or sets how long before DeadThreshold the local node fences itself. The node measures its fence from the instant just before its registration write and from the start of each accepted heartbeat, and stops treating itself as a member at that anchor plus DeadThreshold minus this margin, so it stops stamping work before any peer can classify it NodeLivenessState.Dead and reclaim that work. A timer enforces the deadline even when no heartbeat completes, and Identity reads null from that instant. The fence runs only on a host that runs the membership heartbeat."
+            },
+            "Storage": {
+              "type": "object",
+              "description": "Storage-layer naming shared by every relational coordination provider. Coordination owns this setting so the membership tables land in the same schema whichever database backs them; a provider package contributes only the dialect rules used to validate it. Providers with no schema concept (Redis) ignore these options.",
+              "properties": {
+                "Schema": {
+                  "type": "string",
+                  "description": "Gets or sets the database schema that holds the coordination membership tables (coordination_node_generation, coordination_descriptor, coordination_liveness and their SQL Server equivalents). Must be a valid identifier for the selected provider; validated on startup. Default: HeadlessStorageDefaults.Schema (\"headless\"), the schema every Headless feature shares.",
+                  "default": "headless"
+                }
+              },
+              "additionalProperties": false
+            },
+            "SuspicionThreshold": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets or sets the elapsed time since the last heartbeat before a node transitions to NodeLivenessState.Suspected. Must be less than DeadThreshold.",
+              "default": "00:00:15"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    }
+  }
+}

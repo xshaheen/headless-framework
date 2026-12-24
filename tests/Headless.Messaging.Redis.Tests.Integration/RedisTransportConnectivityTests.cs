@@ -11,12 +11,6 @@ public sealed class RedisTransportConnectivityTests : TransportConnectivityTests
 {
     private readonly FixedPortRedisFixture _broker = new();
 
-    [Fact]
-    public override Task should_report_the_broker_unreachable_while_it_is_down_and_reachable_once_it_is_back()
-    {
-        return base.should_report_the_broker_unreachable_while_it_is_down_and_reachable_once_it_is_back();
-    }
-
     protected override ValueTask StartBrokerAsync(CancellationToken cancellationToken)
     {
         return _broker.StartAsync();
@@ -43,7 +37,11 @@ public sealed class RedisTransportConnectivityTests : TransportConnectivityTests
     }
 }
 
-[CollectionDefinition("RedisConnectivity", DisableParallelization = true)]
+/// <summary>
+/// The outage suite. Its test stops and starts a Redis server it started for itself, so nothing it does reaches the
+/// server of <see cref="RedisMessagingFixture"/> and the two collections run beside each other.
+/// </summary>
+[CollectionDefinition("RedisConnectivity")]
 public sealed class RedisConnectivityCollection;
 
 /// <summary>

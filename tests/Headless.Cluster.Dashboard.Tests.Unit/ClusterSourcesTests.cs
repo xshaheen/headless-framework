@@ -177,9 +177,8 @@ public sealed class ClusterSourcesTests : TestBase
     public async Task should_answer_no_node_keys_without_coordination_and_no_check_keys_without_health_checks()
     {
         // given
-        await using var healthOnly = await ClusterDashboardHost.StartAsync(
-            AbortToken,
-            before: services => _blobs.AddTo(services.AddHealthChecks(), "blobs")
+        await using var healthOnly = await ClusterDashboardHost.StartAsync(AbortToken, before: services =>
+            _blobs.AddTo(services.AddHealthChecks(), "blobs")
         );
         await using var coordinationOnly = await ClusterDashboardHost.StartAsync(AbortToken, membership: _membership);
 
@@ -261,19 +260,44 @@ public sealed class ClusterSourcesTests : TestBase
             .Equal(expected);
     }
 
-    private Task<WebApplication> _StartAsync() =>
-        ClusterDashboardHost.StartAsync(
-            AbortToken,
-            time: _time,
-            membership: _membership,
-            before: services =>
-            {
-                var checks = services.AddHealthChecks();
-                _jobs.AddTo(checks, "jobs");
-                _dependency.AddTo(checks, "sandbox-dependency");
-                _blobs.AddTo(checks, "blobs");
-            }
+    [Fact]
+    public async Task should_still_resolve_a_health_check_when_the_membership_store_does_not_answer()
+    {
+        // given
+        await using var app = await _StartAsync();
+        _membership.IsUnreachable = true;
+        using var client = ClusterDashboardHost.Client(app);
+        var cookie = await ClusterDashboardHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var response = await ClusterDashboardHost.PostAsync(
+            client,
+            "/headless/api/resolve",
+            new { query = "jobs" },
+            cookie,
+            AbortToken
         );
+
+        // then
+        var body = await ClusterDashboardHost.ReadAsync(response, AbortToken);
+        _Items(body)
+            .Select(static item =>
+                item.GetProperty("target").GetProperty("kind").GetString()
+                + ":"
+                + item.GetProperty("target").GetProperty("id").GetString()
+            )
+            .Should()
+            .Equal("check:jobs");
+    }
+
+    private Task<WebApplication> _StartAsync() =>
+        ClusterDashboardHost.StartAsync(AbortToken, time: _time, membership: _membership, before: services =>
+        {
+            var checks = services.AddHealthChecks();
+            _jobs.AddTo(checks, "jobs");
+            _dependency.AddTo(checks, "sandbox-dependency");
+            _blobs.AddTo(checks, "blobs");
+        });
 
     private static JsonElement _Module(JsonElement answer) =>
         answer

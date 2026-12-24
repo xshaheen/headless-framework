@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 using Npgsql;
 
 namespace Headless.DistributedLocks.PostgreSql;
@@ -11,8 +12,15 @@ namespace Headless.DistributedLocks.PostgreSql;
 /// <see cref="DataSource"/> is used as-is and is never disposed by the provider.
 /// </summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, ExclusionPaths = [nameof(DataSource)])]
 public sealed class PostgreSqlDistributedLockOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for PostgreSQL distributed-lock options
+    /// (<c>Headless:DistributedLocks:PostgreSql</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:DistributedLocks:PostgreSql";
+
     /// <summary>
     /// Gets or sets the Npgsql connection string used to build the provider-owned
     /// <see cref="NpgsqlDataSource"/>. Ignored when <see cref="DataSource"/> is set.

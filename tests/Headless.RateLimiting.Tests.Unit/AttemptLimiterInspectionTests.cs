@@ -105,7 +105,7 @@ public sealed class AttemptLimiterInspectionTests : TestBase
     public async Task should_never_increment_or_write_the_store_when_peeking()
     {
         // given
-        var store = Substitute.For<ICache>();
+        var store = Substitute.For<IRemoteCache>();
         store.GetAsync<long>(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(CacheValue<long>.NoValue);
         var limiter = _CreateServices(store).GetRequiredService<IAttemptLimiter>();
 
@@ -189,9 +189,7 @@ public sealed class AttemptLimiterInspectionTests : TestBase
         await limiter.ResetAsync(_Purpose, _Subject, _ThreePerMinute, AbortToken);
 
         // then
-        (await limiter.PeekAsync(_Purpose, _Subject, _ThreePerMinute, AbortToken))
-            .Count.Should()
-            .Be(0);
+        (await limiter.PeekAsync(_Purpose, _Subject, _ThreePerMinute, AbortToken)).Count.Should().Be(0);
         (await limiter.PeekAsync("password-reset", _Subject, _ThreePerMinute, AbortToken)).Count.Should().Be(1);
         (await limiter.PeekAsync(_Purpose, "other@example.com", _ThreePerMinute, AbortToken)).Count.Should().Be(1);
     }
@@ -273,7 +271,7 @@ public sealed class AttemptLimiterInspectionTests : TestBase
     public async Task should_report_the_limiter_unavailable_without_the_store_text_when_a_peek_fails()
     {
         // given
-        var store = Substitute.For<ICache>();
+        var store = Substitute.For<IRemoteCache>();
         var failure = new InvalidOperationException("It was not possible to connect to redis-prod-01:6379");
         store
             .GetAsync<long>(Arg.Any<string>(), Arg.Any<CancellationToken>())
@@ -294,7 +292,7 @@ public sealed class AttemptLimiterInspectionTests : TestBase
     public async Task should_report_the_limiter_unavailable_when_an_operator_reset_cannot_reach_the_store()
     {
         // given
-        var store = Substitute.For<ICache>();
+        var store = Substitute.For<IRemoteCache>();
         store
             .RemoveAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns<ValueTask<bool>>(_ => throw new TimeoutException("redis timed out"));
@@ -304,9 +302,7 @@ public sealed class AttemptLimiterInspectionTests : TestBase
         var act = async () => await limiter.ResetAsync(_Purpose, _Subject, _ThreePerMinute, AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<AttemptLimiterUnavailableException>())
-            .Which.Purpose.Should()
-            .Be(_Purpose);
+        (await act.Should().ThrowAsync<AttemptLimiterUnavailableException>()).Which.Purpose.Should().Be(_Purpose);
     }
 
     [Fact]
@@ -315,7 +311,7 @@ public sealed class AttemptLimiterInspectionTests : TestBase
         // given
         using var cancellation = new CancellationTokenSource();
         await cancellation.CancelAsync();
-        var store = Substitute.For<ICache>();
+        var store = Substitute.For<IRemoteCache>();
         store
             .GetAsync<long>(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns<ValueTask<CacheValue<long>>>(call =>

@@ -18,6 +18,7 @@ export function moduleManifest(id: string, overrides: Partial<BootstrapModule> =
     id,
     displayName: name,
     canOperate: true,
+    canReadPayload: true,
     entry: entryUrl(id),
     css: [],
     routes: [

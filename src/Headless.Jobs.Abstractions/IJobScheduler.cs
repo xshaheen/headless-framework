@@ -148,8 +148,157 @@ public interface IJobScheduler
     /// <param name="jobId">The time-job identifier.</param>
     /// <param name="cancellationToken">Cancels only the durable request operation.</param>
     /// <returns><see langword="true"/> only when this call records a new cancellation transition.</returns>
+    /// <remarks>
+    /// Cancelling a workflow fan-out step that already succeeded cancels its group while the join has not finished:
+    /// each branch or join still waiting ends <c>Cancelled</c>, each one already claimed gets a cooperative request,
+    /// and the join never runs its handler. A step that has not finished cancels as one row, and its group is skipped
+    /// with it.
+    /// </remarks>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
     Task<bool> CancelAsync(Guid jobId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Durably cancels the workflow identified by <paramref name="workflowId"/>: pending members move to
+    /// <c>Cancelled</c>, claimed or running members receive a cooperative cancellation request, and the workflow
+    /// instance records <c>CancelRequested</c> when at least one member was still unfinished.
+    /// </summary>
+    /// <param name="workflowId">The workflow identifier (equal to the root job's identifier).</param>
+    /// <param name="cancellationToken">Cancels only the durable request operation.</param>
+    /// <returns>
+    /// <see langword="true"/> when this call recorded cancellation against at least one unfinished member;
+    /// <see langword="false"/> when the workflow is unknown, already finished, already cancelling, had no unfinished
+    /// members, or is refused by the caller's tenant scope.
+    /// </returns>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
+    Task<bool> CancelWorkflowAsync(Guid workflowId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Reads the persisted workflow instance and its per-status step counts (excluding the internal completion row).
+    /// </summary>
+    /// <param name="workflowId">The workflow identifier (equal to the root job's identifier).</param>
+    /// <param name="cancellationToken">Cancels the read operation.</param>
+    /// <returns>
+    /// The workflow run projection, or <see langword="null"/> when the workflow does not exist or is refused by the
+    /// caller's tenant scope.
+    /// </returns>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
+    Task<JobWorkflowRun?> GetWorkflowAsync(Guid workflowId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Reads an ordered, bounded page of persisted workflow instance transition events strictly after
+    /// <paramref name="afterRevision"/>.
+    /// </summary>
+    /// <param name="workflowId">The workflow identifier (equal to the root job's identifier).</param>
+    /// <param name="afterRevision">Optional exclusive revision cursor; <see langword="null"/> starts from revision 1.</param>
+    /// <param name="limit">Maximum events to return (default 100, maximum 200).</param>
+    /// <param name="cancellationToken">Cancels the read operation.</param>
+    /// <returns>
+    /// The ordered events page, or <see langword="null"/> when the workflow does not exist or access is refused by the
+    /// caller's tenant scope.
+    /// </returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="limit"/> is outside <c>1..200</c> or <paramref name="afterRevision"/> is negative.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
+    Task<IReadOnlyList<JobWorkflowEvent>?> GetWorkflowEventsAsync(
+        Guid workflowId,
+        long? afterRevision = null,
+        int limit = 100,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Resets failed compensation undo jobs of <paramref name="workflowId"/> in place with fresh retry budgets,
+    /// returning the workflow from <see cref="JobWorkflowStatus.CompensationFailed"/> to
+    /// <see cref="JobWorkflowStatus.Compensating"/> and re-arming workflow completion.
+    /// </summary>
+    /// <param name="workflowId">The workflow identifier.</param>
+    /// <param name="repair">Optimistic concurrency revision, trusted operator actor, and reason.</param>
+    /// <param name="cancellationToken">Cancels the repair operation.</param>
+    /// <returns>
+    /// <see langword="true"/> when the transition committed; <see langword="false"/> when missing, unauthorized by
+    /// tenant scope, revision mismatch, wrong state, active rollback leases remain, or there is nothing to resume.
+    /// </returns>
+    /// <exception cref="ArgumentNullException"><paramref name="repair"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="repair"/> has blank, oversized, or invalid <c>Actor</c> or <c>Reason</c>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="repair"/> has <c>ExpectedRevision &lt; 1</c>.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
+    Task<bool> ResumeCompensationAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Waives a single failed undo job (<paramref name="compensationJobId"/>) of <paramref name="workflowId"/>.
+    /// When this clears the last failure, returns the workflow to <see cref="JobWorkflowStatus.Compensating"/> and
+    /// re-arms completion.
+    /// </summary>
+    /// <param name="workflowId">The workflow identifier.</param>
+    /// <param name="compensationJobId">Identifier of the failed undo job to waive.</param>
+    /// <param name="repair">Optimistic concurrency revision, trusted operator actor, and reason.</param>
+    /// <param name="cancellationToken">Cancels the repair operation.</param>
+    /// <returns>
+    /// <see langword="true"/> when the waiver committed; <see langword="false"/> when missing, unauthorized, revision
+    /// mismatch, wrong state, active rollback leases remain, or <paramref name="compensationJobId"/> is not a failed
+    /// undo of this workflow.
+    /// </returns>
+    /// <exception cref="ArgumentNullException"><paramref name="repair"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="repair"/> has blank, oversized, or invalid <c>Actor</c> or <c>Reason</c>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="repair"/> has <c>ExpectedRevision &lt; 1</c>.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
+    Task<bool> SkipCompensationAsync(
+        Guid workflowId,
+        Guid compensationJobId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Accepts the outstanding rollback risk for <paramref name="workflowId"/> in
+    /// <see cref="JobWorkflowStatus.CompensationFailed"/>, marks pending/failed descriptors resolved, settles
+    /// completion, stamps <c>CompletedAt</c> and <c>PurgeAfter</c>, and transitions the workflow to
+    /// <see cref="JobWorkflowStatus.Resolved"/>.
+    /// </summary>
+    /// <param name="workflowId">The workflow identifier.</param>
+    /// <param name="repair">Optimistic concurrency revision, trusted operator actor, and reason.</param>
+    /// <param name="cancellationToken">Cancels the repair operation.</param>
+    /// <returns>
+    /// <see langword="true"/> when the workflow ended <see cref="JobWorkflowStatus.Resolved"/>; <see langword="false"/>
+    /// when missing, unauthorized, revision mismatch, wrong state, or active rollback leases remain.
+    /// </returns>
+    /// <exception cref="ArgumentNullException"><paramref name="repair"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="repair"/> has blank, oversized, or invalid <c>Actor</c> or <c>Reason</c>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="repair"/> has <c>ExpectedRevision &lt; 1</c>.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
+    Task<bool> ResolveWorkflowAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Reopens a <see cref="JobWorkflowStatus.Failed"/> workflow (with <see cref="JobWorkflowEndReason.Failure"/>,
+    /// no rollback jobs, and an absent or unexpired deadline on the store clock) by atomically resetting the unhandled
+    /// failure frontier, its causal descendants, and the workflow completion row while preserving untouched steps,
+    /// results, checkpoints, attempts, and lease generations.
+    /// </summary>
+    /// <param name="workflowId">The workflow identifier.</param>
+    /// <param name="repair">Optimistic concurrency revision, trusted operator actor, and reason.</param>
+    /// <param name="cancellationToken">Cancels the repair operation.</param>
+    /// <returns>
+    /// <see langword="true"/> when the retry committed and the workflow returned to
+    /// <see cref="JobWorkflowStatus.Running"/>; <see langword="false"/> when missing, unauthorized by tenant scope,
+    /// revision mismatch, wrong status or end reason, deadline elapsed, rollback jobs exist, or the selected reset
+    /// set is empty or includes a success, cancellation, non-run-condition skip, or armed/consumed/closed wait.
+    /// </returns>
+    /// <exception cref="ArgumentNullException"><paramref name="repair"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="repair"/> has blank, oversized, or invalid <c>Actor</c> or <c>Reason</c>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="repair"/> has <c>ExpectedRevision &lt; 1</c>.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
+    Task<bool> RetryWorkflowAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken = default
+    );
 
     /// <summary>Durably pauses one cron definition and prevents pending occurrences from starting.</summary>
     /// <param name="cronJobId">The cron-definition identifier.</param>
@@ -210,21 +359,68 @@ public interface IJobScheduler
     Task<Guid> EnqueueAsync<TArgs>(TArgs request, JobOptions? options, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Enqueues a typed <see cref="JobChain"/>: resolves every node's generated descriptor, enforces the configured
+    /// Enqueues a typed <see cref="JobWorkflow"/>: resolves every node's generated descriptor, enforces the configured
     /// maximum chain depth, and persists the root together with its whole descendant tree atomically through the
     /// existing manager add path. Returns the persisted root job identifier.
     /// </summary>
-    /// <param name="chain">The immutable chain produced by <c>JobChainBuilder.Build()</c>.</param>
+    /// <param name="chain">The immutable chain produced by <c>JobWorkflowBuilder.Build()</c>.</param>
     /// <param name="cancellationToken">Cancels the enqueue operation.</param>
     /// <returns>The persisted identifier of the chain's root job.</returns>
     /// <remarks>
     /// Every node is validated before any row is written: an unmapped payload or a descriptor/step mismatch fails
     /// before persistence, and a chain deeper than the configured limit is rejected naming that limit. Each call
-    /// materializes fresh entities, so re-enqueueing the same built chain yields independent trees.
+    /// materializes fresh entities, so re-enqueueing a wait-free built chain yields independent trees. Workflows that
+    /// declare <c>WaitFor</c> reserve each <c>(SignalName, Occurrence)</c> uniquely per tenant scope, and those
+    /// reservations survive workflow deletion until signal tombstone retention expires; re-enqueueing the same wait
+    /// occurrence in the same scope before purge throws <see cref="InvalidOperationException"/>.
     /// </remarks>
     /// <exception cref="InvalidOperationException">The chain is deeper than the configured maximum chain depth.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
-    Task<Guid> EnqueueAsync(JobChain chain, CancellationToken cancellationToken = default);
+    Task<Guid> EnqueueAsync(JobWorkflow chain, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Sends a typed signal for the durable workflow wait matching <paramref name="key"/> and
+    /// <paramref name="occurrence"/> in the caller's ambient tenant scope (or system scope when none is present).
+    /// </summary>
+    /// <typeparam name="T">The non-null signal payload type declared by <paramref name="key"/>.</typeparam>
+    /// <param name="key">The immutable signal contract shared with the workflow's <c>WaitFor</c> declaration.</param>
+    /// <param name="occurrence">Unique business occurrence identity validated like a stable name and compared ordinally.</param>
+    /// <param name="payload">
+    /// Deterministic payload derived solely from the incoming event or message; non-deterministic values turn
+    /// redeliveries into <see cref="JobSignalOutcome.Conflict"/>.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the signal operation.</param>
+    /// <returns>The classified <see cref="JobSignalOutcome"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> or <paramref name="payload"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="occurrence"/> violates <see cref="JobContract"/> identity rules.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The serialized payload exceeds the configured maximum value bytes, or the unmatched early-reply bound for this
+    /// scope and signal name has been reached.
+    /// </exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
+    Task<JobSignalOutcome> SignalAsync<T>(
+        JobSignalKey<T> key,
+        string occurrence,
+        T payload,
+        CancellationToken cancellationToken = default
+    )
+        where T : notnull;
+
+    /// <summary>
+    /// Sends a typed signal for the durable workflow wait matching <paramref name="key"/> and
+    /// <paramref name="occurrence"/> with explicit routing options (such as <see cref="JobSignalOptions.TenantId"/>
+    /// for system-scope webhooks or message consumers targeting a tenant's workflow).
+    /// </summary>
+    /// <inheritdoc cref="SignalAsync{T}(JobSignalKey{T},string,T,CancellationToken)"/>
+    /// <param name="options">Optional routing options; when <see langword="null"/>, resolves the ambient tenant or system scope.</param>
+    Task<JobSignalOutcome> SignalAsync<T>(
+        JobSignalKey<T> key,
+        string occurrence,
+        T payload,
+        JobSignalOptions? options,
+        CancellationToken cancellationToken = default
+    )
+        where T : notnull;
 
     /// <summary>Schedules a typed one-shot job and returns its persisted entity identifier.</summary>
     Task<Guid> ScheduleAsync<TArgs>(

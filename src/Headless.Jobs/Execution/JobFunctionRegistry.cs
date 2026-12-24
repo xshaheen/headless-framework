@@ -96,6 +96,20 @@ internal static class JobFunctionRegistryBuilder
             .OrderBy(TypeDisplayName, StringComparer.Ordinal)
             .ToArray();
 
+        var reservedNames = functions
+            .Select(entry => entry.Key)
+            .Concat(descriptors.Select(entry => entry.Key))
+            .Where(JobContract.IsReservedWorkflowFunction)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+
+        if (reservedNames.Length > 0)
+        {
+            throw new InvalidOperationException(
+                $"Job function name '{reservedNames[0]}' is reserved for internal workflow execution."
+            );
+        }
+
         if (duplicateFunctionNames.Length > 0 || duplicateRequestTypes.Length > 0 || duplicateJobTypes.Length > 0)
         {
             var conflicts = duplicateFunctionNames
@@ -266,6 +280,35 @@ internal sealed record JobFunctionRegistry(
             _flattenedDefaultFailurePolicy = JobSchedulingPolicies.Flatten(value);
         }
     } = FailurePolicyDefinition.None;
+
+    /// <summary>
+    /// Resolved per-attempt execution timeout of every registered job: configuration, else tuning, else attribute
+    /// declaration, else <see cref="DefaultExecutionTimeout"/>. <see langword="null"/> means no timeout.
+    /// </summary>
+    public FrozenDictionary<string, TimeSpan?> ExecutionTimeouts { get; init; } = [];
+
+    /// <summary>The host's default execution timeout; <see langword="null"/> means no timeout by default.</summary>
+    public TimeSpan? DefaultExecutionTimeout { get; init; }
+
+    /// <summary>
+    /// Returns the effective per-attempt execution timeout for <paramref name="functionName"/>, or
+    /// <see langword="null"/> when the job runs without an execution timeout.
+    /// </summary>
+    public TimeSpan? GetExecutionTimeout(string functionName)
+    {
+        if (ExecutionTimeouts.TryGetValue(functionName, out var resolved))
+        {
+            return resolved;
+        }
+
+        // Direct JobFunctionRegistryBuilder.Build callers (unit tests) populate Functions without JobsCatalogBuilder.
+        if (Functions.TryGetValue(functionName, out var registration) && registration.ExecutionTimeout is { } declared)
+        {
+            return declared > TimeSpan.Zero ? declared : null;
+        }
+
+        return DefaultExecutionTimeout;
+    }
 
     private FrozenDictionary<string, (int Retries, int[]? RetryIntervals)> _flattenedFailurePolicies = [];
 

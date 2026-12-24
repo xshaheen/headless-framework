@@ -47,14 +47,12 @@ public sealed class RedisCacheScriptLoadingTests : TestBase
         builder.Services.AddHeadlessCaching(setup =>
         {
             setup.UseRedis(options => options.ConnectionMultiplexer = _multiplexer);
-            setup.AddNamed(
-                "tenant",
-                instance =>
-                    instance.UseRedis(options =>
-                    {
-                        options.ConnectionMultiplexer = _multiplexer;
-                        options.KeyPrefix = "script-loading-tenant:";
-                    })
+            setup.AddNamed("tenant", instance =>
+                instance.UseRedis(options =>
+                {
+                    options.ConnectionMultiplexer = _multiplexer;
+                    options.KeyPrefix = "script-loading-tenant:";
+                })
             );
         });
 
@@ -74,9 +72,7 @@ public sealed class RedisCacheScriptLoadingTests : TestBase
         }
 
         // then - the host start made no SCRIPT LOAD
-        (await _CachedScriptCountAsync())
-            .Should()
-            .Be(0);
+        (await _CachedScriptCountAsync()).Should().Be(0);
 
         // when - the first script-backed operation on each instance
         var defaultCache = host.Services.GetRequiredService<ICache>();
@@ -105,14 +101,12 @@ public sealed class RedisCacheScriptLoadingTests : TestBase
         builder.Services.AddHeadlessCaching(setup =>
         {
             setup.UseRedis(options => options.ConnectionMultiplexer = _multiplexer);
-            setup.AddNamed(
-                "tenant",
-                instance =>
-                    instance.UseRedis(options =>
-                    {
-                        options.ConnectionMultiplexer = _multiplexer;
-                        options.KeyPrefix = "script-loading-tenant:";
-                    })
+            setup.AddNamed("tenant", instance =>
+                instance.UseRedis(options =>
+                {
+                    options.ConnectionMultiplexer = _multiplexer;
+                    options.KeyPrefix = "script-loading-tenant:";
+                })
             );
         });
 

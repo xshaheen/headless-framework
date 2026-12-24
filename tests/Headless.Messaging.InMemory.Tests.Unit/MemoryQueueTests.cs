@@ -496,6 +496,38 @@ public sealed class MemoryQueueTests : TestBase
         act.Should().NotThrow();
     }
 
+    [Fact]
+    public async Task should_drain_only_the_paused_clients_when_draining_paused_consumers()
+    {
+        // given: the same message handed to a paused client and to a running one
+        var logger = Substitute.For<ILogger<MemoryQueue>>();
+        var queue = new MemoryQueue(logger);
+        await using var paused = new InMemoryConsumerClient(queue, "paused-group", 1);
+        await using var running = new InMemoryConsumerClient(queue, "running-group", 1);
+        await paused.SubscribeAsync(["paused-drain-messageName"], AbortToken);
+        await running.SubscribeAsync(["paused-drain-messageName"], AbortToken);
+        await paused.PauseAsync(AbortToken);
+        queue.SendBus(_CreateTestMessage("d1", "paused-drain-messageName"));
+
+        // when
+        queue.DrainPausedConsumers();
+
+        // then: only the running client's copy is still in flight, and it still reaches that client
+        queue.ReadDeliveryCounts().Should().Be(new InMemoryDeliveryCounts(HandedOver: 2, Outstanding: 1));
+        var received = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        running.OnMessageCallback = (message, _) =>
+        {
+            received.TrySetResult(message.Id);
+            return Task.CompletedTask;
+        };
+
+        using var cts = new CancellationTokenSource();
+        var listening = running.ListeningAsync(TimeSpan.FromSeconds(5), cts.Token);
+        (await received.Task.Bounded()).Should().Be("d1");
+        await cts.CancelAsync();
+        await FluentActions.Awaiting(async () => await listening).Should().ThrowAsync<OperationCanceledException>();
+    }
+
     private static TransportMessage _CreateTestMessage(string id, string messageName)
     {
         var headers = new Dictionary<string, string?>(StringComparer.Ordinal)

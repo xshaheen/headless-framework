@@ -1,8 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Net;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.Tus;
+using Headless.Tus.Internal;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -12,12 +14,14 @@ using Tests.Endpoint;
 using tusdotnet.FileLocks;
 using tusdotnet.Interfaces;
 using tusdotnet.Stores;
-using tusdotnet.Stores.FileIdProviders;
 
 namespace Tests;
 
 /// <summary>A store that can expire uploads, as one type NSubstitute can stand in for.</summary>
 public interface IExpiringTusStore : ITusStore, ITusExpirationStore;
+
+/// <summary>A store that also names each upload it removes, as one type NSubstitute can stand in for.</summary>
+public interface ILifecycleTusStore : IExpiringTusStore, ITusUploadLifecycleStore;
 
 public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
 {
@@ -27,43 +31,345 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
     /// Advances fake time by one interval once the service has armed its interval timer, then waits for the signal.
     /// An advance that lands before the timer exists is lost, because the timer is created against the later time.
     /// </summary>
-    private static async Task _AdvanceUntilAsync(TimerArmedTimeProvider timeProvider, Task signal)
+    private static async Task _AdvanceUntilAsync(TimerSignalingFakeTimeProvider timeProvider, Task signal)
     {
-        await timeProvider.TimerArmed.Bounded();
+        await timeProvider.WhenTimersCreated(1).Bounded();
         timeProvider.Advance(_Interval);
         await signal.Bounded();
-    }
-
-    /// <summary>A fake clock that reports when the service creates its periodic timer.</summary>
-    private sealed class TimerArmedTimeProvider : FakeTimeProvider
-    {
-        private readonly TaskCompletionSource _timerArmed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public Task TimerArmed => _timerArmed.Task;
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            var timer = base.CreateTimer(callback, state, dueTime, period);
-            _timerArmed.TrySetResult();
-
-            return timer;
-        }
     }
 
     private static TusExpiredUploadsCleanupService _CreateService(
         ITusStore store,
         FakeTimeProvider timeProvider,
         ITusExpiredUploadsCleanupGate? gate = null,
-        bool enabled = true
+        bool enabled = true,
+        ILogger<TusExpiredUploadsCleanupService>? logger = null,
+        TusMetrics? metrics = null,
+        params TusEndpointRegistration[] endpoints
     )
     {
+        // No endpoint is declared unless a scenario names one, so no observer is ever resolved.
+        var lifecycle = new TusUploadLifecycle(
+            store,
+            new TusEndpointRegistry(endpoints),
+            new TusTenantScope(Options.Create(new TusTenantScopingOptions()), Substitute.For<IServiceProvider>()),
+            Substitute.For<IOptionsMonitor<TusUploadEndpointOptions>>(),
+            Substitute.For<IServiceScopeFactory>(),
+            timeProvider,
+            NullLogger<TusUploadLifecycle>.Instance
+        );
+
         return new TusExpiredUploadsCleanupService(
             store,
             Options.Create(new TusExpiredUploadsCleanupOptions { Interval = _Interval, Enabled = enabled }),
             timeProvider,
-            NullLogger<TusExpiredUploadsCleanupService>.Instance,
+            lifecycle,
+            metrics ?? TusTestMetrics.Create(),
+            logger ?? NullLogger<TusExpiredUploadsCleanupService>.Instance,
             gate
         );
+    }
+
+    [Fact]
+    public async Task should_remove_through_the_call_that_names_each_upload_when_the_store_has_one()
+    {
+        // given - a store with both the lifecycle capability and tusdotnet's expiration
+        var store = Substitute.For<ILifecycleTusStore>();
+        var firstPass = new TaskCompletionSource();
+        store
+            .RemoveExpiredUploadsAsync(
+                Arg.Any<Func<TusExpiredUpload, CancellationToken, ValueTask>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(2)
+            .AndDoes(_ => firstPass.TrySetResult());
+        using var service = _CreateService(store, new FakeTimeProvider());
+
+        // when
+        await service.StartAsync(AbortToken);
+        await firstPass.Task.Bounded();
+        await service.StopAsync(AbortToken);
+
+        // then - the call that names no upload is never made, so nothing is removed unobserved
+        await store.DidNotReceive().RemoveExpiredFilesAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_count_what_a_pass_removed_and_time_the_pass()
+    {
+        // given - a store that removes two expired uploads on the first pass
+        var store = Substitute.For<ILifecycleTusStore>();
+        var firstPass = new TaskCompletionSource();
+        store
+            .RemoveExpiredUploadsAsync(
+                Arg.Any<Func<TusExpiredUpload, CancellationToken, ValueTask>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(2)
+            .AndDoes(_ => firstPass.TrySetResult());
+        var metrics = TusTestMetrics.Create(out var meterFactory);
+        using var capture = new TusMeterCapture(meterFactory);
+        using var service = _CreateService(store, new FakeTimeProvider(), metrics: metrics);
+
+        // when
+        await service.StartAsync(AbortToken);
+        await firstPass.Task.Bounded();
+        await Eventually.UntilAsync(
+            () => capture.Of(TusMetrics.CleanupDurationName).Count == 1,
+            cancellationToken: AbortToken
+        );
+        await service.StopAsync(AbortToken);
+
+        // then
+        var removed = capture.Of(TusMetrics.UploadsRemovedName).Should().ContainSingle().Subject;
+        removed.Value.Should().Be(2);
+        removed.Tag(TusMetrics.TagReason).Should().Be(TusMetrics.ReasonExpired);
+        capture
+            .Of(TusMetrics.CleanupDurationName)
+            .Single()
+            .Tag(TusMetrics.TagResult)
+            .Should()
+            .Be(TusMetrics.ResultSuccess);
+    }
+
+    [Fact]
+    public async Task should_time_a_failed_pass_as_a_failure()
+    {
+        // given
+        var store = Substitute.For<ILifecycleTusStore>();
+        var firstPass = new TaskCompletionSource();
+        store
+            .RemoveExpiredUploadsAsync(
+                Arg.Any<Func<TusExpiredUpload, CancellationToken, ValueTask>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns<int>(_ =>
+            {
+                firstPass.TrySetResult();
+
+                throw new InvalidOperationException("The store is down.");
+            });
+        var metrics = TusTestMetrics.Create(out var meterFactory);
+        using var capture = new TusMeterCapture(meterFactory);
+        using var service = _CreateService(store, new FakeTimeProvider(), metrics: metrics);
+
+        // when
+        await service.StartAsync(AbortToken);
+        await firstPass.Task.Bounded();
+        await Eventually.UntilAsync(
+            () => capture.Of(TusMetrics.CleanupDurationName).Count == 1,
+            cancellationToken: AbortToken
+        );
+        await service.StopAsync(AbortToken);
+
+        // then
+        capture.Of(TusMetrics.UploadsRemovedName).Should().BeEmpty();
+        capture
+            .Of(TusMetrics.CleanupDurationName)
+            .Single()
+            .Tag(TusMetrics.TagResult)
+            .Should()
+            .Be(TusMetrics.ResultFailure);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_warn_once_at_start_when_observers_cannot_be_told_about_expired_uploads(bool observed)
+    {
+        // given - a store that removes expired uploads in one call that names none
+        var store = Substitute.For<IExpiringTusStore>();
+        var firstPass = new TaskCompletionSource();
+        store.RemoveExpiredFilesAsync(Arg.Any<CancellationToken>()).Returns(0).AndDoes(_ => firstPass.TrySetResult());
+        var endpoint = new TusEndpointRegistration(string.Empty);
+
+        if (observed)
+        {
+            endpoint.Observers.Add(typeof(RecordingObserver));
+        }
+
+        var log = new CleanupLog();
+        using var service = _CreateService(store, new FakeTimeProvider(), logger: log, endpoints: endpoint);
+
+        // when
+        await service.StartAsync(AbortToken);
+        await firstPass.Task.Bounded();
+        await service.StopAsync(AbortToken);
+
+        // then - only an application that has an observer is told its observer misses these removals
+        log.Events.Count(static id => id == 3311).Should().Be(observed ? 1 : 0);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("acme")]
+    public async Task should_tell_the_observer_before_removing_an_expired_upload(string? tenant)
+    {
+        // given - an expired unfinished upload on an observed endpoint
+        var clock = new TimerSignalingFakeTimeProvider();
+        var gate = new PausedCleanupGate();
+        var observed = new ObserverLog();
+        await using var host = await _StartFileSystemHostAsync(clock, gate, observed: observed);
+        host.Tenant = tenant;
+        var location = await host.CreateUploadAsync(uploadLength: 3, metadata: "filename Y2F0LnBuZw==");
+        var fileId = TusEndpointTestHost.FileIdOf(location);
+        await _Store(host).SetExpirationAsync(fileId, _LongAgo, AbortToken);
+
+        // when
+        gate.Resume();
+        await clock.WhenTimersCreated(1).WaitAsync(AbortToken);
+
+        // then - the observer was told who the upload belonged to, inside that tenant and with no request
+        var call = observed.Removals.Should().ContainSingle().Which;
+        call.Removal.FileId.Should().Be(fileId);
+        call.Removal.Reason.Should().Be(TusUploadRemovalReason.Expired);
+        call.Removal.OwnerKey.Should().Be(TusEndpointTestHost.DefaultUser);
+        call.Removal.TenantId.Should().Be(tenant);
+        call.Removal.Metadata.Should().ContainSingle().Which.Should().Be(KeyValuePair.Create("filename", "cat.png"));
+        call.AmbientTenant.Should().Be(tenant);
+        (await _Store(host).FileExistAsync(fileId, AbortToken)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_keep_an_expired_upload_until_the_observer_stops_throwing()
+    {
+        // given - two expired uploads, and an observer that cannot record a removal
+        var clock = new TimerSignalingFakeTimeProvider();
+        var gate = new PausedCleanupGate();
+        var log = new CleanupLog();
+        var observed = new ObserverLog { Failure = new InvalidOperationException("database is down") };
+        await using var host = await _StartFileSystemHostAsync(clock, gate, log, observed: observed);
+        var first = TusEndpointTestHost.FileIdOf(await host.CreateUploadAsync(uploadLength: 3));
+        var second = TusEndpointTestHost.FileIdOf(await host.CreateUploadAsync(uploadLength: 3));
+        await _Store(host).SetExpirationAsync(first, _LongAgo, AbortToken);
+        await _Store(host).SetExpirationAsync(second, _LongAgo, AbortToken);
+
+        // when - a pass runs
+        gate.Resume();
+        await clock.WhenTimersCreated(1).WaitAsync(AbortToken);
+
+        // then - both were offered, so one upload's failure did not end the pass, and both are kept
+        observed.Removals.Select(static call => call.Removal.FileId).Should().BeEquivalentTo([first, second]);
+        (await _Store(host).FileExistAsync(first, AbortToken)).Should().BeTrue();
+        (await _Store(host).FileExistAsync(second, AbortToken)).Should().BeTrue();
+        log.Events.Should().Contain(3309);
+
+        // when - the observer works again and the next pass runs
+        observed.Failure = null;
+        clock.Advance(_Interval);
+        await log.Removed.WaitAsync(AbortToken);
+
+        // then - each was offered a second time and removed
+        observed.Removals.Should().HaveCount(4);
+        (await _Store(host).FileExistAsync(first, AbortToken)).Should().BeFalse();
+        (await _Store(host).FileExistAsync(second, AbortToken)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_remove_a_finished_upload_after_its_retention_and_tell_the_observer_first()
+    {
+        // given - an endpoint that keeps a finished upload for an hour, and two finished uploads
+        var clock = new TimerSignalingFakeTimeProvider();
+        var gate = new PausedCleanupGate();
+        var observed = new ObserverLog();
+        await using var host = await _StartFileSystemHostAsync(clock, gate, observed: observed, retention: _Retention);
+        host.Tenant = "acme";
+        var removed = TusEndpointTestHost.FileIdOf(await _UploadAsync(host));
+        var kept = TusEndpointTestHost.FileIdOf(await _UploadAsync(host));
+        var uploads = host.Services.GetRequiredService<ITusUploads>();
+
+        // and the application kept one of them
+        await (await uploads.FindUncheckedAsync(kept, AbortToken))!.KeepAsync(AbortToken);
+
+        // when - the first pass runs after the hour
+        clock.Advance(_Retention + TimeSpan.FromMinutes(1));
+        gate.Resume();
+        await clock.WhenTimersCreated(1).WaitAsync(AbortToken);
+
+        // then - the observer was told about the other, in its tenant, while the application could still read it
+        var call = observed.Removals.Should().ContainSingle().Which;
+        call.Removal.FileId.Should().Be(removed);
+        call.Removal.Reason.Should().Be(TusUploadRemovalReason.RetentionExpired);
+        call.Removal.TenantId.Should().Be("acme");
+        call.AmbientTenant.Should().Be("acme");
+        call.FoundByTheApplication.Should().BeTrue();
+
+        // and only that one is gone
+        (await uploads.FindUncheckedAsync(removed, AbortToken)).Should().BeNull();
+        (await uploads.FindUncheckedAsync(kept, AbortToken)).Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_keep_a_finished_upload_whose_retention_has_not_passed()
+    {
+        // given
+        var clock = new TimerSignalingFakeTimeProvider();
+        var gate = new PausedCleanupGate();
+        var observed = new ObserverLog();
+        await using var host = await _StartFileSystemHostAsync(clock, gate, observed: observed, retention: _Retention);
+        var fileId = TusEndpointTestHost.FileIdOf(await _UploadAsync(host));
+
+        // when - a pass runs one minute before the hour is over
+        clock.Advance(_Retention - TimeSpan.FromMinutes(1));
+        gate.Resume();
+        await clock.WhenTimersCreated(1).WaitAsync(AbortToken);
+
+        // then
+        observed.Removals.Should().BeEmpty();
+        (await host.Services.GetRequiredService<ITusUploads>().FindUncheckedAsync(fileId, AbortToken))
+            .Should()
+            .NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_keep_a_finished_upload_past_its_retention_until_the_observer_stops_throwing()
+    {
+        // given
+        var clock = new TimerSignalingFakeTimeProvider();
+        var gate = new PausedCleanupGate();
+        var log = new CleanupLog();
+        var observed = new ObserverLog { Failure = new InvalidOperationException("database is down") };
+        await using var host = await _StartFileSystemHostAsync(
+            clock,
+            gate,
+            log,
+            observed: observed,
+            retention: _Retention
+        );
+        var fileId = TusEndpointTestHost.FileIdOf(await _UploadAsync(host));
+        var uploads = host.Services.GetRequiredService<ITusUploads>();
+
+        // when - a pass runs after the hour
+        clock.Advance(_Retention + TimeSpan.FromMinutes(1));
+        gate.Resume();
+        await clock.WhenTimersCreated(1).WaitAsync(AbortToken);
+
+        // then
+        (await uploads.FindUncheckedAsync(fileId, AbortToken)).Should().NotBeNull();
+        log.Events.Should().Contain(3309);
+
+        // when - the observer works again and the next pass runs
+        observed.Failure = null;
+        clock.Advance(_Interval);
+        await log.Removed.WaitAsync(AbortToken);
+
+        // then
+        (await uploads.FindUncheckedAsync(fileId, AbortToken)).Should().BeNull();
+    }
+
+    private static readonly TimeSpan _Retention = TimeSpan.FromHours(1);
+
+    // The store judges expiry on the host's clock, a fake one that starts in 2000, so an instant before it is past.
+    private static readonly DateTimeOffset _LongAgo = new(1999, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+    /// <summary>Creates an upload of three bytes, sends them, and returns its location.</summary>
+    private static async Task<string> _UploadAsync(TusEndpointTestHost host)
+    {
+        var location = await host.CreateUploadAsync(uploadLength: 3);
+        using var patch = await host.PatchAsync(location, [1, 2, 3], offset: 0);
+        patch.StatusCode.Should().Be(HttpStatusCode.NoContent);
+
+        return location;
     }
 
     [Fact]
@@ -214,7 +520,7 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
                 return 3;
             });
 
-        var timeProvider = new TimerArmedTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         using var service = _CreateService(store, timeProvider);
 
         // when
@@ -249,7 +555,7 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
                 return 0;
             });
 
-        var timeProvider = new TimerArmedTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         using var service = _CreateService(store, timeProvider);
 
         // when
@@ -262,25 +568,28 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
     }
 
     [Fact]
-    public async Task should_keep_a_disk_upload_completed_after_selection()
+    public async Task should_keep_an_upload_completed_after_selection()
     {
-        var fileIds = new AfterSelectionFileIdProvider();
-        var clock = new TimerArmedTimeProvider();
+        // given - an expired upload whose last bytes arrive between the pass selecting it and taking its lock
+        var locks = new AfterSelectionLockProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
         var gate = new PausedCleanupGate();
-        await using var host = await _StartDiskHostAsync(clock, gate, fileIds: fileIds);
+        await using var host = await _StartFileSystemHostAsync(clock, gate, lockProvider: locks);
         byte[] content = [1, 2, 3];
         var location = await host.CreateUploadAsync(content.Length);
         var fileId = TusEndpointTestHost.FileIdOf(location);
-        await host.Store.SetExpirationAsync(fileId, DateTimeOffset.UnixEpoch, AbortToken);
-        fileIds.AfterSelection = async id =>
+        await _Store(host).SetExpirationAsync(fileId, DateTimeOffset.UnixEpoch, AbortToken);
+        locks.AfterSelection = async id =>
         {
             await using var body = new MemoryStream(content);
-            await host.Store.AppendDataAsync(id, body, AbortToken);
+            await _Store(host).AppendDataAsync(id, body, AbortToken);
         };
 
+        // when
         gate.Resume();
-        await clock.TimerArmed.WaitAsync(AbortToken);
+        await clock.WhenTimersCreated(1).WaitAsync(AbortToken);
 
+        // then - the finished upload is kept whole
         var upload = await host.Services.GetRequiredService<ITusUploads>().FindUncheckedAsync(fileId, AbortToken);
         upload.Should().NotBeNull();
         await using var stream = await upload!.OpenContentAsync(AbortToken);
@@ -290,55 +599,65 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
     }
 
     [Fact]
-    public async Task should_keep_a_disk_upload_refreshed_after_selection()
+    public async Task should_keep_an_upload_refreshed_after_selection()
     {
-        var fileIds = new AfterSelectionFileIdProvider();
-        var clock = new TimerArmedTimeProvider();
+        // given - an expired upload whose expiration moves ahead between selection and the lock
+        var locks = new AfterSelectionLockProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
         var gate = new PausedCleanupGate();
-        await using var host = await _StartDiskHostAsync(clock, gate, fileIds: fileIds);
+        await using var host = await _StartFileSystemHostAsync(clock, gate, lockProvider: locks);
         var location = await host.CreateUploadAsync(uploadLength: 3);
         var fileId = TusEndpointTestHost.FileIdOf(location);
-        await host.Store.SetExpirationAsync(fileId, DateTimeOffset.UnixEpoch, AbortToken);
-        fileIds.AfterSelection = id => host.Store.SetExpirationAsync(id, DateTimeOffset.MaxValue, AbortToken);
+        await _Store(host).SetExpirationAsync(fileId, DateTimeOffset.UnixEpoch, AbortToken);
+        locks.AfterSelection = id => _Store(host).SetExpirationAsync(id, DateTimeOffset.MaxValue, AbortToken);
 
+        // when
         gate.Resume();
-        await clock.TimerArmed.WaitAsync(AbortToken);
+        await clock.WhenTimersCreated(1).WaitAsync(AbortToken);
 
+        // then
         using var response = await host.HeadAsync(location);
         response.StatusCode.Should().Be(HttpStatusCode.OK);
-        (await host.Store.GetExpirationAsync(fileId, AbortToken)).Should().Be(DateTimeOffset.MaxValue);
+        (await _Store(host).GetExpirationAsync(fileId, AbortToken)).Should().Be(DateTimeOffset.MaxValue);
     }
 
     [Theory]
     [InlineData(null)]
     [InlineData(3L)]
-    public async Task should_remove_an_expired_incomplete_disk_upload(long? length)
+    public async Task should_remove_an_expired_unfinished_upload(long? length)
     {
-        var clock = new TimerArmedTimeProvider();
+        // given - an upload with a declared or a deferred length, expired on the host's clock
+        var clock = new TimerSignalingFakeTimeProvider();
         var gate = new PausedCleanupGate();
-        await using var host = await _StartDiskHostAsync(clock, gate);
+        await using var host = await _StartFileSystemHostAsync(clock, gate);
         var location = await host.CreateUploadAsync(length);
         var fileId = TusEndpointTestHost.FileIdOf(location);
-        // The sweep timer's fake clock is in 2000. Disk expiration follows tusdotnet's system clock.
-        var expiredAt = new DateTimeOffset(2001, 1, 1, 0, 0, 0, TimeSpan.Zero);
-        await host.Store.SetExpirationAsync(fileId, expiredAt, AbortToken);
+        await _Store(host).SetExpirationAsync(fileId, _LongAgo, AbortToken);
 
+        // when
         gate.Resume();
-        await clock.TimerArmed.WaitAsync(AbortToken);
+        await clock.WhenTimersCreated(1).WaitAsync(AbortToken);
 
-        (await host.Store.FileExistAsync(fileId, AbortToken)).Should().BeFalse();
+        // then
+        (await _Store(host).FileExistAsync(fileId, AbortToken)).Should().BeFalse();
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task should_share_the_endpoint_lock_and_retry_a_busy_disk_upload(bool registerLockProvider)
+    public async Task should_share_the_endpoint_lock_and_retry_a_busy_upload(bool registerLockProvider)
     {
+        // given - an expired upload whose lock a request holds, through the registered provider or the default one
         var provider = registerLockProvider ? new NamespacedLockProvider() : InMemoryFileLockProvider.Instance;
-        var clock = new TimerArmedTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
         var gate = new PausedCleanupGate();
         var log = new CleanupLog();
-        await using var host = await _StartDiskHostAsync(clock, gate, log, registerLockProvider ? provider : null);
+        await using var host = await _StartFileSystemHostAsync(
+            clock,
+            gate,
+            log,
+            registerLockProvider ? provider : null
+        );
         var location = await host.CreateUploadAsync(uploadLength: 3);
         var fileId = TusEndpointTestHost.FileIdOf(location);
         var fileLock = await provider.AquireLock(fileId);
@@ -346,86 +665,123 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
 
         try
         {
+            // the endpoint answers 423, so it takes the same lock
             using var response = await host.PatchAsync(location, [1, 2, 3], offset: 0);
             response.StatusCode.Should().Be(HttpStatusCode.Locked);
-            await host.Store.SetExpirationAsync(fileId, DateTimeOffset.UnixEpoch, AbortToken);
+            await _Store(host).SetExpirationAsync(fileId, DateTimeOffset.UnixEpoch, AbortToken);
 
+            // when - a pass runs while the lock is held
             gate.Resume();
-            await clock.TimerArmed.WaitAsync(AbortToken);
+            await clock.WhenTimersCreated(1).WaitAsync(AbortToken);
 
-            (await host.Store.FileExistAsync(fileId, AbortToken)).Should().BeTrue();
+            // then - the upload is skipped
+            (await _Store(host).FileExistAsync(fileId, AbortToken)).Should().BeTrue();
         }
         finally
         {
             await fileLock.ReleaseIfHeld();
         }
 
+        // when, then - the next pass removes it
         clock.Advance(_Interval);
         await log.Removed.WaitAsync(AbortToken);
-        (await host.Store.FileExistAsync(fileId, AbortToken)).Should().BeFalse();
+        (await _Store(host).FileExistAsync(fileId, AbortToken)).Should().BeFalse();
     }
 
     [Fact]
-    public async Task should_skip_a_disk_upload_removed_after_selection()
+    public async Task should_skip_an_upload_removed_after_selection()
     {
-        var fileIds = new AfterSelectionFileIdProvider();
-        var clock = new TimerArmedTimeProvider();
+        // given - an expired upload a request deletes between selection and the lock
+        var locks = new AfterSelectionLockProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
         var gate = new PausedCleanupGate();
         var log = new CleanupLog();
-        await using var host = await _StartDiskHostAsync(clock, gate, log, fileIds: fileIds);
+        await using var host = await _StartFileSystemHostAsync(clock, gate, log, locks);
         var location = await host.CreateUploadAsync(uploadLength: 3);
         var fileId = TusEndpointTestHost.FileIdOf(location);
-        await host.Store.SetExpirationAsync(fileId, DateTimeOffset.UnixEpoch, AbortToken);
-        fileIds.AfterSelection = id => host.Store.DeleteFileAsync(id, AbortToken);
+        await _Store(host).SetExpirationAsync(fileId, DateTimeOffset.UnixEpoch, AbortToken);
+        locks.AfterSelection = id => _Store(host).DeleteFileAsync(id, AbortToken);
 
+        // when
         gate.Resume();
-        await clock.TimerArmed.WaitAsync(AbortToken);
+        await clock.WhenTimersCreated(1).WaitAsync(AbortToken);
 
-        (await host.Store.FileExistAsync(fileId, AbortToken)).Should().BeFalse();
+        // then - the pass counted nothing and failed nothing
+        (await _Store(host).FileExistAsync(fileId, AbortToken)).Should().BeFalse();
         log.Removed.IsCompleted.Should().BeFalse();
         log.Failure.Should().BeNull();
     }
 
     [Fact]
-    public async Task should_release_the_disk_upload_lock_when_the_store_fails()
+    public async Task should_release_the_upload_lock_when_the_observer_fails()
     {
-        var fileIds = new AfterSelectionFileIdProvider();
-        var clock = new TimerArmedTimeProvider();
+        // given - an expired upload, and an observer that cannot record a removal
+        var clock = new TimerSignalingFakeTimeProvider();
         var gate = new PausedCleanupGate();
-        var log = new CleanupLog();
-        await using var host = await _StartDiskHostAsync(clock, gate, log, fileIds: fileIds);
+        var observed = new ObserverLog { Failure = new InvalidOperationException("database is down") };
+        await using var host = await _StartFileSystemHostAsync(clock, gate, observed: observed);
         var location = await host.CreateUploadAsync(uploadLength: 3);
         var fileId = TusEndpointTestHost.FileIdOf(location);
-        await host.Store.SetExpirationAsync(fileId, DateTimeOffset.UnixEpoch, AbortToken);
-        var failure = new IOException("Disk read failed");
-        fileIds.AfterSelection = _ => Task.FromException(failure);
+        await _Store(host).SetExpirationAsync(fileId, DateTimeOffset.UnixEpoch, AbortToken);
 
+        // when - a pass offers the upload and the observer throws
         gate.Resume();
-        await clock.TimerArmed.WaitAsync(AbortToken);
+        await clock.WhenTimersCreated(1).WaitAsync(AbortToken);
+        observed.Removals.Should().ContainSingle();
 
-        log.Failure.Should().BeSameAs(failure);
-        await host.Store.SetExpirationAsync(fileId, DateTimeOffset.MaxValue, AbortToken);
+        // then - a request can write to the upload again, so the pass released its lock
+        await _Store(host).SetExpirationAsync(fileId, DateTimeOffset.MaxValue, AbortToken);
         using var response = await host.PatchAsync(location, [1, 2, 3], offset: 0);
         response.StatusCode.Should().Be(HttpStatusCode.NoContent);
     }
 
-    private static Task<TusEndpointTestHost> _StartDiskHostAsync(
-        TimerArmedTimeProvider clock,
+    private static TusFileSystemStore _Store(TusEndpointTestHost host) =>
+        host.Services.GetRequiredService<TusFileSystemStore>();
+
+    private static Task<TusEndpointTestHost> _StartFileSystemHostAsync(
+        TimerSignalingFakeTimeProvider clock,
         PausedCleanupGate gate,
         CleanupLog? log = null,
         ITusFileLockProvider? lockProvider = null,
-        ITusFileIdProvider? fileIds = null
+        ObserverLog? observed = null,
+        TimeSpan? retention = null
     )
     {
+        // The host hands its temporary directory only to the store it creates, which this host replaces with the
+        // file-system store an application selects through UseFileSystem.
+        string? root = null;
+
         return TusEndpointTestHost.StartAsync(
             new TusEndpointTestHostSetup
             {
                 CreateStore = directory =>
-                    fileIds is null
-                        ? new TusDiskStore(directory)
-                        : new TusDiskStore(directory, false, TusDiskBufferSize.Default, fileIds),
+                {
+                    root = directory;
+
+                    return new TusDiskStore(directory);
+                },
+                RegisterCurrentTenant = observed is not null,
+                ConfigureTus = (tus, _) =>
+                {
+                    var endpoint = tus.UseFileSystem(options => options.BaseDirectoryPath = root!)
+                        .AddUploadEndpoint(options =>
+                        {
+                            options.MaxSize = TusEndpointTestHost.DefaultMaxSize;
+                            options.FinishedUploadRetention = retention;
+                        });
+
+                    if (observed is not null)
+                    {
+                        endpoint.ObserveWith<RecordingObserver>();
+                    }
+                },
                 ConfigureServices = services =>
                 {
+                    if (observed is not null)
+                    {
+                        services.AddSingleton(observed);
+                    }
+
                     services.AddSingleton<TimeProvider>(clock);
                     services.AddSingleton<ITusExpiredUploadsCleanupGate>(gate);
 
@@ -454,22 +810,24 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
             _resume.Task.WaitAsync(cancellationToken);
     }
 
-    private sealed class AfterSelectionFileIdProvider : GuidFileIdProvider
+    /// <summary>
+    /// The default upload lock, which runs <see cref="AfterSelection"/> once, when the pass asks for the lock of
+    /// the upload it selected: the instant a request could change the upload before the pass checks it again.
+    /// </summary>
+    private sealed class AfterSelectionLockProvider : ITusFileLockProvider
     {
-        private int _accesses;
+        private int _fired;
 
         public Func<string, Task>? AfterSelection { get; set; }
 
-        public override async Task<bool> ValidateId(string fileId)
+        public async Task<ITusFileLock> AquireLock(string fileId)
         {
-            // The scan validates the only candidate once. The next access is the legacy bulk deletion or
-            // the new recheck. Mutate the real store at that boundary without depending on thread timing.
-            if (AfterSelection is { } action && Interlocked.Increment(ref _accesses) == 2)
+            if (AfterSelection is { } action && Interlocked.Exchange(ref _fired, 1) == 0)
             {
                 await action(fileId);
             }
 
-            return await base.ValidateId(fileId);
+            return await InMemoryFileLockProvider.Instance.AquireLock(fileId);
         }
     }
 
@@ -484,7 +842,12 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
     {
         private readonly TaskCompletionSource _removed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        private readonly System.Collections.Concurrent.ConcurrentQueue<int> _events = new();
+
         public Task Removed => _removed.Task;
+
+        /// <summary>The id of every event logged so far.</summary>
+        public IReadOnlyList<int> Events => [.. _events];
 
         public Exception? Failure { get; private set; }
 
@@ -501,6 +864,8 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
             Func<TState, Exception?, string> formatter
         )
         {
+            _events.Enqueue(eventId.Id);
+
             if (eventId.Id == 3260)
             {
                 _removed.TrySetResult();

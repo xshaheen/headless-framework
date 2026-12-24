@@ -8,6 +8,10 @@
     <InternalsVisibleTo Include="Headless.PushNotifications.Composition.Tests.Unit" />
   </ItemGroup>
   <ItemGroup>
+    <PackageReference Include="Polly.Core" />
+    <PackageReference Include="Polly.RateLimiting" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
     <ProjectReference Include="..\Headless.PushNotifications.Abstractions\Headless.PushNotifications.Abstractions.csproj" />
   </ItemGroup>

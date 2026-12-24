@@ -1,0 +1,35 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Emails": {
+          "type": "object",
+          "properties": {
+            "AwsSesWebhook": {
+              "type": "object",
+              "description": "Configures which Amazon SNS topics may deliver Amazon SES events to this application.",
+              "properties": {
+                "AllowSignatureVersion1": {
+                  "type": "boolean",
+                  "description": "Gets or sets whether messages with SignatureVersion 1, which are signed with SHA-1, are accepted. Defaults to false. Prefer setting the topic's SignatureVersion attribute to 2.",
+                  "default": false
+                },
+                "TopicArns": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Gets or sets the ARNs of the SNS topics whose messages are accepted, such as arn:aws:sns:us-east-1:123456789012:ses-events. At least one is required. Any AWS account can have SNS sign a message for its own topic, so a valid signature alone does not make a message yours."
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

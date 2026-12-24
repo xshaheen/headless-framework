@@ -220,40 +220,33 @@ public sealed class FakeApnsServer : IAsyncDisposable
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
-            kestrel.Listen(
-                IPAddress.Loopback,
-                0,
-                listen =>
+            kestrel.Listen(IPAddress.Loopback, 0, listen =>
+            {
+                listen.Protocols = HttpProtocols.Http2;
+
+                if (serverCertificate is not null)
                 {
-                    listen.Protocols = HttpProtocols.Http2;
-
-                    if (serverCertificate is not null)
+                    listen.UseHttps(serverCertificate, https =>
                     {
-                        listen.UseHttps(
-                            serverCertificate,
-                            https =>
-                            {
-                                https.ClientCertificateMode = ClientCertificateMode.RequireCertificate;
-                                // Kestrel rejects a self-signed client certificate unless a callback accepts it.
-                                https.ClientCertificateValidation = (certificate, _, _) =>
-                                    acceptedClientThumbprints.ContainsKey(certificate.Thumbprint);
-                            }
-                        );
-                    }
-
-                    // Connection-level middleware sees every accepted connection, including one whose only stream
-                    // was refused for exceeding the stream limit, which the request pipeline never sees.
-                    listen.Use(next =>
-                        async connection =>
-                        {
-                            connectionCounter.Accepted();
-                            using var openConnection = connectionCounter.Open();
-
-                            await next(connection);
-                        }
-                    );
+                        https.ClientCertificateMode = ClientCertificateMode.RequireCertificate;
+                        // Kestrel rejects a self-signed client certificate unless a callback accepts it.
+                        https.ClientCertificateValidation = (certificate, _, _) =>
+                            acceptedClientThumbprints.ContainsKey(certificate.Thumbprint);
+                    });
                 }
-            );
+
+                // Connection-level middleware sees every accepted connection, including one whose only stream
+                // was refused for exceeding the stream limit, which the request pipeline never sees.
+                listen.Use(next =>
+                    async connection =>
+                    {
+                        connectionCounter.Accepted();
+                        using var openConnection = connectionCounter.Open();
+
+                        await next(connection);
+                    }
+                );
+            });
             // The one-stream mode stands in for APNs starting a token-authenticated connection with a single
             // stream; the default keeps the fake from being the bottleneck for a 1000-stream multicast.
             kestrel.Limits.Http2.MaxStreamsPerConnection = oneStreamPerConnection ? 1 : 1000;
@@ -550,6 +543,7 @@ public sealed class FakeApnsServer : IAsyncDisposable
 
             if (ResponseDelay > TimeSpan.Zero)
             {
+                // real-wait: simulates APNs latency for the client's connection-bound and timeout tests
                 await Task.Delay(ResponseDelay, context.RequestAborted);
             }
 

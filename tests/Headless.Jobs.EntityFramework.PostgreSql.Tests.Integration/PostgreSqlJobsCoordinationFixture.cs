@@ -6,9 +6,12 @@ using Headless.Coordination;
 using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Messaging;
+using Headless.Sql;
+using Headless.Sql.PostgreSql;
 using Headless.Testing.Testcontainers;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
@@ -17,14 +20,17 @@ namespace Tests;
 /// <summary>
 /// One Postgres database shared by every test in the collection, backing both the Jobs operational store (schema
 /// <c>jobs</c>) and the Coordination Postgres provider (its own <c>coordination_*</c> tables in <see langword="public"/>).
-/// Serialized at the collection level because tests reset the whole database between runs.
+/// Tests reset the whole database between runs, so the tests of one collection run one at a time. Every collection
+/// gets its own instance of this fixture, and so its own database on the shared server, which lets the collections
+/// below run beside each other.
 /// </summary>
 [UsedImplicitly]
-[CollectionDefinition(DisableParallelization = true)]
+[CollectionDefinition]
 public class PostgreSqlJobsCoordinationFixture
     : HeadlessPostgreSqlFixture,
         ICollectionFixture<PostgreSqlJobsCoordinationFixture>,
-        IJobsApplicationConfigurationFixture
+        IJobsApplicationConfigurationFixture,
+        IJobsStoreOutageFixture
 {
     public StorageNamingStyle NamingStyle => StorageNamingStyle.SnakeCase;
 
@@ -55,6 +61,8 @@ public class PostgreSqlJobsCoordinationFixture
         + "DROP TABLE IF EXISTS jobs_probe;"
         + "DROP TABLE IF EXISTS coordination_liveness, coordination_descriptor, coordination_node_generation CASCADE;";
 
+    public KeptJobsSchema KeptSchema { get; } = new();
+
     public string CreateProbeTableSql => "DROP TABLE IF EXISTS jobs_probe; CREATE TABLE jobs_probe (id integer);";
 
     public void ConfigureCoordination(HeadlessCoordinationSetupBuilder setup)
@@ -67,10 +75,19 @@ public class PostgreSqlJobsCoordinationFixture
         db.UseNpgsql(ConnectionString);
     }
 
+    public void ConfigureJobsStore(DbContextOptionsBuilder db)
+    {
+        ConfigureStore(db);
+        // Npgsql has no default strategy of its own, so EF Core's runs.
+        StrategyOwnedTransactions.Require(db, static dependencies => new NonRetryingExecutionStrategy(dependencies));
+    }
+
     public void ConfigureRetryingStore(DbContextOptionsBuilder db)
     {
         db.UseNpgsql(ConnectionString, provider => provider.EnableRetryOnFailure(1, TimeSpan.Zero, null));
     }
+
+    public ISqlDialect Dialect => PostgreSqlDialect.Instance;
 
     public void ConfigureClaims(JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity> builder)
     {
@@ -89,6 +106,26 @@ public class PostgreSqlJobsCoordinationFixture
     public DbConnection CreateConnection()
     {
         return new NpgsqlConnection(ConnectionString);
+    }
+
+    public async Task SetStoreOnlineAsync(bool online, CancellationToken cancellationToken)
+    {
+        await using var connection = new NpgsqlConnection(AdminConnectionString);
+        await connection.OpenAsync(cancellationToken);
+
+        await using var allow = connection.CreateCommand();
+        allow.CommandText = $"ALTER DATABASE \"{DatabaseName}\" ALLOW_CONNECTIONS {(online ? "true" : "false")}";
+        await allow.ExecuteNonQueryAsync(cancellationToken);
+        if (online)
+        {
+            return;
+        }
+
+        // A separate command, so the refusal is committed before the open connections drop and none can come back.
+        await using var terminate = connection.CreateCommand();
+        terminate.CommandText = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1";
+        terminate.Parameters.Add(new NpgsqlParameter { Value = DatabaseName });
+        await terminate.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public void ConfigureUnitOfWork(IServiceCollection services)
@@ -127,3 +164,21 @@ public class PostgreSqlJobsCoordinationFixture
         );
     }
 }
+
+/// <summary>The claim, lease, and recovery suites, on a database of their own.</summary>
+[CollectionDefinition]
+public sealed class PostgreSqlJobsClaimsCollection : ICollectionFixture<PostgreSqlJobsCoordinationFixture>;
+
+/// <summary>The scheduling and chain suites, on a database of their own.</summary>
+[CollectionDefinition]
+public sealed class PostgreSqlJobsSchedulingCollection : ICollectionFixture<PostgreSqlJobsCoordinationFixture>;
+
+/// <summary>The keyed-scheduling, schedule-position, seed, and claim-index suites, on a database of their own.</summary>
+[CollectionDefinition]
+public sealed class PostgreSqlJobsKeyedCollection : ICollectionFixture<PostgreSqlJobsCoordinationFixture>;
+
+/// <summary>
+/// The dashboard read suites and the short suites that even out the collections' run time, on a database of their own.
+/// </summary>
+[CollectionDefinition]
+public sealed class PostgreSqlJobsReadsCollection : ICollectionFixture<PostgreSqlJobsCoordinationFixture>;

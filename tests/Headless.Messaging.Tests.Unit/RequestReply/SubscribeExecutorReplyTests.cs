@@ -11,6 +11,7 @@ using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Tests.RequestReply;
 
@@ -68,12 +69,12 @@ public sealed class SubscribeExecutorReplyTests : TestBase
     }
 
     [Theory]
-    [InlineData(InboxCommit.Commit, 1)]
-    [InlineData(InboxCommit.Rollback, 0)]
-    [InlineData(InboxCommit.Indeterminate, 0)]
+    [InlineData(InboxCommit.Commit, ReplyProtocol.StatusOk)]
+    [InlineData(InboxCommit.Rollback, ReplyProtocol.StatusFault)]
+    [InlineData(InboxCommit.Indeterminate, null)]
     public async Task should_reply_on_the_transactional_tier_only_after_the_commit_is_durable(
         InboxCommit commit,
-        int expectedReplies
+        string? expectedStatus
     )
     {
         // given
@@ -109,7 +110,19 @@ public sealed class SubscribeExecutorReplyTests : TestBase
         // then
         runner.Should().NotBeNull();
         runner!.RepliesBeforeCommit.Should().Be(0, "nothing may leave before the commit");
-        host.Replies.Sent.Should().HaveCount(expectedReplies);
+        if (expectedStatus is null)
+        {
+            host.Replies.Sent.Should().BeEmpty();
+        }
+        else
+        {
+            var (_, reply) = host.Replies.Sent.Should().ContainSingle().Subject;
+            reply.Headers[Headers.ReplyStatus].Should().Be(expectedStatus);
+            if (string.Equals(expectedStatus, ReplyProtocol.StatusFault, StringComparison.Ordinal))
+            {
+                ReplyProtocol.ReadFault(reply.Body)!.Code.Should().Be(RequestFaultCodes.HandlerFailed);
+            }
+        }
     }
 
     [Theory]
@@ -331,8 +344,10 @@ public sealed class SubscribeExecutorReplyTests : TestBase
     public async Task should_finish_the_attempt_after_the_transport_publish_timeout_when_the_reply_send_never_completes()
     {
         // given — a broker that accepts the reply write but never completes it
-        await using var host = ResponderExecutorHost.Create(options =>
-            options.TransportPublishTimeout = TimeSpan.FromSeconds(3)
+        var backoffClock = new FakeTimeProvider();
+        await using var host = ResponderExecutorHost.Create(
+            options => options.TransportPublishTimeout = TimeSpan.FromSeconds(3),
+            backoffClock: backoffClock
         );
         host.Replies.StallSends = true;
         host.OnInvoke(() => Task.FromResult(ResponderExecutorHost.Replied(new PriceQuote(42))));
@@ -344,8 +359,10 @@ public sealed class SubscribeExecutorReplyTests : TestBase
         );
         await host.Replies.SendStalled.Task.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
 
-        // when
+        // when — the app clock alone never ends the send; the timeout waits on the back-off clock
         host.Clock.Advance(TimeSpan.FromSeconds(3));
+        execution.IsCompleted.Should().BeFalse();
+        backoffClock.Advance(TimeSpan.FromSeconds(3));
 
         // then — the reply is given up, the consumed message stays done
         var result = await execution.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
@@ -358,7 +375,9 @@ public sealed class SubscribeExecutorReplyTests : TestBase
     public async Task should_run_the_responder_under_the_request_tenant_when_the_host_propagates_tenants()
     {
         // given — the responder records the tenant it observes while it answers
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.AddHeadlessTenancy(tenancy => tenancy.Messaging(messaging => messaging.PropagateTenant()));
         await using var host = ResponderExecutorHost.Create(realInvoker: true, services: builder.Services);
         string? observedTenant = null;
@@ -389,7 +408,9 @@ public sealed class SubscribeExecutorReplyTests : TestBase
     public async Task should_run_a_plain_queue_consumer_under_the_envelope_tenant_when_the_host_propagates_tenants()
     {
         // given — a plain Queue consumer, not a responder, records the tenant it observes
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.AddHeadlessTenancy(tenancy => tenancy.Messaging(messaging => messaging.PropagateTenant()));
         await using var host = ResponderExecutorHost.Create(realInvoker: true, services: builder.Services);
         string? observedTenant = null;
@@ -419,7 +440,9 @@ public sealed class SubscribeExecutorReplyTests : TestBase
     public async Task should_run_a_plain_queue_consumer_under_the_envelope_tenant_on_the_transactional_tier()
     {
         // given — the attempt scope's services resolve under the envelope tenant, as the inbox runner's DbContext would
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.AddHeadlessTenancy(tenancy => tenancy.Messaging(messaging => messaging.PropagateTenant()));
         RecordingReplyTransport? replies = null;
         FakeInboxTransactionRunner? runner = null;
@@ -550,5 +573,11 @@ public sealed class SubscribeExecutorReplyTests : TestBase
                     );
             }
         }
+
+        public Task ExecuteBatchAsync(
+            IReadOnlyList<MediumMessage> messages,
+            Func<IUnitOfWork, CancellationToken, Task<InboxBatchSettlement>> handler,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException("These tests run single-message consumers only.");
     }
 }

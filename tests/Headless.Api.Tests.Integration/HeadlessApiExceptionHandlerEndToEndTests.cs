@@ -49,8 +49,8 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
 
         root.GetProperty("status").GetInt32().Should().Be(403);
         root.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.Forbidden);
-        root.GetProperty("detail").GetString().Should().Be(Messages.g_tenant_required);
-        root.GetProperty("error").GetProperty("code").GetString().Should().Be(GeneralErrorCodes.TenantRequired);
+        root.GetProperty("detail").GetString().Should().Be(TenancyErrors.TenantRequired().Description);
+        root.GetProperty("error").GetProperty("code").GetString().Should().Be(TenancyErrors.Codes.TenantRequired);
         root.GetProperty("traceId").GetString().Should().NotBeNullOrWhiteSpace();
         root.GetProperty("instance").GetString().Should().Be("/throw");
     }
@@ -75,7 +75,54 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         body.Should().NotContain("CUSTOM_OUTER_MESSAGE");
         body.Should().NotContain("SENSITIVE_LAYER_TAG");
         body.Should().NotContain("Sensitive.Layer.Tag");
-        body.Should().Contain(GeneralErrorCodes.TenantRequired);
+        body.Should().Contain(TenancyErrors.Codes.TenantRequired);
+    }
+
+    // A client tells a 401, a 403, and a 409 apart by code alone, so each exception created from a message alone must
+    // answer with its own status's default code. The literals pin the wire values a non-.NET client compares against.
+    [Theory]
+    [InlineData("unauthorized", 401, "g:unauthorized")]
+    [InlineData("forbidden", 403, "g:forbidden")]
+    [InlineData("conflict", 409, "g:conflict")]
+    public async Task should_answer_a_message_only_exception_with_its_status_default_code_on_minimal_api(
+        string kind,
+        int status,
+        string code
+    )
+    {
+        // given
+        await using var app = await _CreateAppAsync(
+            handlerSetup: _ => { },
+            endpoint: () => throw MessageOnlyException(kind)
+        );
+        using var client = _CreateClient(app);
+
+        // when
+        using var response = await client.GetAsync("/throw", AbortToken);
+
+        // then
+        await _AssertDefaultCodeAsync(response, status, code);
+    }
+
+    [Theory]
+    [InlineData("unauthorized", 401, "g:unauthorized")]
+    [InlineData("forbidden", 403, "g:forbidden")]
+    [InlineData("conflict", 409, "g:conflict")]
+    public async Task should_answer_a_message_only_exception_with_its_status_default_code_on_mvc(
+        string kind,
+        int status,
+        string code
+    )
+    {
+        // given
+        await using var app = await _CreateMvcAppAsync();
+        using var client = _CreateClient(app);
+
+        // when
+        using var response = await client.GetAsync($"/mvc/throw-message-only/{kind}", AbortToken);
+
+        // then
+        await _AssertDefaultCodeAsync(response, status, code);
     }
 
     [Fact]
@@ -156,7 +203,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         var root = doc.RootElement;
         root.GetProperty("status").GetInt32().Should().Be(503);
         root.TryGetProperty("retryAfter", out _).Should().BeFalse();
-        root.GetProperty("error").GetProperty("code").GetString().Should().Be(GeneralErrorCodes.ResourceBusy);
+        root.GetProperty("error").GetProperty("code").GetString().Should().Be(GeneralErrors.Codes.ResourceBusy);
     }
 
     [Fact]
@@ -212,7 +259,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
         root.GetProperty("status").GetInt32().Should().Be(403);
-        root.GetProperty("error").GetProperty("code").GetString().Should().Be(GeneralErrorCodes.TenantMismatch);
+        root.GetProperty("error").GetProperty("code").GetString().Should().Be(TenancyErrors.Codes.TenantMismatch);
     }
 
     [Fact]
@@ -245,7 +292,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         root.GetProperty("errors")
             .EnumerateArray()
             .Should()
-            .Contain(error => error.GetProperty("code").GetString() == GeneralErrorCodes.CrossTenantWrite);
+            .Contain(error => error.GetProperty("code").GetString() == TenancyErrors.Codes.CrossTenantWrite);
     }
 
     [Fact]
@@ -297,7 +344,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         // Negative assertion: response is not the tenancy 403 shape — the unique tenancy code
         // is the identifier; title is shared `forbidden` so it can't be used to distinguish.
         var body = await response.Content.ReadAsStringAsync(AbortToken);
-        body.Should().NotContain(GeneralErrorCodes.TenantRequired);
+        body.Should().NotContain(TenancyErrors.Codes.TenantRequired);
     }
 
     [Theory]
@@ -358,29 +405,14 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         root.GetProperty("status").GetInt32().Should().Be(413);
         root.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.PayloadTooLarge);
         root.GetProperty("type").GetString().Should().Be(HeadlessProblemDetailsConstants.Types.PayloadTooLarge);
-        root.GetProperty("detail").GetString().Should().Be(Messages.problem_payload_too_large);
+        root.GetProperty("detail").GetString().Should().Be(ApiMessagesText.Problem.PayloadTooLarge());
     }
 
     [Fact]
     public async Task should_map_missing_tenant_context_exception_thrown_from_mvc_controller_to_normalized_403()
     {
         // given - same global handler reaches MVC controllers as well as Minimal-API endpoints
-        var builder = WebApplication.CreateBuilder(
-            new WebApplicationOptions { EnvironmentName = EnvironmentNames.Test }
-        );
-        builder.WebHost.UseUrls("http://127.0.0.1:0");
-
-        builder.Services.AddRouting();
-        builder.Services.AddHttpContextAccessor();
-        builder.Services.TryAddSingleton(TimeProvider.System);
-        builder.Services.TryAddSingleton<IBuildInformationAccessor, BuildInformationAccessor>();
-        builder.Services.AddHeadlessProblemDetails();
-        builder.Services.AddControllers().AddApplicationPart(typeof(TenancyThrowingController).Assembly);
-
-        await using var app = builder.Build();
-        app.UseExceptionHandler();
-        app.MapControllers();
-        await app.StartAsync(AbortToken);
+        await using var app = await _CreateMvcAppAsync();
 
         using var client = _CreateClient(app);
 
@@ -397,7 +429,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
         root.GetProperty("status").GetInt32().Should().Be(403);
-        root.GetProperty("error").GetProperty("code").GetString().Should().Be(GeneralErrorCodes.TenantRequired);
+        root.GetProperty("error").GetProperty("code").GetString().Should().Be(TenancyErrors.Codes.TenantRequired);
     }
 
     [Fact]
@@ -459,17 +491,65 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         var app = builder.Build();
 
         app.UseExceptionHandler();
-        app.MapGet(
-            "/throw",
-            () =>
-            {
-                endpoint();
-                return Results.Ok();
-            }
-        );
+        app.MapGet("/throw", () =>
+        {
+            endpoint();
+            return Results.Ok();
+        });
 
         await app.StartAsync(AbortToken);
         return app;
+    }
+
+    private async Task<WebApplication> _CreateMvcAppAsync()
+    {
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = EnvironmentNames.Test }
+        );
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+
+        builder.Services.AddRouting();
+        builder.Services.AddHttpContextAccessor();
+        builder.Services.TryAddSingleton(TimeProvider.System);
+        builder.Services.TryAddSingleton<IBuildInformationAccessor, BuildInformationAccessor>();
+        builder.Services.AddHeadlessProblemDetails();
+        builder.Services.AddControllers().AddApplicationPart(typeof(TenancyThrowingController).Assembly);
+
+        var app = builder.Build();
+        app.UseExceptionHandler();
+        app.MapControllers();
+        await app.StartAsync(AbortToken);
+        return app;
+    }
+
+    internal static Exception MessageOnlyException(string kind)
+    {
+        return kind switch
+        {
+            "unauthorized" => new UnauthorizedException("Session expired"),
+            "forbidden" => new ForbiddenException("Only owners can edit"),
+            "conflict" => new ConflictException("Email already exists"),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, message: null),
+        };
+    }
+
+    private async Task _AssertDefaultCodeAsync(HttpResponseMessage response, int status, string code)
+    {
+        ((int)response.StatusCode).Should().Be(status);
+        response.Content.Headers.ContentType!.MediaType.Should().Be("application/problem+json");
+
+        var json = await response.Content.ReadAsStringAsync(AbortToken);
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        root.GetProperty("status").GetInt32().Should().Be(status);
+
+        // A 409 carries a descriptor collection in errors; a 401 and a 403 carry one descriptor in error.
+        var descriptor =
+            status == StatusCodes.Status409Conflict
+                ? root.GetProperty("errors").EnumerateArray().Single()
+                : root.GetProperty("error");
+        descriptor.GetProperty("code").GetString().Should().Be(code);
+        json.Should().NotContain("g:error");
     }
 
     private static HttpClient _CreateClient(WebApplication app)
@@ -501,5 +581,11 @@ public sealed class TenancyThrowingController : Microsoft.AspNetCore.Mvc.Control
     public Microsoft.AspNetCore.Mvc.IActionResult ThrowTenancy()
     {
         throw new MissingTenantContextException();
+    }
+
+    [Microsoft.AspNetCore.Mvc.HttpGet("throw-message-only/{kind}")]
+    public Microsoft.AspNetCore.Mvc.IActionResult ThrowMessageOnly(string kind)
+    {
+        throw HeadlessApiExceptionHandlerEndToEndTests.MessageOnlyException(kind);
     }
 }

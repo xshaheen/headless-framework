@@ -69,8 +69,8 @@ builder.Services.AddHeadlessMessaging(setup =>
 
 builder.Services.ConfigureMessaging(messaging =>
 {
-    messaging.Message<GetQuote>("pricing.get-quote");
-    messaging.Message<Quote>("pricing.quote");
+    messaging.Message<GetQuote>("pricing.get-quote", MessageLanes.Queue);
+    messaging.Message<Quote>("pricing.quote", MessageLanes.Queue);
 });
 ```
 
@@ -93,8 +93,8 @@ builder.Services.AddHeadlessMessaging(setup =>
 
 builder.Services.ConfigureMessaging(messaging =>
 {
-    messaging.Message<GetQuote>("pricing.get-quote");
-    messaging.Message<Quote>("pricing.quote");
+    messaging.Message<GetQuote>("pricing.get-quote", MessageLanes.Queue);
+    messaging.Message<Quote>("pricing.quote", MessageLanes.Queue);
 });
 
 public sealed class CheckoutPricing(IRequestClient requests)
@@ -118,6 +118,7 @@ public sealed record Quote(string Sku, decimal UnitPrice, DateTimeOffset ValidUn
 - **Both services must resolve the response type to one contract.** The responder stamps the response's contract name and version from its registry, and the caller compares them with its own. Declare the request and the response with `Message<T>` in a module both services add. The response contract needs no consumer.
 - **Options.** `RequestReplyOptions` lives at `setup.Options.RequestReply`:
   - `DefaultTimeout` (default 30 seconds, greater than zero, at most 10 minutes) applies when a call sets no `RequestOptions.Timeout`. A per-call `Timeout` above `RequestOptions.MaxTimeout` (10 minutes) throws `ArgumentOutOfRangeException`.
+  - `RequestOptions` also carries optional `Culture` and `UICulture` overrides; when omitted and `MessagingOptions.PropagateCulture` is enabled, the caller's ambient formatting and UI culture flow to the responder.
   - `IncludeExceptionDetailsInFaults` (default `false`) is read by the responding host and applies there without `AddRequestReply`.
   - `MaxPendingRequests` (default `null`, no limit; greater than zero when set) caps the calls waiting at once on this host. See [Sending requests](#sending-requests).
 - **Startup checks.** A host that calls `AddRequestReply`, or declares a responder, on a transport without support fails startup with `MessagingConfigurationException`. A message name that starts with `headless.reply.` after `MessagingOptions.MessageNamePrefix` fails startup on either lane, because that prefix is reserved for reply addresses.
@@ -182,6 +183,70 @@ public sealed class CustomerNames(IRequestClient requests)
     }
 }
 ```
+
+### Outcomes that carry different data
+
+A responder has one response type. When each outcome carries its own data, make that type an abstract record with one `[JsonDerivedType]` subtype per outcome, declare it as `TResponse` on both sides, and switch on the subtype the caller receives:
+
+```csharp
+using System.Text.Json.Serialization;
+
+public sealed record ReserveStock(string Sku, int Quantity);
+
+[JsonDerivedType(typeof(StockReserved), "reserved")]
+[JsonDerivedType(typeof(StockShort), "short")]
+public abstract record StockReservation;
+
+public sealed record StockReserved(Guid ReservationId) : StockReservation;
+
+public sealed record StockShort(int Available) : StockReservation;
+
+public interface IStockLedger
+{
+    ValueTask<int> GetAvailableAsync(string sku, CancellationToken cancellationToken);
+
+    ValueTask<Guid> ReserveAsync(string sku, int quantity, CancellationToken cancellationToken);
+}
+
+[QueueConsumer("inventory.reserve-stock")]
+public sealed class ReserveStockResponder(IStockLedger ledger) : IRespond<ReserveStock, StockReservation>
+{
+    public async ValueTask<StockReservation> RespondAsync(
+        ConsumeContext<ReserveStock> context,
+        CancellationToken cancellationToken
+    )
+    {
+        var (sku, quantity) = context.Message;
+        var available = await ledger.GetAvailableAsync(sku, cancellationToken);
+
+        return available < quantity
+            ? new StockShort(available)
+            : new StockReserved(await ledger.ReserveAsync(sku, quantity, cancellationToken));
+    }
+}
+
+public sealed class Checkout(IRequestClient requests)
+{
+    public async Task<Guid?> TryReserveAsync(string sku, int quantity, CancellationToken cancellationToken)
+    {
+        var reservation = await requests.RequestAsync<ReserveStock, StockReservation>(
+            new ReserveStock(sku, quantity),
+            cancellationToken: cancellationToken
+        );
+
+        return reservation switch
+        {
+            StockReserved reserved => reserved.ReservationId,
+            StockShort => null,
+            _ => throw new InvalidOperationException($"Unexpected reservation outcome {reservation.GetType().Name}."),
+        };
+    }
+}
+```
+
+- **Name the contract on the base.** Register `messaging.Message<StockReservation>("inventory.stock-reservation", MessageLanes.Queue)`, not the subtypes. The reply carries the contract of the responder's declared `TResponse`, and the caller accepts only the contract of its own `TResponse`.
+- **List every subtype on the base, in both services.** The serializer writes and reads the `$type` discriminator from the `[JsonDerivedType]` list. A reply whose discriminator the caller's list lacks fails the call with `MessageDeserializationException`, after the responder's work ran. When you add an outcome, deploy the callers that know the new subtype before the responder returns it.
+- **Return only a listed subtype.** A responder that returns a subtype its base does not list cannot serialize the reply. The caller gets a `response_not_sent` fault (`RequestFaultedException`), and the responder logs `ReplyBuildFailed` (EventId 117) as a warning.
 
 ## Reply headers
 
@@ -272,7 +337,7 @@ Fault codes are stable wire values in `RequestFaultCodes`:
 | `null_response` | The responder returned `null` | It ran to completion |
 | `response_not_sent` | The responder completed, but its response could not be serialized or the transport refused the reply | Yes; its effects stand |
 
-A fault body is never empty, and an unreadable one surfaces as `handler_failed`. `RemoteExceptionType` and `Detail` stay `null` unless the responding host sets `RequestReply.IncludeExceptionDetailsInFaults`, because exception messages can carry internal details.
+A fault body is never empty, and an unreadable one surfaces as `handler_failed`. `RemoteExceptionType` and `Detail` stay `null` unless the responding host sets `RequestReply.IncludeExceptionDetailsInFaults`, because exception messages can carry internal details. When `AddHeadlessRedaction()` on the responding host registers a text redactor, `Detail` is masked before it is sent.
 
 ```csharp
 public sealed class QuoteGateway(IRequestClient requests)
@@ -309,6 +374,7 @@ public sealed record Quote(string Sku, decimal UnitPrice);
 ## Deadlines, timeouts, and clock skew
 
 - **Every request has a deadline:** the send time plus the call's timeout, carried as an absolute UTC instant in `headless-request-deadline`. The caller's own timer stays authoritative for the call.
+- **RabbitMQ drops an unanswered request itself.** The deadline becomes the request's per-message `expiration`, so a request nobody takes in time leaves the queue instead of waiting for a responder to drop it. A host with `QueueArguments.EnableDeadLettering` on sets no expiration, so its responders drop the request on arrival as below. A contract's `DeliverWithin` default never applies to a request.
 - **The responder checks the deadline on its own clock.** A request that arrives expired is committed and dropped before inbox admission: receive outcome `expired`, no storage row, no reply, no `OnTerminal`, no circuit-breaker failure. The check repeats at the start of every attempt, including retries, persisted pickups, and crash recovery. A request whose deadline header is missing or unreadable has no deadline.
 - **A started attempt is not interrupted.** The handler's token is not tied to the deadline. A late reply is dropped by the caller as `late`.
 - **A force-reprocessed request runs as a plain Queue message.** The replayed generation drops `headless-reply-to` and `headless-request-deadline` and keeps `headless-request-id`. It runs under the full [failure policy](retries.md#consumer-failure-policy), delayed retries included, sends no reply or fault, and logs EventId 4116 (`ReplayedRequestRunsWithoutCaller`) once per dispatch.
@@ -364,7 +430,7 @@ Every supported provider removes its reply objects when the caller stops or dies
 
 ### Operator rules
 
-- **NATS streams.** Keep JetStream streams on the lane prefixes (`headless.bus.>`, `headless.queue.>`). A stream that covers `headless.reply.>`, such as `headless.>` or `>`, stores every reply. When a caller's listener subscribes, it checks once and logs a warning naming such streams (EventId 13, `NatsReplySubjectCapturedByStreams`). A server without JetStream or a slow API produces a debug entry instead (EventId 14, `NatsReplySubjectStreamCheckSkipped`), and a clean check logs EventId 15 (`NatsReplySubjectNotCapturedByStreams`, Debug). With `StreamProvisioning` set to `Disabled` and no stream for the request's message, a request fails at once with `RequestNotSentException` instead of timing out. Under `Verify` or `Reconcile` the caller provisions the request's stream before the first send.
+- **NATS streams.** Keep JetStream streams on the lane prefixes (`headless.bus.>`, `headless.queue.>`). A stream that covers `headless.reply.>`, such as `headless.>` or `>`, stores every reply. When a caller's listener subscribes, it checks once and logs a warning naming such streams (EventId 13, `NatsReplySubjectCapturedByStreams`). A server without JetStream or a slow API produces a debug entry instead (EventId 14, `NatsReplySubjectStreamCheckSkipped`), and a clean check logs EventId 15 (`NatsReplySubjectNotCapturedByStreams`, Debug). A caller creates no stream. When no stream captures the request's subject, because `resources provision` has not run for a service that registers the request's message, a request fails at once with `RequestNotSentException` instead of timing out.
 - **Redis channel prefix.** Every host that exchanges requests must use the same StackExchange.Redis `ConfigurationOptions.ChannelPrefix`. Pub/sub ignores the database number, so hosts on different databases of one server share the reply namespace.
 - **Redis Cluster.** Replies use classic `PUBLISH`, which the cluster forwards to every node, so a reply reaches its caller whichever node either side uses. This path has no conformance run against a real cluster.
 - **RabbitMQ.** A reply is published without the mandatory flag, so a reply to a queue that is gone is discarded silently.

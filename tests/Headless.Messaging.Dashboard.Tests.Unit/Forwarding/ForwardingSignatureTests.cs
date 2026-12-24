@@ -2,6 +2,7 @@
 
 using System.Net;
 using System.Text;
+using Headless.Dashboard;
 using Headless.Messaging.Dashboard;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
@@ -21,8 +22,8 @@ public sealed class ForwardingSignatureTests : TestBase
     private const string _Chunk = _Api + "/peer/operations/messaging.re-execute/chunk";
     private const string _ChunkBody = """{"token":"not-a-token","reason":"incident 42"}""";
 
-    private static readonly string _NewKey = new('n', MessagingForwardingOptions.MinimumKeyLength);
-    private static readonly string _WrongKey = new('w', MessagingForwardingOptions.MinimumKeyLength);
+    private static readonly string _NewKey = new('n', DashboardForwardingOptions.MinimumKeyLength);
+    private static readonly string _WrongKey = new('w', DashboardForwardingOptions.MinimumKeyLength);
 
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 11, 8, 12, 0, 0, TimeSpan.Zero));
     private readonly PeerNetwork _network = new();
@@ -76,8 +77,8 @@ public sealed class ForwardingSignatureTests : TestBase
         // given
         await using var nodeB = await _StartBAsync(options =>
         {
-            options.Forwarding.Key = _NewKey;
-            options.Forwarding.PreviousKey = ForwardingHost.Key;
+            options.Key = _NewKey;
+            options.PreviousKey = ForwardingHost.Key;
         });
         using var client = MessagingCommandHost.Client(nodeB);
         using var signedWithPrevious = _Read();
@@ -94,6 +95,61 @@ public sealed class ForwardingSignatureTests : TestBase
         current.StatusCode.Should().Be(HttpStatusCode.OK);
     }
 
+    [Fact]
+    public async Task should_refuse_a_signed_peer_content_scope_that_carries_no_payload_permission()
+    {
+        // given: node A's operator may operate, but node A did not send the payload permission
+        await using var nodeB = await _StartBAsync(_Operate);
+        using var client = MessagingCommandHost.Client(nodeB);
+        using var request = _Write(_Scope, """{"filter":{"status":"Failed","content":"national-id"}}""");
+        await ForwardingHost.SignAsync(request, _time, AbortToken);
+
+        // when
+        using var response = await client.SendAsync(request, AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var problem = await response.Content.ReadAsStringAsync(AbortToken);
+        problem.Should().Contain("Needs payload permission").And.NotContain("national-id");
+    }
+
+    [Theory]
+    [InlineData(false, HttpStatusCode.Forbidden)]
+    [InlineData(true, HttpStatusCode.NotFound)]
+    public async Task should_serve_a_peer_payload_read_only_when_the_signed_call_carries_the_payload_permission(
+        bool payload,
+        HttpStatusCode expected
+    )
+    {
+        // given: a payload read for a row node B does not hold, so a call past the permission check finds nothing
+        await using var nodeB = await _StartBAsync();
+        using var client = MessagingCommandHost.Client(nodeB);
+        using var request = new HttpRequestMessage(
+            HttpMethod.Get,
+            new Uri(
+                _Api + "/peer/payload?kind=published&id=node-b~primary~0192f3c1-7a1b-7c3d-9e4f-0a1b2c3d4e5f",
+                UriKind.Relative
+            )
+        );
+        _AddForwardedHeaders(request, ForwardingProtocol.AccessView);
+
+        if (payload)
+        {
+            request.Headers.TryAddWithoutValidation(
+                ForwardingProtocol.PayloadHeader,
+                ForwardingProtocol.PayloadAllowed
+            );
+        }
+
+        await ForwardingHost.SignAsync(request, _time, AbortToken);
+
+        // when
+        using var response = await client.SendAsync(request, AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(expected);
+    }
+
     [Theory]
     [InlineData("body")]
     [InlineData("path")]
@@ -101,6 +157,7 @@ public sealed class ForwardingSignatureTests : TestBase
     [InlineData("actor")]
     [InlineData("access")]
     [InlineData("hop")]
+    [InlineData("payload")]
     public async Task should_refuse_with_401_key_rejected_when_a_signed_part_of_the_call_changed_after_signing(
         string tampered
     )
@@ -259,18 +316,15 @@ public sealed class ForwardingSignatureTests : TestBase
         await using var nodeB = await _StartBAsync();
         await using var nodeA = await _StartAAsync();
         var sent = new List<string>();
-        _network.Answer(
-            "node-b",
-            request =>
+        _network.Answer("node-b", request =>
+        {
+            lock (sent)
             {
-                lock (sent)
-                {
-                    sent.AddRange(request.Headers.SelectMany(static header => header.Value));
-                }
-
-                return null;
+                sent.AddRange(request.Headers.SelectMany(static header => header.Value));
             }
-        );
+
+            return null;
+        });
         using var client = MessagingCommandHost.Client(nodeA);
         var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
 
@@ -312,13 +366,13 @@ public sealed class ForwardingSignatureTests : TestBase
         // given
         await using var nodeB = await _StartBAsync(options =>
         {
-            options.Forwarding.Key = _KeyNamed(keyB);
-            options.Forwarding.PreviousKey = _KeyNamed(previousKeyB);
+            options.Key = _KeyNamed(keyB);
+            options.PreviousKey = _KeyNamed(previousKeyB);
         });
         await using var nodeA = await _StartAAsync(options =>
         {
-            options.Forwarding.Key = _KeyNamed(keyA);
-            options.Forwarding.PreviousKey = _KeyNamed(previousKeyA);
+            options.Key = _KeyNamed(keyA);
+            options.PreviousKey = _KeyNamed(previousKeyA);
         });
         using var client = MessagingCommandHost.Client(nodeA);
         var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
@@ -339,7 +393,7 @@ public sealed class ForwardingSignatureTests : TestBase
     public async Task should_show_node_b_as_key_rejected_when_node_a_signs_with_a_key_node_b_does_not_hold()
     {
         // given: node B finished the rotation and dropped the previous key, node A still signs with it
-        await using var nodeB = await _StartBAsync(options => options.Forwarding.Key = _NewKey);
+        await using var nodeB = await _StartBAsync(options => options.Key = _NewKey);
         await using var nodeA = await _StartAAsync();
         using var client = MessagingCommandHost.Client(nodeA);
         var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
@@ -365,8 +419,8 @@ public sealed class ForwardingSignatureTests : TestBase
             _ => null,
         };
 
-    private static void _Operate(MessagingDashboardOptions options) =>
-        options.ForwardedAccess = MessagingForwardedAccess.Operate;
+    private static void _Operate(DashboardForwardingOptions options) =>
+        options.ForwardedAccess = DashboardForwardedAccess.Operate;
 
     private static HttpRequestMessage _Read()
     {
@@ -417,6 +471,10 @@ public sealed class ForwardingSignatureTests : TestBase
             case "hop":
                 _Replace(request, ForwardingProtocol.HopHeader, "node-c");
                 break;
+            case "payload":
+                // The call was signed without the payload permission, so adding it afterwards breaks the signature.
+                _Replace(request, ForwardingProtocol.PayloadHeader, ForwardingProtocol.PayloadAllowed);
+                break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(part), part, "Not a signed part of the call.");
         }
@@ -449,7 +507,7 @@ public sealed class ForwardingSignatureTests : TestBase
         }
     }
 
-    private async Task<WebApplication> _StartBAsync(Action<MessagingDashboardOptions>? options = null)
+    private async Task<WebApplication> _StartBAsync(Action<DashboardForwardingOptions>? options = null)
     {
         var app = await ForwardingHost.StartAsync("node-b", _network, _discoveryB, _time, _logB, AbortToken, options);
         _network.Add("node-b", app);
@@ -457,6 +515,6 @@ public sealed class ForwardingSignatureTests : TestBase
         return app;
     }
 
-    private Task<WebApplication> _StartAAsync(Action<MessagingDashboardOptions>? options = null) =>
+    private Task<WebApplication> _StartAAsync(Action<DashboardForwardingOptions>? options = null) =>
         ForwardingHost.StartAsync("node-a", _network, _discoveryA, _time, _logA, AbortToken, options);
 }

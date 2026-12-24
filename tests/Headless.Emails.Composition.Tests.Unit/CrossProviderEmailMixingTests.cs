@@ -7,6 +7,7 @@ using Headless.Emails;
 using Headless.Emails.Aws;
 using Headless.Emails.Dev;
 using Headless.Emails.Mailkit;
+using Headless.Emails.Resend;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -49,6 +50,7 @@ public sealed class CrossProviderEmailMixingTests
             setup.AddNamed("acs", instance => instance.UseAzure(o => o.ConnectionString = _AzureConnectionString));
             setup.AddNamed("ses", instance => instance.UseAwsSes(awsOptions));
             setup.AddNamed("smtp", instance => instance.UseMailkit(mailkitConfig));
+            setup.AddNamed("resend", static instance => instance.UseResend(static o => o.ApiKey = "fake-resend-key"));
             setup.AddNamed("sink", instance => instance.UseDevelopment("out.txt"));
         });
         using var provider = services.BuildServiceProvider();
@@ -56,12 +58,24 @@ public sealed class CrossProviderEmailMixingTests
         // then - the default and every named sender resolve to their own provider type.
         var senderProvider = provider.GetRequiredService<IEmailSenderProvider>();
         provider.GetRequiredService<IEmailSender>().Should().BeOfType<NoopEmailSender>();
+        provider.GetRequiredService<IBatchEmailSender>().Should().BeSameAs(provider.GetRequiredService<IEmailSender>());
 
         // AzureCommunicationEmailSender is internal to its package; assert by runtime type name.
         senderProvider.GetSender("acs").GetType().Name.Should().Be("AzureCommunicationEmailSender");
         senderProvider.GetSender("ses").Should().BeOfType<AwsSesEmailSender>();
         senderProvider.GetSender("smtp").Should().BeOfType<MailkitEmailSender>();
+        senderProvider.GetSender("resend").Should().BeOfType<ResendEmailSender>();
         senderProvider.GetSender("sink").Should().BeOfType<DevEmailSender>();
+
+        // IBatchEmailSender is registered only for batch-capable providers (Noop, Dev, Mailkit, Resend).
+        provider.GetKeyedService<IBatchEmailSender>("acs").Should().BeNull();
+        provider.GetKeyedService<IBatchEmailSender>("ses").Should().BeNull();
+        provider.GetRequiredKeyedService<IBatchEmailSender>("smtp").Should().BeSameAs(senderProvider.GetSender("smtp"));
+        provider
+            .GetRequiredKeyedService<IBatchEmailSender>("resend")
+            .Should()
+            .BeSameAs(senderProvider.GetSender("resend"));
+        provider.GetRequiredKeyedService<IBatchEmailSender>("sink").Should().BeSameAs(senderProvider.GetSender("sink"));
 
         // keyed resolution stays in sync with the provider.
         provider.GetRequiredKeyedService<IEmailSender>("ses").Should().BeSameAs(senderProvider.GetSender("ses"));

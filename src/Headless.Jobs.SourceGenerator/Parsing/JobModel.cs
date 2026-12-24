@@ -27,12 +27,15 @@ internal sealed record JobModel(
     string Identity,
     string? CronExpression,
     string? TimeZone,
+    string? Culture,
+    string? UICulture,
     int Priority,
     int MaxConcurrency,
     int ClusterMaxConcurrency,
     int? OnMissedRun,
     int? MissedRunGraceSeconds,
     int? OnOverlap,
+    int? TimeoutSeconds,
     string ContractVersion,
     string? FailurePolicyTypeName
 )

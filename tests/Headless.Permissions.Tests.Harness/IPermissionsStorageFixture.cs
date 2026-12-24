@@ -99,7 +99,9 @@ public static class PermissionsStorageFixtureExtensions
         Action<IServiceCollection>? configureServices = null
     )
     {
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         configureServices?.Invoke(builder.Services);
         builder.Services.AddSingleton(TimeProvider.System);
         // Grant caching is required, and the host refuses to start without a registered cache.

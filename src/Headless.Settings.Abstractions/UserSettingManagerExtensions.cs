@@ -172,6 +172,28 @@ public static class UserSettingManagerExtensions
             return settingManager.GetAllAsync(SettingValueProviderNames.User, userId, fallback, cancellationToken);
         }
 
+        /// <summary>Returns a named set of setting values from the <see cref="SettingValueProviderNames.User"/> provider scoped to the specified user.</summary>
+        /// <param name="userId">The identifier of the user whose settings are retrieved.</param>
+        /// <param name="settingNames">The setting names to resolve. Duplicate names resolve once.</param>
+        /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers for settings without a user value.</param>
+        /// <param name="cancellationToken">The abort token.</param>
+        /// <returns>A read-only list of <see cref="SettingValue"/> instances for the requested settings that resolved.</returns>
+        public Task<IReadOnlyList<SettingValue>> GetAllForUserAsync(
+            string userId,
+            IReadOnlyCollection<string> settingNames,
+            bool fallback = true,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return settingManager.GetAllAsync(
+                settingNames,
+                SettingValueProviderNames.User,
+                userId,
+                fallback,
+                cancellationToken
+            );
+        }
+
         /// <summary>Returns all setting values from the <see cref="SettingValueProviderNames.User"/> provider scoped to the ambient current user.</summary>
         /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers for settings without a value for the current user.</param>
         /// <param name="cancellationToken">The abort token.</param>
@@ -182,6 +204,26 @@ public static class UserSettingManagerExtensions
         )
         {
             return settingManager.GetAllAsync(
+                SettingValueProviderNames.User,
+                providerKey: null,
+                fallback,
+                cancellationToken
+            );
+        }
+
+        /// <summary>Returns a named set of setting values from the <see cref="SettingValueProviderNames.User"/> provider scoped to the ambient current user.</summary>
+        /// <param name="settingNames">The setting names to resolve. Duplicate names resolve once.</param>
+        /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers for settings without a value for the current user.</param>
+        /// <param name="cancellationToken">The abort token.</param>
+        /// <returns>A read-only list of <see cref="SettingValue"/> instances for the requested settings that resolved.</returns>
+        public Task<IReadOnlyList<SettingValue>> GetAllForCurrentUserAsync(
+            IReadOnlyCollection<string> settingNames,
+            bool fallback = true,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return settingManager.GetAllAsync(
+                settingNames,
                 SettingValueProviderNames.User,
                 providerKey: null,
                 fallback,
@@ -276,6 +318,58 @@ public static class UserSettingManagerExtensions
             return settingManager.SetAsync(
                 name,
                 value,
+                SettingValueProviderNames.User,
+                providerKey: null,
+                forceToSet,
+                cancellationToken
+            );
+        }
+
+        /// <summary>
+        /// Persists several string setting values scoped to the specified user as one batch, announced in one
+        /// <see cref="SettingChangedMessage"/>.
+        /// </summary>
+        /// <param name="userId">The identifier of the user for which the settings are stored.</param>
+        /// <param name="values">
+        /// The new values keyed by setting name. A <see langword="null"/> value clears that setting. An empty dictionary
+        /// writes nothing and announces nothing.
+        /// </param>
+        /// <param name="forceToSet">When <see langword="true"/>, stores each value even when it equals the inherited fallback value.</param>
+        /// <param name="cancellationToken">The abort token.</param>
+        public Task SetAllForUserAsync(
+            string userId,
+            IReadOnlyDictionary<string, string?> values,
+            bool forceToSet = false,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return settingManager.SetAsync(
+                values,
+                SettingValueProviderNames.User,
+                userId,
+                forceToSet,
+                cancellationToken
+            );
+        }
+
+        /// <summary>
+        /// Persists several string setting values scoped to the ambient current user as one batch, announced in one
+        /// <see cref="SettingChangedMessage"/>.
+        /// </summary>
+        /// <param name="values">
+        /// The new values keyed by setting name. A <see langword="null"/> value clears that setting. An empty dictionary
+        /// writes nothing and announces nothing.
+        /// </param>
+        /// <param name="forceToSet">When <see langword="true"/>, stores each value even when it equals the inherited fallback value.</param>
+        /// <param name="cancellationToken">The abort token.</param>
+        public Task SetAllForCurrentUserAsync(
+            IReadOnlyDictionary<string, string?> values,
+            bool forceToSet = false,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return settingManager.SetAsync(
+                values,
                 SettingValueProviderNames.User,
                 providerKey: null,
                 forceToSet,

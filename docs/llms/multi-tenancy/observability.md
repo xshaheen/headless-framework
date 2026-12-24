@@ -43,7 +43,7 @@ Anyone with access to the telemetry store sees every tenant's ids. Route telemet
 
 ### Configuration
 
-`TenantTelemetryOptions` controls every channel. The defaults apply with no call. Change them through the root builder:
+`TenantTelemetryOptions` controls every channel. The defaults apply with no call. Change them through the root builder (parameterless `.Telemetry()` binds `Headless:MultiTenancy:Telemetry`, or pass an `IConfiguration` section or delegate):
 
 ```csharp
 builder.AddHeadlessTenancy(tenancy =>

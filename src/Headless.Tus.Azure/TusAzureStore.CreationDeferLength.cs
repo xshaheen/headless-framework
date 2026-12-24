@@ -37,8 +37,7 @@ public sealed partial class TusAzureStore : ITusCreationDeferLengthStore
             var blobClient = _GetBlobClient(fileId);
 
             // Check if file exists
-            var blobInfo =
-                await _LoadFileAsync(blobClient, fileId, cancellationToken).ConfigureAwait(false)
+            var blobInfo = await _LoadFileAsync(blobClient, fileId, cancellationToken).ConfigureAwait(false)
                 ?? throw new TusStoreException($"File {fileId} does not exist");
 
             // tusdotnet refuses a second length over HTTP, but a direct store caller is not held to that. A changed length

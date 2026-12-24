@@ -2,7 +2,6 @@
 
 using System.Runtime.CompilerServices;
 using Headless.MultiTenancy;
-using Headless.Primitives;
 using Headless.Testing.Tests;
 
 namespace Tests;
@@ -41,7 +40,8 @@ public sealed class CurrentTenantAsyncFlowTests : TestBase
 
     private async Task<string?> _SetTenantAndResumeElsewhereAsync(string tenantId)
     {
-        AsyncLocalCurrentTenantAccessor.Instance.Current = new TenantInformation(tenantId);
+        // Left open on purpose: only the end of the async flow may hide the inner tenant from the caller.
+        _ = _currentTenant.Change(tenantId);
 
         await new ResumeOnNewThread();
 

@@ -61,40 +61,4 @@ public sealed class ConnekioSmsConformanceTests : SmsSenderConformanceTests, ICl
             NullLogger<ConnekioSmsSender>.Instance
         );
     }
-
-    [Fact]
-    public override Task should_reject_a_null_request()
-    {
-        return base.should_reject_a_null_request();
-    }
-
-    [Fact]
-    public override Task should_reject_a_null_destination()
-    {
-        return base.should_reject_a_null_destination();
-    }
-
-    [Fact]
-    public override Task should_reject_a_request_with_an_empty_body()
-    {
-        return base.should_reject_a_request_with_an_empty_body();
-    }
-
-    [Fact]
-    public override Task should_succeed_for_a_single_destination()
-    {
-        return base.should_succeed_for_a_single_destination();
-    }
-
-    [Fact]
-    public override Task should_report_a_transient_failure_on_a_transport_fault()
-    {
-        return base.should_report_a_transient_failure_on_a_transport_fault();
-    }
-
-    [Fact]
-    public override Task should_propagate_cancellation()
-    {
-        return base.should_propagate_cancellation();
-    }
 }

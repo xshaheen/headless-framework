@@ -39,6 +39,12 @@ before=$(git rev-parse HEAD)
 add_path docs/llms/jobs.md
 assert_checks 'guide with compiled examples' pull_request "$before" HEAD true false false
 before=$(git rev-parse HEAD)
+add_path docs/llms/unit-of-work.md
+assert_checks 'guide whose text a test checks' pull_request "$before" HEAD true false false
+before=$(git rev-parse HEAD)
+add_path docs/llms/messaging/new-topic.md
+assert_checks 'guide a wildcard item matches' pull_request "$before" HEAD true false false
+before=$(git rev-parse HEAD)
 add_path $'src/Core/File with\nnewline.cs'
 assert_checks 'backend with unusual filename' push "$before" HEAD true false false
 before=$(git rev-parse HEAD)
@@ -57,6 +63,15 @@ assert_checks 'dev inbox dashboard' pull_request "$before" HEAD true true false
 before=$(git rev-parse HEAD)
 add_path src/Headless.Idempotency.Dashboard/wwwroot/src/module.ts
 assert_checks 'idempotency dashboard' pull_request "$before" HEAD true true false
+before=$(git rev-parse HEAD)
+add_path src/Headless.Leases.Dashboard/wwwroot/src/module.ts
+assert_checks 'leases dashboard' pull_request "$before" HEAD true true false
+before=$(git rev-parse HEAD)
+add_path src/Headless.Sequences.Dashboard/wwwroot/src/module.ts
+assert_checks 'sequences dashboard' pull_request "$before" HEAD true true false
+before=$(git rev-parse HEAD)
+add_path src/Headless.Notifications.Dashboard/wwwroot/src/module.ts
+assert_checks 'notifications dashboard' pull_request "$before" HEAD true true false
 before=$(git rev-parse HEAD)
 add_path demo/Headless.Tus.Demo/frontend/src/App.tsx
 assert_checks 'Tus frontend' pull_request "$before" HEAD false false true

@@ -6,11 +6,15 @@ using Headless.Jobs.Provider;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
 public sealed class JobsExecutionCancellationRegistryTests : TestBase
 {
+    private static readonly DateTimeOffset _Now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    private const string _NodeId = "shared-node";
+
     [Fact]
     public void registries_are_isolated_per_host()
     {
@@ -30,9 +34,11 @@ public sealed class JobsExecutionCancellationRegistryTests : TestBase
     public void two_same_process_hosts_resolve_independent_registries()
     {
         using var firstHost = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(static services => services.AddHeadlessJobs())
             .Build();
         using var secondHost = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(static services => services.AddHeadlessJobs())
             .Build();
         var firstRegistry = firstHost.Services.GetRequiredService<JobsExecutionCancellationRegistry>();
@@ -48,9 +54,9 @@ public sealed class JobsExecutionCancellationRegistryTests : TestBase
     [Fact]
     public async Task one_host_observes_another_hosts_durable_cancellation_without_shared_runtime_state()
     {
-        const string owner = "shared-node";
+        const string owner = _NodeId;
         var storeServices = new ServiceCollection();
-        storeServices.AddSingleton(TimeProvider.System);
+        storeServices.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
         storeServices.AddHeadlessGuidGenerator();
         storeServices.AddSingleton(new SchedulerOptionsBuilder { NodeId = owner });
         await using var storeServiceProvider = storeServices.BuildServiceProvider();
@@ -70,7 +76,7 @@ public sealed class JobsExecutionCancellationRegistryTests : TestBase
                     Id = jobId,
                     Function = "cross-host-cancellation",
                     Status = JobStatus.InProgress,
-                    Lease = TestLeases.Held(owner, DateTime.UtcNow.AddMinutes(1)),
+                    Lease = TestLeases.Held(owner, _Now.AddMinutes(1)),
                 },
             ],
             AbortToken
@@ -201,6 +207,7 @@ public sealed class JobsExecutionCancellationRegistryTests : TestBase
         var signalTask = Task.Run(() => registry.TrySignalDurableCancellation(registration), AbortToken);
         callbackEntered.Wait(AbortToken);
         var removeTask = Task.Run(() => registry.TryRemove(registration), AbortToken);
+        // real-wait: a negative check; nothing signals that the removal is waiting on the callback
         await Task.Delay(TimeSpan.FromMilliseconds(25), AbortToken);
         removeTask.IsCompleted.Should().BeFalse();
 
@@ -241,12 +248,14 @@ public sealed class JobsExecutionCancellationRegistryTests : TestBase
 
     private static IHost _CreateHost(IJobPersistenceProvider<TimeJobEntity, CronJobEntity> durableStore) =>
         new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 services.AddHeadlessJobs(options =>
                 {
                     options.ConfigureScheduler(scheduler =>
                     {
+                        scheduler.NodeId = _NodeId;
                         scheduler.LeaseDuration = TimeSpan.FromSeconds(3);
                         scheduler.LeaseRenewalInterval = TimeSpan.FromSeconds(1);
                         scheduler.CancellationObservationInterval = TimeSpan.FromMilliseconds(25);

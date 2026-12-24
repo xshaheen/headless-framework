@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Globalization;
 using Headless.Captcha;
 using Microsoft.AspNetCore.Razor.TagHelpers;
 using Microsoft.Extensions.Options;
@@ -81,6 +82,119 @@ public sealed class TurnstileTagHelperTests
         output.Attributes["data-callback"].Value.Should().Be("onOk");
         output.Attributes["data-cdata"].Value.Should().Be("cd-1");
         output.Attributes["data-language"].Value.Should().Be("en-US");
+    }
+
+    [Fact]
+    public void widget_helper_emits_every_configuration_attribute()
+    {
+        var helper = _NewWidget();
+        helper.Appearance = "interaction-only";
+        helper.Execution = "execute";
+        helper.Retry = "never";
+        helper.RetryInterval = 12000;
+        helper.RefreshExpired = "manual";
+        helper.RefreshTimeout = "auto";
+        helper.ResponseField = false;
+        helper.ResponseFieldName = "captcha";
+        helper.TabIndex = 3;
+        helper.TimeoutCallback = "onTimeout";
+        helper.BeforeInteractiveCallback = "onBefore";
+        helper.AfterInteractiveCallback = "onAfter";
+        helper.UnsupportedCallback = "onUnsupported";
+        helper.FeedbackEnabled = true;
+        helper.ErrorCallback = "onError";
+        helper.ExpiredCallback = "onExpired";
+        var output = _NewOutput("turnstile-widget");
+
+        helper.Process(_NewContext(), output);
+
+        output.Attributes["data-appearance"].Value.Should().Be("interaction-only");
+        output.Attributes["data-execution"].Value.Should().Be("execute");
+        output.Attributes["data-retry"].Value.Should().Be("never");
+        output.Attributes["data-retry-interval"].Value.Should().Be("12000");
+        output.Attributes["data-refresh-expired"].Value.Should().Be("manual");
+        output.Attributes["data-refresh-timeout"].Value.Should().Be("auto");
+        output.Attributes["data-response-field"].Value.Should().Be("false");
+        output.Attributes["data-response-field-name"].Value.Should().Be("captcha");
+        output.Attributes["data-tabindex"].Value.Should().Be("3");
+        output.Attributes["data-timeout-callback"].Value.Should().Be("onTimeout");
+        output.Attributes["data-before-interactive-callback"].Value.Should().Be("onBefore");
+        output.Attributes["data-after-interactive-callback"].Value.Should().Be("onAfter");
+        output.Attributes["data-unsupported-callback"].Value.Should().Be("onUnsupported");
+        output.Attributes["data-feedback-enabled"].Value.Should().Be("true");
+        output.Attributes["data-error-callback"].Value.Should().Be("onError");
+        output.Attributes["data-expired-callback"].Value.Should().Be("onExpired");
+    }
+
+    [Fact]
+    public void widget_helper_omits_unset_and_blank_configuration_attributes()
+    {
+        var helper = _NewWidget();
+        helper.Appearance = " ";
+        helper.ResponseFieldName = "";
+        var output = _NewOutput("turnstile-widget");
+
+        helper.Process(_NewContext(), output);
+
+        output.Attributes.Select(a => a.Name).Should().BeEquivalentTo("class", "data-sitekey", "data-language");
+    }
+
+    [Fact]
+    public void widget_helper_renders_numbers_with_the_invariant_culture()
+    {
+        var culture = (CultureInfo)CultureInfo.GetCultureInfo("en-US").Clone();
+        culture.NumberFormat.NegativeSign = "~";
+        var previous = CultureInfo.CurrentCulture;
+
+        try
+        {
+            CultureInfo.CurrentCulture = culture;
+
+            var helper = _NewWidget();
+            helper.TabIndex = -1;
+            helper.RetryInterval = 8000;
+            var output = _NewOutput("turnstile-widget");
+
+            helper.Process(_NewContext(), output);
+
+            output.Attributes["data-tabindex"].Value.Should().Be("-1");
+            output.Attributes["data-retry-interval"].Value.Should().Be("8000");
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+        }
+    }
+
+    [Fact]
+    public void test_keys_match_cloudflare_dummy_keys()
+    {
+        TurnstileTestKeys.AlwaysPassesVisibleSiteKey.Should().Be("1x00000000000000000000AA");
+        TurnstileTestKeys.AlwaysBlocksVisibleSiteKey.Should().Be("2x00000000000000000000AB");
+        TurnstileTestKeys.AlwaysPassesInvisibleSiteKey.Should().Be("1x00000000000000000000BB");
+        TurnstileTestKeys.AlwaysBlocksInvisibleSiteKey.Should().Be("2x00000000000000000000BB");
+        TurnstileTestKeys.ForcesInteractiveChallengeSiteKey.Should().Be("3x00000000000000000000FF");
+        TurnstileTestKeys.AlwaysPassesSecret.Should().Be("1x0000000000000000000000000000000AA");
+        TurnstileTestKeys.AlwaysFailsSecret.Should().Be("2x0000000000000000000000000000000AA");
+        TurnstileTestKeys.TokenAlreadySpentSecret.Should().Be("3x0000000000000000000000000000000AA");
+        TurnstileTestKeys.DummyToken.Should().Be("XXXX.DUMMY.TOKEN.XXXX");
+    }
+
+    private static TurnstileWidgetTagHelper _NewWidget()
+    {
+        var languageProvider = Substitute.For<ICaptchaLanguageCodeProvider>();
+        languageProvider.GetLanguageCode().Returns("en");
+
+        return new(
+            _Options(
+                new TurnstileOptions
+                {
+                    SiteKey = TurnstileTestKeys.AlwaysPassesVisibleSiteKey,
+                    SiteSecret = TurnstileTestKeys.AlwaysPassesSecret,
+                }
+            ),
+            languageProvider
+        );
     }
 
     private static string _Src(TagHelperOutput output)

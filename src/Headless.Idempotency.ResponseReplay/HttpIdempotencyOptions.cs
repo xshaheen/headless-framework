@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 using Headless.Context;
 using Headless.Http;
 using Microsoft.AspNetCore.Http;
@@ -14,8 +15,18 @@ namespace Headless.Idempotency;
 /// overridden per endpoint via <c>WithIdempotency()</c>.
 /// </summary>
 [PublicAPI]
+[ConfigurationSchema(
+    SectionPath,
+    ExclusionPaths = [nameof(ShouldCacheResponse), nameof(ShouldApply), nameof(KeyDeriver), nameof(RequestFingerprint)]
+)]
 public sealed class HttpIdempotencyOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for HTTP idempotency response-replay options
+    /// (<c>Headless:Idempotency:ResponseReplay</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Idempotency:ResponseReplay";
+
     /// <summary>
     /// How long a completed response replays, and how long a released key's record is kept, in the durable store.
     /// Defaults to 24 hours.
@@ -33,7 +44,7 @@ public sealed class HttpIdempotencyOptions
 
     /// <summary>
     /// Whether a request without an idempotency key is refused with <c>400</c>
-    /// (<see cref="HttpIdempotencyErrorCodes.KeyRequired" />) instead of running without idempotency. Defaults to
+    /// (<see cref="HttpIdempotencyErrors.Codes.IdempotencyKeyRequired" />) instead of running without idempotency. Defaults to
     /// <see langword="false" />.
     /// </summary>
     /// <remarks>
@@ -157,7 +168,10 @@ public sealed class HttpIdempotencyOptions
     /// <summary>
     /// Determines whether a completed response is stored for replay. A rejected response releases the key, so an
     /// immediate retry runs the handler again.
-    /// When <see langword="null"/>, the built-in predicate is used (2xx and selected 4xx; never 5xx, 1xx, 3xx, or transient 4xx).
+    /// When <see langword="null"/>, the built-in predicate is used (2xx and selected 4xx; never 5xx, 1xx, 3xx, or transient 4xx,
+    /// and never a response whose endpoint set <c>Cache-Control: no-store</c> or <c>Cache-Control: private</c>, or one that
+    /// sets a cookie).
+    /// A custom predicate replaces the built-in one whole, these exclusions included.
     /// </summary>
     public Func<HttpContext, bool>? ShouldCacheResponse { get; set; }
 
@@ -202,26 +216,32 @@ public sealed class HttpIdempotencyOptions
 
     /// <summary>
     /// Returns the options an endpoint runs with: these options when it attached no overrides, otherwise a
-    /// <see cref="Clone"/> with every attachment applied in the order the endpoint declared them, so
-    /// <c>RequireIdempotencyKey()</c> and <c>WithIdempotency(...)</c> compose instead of the last one silently replacing
-    /// the other.
+    /// <see cref="Clone"/> with every <see cref="HttpIdempotencyMetadata"/> and
+    /// <see cref="RequireIdempotencyKeyAttribute"/> applied in the order the endpoint declared them, so
+    /// <c>RequireIdempotencyKey()</c>, <c>[RequireIdempotencyKey]</c>, and <c>WithIdempotency(...)</c> compose instead
+    /// of the last one silently replacing the other.
     /// </summary>
     [Pure]
-    internal HttpIdempotencyOptions WithEndpointOverrides(IReadOnlyList<HttpIdempotencyMetadata> metadata)
+    internal HttpIdempotencyOptions WithEndpointMetadata(IReadOnlyList<object> metadata)
     {
-        if (metadata.Count == 0)
+        HttpIdempotencyOptions? cloned = null;
+
+        for (var i = 0; i < metadata.Count; i++)
         {
-            return this;
+            switch (metadata[i])
+            {
+                case HttpIdempotencyMetadata attached:
+                    cloned ??= Clone();
+                    attached.Configure(cloned);
+                    break;
+                case RequireIdempotencyKeyAttribute:
+                    cloned ??= Clone();
+                    cloned.KeyRequired = true;
+                    break;
+            }
         }
 
-        var cloned = Clone();
-
-        foreach (var attached in metadata)
-        {
-            attached.Configure(cloned);
-        }
-
-        return cloned;
+        return cloned ?? this;
     }
 
     /// <summary>

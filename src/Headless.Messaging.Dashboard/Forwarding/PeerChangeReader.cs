@@ -257,10 +257,13 @@ internal sealed class PeerChangeReader(
             var start = await forwarding
                 .Client.SendAsync(
                     peer,
+                    MessagingDashboardOptions.ModuleId,
+                    forwarding.NodeName,
                     HttpMethod.Get,
                     "/peer/changes/start",
                     user: null,
                     operate: false,
+                    payload: false,
                     json: null,
                     cancellationToken
                 )
@@ -284,10 +287,13 @@ internal sealed class PeerChangeReader(
             var response = await forwarding
                 .Client.SendAsync(
                     peer,
+                    MessagingDashboardOptions.ModuleId,
+                    forwarding.NodeName,
                     HttpMethod.Get,
                     "/peer/changes?cursor=" + Uri.EscapeDataString(cursor),
                     user: null,
                     operate: false,
+                    payload: false,
                     json: null,
                     cancellationToken
                 )

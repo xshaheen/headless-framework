@@ -14,8 +14,18 @@ namespace Tests.Fakes;
 internal sealed class TimerCountingTimeProvider : FakeTimeProvider
 {
     private int _timersCreated;
+    private long _wallClockOffsetTicks;
 
     public int TimersCreated => Volatile.Read(ref _timersCreated);
+
+    public override DateTimeOffset GetUtcNow() =>
+        base.GetUtcNow().AddTicks(Interlocked.Read(ref _wallClockOffsetTicks));
+
+    // FakeTimeProvider derives its timestamp from GetUtcNow, so its AdjustTime moves both. A real one is monotonic.
+    public override long GetTimestamp() => base.GetUtcNow().Ticks;
+
+    /// <summary>Moves only the wall clock, as a time correction does; timestamps and pending timers keep running.</summary>
+    public void ShiftWallClock(TimeSpan shift) => Interlocked.Add(ref _wallClockOffsetTicks, shift.Ticks);
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {

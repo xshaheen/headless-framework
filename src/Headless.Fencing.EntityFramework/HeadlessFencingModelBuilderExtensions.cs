@@ -61,31 +61,28 @@ public static class HeadlessFencingModelBuilderExtensions
         Argument.IsNotNullOrWhiteSpace(columns.Holder, paramName: nameof(columns));
         Argument.IsNotNullOrWhiteSpace(columns.TakeoverCount, paramName: nameof(columns));
 
-        builder.ComplexProperty(
-            lease,
-            complex =>
-            {
-                complex.HasPropertyAnnotation(RowLeaseAnnotation, value: true);
-                _LeaseColumn(complex.Property(l => l.Generation).HasColumnName(columns.Generation).HasDefaultValue(0L));
-                _LeaseColumn(
-                    complex
-                        .Property(l => l.State)
-                        .HasColumnName(columns.State)
-                        .HasConversion<short>()
-                        .HasDefaultValue(RowLeaseState.Idle)
-                );
-                _LeaseColumn(complex.Property(l => l.ExpiresAt).HasColumnName(columns.ExpiresAt));
-                _LeaseColumn(
-                    complex
-                        .Property(l => l.Holder)
-                        .HasColumnName(columns.Holder)
-                        .HasMaxLength(FencingFieldLimits.HolderMaxLength)
-                );
-                _LeaseColumn(
-                    complex.Property(l => l.TakeoverCount).HasColumnName(columns.TakeoverCount).HasDefaultValue(0)
-                );
-            }
-        );
+        builder.ComplexProperty(lease, complex =>
+        {
+            complex.HasPropertyAnnotation(RowLeaseAnnotation, value: true);
+            _LeaseColumn(complex.Property(l => l.Generation).HasColumnName(columns.Generation).HasDefaultValue(0L));
+            _LeaseColumn(
+                complex
+                    .Property(l => l.State)
+                    .HasColumnName(columns.State)
+                    .HasConversion<short>()
+                    .HasDefaultValue(RowLeaseState.Idle)
+            );
+            _LeaseColumn(complex.Property(l => l.ExpiresAt).HasColumnName(columns.ExpiresAt));
+            _LeaseColumn(
+                complex
+                    .Property(l => l.Holder)
+                    .HasColumnName(columns.Holder)
+                    .HasMaxLength(FencingFieldLimits.HolderMaxLength)
+            );
+            _LeaseColumn(
+                complex.Property(l => l.TakeoverCount).HasColumnName(columns.TakeoverCount).HasDefaultValue(0)
+            );
+        });
 
         return builder;
     }

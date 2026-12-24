@@ -11,8 +11,8 @@ using Headless.Api;
 using Headless.Api.ServiceDefaults;
 using Headless.Caching;
 using Headless.MultiTenancy;
-using Headless.MultiTenancy.Resources;
 using Headless.Security;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
@@ -136,7 +136,7 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.ResolutionFailed);
+            .Be(TenancyErrors.Codes.TenantResolutionFailed);
     }
 
     [Fact]
@@ -174,7 +174,7 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.Unknown);
+            .Be(TenancyErrors.Codes.TenantUnknown);
 
         disabledResponse.StatusCode.Should().Be(HttpStatusCode.Forbidden);
         var disabledBody = await disabledResponse.Content.ReadAsStringAsync(AbortToken);
@@ -184,7 +184,7 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.Disabled);
+            .Be(TenancyErrors.Codes.TenantDisabled);
     }
 
     [Fact]
@@ -205,7 +205,7 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.IdentifierInvalid);
+            .Be(TenancyErrors.Codes.TenantIdentifierInvalid);
     }
 
     [Fact]
@@ -222,7 +222,7 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
     [Fact]
     public async Task should_not_run_resolution_for_skip_tenant_resolution_endpoint_and_emit_no_warning()
     {
-        using var loggerProvider = new CapturingLoggerProvider();
+        using var loggerProvider = new RecordingLoggerProvider();
         await using var app = await _CreateAppAsync(loggerProvider: loggerProvider);
         using var client = HttpTenancyTestHarness.CreateClient(app);
 
@@ -238,7 +238,7 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
     [Fact]
     public async Task should_resolve_and_emit_ordering_warning_once_when_endpoint_is_null_before_use_routing()
     {
-        using var loggerProvider = new CapturingLoggerProvider();
+        using var loggerProvider = new RecordingLoggerProvider();
         await using var app = await _CreateAppAsync(loggerProvider: loggerProvider, applyBeforeUseRouting: true);
         using var client = HttpTenancyTestHarness.CreateClient(app);
 
@@ -275,7 +275,7 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.Unknown);
+            .Be(TenancyErrors.Codes.TenantUnknown);
 
         disabledResponse.StatusCode.Should().Be(HttpStatusCode.Forbidden);
         var disabledBody = await disabledResponse.Content.ReadAsStringAsync(AbortToken);
@@ -285,7 +285,7 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.Disabled);
+            .Be(TenancyErrors.Codes.TenantDisabled);
     }
 
     [Fact]
@@ -306,7 +306,7 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.ResolutionFailed);
+            .Be(TenancyErrors.Codes.TenantResolutionFailed);
     }
 
     [Fact]
@@ -335,7 +335,7 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.ResolutionFailed);
+            .Be(TenancyErrors.Codes.TenantResolutionFailed);
     }
 
     [Fact]
@@ -353,7 +353,7 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.IdentifierMismatch);
+            .Be(TenancyErrors.Codes.TenantIdentifierMismatch);
     }
 
     [Fact]
@@ -371,7 +371,7 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.ResolutionFailed);
+            .Be(TenancyErrors.Codes.TenantResolutionFailed);
     }
 
     [Fact]
@@ -408,7 +408,7 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
         // An ordinary 404 probe also reaches this middleware with a null endpoint. That must not be
         // mistaken for a misordered pipeline, nor consume the one-shot warning slot a genuinely
         // misordered host depends on.
-        using var loggerProvider = new CapturingLoggerProvider();
+        using var loggerProvider = new RecordingLoggerProvider();
         await using var app = await _CreateAppAsync(loggerProvider: loggerProvider);
         using var client = HttpTenancyTestHarness.CreateClient(app);
 
@@ -468,7 +468,7 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.ResolutionFailed);
+            .Be(TenancyErrors.Codes.TenantResolutionFailed);
     }
 
     [Fact]
@@ -488,7 +488,7 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.ResolutionFailed);
+            .Be(TenancyErrors.Codes.TenantResolutionFailed);
     }
 
     [Fact]
@@ -513,7 +513,7 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.ResolutionFailed);
+            .Be(TenancyErrors.Codes.TenantResolutionFailed);
     }
 
     [Fact]
@@ -835,9 +835,8 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
         {
             builder
                 .Services.AddAuthentication()
-                .AddScheme<IsolatedSchemeOptions, IsolatedSecondarySchemeHandler>(
-                    "secondary",
-                    o => o.RedirectOnForbid = redirectOnForbid
+                .AddScheme<IsolatedSchemeOptions, IsolatedSecondarySchemeHandler>("secondary", o =>
+                    o.RedirectOnForbid = redirectOnForbid
                 );
         }
 
@@ -886,26 +885,20 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
 
         app.UseAuthorization();
 
-        app.MapGet(
-            "/tenant",
-            (HttpContext ctx, ICurrentTenant currentTenant) =>
-                Results.Json(new TenantCatalogResponse(currentTenant.Id, currentTenant.IsAvailable, currentTenant.Name))
+        app.MapGet("/tenant", (HttpContext ctx, ICurrentTenant currentTenant) =>
+            Results.Json(new TenantCatalogResponse(currentTenant.Id, currentTenant.IsAvailable, currentTenant.Name))
         );
 
-        app.MapGet(
-                "/skip-catalog",
-                (ICurrentTenant currentTenant) =>
-                    Results.Json(new TenantCatalogResponse(currentTenant.Id, currentTenant.IsAvailable))
+        app.MapGet("/skip-catalog", (ICurrentTenant currentTenant) =>
+                Results.Json(new TenantCatalogResponse(currentTenant.Id, currentTenant.IsAvailable))
             )
             .SkipTenantResolution();
 
         // AuthorizationMiddleware short-circuits before evaluating any handler for [AllowAnonymous]
         // endpoints, so claim-integrity enforcement on this route can only hold if it does not depend
         // on authorization running at all.
-        app.MapGet(
-                "/anonymous-tenant",
-                (ICurrentTenant currentTenant) =>
-                    Results.Json(new TenantCatalogResponse(currentTenant.Id, currentTenant.IsAvailable))
+        app.MapGet("/anonymous-tenant", (ICurrentTenant currentTenant) =>
+                Results.Json(new TenantCatalogResponse(currentTenant.Id, currentTenant.IsAvailable))
             )
             .AllowAnonymous();
 
@@ -913,19 +906,16 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
         // principal — a permission preview or delegated-access check. The foreign tenant claim reaches
         // TenantIdentifierIntegrityHandler like any other evaluation, so this route exercises whether it
         // leaks into the request-wide mismatch marker.
-        app.MapGet(
-            "/side-channel-authorize",
-            async (IAuthorizationService authorizationService) =>
-            {
-                await authorizationService.AuthorizeAsync(
-                    _CreatePrincipal(tenantId: "ten_999"),
-                    resource: null,
-                    new AuthorizationPolicyBuilder().RequireAssertion(_ => true).Build()
-                );
+        app.MapGet("/side-channel-authorize", async (IAuthorizationService authorizationService) =>
+        {
+            await authorizationService.AuthorizeAsync(
+                _CreatePrincipal(tenantId: "ten_999"),
+                resource: null,
+                new AuthorizationPolicyBuilder().RequireAssertion(_ => true).Build()
+            );
 
-                return Results.NoContent();
-            }
-        );
+            return Results.NoContent();
+        });
 
         // Models an endpoint that authenticates a secondary scheme itself and authorizes the resulting
         // principal — a credential this request genuinely presented, but not the one PolicyEvaluator

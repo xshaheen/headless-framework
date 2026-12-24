@@ -71,7 +71,7 @@ public sealed class SequenceAdvanceTests : TestBase
         // then
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*SequenceMode.Reported*");
         context.Store.ReceivedCalls().Should().BeEmpty();
-        unit.DidNotReceive().PreventRetry();
+        unit.DidNotReceive().PreventRetry(Arg.Any<string>());
     }
 
     [Fact]
@@ -104,7 +104,7 @@ public sealed class SequenceAdvanceTests : TestBase
         await context.Feature.AdvanceToAsync(unit, "pos", 1, cancellationToken: AbortToken);
 
         // then
-        unit.Received(1).PreventRetry();
+        unit.Received(1).PreventRetry(Arg.Any<string>());
     }
 
     private static SequenceTestContext _Reported(out IUnitOfWork unit)

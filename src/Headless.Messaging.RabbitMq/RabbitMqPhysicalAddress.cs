@@ -122,9 +122,8 @@ internal static class RabbitMqPhysicalAddress
         + (queueName.Length <= _MaxNameLength - _DeadLetterQueuePrefix.Length ? queueName : queueName.ToSha256());
 
     private static BusNameRules _BusRules(int hostPrefixLength) =>
-        new(
-            maxLength: _MaxNameLength - _BusQueuePrefix.Length - hostPrefixLength,
-            isAllowed: static c => c is '.' or '-' or '_'
+        new(maxLength: _MaxNameLength - _BusQueuePrefix.Length - hostPrefixLength, isAllowed: static c =>
+            c is '.' or '-' or '_'
         );
 
     private static string _Lane(MessageLane lane) =>

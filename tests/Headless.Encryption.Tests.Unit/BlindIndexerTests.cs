@@ -1,10 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections.Concurrent;
+using System.Security.Cryptography;
 using Headless.Encryption;
 using Headless.MultiTenancy;
+using Headless.Testing;
 using Headless.Testing.Tests;
-using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
@@ -13,7 +15,12 @@ public sealed class BlindIndexerTests : TestBase
     private const string _Purpose = "Beneficiary.NationalId";
     private const string _NationalId = "29001011234567";
 
-    private readonly InMemoryDataKeyStore _store = new();
+    private readonly FakeTimeProvider _clock = new(
+        DateTimeOffset.Parse("2026-10-30T00:00:00Z", CultureInfo.InvariantCulture)
+    );
+    private readonly InMemoryDataKeyStore _store;
+
+    public BlindIndexerTests() => _store = new(_clock);
 
     [Fact]
     public async Task should_hash_the_same_value_the_same_way_under_one_purpose_and_scope()
@@ -83,6 +90,12 @@ public sealed class BlindIndexerTests : TestBase
         var ambient = await host.BlindIndexer.ComputeAsync(new BlindIndexContext(_Purpose), _NationalId, AbortToken);
 
         ambient.Hash.Should().Equal(explicitScope.Hash);
+        var context = new BlindIndexContext(_Purpose);
+        (await host.BlindIndexer.GetActiveKeyVersionAsync(context, AbortToken)).Should().Be(1);
+        host.BlindIndexer.TryGetCachedActiveKeyVersion(context).Should().Be(1);
+        (await host.BlindIndexer.ComputeForVersionAsync(context, _NationalId, 1, AbortToken))
+            .Should()
+            .Be(explicitScope);
     }
 
     [Fact]
@@ -94,6 +107,13 @@ public sealed class BlindIndexerTests : TestBase
             await host.BlindIndexer.ComputeAsync(new BlindIndexContext(_Purpose), _NationalId, AbortToken);
 
         await act.Should().ThrowAsync<MissingTenantContextException>().WithMessage("*BlindIndexContext.Host*");
+        var context = new BlindIndexContext(_Purpose);
+        var read = () => host.BlindIndexer.GetActiveKeyVersionAsync(context, AbortToken).AsTask();
+        var cached = () => host.BlindIndexer.TryGetCachedActiveKeyVersion(context);
+        var hash = () => host.BlindIndexer.ComputeForVersionAsync(context, _NationalId, 1, AbortToken).AsTask();
+        await read.Should().ThrowAsync<MissingTenantContextException>();
+        cached.Should().Throw<MissingTenantContextException>().WithMessage("*BlindIndexContext.Host*");
+        await hash.Should().ThrowAsync<MissingTenantContextException>();
         _store.Snapshot().Should().BeEmpty();
     }
 
@@ -130,13 +150,123 @@ public sealed class BlindIndexerTests : TestBase
         var candidates = await host.BlindIndexer.ComputeCandidatesAsync(_Tenant("charity-a"), _NationalId, AbortToken);
 
         candidates.Should().BeEmpty();
+        var context = _Tenant("charity-a");
+        (await host.BlindIndexer.GetActiveKeyVersionAsync(context, AbortToken)).Should().BeNull();
+        (await host.BlindIndexer.ComputeForVersionAsync(context, _NationalId, 1, AbortToken)).Should().BeNull();
         _store.Snapshot().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_read_the_version_without_unwrapping_and_hash_only_the_requested_key()
+    {
+        var context = new BlindIndexContext(_Purpose) { Scope = "charity-a", Length = 13 };
+        using var writer = new EncryptionTestHost(_store);
+        var first = await writer.BlindIndexer.ComputeAsync(context, _NationalId, AbortToken);
+        await writer.Manager.RotateAsync("charity-a", DataKeyKind.Lookup, AbortToken);
+
+        // A fresh reader cannot unwrap version two. Reading metadata and verifying version one must still work.
+        var active = _store.Snapshot().Single(k => k.Version == 2);
+        active.WrappedKey.Ciphertext[0] ^= 1;
+        using var reader = new EncryptionTestHost(_store);
+        (await reader.BlindIndexer.GetActiveKeyVersionAsync(context, AbortToken)).Should().Be(2);
+        (await reader.BlindIndexer.ComputeForVersionAsync(context, _NationalId, 1, AbortToken)).Should().Be(first);
+        (await reader.BlindIndexer.ComputeForVersionAsync(context, _NationalId, 3, AbortToken)).Should().BeNull();
+
+        await writer.Manager.ShredAsync("charity-a", AbortToken);
+        (await reader.BlindIndexer.GetActiveKeyVersionAsync(context, AbortToken)).Should().BeNull();
+        (await reader.BlindIndexer.ComputeForVersionAsync(context, _NationalId, 1, AbortToken)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_refuse_to_hash_with_a_cached_key_renumbered_in_the_store()
+    {
+        using var host = new EncryptionTestHost(_store);
+        var context = BlindIndexContext.Host(_Purpose);
+        await host.BlindIndexer.ComputeAsync(context, _NationalId, AbortToken);
+        _store.RenumberVersion(_store.Snapshot().Single().KeyId, 2);
+
+        var hash = () => host.BlindIndexer.ComputeForVersionAsync(context, _NationalId, 2, AbortToken).AsTask();
+
+        await hash.Should().ThrowAsync<CryptographicException>();
+    }
+
+    [Fact]
+    public async Task should_reject_invalid_versions_and_honor_cancellation_before_reading()
+    {
+        using var host = new EncryptionTestHost(_store);
+        var context = BlindIndexContext.Host(_Purpose);
+        var invalid = () => host.BlindIndexer.ComputeForVersionAsync(context, _NationalId, 0, AbortToken).AsTask();
+        await invalid.Should().ThrowAsync<ArgumentOutOfRangeException>().WithParameterName("version");
+
+        var canceled = new CancellationToken(canceled: true);
+        var read = () => host.BlindIndexer.GetActiveKeyVersionAsync(context, canceled).AsTask();
+        var hash = () => host.BlindIndexer.ComputeForVersionAsync(context, _NationalId, 1, canceled).AsTask();
+        await read.Should().ThrowAsync<OperationCanceledException>();
+        await hash.Should().ThrowAsync<OperationCanceledException>();
+        _store.ActiveReads.Should().Be(0);
+        _store.ScopeListings.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_pick_up_another_hosts_rotation_immediately_after_clearing_the_local_cache()
+    {
+        using var writer = new EncryptionTestHost(_store);
+        using var reader = new EncryptionTestHost(_store);
+        var context = BlindIndexContext.Host(_Purpose);
+        var old = await reader.BlindIndexer.ComputeAsync(context, _NationalId, AbortToken);
+        await writer.Manager.RotateAsync(FieldContext.HostScope, DataKeyKind.Lookup, AbortToken);
+        var current = await writer.BlindIndexer.ComputeAsync(context, _NationalId, AbortToken);
+
+        (await reader.BlindIndexer.ComputeAsync(context, _NationalId, AbortToken)).Should().Be(old);
+        (await reader.BlindIndexer.GetActiveKeyVersionAsync(context, AbortToken)).Should().Be(current.KeyVersion);
+        reader.Services.GetRequiredService<IDataKeyCacheInvalidator>().Clear();
+        (await reader.BlindIndexer.ComputeAsync(context, _NationalId, AbortToken)).Should().Be(current);
+    }
+
+    [Fact]
+    public async Task should_read_the_version_list_from_the_store_on_every_candidate_call()
+    {
+        using var host = new EncryptionTestHost(_store);
+        var context = _Tenant("charity-a");
+        var v1 = await host.BlindIndexer.ComputeAsync(context, _NationalId, AbortToken);
+        var listingsBefore = _store.ScopeListings;
+
+        var first = await host.BlindIndexer.ComputeCandidatesAsync(context, _NationalId, AbortToken);
+        var second = await host.BlindIndexer.ComputeCandidatesAsync(context, _NationalId, AbortToken);
+
+        first.Should().Equal(v1);
+        second.Should().Equal(v1);
+        (_store.ScopeListings - listingsBefore).Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_find_a_value_another_host_indexed_under_a_version_it_rotated_in_while_this_host_is_warm()
+    {
+        // given: host A's candidate lookups are warm at version 1
+        using var hostA = new EncryptionTestHost(_store);
+        using var hostB = new EncryptionTestHost(_store);
+        var context = _Tenant("t1");
+        await hostA.BlindIndexer.ComputeAsync(context, "x", AbortToken);
+        (await hostA.BlindIndexer.ComputeCandidatesAsync(context, "x", AbortToken))
+            .Select(c => c.KeyVersion)
+            .Should()
+            .Equal(1);
+
+        // when: host B rotates and indexes a new value under version 2
+        await hostB.Manager.RotateAsync("t1", DataKeyKind.Lookup, AbortToken);
+        var written = await hostB.BlindIndexer.ComputeAsync(context, "y", AbortToken);
+        var candidates = await hostA.BlindIndexer.ComputeCandidatesAsync(context, "y", AbortToken);
+
+        // then: host A hashes under both versions with no cache clear, so its query finds B's row
+        written.KeyVersion.Should().Be(2);
+        candidates.Select(c => c.KeyVersion).Should().Equal(2, 1);
+        candidates.Should().Contain(written);
     }
 
     [Fact]
     public async Task should_match_rows_under_both_versions_after_a_rotation_and_drop_the_old_one_once_retired()
     {
-        using var host = new EncryptionTestHost(_store);
+        using var host = new EncryptionTestHost(_store, clock: _clock);
         var context = _Tenant("charity-a");
         var stored = await host.BlindIndexer.ComputeAsync(context, _NationalId, AbortToken);
 
@@ -150,6 +280,7 @@ public sealed class BlindIndexerTests : TestBase
         duringRotation[0].Hash.Should().Equal(rehashed.Hash);
         duringRotation[1].Hash.Should().Equal(stored.Hash);
 
+        _clock.Advance(TimeSpan.FromHours(1));
         (await host.Manager.RetireAsync("charity-a", DataKeyKind.Lookup, 1, AbortToken)).Should().BeTrue();
         var afterRetirement = await host.BlindIndexer.ComputeCandidatesAsync(context, _NationalId, AbortToken);
 
@@ -281,10 +412,11 @@ public sealed class BlindIndexerTests : TestBase
     [Fact]
     public async Task should_keep_the_value_and_key_material_out_of_logs_and_exceptions()
     {
-        using var logs = new CapturingLoggerProvider();
-        using var host = new EncryptionTestHost(_store, logs: logs);
+        using var logs = new RecordingLoggerProvider();
+        using var host = new EncryptionTestHost(_store, logs: logs, clock: _clock);
         await host.BlindIndexer.ComputeAsync(_Tenant("charity-a"), _NationalId, AbortToken);
         await host.Manager.RotateAsync("charity-a", DataKeyKind.Lookup, AbortToken);
+        _clock.Advance(TimeSpan.FromHours(1));
         await host.Manager.RetireAsync("charity-a", DataKeyKind.Lookup, 1, AbortToken);
         await host.Manager.ShredAsync("charity-a", AbortToken);
 
@@ -294,9 +426,10 @@ public sealed class BlindIndexerTests : TestBase
         var shredded = await write.Should().ThrowAsync<DataKeyScopeShreddedException>();
         var missing = await noTenant.Should().ThrowAsync<MissingTenantContextException>();
 
-        logs.Messages.Should().NotBeEmpty();
-        logs.Messages.Should().NotContain(m => m.Contains(_NationalId, StringComparison.Ordinal));
-        logs.Messages.Should().NotContain(m => m.Contains(EncryptionTestHost.KeyOneValue, StringComparison.Ordinal));
+        var rendered = logs.Entries.Select(static e => e.Rendered).ToList();
+        rendered.Should().NotBeEmpty();
+        rendered.Should().NotContain(m => m.Contains(_NationalId, StringComparison.Ordinal));
+        rendered.Should().NotContain(m => m.Contains(EncryptionTestHost.KeyOneValue, StringComparison.Ordinal));
         shredded.Which.Message.Should().NotContain(_NationalId);
         missing.Which.Message.Should().NotContain(_NationalId);
     }
@@ -334,33 +467,63 @@ public sealed class BlindIndexerTests : TestBase
         await low.Should().ThrowExactlyAsync<ArgumentException>().WithParameterName("value");
     }
 
-    private static BlindIndexContext _Tenant(string tenantId) => new(_Purpose) { Scope = tenantId };
-
-    private sealed class CapturingLoggerProvider : ILoggerProvider
+    [Fact]
+    public async Task should_read_cached_active_key_version_without_touching_store_and_reflect_rotation_expiry_clear_and_shred()
     {
-        public ConcurrentQueue<string> Messages { get; } = new();
+        var cacheDuration = TimeSpan.FromMinutes(5);
+        using var host = new EncryptionTestHost(_store, options: o => o.KeyCacheDuration = cacheDuration);
+        var context = _Tenant("charity-a");
 
-        public ILogger CreateLogger(string categoryName) => new CapturingLogger(Messages);
+        // Null context is refused
+        var nullAct = () => host.BlindIndexer.TryGetCachedActiveKeyVersion(null!);
+        nullAct.Should().ThrowExactly<ArgumentNullException>().WithParameterName("context");
 
-        public void Dispose() { }
+        // Uncached scope returns null without reading or writing the store
+        host.BlindIndexer.TryGetCachedActiveKeyVersion(context).Should().BeNull();
+        _store.ActiveReads.Should().Be(0);
+        _store.ScopeListings.Should().Be(0);
+        _store.Snapshot().Should().BeEmpty();
 
-        private sealed class CapturingLogger(ConcurrentQueue<string> messages) : ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state)
-                where TState : notnull => null;
+        // After computing an index, the cached version is returned with zero store reads
+        await host.BlindIndexer.ComputeAsync(context, _NationalId, AbortToken);
+        var readsAfterCompute = _store.ActiveReads;
+        var listingsAfterCompute = _store.ScopeListings;
+        host.BlindIndexer.TryGetCachedActiveKeyVersion(context).Should().Be(1);
+        _store.ActiveReads.Should().Be(readsAfterCompute);
+        _store.ScopeListings.Should().Be(listingsAfterCompute);
 
-            public bool IsEnabled(LogLevel logLevel) => true;
+        // Local rotation updates the cached active version immediately
+        await host.Manager.RotateAsync("charity-a", DataKeyKind.Lookup, AbortToken);
+        var readsAfterRotate = _store.ActiveReads;
+        var listingsAfterRotate = _store.ScopeListings;
+        host.BlindIndexer.TryGetCachedActiveKeyVersion(context).Should().Be(2);
+        _store.ActiveReads.Should().Be(readsAfterRotate);
+        _store.ScopeListings.Should().Be(listingsAfterRotate);
 
-            public void Log<TState>(
-                LogLevel logLevel,
-                EventId eventId,
-                TState state,
-                Exception? exception,
-                Func<TState, Exception?, string> formatter
-            )
-            {
-                messages.Enqueue(formatter(state, exception) + exception);
-            }
-        }
+        // Expiry clears the cached active version without reading the store
+        host.Clock.Advance(cacheDuration);
+        host.BlindIndexer.TryGetCachedActiveKeyVersion(context).Should().BeNull();
+        _store.ActiveReads.Should().Be(readsAfterRotate);
+        _store.ScopeListings.Should().Be(listingsAfterRotate);
+
+        // Candidate batch warms the cached active version on a cold cache too
+        await host.BlindIndexer.ComputeAllCandidatesAsync(context, [_NationalId], AbortToken);
+        var readsAfterCandidates = _store.ActiveReads;
+        var listingsAfterCandidates = _store.ScopeListings;
+        host.BlindIndexer.TryGetCachedActiveKeyVersion(context).Should().Be(2);
+        _store.ActiveReads.Should().Be(readsAfterCandidates);
+        _store.ScopeListings.Should().Be(listingsAfterCandidates);
+
+        // Explicit cache invalidation clears the cached active version
+        host.Services.GetRequiredService<IDataKeyCacheInvalidator>().Clear();
+        host.BlindIndexer.TryGetCachedActiveKeyVersion(context).Should().BeNull();
+
+        // Re-warm then shred clears the cached active version
+        await host.BlindIndexer.ComputeAsync(context, _NationalId, AbortToken);
+        host.BlindIndexer.TryGetCachedActiveKeyVersion(context).Should().Be(2);
+        await host.Manager.ShredAsync("charity-a", AbortToken);
+        host.BlindIndexer.TryGetCachedActiveKeyVersion(context).Should().BeNull();
     }
+
+    private static BlindIndexContext _Tenant(string tenantId) => new(_Purpose) { Scope = tenantId };
 }

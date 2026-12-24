@@ -2,6 +2,7 @@
 
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.PostgreSql;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
@@ -66,9 +67,7 @@ public sealed class PostgresMultiplexingTests(PostgreSqlDistributedLockFixture f
 
         // Both readers are confirmed held server-side (count == 2), and they sit on two distinct backend pids — the
         // colliding second acquirer was dedicated to its own physical connection rather than sharing the first's.
-        (await locks.GetReaderCountAsync(resource, AbortToken))
-            .Should()
-            .Be(2);
+        (await locks.GetReaderCountAsync(resource, AbortToken)).Should().Be(2);
         pids.Should().HaveCount(2, "the colliding shared lock must be dedicated to a separate backend connection");
     }
 
@@ -100,9 +99,13 @@ public sealed class PostgresMultiplexingTests(PostgreSqlDistributedLockFixture f
         await provider.DisposeAsync();
 
         // then (provider disposal releases every outstanding advisory lock — poll bound to the test token, no fixed sleep)
-        await _WaitUntilAsync(async () =>
-            (await _GetBackendPidsHoldingAsync(keyPrefix + resourceA)).Count == 0
-            && (await _GetBackendPidsHoldingAsync(keyPrefix + resourceB)).Count == 0
+        await Eventually.UntilAsync(
+            async _ =>
+                (await _GetBackendPidsHoldingAsync(keyPrefix + resourceA)).Count == 0
+                && (await _GetBackendPidsHoldingAsync(keyPrefix + resourceB)).Count == 0,
+            TimeSpan.FromSeconds(15),
+            TimeSpan.FromMilliseconds(50),
+            cancellationToken: AbortToken
         );
 
         (await _GetBackendPidsHoldingAsync(keyPrefix + resourceA))
@@ -111,35 +114,6 @@ public sealed class PostgresMultiplexingTests(PostgreSqlDistributedLockFixture f
         (await _GetBackendPidsHoldingAsync(keyPrefix + resourceB))
             .Should()
             .BeEmpty("provider disposal must release resource B");
-    }
-
-    /// <summary>Polls <paramref name="condition"/> until true or a bounded deadline, linked to the test abort token.</summary>
-    private async Task _WaitUntilAsync(Func<Task<bool>> condition)
-    {
-        using var deadlineCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(AbortToken, deadlineCts.Token);
-
-        while (!await condition())
-        {
-            // A test-runner abort propagates; a deadline becomes a clear assertion failure (not an opaque OCE).
-            AbortToken.ThrowIfCancellationRequested();
-
-            deadlineCts
-                .IsCancellationRequested.Should()
-                .BeFalse("the condition was not satisfied within the 15s deadline");
-
-            try
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(50), linked.Token);
-            }
-            catch (OperationCanceledException)
-                when (deadlineCts.IsCancellationRequested && !AbortToken.IsCancellationRequested)
-            {
-                deadlineCts
-                    .IsCancellationRequested.Should()
-                    .BeFalse("the condition was not satisfied within the 15s deadline");
-            }
-        }
     }
 
     /// <summary>

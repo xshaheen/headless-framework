@@ -3,6 +3,7 @@
 using Headless.Context;
 using Headless.Coordination;
 using Headless.Jobs.Coordination;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -21,13 +22,15 @@ public sealed class JobsCoordinationSlowStartupTests : TestBase
     [Fact]
     public async Task should_keep_membership_through_a_starting_async_longer_than_the_dead_threshold()
     {
-        // given
-        var timeProvider = new TimerSignalingTimeProvider();
+        // given: the beats and the store's dead deadline both run on real elapsed time, which the fake stands in for
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var options = new CoordinationOptions();
         var store = new ClockedMembershipStore(timeProvider, options.DeadThreshold);
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Logging.ClearProviders();
-        builder.Services.AddSingleton<TimeProvider>(timeProvider);
+        builder.Services.AddKeyedSingleton<TimeProvider>(CoordinationRealTimeClock.ServiceKey, timeProvider);
         builder.Services.AddSingleton(store);
         builder.Services.AddHeadlessHostIdentity(identity => identity.HostName = "slow-node");
         builder.Services.AddHeadlessCoordination(setup =>
@@ -63,23 +66,23 @@ public sealed class JobsCoordinationSlowStartupTests : TestBase
     }
 
     /// <summary>
-    /// Steps the app clock one beat interval at a time and waits for the heartbeat loop to park on its next delay
+    /// Steps real time one beat interval at a time and waits for the heartbeat loop to park on its next delay
     /// before stepping again, so every step fires exactly one beat.
     /// </summary>
     private sealed class SlowStartingService(
-        TimerSignalingTimeProvider timeProvider,
+        TimerSignalingFakeTimeProvider timeProvider,
         TimeSpan heartbeatInterval,
         TimeSpan duration
     ) : IHostedLifecycleService
     {
         public async Task StartingAsync(CancellationToken cancellationToken)
         {
-            await timeProvider.WaitForTimerAsync(heartbeatInterval, cancellationToken).Bounded();
+            await timeProvider.WaitForTimerAsync(heartbeatInterval, cancellationToken);
 
             for (var elapsed = TimeSpan.Zero; elapsed < duration; elapsed += heartbeatInterval)
             {
                 timeProvider.Advance(heartbeatInterval);
-                await timeProvider.WaitForTimerAsync(heartbeatInterval, cancellationToken).Bounded();
+                await timeProvider.WaitForTimerAsync(heartbeatInterval, cancellationToken);
             }
         }
 
@@ -152,7 +155,7 @@ public sealed class JobsCoordinationSlowStartupTests : TestBase
             }
         }
 
-        public ValueTask<bool> HeartbeatAsync(NodeIdentity identity, CancellationToken cancellationToken = default)
+        public ValueTask<bool> HeartbeatAsync(MembershipHeartbeatRequest heartbeat, CancellationToken cancellationToken)
         {
             lock (_gate)
             {

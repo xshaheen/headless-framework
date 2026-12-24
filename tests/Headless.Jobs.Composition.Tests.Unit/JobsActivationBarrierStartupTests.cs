@@ -57,9 +57,7 @@ public sealed class JobsActivationBarrierStartupTests : TestBase
         await _Warmup(provider).WarmUpAsync(AbortToken);
 
         // The barrier is open, so the scheduler resumes — and its first selection observed a completed drain.
-        (await probe.FirstSelection.Task.Bounded())
-            .Should()
-            .BeTrue();
+        (await probe.FirstSelection.Task.Bounded()).Should().BeTrue();
         probe.SelectionsBeforeActivation.Should().Be(0);
 
         await scheduler.StopAsync(AbortToken);
@@ -114,9 +112,7 @@ public sealed class JobsActivationBarrierStartupTests : TestBase
         lifetime.ApplicationStopping.IsCancellationRequested.Should().BeFalse();
 
         // The warm-up runner retries the drain; once it succeeds the barrier opens and the scheduler selects.
-        (await probe.FirstSelection.Task.Bounded())
-            .Should()
-            .BeTrue();
+        (await probe.FirstSelection.Task.Bounded()).Should().BeTrue();
         probe.DrainAttempts.Should().Be(2);
         probe.SelectionsBeforeActivation.Should().Be(0);
         barrier.IsActivated.Should().BeTrue();
@@ -284,6 +280,7 @@ public sealed class JobsActivationBarrierStartupTests : TestBase
     private static IHost _BuildHost(ManagerProbe probe, bool startConcurrently)
     {
         return new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 services.Configure<HostOptions>(options => options.ServicesStartConcurrently = startConcurrently);

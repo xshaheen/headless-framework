@@ -24,3 +24,6 @@ public static class HeadlessCorsConstants
     /// </summary>
     public const string AllowAnyCors = "_any_origins";
 }
+
+/// <summary>Response headers contributed by a registered feature to policies that expose framework headers.</summary>
+internal sealed record CorsExposedHeaders(IReadOnlyList<string> Names);

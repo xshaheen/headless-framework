@@ -48,13 +48,12 @@ public sealed class PermissionGrantStoreUnitOfWorkTests : TestBase
                 )
             );
         _cache
-            .TryInsertAsync(
-                Arg.Any<string>(),
-                Arg.Any<PermissionGrantCacheItem?>(),
+            .TryInsertAllAsync(
+                Arg.Any<IDictionary<string, PermissionGrantCacheItem>>(),
                 Arg.Any<TimeSpan?>(),
                 Arg.Any<CancellationToken>()
             )
-            .Returns(ValueTask.FromResult(true));
+            .Returns(call => ValueTask.FromResult(call.ArgAt<IDictionary<string, PermissionGrantCacheItem>>(0).Count));
 
         _sut = new PermissionGrantStore(
             Substitute.For<IPermissionDefinitionManager>(),
@@ -297,6 +296,87 @@ public sealed class PermissionGrantStoreUnitOfWorkTests : TestBase
     }
 
     [Fact]
+    public async Task should_unset_named_grants_autonomously_and_inside_a_unit_without_deleting_unrelated_rows()
+    {
+        // given — autonomous unset
+        List<PermissionGrantRecord> autonomousGrants =
+        [
+            new(Guid.NewGuid(), "Users.Create", _ProviderName, _ProviderKey, true),
+        ];
+        _repository
+            .GetListAsync(
+                Arg.Is<IReadOnlyCollection<string>>(names => names.Single() == "Users.Create"),
+                _ProviderName,
+                _ProviderKey,
+                AbortToken
+            )
+            .Returns(autonomousGrants);
+
+        // when
+        var autonomousRemoved = await _sut.UnsetAsync(
+            ["Users.Create", "Users.Create"],
+            _ProviderName,
+            _ProviderKey,
+            AbortToken
+        );
+
+        // then
+        autonomousRemoved.Should().Equal("Users.Create");
+        await _repository.Received(1).DeleteManyAsync(autonomousGrants, AbortToken);
+        _InsertedStatuses()
+            .Should()
+            .Equal(new Dictionary<string, bool?>(StringComparer.Ordinal) { [_CacheKey("Users.Create")] = null });
+
+        // given — enlisted unset with no matching rows is a no-op
+        _repository
+            .GetListEnlistedAsync(
+                _unit,
+                Arg.Is<IReadOnlyCollection<string>>(names => names.Single() == "Users.Delete"),
+                _ProviderName,
+                _ProviderKey,
+                AbortToken
+            )
+            .Returns([]);
+
+        var emptyRemoved = await _sut.UnsetEnlistedAsync(
+            _unit,
+            ["Users.Delete"],
+            _ProviderName,
+            _ProviderKey,
+            AbortToken
+        );
+        emptyRemoved.Should().BeEmpty();
+        _afterCommit.Should().BeEmpty();
+
+        // given — enlisted unset with matching row deletes inside the unit and refreshes cache after commit
+        List<PermissionGrantRecord> enlistedGrants =
+        [
+            new(Guid.NewGuid(), "Users.Update", _ProviderName, _ProviderKey, false),
+        ];
+        _repository
+            .GetListEnlistedAsync(
+                _unit,
+                Arg.Is<IReadOnlyCollection<string>>(names => names.Single() == "Users.Update"),
+                _ProviderName,
+                _ProviderKey,
+                AbortToken
+            )
+            .Returns(enlistedGrants);
+
+        var enlistedRemoved = await _sut.UnsetEnlistedAsync(
+            _unit,
+            ["Users.Update"],
+            _ProviderName,
+            _ProviderKey,
+            AbortToken
+        );
+        enlistedRemoved.Should().Equal("Users.Update");
+        await _repository.Received(1).DeleteManyEnlistedAsync(_unit, enlistedGrants, AbortToken);
+        await _CommitAsync();
+        _InsertedStatuses().Should().ContainKey(_CacheKey("Users.Update")).WhoseValue.Should().BeNull();
+    }
+
+    [Fact]
     public async Task should_refuse_a_padded_key_before_enlisting()
     {
         // when
@@ -326,17 +406,10 @@ public sealed class PermissionGrantStoreUnitOfWorkTests : TestBase
         return _cache
             .ReceivedCalls()
             .Where(call =>
-                string.Equals(
-                    call.GetMethodInfo().Name,
-                    nameof(ICache<PermissionGrantCacheItem>.TryInsertAsync),
-                    StringComparison.Ordinal
-                )
+                string.Equals(call.GetMethodInfo().Name, nameof(ICache<>.TryInsertAllAsync), StringComparison.Ordinal)
             )
-            .ToDictionary(
-                call => (string)call.GetArguments()[0]!,
-                call => ((PermissionGrantCacheItem)call.GetArguments()[1]!).IsGranted,
-                StringComparer.Ordinal
-            );
+            .SelectMany(call => (IDictionary<string, PermissionGrantCacheItem>)call.GetArguments()[0]!)
+            .ToDictionary(pair => pair.Key, pair => pair.Value.IsGranted, StringComparer.Ordinal);
     }
 
     private static string _CacheKey(string name)

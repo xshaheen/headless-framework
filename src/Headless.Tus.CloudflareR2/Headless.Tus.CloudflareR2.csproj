@@ -1,0 +1,18 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>Cloudflare R2 integration for Headless TUS uploads.</Description>
+    <PackageTags>headless;tus;cloudflare-r2;r2;s3;dotnet</PackageTags>
+    <RootNamespace>Headless.Tus</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Tus.Tests.Unit" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="AWSSDK.S3" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Tus.S3\Headless.Tus.S3.csproj" />
+    <!-- TreatAsUsed: supplies HeadlessTusSetupBuilder and tusdotnet contracts referenced by SetupTusCloudflareR2. -->
+    <ProjectReference Include="..\Headless.Tus\Headless.Tus.csproj" TreatAsUsed="true" />
+  </ItemGroup>
+</Project>

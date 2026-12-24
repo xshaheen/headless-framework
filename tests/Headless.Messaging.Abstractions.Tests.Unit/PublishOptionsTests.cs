@@ -11,9 +11,7 @@ public sealed class PublishOptionsTests : TestBase
     public void should_expose_stable_delivery_mode_values()
     {
         // then
-        ((int)DeliveryMode.Durable)
-            .Should()
-            .Be(0);
+        ((int)DeliveryMode.Durable).Should().Be(0);
         ((int)DeliveryMode.Direct).Should().Be(1);
     }
 

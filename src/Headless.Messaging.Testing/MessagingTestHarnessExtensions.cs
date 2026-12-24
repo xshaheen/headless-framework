@@ -1,8 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Runtime.CompilerServices;
 using Headless.Checks;
+using Headless.Messaging.Internal;
+using Headless.Messaging.Persistence;
 using Headless.Messaging.Testing.Internal;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Headless.Messaging.Testing;
 
@@ -10,6 +14,40 @@ namespace Headless.Messaging.Testing;
 [PublicAPI]
 public static class MessagingTestHarnessExtensions
 {
+    /// <summary>Registers the primary storage inspector without changing the transport or starting a harness.</summary>
+    /// <exception cref="ArgumentNullException">The service collection is null.</exception>
+    public static IServiceCollection AddMessagingStorageInspector(this IServiceCollection services)
+    {
+        Argument.IsNotNull(services);
+        services.TryAddSingleton(sp => new MessagingStorageInspector(
+            sp.GetRequiredService<IDataStorage>(),
+            sp.GetRequiredService<IMessagePublishRequestFactory>()
+        ));
+        return services;
+    }
+
+    /// <summary>
+    /// Intercepts outbox writes on the built-in stores. Throw from a callback to fail the call. The last registration wins.
+    /// </summary>
+    /// <remarks>
+    /// Callbacks run synchronously and may run concurrently. A batch runs all before callbacks before writing and
+    /// all after callbacks on success. An after callback runs before an enlisted transaction commits, but a standalone
+    /// write is already durable. The caller owns rollback. In-memory enlistment records the write in the unit's buffer.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">The service collection is null.</exception>
+    /// <exception cref="ArgumentException">Neither callback is supplied.</exception>
+    public static IServiceCollection AddMessagingStorageInterceptor(
+        this IServiceCollection services,
+        Action<OutboxStoreContext>? beforeStore = null,
+        Action<OutboxStoreContext>? afterStore = null
+    )
+    {
+        Argument.IsNotNull(services);
+        Argument.IsTrue(beforeStore is not null || afterStore is not null, "Supply at least one store callback.");
+        services.AddSingleton<IOutboxStoreInterceptor>(new OutboxStoreInterceptor(beforeStore, afterStore));
+        return services;
+    }
+
     /// <summary>
     /// Gets the singleton <see cref="TestConsumer{TMessage}"/> registered for <typeparamref name="TMessage"/>.
     /// </summary>
@@ -75,6 +113,22 @@ public static class MessagingTestHarnessExtensions
     }
 
     /// <summary>
+    /// Registers a transport-agnostic <see cref="MessageStateObserver"/> into <paramref name="services"/> so tests
+    /// running against any broker (RabbitMQ, Kafka, Redis, Amazon SQS, Azure Service Bus, NATS, or in-memory) and any
+    /// storage can await post-commit outbox and inbox status transitions without replacing the transport or polling
+    /// storage tables.
+    /// </summary>
+    /// <param name="services">The service collection to register into.</param>
+    /// <returns>The same <paramref name="services"/> instance for chaining.</returns>
+    public static IServiceCollection AddMessagingStateObserver(this IServiceCollection services)
+    {
+        Argument.IsNotNull(services);
+
+        MessageStateObserver.ConfigureServices(services);
+        return services;
+    }
+
+    /// <summary>
     /// Replaces the broker transport the application registered through <c>AddHeadlessMessaging</c>, such as RabbitMQ,
     /// Kafka, Amazon SQS, Azure Service Bus, NATS, or Redis, with the in-memory transport, so the application's
     /// own registration runs in a test without a broker.
@@ -116,12 +170,20 @@ public static class MessagingTestHarnessExtensions
 
     /// <summary>
     /// Resets the <see cref="MessagingTestHarness"/> registered in <paramref name="services"/>, after its in-flight
-    /// publish and consume work has settled (see <see cref="MessagingTestHarness.ResetAsync"/>). Does nothing when
-    /// no harness is registered, so a shared test-state reset can call it for hosts with and without messaging.
+    /// publish and consume work has settled (see
+    /// <see cref="MessagingTestHarness.ResetAsync(MessagingHarnessResetOptions, CancellationToken)"/>). Does nothing
+    /// when no harness is registered, so a shared test-state reset can call it for hosts with and without messaging.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// Call it from a fixture's per-test reset against the host's root provider, for example
     /// <c>await server.Services.ResetMessagingHarnessAsync(cancellationToken)</c>.
+    /// </para>
+    /// <para>
+    /// It waits on every in-flight row in the storage (<see cref="StorageWaitScope.All"/>). When several hosts share
+    /// one database, use <see cref="ResetMessagingHarnessAsync(IServiceProvider, StorageWaitScope, CancellationToken)"/> with
+    /// <see cref="StorageWaitScope.ThisHost"/> instead, so a row another host stored and abandoned does not hold it.
+    /// </para>
     /// </remarks>
     /// <param name="services">The host's service provider.</param>
     /// <param name="cancellationToken">Cancels the wait for in-flight work.</param>
@@ -131,12 +193,32 @@ public static class MessagingTestHarnessExtensions
     public static Task ResetMessagingHarnessAsync(
         this IServiceProvider services,
         CancellationToken cancellationToken = default
+    ) => services.ResetMessagingHarnessAsync(StorageWaitScope.All, cancellationToken);
+
+    /// <summary>
+    /// Resets the host's registered <see cref="MessagingTestHarness"/>, waiting for the stored rows selected by
+    /// <paramref name="storageWait"/>. Completes immediately when the host has no harness.
+    /// </summary>
+    /// <param name="services">The host's service provider.</param>
+    /// <param name="storageWait">Which stored rows to wait for. Use <see cref="StorageWaitScope.ThisHost"/> when hosts share storage.</param>
+    /// <param name="cancellationToken">Cancels the wait for in-flight work.</param>
+    /// <returns>A task that completes when the harness is reset, or immediately when none is registered.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="services"/> is <see langword="null"/>.</exception>
+    /// <exception cref="System.ComponentModel.InvalidEnumArgumentException">A harness is registered and <paramref name="storageWait"/> is undefined.</exception>
+    /// <exception cref="TimeoutException">In-flight work did not settle within <see cref="MessagingTestHarness.DefaultTimeout"/>.</exception>
+    // Keep a positional default argument bound to the cancellation-token overload.
+    [OverloadResolutionPriority(-1)]
+    public static Task ResetMessagingHarnessAsync(
+        this IServiceProvider services,
+        StorageWaitScope storageWait,
+        CancellationToken cancellationToken = default
     )
     {
         Argument.IsNotNull(services);
 
         var harness = services.GetService<MessagingTestHarness>();
 
-        return harness?.ResetAsync(cancellationToken: cancellationToken) ?? Task.CompletedTask;
+        return harness?.ResetAsync(new MessagingHarnessResetOptions { StorageWait = storageWait }, cancellationToken)
+            ?? Task.CompletedTask;
     }
 }

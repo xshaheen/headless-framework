@@ -120,12 +120,10 @@ public sealed class TrackerHandlerAttachmentTests : TestBase
     private static int _TrackingHandlerCount(DbContext db)
     {
         var stateManager = ((IInfrastructure<IServiceProvider>)db).GetService<IStateManager>();
-#pragma warning disable REFL005, REFL008, REFL017 // False positive: the field-like event's compiler-generated backing field is private and shares the event's name.
         var field = typeof(StateManager).GetField(
             nameof(StateManager.Tracking),
             BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly
         );
-#pragma warning restore REFL005, REFL008, REFL017
 
         return (field!.GetValue(stateManager) as Delegate)?.GetInvocationList().Length ?? 0;
     }

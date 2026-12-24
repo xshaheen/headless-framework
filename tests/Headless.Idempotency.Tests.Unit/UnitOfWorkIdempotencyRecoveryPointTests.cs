@@ -17,14 +17,11 @@ public sealed class UnitOfWorkIdempotencyRecoveryPointTests : TestBase
     #region Set
 
     [Fact]
-    public async Task should_lock_the_record_then_write_the_point_while_the_attempt_owns_it()
+    public async Task should_write_the_point_directly_through_the_store_without_a_prior_locking_read()
     {
         // given
         var context = new IdempotencyTestContext();
         var (unit, _) = ActiveUnit();
-        context
-            .Store.LockAsync(unit, RecordKey, AbortToken)
-            .Returns(Pending(generation: Generation, isLeaseLive: true));
 
         // when
         await context.Feature.SetRecoveryPointAsync(unit, Admitted(), _Point, _State, _Contract, AbortToken);
@@ -33,7 +30,6 @@ public sealed class UnitOfWorkIdempotencyRecoveryPointTests : TestBase
         Received.InOrder(() =>
         {
             context.Store.ValidateEnlistment(unit);
-            _ = context.Store.LockAsync(unit, RecordKey, AbortToken);
             _ = context.Store.SetRecoveryPointAsync(
                 unit,
                 RecordKey,
@@ -44,7 +40,8 @@ public sealed class UnitOfWorkIdempotencyRecoveryPointTests : TestBase
                 AbortToken
             );
         });
-        unit.DidNotReceive().PreventRetry();
+        await context.Store.DidNotReceiveWithAnyArgs().LockAsync(default!, default, AbortToken);
+        unit.DidNotReceive().PreventRetry(Arg.Any<string>());
     }
 
     [Fact]
@@ -53,51 +50,35 @@ public sealed class UnitOfWorkIdempotencyRecoveryPointTests : TestBase
         // given - the unit belongs to someone else's commit edge, whose replay would not re-run this write
         var context = new IdempotencyTestContext();
         var (unit, _) = ActiveUnit(isOwned: false);
-        context
-            .Store.LockAsync(unit, RecordKey, AbortToken)
-            .Returns(Pending(generation: Generation, isLeaseLive: true));
 
         // when
         await context.Feature.SetRecoveryPointAsync(unit, Admitted(), _Point, _State, _Contract, AbortToken);
 
         // then
-        unit.Received(1).PreventRetry();
+        unit.Received(1).PreventRetry(Arg.Any<string>());
     }
 
-    public static TheoryData<NotOwnedRecord, IdempotentLeaseStatus> NotOwned =>
-        new()
-        {
-            { NotOwnedRecord.ExpiredLease, IdempotentLeaseStatus.Expired },
-            { NotOwnedRecord.NewerGeneration, IdempotentLeaseStatus.Stale },
-            { NotOwnedRecord.Released, IdempotentLeaseStatus.Released },
-            { NotOwnedRecord.Completed, IdempotentLeaseStatus.Completed },
-            { NotOwnedRecord.Missing, IdempotentLeaseStatus.Stale },
-        };
-
-    private static IdempotencyRecordState? _Record(NotOwnedRecord kind)
-    {
-        return kind switch
-        {
-            NotOwnedRecord.ExpiredLease => Pending(generation: Generation, isLeaseLive: false),
-            NotOwnedRecord.NewerGeneration => Pending(generation: 8, isLeaseLive: true),
-            NotOwnedRecord.Released => Pending(generation: null),
-            NotOwnedRecord.Completed => Completed(new IdempotentResult([9], "r/v1")),
-            NotOwnedRecord.Missing => null,
-            _ => throw new ArgumentOutOfRangeException(nameof(kind)),
-        };
-    }
-
-    [Theory]
-    [MemberData(nameof(NotOwned))]
-    public async Task should_refuse_the_point_and_write_nothing_when_the_attempt_no_longer_owns_the_key(
-        NotOwnedRecord kind,
-        IdempotentLeaseStatus reason
-    )
+    [Fact]
+    public async Task should_propagate_stale_admission_when_the_store_refuses_a_recovery_point()
     {
         // given
         var context = new IdempotencyTestContext();
         var (unit, _) = ActiveUnit();
-        context.Store.LockAsync(unit, RecordKey, AbortToken).Returns(_Record(kind));
+        context
+            .Store.SetRecoveryPointAsync(
+                unit,
+                RecordKey,
+                Generation,
+                _Point,
+                Arg.Any<ReadOnlyMemory<byte>>(),
+                _Contract,
+                AbortToken
+            )
+            .Returns(
+                ValueTask.FromException(
+                    new StaleAdmissionException(Admitted().Key, Generation, IdempotentLeaseStatus.Expired)
+                )
+            );
 
         // when
         var act = async () =>
@@ -106,10 +87,8 @@ public sealed class UnitOfWorkIdempotencyRecoveryPointTests : TestBase
         // then
         var thrown = await act.Should().ThrowAsync<StaleAdmissionException>();
         thrown.Which.Generation.Should().Be(Generation);
-        thrown.Which.Reason.Should().Be(reason);
-        await context
-            .Store.DidNotReceiveWithAnyArgs()
-            .SetRecoveryPointAsync(default!, default, default, default!, default, default!, AbortToken);
+        thrown.Which.Reason.Should().Be(IdempotentLeaseStatus.Expired);
+        await context.Store.DidNotReceiveWithAnyArgs().LockAsync(default!, default, AbortToken);
     }
 
     public static TheoryData<string, int, string> InvalidPoints =>
@@ -150,7 +129,7 @@ public sealed class UnitOfWorkIdempotencyRecoveryPointTests : TestBase
         // then - refused before the unit is judged, so it stays retryable
         await act.Should().ThrowAsync<ArgumentException>();
         context.Store.ReceivedCalls().Should().BeEmpty();
-        unit.DidNotReceive().PreventRetry();
+        unit.DidNotReceive().PreventRetry(Arg.Any<string>());
     }
 
     [Fact]
@@ -159,9 +138,6 @@ public sealed class UnitOfWorkIdempotencyRecoveryPointTests : TestBase
         // given
         var context = new IdempotencyTestContext();
         var (unit, _) = ActiveUnit();
-        context
-            .Store.LockAsync(unit, RecordKey, AbortToken)
-            .Returns(Pending(generation: Generation, isLeaseLive: true));
 
         // when
         await context.Feature.SetRecoveryPointAsync(
@@ -281,7 +257,6 @@ public sealed class UnitOfWorkIdempotencyRecoveryPointTests : TestBase
         var context = new IdempotencyTestContext();
         var (unit, _) = ActiveUnit();
         _GivenRecord(context, unit, Inserted());
-        _GivenGrant(context, unit);
 
         // when
         var admission = await context.Feature.AdmitAsync(unit, Key, Fingerprint, cancellationToken: AbortToken);
@@ -289,8 +264,8 @@ public sealed class UnitOfWorkIdempotencyRecoveryPointTests : TestBase
         // then
         admission.RecoveryPoint.Should().BeNull();
         await context
-            .Store.Received(1)
-            .AdmitAsync(unit, RecordKey, Fingerprint, context.LeaseDuration, context.Retention, false, AbortToken);
+            .Store.DidNotReceiveWithAnyArgs()
+            .AdmitAsync(default!, default, default!, default, default, default, AbortToken);
     }
 
     #endregion
@@ -303,9 +278,6 @@ public sealed class UnitOfWorkIdempotencyRecoveryPointTests : TestBase
         // given
         var context = new IdempotencyTestContext();
         var unit = _GivenOwnedUnit(context);
-        context
-            .Store.LockAsync(unit, RecordKey, AbortToken)
-            .Returns(Pending(generation: Generation, isLeaseLive: true));
 
         // when
         await context.Operations.SetRecoveryPointAsync(Admitted(), _Point, _State, _Contract, AbortToken);
@@ -324,7 +296,21 @@ public sealed class UnitOfWorkIdempotencyRecoveryPointTests : TestBase
         // given
         var context = new IdempotencyTestContext();
         var unit = _GivenOwnedUnit(context);
-        context.Store.LockAsync(unit, RecordKey, AbortToken).Returns(Pending(generation: 8, isLeaseLive: true));
+        context
+            .Store.SetRecoveryPointAsync(
+                unit,
+                RecordKey,
+                Generation,
+                _Point,
+                Arg.Any<ReadOnlyMemory<byte>>(),
+                _Contract,
+                AbortToken
+            )
+            .Returns(
+                ValueTask.FromException(
+                    new StaleAdmissionException(Admitted().Key, Generation, IdempotentLeaseStatus.Stale)
+                )
+            );
 
         // when
         var act = async () =>
@@ -375,7 +361,9 @@ public sealed class UnitOfWorkIdempotencyRecoveryPointTests : TestBase
 
     private static void _GivenRecord(IdempotencyTestContext context, IUnitOfWork unit, IdempotencyRecordState state)
     {
-        context.Store.LockOrInsertAsync(unit, RecordKey, Fingerprint, context.Retention, AbortToken).Returns(state);
+        context
+            .Store.LockOrAdmitAsync(unit, RecordKey, Fingerprint, context.LeaseDuration, context.Retention, AbortToken)
+            .Returns(state);
     }
 
     private static void _GivenGrant(IdempotencyTestContext context, IUnitOfWork unit)

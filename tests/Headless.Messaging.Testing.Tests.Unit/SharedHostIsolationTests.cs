@@ -97,10 +97,10 @@ public sealed class SharedHarnessFixture : IAsyncLifetime
             });
             services.ConfigureMessaging(messaging =>
             {
-                messaging.Message<AlphaEvent>("alpha-messageName");
-                messaging.Message<BetaEvent>("beta-messageName");
-                messaging.Message<GammaEvent>("gamma-messageName");
-                messaging.Message<DeltaEvent>("delta-messageName");
+                messaging.Message<AlphaEvent>("alpha-messageName", MessageLanes.Bus);
+                messaging.Message<BetaEvent>("beta-messageName", MessageLanes.Bus);
+                messaging.Message<GammaEvent>("gamma-messageName", MessageLanes.Bus);
+                messaging.Message<DeltaEvent>("delta-messageName", MessageLanes.Bus);
                 messaging.AddModule<SharedHostModule>();
             });
         });
@@ -115,8 +115,9 @@ public sealed class SharedHarnessFixture : IAsyncLifetime
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
 /// <summary>
-/// Proves that <see cref="MessagingTestHarness.ResetAsync"/> waits for in-flight store-first work and then
-/// resets all in-memory messaging state, so a shared host can be reused across tests without leakage.
+/// Proves that <see cref="MessagingTestHarness.ResetAsync(TimeSpan?, CancellationToken)"/> waits for in-flight
+/// store-first work and then resets all in-memory messaging state, so a shared host can be reused across tests without
+/// leakage.
 /// Uses <see cref="IClassFixture{T}"/> so a single harness instance is shared across all test methods —
 /// each test calls <c>ResetAsync()</c> to prove isolation.
 /// </summary>

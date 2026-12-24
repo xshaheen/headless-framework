@@ -2,6 +2,7 @@
 
 using Headless.AuditLog.PostgreSql.EntityFramework;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -56,5 +57,6 @@ public static class SetupAuditLogPostgreSqlEntityFramework
             typeof(IAuditLogPartitions<>).MakeGenericType(dbContextType),
             typeof(PostgreSqlEfAuditLogPartitions<>).MakeGenericType(dbContextType)
         );
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IInterceptor, PostgreSqlAuditWriteFailureInterceptor>());
     }
 }

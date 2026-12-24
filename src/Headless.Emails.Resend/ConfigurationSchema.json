@@ -1,0 +1,52 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Headless.Emails.Resend.ResendEmailOptions": {
+      "type": "object",
+      "description": "Configuration options for the Resend REST API email sender.",
+      "properties": {
+        "ApiKey": {
+          "type": "string",
+          "description": "Gets or sets the Resend API key (bearer token). Store in user-secrets or a key vault; never commit to source control."
+        },
+        "BaseUrl": {
+          "type": "string",
+          "description": "Gets or sets the Resend API base URL. Defaults to https://api.resend.com.",
+          "default": "https://api.resend.com"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Emails": {
+          "type": "object",
+          "properties": {
+            "Resend": {
+              "type": "object",
+              "description": "Configuration options for the Resend REST API email sender.",
+              "properties": {
+                "ApiKey": {
+                  "type": "string",
+                  "description": "Gets or sets the Resend API key (bearer token). Store in user-secrets or a key vault; never commit to source control."
+                },
+                "BaseUrl": {
+                  "type": "string",
+                  "description": "Gets or sets the Resend API base URL. Defaults to https://api.resend.com.",
+                  "default": "https://api.resend.com"
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/Headless.Emails.Resend.ResendEmailOptions"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

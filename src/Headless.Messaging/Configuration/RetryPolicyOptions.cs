@@ -58,6 +58,11 @@ public sealed class RetryPolicyOptions
     /// cancellation. The pipeline is built once from this configuration and reused; mutating the
     /// options after service-provider construction does not reconfigure a running pipeline.
     /// </para>
+    /// <para>
+    /// A send the transport reports as <see cref="OperateResult.IsPermanent"/>, such as a body over the broker's size
+    /// limit or a publish the credentials may not perform, never reaches <c>ShouldHandle</c>: the row ends
+    /// <c>Failed</c> after that one attempt, whatever the strategy returns.
+    /// </para>
     /// </remarks>
     public RetryStrategyOptions RetryStrategy { get; set; } =
         new()
@@ -166,6 +171,24 @@ public sealed class RetryPolicyOptions
     }
 
     /// <summary>
+    /// Gets or sets how many persisted consume retries one host runs at once. Default is
+    /// <see cref="Environment.ProcessorCount"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The retry pickup hands each claimed retry to its consumer's queue and moves on. A consumer runs its retries one at
+    /// a time, in claim order, and different consumers run side by side up to this cap, so one consumer's slow handler
+    /// does not hold another consumer's retry while a slot is free. Once every slot is taken by a running retry, the next
+    /// retry of any consumer waits for one to finish.
+    /// </para>
+    /// <para>
+    /// It does not apply to <c>Sequential()</c> consumers, whose retries keep their per-key order through the consumer's
+    /// own concurrency, or to first deliveries. Must be between 1 and 1024.
+    /// </para>
+    /// </remarks>
+    public int ConsumeRetryConcurrency { get; set; } = Environment.ProcessorCount;
+
+    /// <summary>
     /// Gets or sets the upper bound on how long the framework will await the
     /// <see cref="OnTerminal"/> callback before logging a timeout and continuing.
     /// Default is 30 seconds.
@@ -205,9 +228,11 @@ public sealed class RetryPolicyOptions
     {
         target.RetryStrategy = RetryStrategy;
         target.MaxPersistedRetries = MaxPersistedRetries;
+        target.MaxPreEntryFailures = MaxPreEntryFailures;
         target.InitialDispatchGrace = InitialDispatchGrace;
         target.DispatchTimeout = DispatchTimeout;
         target.LeaseRenewalInterval = LeaseRenewalInterval;
+        target.ConsumeRetryConcurrency = ConsumeRetryConcurrency;
         target.OnTerminal = OnTerminal;
         target.OnTerminalTimeout = OnTerminalTimeout;
     }
@@ -228,7 +253,7 @@ public sealed class RetryPolicyOptions
     /// </description></item>
     /// <item><description>
     /// <see cref="MessageTerminalReason.PermanentFailure"/>: a failure the publish retry classification calls
-    /// non-retryable, a consumer fail rule, the built-in permanent set (for example an argument validation error), a
+    /// non-retryable, a send the transport reports as <see cref="OperateResult.IsPermanent"/>, a consumer fail rule, the built-in permanent set (for example an argument validation error), a
     /// payload that fails to deserialize, a consumer that is no longer registered, a responder's null response, or a
     /// message poisoned on arrival.
     /// </description></item>
@@ -322,6 +347,9 @@ internal sealed class RetryPolicyOptionsValidator : AbstractValidator<RetryPolic
                 "LeaseRenewalInterval must be less than DispatchTimeout, so a renewal lands before the lease ends."
             )
             .When(x => x.LeaseRenewalInterval is not null);
+        RuleFor(x => x.ConsumeRetryConcurrency)
+            .InclusiveBetween(1, 1024)
+            .WithMessage("ConsumeRetryConcurrency must be in the range [1, 1024].");
         RuleFor(x => x.OnTerminalTimeout)
             .GreaterThan(TimeSpan.Zero)
             .WithMessage("OnTerminalTimeout must be greater than zero.")

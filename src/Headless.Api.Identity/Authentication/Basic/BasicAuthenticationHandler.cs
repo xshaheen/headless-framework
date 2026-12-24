@@ -4,7 +4,6 @@ using System.Text.Encodings.Web;
 using Headless.Http;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Identity;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -23,8 +22,8 @@ namespace Headless.Api.Identity;
 ///   <item><description>If the header value cannot be Base64-decoded or parsed as <c>username:password</c>, <c>Fail</c> is returned.</description></item>
 ///   <item><description>If the user is not found, cannot sign in, is locked out, or the password is wrong, <c>Fail</c> is returned.</description></item>
 /// </list>
-/// When <see cref="BasicAuthenticationOptions.CredentialCacheDuration"/> is set, a credential that succeeded within that
-/// lifetime is answered from an in-process cache without these checks; see that option for what a cached hit skips.
+/// With <see cref="BasicAuthenticationOptions.CredentialCacheDuration"/> set, a credential that succeeded within that
+/// lifetime can skip these checks when its cached principal matches its user's current shared version.
 /// </remarks>
 /// <typeparam name="TUser">The user type, derived from <see cref="IdentityUser{TKey}"/>.</typeparam>
 /// <typeparam name="TUserId">The type of the user's primary key.</typeparam>
@@ -60,13 +59,12 @@ public sealed class BasicAuthenticationHandler<TUser, TUserId>(
             return AuthenticateResult.Fail("Invalid Authorization header value.");
         }
 
-        // Resolved only when the scheme opts in, so a scheme without a cache lifetime runs exactly as before.
-        var credentialCache = CredentialAuthenticationCache.IsEnabled(Options)
-            ? Context.RequestServices.GetRequiredService<CredentialAuthenticationCache>()
-            : null;
-        var cacheKey = credentialCache?.ComputeKey(Scheme.Name, credentials);
+        var credentialCache = CredentialAuthenticationCache.ResolveIfEnabled(Context, Options);
+        var (cacheKey, cachedPrincipal) = credentialCache is null
+            ? default
+            : await credentialCache.LookupAsync(Context, Scheme.Name, credentials).ConfigureAwait(false);
 
-        if (cacheKey is not null && credentialCache!.TryGet(Scheme.Name, cacheKey) is { } cachedPrincipal)
+        if (cachedPrincipal is not null)
         {
             return AuthenticateResult.Success(new AuthenticationTicket(cachedPrincipal, Scheme.Name));
         }
@@ -89,9 +87,10 @@ public sealed class BasicAuthenticationHandler<TUser, TUserId>(
 
         var claimsPrincipal = await signInManager.CreateUserPrincipalAsync(user).ConfigureAwait(false);
 
-        if (cacheKey is not null)
+        if (cacheKey is { } key)
         {
-            credentialCache!.Set(Scheme.Name, cacheKey, claimsPrincipal, Options);
+            var userId = await userManager.GetUserIdAsync(user).ConfigureAwait(false);
+            credentialCache!.Set(Scheme.Name, key, userId, claimsPrincipal, Options);
         }
 
         // The ticket names the scheme it was registered under, as AddBasicSchema("partner-basic") expects.

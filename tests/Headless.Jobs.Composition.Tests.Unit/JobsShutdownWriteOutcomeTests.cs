@@ -16,6 +16,8 @@ namespace Tests;
 /// </summary>
 public sealed class JobsShutdownWriteOutcomeTests : TestBase
 {
+    private static readonly DateTime _ScheduledAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
     // The event the handler logs when a stop-time hand-back throws.
     private const int _ShutdownWriteFailedEventId = 3127;
 
@@ -80,9 +82,7 @@ public sealed class JobsShutdownWriteOutcomeTests : TestBase
             }
         );
         using var stopping = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-#pragma warning disable AsyncFixer04 // False positive: the run is awaited below, before either resource is disposed.
         var execution = fixture.Handler.ExecuteTaskAsync(context, isDue: false, cancellationToken: stopping.Token);
-#pragma warning restore AsyncFixer04
         await started.Task.WaitAsync(_RunBound, AbortToken);
 
         // when
@@ -161,14 +161,14 @@ public sealed class JobsShutdownWriteOutcomeTests : TestBase
             var manager = Substitute.For<IInternalJobManager>();
             manager
                 .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-                .Returns(Task.FromResult(1));
+                .Returns(Task.FromResult(JobLeaseRenewalResult.Active));
             manager
                 .IsTimeJobCancellationRequestedAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
                 .Returns(Task.FromResult<bool?>(false));
             var outcome =
                 write == ShutdownWrite.Throws
-                    ? Task.FromException<int>(new TimeoutException("store unreachable"))
-                    : Task.FromResult(0);
+                    ? Task.FromException<JobStatus?>(new TimeoutException("store unreachable"))
+                    : Task.FromResult<JobStatus?>(null);
             manager.ReleaseInProgressAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>()).Returns(outcome);
             manager
                 .SettleInterruptedAsync(
@@ -221,7 +221,7 @@ public sealed class JobsShutdownWriteOutcomeTests : TestBase
                 JobId = Guid.NewGuid(),
                 FunctionName = "shutdown.write",
                 Type = JobType.TimeJob,
-                ExecutionTime = DateTime.UtcNow,
+                ExecutionTime = _ScheduledAt,
                 RetryIntervals = [0],
                 Retries = 3,
                 RetryCount = 0,

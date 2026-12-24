@@ -25,10 +25,12 @@ public static class SetupMessagingDashboard
     extension(HeadlessDashboardSetupBuilder dashboard)
     {
         /// <summary>
-        /// Adds the Messaging module to the unified dashboard under <see cref="MessagingDashboardOptions.ModuleId"/>:
-        /// published and received messages of the main store and every additional outbox <c>AddHeadlessMessaging</c>
-        /// configured, with Needs you, Overview figures, sidebar counts, id lookup, payloads, and live changes from
-        /// every node.
+        /// Adds the Messaging module to the unified dashboard under <see cref="MessagingDashboardOptions.ModuleId"/>,
+        /// binding <see cref="MessagingDashboardOptions"/> from the
+        /// <see cref="MessagingDashboardOptions.SectionPath"/> (<c>Headless:Messaging:Dashboard</c>) configuration
+        /// section when <see cref="IConfiguration"/> is registered: published and received messages of the main store
+        /// and every additional outbox <c>AddHeadlessMessaging</c> configured, with Needs you, Overview figures,
+        /// sidebar counts, id lookup, payloads, and live changes from every node.
         /// </summary>
         /// <remarks>
         /// The module reads the stores <c>AddHeadlessMessaging</c> registered, so it takes none. A host that adds it
@@ -38,7 +40,9 @@ public static class SetupMessagingDashboard
         /// <exception cref="InvalidOperationException">A module with the id <c>messaging</c> is already added.</exception>
         public HeadlessDashboardSetupBuilder AddMessaging()
         {
-            return dashboard.AddMessaging(static _ => { });
+            _BindDashboardOptions(dashboard.Services);
+
+            return _AddMessagingModule(dashboard);
         }
 
         /// <summary>Adds the Messaging module configured by <paramref name="setupAction"/>.</summary>
@@ -73,7 +77,7 @@ public static class SetupMessagingDashboard
 
         /// <summary>
         /// Adds the Messaging module bound from <paramref name="configuration"/>, with the keys <c>ViewPolicy</c>,
-        /// <c>OperatePolicy</c>, <c>NodeName</c>, <c>ChangeOverlapWindow</c>, <c>ChangePageSize</c>,
+        /// <c>OperatePolicy</c>, <c>PayloadPolicy</c>, <c>NodeName</c>, <c>ChangeOverlapWindow</c>, <c>ChangePageSize</c>,
         /// <c>StoreTimeout</c>, <c>ForwardedAccess</c>, and <c>Forwarding</c> (<c>Key</c>, <c>PreviousKey</c>,
         /// <c>Policy</c>, <c>MaxClockSkew</c>, <c>AllowInsecurePeers</c>, <c>MaxResponseBytes</c>).
         /// </summary>
@@ -91,13 +95,27 @@ public static class SetupMessagingDashboard
         }
 
         /// <summary>
+        /// Adds the Messaging module to a dashboard-only host, binding <see cref="MessagingDashboardOptions"/> from
+        /// the <see cref="MessagingDashboardOptions.SectionPath"/> (<c>Headless:Messaging:Dashboard</c>) configuration
+        /// section when <see cref="IConfiguration"/> is registered.
+        /// </summary>
+        /// <returns>The same builder for chaining.</returns>
+        /// <exception cref="InvalidOperationException">A module with the id <c>messaging</c> is already added.</exception>
+        public HeadlessDashboardSetupBuilder AddMessagingStandalone()
+        {
+            _BindDashboardOptions(dashboard.Services);
+
+            return _AddMessagingModule(dashboard, standalone: true);
+        }
+
+        /// <summary>
         /// Adds the Messaging module to a dashboard-only host: one that runs no Messaging of its own and shows the
         /// Messaging nodes service discovery lists, each through forwarding.
         /// </summary>
         /// <remarks>
         /// <para>
-        /// The host needs a discovery provider and forwarding (<see cref="MessagingForwardingOptions.Key"/> or
-        /// <see cref="MessagingForwardingOptions.Policy"/>) with the same settings as the nodes, and fails to start
+        /// The host needs a discovery provider and forwarding (<see cref="DashboardForwardingOptions.Key"/> or
+        /// <see cref="DashboardForwardingOptions.Policy"/>) with the same settings as the nodes, and fails to start
         /// without either. It opens on the first node discovery lists; with none reachable, its Overview names
         /// "No Messaging node reachable" with what discovery found.
         /// </para>
@@ -153,12 +171,29 @@ public static class SetupMessagingDashboard
         }
     }
 
+    private static void _BindDashboardOptions(IServiceCollection services)
+    {
+        services
+            .AddOptions<MessagingDashboardOptions, MessagingDashboardOptionsValidator>()
+            .Configure<IServiceProvider>(
+                static (options, serviceProvider) =>
+                    serviceProvider
+                        .GetService<IConfiguration>()
+                        ?.GetSection(MessagingDashboardOptions.SectionPath)
+                        .Bind(options)
+            )
+            .TrackConfigurationSection(MessagingDashboardOptions.SectionPath);
+    }
+
     private static HeadlessDashboardSetupBuilder _AddMessagingModule(
         HeadlessDashboardSetupBuilder dashboard,
         bool standalone = false
     )
     {
         var services = dashboard.Services;
+        services.PostConfigure<MessagingDashboardOptions>(static options =>
+            options.NodeName ??= Environment.MachineName
+        );
 
         if (standalone)
         {
@@ -190,6 +225,7 @@ public static class SetupMessagingDashboard
         }
 
         _AddForwarding(services);
+        services.AddStartupValidator<MessagingDashboardTimeoutStartupValidator>();
         services.TryAddSingleton<MessagingMetricsEventListener>();
         services.TryAddSingleton(provider => new MessagingChangePublisher(
             provider.GetRequiredService<MessagingStores>(),
@@ -197,7 +233,7 @@ public static class SetupMessagingDashboard
             provider.GetRequiredService<ILogger<MessagingChangePublisher>>()
         ));
         services.TryAddSingleton(provider => new MessagingCircuitChanges(
-            provider.GetRequiredService<IOptions<MessagingDashboardOptions>>().Value.NodeName,
+            provider.GetRequiredService<IOptions<MessagingDashboardOptions>>().Value.EffectiveNodeName,
             provider.GetRequiredService<IDashboardEventPublisher>(),
             provider.GetRequiredService<TimeProvider>(),
             provider
@@ -231,90 +267,59 @@ public static class SetupMessagingDashboard
         return result;
     }
 
-    // Registered whether or not forwarding is on, so the options alone turn it on; every part is inert without a key
-    // or a policy, and without a discovery provider.
     private static void _AddForwarding(IServiceCollection services)
     {
-        services
-            .AddAuthentication()
-            .AddScheme<AuthenticationSchemeOptions, ForwardingAuthenticationHandler>(
-                ForwardingProtocol.Scheme,
-                static _ => { }
-            );
-        services
-            .AddAuthorizationBuilder()
-            .AddPolicy(
-                ForwardingProtocol.Scheme,
-                static policy =>
-                    policy.AddAuthenticationSchemes(ForwardingProtocol.Scheme).RequireAssertion(_AdmitsPeerCall)
-            );
+        services.TryAddSingleton(provider =>
+        {
+            var directory = provider.GetRequiredService<PeerDirectory>();
+            var options = provider.GetRequiredService<IOptions<MessagingDashboardOptions>>().Value;
+            directory.AddLocalName(options.EffectiveNodeName);
 
-        services.TryAddTransient<SigningForwardingHandler>();
-        services
-            .AddHttpClient(ForwardingProtocol.ClientName)
-            .ConfigureHttpClient(
-                static (provider, client) =>
-                    client.MaxResponseContentBufferSize = provider
-                        .GetRequiredService<IOptions<MessagingDashboardOptions>>()
-                        .Value.Forwarding.MaxResponseBytes
-            )
-            // A redirect would carry the signed call and the operator's name to whatever host the peer names, so the client
-            // never follows one; the forwarding client reads a 3xx as a peer that did not answer.
-            .ConfigurePrimaryHttpMessageHandler(static () => new HttpClientHandler { AllowAutoRedirect = false })
-            .AddHttpMessageHandler<SigningForwardingHandler>();
-
-        services.TryAddSingleton(TimeProvider.System);
-        services.TryAddSingleton(provider => new ForwardingNonceCache(provider.GetRequiredService<TimeProvider>()));
-        services.TryAddSingleton(provider => new PeerDirectory(
-            provider,
-            provider.GetRequiredService<IOptions<MessagingDashboardOptions>>().Value,
-            provider.GetRequiredService<TimeProvider>(),
-            provider.GetRequiredService<ILogger<PeerDirectory>>()
-        ));
-        services.TryAddSingleton(provider => new ForwardingClient(
-            provider.GetRequiredService<IHttpClientFactory>(),
-            provider.GetRequiredService<PeerDirectory>(),
-            provider.GetRequiredService<IOptions<MessagingDashboardOptions>>().Value,
-            provider.GetRequiredService<IOptions<HeadlessDashboardOptions>>(),
-            provider.GetRequiredService<ILogger<ForwardingClient>>()
-        ));
-        services.TryAddSingleton(provider => new MessagingForwarding(
-            provider.GetRequiredService<PeerDirectory>(),
-            provider.GetRequiredService<ForwardingClient>(),
-            provider.GetRequiredService<IOptions<MessagingDashboardOptions>>().Value,
-            provider.GetRequiredService<TimeProvider>(),
-            provider.GetService<MessagingStandaloneMarker>() is not null
-        ));
+            return new MessagingForwarding(
+                directory,
+                provider.GetRequiredService<ForwardingClient>(),
+                options,
+                provider.GetRequiredService<IOptions<HeadlessDashboardOptions>>(),
+                provider.GetRequiredService<TimeProvider>(),
+                provider.GetService<MessagingStandaloneMarker>() is not null
+            );
+        });
         services.TryAddSingleton<PeerChangeReader>();
-        services.TryAddSingleton<PeerOperationScopeProtector>();
         services.TryAddSingleton<NodeRelayFilter>();
-        services.AddStartupValidator<ForwardingStartupValidator>();
+        services.AddStartupValidator<MessagingStandaloneStartupValidator>();
     }
+}
 
-    // The forwarding scheme admitted the node; a write also needs the operate access and a named operator, so the
-    // ledger can say who ran it.
-    private static bool _AdmitsPeerCall(AuthorizationHandlerContext context)
+internal sealed class MessagingStandaloneStartupValidator(
+    IOptions<HeadlessDashboardOptions> dashboard,
+    IServiceProvider services
+) : IHeadlessStartupValidator
+{
+    public Task ValidateAsync(CancellationToken cancellationToken)
     {
-        var user = context.User;
+        var standalone = services.GetService<MessagingStandaloneMarker>() is not null;
 
-        if (!MessagingForwarding.IsForwarded(user))
+        if (!standalone)
         {
-            return false;
+            return Task.CompletedTask;
         }
 
-        var http = context.Resource as HttpContext;
-        var method = http?.Request.Method ?? string.Empty;
-
-        // A search is a POST only so its text stays out of the URL; it reads, as a GET does.
-        if (
-            HttpMethods.IsGet(method)
-            || HttpMethods.IsHead(method)
-            || http?.GetEndpoint()?.Metadata.GetMetadata<MessagingReadEndpoint>() is not null
-        )
+        if (!dashboard.Value.Forwarding.IsEnabled)
         {
-            return true;
+            throw new InvalidOperationException(
+                "The dashboard-only Messaging host (AddMessagingStandalone) reads no store of its own, so it needs "
+                    + "forwarding: set HeadlessDashboardOptions.Forwarding.Key or Policy."
+            );
         }
 
-        return !MessagingForwarding.IsViewOnly(user) && !string.IsNullOrEmpty(user.FindFirst(ClaimTypes.Name)?.Value);
+        if (services.GetService<INodeDiscoveryProvider>() is null)
+        {
+            throw new InvalidOperationException(
+                "The dashboard-only Messaging host (AddMessagingStandalone) finds its nodes through service discovery: "
+                    + "register a discovery provider, such as the Kubernetes or Consul one."
+            );
+        }
+
+        return Task.CompletedTask;
     }
 }

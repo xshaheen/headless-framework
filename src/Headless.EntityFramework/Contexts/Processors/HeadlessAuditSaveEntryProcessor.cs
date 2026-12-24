@@ -15,18 +15,21 @@ namespace Headless.EntityFramework;
 /// </summary>
 /// <remarks>
 /// On <c>Added</c> entries it sets <c>ICreateAudit.CreatedAt</c> (if not already set) and
-/// <c>CreatedById</c> (resolved from <c>ICurrentUser</c>, skipped if already set or the user is
-/// anonymous). On <c>Modified</c> entries it stamps <c>IUpdateAudit.UpdatedAt</c> and <c>UpdatedById</c>, and
-/// on an <c>IsDeleted</c> transition it stamps the matching delete or restore fields. Fields of the opposite
-/// transition are kept as history. A non-null value the save already set explicitly (for example through a
-/// transition method) wins over the stamp. An update or transition with no actor, given or resolved from
-/// <c>ICurrentUser</c>, records a null actor id rather than keep the previous actor. An entity marked through a
-/// <see cref="HeadlessEntityEntryExtensions"/> <c>Skip…Stamp</c> method is stamped as if no actor resolved, for
-/// that actor id only.
+/// <c>CreatedById</c> (skipped if already set or no actor resolves). On <c>Modified</c> entries it stamps
+/// <c>IUpdateAudit.UpdatedAt</c> and <c>UpdatedById</c>, and on an <c>IsDeleted</c> transition it stamps the matching
+/// delete or restore fields. Fields of the opposite transition are kept as history. A non-null value the save already
+/// set explicitly (for example through a transition method) wins over the stamp. The actor is the entry's own
+/// <see cref="HeadlessEntityEntryExtensions.StampAs{TEntry}"/> override when it has one, otherwise
+/// the open <see cref="ICurrentStampActor.Change"/> scope's actor read once when the save runs, otherwise the ids of
+/// <see cref="ICurrentUser"/>. An update or transition with no actor records a
+/// null actor id rather than keep the previous actor.
 /// </remarks>
 [PublicAPI]
-public sealed class HeadlessAuditSaveEntryProcessor(TimeProvider timeProvider, ICurrentUser currentUser)
-    : IHeadlessSaveEntryProcessor
+public sealed class HeadlessAuditSaveEntryProcessor(
+    TimeProvider timeProvider,
+    ICurrentStampActor stampActor,
+    ICurrentUser currentUser
+) : IHeadlessSaveEntryProcessor
 {
     /// <summary>Stamps audit fields on the entry based on its current <see cref="EntityState"/>.</summary>
     /// <param name="entry">The tracked entity entry to audit.</param>
@@ -44,7 +47,7 @@ public sealed class HeadlessAuditSaveEntryProcessor(TimeProvider timeProvider, I
                 // the id stampers: a save whose stampers all bail out performs zero claim scans.
                 if (entry.Entity is IUpdateAudit or IDeleteAudit)
                 {
-                    var actor = new ActorPair(context, currentUser);
+                    var actor = _ActorFor(entry, context);
 
                     _TrySetUpdateAudit(entry, actor);
                     _TrySetDeleteAudit(entry, actor);
@@ -66,20 +69,15 @@ public sealed class HeadlessAuditSaveEntryProcessor(TimeProvider timeProvider, I
             HeadlessEntryStamping.SetValue(entry, nameof(ICreateAudit.CreatedAt), timeProvider.GetUtcNow());
         }
 
-        _TrySetCreateAuditId(entry, new ActorPair(context, currentUser));
+        _TrySetCreateAuditId(entry, _ActorFor(entry, context));
     }
 
-    private static void _TrySetCreateAuditId(EntityEntry entry, ActorPair actor)
+    private static void _TrySetCreateAuditId(EntityEntry entry, ActorSource actor)
     {
         var byUser = entry.Entity as ICreateAudit<UserId>;
         var byAccount = entry.Entity as ICreateAudit<AccountId>;
 
         if (byUser is null && byAccount is null)
-        {
-            return;
-        }
-
-        if (HeadlessActorStampSkips.Contains(entry.Entity, HeadlessActorStamps.CreatedById))
         {
             return;
         }
@@ -110,7 +108,7 @@ public sealed class HeadlessAuditSaveEntryProcessor(TimeProvider timeProvider, I
         }
     }
 
-    private void _TrySetUpdateAudit(EntityEntry entry, ActorPair actor)
+    private void _TrySetUpdateAudit(EntityEntry entry, ActorSource actor)
     {
         if (entry.Entity is not IUpdateAudit)
         {
@@ -123,14 +121,13 @@ public sealed class HeadlessAuditSaveEntryProcessor(TimeProvider timeProvider, I
             entry,
             nameof(IUpdateAudit.UpdatedAt),
             nameof(IUpdateAudit<>.UpdatedById),
-            HeadlessActorStamps.UpdatedById,
             new ActorKind(entry.Entity is IUpdateAudit<UserId>, entry.Entity is IUpdateAudit<AccountId>),
             StampMode.Transition,
             actor
         );
     }
 
-    private void _TrySetDeleteAudit(EntityEntry entry, ActorPair actor)
+    private void _TrySetDeleteAudit(EntityEntry entry, ActorSource actor)
     {
         if (entry.Entity is not IDeleteAudit)
         {
@@ -146,7 +143,6 @@ public sealed class HeadlessAuditSaveEntryProcessor(TimeProvider timeProvider, I
                     entry,
                     nameof(IDeleteAudit.DeletedAt),
                     nameof(IDeleteAudit<>.DeletedById),
-                    HeadlessActorStamps.DeletedById,
                     kind,
                     StampMode.Transition,
                     actor
@@ -157,7 +153,6 @@ public sealed class HeadlessAuditSaveEntryProcessor(TimeProvider timeProvider, I
                     entry,
                     nameof(IDeleteAudit.RestoredAt),
                     nameof(IDeleteAudit<>.RestoredById),
-                    HeadlessActorStamps.RestoredById,
                     kind,
                     StampMode.Transition,
                     actor
@@ -168,7 +163,6 @@ public sealed class HeadlessAuditSaveEntryProcessor(TimeProvider timeProvider, I
                     entry,
                     nameof(IDeleteAudit.DeletedAt),
                     nameof(IDeleteAudit<>.DeletedById),
-                    HeadlessActorStamps.DeletedById,
                     kind,
                     StampMode.FillMissing,
                     actor
@@ -206,10 +200,9 @@ public sealed class HeadlessAuditSaveEntryProcessor(TimeProvider timeProvider, I
         EntityEntry entry,
         string timestampName,
         string actorIdName,
-        HeadlessActorStamps stamp,
         ActorKind kind,
         StampMode mode,
-        ActorPair actor
+        ActorSource actor
     )
     {
         var timestamp = entry.Property(timestampName);
@@ -225,9 +218,6 @@ public sealed class HeadlessAuditSaveEntryProcessor(TimeProvider timeProvider, I
             return;
         }
 
-        // Consumed before any early return, so a mark covers exactly the one save that reaches this stamp, even when
-        // an explicit value wins or the save later fails: a mark left behind would drop the actor from a later save.
-        var skipActor = HeadlessActorStampSkips.TryConsume(entry.Entity, stamp);
         var actorId = entry.Property(actorIdName);
 
         if (mode is StampMode.FillMissing ? actorId.CurrentValue is not null : _IsExplicitlySet(actorId))
@@ -242,14 +232,9 @@ public sealed class HeadlessAuditSaveEntryProcessor(TimeProvider timeProvider, I
             return;
         }
 
-        object? current = null;
-
-        if (!skipActor)
-        {
-            var (currentUserId, currentAccountId) = actor.Resolve();
-            current = kind.IsUser ? currentUserId : null;
-            current ??= kind.IsAccount ? currentAccountId : null;
-        }
+        var resolved = actor.Resolve();
+        object? current = kind.IsUser ? resolved.UserId : null;
+        current ??= kind.IsAccount ? resolved.AccountId : null;
 
         if (current is null && mode is StampMode.FillMissing)
         {
@@ -272,14 +257,33 @@ public sealed class HeadlessAuditSaveEntryProcessor(TimeProvider timeProvider, I
             && !Equals(property.CurrentValue, property.OriginalValue);
     }
 
-    /// <summary>
-    /// Lazy access to the current actor's identifier pair, resolved at most once per save through the save context.
-    /// An entry whose id stampers all bail out before calling <see cref="Resolve"/> never touches
-    /// <see cref="ICurrentUser"/>.
-    /// </summary>
-    private readonly struct ActorPair(HeadlessSaveEntryContext context, ICurrentUser currentUser)
+    private ActorSource _ActorFor(EntityEntry entry, HeadlessSaveEntryContext context)
     {
-        public (UserId? UserId, AccountId? AccountId) Resolve() => context.GetActor(currentUser);
+        if (!HeadlessEntryStampActors.TryGet(entry.Entity, out var entryActor))
+        {
+            return new ActorSource(context, stampActor, currentUser, Override: null);
+        }
+
+        // Tracked as soon as the save includes the entry, so the override ends with the first save that succeeds,
+        // even when an explicit id wins over it this time.
+        context.TrackStampOverride(entry.Entity);
+
+        return new ActorSource(context, stampActor, currentUser, entryActor);
+    }
+
+    /// <summary>
+    /// Lazy access to the actor an entry records: its own override, or the save's actor, resolved at most once per
+    /// save through the save context. An entry whose id stampers all bail out before calling <see cref="Resolve"/>
+    /// never touches <see cref="ICurrentStampActor"/>.
+    /// </summary>
+    private readonly record struct ActorSource(
+        HeadlessSaveEntryContext Context,
+        ICurrentStampActor Ambient,
+        ICurrentUser CurrentUser,
+        StampActor? Override
+    )
+    {
+        public StampActor Resolve() => Override ?? Context.GetStampActor(Ambient, CurrentUser);
     }
 
     private readonly record struct ActorKind(bool IsUser, bool IsAccount);

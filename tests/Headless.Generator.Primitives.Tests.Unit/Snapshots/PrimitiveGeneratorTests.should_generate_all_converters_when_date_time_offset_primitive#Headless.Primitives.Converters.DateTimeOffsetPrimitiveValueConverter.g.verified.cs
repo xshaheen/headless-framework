@@ -19,7 +19,7 @@ namespace Headless.Primitives.Converters;
 /// <summary>ValueConverter for <see cref = "DateTimeOffsetPrimitive"/></summary>
 public sealed class DateTimeOffsetPrimitiveValueConverter : global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<DateTimeOffsetPrimitive, DateTimeOffset>
 {
-    public DateTimeOffsetPrimitiveValueConverter() : base(v => v, v => v) { }
+    public DateTimeOffsetPrimitiveValueConverter() : base(v => (DateTimeOffset)v, v => (DateTimeOffsetPrimitive)v) { }
 
-    public DateTimeOffsetPrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => v, v => v, mappingHints) { }
+    public DateTimeOffsetPrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => (DateTimeOffset)v, v => (DateTimeOffsetPrimitive)v, mappingHints) { }
 }

@@ -6,11 +6,11 @@ using System.Diagnostics.Metrics;
 namespace Headless.Jobs;
 
 /// <summary>
-/// Metric instruments for the Jobs subsystem, registered against <see cref="JobsDiagnostics.Meter" />. There is no
+/// Metric instruments for the Jobs subsystem, on the host meter named <see cref="JobsDiagnostics.SourceName" />. There is no
 /// OpenTelemetry semantic convention for job scheduling, so instrument and attribute names use the bespoke
 /// <c>headless.jobs.*</c> namespace, as every Headless subsystem does for names no semantic convention defines.
 /// </summary>
-internal static class JobsMetrics
+internal sealed class JobsMetrics
 {
     /// <summary>Coordinated post-commit signals dropped before the worker could run them.</summary>
     internal const string PostCommitSignalsDroppedName = "headless.jobs.post_commit_signals.dropped";
@@ -115,6 +115,25 @@ internal static class JobsMetrics
     /// <summary>The claim strategy that lost the row: <c>postgresql</c>, <c>sqlserver</c>, or <c>cas</c>.</summary>
     internal const string TagClaimStrategy = "headless.jobs.claim.strategy";
 
+    /// <summary>Persisted workflow instances that reached a terminal status.</summary>
+    internal const string WorkflowCompletionsName = "headless.jobs.workflow.completions";
+
+    /// <summary>Failed workflow instances reopened for forward retry by an operator.</summary>
+    internal const string WorkflowRetriesName = "headless.jobs.workflow.retries";
+
+    /// <summary>Unmatched early workflow signal replies that expired before any wait claimed them.</summary>
+    internal const string UnmatchedSignalRepliesExpiredName = "headless.jobs.signals.early_replies.expired";
+
+    /// <summary>
+    /// The workflow's terminal outcome: <c>succeeded</c>, <c>failed</c>, <c>cancelled</c>, <c>compensated</c>, or
+    /// <c>resolved</c>.
+    /// </summary>
+    internal const string TagWorkflowOutcome = "headless.jobs.workflow.outcome";
+
+    internal const string OutcomeCompensated = "compensated";
+
+    internal const string OutcomeResolved = "resolved";
+
     internal const string OutcomeSucceeded = "succeeded";
 
     internal const string OutcomeFailed = "failed";
@@ -140,6 +159,8 @@ internal static class JobsMetrics
     internal const string ReclaimActionMarkedFailed = "marked_failed";
 
     internal const string ReclaimActionSkipped = "skipped";
+
+    internal const string ReclaimActionCancelled = "cancelled";
 
     internal const string RetryKindInProcess = "in_process";
 
@@ -181,71 +202,109 @@ internal static class JobsMetrics
         3600,
     ];
 
-    private static readonly Counter<long> _CronOccurrencesSkipped = JobsDiagnostics.Meter.CreateCounter<long>(
-        CronOccurrencesSkippedName,
-        unit: "{occurrence}",
-        description: "Due cron occurrences the scheduler recorded as skipped instead of running, by reason."
-    );
+    // Standalone callers have no host to own the instruments. Keep their fallback off the DI path.
+    private static readonly Lazy<JobsMetrics> _Default = new(() => new(HeadlessDiagnostics.CreateMeter("Jobs")));
+    internal static JobsMetrics Default => _Default.Value;
 
-    private static readonly Histogram<double> _ExecutionDuration = _CreateSecondsHistogram(
-        ExecutionDurationName,
-        "Duration of job runs whose handler was invoked, from the first attempt to the outcome, by outcome."
-    );
-
-    private static readonly Counter<long> _ExecutionOutcomes = JobsDiagnostics.Meter.CreateCounter<long>(
-        ExecutionOutcomesName,
-        unit: "{run}",
-        description: "Job runs that stored a terminal outcome, including runs whose handler was never invoked, and runs "
-            + "that ended on lease loss (outcome lease_lost, which is not a terminal status)."
-    );
-
-    private static readonly Counter<long> _CompletionRejected = JobsDiagnostics.Meter.CreateCounter<long>(
-        CompletionRejectedName,
-        unit: "{run}",
-        description: "Terminal writes the store refused because the run no longer owned its row, by the outcome the "
-            + "write tried to store."
-    );
-
-    private static readonly Counter<long> _Reclaims = JobsDiagnostics.Meter.CreateCounter<long>(
-        ReclaimsName,
-        unit: "{row}",
-        description: "Rows reclaim sweeps moved out of a lease their owner no longer held, by reason and by what the "
-            + "node-death policy did."
-    );
-
-    private static readonly Counter<long> _ExecutionRetries = JobsDiagnostics.Meter.CreateCounter<long>(
-        ExecutionRetriesName,
-        unit: "{attempt}",
-        description: "Attempts job runs made beyond their first, in process or after a reclaim."
-    );
-
-    private static readonly Histogram<double> _QueueLag = _CreateSecondsHistogram(
-        QueueLagName,
-        "How late job runs started after the instant they were due, by what made them due."
-    );
-
-    private static readonly Counter<long> _ClaimConflicts = JobsDiagnostics.Meter.CreateCounter<long>(
-        ClaimConflictsName,
-        unit: "{row}",
-        description: "Rows a claim selected and lost to another node, by claim strategy."
-    );
-
-    private static readonly Counter<long> _PostCommitSignalsDropped = JobsDiagnostics.Meter.CreateCounter<long>(
-        PostCommitSignalsDroppedName,
-        unit: "{signal}",
-        description: "Coordinated post-commit signals dropped before the worker ran them; the poll sweep recovers the row."
-    );
-
-    private static readonly Counter<long> _FingerprintSweepDeferred = JobsDiagnostics.Meter.CreateCounter<long>(
-        FingerprintSweepDeferredName,
-        unit: "{pass}",
-        description: "Cron fingerprint sweep passes that rebased nothing because fleet agreement could not be shown, "
-            + "by reason."
-    );
-
-    internal static void FingerprintSweepDeferred(CronFingerprintSweepDeferralReason reason)
+    internal static JobsMetrics Create(IMeterFactory? factory)
     {
-        if (!_FingerprintSweepDeferred.Enabled)
+#pragma warning disable CA2000 // The factory owns and disposes the meter with its host.
+        return factory is null
+            ? Default
+            : new JobsMetrics(factory.Create(JobsDiagnostics.SourceName, JobsDiagnostics.ActivitySource.Version));
+#pragma warning restore CA2000
+    }
+
+    private readonly Counter<long> _cronOccurrencesSkipped;
+    private readonly Histogram<double> _executionDuration;
+    private readonly Counter<long> _executionOutcomes;
+    private readonly Counter<long> _completionRejected;
+    private readonly Counter<long> _reclaims;
+    private readonly Counter<long> _executionRetries;
+    private readonly Histogram<double> _queueLag;
+    private readonly Counter<long> _claimConflicts;
+    private readonly Counter<long> _postCommitSignalsDropped;
+    private readonly Counter<long> _fingerprintSweepDeferred;
+    private readonly Counter<long> _workflowCompletions;
+    private readonly Counter<long> _workflowRetries;
+    private readonly Counter<long> _unmatchedSignalRepliesExpired;
+
+    private JobsMetrics(Meter meter)
+    {
+        _cronOccurrencesSkipped = meter.CreateCounter<long>(
+            CronOccurrencesSkippedName,
+            unit: "{occurrence}",
+            description: "Due cron occurrences the scheduler recorded as skipped instead of running, by reason."
+        );
+        _executionDuration = _CreateSecondsHistogram(
+            meter,
+            ExecutionDurationName,
+            "Duration of job runs whose handler was invoked, from the first attempt to the outcome, by outcome."
+        );
+        _executionOutcomes = meter.CreateCounter<long>(
+            ExecutionOutcomesName,
+            unit: "{run}",
+            description: "Job runs that stored a terminal outcome, including runs whose handler was never invoked, and runs "
+                + "that ended on lease loss (outcome lease_lost, which is not a terminal status)."
+        );
+        _completionRejected = meter.CreateCounter<long>(
+            CompletionRejectedName,
+            unit: "{run}",
+            description: "Terminal writes the store refused because the run no longer owned its row, by the outcome the "
+                + "write tried to store."
+        );
+        _reclaims = meter.CreateCounter<long>(
+            ReclaimsName,
+            unit: "{row}",
+            description: "Rows reclaim sweeps moved out of a lease their owner no longer held, by reason and by what the "
+                + "node-death policy did."
+        );
+        _executionRetries = meter.CreateCounter<long>(
+            ExecutionRetriesName,
+            unit: "{attempt}",
+            description: "Attempts job runs made beyond their first, in process or after a reclaim."
+        );
+        _queueLag = _CreateSecondsHistogram(
+            meter,
+            QueueLagName,
+            "How late job runs started after the instant they were due, by what made them due."
+        );
+        _claimConflicts = meter.CreateCounter<long>(
+            ClaimConflictsName,
+            unit: "{row}",
+            description: "Rows a claim selected and lost to another node, by claim strategy."
+        );
+        _postCommitSignalsDropped = meter.CreateCounter<long>(
+            PostCommitSignalsDroppedName,
+            unit: "{signal}",
+            description: "Coordinated post-commit signals dropped before the worker ran them; the poll sweep recovers the row."
+        );
+        _workflowCompletions = meter.CreateCounter<long>(
+            WorkflowCompletionsName,
+            unit: "{workflow}",
+            description: "Workflow instances that reached a terminal outcome, tagged by root function and outcome."
+        );
+        _workflowRetries = meter.CreateCounter<long>(
+            WorkflowRetriesName,
+            unit: "{retry}",
+            description: "Failed workflow instances reopened for forward retry by an operator, tagged by root function."
+        );
+        _unmatchedSignalRepliesExpired = meter.CreateCounter<long>(
+            UnmatchedSignalRepliesExpiredName,
+            unit: "{reply}",
+            description: "Unmatched early workflow signal replies that expired before any wait claimed them."
+        );
+        _fingerprintSweepDeferred = meter.CreateCounter<long>(
+            FingerprintSweepDeferredName,
+            unit: "{pass}",
+            description: "Cron fingerprint sweep passes that rebased nothing because fleet agreement could not be shown, "
+                + "by reason."
+        );
+    }
+
+    internal void FingerprintSweepDeferred(CronFingerprintSweepDeferralReason reason)
+    {
+        if (!_fingerprintSweepDeferred.Enabled)
         {
             return;
         }
@@ -257,32 +316,27 @@ internal static class JobsMetrics
             _ => throw new ArgumentOutOfRangeException(nameof(reason), reason, "Only a deferred pass is counted."),
         };
 
-        _FingerprintSweepDeferred.Add(1, new TagList { { TagSweepDeferralReason, tag } });
+        _fingerprintSweepDeferred.Add(1, new TagList { { TagSweepDeferralReason, tag } });
     }
 
-    internal static void PostCommitSignalDropped(string reason)
+    internal void PostCommitSignalDropped(string reason)
     {
-        if (!_PostCommitSignalsDropped.Enabled)
+        if (!_postCommitSignalsDropped.Enabled)
         {
             return;
         }
 
-        _PostCommitSignalsDropped.Add(1, new TagList { { TagDropReason, reason } });
+        _postCommitSignalsDropped.Add(1, new TagList { { TagDropReason, reason } });
     }
 
-    internal static void CronOccurrencesSkipped(
-        JobsFunctionTagBound functions,
-        string reason,
-        string function,
-        int count
-    )
+    internal void CronOccurrencesSkipped(JobsFunctionTagBound functions, string reason, string function, int count)
     {
-        if (count <= 0 || !_CronOccurrencesSkipped.Enabled)
+        if (count <= 0 || !_cronOccurrencesSkipped.Enabled)
         {
             return;
         }
 
-        _CronOccurrencesSkipped.Add(
+        _cronOccurrencesSkipped.Add(
             count,
             new TagList { { TagSkipReason, reason }, { TagFunction, functions.Tag(function) } }
         );
@@ -293,9 +347,9 @@ internal static class JobsMetrics
     /// because the row's node-death policy decides how the run ends. A run flagged without a reason carries no reason
     /// tag.
     /// </summary>
-    internal static void LeaseLost(JobsFunctionTagBound functions, string function, JobsLeaseLossReason? reason)
+    internal void LeaseLost(JobsFunctionTagBound functions, string function, JobsLeaseLossReason? reason)
     {
-        if (!_ExecutionOutcomes.Enabled)
+        if (!_executionOutcomes.Enabled)
         {
             return;
         }
@@ -306,7 +360,7 @@ internal static class JobsMetrics
             tags.Add(TagLeaseLossReason, LeaseLossReasonOf(known));
         }
 
-        _ExecutionOutcomes.Add(1, tags);
+        _executionOutcomes.Add(1, tags);
     }
 
     /// <summary>The one mapping from a lease-loss reason to its tag value.</summary>
@@ -332,20 +386,20 @@ internal static class JobsMetrics
     /// Records a terminal write of <paramref name="status" /> that matched no row: the run lost its row before the write
     /// committed, so the store keeps the reclaim's status. A non-terminal status records nothing.
     /// </summary>
-    internal static void CompletionRejected(JobsFunctionTagBound functions, string function, JobStatus status)
+    internal void CompletionRejected(JobsFunctionTagBound functions, string function, JobStatus status)
     {
-        if (!_CompletionRejected.Enabled || OutcomeOf(status) is not { } outcome)
+        if (!_completionRejected.Enabled || OutcomeOf(status) is not { } outcome)
         {
             return;
         }
 
-        _CompletionRejected.Add(1, new TagList { { TagFunction, functions.Tag(function) }, { TagOutcome, outcome } });
+        _completionRejected.Add(1, new TagList { { TagFunction, functions.Tag(function) }, { TagOutcome, outcome } });
     }
 
     /// <summary>Records one sweep's moved rows, one measurement per action that moved any.</summary>
-    internal static void Reclaims(string reason, JobReclaimCounts counts)
+    internal void Reclaims(string reason, JobReclaimCounts counts)
     {
-        if (counts.Total <= 0 || !_Reclaims.Enabled)
+        if (counts.Total <= 0 || !_reclaims.Enabled)
         {
             return;
         }
@@ -353,13 +407,14 @@ internal static class JobsMetrics
         _AddReclaims(reason, ReclaimActionReleased, counts.Released);
         _AddReclaims(reason, ReclaimActionMarkedFailed, counts.MarkedFailed);
         _AddReclaims(reason, ReclaimActionSkipped, counts.Skipped);
+        _AddReclaims(reason, ReclaimActionCancelled, counts.Cancelled);
     }
 
-    private static void _AddReclaims(string reason, string action, int count)
+    private void _AddReclaims(string reason, string action, int count)
     {
         if (count > 0)
         {
-            _Reclaims.Add(count, new TagList { { TagReclaimReason, reason }, { TagReclaimAction, action } });
+            _reclaims.Add(count, new TagList { { TagReclaimReason, reason }, { TagReclaimAction, action } });
         }
     }
 
@@ -370,7 +425,7 @@ internal static class JobsMetrics
     /// <see langword="null" /> when the handler was never invoked, so such a run counts as an outcome but adds no
     /// duration sample.
     /// </summary>
-    internal static void ExecutionCompleted(
+    internal void ExecutionCompleted(
         JobsFunctionTagBound functions,
         string function,
         JobStatus status,
@@ -378,7 +433,7 @@ internal static class JobsMetrics
         TimeSpan? duration
     )
     {
-        if (!_ExecutionOutcomes.Enabled && !_ExecutionDuration.Enabled)
+        if (!_executionOutcomes.Enabled && !_executionDuration.Enabled)
         {
             return;
         }
@@ -394,46 +449,94 @@ internal static class JobsMetrics
             tags.Add(TagErrorType, ErrorTypeOf(error));
         }
 
-        _ExecutionOutcomes.Add(1, tags);
+        _executionOutcomes.Add(1, tags);
         if (duration is { } elapsed)
         {
-            _ExecutionDuration.Record(elapsed.TotalSeconds, tags);
+            _executionDuration.Record(elapsed.TotalSeconds, tags);
         }
     }
 
-    internal static void RetryStarted(string kind)
+    internal void RetryStarted(string kind)
     {
-        if (!_ExecutionRetries.Enabled)
+        if (!_executionRetries.Enabled)
         {
             return;
         }
 
-        _ExecutionRetries.Add(1, new TagList { { TagRetryKind, kind } });
+        _executionRetries.Add(1, new TagList { { TagRetryKind, kind } });
     }
 
-    internal static void QueueLag(TimeSpan lag, string trigger)
+    internal void QueueLag(TimeSpan lag, string trigger)
     {
-        if (!_QueueLag.Enabled)
+        if (!_queueLag.Enabled)
         {
             return;
         }
 
-        _QueueLag.Record(lag.TotalSeconds, new TagList { { TagTrigger, trigger } });
+        _queueLag.Record(lag.TotalSeconds, new TagList { { TagTrigger, trigger } });
     }
 
     /// <summary>
     /// Whether anything listens to the claim-conflict counter, so a claim skips counting its lost rows when nothing does.
     /// </summary>
-    internal static bool ClaimConflictsEnabled => _ClaimConflicts.Enabled;
+    internal bool ClaimConflictsEnabled => _claimConflicts.Enabled;
 
-    internal static void ClaimConflicts(string strategy, int count)
+    internal void ClaimConflicts(string strategy, int count)
     {
-        if (count <= 0 || !_ClaimConflicts.Enabled)
+        if (count <= 0 || !_claimConflicts.Enabled)
         {
             return;
         }
 
-        _ClaimConflicts.Add(count, new TagList { { TagClaimStrategy, strategy } });
+        _claimConflicts.Add(count, new TagList { { TagClaimStrategy, strategy } });
+    }
+
+    internal void UnmatchedSignalRepliesExpired(int count)
+    {
+        if (count <= 0 || !_unmatchedSignalRepliesExpired.Enabled)
+        {
+            return;
+        }
+
+        _unmatchedSignalRepliesExpired.Add(count);
+    }
+
+    internal void WorkflowCompleted(JobsFunctionTagBound functions, string rootFunction, JobWorkflowStatus status)
+    {
+        if (!_workflowCompletions.Enabled)
+        {
+            return;
+        }
+
+        var outcome = status switch
+        {
+            JobWorkflowStatus.Succeeded => OutcomeSucceeded,
+            JobWorkflowStatus.Failed => OutcomeFailed,
+            JobWorkflowStatus.Cancelled => OutcomeCancelled,
+            JobWorkflowStatus.Compensated => OutcomeCompensated,
+            JobWorkflowStatus.Resolved => OutcomeResolved,
+            _ => null,
+        };
+
+        if (outcome is null)
+        {
+            return;
+        }
+
+        _workflowCompletions.Add(
+            1,
+            new TagList { { TagFunction, functions.Tag(rootFunction) }, { TagWorkflowOutcome, outcome } }
+        );
+    }
+
+    internal void WorkflowRetried(JobsFunctionTagBound functions, string rootFunction)
+    {
+        if (!_workflowRetries.Enabled)
+        {
+            return;
+        }
+
+        _workflowRetries.Add(1, new TagList { { TagFunction, functions.Tag(rootFunction) } });
     }
 
     /// <summary>
@@ -460,9 +563,9 @@ internal static class JobsMetrics
         return type.FullName ?? type.Name;
     }
 
-    private static Histogram<double> _CreateSecondsHistogram(string name, string description)
+    private static Histogram<double> _CreateSecondsHistogram(Meter meter, string name, string description)
     {
-        return JobsDiagnostics.Meter.CreateHistogram(
+        return meter.CreateHistogram(
             name,
             unit: "s",
             description: description,

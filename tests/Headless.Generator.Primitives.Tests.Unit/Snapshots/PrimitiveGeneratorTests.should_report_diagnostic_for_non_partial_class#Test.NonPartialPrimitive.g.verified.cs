@@ -42,7 +42,7 @@ public struct NonPartialPrimitive : global::System.IEquatable<NonPartialPrimitiv
     public Type GetUnderlyingPrimitiveType() => typeof(int);
 
     /// <inheritdoc/>
-    public int GetUnderlyingPrimitiveValue() => this;
+    public int GetUnderlyingPrimitiveValue() => _valueOrThrow;
 
     private int _valueOrThrow => _isInitialized ? _value : throw new InvalidPrimitiveValueException("The domain value has not been initialized", this);
 
@@ -173,7 +173,7 @@ public struct NonPartialPrimitive : global::System.IEquatable<NonPartialPrimitiv
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static NonPartialPrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => int.Parse(s, provider);
+    public static NonPartialPrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => new(int.Parse(s, provider));
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -272,25 +272,25 @@ public struct NonPartialPrimitive : global::System.IEquatable<NonPartialPrimitiv
 
     #endregion
 
-    #region Implicit Operators
+    #region Conversion Operators
 
-    /// <summary>Implicit conversion from <see cref = "int"/> to <see cref = "NonPartialPrimitive"/></summary>
+    /// <summary>Explicit conversion from <see cref = "int"/> to <see cref = "NonPartialPrimitive"/></summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator NonPartialPrimitive(int value) => new(value);
+    public static explicit operator NonPartialPrimitive(int value) => new(value);
 
-    /// <summary>Implicit conversion from <see cref = "int"/> (nullable) to <see cref = "NonPartialPrimitive"/> (nullable)</summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator NonPartialPrimitive?(int? value) => value is null ? null : new(value.Value);
-
-    /// <summary>Implicit conversion from <see cref = "NonPartialPrimitive"/> to <see cref = "int"/></summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator int(NonPartialPrimitive value) => (int)value._valueOrThrow;
-
-    /// <summary>Implicit conversion from <see cref = "NonPartialPrimitive"/> (nullable) to <see cref = "int"/> (nullable)</summary>
+    /// <summary>Explicit conversion from <see cref = "int"/> (nullable) to <see cref = "NonPartialPrimitive"/> (nullable)</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator int?(NonPartialPrimitive? value) => value is null ? null : (int?)value.Value._valueOrThrow;
+    public static explicit operator NonPartialPrimitive?(int? value) => value is null ? null : new(value.Value);
+
+    /// <summary>Explicit conversion from <see cref = "NonPartialPrimitive"/> to <see cref = "int"/></summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static explicit operator int(NonPartialPrimitive value) => (int)value._valueOrThrow;
+
+    /// <summary>Explicit conversion from <see cref = "NonPartialPrimitive"/> (nullable) to <see cref = "int"/> (nullable)</summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    [return: NotNullIfNotNull(nameof(value))]
+    public static explicit operator int?(NonPartialPrimitive? value) => value is null ? null : (int?)value.Value._valueOrThrow;
 
     #endregion
 

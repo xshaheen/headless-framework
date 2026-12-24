@@ -25,4 +25,10 @@
     <EmbeddedResource Remove="Snapshots\**" />
     <None Remove="Snapshots\**" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\RepositoryFiles.cs" Link="RepositoryFiles.cs" />
+  </ItemGroup>
+  <ItemGroup Label="Guide whose anchors the diagnostics' help links name">
+    <None Include="..\..\docs\llms\messaging.md" Link="Docs\messaging.md" />
+  </ItemGroup>
 </Project>

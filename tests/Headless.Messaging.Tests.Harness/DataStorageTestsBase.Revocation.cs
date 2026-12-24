@@ -9,6 +9,7 @@ namespace Tests;
 public abstract partial class DataStorageTestsBase
 {
     [Guarantee("MSG-STORE-04")]
+    [Fact]
     public virtual async Task should_revoke_delayed_message_and_prevent_reservation_and_shutdown_resurrection()
     {
         var storage = GetStorage();
@@ -26,6 +27,7 @@ public abstract partial class DataStorageTestsBase
         (await revocation.RevokeAsync(message.StorageId, AbortToken)).Should().Be(MessageRevocationResult.NotFound);
     }
 
+    [Fact]
     public virtual async Task should_revoke_queued_message_before_first_reservation()
     {
         var message = await _StoreRevocableMessageAsync(TimeSpan.FromSeconds(30));
@@ -35,6 +37,7 @@ public abstract partial class DataStorageTestsBase
     }
 
     [Guarantee("MSG-RETRY-09")]
+    [Fact]
     public virtual async Task should_reject_revocation_after_attempt_reservation()
     {
         var storage = GetStorage();
@@ -49,6 +52,7 @@ public abstract partial class DataStorageTestsBase
         (await storage.GetMonitoringApi().GetPublishedMessageAsync(message.StorageId, AbortToken)).Should().NotBeNull();
     }
 
+    [Fact]
     public virtual async Task should_not_revoke_pending_persisted_retry_with_reset_inline_counter()
     {
         var storage = GetStorage();
@@ -71,6 +75,7 @@ public abstract partial class DataStorageTestsBase
         (await storage.GetMonitoringApi().GetPublishedMessageAsync(message.StorageId, AbortToken)).Should().NotBeNull();
     }
 
+    [Fact]
     public virtual async Task should_revoke_claimed_but_unreserved_message()
     {
         var storage = GetStorage();
@@ -84,6 +89,7 @@ public abstract partial class DataStorageTestsBase
         (await storage.ReservePublishAttemptAsync(candidate, 0, AbortToken)).Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_not_revoke_when_request_is_cancelled()
     {
         var storage = GetStorage();
@@ -97,6 +103,7 @@ public abstract partial class DataStorageTestsBase
     }
 
     [Guarantee("MSG-RETRY-09")]
+    [Fact]
     public virtual async Task should_have_one_winner_when_revocation_races_first_reservation()
     {
         var storage = GetStorage();
@@ -124,6 +131,11 @@ public abstract partial class DataStorageTestsBase
         }
     }
 
+    [Theory]
+    [InlineData(StatusName.Succeeded, 0, false)]
+    [InlineData(StatusName.Failed, 0, false)]
+    [InlineData(StatusName.Scheduled, 1, false)]
+    [InlineData(StatusName.Scheduled, 0, true)]
     public virtual async Task should_fence_revocation_on_each_persisted_state(
         StatusName status,
         int retries,
@@ -150,6 +162,7 @@ public abstract partial class DataStorageTestsBase
         (await storage.GetMonitoringApi().GetPublishedMessageAsync(message.StorageId, AbortToken)).Should().NotBeNull();
     }
 
+    [Fact]
     public virtual async Task should_reject_revocation_of_unscheduled_initial_grace_row()
     {
         var storage = GetStorage();
@@ -164,6 +177,7 @@ public abstract partial class DataStorageTestsBase
         (await storage.GetMonitoringApi().GetPublishedMessageAsync(message.StorageId, AbortToken)).Should().NotBeNull();
     }
 
+    [Fact]
     public virtual async Task should_have_one_winner_when_revocation_races_claimed_reservation()
     {
         var storage = GetStorage();

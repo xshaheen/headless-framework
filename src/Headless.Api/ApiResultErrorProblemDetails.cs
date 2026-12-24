@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Api.Resources;
 using Headless.Primitives;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -15,16 +16,18 @@ namespace Headless.Api;
 /// <remarks>
 /// <para>
 /// <see cref="NotFoundError"/> 404, <see cref="ValidationError"/> 422, <see cref="ForbiddenError"/> 403,
-/// <see cref="UnauthorizedError"/> 401, an <see cref="AggregateError"/> of only validation errors 422, any other
-/// <see cref="AggregateError"/> 409, <see cref="ConflictError"/> 409, an error the application mapped through
+/// <see cref="UnauthorizedError"/> 401, <see cref="PreconditionFailedError"/> 412, <see cref="TooManyRequestsError"/>
+/// 429, <see cref="ServiceUnavailableError"/> 503, an <see cref="AggregateError"/> of only validation errors 422, any
+/// other <see cref="AggregateError"/> 409, <see cref="ConflictError"/> 409, an error the application mapped through
 /// <see cref="HeadlessProblemDetailsOptions.MapError{TError}"/> its mapped status, and every other error 409. The
 /// status is the returned <see cref="ProblemDetails.Status"/>.
 /// </para>
 /// <para>
 /// The per-kind builders (<see cref="NotFound"/>, <see cref="Unauthorized"/>, <see cref="Forbidden"/>,
-/// <see cref="Conflict"/>, <see cref="Validation"/>, <see cref="Mapped"/>) are also what the exception handler calls
-/// for the exception of the same kind, so a returned error and a thrown exception that mean the same failure write
-/// the same body.
+/// <see cref="Conflict"/>, <see cref="PreconditionFailed"/>, <see cref="Validation"/>, <see cref="TooManyRequests"/>,
+/// <see cref="ServiceUnavailable"/>, <see cref="Mapped"/>) are also what the exception handler calls for the exception
+/// of the same kind, so a returned error and a thrown exception that mean the same failure write the same body and
+/// response headers.
 /// </para>
 /// </remarks>
 internal static class ApiResultErrorProblemDetails
@@ -35,25 +38,72 @@ internal static class ApiResultErrorProblemDetails
         HeadlessProblemDetailsOptions? mappings
     )
     {
-        return error switch
+        return Create(error, creator, mappings, out _, out _);
+    }
+
+    public static ProblemDetails Create(
+        ApiResultError error,
+        IProblemDetailsCreator creator,
+        HeadlessProblemDetailsOptions? mappings,
+        out int? retryAfterSeconds,
+        out bool noStore
+    )
+    {
+        retryAfterSeconds = null;
+        noStore = false;
+
+        switch (error)
         {
-            NotFoundError => NotFound(creator),
-            ValidationError e => Validation(creator, e.Errors),
-            ForbiddenError e => Forbidden(creator, e.Error),
-            UnauthorizedError e => Unauthorized(creator, e.Error),
-            AggregateError e when e.TryGetValidationErrors(out var validationErrors) => Validation(
-                creator,
-                validationErrors
-            ),
-            AggregateError e => Conflict(creator, e.ToErrorDescriptors()),
-            ConflictError e => Conflict(creator, e.Errors),
-            _ when mappings?.TryGetStatusCode(error, out var statusCode) == true => Mapped(
-                creator,
-                statusCode,
-                error.ToErrorDescriptor()
-            ),
-            _ => Conflict(creator, [error.ToErrorDescriptor()]),
-        };
+            case NotFoundError:
+                return NotFound(creator);
+            case ValidationError e:
+                return Validation(creator, e.Errors);
+            case ForbiddenError e:
+                return Forbidden(creator, e.Error);
+            case UnauthorizedError e:
+                return Unauthorized(creator, e.Error);
+            case PreconditionFailedError e:
+                return PreconditionFailed(creator, e.Error);
+            case TooManyRequestsError e:
+                retryAfterSeconds = RetryAfterSeconds.From(e.RetryAfter);
+                return TooManyRequests(creator, retryAfterSeconds.Value, e.Error, e.Limit, e.WindowSeconds);
+            case ServiceUnavailableError e:
+                noStore = true;
+                retryAfterSeconds = e.RetryAfter is { } delay ? RetryAfterSeconds.From(delay) : null;
+                return ServiceUnavailable(creator, retryAfterSeconds, e.Error);
+            case AggregateError e when e.TryGetValidationErrors(out var validationErrors):
+                return Validation(creator, validationErrors);
+            case AggregateError e:
+                return Conflict(creator, e.ToErrorDescriptors());
+            case ConflictError e:
+                return Conflict(creator, e.Errors);
+            default:
+                if (mappings?.TryGetStatusCode(error, out var statusCode) == true)
+                {
+                    return Mapped(creator, statusCode, error.ToErrorDescriptor());
+                }
+
+                return Conflict(creator, [error.ToErrorDescriptor()]);
+        }
+    }
+
+    /// <summary>Applies the response headers (<c>Retry-After</c>, <c>Cache-Control: no-store</c>) a problem requires.</summary>
+    public static void ApplyResponseHeaders(HttpResponse? response, int? retryAfterSeconds, bool noStore)
+    {
+        if (response?.HasStarted != false)
+        {
+            return;
+        }
+
+        if (retryAfterSeconds is { } seconds)
+        {
+            response.Headers.RetryAfter = seconds.ToString(CultureInfo.InvariantCulture);
+        }
+
+        if (noStore)
+        {
+            response.Headers.CacheControl = "no-store";
+        }
     }
 
     /// <summary>The application's mappings registered in <paramref name="services"/>, if any.</summary>
@@ -65,11 +115,31 @@ internal static class ApiResultErrorProblemDetails
 
     /// <summary>The 401 body; a carried reason becomes the <c>detail</c>.</summary>
     public static ProblemDetails Unauthorized(IProblemDetailsCreator creator, ErrorDescriptor? error) =>
-        _UseErrorAsDetail(creator.Unauthorized(error: error));
+        creator.Unauthorized(error: error);
 
     /// <summary>The 403 body; the reason becomes the <c>detail</c>.</summary>
     public static ProblemDetails Forbidden(IProblemDetailsCreator creator, ErrorDescriptor error) =>
-        _UseErrorAsDetail(creator.Forbidden(error: error));
+        creator.Forbidden(error: error);
+
+    /// <summary>The 412 body; defaults to <c>g:precondition_failed</c> when no descriptor was supplied.</summary>
+    public static ProblemDetails PreconditionFailed(IProblemDetailsCreator creator, ErrorDescriptor? error = null) =>
+        creator.PreconditionFailed(error: error ?? GeneralErrors.PreconditionFailed());
+
+    /// <summary>The 429 body with <c>retryAfter</c> and optional descriptor/quota metadata.</summary>
+    public static ProblemDetails TooManyRequests(
+        IProblemDetailsCreator creator,
+        int retryAfterSeconds,
+        ErrorDescriptor? error = null,
+        int? limit = null,
+        int? windowSeconds = null
+    ) => creator.TooManyRequests(retryAfterSeconds, error: error, limit: limit, windowSeconds: windowSeconds);
+
+    /// <summary>The 503 body with optional <c>retryAfter</c> and descriptor.</summary>
+    public static ProblemDetails ServiceUnavailable(
+        IProblemDetailsCreator creator,
+        int? retryAfterSeconds = null,
+        ErrorDescriptor? error = null
+    ) => creator.ServiceUnavailable(retryAfterSeconds: retryAfterSeconds, error: error);
 
     /// <summary>
     /// The body of a failure the application mapped to <paramref name="statusCode"/>: the standard fields, plus the
@@ -86,7 +156,7 @@ internal static class ApiResultErrorProblemDetails
 
         creator.Normalize(problemDetails);
 
-        return _UseErrorAsDetail(problemDetails);
+        return problemDetails;
     }
 
     /// <summary>The 409 body listing every conflicting condition.</summary>
@@ -102,8 +172,9 @@ internal static class ApiResultErrorProblemDetails
     ) => creator.UnprocessableEntity(errors);
 
     /// <summary>
-    /// The status <see cref="Create"/> gives <paramref name="error"/>, known without building the body, so a result
-    /// can report its status before a request supplies the <see cref="IProblemDetailsCreator"/>.
+    /// The status <see cref="Create(ApiResultError, IProblemDetailsCreator, HeadlessProblemDetailsOptions?)"/> gives
+    /// <paramref name="error"/>, known without building the body, so a result can report its status before a request
+    /// supplies the <see cref="IProblemDetailsCreator"/>.
     /// </summary>
     /// <returns>
     /// The status, or <see langword="null"/> for an error the framework does not know when
@@ -118,24 +189,14 @@ internal static class ApiResultErrorProblemDetails
             ValidationError => StatusCodes.Status422UnprocessableEntity,
             ForbiddenError => StatusCodes.Status403Forbidden,
             UnauthorizedError => StatusCodes.Status401Unauthorized,
+            PreconditionFailedError => StatusCodes.Status412PreconditionFailed,
+            TooManyRequestsError => StatusCodes.Status429TooManyRequests,
+            ServiceUnavailableError => StatusCodes.Status503ServiceUnavailable,
             AggregateError e when e.TryGetValidationErrors(out _) => StatusCodes.Status422UnprocessableEntity,
             AggregateError or ConflictError => StatusCodes.Status409Conflict,
             _ when mappings is null => null,
             _ when mappings.TryGetStatusCode(error, out var statusCode) => statusCode,
             _ => StatusCodes.Status409Conflict,
         };
-    }
-
-    // A denial that names its reason should say it in `detail`, the field clients show, instead of the generic
-    // "forbidden" text. The descriptor is read back from the extension after Normalize so the detail carries the
-    // localized description, not the one the handler wrote.
-    private static ProblemDetails _UseErrorAsDetail(ProblemDetails problemDetails)
-    {
-        if (problemDetails.Extensions.TryGetValue("error", out var value) && value is ErrorDescriptor descriptor)
-        {
-            problemDetails.Detail = descriptor.Description;
-        }
-
-        return problemDetails;
     }
 }

@@ -6,9 +6,12 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Api.ServiceDefaults" />
+    <InternalsVisibleTo Include="Headless.Cloudflare.AspNetCore" />
     <InternalsVisibleTo Include="Headless.Api.Mvc" />
     <InternalsVisibleTo Include="Headless.Idempotency.ResponseReplay" />
     <InternalsVisibleTo Include="Headless.Api.MinimalApi" />
+    <!-- The document resolves an endpoint's If-Match requirement through the same rule the runtime filters use. -->
+    <InternalsVisibleTo Include="Headless.OpenApi" />
     <InternalsVisibleTo Include="Headless.Api.Composition.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.Api.Tests.Integration" />
     <InternalsVisibleTo Include="Headless.Api.Mvc.Tests.Unit" />
@@ -17,8 +20,6 @@
   </ItemGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
-    <PackageReference Include="Asp.Versioning.Abstractions" />
-    <PackageReference Include="Asp.Versioning.Http" />
     <PackageReference Include="Microsoft.AspNetCore.MiddlewareAnalysis" />
     <!-- Supplies the extended LoggerMessage generator, which accepts the _PascalCase private logging methods the built-in generator rejects (SYSLIB1001). -->
     <PackageReference Include="Microsoft.Extensions.Telemetry.Abstractions" />
@@ -34,8 +35,5 @@
     <ProjectReference Include="..\Headless.FluentValidation\Headless.FluentValidation.csproj" />
     <ProjectReference Include="..\Headless.Hosting\Headless.Hosting.csproj" />
     <ProjectReference Include="..\Headless.Logging.Redaction\Headless.Logging.Redaction.csproj" />
-  </ItemGroup>
-  <ItemGroup Label="Resources">
-    <EmbeddedResource Update="Resources\Messages.resx" />
   </ItemGroup>
 </Project>

@@ -68,6 +68,28 @@ internal static class ConsumerValidator
         }
     }
 
+    /// <summary>Checks that the class consumes either one message or one batch per call, never both.</summary>
+    /// <remarks>
+    /// Concurrency, the circuit breaker, and the rate limiter apply to a consumer identity as a whole, so an identity
+    /// that ran single messages and batches would give each of those settings two meanings. Several batch contracts on
+    /// one class stay allowed: they share one meaning of a call.
+    /// </remarks>
+    public static void ValidateConsumeShape(
+        bool consumesMessages,
+        bool consumesBatches,
+        string className,
+        Location attributeLocation,
+        ICollection<DiagnosticInfo> diagnostics
+    )
+    {
+        if (consumesMessages && consumesBatches)
+        {
+            diagnostics.Add(
+                DiagnosticInfo.Create(DiagnosticDescriptors.MixedConsumeAndConsumeBatch, attributeLocation, className)
+            );
+        }
+    }
+
     /// <summary>
     /// Checks that the generated factory <c>static () =&gt; new T()</c> compiles and yields a failure policy: the type
     /// derives from <c>FailurePolicy</c>, is concrete and closed, is visible to generated code, and has a public

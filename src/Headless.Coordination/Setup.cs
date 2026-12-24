@@ -2,12 +2,16 @@
 
 using System.ComponentModel;
 using Headless.Checks;
+using Headless.ConfigurationSchema;
 using Headless.Context;
+using Headless.Coordination;
 using Headless.Hosting;
 using Headless.Serializer;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+
+[assembly: ConfigurationSchema(CoordinationOptions.SectionPath, typeof(CoordinationOptions))]
 
 namespace Headless.Coordination;
 
@@ -142,6 +146,9 @@ public static class SetupCoordinationCore
             );
 
             services.TryAddSingleton(TimeProvider.System);
+            // The fence and beat pacing race the store's own dead deadline, so they keep real time even under a
+            // registered fake app clock.
+            services.TryAddKeyedSingleton(CoordinationRealTimeClock.ServiceKey, TimeProvider.System);
             services.AddHeadlessGuidGenerator();
             services.AddHeadlessHostIdentity();
             services.TryAddSingleton<INodeIdProvider, DefaultNodeIdProvider>();
@@ -151,14 +158,18 @@ public static class SetupCoordinationCore
             );
             services.TryAddSingleton<IMembershipEventLog>(static sp => sp.GetRequiredService<MembershipEventSource>());
 
+            services.TryAddSingleton(static sp => new ClusterDutyRegistry(sp.GetRequiredService<TimeProvider>()));
+
             services.TryAddSingleton<MembershipService>(sp => new MembershipService(
                 storeFactory(sp),
                 sp.GetRequiredService<INodeIdProvider>(),
                 sp.GetRequiredService<CoordinationOptions>(),
                 sp.GetRequiredService<MembershipEventSource>(),
                 sp.GetRequiredService<TimeProvider>(),
+                sp.GetRequiredKeyedService<TimeProvider>(CoordinationRealTimeClock.ServiceKey),
                 sp.GetService<IHostApplicationLifetime>(),
-                sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<MembershipService>>()
+                sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<MembershipService>>(),
+                sp.GetRequiredService<ClusterDutyRegistry>()
             ));
 
             // AddSingleton (not TryAdd) so this real membership wins by last-registration even when a consumer
@@ -167,24 +178,37 @@ public static class SetupCoordinationCore
             // therefore be registered AFTER AddHeadlessCoordination to take effect.
             services.AddSingleton<INodeMembership>(static sp => sp.GetRequiredService<MembershipService>());
 
+            // AddSingleton for the same reason: it replaces the LocalClusterDutyElection fallback that Jobs and
+            // Messaging register. The heartbeat is looked up on first resolve because the setup builder adds it after
+            // this core.
+            services.AddSingleton<IClusterDutyElection>(static sp => new MembershipClusterDutyElection(
+                sp.GetRequiredService<ClusterDutyRegistry>(),
+                sp.GetRequiredService<MembershipService>(),
+                sp.GetRequiredService<CoordinationOptions>(),
+                sp.GetRequiredService<TimeProvider>(),
+                heartbeatEnabled: sp.GetService<IMembershipHeartbeat>() is not null,
+                sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<MembershipClusterDutyElection>>()
+            ));
+
             return services;
         }
 
         private IServiceCollection _AddMembershipHeartbeat()
         {
-            // The registration back-off and the bounded leave on stop ride out a store failure, so they wait real
-            // time: a test host that registers a FakeTimeProvider and never advances it must still register and stop.
-            // Beat cadence and the self-fence (owned by MembershipService) stay on the registered clock, which tests
-            // advance to drive liveness.
+            // Every wait here runs on the same real-time clock as the self-fence, so beats keep pace with the deadline
+            // they renew, and a test host that freezes its app clock still beats, registers, and stops.
             services.TryAddSingleton(static sp => new MembershipHeartbeatBackgroundService(
                 sp.GetRequiredService<MembershipService>(),
                 sp.GetRequiredService<MembershipEventSource>(),
                 sp.GetRequiredService<CoordinationOptions>(),
-                sp.GetRequiredService<TimeProvider>(),
-                TimeProvider.System,
+                sp.GetRequiredKeyedService<TimeProvider>(CoordinationRealTimeClock.ServiceKey),
                 [.. sp.GetServices<INodeDrainParticipant>()],
                 sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<MembershipHeartbeatBackgroundService>>()
             ));
+
+            services.TryAddSingleton<IMembershipHeartbeat>(static sp =>
+                sp.GetRequiredService<MembershipHeartbeatBackgroundService>()
+            );
 
             services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IHostedService, MembershipHeartbeatBackgroundService>(static sp =>

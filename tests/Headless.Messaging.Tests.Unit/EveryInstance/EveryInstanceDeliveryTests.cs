@@ -8,9 +8,11 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using Tests.Helpers;
 
 namespace Tests.EveryInstance;
@@ -33,7 +35,7 @@ public sealed class EveryInstanceDeliveryTests : TestBase
                 services.ConfigureMessaging(m =>
                 {
                     m.AddModule<PriceCacheModule>();
-                    m.Message<StockChanged>("tests.stock-changed");
+                    m.Message<StockChanged>("tests.stock-changed", MessageLanes.Bus);
                 }),
             configureMessaging: setup =>
             {
@@ -73,14 +75,11 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         // given
         var factory = new RecordingFactory();
         var storage = new StorageCallLog();
-        await using var provider = _BuildHost(
-            factory,
-            configure: services =>
-            {
-                services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>());
-                _Decorate<IDataStorage>(services, inner => StorageRecorder.Wrap(inner, storage));
-            }
-        );
+        await using var provider = _BuildHost(factory, configure: services =>
+        {
+            services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>());
+            _Decorate<IDataStorage>(services, inner => StorageRecorder.Wrap(inner, storage));
+        });
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         var probe = provider.GetRequiredService<EveryInstanceProbe>();
 
@@ -88,12 +87,20 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         await provider
             .GetRequiredService<IBus>()
             .PublishAsync(new PriceChanged("sku-1"), cancellationToken: AbortToken);
-        await _WaitUntilAsync(() => probe.Consumed.Count == 1);
+        await Eventually.UntilAsync(
+            () => probe.Consumed.Count == 1,
+            TimeSpan.FromSeconds(10),
+            cancellationToken: AbortToken
+        );
 
         // then
         probe.Consumed.Should().Equal("sku-1");
         storage.ReceivedWrites.Should().BeEmpty("an every-instance delivery keeps no inbox or received row");
-        await _WaitUntilAsync(() => factory.Commits(PriceCache.Identity) == 1);
+        await Eventually.UntilAsync(
+            () => factory.Commits(PriceCache.Identity) == 1,
+            TimeSpan.FromSeconds(10),
+            cancellationToken: AbortToken
+        );
         factory.Rejects(PriceCache.Identity).Should().Be(0);
     }
 
@@ -105,14 +112,11 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         var storage = new StorageCallLog();
         var outcomes = new ConcurrentBag<string>();
         using var listener = _ListenToEveryInstanceOutcomes(PriceCache.Identity, outcomes);
-        await using var provider = _BuildHost(
-            factory,
-            configure: services =>
-            {
-                services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>());
-                _Decorate<IDataStorage>(services, inner => StorageRecorder.Wrap(inner, storage));
-            }
-        );
+        await using var provider = _BuildHost(factory, configure: services =>
+        {
+            services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>());
+            _Decorate<IDataStorage>(services, inner => StorageRecorder.Wrap(inner, storage));
+        });
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         var probe = provider.GetRequiredService<EveryInstanceProbe>();
         var bus = provider.GetRequiredService<IBus>();
@@ -120,8 +124,10 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         // when
         await bus.PublishAsync(new PriceChanged(PriceCache.FailingSku), cancellationToken: AbortToken);
         await bus.PublishAsync(new PriceChanged("sku-2"), cancellationToken: AbortToken);
-        await _WaitUntilAsync(() =>
-            probe.Consumed.Contains("sku-2", StringComparer.Ordinal) && factory.Commits(PriceCache.Identity) == 2
+        await Eventually.UntilAsync(
+            () => probe.Consumed.Contains("sku-2", StringComparer.Ordinal) && factory.Commits(PriceCache.Identity) == 2,
+            TimeSpan.FromSeconds(10),
+            cancellationToken: AbortToken
         );
 
         // then
@@ -141,9 +147,8 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         var factory = new RecordingFactory();
         var outcomes = new ConcurrentBag<string>();
         using var listener = _ListenToEveryInstanceOutcomes(PriceCache.Identity, outcomes);
-        await using var provider = _BuildHost(
-            factory,
-            configure: services => services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>())
+        await using var provider = _BuildHost(factory, configure: services =>
+            services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>())
         );
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         var probe = provider.GetRequiredService<EveryInstanceProbe>();
@@ -175,25 +180,20 @@ public sealed class EveryInstanceDeliveryTests : TestBase
     public async Task should_commit_without_consuming_when_every_instance_delivery_deadline_passed()
     {
         // given
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         var factory = new RecordingFactory();
         var outcomes = new ConcurrentBag<string>();
         using var listener = _ListenToEveryInstanceOutcomes(PriceCache.Identity, outcomes);
-        await using var provider = _BuildHost(
-            factory,
-            configure: services => services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>())
+        await using var provider = _BuildHost(factory, configure: services =>
+            services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>()).AddSingleton<TimeProvider>(clock)
         );
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         var probe = provider.GetRequiredService<EveryInstanceProbe>();
-        var message = new TransportMessage(
-            new Dictionary<string, string?>(StringComparer.Ordinal)
-            {
-                [Headers.MessageId] = "expired-1",
-                [Headers.MessageName] = probe.Established[0].MessageNames[0],
-                [Headers.DeliverBy] = DateTimeOffset
-                    .UtcNow.AddSeconds(-1)
-                    .ToString("O", System.Globalization.CultureInfo.InvariantCulture),
-            },
-            "{\"Sku\":\"sku-1\"}"u8.ToArray()
+        var message = _PriceMessage(
+            "expired-1",
+            probe.Established[0].MessageNames[0],
+            "sku-1",
+            clock.GetUtcNow().AddSeconds(-1)
         );
 
         // when
@@ -209,25 +209,24 @@ public sealed class EveryInstanceDeliveryTests : TestBase
     [Fact]
     public async Task should_drop_an_every_instance_delivery_whose_deadline_passes_while_it_waits_for_a_rate_limit()
     {
-        // given — one permit per three-second window, spent by the first delivery, so the second waits out the window
-        // and its one-second deadline with it
+        // given — one permit per 250ms window, spent by the first delivery; the second passes receive under the fake
+        // app clock, blocks on the rate limiter, and expires once the clock advances before the window renews
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         var factory = new RecordingFactory();
         var outcomes = new ConcurrentBag<string>();
-        var logs = new List<(LogLevel Level, EventId EventId, string Message)>();
+        using var logs = new RecordingLoggerProvider();
         using var listener = _ListenToEveryInstanceOutcomes(PriceCache.Identity, outcomes);
-        await using var provider = _BuildHost(
-            factory,
-            configure: services =>
-                services
-                    .ConfigureMessaging(m =>
-                    {
-                        m.AddModule<PriceCacheModule>();
-                        m.Tune(
-                            PriceCache.Identity,
-                            c => c.RateLimit(ConsumerRateLimit.FixedWindow(1, TimeSpan.FromSeconds(3)))
-                        );
-                    })
-                    .AddSingleton<ILoggerProvider>(new CapturingLoggerProvider(logs))
+        await using var provider = _BuildHost(factory, configure: services =>
+            services
+                .ConfigureMessaging(m =>
+                {
+                    m.AddModule<PriceCacheModule>();
+                    m.Tune(PriceCache.Identity, c =>
+                        c.RateLimit(ConsumerRateLimit.FixedWindow(1, TimeSpan.FromMilliseconds(250)))
+                    );
+                })
+                .AddSingleton<TimeProvider>(clock)
+                .AddSingleton<ILoggerProvider>(logs)
         );
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         var probe = provider.GetRequiredService<EveryInstanceProbe>();
@@ -239,38 +238,48 @@ public sealed class EveryInstanceDeliveryTests : TestBase
             _PriceMessage("live-1", messageName, "sku-1", deliverBy: null),
             RecordingClient.OutOfBandSender
         );
-        await client.DeliverAsync(
-            _PriceMessage("throttled-1", messageName, "sku-2", DateTimeOffset.UtcNow.AddSeconds(1)),
+        var throttled = client.DeliverAsync(
+            _PriceMessage("throttled-1", messageName, "sku-2", clock.GetUtcNow().AddSeconds(1)),
             RecordingClient.OutOfBandSender
         );
+        clock.Advance(TimeSpan.FromSeconds(2));
+        await throttled;
 
         // then — accepted on receive, dropped after the wait, never consumed
         probe.Consumed.Should().Equal("sku-1");
         factory.Commits(PriceCache.Identity).Should().Be(2);
         outcomes.Should().BeEquivalentTo(["succeeded", "dropped"]);
-        lock (logs)
-        {
-            logs.Should().Contain(x => x.EventId.Id == 4132).And.NotContain(x => x.EventId.Id == 4126);
-        }
+        logs.Entries.Should().Contain(x => x.EventId.Id == 4132).And.NotContain(x => x.EventId.Id == 4126);
     }
 
     [Fact]
     public async Task should_finish_startup_when_a_subscription_hook_never_returns()
     {
         // given
+        var backoffClock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         var factory = new RecordingFactory();
         await using var provider = _BuildHost(
             factory,
-            configure: services => services.ConfigureMessaging(m => m.AddModule<StalledPriceCacheModule>()),
+            configure: services =>
+                services
+                    .ConfigureMessaging(m => m.AddModule<StalledPriceCacheModule>())
+                    .AddKeyedSingleton<TimeProvider>(MessagingOptions.BackoffClockServiceKey, backoffClock),
             configureMessaging: setup => setup.Options.SubscriptionEstablishedTimeout = TimeSpan.FromMilliseconds(200)
         );
+        var probe = provider.GetRequiredService<EveryInstanceProbe>();
 
         // when
         var bootstrap = provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+        await Eventually.UntilAsync(
+            () => probe.Established.Count == 1,
+            TimeSpan.FromSeconds(10),
+            cancellationToken: AbortToken
+        );
+        backoffClock.Advance(TimeSpan.FromMilliseconds(200));
 
         // then
         await bootstrap.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
-        provider.GetRequiredService<EveryInstanceProbe>().Established.Should().ContainSingle();
+        probe.Established.Should().ContainSingle();
     }
 
     [Fact]
@@ -278,9 +287,8 @@ public sealed class EveryInstanceDeliveryTests : TestBase
     {
         // given
         var factory = new RecordingFactory();
-        await using var provider = _BuildHost(
-            factory,
-            configure: services => services.ConfigureMessaging(m => m.AddModule<AttachingPriceCacheModule>())
+        await using var provider = _BuildHost(factory, configure: services =>
+            services.ConfigureMessaging(m => m.AddModule<AttachingPriceCacheModule>())
         );
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         var probe = provider.GetRequiredService<EveryInstanceProbe>();
@@ -295,8 +303,12 @@ public sealed class EveryInstanceDeliveryTests : TestBase
             .WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
 
         // then: the attachment starts its own client, and the subscription whose hook made it is not rebuilt again
-        await _WaitUntilAsync(() =>
-            registry.GetDescriptors() is [var attached] && factory.SubscribedClients(attached.SubscriptionName) == 1
+        await Eventually.UntilAsync(
+            () =>
+                registry.GetDescriptors() is [var attached]
+                && factory.SubscribedClients(attached.SubscriptionName) == 1,
+            TimeSpan.FromSeconds(10),
+            cancellationToken: AbortToken
         );
         probe.Established.Select(x => x.Generation).Should().Equal(1, 2);
     }
@@ -306,9 +318,8 @@ public sealed class EveryInstanceDeliveryTests : TestBase
     {
         // given
         var factory = new RecordingFactory();
-        await using var provider = _BuildHost(
-            factory,
-            configure: services => services.ConfigureMessaging(m => m.AddModule<AttachingPriceCacheModule>())
+        await using var provider = _BuildHost(factory, configure: services =>
+            services.ConfigureMessaging(m => m.AddModule<AttachingPriceCacheModule>())
         );
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         var probe = provider.GetRequiredService<EveryInstanceProbe>();
@@ -332,14 +343,17 @@ public sealed class EveryInstanceDeliveryTests : TestBase
             .WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
 
         // then: the hook's own subscription attaches once the first one releases the lock
-        await _WaitUntilAsync(() =>
-            registry.GetDescriptors().Count == 2
-            && registry
-                .GetDescriptors()
-                .Any(x =>
-                    string.Equals(x.HandlerId, "tests.hook-attached", StringComparison.Ordinal)
-                    && factory.SubscribedClients(x.SubscriptionName) == 1
-                )
+        await Eventually.UntilAsync(
+            () =>
+                registry.GetDescriptors().Count == 2
+                && registry
+                    .GetDescriptors()
+                    .Any(x =>
+                        string.Equals(x.HandlerId, "tests.hook-attached", StringComparison.Ordinal)
+                        && factory.SubscribedClients(x.SubscriptionName) == 1
+                    ),
+            TimeSpan.FromSeconds(10),
+            cancellationToken: AbortToken
         );
         probe.Established.Select(x => x.Generation).Should().Equal(1, 2);
     }
@@ -349,10 +363,8 @@ public sealed class EveryInstanceDeliveryTests : TestBase
     {
         // given: the hand-written declaration carries no hook and registers before the generated-style one
         var factory = new RecordingFactory();
-        await using var provider = _BuildHost(
-            factory,
-            configure: services =>
-                services.ConfigureMessaging(m => m.AddModule<HooklessPriceCacheModule>().AddModule<PriceCacheModule>())
+        await using var provider = _BuildHost(factory, configure: services =>
+            services.ConfigureMessaging(m => m.AddModule<HooklessPriceCacheModule>().AddModule<PriceCacheModule>())
         );
 
         // when
@@ -367,9 +379,8 @@ public sealed class EveryInstanceDeliveryTests : TestBase
     {
         // given
         var factory = new RecordingFactory();
-        await using var provider = _BuildHost(
-            factory,
-            configure: services => services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>())
+        await using var provider = _BuildHost(factory, configure: services =>
+            services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>())
         );
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         var probe = provider.GetRequiredService<EveryInstanceProbe>();
@@ -402,9 +413,8 @@ public sealed class EveryInstanceDeliveryTests : TestBase
     {
         // given
         var factory = new RecordingFactory();
-        await using var provider = _BuildHost(
-            factory,
-            configure: services => services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>())
+        await using var provider = _BuildHost(factory, configure: services =>
+            services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>())
         );
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         var probe = provider.GetRequiredService<EveryInstanceProbe>();
@@ -439,9 +449,8 @@ public sealed class EveryInstanceDeliveryTests : TestBase
     {
         // given
         var factory = new RecordingFactory();
-        await using var provider = _BuildHost(
-            factory,
-            configure: services => services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>())
+        await using var provider = _BuildHost(factory, configure: services =>
+            services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>())
         );
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         var probe = provider.GetRequiredService<EveryInstanceProbe>();
@@ -467,14 +476,11 @@ public sealed class EveryInstanceDeliveryTests : TestBase
     {
         // given
         var factory = new RecordingFactory();
-        await using var provider = _BuildHost(
-            factory,
-            configure: services =>
-            {
-                services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>());
-                _DeclareTransportWithoutEveryInstance(services);
-            }
-        );
+        await using var provider = _BuildHost(factory, configure: services =>
+        {
+            services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>());
+            _DeclareTransportWithoutEveryInstance(services);
+        });
 
         // when
         var act = () => provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
@@ -547,9 +553,8 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         // given
         var factory = new RecordingFactory();
         var storage = new StorageCallLog();
-        await using var provider = _BuildHost(
-            factory,
-            configure: services => _Decorate<IDataStorage>(services, inner => StorageRecorder.Wrap(inner, storage))
+        await using var provider = _BuildHost(factory, configure: services =>
+            _Decorate<IDataStorage>(services, inner => StorageRecorder.Wrap(inner, storage))
         );
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         var received = new ConcurrentQueue<string>();
@@ -569,7 +574,7 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         await provider
             .GetRequiredService<IBus>()
             .PublishAsync(new PriceChanged("sku-9"), cancellationToken: AbortToken);
-        await _WaitUntilAsync(() => received.Count == 1);
+        await Eventually.UntilAsync(() => received.Count == 1, TimeSpan.FromSeconds(10), cancellationToken: AbortToken);
 
         // then
         received.Should().Equal("sku-9");
@@ -585,9 +590,8 @@ public sealed class EveryInstanceDeliveryTests : TestBase
     {
         // given
         var factory = new RecordingFactory();
-        await using var provider = _BuildHost(
-            factory,
-            configure: services => services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>())
+        await using var provider = _BuildHost(factory, configure: services =>
+            services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>())
         );
         var probe = provider.GetRequiredService<EveryInstanceProbe>();
 
@@ -608,7 +612,11 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         await provider.GetRequiredService<IConsumerRegister>().ReStartAsync(force: true, AbortToken);
 
         // then
-        await _WaitUntilAsync(() => probe.Established.Count == 2);
+        await Eventually.UntilAsync(
+            () => probe.Established.Count == 2,
+            TimeSpan.FromSeconds(10),
+            cancellationToken: AbortToken
+        );
         probe.Established[1].IsReconnect.Should().BeTrue();
         probe.Established[1].Generation.Should().Be(2);
 
@@ -626,9 +634,8 @@ public sealed class EveryInstanceDeliveryTests : TestBase
     {
         // given
         var factory = new RecordingFactory();
-        await using var provider = _BuildHost(
-            factory,
-            configure: services => services.ConfigureMessaging(m => m.AddModule<CompetingPriceCacheModule>())
+        await using var provider = _BuildHost(factory, configure: services =>
+            services.ConfigureMessaging(m => m.AddModule<CompetingPriceCacheModule>())
         );
 
         // when
@@ -782,16 +789,6 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         );
         listener.Start();
         return listener;
-    }
-
-    private static async Task _WaitUntilAsync(Func<bool> condition)
-    {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(10));
-        while (!condition())
-        {
-            await Task.Delay(20, timeout.Token);
-        }
     }
 
     /// <summary>Records every consumer client request and wraps each client so a test can count settlements.</summary>

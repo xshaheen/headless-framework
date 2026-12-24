@@ -103,6 +103,10 @@ internal sealed class KafkaProducerProvider : IKafkaProducerProvider, IDisposabl
             config.EnableIdempotence = true;
         }
 
+        // librdkafka's producer asks the broker to create a topic it does not know, so the first publish to a missing
+        // topic would create it with the broker's defaults: resources provision owns topics. An explicit MainConfig
+        // value stays.
+        config.AllowAutoCreateTopics ??= false;
         config.MessageTimeoutMs ??= _DefaultMessageTimeoutMs;
         config.RequestTimeoutMs ??= 3000;
 

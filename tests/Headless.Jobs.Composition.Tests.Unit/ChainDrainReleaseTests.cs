@@ -21,6 +21,7 @@ namespace Tests;
 /// </summary>
 public sealed class ChainDrainReleaseTests : TestBase
 {
+    private static readonly DateTime _ScheduledAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
     private const string _RootFunction = "chain.drain.root";
     private const string _ChildFunction = "chain.drain.child";
 
@@ -43,7 +44,7 @@ public sealed class ChainDrainReleaseTests : TestBase
         {
             Id = Guid.NewGuid(),
             Function = _RootFunction,
-            ExecutionTime = DateTime.UtcNow,
+            ExecutionTime = _ScheduledAt,
             Retries = 3,
             RetryCount = 1,
             RetryIntervals = [0],
@@ -173,7 +174,7 @@ public sealed class ChainDrainReleaseTests : TestBase
             FunctionName = row.Function,
             ContractVersion = row.ContractVersion,
             Type = JobType.TimeJob,
-            ExecutionTime = row.ExecutionTime ?? DateTime.UtcNow,
+            ExecutionTime = row.ExecutionTime ?? _ScheduledAt,
             Status = row.Status,
             RunCondition = runCondition,
             RetryCount = row.RetryCount,
@@ -193,6 +194,11 @@ public sealed class ChainDrainReleaseTests : TestBase
         public string DisplayOwner => owner;
 
         public CancellationToken MembershipLostToken => CancellationToken.None;
+
+        public CancellationToken GetMembershipLostToken(string? claimOwner) => MembershipLostToken;
+
+        public ValueTask<bool> WaitForMembershipAsync(CancellationToken cancellationToken) =>
+            ValueTask.FromResult(false);
 
         public bool TryGetStampOwner([NotNullWhen(true)] out string? stampOwner)
         {

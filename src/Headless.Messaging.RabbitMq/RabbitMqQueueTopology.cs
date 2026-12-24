@@ -105,10 +105,8 @@ internal static class RabbitMqQueueTopology
     /// <exception cref="ResourceProvisioningException">The exchange does not exist.</exception>
     public static Task RequireExchangeAsync(IChannel channel, string exchange, CancellationToken cancellationToken)
     {
-        return RequireAsync(
-            "exchange",
-            exchange,
-            () => channel.ExchangeDeclarePassiveAsync(exchange, cancellationToken)
+        return RequireAsync("exchange", exchange, () =>
+            channel.ExchangeDeclarePassiveAsync(exchange, cancellationToken)
         );
     }
 
@@ -187,16 +185,12 @@ internal static class RabbitMqQueueTopology
     /// <exception cref="ResourceProvisioningException">The broker reports the object does not exist.</exception>
     public static Task RequireAsync(string kind, string name, Func<Task> call)
     {
-        return RequireAsync(
-            kind,
-            name,
-            async () =>
-            {
-                await call().ConfigureAwait(false);
+        return RequireAsync(kind, name, async () =>
+        {
+            await call().ConfigureAwait(false);
 
-                return true;
-            }
-        );
+            return true;
+        });
     }
 
     /// <inheritdoc cref="RequireAsync(string, string, Func{Task})" />

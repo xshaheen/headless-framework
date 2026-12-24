@@ -305,9 +305,8 @@ internal sealed class NatsMessageConfig<TMessage>(
         if (subjectShardSelector is not null)
         {
             contributions.Add(
-                new ProviderHeaderContribution(
-                    NatsMessagingHeaders.SubjectShard,
-                    message => NatsSubjectShard.Validate(subjectShardSelector((TMessage)message))
+                new ProviderHeaderContribution(NatsMessagingHeaders.SubjectShard, message =>
+                    NatsSubjectShard.Validate(subjectShardSelector((TMessage)message))
                 )
             );
         }
@@ -315,9 +314,8 @@ internal sealed class NatsMessageConfig<TMessage>(
         if (externalSubject is not null)
         {
             contributions.Add(
-                new ProviderHeaderContribution(
-                    NatsMessagingHeaders.ExternalSubject,
-                    message => externalSubject.PublishSubject((TMessage)message)
+                new ProviderHeaderContribution(NatsMessagingHeaders.ExternalSubject, message =>
+                    externalSubject.PublishSubject((TMessage)message)
                 )
             );
         }

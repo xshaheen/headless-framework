@@ -31,6 +31,9 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
 ) : ISettingValueRecordRepository, ISettingValueRepositoryForStore
     where TContext : DbContext
 {
+    private const string _ReplayPreventedReason =
+        "A setting write joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (BeginAsync or RunAsync) to keep the save replayable.";
+
     private const string _VersionConflictMessage = "The setting values changed after the version was read.";
 
     private const string _Owner = "the EF Core settings storage";
@@ -284,16 +287,8 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
             )
             .ConfigureAwait(false);
 
-        try
-        {
-            await _WriteCacheAsync([.. inserted, .. updated], deleted).ConfigureAwait(false);
-        }
-#pragma warning disable CA1031 // The write committed; a cache fault is logged and repaired by expiry, never replayed.
-        catch (Exception exception)
-#pragma warning restore CA1031
-        {
-            logger.LogFailedToInvalidateSettingCache(exception, names.Count);
-        }
+        // The write committed, so a cache fault is logged and its entries removed, never reported as a failed save.
+        await _WriteCacheAsync([.. inserted, .. updated], deleted).ConfigureAwait(false);
 
         return committedVersion;
     }
@@ -368,7 +363,7 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
                     // cannot restore this write on replay; only an owned unit re-runs the caller's block.
                     if (unitOfWork.Resource is { IsOwned: false })
                     {
-                        unitOfWork.PreventRetry();
+                        unitOfWork.PreventRetry(_ReplayPreventedReason);
                     }
 
                     var set = db.Set<SettingValueRecord>();
@@ -408,8 +403,9 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
     }
 
     /// <summary>
-    /// Writes the committed rows to the cache. It ignores the caller's token: the write is already durable, and a caller
-    /// that stops waiting must not leave the cache serving the value it replaced.
+    /// Writes the committed rows to the cache, removing a scope's entries when that fails, and never throws: cache
+    /// maintenance cannot reverse the repository's durable write. It ignores the caller's token, because a caller that
+    /// stops waiting must not leave the cache serving the value it replaced.
     /// </summary>
     private async Task _WriteCacheAsync(
         IReadOnlyCollection<SettingValueRecord> written,
@@ -423,28 +419,17 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
 
         foreach (var scope in written.Concat(deleted).GroupBy(record => (record.ProviderName, record.ProviderKey)))
         {
-            var names = scope.Select(record => record.Name).Distinct(StringComparer.Ordinal).ToArray();
-
-            try
-            {
-                await SettingValueCacheInvalidation
-                    .SyncAsync(
-                        cache,
-                        this,
-                        names,
-                        scope.Key.ProviderName,
-                        scope.Key.ProviderKey,
-                        _cacheExpiration,
-                        CancellationToken.None
-                    )
-                    .ConfigureAwait(false);
-            }
-#pragma warning disable CA1031 // Cache maintenance cannot reverse the repository's durable write.
-            catch (Exception exception)
-#pragma warning restore CA1031
-            {
-                logger.LogFailedToInvalidateSettingCache(exception, names.Length);
-            }
+            await SettingValueCacheInvalidation
+                .SyncOrRemoveAsync(
+                    cache,
+                    this,
+                    scope.Select(record => record.Name).Distinct(StringComparer.Ordinal).ToArray(),
+                    scope.Key.ProviderName,
+                    scope.Key.ProviderKey,
+                    _cacheExpiration,
+                    logger
+                )
+                .ConfigureAwait(false);
         }
     }
 }

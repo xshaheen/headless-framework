@@ -11,10 +11,10 @@ public sealed class MoneyAmountValueConverter : ValueConverter<MoneyAmount, deci
 {
     /// <summary>Initializes the converter with default mapping hints.</summary>
     public MoneyAmountValueConverter()
-        : base(v => v, v => v) { }
+        : base(v => (decimal)v, v => (MoneyAmount)v) { }
 
     /// <summary>Initializes the converter with custom mapping hints.</summary>
     /// <param name="mappingHints">Optional hints that influence how the provider maps the column.</param>
     public MoneyAmountValueConverter(ConverterMappingHints? mappingHints = null)
-        : base(v => v, v => v, mappingHints) { }
+        : base(v => (decimal)v, v => (MoneyAmount)v, mappingHints) { }
 }

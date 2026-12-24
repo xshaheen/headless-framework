@@ -82,15 +82,11 @@ public sealed class SequentialConsumerTests : TestBase
     {
         // given: three consumer threads and a concurrency of four, which a sequential consumer applies after admission
         var probe = new PipelineProbe();
-        await using var host = await PipelineHosts.StartAsync(
-            probe,
-            AbortToken,
-            setup =>
-            {
-                setup.Options.ConsumerThreadCount = 3;
-                _Sequential(concurrency: 4)(setup);
-            }
-        );
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, setup =>
+        {
+            setup.Options.ConsumerThreadCount = 3;
+            _Sequential(concurrency: 4)(setup);
+        });
 
         // when
         var clients = host.Broker.ClientsOf(PipelineOrder.Name);
@@ -108,27 +104,46 @@ public sealed class SequentialConsumerTests : TestBase
         // given
         var probe = new PipelineProbe { Behavior = _HoldUntilReleased };
         await using var host = await PipelineHosts.StartAsync(probe, AbortToken, _Sequential(concurrency: 1));
-        var grace =
-            host.GetRequiredService<Microsoft.Extensions.Options.IOptions<MessagingOptions>>().Value.RetryPolicy.InitialDispatchGrace;
+        var policy =
+            host.GetRequiredService<Microsoft.Extensions.Options.IOptions<MessagingOptions>>().Value.RetryPolicy;
+        var grace = policy.InitialDispatchGrace;
+        var quarterGrace = grace / 4;
+        var renewal = policy.ResolveLeaseRenewalInterval();
+        var keeperTick = quarterGrace < renewal ? quarterGrace : renewal;
 
         await _EnqueueAsync(host, "a-1", key: "a");
         await host.WithinBoundAsync(probe.WhenAttemptsAsync("a-1", 1), AbortToken);
+        var beforeWait = host.Clock.WaitMark;
         await _EnqueueAsync(host, "a-2", key: "a");
         await host.WaitForCallsAsync(StorageOperation.AdmitReceivedMessage, 2, AbortToken);
+
+        // and: the keeper of the waiting row has armed its first pass. Its loop starts on a thread of its own, so a
+        // clock that moved before then would push every pass later and let the grace run out before the first hold.
+        await host.WhenWaitArmedAsync(beforeWait, due => due == keeperTick, AbortToken);
         var admittedAt = host.Clock.GetUtcNow();
 
-        // when: the waiting row's pickup is put off before its dispatch grace runs out
-        while (host.Storage.CallsFinished(StorageOperation.DeferReceivedDispatch) == 0)
+        // when: time runs pass by pass past its dispatch grace and several graces further, with a pickup on each pass
+        while (host.Clock.GetUtcNow() - admittedAt < grace * 5)
         {
-            (host.Clock.GetUtcNow() - admittedAt).Should().BeLessThan(grace, "the row must be held before pickup");
-            await host.RunRetryPickupAsync(PipelineHosts.PollInterval, AbortToken);
+            var mark = host.Clock.WaitMark;
+            await host.AdvanceAsync(keeperTick, AbortToken);
+
+            // A pass arms the next one only once its hold is written, so the pickup this advance fired never meets a
+            // hold in flight.
+            await host.WhenWaitArmedAsync(mark, due => due == keeperTick, AbortToken);
+            await host.WhenRetryPickupParkedAsync(AbortToken);
+
+            if (host.Clock.GetUtcNow() - admittedAt >= grace)
+            {
+                host.Storage.CallsFinished(StorageOperation.DeferReceivedDispatches)
+                    .Should()
+                    .BePositive("the row must be held before its dispatch grace runs out");
+            }
         }
 
-        // and: time runs several graces further
-        await host.RunForAsync(grace * 4, AbortToken);
-
         // then: no host can claim the row, and it has not run
-        host.Storage.CallsFinished(StorageOperation.DeferReceivedDispatch).Should().BeGreaterThan(1);
+        host.Storage.CallsFinished(StorageOperation.DeferReceivedDispatches).Should().BeGreaterThan(1);
+        host.Storage.CallsFinished(StorageOperation.DeferReceivedDispatch).Should().Be(0);
         var claimable = await host.Storage.Inner.GetReceivedMessagesOfNeedRetryAsync(
             MessageLane.Queue,
             consumerIdentities: null,
@@ -146,8 +161,17 @@ public sealed class SequentialConsumerTests : TestBase
             host.Faults.DelayStoreCommit(StorageOperation.ChangeReceiveRetryState, successWriteDelay);
         }
 
+        var beforeWrite = host.Clock.WaitMark;
         _Release("a-2");
         await host.WithinBoundAsync(probe.WhenCompletedAsync("a-2", 1), AbortToken);
+
+        // The delayed commit is due its delay after the write starts, and the pipeline starts the write on its own task
+        // after the handler returns. Moving the clock before that task runs would push the commit past the deadline
+        // below, so wait, without moving time, until the write is parked on the store (due exactly its delay ahead).
+        if (successWriteLandsLate)
+        {
+            await host.WhenWaitArmedAsync(beforeWrite, due => due == successWriteDelay, AbortToken);
+        }
 
         // The pipeline writes the outcome after the handler returns, on its own task, so wait for the stored row.
         var finished = host.WaitForEveryRowAsync(static row => row.StatusName == StatusName.Succeeded, AbortToken);
@@ -219,15 +243,11 @@ public sealed class SequentialConsumerTests : TestBase
                     : ValueTask.CompletedTask;
             },
         };
-        await using var host = await PipelineHosts.StartAsync(
-            probe,
-            AbortToken,
-            setup =>
-            {
-                setup.DefaultFailurePolicy(policy => policy.Immediate(0).Delayed(2, _RetryDelay, _RetryDelay));
-                _Sequential(concurrency: 4)(setup);
-            }
-        );
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, setup =>
+        {
+            setup.DefaultFailurePolicy(policy => policy.Immediate(0).Delayed(2, _RetryDelay, _RetryDelay));
+            _Sequential(concurrency: 4)(setup);
+        });
 
         await _EnqueueAsync(host, "a-1", key: "a");
         await host.WaitForRowAsync(static row => row.NextRetryAt is not null && row.Retries == 1, AbortToken);
@@ -268,15 +288,11 @@ public sealed class SequentialConsumerTests : TestBase
                     : ValueTask.CompletedTask;
             },
         };
-        await using var host = await PipelineHosts.StartAsync(
-            probe,
-            AbortToken,
-            setup =>
-            {
-                setup.DefaultFailurePolicy(policy => policy.Immediate(0).Delayed(2, _RetryDelay, _RetryDelay));
-                _Sequential(concurrency: 4)(setup);
-            }
-        );
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, setup =>
+        {
+            setup.DefaultFailurePolicy(policy => policy.Immediate(0).Delayed(2, _RetryDelay, _RetryDelay));
+            _Sequential(concurrency: 4)(setup);
+        });
 
         await _EnqueueAsync(host, "a-1", key: "a");
         await host.WaitForRowAsync(static row => row.NextRetryAt is not null && row.Retries == 1, AbortToken);
@@ -385,6 +401,7 @@ public sealed class SequentialConsumerTests : TestBase
         await stopped.WaitForCallsAsync(StorageOperation.AdmitReceivedMessage, 2, AbortToken);
         await stopped.ShutDownAsync(AbortToken);
         probe.Attempts("a-2").Should().Be(0);
+        probe.Completions("a-1").Should().Be(0, "the stop cut the running attempt off");
 
         // when: a host starts on the same store, and time passes the lease of the attempt the stop cut off
         _Release("a-1");
@@ -416,8 +433,7 @@ public sealed class SequentialConsumerTests : TestBase
     private void _Release(string id) => _ReleaseOf(id).TrySetResult();
 
     private TaskCompletionSource _ReleaseOf(string id) =>
-        _releases.GetOrAdd(
-            id,
-            static _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        );
+        _releases.GetOrAdd(id, static _ => new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        ));
 }

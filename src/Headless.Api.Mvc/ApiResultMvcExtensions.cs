@@ -15,6 +15,9 @@ namespace Headless.Api;
 ///   <item><see cref="ValidationError"/> → 422 Unprocessable Entity</item>
 ///   <item><see cref="ForbiddenError"/> → 403 Forbidden</item>
 ///   <item><see cref="UnauthorizedError"/> → 401 Unauthorized</item>
+///   <item><see cref="PreconditionFailedError"/> → 412 Precondition Failed</item>
+///   <item><see cref="TooManyRequestsError"/> → 429 Too Many Requests, with a <c>Retry-After</c> header</item>
+///   <item><see cref="ServiceUnavailableError"/> → 503 Service Unavailable, with <c>Cache-Control: no-store</c></item>
 ///   <item><see cref="AggregateError"/> containing only validation errors → 422 Unprocessable Entity</item>
 ///   <item>Other <see cref="AggregateError"/> instances → 409 Conflict</item>
 ///   <item><see cref="ConflictError"/> → 409 Conflict</item>
@@ -202,8 +205,12 @@ public static class ApiResultMvcExtensions
         var problemDetails = ApiResultErrorProblemDetails.Create(
             error,
             creator,
-            ApiResultErrorProblemDetails.GetMappings(controller.HttpContext?.RequestServices)
+            ApiResultErrorProblemDetails.GetMappings(controller.HttpContext?.RequestServices),
+            out var retryAfterSeconds,
+            out var noStore
         );
+
+        ApiResultErrorProblemDetails.ApplyResponseHeaders(controller.HttpContext?.Response, retryAfterSeconds, noStore);
 
         // The controller helpers keep the typed results (ConflictObjectResult, ...) callers and filters may match on.
         return problemDetails.Status switch

@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using Headless.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using StackExchange.Redis;
@@ -46,12 +47,24 @@ internal sealed class RedisStreamManager(
         return deleted
         """;
 
-    // Consumer groups already confirmed to exist, so a poll does not re-check them (KeyExists + XINFO GROUPS per stream).
-    // An entry is dropped when the server answers NOGROUP, which is how a deleted stream or group shows up.
-    private readonly ConcurrentDictionary<(string Stream, string Group), byte> _ensuredGroups = new();
+    // Compare and act in one step: a separate GET would let the key expire and pass to another client between the
+    // check and the PEXPIRE or DEL, which would then extend or delete that client's lease.
+    private const string _RenewConsumerNameLeaseScript = """
+        if redis.call('GET', KEYS[1]) == ARGV[1] then
+            return redis.call('PEXPIRE', KEYS[1], ARGV[2])
+        end
+        return 0
+        """;
 
-    // Whether each published-to stream has a consumer group. A stream with one keeps it for good (the transport never
-    // deletes a group), so that answer is cached for good; a stream without one is checked again later.
+    private const string _ReleaseConsumerNameLeaseScript = """
+        if redis.call('GET', KEYS[1]) == ARGV[1] then
+            return redis.call('DEL', KEYS[1])
+        end
+        return 0
+        """;
+
+    // Whether each published-to stream has a consumer group. A stream with one keeps it while the host runs (only the
+    // deploy step deletes a group), so that answer is cached for good; a stream without one is checked again later.
     private readonly ConcurrentDictionary<string, StreamGroupCheck> _streamGroups = new(StringComparer.Ordinal);
 
     private readonly RedisMessagingOptions _options = options.Value;
@@ -70,11 +83,9 @@ internal sealed class RedisStreamManager(
         var database = _redis!.GetDatabase();
 
         await database
-            .TryGetOrCreateStreamConsumerGroupAsync(stream, consumerGroup)
+            .EnsureConsumerGroupAsync(stream, consumerGroup)
             .WaitAsync(cancellationToken)
             .ConfigureAwait(false);
-
-        _ensuredGroups[(stream, consumerGroup)] = 0;
     }
 
     public async Task PublishAsync(
@@ -197,17 +208,20 @@ internal sealed class RedisStreamManager(
 
             // Materialize the lazy SelectMany result once: it is both yielded to the consumer and
             // re-inspected by the All() check below, so leaving it deferred would flatten it twice.
-            var result = streamsRead.ToArray();
+            var read = streamsRead.ToArray();
 
-            yield return result;
+            // A restart re-reads entries this consumer already received, so one at its budget is given up on here
+            // rather than handed out once more.
+            yield return await _SeparateExhaustedAsync(read, consumerGroup, consumerName, token).ConfigureAwait(false);
 
-            // A short batch on every stream means the startup scan has reached the end of its pending entries.
-            if (result.All(s => s.Entries.Length < _options.StreamEntriesCount))
+            // A short batch on every stream means the startup scan has reached the end of its pending entries. The
+            // read as returned decides, so exhausted entries neither end the scan early nor stall its position.
+            if (read.All(s => s.Entries.Length < _options.StreamEntriesCount))
             {
                 break;
             }
 
-            foreach (var stream in result)
+            foreach (var stream in read)
             {
                 if (stream.Entries.Length > 0)
                 {
@@ -386,13 +400,20 @@ internal sealed class RedisStreamManager(
 
             var database = _redis!.GetDatabase();
 
-            var readSet = await _ReadGroupRecoveringAsync(database, consumerGroup, consumerName, positions, token)
-                .ConfigureAwait(false);
+            // A multi-key XREADGROUP must stay within one hash slot on a cluster.
+            var reads = positions
+                .GroupBy(s => _redis.GetHashSlot(s.Key))
+                .Select(group =>
+                    database.StreamReadGroupAsync(
+                        [.. group],
+                        consumerGroup,
+                        consumerName,
+                        _options.StreamEntriesCount,
+                        noAck: false
+                    )
+                );
 
-            if (readSet is null)
-            {
-                return (Failure: null, Streams: []);
-            }
+            var readSet = await Task.WhenAll(reads).ConfigureAwait(false);
 
             return (
                 Failure: null,
@@ -406,6 +427,12 @@ internal sealed class RedisStreamManager(
             // Cancellation is not a read failure; the caller's next Delay(token) ends the poll loop.
             return (Failure: null, Streams: []);
         }
+        catch (RedisServerException ex) when (ex.IsNoGroup())
+        {
+            // The deployment never provisioned the group, or something deleted it while the host ran. The host does
+            // not create it: the read ends instead of retrying, which fails the subscription and holds readiness.
+            throw RedisStreamManagerExtensions.MissingConsumerGroup(consumerGroup, _StreamNames(positions), ex);
+        }
         catch (Exception ex)
         {
             logger.LogReadConsumerGroupFailed(ex, consumerGroup);
@@ -413,70 +440,9 @@ internal sealed class RedisStreamManager(
         }
     }
 
-    // Reads the group's streams, re-creating a group the server reports missing (NOGROUP) and reading once more, so a
-    // deleted stream recovers within the poll that found it. Null when no stream has a group to read.
-    private async Task<RedisStream[][]?> _ReadGroupRecoveringAsync(
-        IDatabase database,
-        string consumerGroup,
-        string consumerName,
-        StreamPosition[] positions,
-        CancellationToken token
-    )
+    private static string _StreamNames(IEnumerable<StreamPosition> positions)
     {
-        for (var attempt = 0; ; attempt++)
-        {
-            List<StreamPosition> createdPositions = [];
-
-            await foreach (
-                var position in database
-                    .TryGetOrCreateConsumerGroupPositionsAsync(positions, consumerGroup, _ensuredGroups, logger)
-                    .ConfigureAwait(false)
-                    .WithCancellation(token)
-            )
-            {
-                createdPositions.Add(position);
-            }
-
-            if (createdPositions.Count == 0)
-            {
-                return null;
-            }
-
-            try
-            {
-                //calculate keys HashSlots to start reading per HashSlot
-                var groupedPositions = createdPositions
-                    .GroupBy(s => _redis!.GetHashSlot(s.Key))
-                    .Select(group =>
-                        database.StreamReadGroupAsync(
-                            [.. group],
-                            consumerGroup,
-                            consumerName,
-                            _options.StreamEntriesCount,
-                            noAck: false
-                        )
-                    );
-
-                return await Task.WhenAll(groupedPositions).ConfigureAwait(false);
-            }
-            catch (RedisServerException ex) when (attempt == 0 && _IsNoGroup(ex))
-            {
-                _ForgetGroups(createdPositions, consumerGroup);
-            }
-        }
-    }
-
-    private static bool _IsNoGroup(RedisServerException exception)
-    {
-        return exception.Message.StartsWith("NOGROUP", StringComparison.Ordinal);
-    }
-
-    private void _ForgetGroups(IEnumerable<StreamPosition> positions, string consumerGroup)
-    {
-        foreach (var position in positions)
-        {
-            _ensuredGroups.TryRemove((position.Key.ToString(), consumerGroup), out _);
-        }
+        return string.Join("', '", positions.Select(position => position.Key.ToString()));
     }
 
     private async Task<(Exception? Failure, RedisStreamMessages[] Streams)> _TryReadAsync(
@@ -558,13 +524,10 @@ internal sealed class RedisStreamManager(
             var database = _redis!.GetDatabase();
             var minIdleTimeMilliseconds = _ToRedisMilliseconds(claimMinIdleTime);
 
-            await foreach (
-                var position in database
-                    .TryGetOrCreateConsumerGroupPositionsAsync(positions, consumerGroup, _ensuredGroups, logger)
-                    .ConfigureAwait(false)
-                    .WithCancellation(token)
-            )
+            foreach (var position in positions)
             {
+                token.ThrowIfCancellationRequested();
+
                 if (!nextStartIds.TryGetValue(position.Key, out var startId))
                 {
                     startId = StreamPosition.Beginning;
@@ -584,11 +547,10 @@ internal sealed class RedisStreamManager(
                         )
                         .ConfigureAwait(false);
                 }
-                catch (RedisServerException ex) when (_IsNoGroup(ex))
+                catch (RedisServerException ex) when (ex.IsNoGroup())
                 {
-                    // The stream or group was deleted: forget it so the next pass re-creates it before claiming.
-                    _ForgetGroups([position], consumerGroup);
-                    throw;
+                    // As in the group read: a missing group ends the read, and the host does not create it.
+                    throw RedisStreamManagerExtensions.MissingConsumerGroup(consumerGroup, position.Key.ToString(), ex);
                 }
 
                 if (result.IsNull)
@@ -604,17 +566,102 @@ internal sealed class RedisStreamManager(
                 }
             }
 
-            return (Failure: null, Streams: [.. streams]);
+            return (
+                Failure: null,
+                Streams: await _SeparateExhaustedAsync([.. streams], consumerGroup, consumerName, token)
+                    .ConfigureAwait(false)
+            );
         }
         catch (OperationCanceledException)
         {
             return (Failure: null, Streams: []);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not ResourceProvisioningException)
         {
             logger.LogAutoClaimConsumerGroupFailed(ex, consumerGroup);
             return (Failure: ex, Streams: []);
         }
+    }
+
+    /// <summary>
+    /// Moves each entry the group has handed out more than <c>MaxDeliveryCount</c> times into
+    /// <see cref="RedisStreamMessages.Exhausted"/>. XAUTOCLAIM and a history read raise the group's delivery counter
+    /// without returning it, so one <c>XPENDING &lt;id&gt; &lt;id&gt; 1</c> per entry reads it back, all sent as one
+    /// batch. A range over the first and last id would be one command, but this consumer's other pending entries in that
+    /// range could fill its count and leave a returned entry out. Only claims and the startup read call this, never the
+    /// read of new entries, whose count is always one.
+    /// </summary>
+    private async Task<RedisStreamMessages[]> _SeparateExhaustedAsync(
+        RedisStreamMessages[] streams,
+        string consumerGroup,
+        string consumerName,
+        CancellationToken token
+    )
+    {
+        if (_options.MaxDeliveryCount is not { } maxDeliveryCount || streams.All(s => s.Entries.Length == 0))
+        {
+            return streams;
+        }
+
+        var batch = _redis!.GetDatabase().CreateBatch();
+        var lookups = streams
+            .Select(stream =>
+                stream
+                    .Entries.Select(entry =>
+                        entry.IsNull
+                            ? Task.FromResult<StreamPendingMessageInfo[]>([])
+                            : batch.StreamPendingMessagesAsync(
+                                stream.Key,
+                                consumerGroup,
+                                count: 1,
+                                consumerName,
+                                minId: entry.Id,
+                                maxId: entry.Id
+                            )
+                    )
+                    .ToArray()
+            )
+            .ToArray();
+        batch.Execute();
+
+        try
+        {
+            await Task.WhenAll(lookups.SelectMany(static lookup => lookup)).WaitAsync(token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The claim already raised each count and reset its idle time, so dropping the entries now would spend a
+            // delivery without an attempt. They are handed out as within budget, and the next claim checks again.
+            logger.LogDeliveryCountLookupFailed(ex, consumerGroup);
+            return streams;
+        }
+
+        var separated = new RedisStreamMessages[streams.Length];
+        for (var i = 0; i < streams.Length; i++)
+        {
+            List<StreamEntry> entries = [];
+            List<RedisExhaustedEntry> exhausted = [];
+            var stream = streams[i];
+
+            for (var j = 0; j < stream.Entries.Length; j++)
+            {
+                // An entry trimmed or acknowledged since the claim has no pending row; it is handed out as before.
+                var pending = await lookups[i][j].ConfigureAwait(false);
+                if (pending.Length > 0 && pending[0].DeliveryCount > maxDeliveryCount)
+                {
+                    exhausted.Add(new RedisExhaustedEntry(stream.Entries[j].Id, pending[0].DeliveryCount));
+                }
+                else
+                {
+                    entries.Add(stream.Entries[j]);
+                }
+            }
+
+            separated[i] =
+                exhausted.Count == 0 ? stream : new RedisStreamMessages(stream.Key, [.. entries], [.. exhausted]);
+        }
+
+        return separated;
     }
 
     private async Task _TryDeleteIdleConsumersAsync(string[] streams, string consumerGroup, CancellationToken token)
@@ -731,9 +778,12 @@ internal sealed class RedisStreamManager(
         };
     }
 
+    // Entries given up on were read too, so they count toward the batch a read returned.
     private bool _HasFullBatch(RedisStreamMessages[] streams)
     {
-        return Array.Exists(streams, stream => stream.Entries.Length >= _options.StreamEntriesCount);
+        return Array.Exists(streams, stream =>
+            stream.Entries.Length + (stream.Exhausted?.Length ?? 0) >= _options.StreamEntriesCount
+        );
     }
 
     private static long _ToRedisMilliseconds(TimeSpan value)
@@ -751,6 +801,55 @@ internal sealed class RedisStreamManager(
         var jitterMs = Random.Shared.Next(0, (int)Math.Max(1, capped.TotalMilliseconds / 4));
 #pragma warning restore CA5394
         return capped + TimeSpan.FromMilliseconds(jitterMs);
+    }
+
+    public async Task<bool> TryLeaseConsumerNameAsync(
+        string key,
+        string token,
+        TimeSpan leaseTime,
+        CancellationToken cancellationToken = default
+    )
+    {
+        await _ConnectAsync(cancellationToken).ConfigureAwait(false);
+
+        return await _redis!
+            .GetDatabase()
+            .StringSetAsync(key, token, expiry: leaseTime, when: When.NotExists)
+            .WaitAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    public async Task<bool> RenewConsumerNameLeaseAsync(
+        string key,
+        string token,
+        TimeSpan leaseTime,
+        CancellationToken cancellationToken = default
+    )
+    {
+        await _ConnectAsync(cancellationToken).ConfigureAwait(false);
+
+        var renewed = await _redis!
+            .GetDatabase()
+            .ScriptEvaluateAsync(_RenewConsumerNameLeaseScript, [key], [token, _ToRedisMilliseconds(leaseTime)])
+            .WaitAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        return (long)renewed == 1;
+    }
+
+    public async Task ReleaseConsumerNameLeaseAsync(
+        string key,
+        string token,
+        CancellationToken cancellationToken = default
+    )
+    {
+        await _ConnectAsync(cancellationToken).ConfigureAwait(false);
+
+        await _redis!
+            .GetDatabase()
+            .ScriptEvaluateAsync(_ReleaseConsumerNameLeaseScript, [key], [token])
+            .WaitAsync(cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private async Task _ConnectAsync(CancellationToken cancellationToken = default)
@@ -823,6 +922,18 @@ internal static partial class RedisStreamManagerLog
         Message = "Redis refused to list the consumer groups of stream {Stream}; it keeps entries for StreamMaxAge"
     )]
     internal static partial void LogStreamGroupCheckFailed(this ILogger logger, Exception exception, string stream);
+
+    [LoggerMessage(
+        EventId = 9,
+        EventName = "DeliveryCountLookupFailed",
+        Level = LogLevel.Warning,
+        Message = "Redis error when reading the delivery counts of claimed entries of consumer group {ConsumerGroup}; they are delivered as within the delivery budget"
+    )]
+    internal static partial void LogDeliveryCountLookupFailed(
+        this ILogger logger,
+        Exception exception,
+        string consumerGroup
+    );
 
     [LoggerMessage(
         EventId = 5,

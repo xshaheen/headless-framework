@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 using Headless.Messaging.Persistence;
 using Headless.Sql.SqlServer;
 using Microsoft.Data.SqlClient;
@@ -13,8 +14,16 @@ namespace Headless.Messaging.Storage.SqlServer;
 /// <see cref="Headless.Messaging.MessagingStorageOptions"/>.
 /// </summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class SqlServerOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for SQL Server messaging storage options
+    /// (<c>Headless:Messaging:Storage:SqlServer</c>). Default registrations bind this section; named outboxes bind
+    /// <c>Headless:Messaging:Storage:SqlServer:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Messaging:Storage:SqlServer";
+
     /// <summary>
     /// Gets or sets the database's connection string that will be used to store database entities.
     /// </summary>

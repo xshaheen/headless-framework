@@ -1,6 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.FluentValidation.Resources;
+using Headless.FluentValidation;
 using Headless.Validators;
 
 namespace FluentValidation;
@@ -22,6 +22,6 @@ public static class HeadlessEgyptianNationalIdValidators
         // date, and governorate checks), so a separate .Length(14) would double-report on bad input.
         return builder
             .Must(value => value is null || EgyptianNationalIdValidator.IsValid(value))
-            .WithErrorDescriptor(FluentValidatorErrorDescriber.NationalIds.InvalidEgyptianNationalId);
+            .WithErrorDescriptor(() => FluentValidatorErrors.InvalidEgyptianNationalId());
     }
 }

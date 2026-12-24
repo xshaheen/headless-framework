@@ -57,7 +57,7 @@ public sealed class AzureServiceBusPostgreSqlMessagingIntegrationTests(AzureServ
 
     protected override Task InterruptBrokerAsync(CancellationToken cancellationToken)
     {
-        // A real namespace cannot be taken offline from a test; an emulator profile is what can prove this here.
+        // skip: a real namespace cannot be taken offline from a test; an emulator profile is what can prove this here.
         Assert.Skip("A real Azure Service Bus namespace cannot be made unreachable from a test.");
 
         return Task.CompletedTask;
@@ -93,12 +93,6 @@ public sealed class AzureServiceBusPostgreSqlMessagingIntegrationTests(AzureServ
     public override Task should_publish_and_consume_message_end_to_end()
     {
         return base.should_publish_and_consume_message_end_to_end();
-    }
-
-    [Fact]
-    public override Task should_discover_consumers_from_di()
-    {
-        return base.should_discover_consumers_from_di();
     }
 
     [Fact]
@@ -147,12 +141,6 @@ public sealed class AzureServiceBusPostgreSqlMessagingIntegrationTests(AzureServ
     public override Task should_publish_delayed_message()
     {
         return base.should_publish_delayed_message();
-    }
-
-    [Fact]
-    public override Task should_bootstrap_messaging_system()
-    {
-        return base.should_bootstrap_messaging_system();
     }
 
     [Fact]

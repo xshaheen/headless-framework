@@ -3,7 +3,7 @@ import { DashboardApiError } from '@headless/dashboard-sdk/data'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { restoreRealTimers } from '@headless/dashboard-sdk/testing/timers'
 import messaging from '../src/module.ts'
-import { circuit, described, message, now, open, twoNodes, user } from './fake-server.ts'
+import { circuit, consumer, described, message, now, open, twoNodes, user } from './fake-server.ts'
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -475,6 +475,105 @@ describe('messaging nodes', () => {
     )
 
     await waitFor(() => expect(new URLSearchParams(view.location().search).get('node')).toBe('node-b'))
+  })
+})
+
+describe('messaging node subscriptions', () => {
+  const cacheInvalidator = {
+    ...consumer,
+    identity: 'Cache.InvalidatedConsumer',
+    delivery: 'every-instance' as const,
+    messages: [{ name: 'CacheInvalidated', contractVersion: '1' }],
+  }
+  const registeredOnly = {
+    ...cacheInvalidator,
+    identity: 'Search.ReindexConsumer',
+    runState: 'registered-not-run-here' as const,
+  }
+
+  // Each node answers with its own manifest, so a peer's list is the one read with its `?node=`.
+  function perNode(request: { path: string; query?: unknown }) {
+    if (request.path !== 'messaging/consumers') {
+      return undefined
+    }
+
+    const node = (request.query as Record<string, string> | undefined)?.node
+
+    return { items: node === 'node-b' ? [cacheInvalidator, consumer] : [consumer, registeredOnly] }
+  }
+
+  it('lists the every-instance subscriptions a peer runs, read on that peer', async () => {
+    const actor = user()
+    const view = open({ nodes: twoNodes, extra: perNode }, { path: 'nodes' })
+
+    await actor.click(await screen.findByRole('row', { name: /node-b/ }))
+    const section = await within(screen.getByRole('region', { name: 'Node node-b' })).findByRole('region', {
+      name: 'Every-instance subscriptions',
+    })
+
+    expect(within(section).getByRole('link', { name: 'Cache.InvalidatedConsumer' }).getAttribute('href')).toContain(
+      'node=node-b',
+    )
+    expect(within(section).getByText(/CacheInvalidated/)).toBeTruthy()
+    expect(within(section).queryByText('Billing.OrderPlacedConsumer')).toBeNull()
+    expect(
+      view.requests.some(
+        (request) =>
+          request.path === 'messaging/consumers' && (request.query as Record<string, string>).node === 'node-b',
+      ),
+    ).toBe(true)
+  })
+
+  it('leaves out an every-instance consumer the node registers but does not run', async () => {
+    const actor = user()
+    open({ nodes: twoNodes, extra: perNode }, { path: 'nodes' })
+
+    await actor.click(await screen.findByRole('row', { name: /node-a/ }))
+    const section = await within(screen.getByRole('region', { name: 'Node node-a' })).findByRole('region', {
+      name: 'Every-instance subscriptions',
+    })
+
+    expect(within(section).getByText('This node runs no every-instance subscription')).toBeTruthy()
+    expect(within(section).queryByText('Search.ReindexConsumer')).toBeNull()
+  })
+
+  it("says a peer's subscriptions cannot be read without forwarding", async () => {
+    const actor = user()
+    const view = open({ nodes: { ...twoNodes, discovery: null }, extra: perNode }, { path: 'nodes' })
+
+    await actor.click(await screen.findByRole('row', { name: /node-b/ }))
+
+    expect(
+      await screen.findByText("Forwarding is not configured, so only this node's subscriptions can be read"),
+    ).toBeTruthy()
+    expect(
+      view.requests.some(
+        (request) =>
+          request.path === 'messaging/consumers' && (request.query as Record<string, string>).node === 'node-b',
+      ),
+    ).toBe(false)
+  })
+
+  it('shows a failed read as an error, not as no subscriptions', async () => {
+    const actor = user()
+    open(
+      {
+        nodes: twoNodes,
+        extra: (request) => {
+          if (request.path === 'messaging/consumers') {
+            throw new DashboardApiError(502, 'node-b did not answer')
+          }
+
+          return undefined
+        },
+      },
+      { path: 'nodes' },
+    )
+
+    await actor.click(await screen.findByRole('row', { name: /node-b/ }))
+
+    expect(await screen.findByText(/node-b did not answer/)).toBeTruthy()
+    expect(screen.queryByText('This node runs no every-instance subscription')).toBeNull()
   })
 })
 

@@ -50,6 +50,9 @@ public sealed class IncrementalCachingTests : TestBase
         {
             public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
         }
+
+        [IdPrefix("ord-")]
+        public sealed partial class OrderId : IPrimitive<string>;
         """;
 
     [Fact]

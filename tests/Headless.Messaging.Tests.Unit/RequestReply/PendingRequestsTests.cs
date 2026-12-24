@@ -45,14 +45,7 @@ public sealed class PendingRequestsTests : TestBase
         // given
         var pending = new PendingRequests();
         pending.Close();
-        var call = new PendingRequest(
-            "request-1",
-            typeof(PriceQuote),
-            "pricing.quote",
-            "1",
-            TimeSpan.FromSeconds(30),
-            TimeProvider.System
-        );
+        var call = _Call("request-1", new FakeTimeProvider());
 
         // when
         var registered = pending.TryRegister(call, TimeSpan.FromSeconds(30), CancellationToken.None);
@@ -187,11 +180,8 @@ public sealed class PendingRequestsTests : TestBase
 
         // when
         var registrations = new PendingRegistration[calls.Count];
-        Parallel.For(
-            0,
-            calls.Count,
-            new ParallelOptions { CancellationToken = AbortToken },
-            i => registrations[i] = pending.TryRegister(calls[i], _Timeout, CancellationToken.None)
+        Parallel.For(0, calls.Count, new ParallelOptions { CancellationToken = AbortToken }, i =>
+            registrations[i] = pending.TryRegister(calls[i], _Timeout, CancellationToken.None)
         );
 
         // then
@@ -318,8 +308,19 @@ public sealed class PendingRequestsTests : TestBase
             Interlocked.Increment(ref _liveTimeoutTimers);
             if (_close is null)
             {
-                _close = Task.Run(pending.Close);
-                SpinWait.SpinUntil(() => _close.IsCompleted, TimeSpan.FromMilliseconds(200));
+                var closeStarted = 0;
+                _close = Task.Run(() =>
+                {
+                    Volatile.Write(ref closeStarted, 1);
+                    pending.Close();
+                });
+                while (Volatile.Read(ref closeStarted) == 0)
+                {
+                    Thread.Yield();
+                }
+
+                // Yield once so an unlocked Close() would run into the middle of registration before we return.
+                Thread.Yield();
             }
 
             return new CountedTimer(timer, () => Interlocked.Decrement(ref _liveTimeoutTimers));

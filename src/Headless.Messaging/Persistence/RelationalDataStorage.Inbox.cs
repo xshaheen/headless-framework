@@ -50,6 +50,22 @@ internal sealed partial class RelationalDataStorage
                 _CreateConnection,
                 async (connection, transaction, ct) =>
                 {
+                    if (message.SequenceKey is { } sequenceKey)
+                    {
+                        // Serialize keyed admission per (version, consumer, key) before the identity sequence
+                        // allocates sequence_no, so commit order matches sequence_no order and GetSequenceBlockAsync
+                        // cannot skip an earlier uncommitted row.
+                        await _LockSequenceKeyAsync(
+                                connection,
+                                transaction,
+                                Options.Version,
+                                consumerIdentity,
+                                sequenceKey,
+                                ct
+                            )
+                            .ConfigureAwait(false);
+                    }
+
                     var admitted = await RelationalCommand
                         .ExecuteReaderAsync(
                             connection,
@@ -103,6 +119,11 @@ internal sealed partial class RelationalDataStorage
 
                     if (admitted is { } winner)
                     {
+                        if (message.SequenceKey is not null && OnAfterKeyedAdmissionInsertForTest is { } onAfterInsert)
+                        {
+                            await onAfterInsert(ct).ConfigureAwait(false);
+                        }
+
                         return (true, winner);
                     }
 

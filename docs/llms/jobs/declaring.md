@@ -35,11 +35,11 @@ public sealed class ProcessOrderJob(IOrderService orders) : IJob<ProcessOrderArg
 
 - **Class shape.** The class is top-level, non-abstract, non-generic, `public` or `internal`, and implements exactly one of `IJob` or `IJob<TArgs>`. The generator rejects any other shape at compile time ([diagnostics](../jobs.md#generator-diagnostics)).
 - **Identity.** The identity is `owner.name`, at most 200 characters, and is the durable function name stored with every run. Its first segment names the owning module. It compares ordinally and case-sensitively, so `Invoice.Send` and `invoice.send` are two jobs.
-- **Attribute properties.** `Cron`, `TimeZone`, `Priority`, `MaxConcurrency`, `ClusterMaxConcurrency`, `ContractVersion`, `FailurePolicy`, `OnMissedRun`, `MissedRunGraceSeconds`, and `OnOverlap` are named properties of `JobAttribute`. Priority (`JobPriority.Normal`, `High`, `Low`, `LongRunning`), `MaxConcurrency` (per node), and `ClusterMaxConcurrency` (across nodes) are the job's defaults. A host overrides them with [`Tune`](#tune-jobs-and-filter-what-a-host-runs).
+- **Attribute properties.** `Cron`, `TimeZone`, `Culture`, `UICulture`, `Priority`, `MaxConcurrency`, `ClusterMaxConcurrency`, `TimeoutSeconds`, `ContractVersion`, `FailurePolicy`, `OnMissedRun`, `MissedRunGraceSeconds`, and `OnOverlap` are named properties of `JobAttribute`. Priority (`JobPriority.Normal`, `High`, `Low`, `LongRunning`), `MaxConcurrency` (per node), `ClusterMaxConcurrency` (across nodes), and `TimeoutSeconds` (per attempt) are the job's defaults. A host overrides them with [`Tune`](#tune-jobs-and-filter-what-a-host-runs).
 - **Addressing.** A job with arguments is addressed by its argument type, because each argument type belongs to exactly one job. A job without arguments is addressed by its class.
 - **Construction.** Each run builds the class from that run's DI scope with `ActivatorUtilities.CreateInstance`, so constructor parameters resolve like scoped services, including `[FromKeyedServices]`. When a class has several public constructors, mark the one to use with `[ActivatorUtilitiesConstructor]`.
 
-`JobContext` exposes `Id`, `Type`, `RetryCount`, `IsDue`, `ScheduledFor`, `FunctionName`, `Lateness`, recovery metadata (`IsRecoveryRun`, `RecoveredFromUtc`), lineage (correlation and causation ids), `ReportProgress`, and `RequestCancellationAsync()` for time jobs. `Id` is the row id and stays the same across retries, crash re-runs, and requeues, so use it as the deduplication key for side effects.
+`JobContext` exposes `Id`, `Type`, `RetryCount`, `IsDue`, `ScheduledFor`, `FunctionName`, `Lateness`, recovery metadata (`IsRecoveryRun`, `RecoveredFromUtc`), lineage (correlation and causation ids), culture (`Culture`, `UICulture`), `ReportProgress`, and `RequestCancellationAsync()` for time jobs. `Id` is the row id and stays the same across retries, crash re-runs, and requeues, so use it as the deduplication key for side effects.
 
 **Verify:** the job's identity appears in the `jobs` section of `describe` output ([host manifest](operations.md#host-manifest)). A job missing there was not declared correctly or its module was not added.
 
@@ -118,13 +118,14 @@ Tune a declared job's deployment settings by identity with `Tune(identity, job =
 - `Concurrency(int)`: the per-node limit.
 - `ClusterConcurrency(int)`: the limit across every node (see [Cluster-wide concurrency](execution.md#cluster-wide-concurrency)).
 - `Priority(JobPriority)`.
+- `Timeout(TimeSpan)` and `NoTimeout()`: the per-attempt execution timeout, or explicit opt-out from a declared or host default timeout (see [Execution timeouts](execution.md#execution-timeouts)).
 - `FailurePolicy<TPolicy>()` or `FailurePolicy(p => ...)` (see [Failure policy](failures.md#failure-policy)).
 - `Options(...)`: the node-death override for that job.
 - `UseExecuteMiddleware<T>()` and `UseScheduleMiddleware<T>()`: per-job middleware resolved from DI.
 
 Tuning never declares a job or changes its identity, argument type, or cron schedule.
 
-Configuration tunes the same settings without a redeploy and binds after every `Tune` call, from `Headless:Jobs:Jobs:{identity}`. Only `Concurrency`, `ClusterConcurrency`, `Priority`, and the `FailurePolicy` section (`ImmediateRetries`, `DelayedRetries`, `DelayedInitialDelay`, `DelayedMaxDelay`) are accepted:
+Configuration tunes the same settings without a redeploy and binds after every `Tune` call, from `Headless:Jobs:Jobs:{identity}`. Only `Concurrency`, `ClusterConcurrency`, `Priority`, `Timeout` (a positive `TimeSpan` up to 30 days, or `"None"` to disable), and the `FailurePolicy` section (`ImmediateRetries`, `DelayedRetries`, `DelayedInitialDelay`, `DelayedMaxDelay`) are accepted:
 
 ```json
 {
@@ -135,6 +136,7 @@ Configuration tunes the same settings without a redeploy and binds after every `
           "Concurrency": 2,
           "ClusterConcurrency": 4,
           "Priority": "High",
+          "Timeout": "00:05:00",
           "FailurePolicy": { "DelayedRetries": 3 }
         }
       }
@@ -151,7 +153,7 @@ An unknown identity, an unknown setting, or an invalid value in a `Tune` call or
 - A chain step without its own execution time runs with the root that claimed it, whatever the filter says.
 - On the durable store each node publishes the functions it claims in its coordination metadata under `headless.jobs.claimed-functions`, and its host `MaxConcurrency` under `headless.jobs.max-concurrency` ([coordination.md](../coordination.md#node-metadata)). The run filter is fixed for the node's lifetime. The dashboard flags a function no live node claims.
 
-**Verify:** the `jobs` section of `describe` shows the effective `maxConcurrency`, `clusterMaxConcurrency`, `priority`, and `failurePolicy` after tuning and configuration, and `runState` is `runs-here` or `registered-not-run-here` per the filter.
+**Verify:** the `jobs` section of `describe` shows the effective `maxConcurrency`, `clusterMaxConcurrency`, `priority`, `timeoutSeconds` (when set), and `failurePolicy` after tuning and configuration, and `runState` is `runs-here` or `registered-not-run-here` per the filter.
 
 ## Version job arguments
 

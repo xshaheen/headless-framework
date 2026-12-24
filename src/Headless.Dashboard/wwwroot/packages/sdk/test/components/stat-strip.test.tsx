@@ -23,11 +23,11 @@ describe('StatStrip', () => {
   it('gives a served caption its whole text on hover, since the cell clamps it to two lines', () => {
     render(
       <StatStrip label="Runs by state">
-        <StatCard label="Succeeded, 24 h" value="28.6 %" caption="no runs finished in the previous 24 h" />
+        <StatCard label="Succeeded, 24 h" value="28.6 %" caption="Nothing to compare in the previous 24 hr" />
       </StatStrip>,
     )
 
-    expect(screen.getByTitle('no runs finished in the previous 24 h').textContent).toBe('no runs finished in the previous 24 h')
+    expect(screen.getByTitle('Nothing to compare in the previous 24 hr').textContent).toBe('Nothing to compare in the previous 24 hr')
   })
 
   it('links a card to the list it counts', () => {

@@ -13,10 +13,14 @@ using Microsoft.Extensions.Options;
 namespace Tests;
 
 /// <summary>
-/// Collection fixture providing a LocalStack container for AWS SQS/SNS integration tests.
+/// A LocalStack for the SQS and SNS suites, and the collection that holds them. Every instance of this fixture starts a
+/// LocalStack of its own, so the suites stay in this one collection, where they share one account's queues and topics
+/// and run one at a time: a second collection would start a second LocalStack. The collection runs beside
+/// <see cref="AwsFaultCollection"/> and <see cref="AwsConnectivityCollection"/>, whose tests never reach this
+/// LocalStack.
 /// </summary>
 [UsedImplicitly]
-[CollectionDefinition(DisableParallelization = true)]
+[CollectionDefinition]
 public sealed class LocalStackTestFixture : HeadlessLocalStackFixture, ICollectionFixture<LocalStackTestFixture>
 {
     private static readonly IServiceProvider _NoServices = new ServiceCollection().BuildServiceProvider();
@@ -122,7 +126,7 @@ public sealed class LocalStackTestFixture : HeadlessLocalStackFixture, ICollecti
         var options = Options.Create(
             new AmazonSqsMessagingOptions
             {
-                Region = Amazon.RegionEndpoint.USEast1,
+                Region = "us-east-1",
                 SnsServiceUrl = serviceUrl,
                 SqsServiceUrl = serviceUrl,
                 Credentials = new BasicAWSCredentials("test", "test"),
@@ -141,7 +145,6 @@ public sealed class LocalStackTestFixture : HeadlessLocalStackFixture, ICollecti
             };
         }
 
-#pragma warning disable CA2000 // Ownership transfers to the returned conformance session or the catch cleanup path.
         ITransport producer = lane switch
         {
             MessageLane.Bus => new AmazonSnsBusTransport(NullLogger<AmazonSnsBusTransport>.Instance, options),
@@ -160,10 +163,11 @@ public sealed class LocalStackTestFixture : HeadlessLocalStackFixture, ICollecti
                 _ => throw new ArgumentOutOfRangeException(nameof(lane), lane, null),
             },
             // The custom headers builder receives the service provider, and the client refuses to call it without one.
-            serviceProvider: _NoServices
+            serviceProvider: _NoServices,
+            // These sessions stand in for a deployed host and its topology at once, so the client creates it.
+            provisionsTopology: true
         );
         var cleanupClient = AwsClientFactory.CreateSqsClient(options.Value);
-#pragma warning restore CA2000
 
         try
         {
@@ -262,7 +266,7 @@ public sealed class LocalStackTestFixture : HeadlessLocalStackFixture, ICollecti
         using var client = AwsClientFactory.CreateSqsClient(
             new AmazonSqsMessagingOptions
             {
-                Region = Amazon.RegionEndpoint.USEast1,
+                Region = "us-east-1",
                 SnsServiceUrl = ConnectionString,
                 SqsServiceUrl = ConnectionString,
                 Credentials = new BasicAWSCredentials("test", "test"),
@@ -302,3 +306,11 @@ public sealed class LocalStackTestFixture : HeadlessLocalStackFixture, ICollecti
 
     private static string _DeadLetterQueueName(string destination) => destination + "-dlq";
 }
+
+/// <summary>
+/// The fault suites, on a LocalStack of their own. Each of their tests waits out a cut link or a restarted LocalStack
+/// and the recovery after it, which no suite of the main collection has to queue behind once the two collections hold
+/// separate ones.
+/// </summary>
+[CollectionDefinition("AwsFault")]
+public sealed class AwsFaultCollection : ICollectionFixture<LocalStackTestFixture>;

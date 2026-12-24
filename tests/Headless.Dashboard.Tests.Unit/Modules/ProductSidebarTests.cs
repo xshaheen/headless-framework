@@ -10,7 +10,12 @@ namespace Tests.Modules;
 
 public sealed class ProductSidebarTests : TestBase
 {
-    private static readonly DashboardModuleAccess _Viewer = new() { CanView = true, CanOperate = false };
+    private static readonly DashboardModuleAccess _Viewer = new()
+    {
+        CanView = true,
+        CanOperate = false,
+        CanReadPayload = true,
+    };
 
     [Fact]
     public async Task should_merge_two_modules_of_one_product_into_one_product_with_sections_in_registration_order()

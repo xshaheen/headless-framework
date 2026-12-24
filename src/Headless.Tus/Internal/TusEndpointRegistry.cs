@@ -18,6 +18,9 @@ internal sealed class TusEndpointRegistry(IEnumerable<TusEndpointRegistration> e
         StringComparer.Ordinal
     );
 
+    /// <summary>Whether any declared endpoint has an <see cref="ITusUploadObserver"/>.</summary>
+    public bool HasObservers { get; } = endpoints.Any(static endpoint => endpoint.Observers.Count > 0);
+
     public bool TryGet(string name, [NotNullWhen(true)] out TusEndpointRegistration? endpoint)
     {
         return _endpoints.TryGetValue(name, out endpoint);
@@ -45,6 +48,27 @@ internal sealed class TusEndpointRegistration(string name)
     /// The application's <see cref="ITusUploadValidator"/> types, in the order a creating request runs them.
     /// </summary>
     public List<Type> Validators { get; } = [];
+
+    /// <summary>
+    /// The application's <see cref="ITusUploadAuthorizer"/> types, in the order each non-<c>OPTIONS</c> request runs
+    /// them.
+    /// </summary>
+    public List<Type> Authorizers { get; } = [];
+
+    /// <summary>
+    /// The application's <see cref="ITusUploadObserver"/> types, in the order a removal calls them.
+    /// </summary>
+    public List<Type> Observers { get; } = [];
+
+    /// <summary>
+    /// The application's <see cref="ITusUploadFinishHandler"/> types, in the order a finishing request calls them.
+    /// </summary>
+    public List<Type> FinishHandlers { get; } = [];
+
+    /// <summary>
+    /// Whether this endpoint allows requests with no ambient tenant when tenant scoping is enabled.
+    /// </summary>
+    public bool AllowsTenantless { get; set; }
 
     /// <summary>The endpoint as a message names it.</summary>
     public string DisplayName => Name.Length == 0 ? "The default upload endpoint" : $"The upload endpoint \"{Name}\"";

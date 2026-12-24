@@ -3,6 +3,7 @@
 using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -22,6 +23,14 @@ public abstract class TransportConnectivityTestsBase : TestBase
 
     /// <summary>Gets how long the host may take to notice the broker is back, a watchdog rebuild included.</summary>
     protected virtual TimeSpan RecoveryTimeout => TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// Gets how often the host checks its consumers and rebuilds a stopped one, or <see langword="null"/> to keep the
+    /// host's own 30-second cadence. The default keeps it, so the suite holds detection and recovery to their windows
+    /// at the pace an application runs. A leaf shortens it only where each rebuild is the transport's one way back to
+    /// the broker and a sibling transport already proves the shared check at the host's cadence.
+    /// </summary>
+    protected virtual TimeSpan? TransportCheckInterval => null;
 
     /// <summary>Gets the lane the probe consumer listens on.</summary>
     protected virtual MessageLane ProbeLane => MessageLane.Bus;
@@ -44,6 +53,7 @@ public abstract class TransportConnectivityTestsBase : TestBase
     /// <summary>Releases the isolated broker.</summary>
     protected abstract ValueTask StopBrokerAsync();
 
+    [Fact]
     public virtual async Task should_report_the_broker_unreachable_while_it_is_down_and_reachable_once_it_is_back()
     {
         await StartBrokerAsync(AbortToken);
@@ -56,7 +66,9 @@ public abstract class TransportConnectivityTestsBase : TestBase
                 builder.AddProvider(LoggerProvider);
                 builder.SetMinimumLevel(LogLevel.Information);
             });
-            services.ConfigureMessaging(messaging => messaging.Message<ConnectivityProbeMessage>(ProbeMessageName));
+            services.ConfigureMessaging(messaging =>
+                messaging.Message<ConnectivityProbeMessage>(ProbeMessageName, MessageLanes.Both)
+            );
             services.AddHeadlessMessaging(setup =>
             {
                 ConfigureTransport(setup);
@@ -76,6 +88,11 @@ public abstract class TransportConnectivityTestsBase : TestBase
             await using var provider = services.BuildServiceProvider();
             var bootstrapper = provider.GetRequiredService<IBootstrapper>();
             var connectivity = provider.GetRequiredService<TransportConnectivity>();
+            if (TransportCheckInterval is { } checkInterval)
+            {
+                provider.SetTransportCheckInterval(checkInterval);
+            }
+
             await provider.ProvisionResourcesAsync(AbortToken);
             await bootstrapper.BootstrapAsync(AbortToken);
             connectivity.IsReachable.Should().BeTrue("the host just reached the broker to subscribe");
@@ -96,17 +113,16 @@ public abstract class TransportConnectivityTestsBase : TestBase
 
     private static async Task _WaitUntilAsync(Func<bool> condition, TimeSpan timeout, string because)
     {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        deadline.CancelAfter(timeout);
-
         try
         {
-            while (!condition())
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(250), deadline.Token);
-            }
+            await Eventually.UntilAsync(
+                condition,
+                timeout: timeout,
+                interval: TimeSpan.FromMilliseconds(250),
+                cancellationToken: AbortToken
+            );
         }
-        catch (OperationCanceledException) when (!AbortToken.IsCancellationRequested)
+        catch (TimeoutException)
         {
             condition().Should().BeTrue($"{because}, and {timeout} passed without the host reporting it");
         }

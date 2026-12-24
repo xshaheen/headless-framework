@@ -34,7 +34,7 @@ function renderInModule(children: ReactNode, handler: (request: ApiRequest) => u
         basePath: '/headless',
         apiBase: '/headless/api',
         session: { authenticated: true },
-        permissions: { diag: { canView: true, canOperate: true } },
+        permissions: { diag: { canView: true, canOperate: true, canReadPayload: true } },
         stream: createFakeStream(),
         api: {
           async request<T>(request: ApiRequest) {

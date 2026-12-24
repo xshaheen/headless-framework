@@ -1,7 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using FluentValidation;
 using Headless.Hosting;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
@@ -101,15 +103,12 @@ public sealed class RunHeadlessCheckTests : TestBase
             {
                 builder
                     .Services.AddHealthChecks()
-                    .AddCheck(
-                        "orders-db",
-                        () =>
-                        {
-                            probes++;
+                    .AddCheck("orders-db", () =>
+                    {
+                        probes++;
 
-                            return HealthCheckResult.Healthy();
-                        }
-                    );
+                        return HealthCheckResult.Healthy();
+                    });
                 builder.Services.AddStartupValidator(_ => new FailingValidator("The cache provider is missing."));
             },
             AbortToken
@@ -119,27 +118,62 @@ public sealed class RunHeadlessCheckTests : TestBase
         run.ExitCode.Should().Be(1);
         probes.Should().Be(0);
         run.StandardOutput.Should().BeEmpty();
-        run.StandardError.Should().Contain("Host check failed: The cache provider is missing.");
+        run.StandardError.Should().Contain("check failed: The cache provider is missing.");
     }
 
     [Fact]
-    public async Task should_report_the_check_failure_when_the_run_is_already_cancelled()
+    public async Task should_name_configuration_key_on_check_stderr_when_section_bound_option_is_invalid()
     {
         // given
-        using var cancelled = new CancellationTokenSource();
-        await cancelled.CancelAsync();
+        var probes = 0;
 
         // when
-        var run = await HostConsoleRun.RunAsync(
+        var run = await HostConsoleRun.CheckAsync(
             builder =>
-                builder.Services.AddStartupValidator(_ => new FailingValidator("The cache provider is missing.")),
-            ["check"],
-            cancelled.Token
+            {
+                builder.Configuration.AddInMemoryCollection([new("Sms:Twilio:From", "")]);
+                builder
+                    .Services.AddHealthChecks()
+                    .AddCheck("orders-db", () =>
+                    {
+                        probes++;
+
+                        return HealthCheckResult.Healthy();
+                    });
+                builder.Services.Configure<SampleSmsOptions, SampleSmsOptionsValidator>(
+                    builder.Configuration.GetSection("Sms:Twilio")
+                );
+            },
+            AbortToken
         );
 
         // then
         run.ExitCode.Should().Be(1);
-        run.StandardError.Should().Contain("Host check failed:");
+        probes.Should().Be(0);
+        run.StandardOutput.Should().BeEmpty();
+        run.StandardError.Should().Contain("check failed:").And.Contain("Sms:Twilio:From");
+    }
+
+    [Fact]
+    public async Task should_report_the_check_failure_when_the_run_is_cancelled_meanwhile()
+    {
+        // given: a run cancelled while the validator that fails it is still running
+        using var cancellation = new CancellationTokenSource();
+
+        // when
+        var run = await HostConsoleRun.RunAsync(
+            builder =>
+                builder.Services.AddStartupValidator(_ => new CancellingValidator(
+                    cancellation,
+                    "The cache provider is missing."
+                )),
+            ["check"],
+            cancellation.Token
+        );
+
+        // then
+        run.ExitCode.Should().Be(1);
+        run.StandardError.Should().Contain("check failed:").And.Contain("The cache provider is missing.");
     }
 
     [Fact]
@@ -192,10 +226,33 @@ public sealed class RunHeadlessCheckTests : TestBase
         run.StandardOutputLines().Should().ContainSingle().Which.Should().EndWith("first line second line");
     }
 
+    private sealed class CancellingValidator(CancellationTokenSource run, string message) : IHeadlessStartupValidator
+    {
+        public async Task ValidateAsync(CancellationToken cancellationToken)
+        {
+            await run.CancelAsync();
+
+            throw new InvalidOperationException(message);
+        }
+    }
+
     private sealed class FailingValidator(string message) : IHeadlessStartupValidator
     {
         public Task ValidateAsync(CancellationToken cancellationToken) =>
             Task.FromException(new InvalidOperationException(message));
+    }
+
+    private sealed class SampleSmsOptions
+    {
+        public string? From { get; set; }
+    }
+
+    private sealed class SampleSmsOptionsValidator : AbstractValidator<SampleSmsOptions>
+    {
+        public SampleSmsOptionsValidator()
+        {
+            RuleFor(x => x.From).NotEmpty().WithMessage("From is required.");
+        }
     }
 
     private sealed class RecordingHostedService : IHostedService

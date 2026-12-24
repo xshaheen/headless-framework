@@ -2,6 +2,7 @@
 
 using System.Data;
 using System.Data.Common;
+using System.Text;
 using Headless;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
@@ -13,6 +14,7 @@ using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Tests.ClaimCheck;
 
 namespace Tests.Internal;
 
@@ -48,6 +50,9 @@ public sealed class OutboxStoreBatchTests : TestBase
         harness.BatchedRows.Should().Equal(receipts, (row, receipt) => row.Message.StorageId == receipt.StorageId);
         harness.BatchedTransactions.Should().ContainSingle().Which.Should().BeSameAs(harness.Transaction);
         harness.Dispatcher.CommittedMessages.Should().Equal(harness.BatchedRows.Select(row => row.Message));
+        harness
+            .WorkObserver.PublishedRows.Should()
+            .Equal(receipts.Select(receipt => receipt.StorageId.GetValueOrDefault()));
     }
 
     [Fact]
@@ -85,10 +90,9 @@ public sealed class OutboxStoreBatchTests : TestBase
     }
 
     [Fact]
-    public async Task should_store_every_row_on_its_own_when_the_builder_registered_publish_middleware_on_the_lane()
+    public async Task should_hold_rows_a_builder_registered_typed_middleware_does_not_target()
     {
-        // given — the builder registers middleware for another message type; the pipeline then treats every publish
-        // on the lane as one middleware may wrap, so none is held
+        // given — the builder registers middleware for one message type only, so it wraps only that type's publish
         var harness = _CreateHarness(services =>
             new MessagingBuilder(services).AddPublishMiddlewareFor<RecordingMiddleware, WrappedMessage>(MessageLane.Bus)
         );
@@ -98,10 +102,107 @@ public sealed class OutboxStoreBatchTests : TestBase
         // when
         await batch.PublishAsync(new BatchMessage("a"), options: null, AbortToken);
         await batch.PublishAsync(new BatchMessage("b"), options: null, AbortToken);
+        await batch.PublishAsync(new WrappedMessage("c"), options: null, AbortToken);
+        await batch.PublishAsync(new BatchMessage("d"), options: null, AbortToken);
+        await batch.FlushAsync(AbortToken);
+
+        // then — the targeted publish is stored on its own inside its middleware; the others are held
+        harness.Log.Should().Equal("batch:2", "middleware:before", "single", "middleware:after", "batch:1");
+    }
+
+    [Fact]
+    public async Task should_store_every_row_on_its_own_when_the_app_registered_bus_publish_middleware()
+    {
+        // given — an app's bus-scope middleware wraps every publish on the lane, and nothing says it only writes
+        // headers, so it may need to see its own row stored
+        var harness = _CreateHarness(services =>
+            new MessagingBuilder(services).AddBusPublishMiddleware<AppBusPublishMiddleware>()
+        );
+        await using var unitOfWork = harness.CreateUnit();
+        await using var batch = new OutboxStoreBatch(harness.Publisher, unitOfWork);
+
+        // when
+        await batch.PublishAsync(new BatchMessage("a"), options: null, AbortToken);
+        await batch.PublishAsync(new WrappedMessage("b"), options: null, AbortToken);
         await batch.FlushAsync(AbortToken);
 
         // then
-        harness.Log.Should().Equal("single", "single");
+        harness.Log.Should().Equal("app:before", "single", "app:after", "app:before", "single", "app:after");
+    }
+
+    [Fact]
+    public async Task should_hold_rows_and_stamp_the_tenant_when_tenant_propagation_is_on()
+    {
+        // given — tenant propagation registers its publish middleware on both lanes
+        var currentTenant = Substitute.For<ICurrentTenant>();
+        currentTenant.Id.Returns("tenant-a");
+        var harness = _CreateHarness(services =>
+        {
+            new MessagingBuilder(services).AddTenantPropagationServices();
+            services.AddSingleton(currentTenant);
+        });
+        await using var unitOfWork = harness.CreateUnit();
+        await using var batch = new OutboxStoreBatch(harness.Publisher, unitOfWork);
+
+        // when
+        await batch.PublishAsync(new BatchMessage("a"), options: null, AbortToken);
+        await batch.PublishAsync(new WrappedMessage("b"), options: null, AbortToken);
+        await batch.FlushAsync(AbortToken);
+
+        // then — both rows go in one store, and each carries the ambient tenant
+        harness.Log.Should().Equal("batch:2");
+        harness
+            .BatchedRows.Select(row => row.Message.Origin.Headers[Headers.TenantId])
+            .Should()
+            .Equal("tenant-a", "tenant-a");
+    }
+
+    [Fact]
+    public async Task should_store_every_row_on_its_own_when_the_app_added_publish_middleware_straight_into_di_beside_tenant_propagation()
+    {
+        // given — tenant propagation is batch-safe, but the app's own middleware shares its service type and is not
+        var currentTenant = Substitute.For<ICurrentTenant>();
+        currentTenant.Id.Returns("tenant-a");
+        var harness = _CreateHarness(services =>
+        {
+            new MessagingBuilder(services).AddTenantPropagationServices();
+            services.AddSingleton(currentTenant);
+            services.AddScoped<IPublishMiddleware<PublishContext>, AppBusPublishMiddleware>();
+        });
+        await using var unitOfWork = harness.CreateUnit();
+        await using var batch = new OutboxStoreBatch(harness.Publisher, unitOfWork);
+
+        // when
+        await batch.PublishAsync(new BatchMessage("a"), options: null, AbortToken);
+        await batch.FlushAsync(AbortToken);
+
+        // then
+        harness.Log.Should().Equal("app:before", "single", "app:after");
+    }
+
+    [Fact]
+    public async Task should_store_only_the_targeted_row_on_its_own_when_the_app_added_typed_middleware_straight_into_di_beside_tenant_propagation()
+    {
+        // given — the app's typed middleware wraps one message type only, so the other type stays batch-safe
+        var currentTenant = Substitute.For<ICurrentTenant>();
+        currentTenant.Id.Returns("tenant-a");
+        var harness = _CreateHarness(services =>
+        {
+            new MessagingBuilder(services).AddTenantPropagationServices();
+            services.AddSingleton(currentTenant);
+            services.AddScoped<IPublishMiddleware<PublishContext<WrappedMessage>>, RecordingMiddleware>();
+        });
+        await using var unitOfWork = harness.CreateUnit();
+        await using var batch = new OutboxStoreBatch(harness.Publisher, unitOfWork);
+
+        // when
+        await batch.PublishAsync(new BatchMessage("a"), options: null, AbortToken);
+        await batch.PublishAsync(new WrappedMessage("b"), options: null, AbortToken);
+        await batch.PublishAsync(new BatchMessage("c"), options: null, AbortToken);
+        await batch.FlushAsync(AbortToken);
+
+        // then
+        harness.Log.Should().Equal("batch:1", "middleware:before", "single", "middleware:after", "batch:1");
     }
 
     [Fact]
@@ -118,9 +219,7 @@ public sealed class OutboxStoreBatchTests : TestBase
         var act = async () => await batch.FlushAsync(AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<InvalidOperationException>())
-            .Which.Should()
-            .BeSameAs(failure);
+        (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(failure);
         await unitOfWork.CompleteAsync(AbortToken);
         harness.Dispatcher.CommittedMessages.Should().BeEmpty();
     }
@@ -191,12 +290,51 @@ public sealed class OutboxStoreBatchTests : TestBase
         await using var batch = new OutboxStoreBatch(harness.Publisher, unitOfWork);
 
         // when
-        await batch.PublishAsync(new BatchMessage("a"), options: null, AbortToken);
-        await batch.PublishAsync(new BatchMessage("b"), options: null, AbortToken);
+        var first = await batch.PublishAsync(new BatchMessage("a"), options: null, AbortToken);
+        var second = await batch.PublishAsync(new BatchMessage("b"), options: null, AbortToken);
         await batch.FlushAsync(AbortToken);
 
         // then
         harness.Log.Should().Equal("single", "single");
+        harness
+            .WorkObserver.PublishedRows.Should()
+            .Equal(first.StorageId.GetValueOrDefault(), second.StorageId.GetValueOrDefault());
+    }
+
+    [Fact]
+    public async Task should_claim_an_over_threshold_body_when_a_batched_outbox_store_holds_the_row()
+    {
+        // given
+        var claimCheck = new FakeMessageClaimCheck();
+        var harness = _CreateHarness(claimCheck: claimCheck, claimCheckThresholdBytes: 1);
+        await using var unitOfWork = harness.CreateUnit();
+        await using var batch = new OutboxStoreBatch(harness.Publisher, unitOfWork);
+
+        // when
+        await batch.PublishAsync(new BatchMessage("secret-a"), options: null, AbortToken);
+        await batch.PublishAsync(new BatchMessage("secret-b"), options: null, AbortToken);
+        await batch.FlushAsync(AbortToken);
+        await unitOfWork.CompleteAsync(AbortToken);
+
+        // then: both rows went through the batched store carrying only the claim-check reference and placeholder body
+        harness.Log.Should().Equal("batch:2");
+        claimCheck.Stores.Should().HaveCount(2);
+        harness.BatchedRows.Should().HaveCount(2);
+        foreach (var (_, row) in harness.BatchedRows)
+        {
+            row.Origin.Headers.Should().ContainKey(Headers.ClaimCheck);
+            row.Origin.Value.Should().BeNull();
+            row.Content.Should().Contain(Headers.ClaimCheck).And.NotContain("secret-");
+        }
+
+        harness.Dispatcher.CommittedMessages.Should().HaveCount(2);
+        foreach (var committed in harness.Dispatcher.CommittedMessages)
+        {
+            committed.PreparedTransport.Should().NotBeNull();
+            var transport = committed.PreparedTransport!.Value.Transport;
+            Encoding.UTF8.GetString(transport.Body.Span).Should().Be("null");
+            transport.Headers.Should().ContainKey(Headers.ClaimCheck);
+        }
     }
 
     #region Harness
@@ -204,7 +342,9 @@ public sealed class OutboxStoreBatchTests : TestBase
     private static Harness _CreateHarness(
         Action<ServiceCollection>? configureServices = null,
         Exception? batchFailure = null,
-        bool storageBatches = true
+        bool storageBatches = true,
+        IMessageClaimCheck? claimCheck = null,
+        int? claimCheckThresholdBytes = null
     )
     {
         var log = new List<string>();
@@ -258,24 +398,48 @@ public sealed class OutboxStoreBatchTests : TestBase
         var provider = services.BuildServiceProvider();
         var pipeline = new PublishMiddlewarePipeline(provider, provider.GetService<IMiddlewareDescriptorRegistry>());
 
-#pragma warning disable CA2000 // The dispatcher and transaction own nothing to release; the harness record holds them for the test's lifetime.
         var dispatcher = new RecordingCommittedDispatcher();
         var optionsAccessor = Options.Create(new MessagingOptions());
+        var workObserver = new RecordingWorkObserver();
         var writer = new OutboxMessageWriter(
             storage,
             dispatcher,
             new JsonUtf8Serializer(optionsAccessor),
-            TimeProvider.System
+            TimeProvider.System,
+            workObserver: workObserver,
+            claimCheck: claimCheck
         );
         var registry = new ConsumerRegistry();
         registry.RegisterMessageName(typeof(BatchMessage), "batch.message");
         registry.RegisterMessageName(typeof(WrappedMessage), "wrapped.message");
+        IMessageMetadataRegistry? metadataRegistry = null;
+        if (claimCheckThresholdBytes is { } threshold)
+        {
+            var route = new MessageRouteKey(typeof(BatchMessage), "batch.message", MessageLane.Bus);
+            var metadata = new MessageMetadata(
+                route,
+                typeof(BatchMessage),
+                "batch.message",
+                null,
+                new Dictionary<Type, object> { [typeof(TestClaimCheckLane)] = new TestClaimCheckLane(threshold) }
+            );
+            metadataRegistry = Substitute.For<IMessageMetadataRegistry>();
+            metadataRegistry
+                .TryGet(route, out Arg.Any<MessageMetadata?>())
+                .Returns(call =>
+                {
+                    call[1] = metadata;
+                    return true;
+                });
+        }
+
         var publishRequestFactory = new MessagePublishRequestFactory(
             new SequentialGuidGenerator(SequentialGuidType.SqlServer),
             TimeProvider.System,
             optionsAccessor,
             registry,
-            new NullCurrentTenant()
+            new NullCurrentTenant(),
+            metadataRegistry: metadataRegistry
         );
         var capabilities = MessagingCapabilityModel.Compose([
             MessagingProviderCapabilities.Transport(
@@ -302,9 +466,8 @@ public sealed class OutboxStoreBatchTests : TestBase
         );
 
         var transaction = new TestDbTransaction();
-#pragma warning restore CA2000
 
-        return new Harness(publisher, dispatcher, transaction, log, batchedRows, batchedTransactions);
+        return new Harness(publisher, dispatcher, transaction, log, batchedRows, batchedTransactions, workObserver);
     }
 
     private static MediumMessage _Stored(MediumMessage envelope)
@@ -313,7 +476,7 @@ public sealed class OutboxStoreBatchTests : TestBase
         {
             StorageId = Guid.NewGuid(),
             Origin = envelope.Origin,
-            Content = "{}",
+            Content = string.IsNullOrEmpty(envelope.Content) ? "{}" : envelope.Content,
             Lane = envelope.Lane,
             Added = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
         };
@@ -325,7 +488,8 @@ public sealed class OutboxStoreBatchTests : TestBase
         TestDbTransaction Transaction,
         List<string> Log,
         List<(string Name, MediumMessage Message)> BatchedRows,
-        List<DbTransaction> BatchedTransactions
+        List<DbTransaction> BatchedTransactions,
+        RecordingWorkObserver WorkObserver
     )
     {
         public FakeUnitOfWork CreateUnit(bool transactionPerRead = false)
@@ -333,9 +497,7 @@ public sealed class OutboxStoreBatchTests : TestBase
             var resource = Substitute.For<IRelationalUnitOfWorkResource>();
             if (transactionPerRead)
             {
-#pragma warning disable CA2000 // The fake transaction owns nothing to release.
                 resource.Transaction.Returns(_ => new TestDbTransaction());
-#pragma warning restore CA2000
             }
             else
             {
@@ -348,6 +510,17 @@ public sealed class OutboxStoreBatchTests : TestBase
 
     private sealed record BatchMessage(string Value);
 
+    private sealed class RecordingWorkObserver : IMessageWorkObserver
+    {
+        public List<Guid> PublishedRows { get; } = [];
+
+        public void OnWorkTaken(MessageType messageType, Guid storageId, IUnitOfWork? unitOfWork)
+        {
+            messageType.Should().Be(MessageType.Publish);
+            PublishedRows.Add(storageId);
+        }
+    }
+
     private sealed record WrappedMessage(string Value);
 
     private sealed class RecordingMiddleware(List<string> log) : IPublishMiddleware<PublishContext<WrappedMessage>>
@@ -357,6 +530,16 @@ public sealed class OutboxStoreBatchTests : TestBase
             log.Add("middleware:before");
             await next();
             log.Add("middleware:after");
+        }
+    }
+
+    private sealed class AppBusPublishMiddleware(List<string> log) : IPublishMiddleware<PublishContext>
+    {
+        public async ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next)
+        {
+            log.Add("app:before");
+            await next();
+            log.Add("app:after");
         }
     }
 
@@ -373,6 +556,8 @@ public sealed class OutboxStoreBatchTests : TestBase
     private sealed class RecordingCommittedDispatcher : IDispatcher, ICommittedMessageDispatcher
     {
         public List<MediumMessage> CommittedMessages { get; } = [];
+
+        public long StartCommittedCapacityWait() => 0;
 
         public ValueTask EnqueueCommittedMessageAsync(MediumMessage message, long waitStartedAt)
         {

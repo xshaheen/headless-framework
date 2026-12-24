@@ -1,0 +1,12 @@
+{
+  "errors": {
+    "permission_version_mismatch": "تغيّرت الصلاحيات بعد قراءتها. اقرأها مرة أخرى ثم أعد المحاولة.",
+    "permission_not_defined": "الصلاحية '{@permissionName}' غير معرّفة.",
+    "permission_some_not_defined": "بعض الصلاحيات غير معرّفة.",
+    "permission_disabled": "الصلاحية '{@permissionName}' معطّلة.",
+    "permission_some_disabled": "بعض الصلاحيات معطّلة.",
+    "permission_provider_not_found": "مقدم الصلاحيات غير معروف: {@providerName}.",
+    "permission_provider_not_allowed": "الصلاحية '{@permissionName}' لا تدعم مقدم الصلاحيات '{@providerName}'.",
+    "permission_provider_not_allowed_for_some": "مقدم الصلاحيات '{providerName}' غير مدعوم في بعض الصلاحيات."
+  }
+}

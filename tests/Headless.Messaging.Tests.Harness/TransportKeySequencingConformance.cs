@@ -59,7 +59,7 @@ public static class TransportKeySequencingConformance
         services.AddSingleton(probe);
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<KeySequencedOrder>(destination);
+            messaging.Message<KeySequencedOrder>(destination, MessageLanes.Queue);
             messaging.AddModule<KeySequencingConformanceModule>();
         });
         services.AddHeadlessMessaging(setup =>
@@ -67,9 +67,8 @@ public static class TransportKeySequencingConformance
             configureTransport(setup);
             setup.UseInMemoryStorage();
             setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
-            setup.Tune(
-                KeySequencingConformanceModule.Identity,
-                consumer => consumer.Concurrency(_Concurrency).Sequential()
+            setup.Tune(KeySequencingConformanceModule.Identity, consumer =>
+                consumer.Concurrency(_Concurrency).Sequential()
             );
         });
         configureServices(services);

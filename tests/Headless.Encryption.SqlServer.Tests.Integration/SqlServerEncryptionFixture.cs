@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using Headless.Encryption;
+using Headless.Hosting;
 using Headless.Testing.Testcontainers;
 using Microsoft.Data.SqlClient;
 
@@ -24,6 +26,7 @@ public sealed class SqlServerEncryptionFixture
         {
             options.ConnectionString = KeysConnectionString;
             options.TableName = tableName;
+            options.ScopesTableName = tableName + "_scopes";
         });
     }
 
@@ -33,4 +36,25 @@ public sealed class SqlServerEncryptionFixture
             "Server=127.0.0.1,1;Database=missing;User Id=sa;Password=placeholder-never-used;Connect Timeout=2;TrustServerCertificate=True"
         );
     }
+
+#pragma warning disable CA2100 // Test fixture table name is generated in-process.
+    public async Task BackdateKeyCreatedAtAsync(
+        string tableName,
+        Guid keyId,
+        DateTimeOffset createdAt,
+        CancellationToken cancellationToken = default
+    )
+    {
+        await using var connection = new SqlConnection(KeysConnectionString);
+        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.CommandText =
+            $"UPDATE [{HeadlessStorageDefaults.Schema}].[{tableName}] SET [CreatedAt] = @CreatedAt WHERE [KeyId] = @KeyId;";
+        command.Parameters.Add(
+            new SqlParameter("CreatedAt", SqlDbType.DateTimeOffset) { Value = createdAt.ToUniversalTime() }
+        );
+        command.Parameters.Add(new SqlParameter("KeyId", SqlDbType.UniqueIdentifier) { Value = keyId });
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+#pragma warning restore CA2100
 }

@@ -15,6 +15,10 @@ namespace Headless.Messaging.SourceGenerator.Models;
 /// <param name="MessageTypeNames">
 /// The fully qualified <c>T</c> of every <c>IConsume&lt;T&gt;</c> the class implements, in ordinal order.
 /// </param>
+/// <param name="BatchMessageTypeNames">
+/// The fully qualified <c>T</c> of every <c>IConsumeBatch&lt;T&gt;</c> the class implements, in ordinal order. Never shares
+/// a class with <paramref name="MessageTypeNames"/>: a class that implements both fails the build.
+/// </param>
 /// <param name="Responders">
 /// Every <c>IRespond&lt;TRequest, TResponse&gt;</c> the class implements, in ordinal order of the request. Always empty on the
 /// Bus lane, where a responder fails the build.
@@ -42,6 +46,7 @@ internal sealed record ConsumerModel(
     string Identity,
     bool EveryInstance,
     EquatableArray<string> MessageTypeNames,
+    EquatableArray<string> BatchMessageTypeNames,
     EquatableArray<ResponderModel> Responders,
     HandlerDisposal Disposal,
     bool HasLifecycle,
@@ -72,8 +77,8 @@ internal sealed record ResponderModel(string RequestTypeName, string ResponseTyp
 /// <param name="TypeName">The fully qualified class name, kept to detect a class that carries both lane attributes.</param>
 /// <param name="Identity">The declared identity, kept for duplicate detection even when <paramref name="Consumer"/> is null.</param>
 /// <param name="MessageTypeNames">
-/// The consumed and the answered message types, kept to detect a second Queue consumer for one message: a responder is its
-/// request's Queue consumer.
+/// The consumed, the batch-consumed, and the answered message types, kept to detect a second Queue consumer for one message:
+/// a batch consumer is its message's Queue consumer, and a responder is its request's.
 /// </param>
 internal sealed record ConsumerResult(
     ConsumerModel? Consumer,

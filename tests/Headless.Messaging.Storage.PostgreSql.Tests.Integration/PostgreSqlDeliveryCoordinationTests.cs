@@ -144,6 +144,7 @@ public sealed class PostgreSqlDeliveryCoordinationTests(PostgreSqlTestFixture fi
             return "localhost";
         }
 
+        // skip: needs a loopback container host, which has a second alias to connect through
         Assert.Skip($"The container host '{host}' is not a loopback address, so there is no alias to swap.");
 
         return host!;

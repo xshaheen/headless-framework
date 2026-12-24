@@ -52,7 +52,14 @@ internal sealed class KafkaConsumerClientFactory(
         try
         {
             return Task.FromResult<IConsumerClient>(
-                new KafkaConsumerClient(subscriptionName, concurrency, kafkaOptions, serviceProvider, config)
+                new KafkaConsumerClient(
+                    subscriptionName,
+                    concurrency,
+                    kafkaOptions,
+                    serviceProvider,
+                    config,
+                    provisionsTopology: request.ProvisionsTopology
+                )
             );
         }
         catch (Exception e)

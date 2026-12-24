@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Runtime.ExceptionServices;
-using Headless;
 
 namespace System;
 
@@ -62,15 +61,6 @@ public static class HeadlessExceptionExtensions
         }
 
         return fast;
-    }
-
-    /// <summary>Wraps <paramref name="exception"/> in a <see cref="ConflictException"/> and throws it.</summary>
-    /// <param name="exception">The exception to wrap; its message and instance become the conflict message and inner exception.</param>
-    /// <exception cref="ConflictException">Always thrown, wrapping <paramref name="exception"/> as the inner exception.</exception>
-    [DoesNotReturn]
-    public static void ThrowConflictException(this Exception exception)
-    {
-        throw new ConflictException(exception.Message, exception);
     }
 
     /// <summary>

@@ -5,6 +5,7 @@ using System.Net.Http.Headers;
 using System.Security.Claims;
 using System.Text;
 using Headless.Dashboard;
+using Headless.Messaging;
 using Headless.Messaging.Dashboard;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
@@ -144,6 +145,252 @@ public sealed class ForwardingRelayTests : TestBase
         call.CarriedRawKey.Should().BeFalse();
     }
 
+    [Fact]
+    public async Task should_withhold_a_relayed_detail_from_a_viewer_even_when_node_b_serves_its_payload()
+    {
+        // given: payloads need the operators' policy; node B is an older build that serves the whole detail
+        await using var nodeA = await _StartAAsync(payloadPolicy: "MessagingOperators");
+        using var client = MessagingCommandHost.Client(nodeA);
+        var viewer = await MessagingCommandHost.SignInAsync(client, "viewer", AbortToken);
+        const string id = "node-b~primary~0192f3c1-7a1b-7c3d-9e4f-0a1b2c3d4e5f";
+        _network.Answer("node-b", _ =>
+            _Json(
+                HttpStatusCode.OK,
+                $"{{\"row\":{_RowJson(id)},\"headers\":{{\"headless-corr-id\":\"corr-7\",\"x-tenant\":\"t-1\"}},\"content\":\"NATIONAL-ID-991\",\"exceptionInfo\":\"boom\"}}"
+            )
+        );
+
+        // when
+        using var response = await MessagingCommandHost.GetAsync(
+            client,
+            $"{_Api}/messages/published/{id}",
+            viewer,
+            AbortToken
+        );
+
+        // then: node B was told the user may not read payloads, and node A withheld them from its answer anyway
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        _network.Calls.Should().ContainSingle().Which.Payload.Should().BeNull();
+        var body = await response.Content.ReadAsStringAsync(AbortToken);
+        body.Should().NotContain("NATIONAL-ID-991").And.NotContain("t-1");
+        using var detail = JsonDocument.Parse(body);
+        detail.RootElement.GetProperty("payloadWithheld").GetBoolean().Should().BeTrue();
+        detail.RootElement.GetProperty("headers").EnumerateObject().Should().BeEmpty();
+        detail.RootElement.GetProperty("content").GetString().Should().BeEmpty();
+        detail.RootElement.GetProperty("correlationId").GetString().Should().Be("corr-7");
+        detail.RootElement.GetProperty("exceptionInfo").GetString().Should().Be("boom");
+    }
+
+    // The state carries no payload, so it is served as node B answers it rather than read back as a detail.
+    [Fact]
+    public async Task should_relay_a_claim_check_state_read_to_node_b_and_serve_it_as_is_to_a_viewer()
+    {
+        // given
+        await using var nodeA = await _StartAAsync(payloadPolicy: "MessagingOperators");
+        using var client = MessagingCommandHost.Client(nodeA);
+        var viewer = await MessagingCommandHost.SignInAsync(client, "viewer", AbortToken);
+        const string id = "node-b~primary~0192f3c1-7a1b-7c3d-9e4f-0a1b2c3d4e5f";
+        _network.Answer("node-b", _ => _Json(HttpStatusCode.OK, """{"state":"missing"}"""));
+
+        // when
+        using var response = await MessagingCommandHost.GetAsync(
+            client,
+            $"{_Api}/messages/published/{id}{MessagingModuleApi.ClaimCheckStateSuffix}",
+            viewer,
+            AbortToken
+        );
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        _network
+            .Calls.Should()
+            .ContainSingle()
+            .Which.Uri.AbsolutePath.Should()
+            .EndWith($"/messages/published/{id}{MessagingModuleApi.ClaimCheckStateSuffix}");
+        using var state = JsonDocument.Parse(await response.Content.ReadAsStringAsync(AbortToken));
+        state.RootElement.GetProperty("state").GetString().Should().Be("missing");
+    }
+
+    [Fact]
+    public async Task should_send_the_payload_permission_to_node_b_and_serve_its_detail_as_is_for_an_operator()
+    {
+        // given
+        await using var nodeA = await _StartAAsync(payloadPolicy: "MessagingOperators");
+        using var client = MessagingCommandHost.Client(nodeA);
+        var ops = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+        const string id = "node-b~primary~0192f3c1-7a1b-7c3d-9e4f-0a1b2c3d4e5f";
+        _network.Answer("node-b", _ => _Json(HttpStatusCode.OK, """{"row":{},"content":"NATIONAL-ID-991"}"""));
+
+        // when
+        using var response = await MessagingCommandHost.GetAsync(
+            client,
+            $"{_Api}/messages/published/{id}",
+            ops,
+            AbortToken
+        );
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        _network.Calls.Should().ContainSingle().Which.Payload.Should().Be(ForwardingProtocol.PayloadAllowed);
+        (await response.Content.ReadAsStringAsync(AbortToken)).Should().Contain("NATIONAL-ID-991");
+    }
+
+    [Fact]
+    public async Task should_send_the_payload_permission_with_a_shell_payload_read_of_another_node_message()
+    {
+        // given
+        await using var nodeA = await _StartAAsync(payloadPolicy: "MessagingOperators");
+        using var client = MessagingCommandHost.Client(nodeA);
+        var ops = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+        const string id = "node-b~primary~0192f3c1-7a1b-7c3d-9e4f-0a1b2c3d4e5f";
+        _network.Answer("node-b", _ => _Json(HttpStatusCode.NotFound, "{}"));
+
+        // when
+        using var response = await MessagingCommandHost.GetAsync(
+            client,
+            $"/headless/api/payload?module={MessagingDashboardOptions.ModuleId}&kind=published&id={Uri.EscapeDataString(id)}",
+            ops,
+            AbortToken
+        );
+
+        // then: the shell admitted the operator, and node A told node B so
+        _network
+            .Calls.Should()
+            .ContainSingle(call => call.Uri.AbsolutePath.EndsWith("/peer/payload", StringComparison.Ordinal))
+            .Which.Payload.Should()
+            .Be(ForwardingProtocol.PayloadAllowed);
+    }
+
+    [Fact]
+    public async Task should_refuse_a_relayed_content_search_from_a_viewer_and_call_no_node()
+    {
+        // given
+        await using var nodeA = await _StartAAsync(payloadPolicy: "MessagingOperators");
+        using var client = MessagingCommandHost.Client(nodeA);
+        var viewer = await MessagingCommandHost.SignInAsync(client, "viewer", AbortToken);
+
+        // when
+        using var content = await MessagingCommandHost.PostAsync(
+            client,
+            $"{_Api}/published/search?node=node-b",
+            new { content = "national" },
+            viewer,
+            AbortToken
+        );
+
+        // then
+        content.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await content.Content.ReadAsStringAsync(AbortToken)).Should().NotContainEquivalentOf("national");
+        _network.Calls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_keep_a_detail_correlation_id_and_refuse_an_answer_that_is_not_a_detail_when_withholding()
+    {
+        // when
+        var kept = NodeRelayFilter.WithholdPayload(
+            Encoding.UTF8.GetBytes(
+                $"{{\"row\":{_RowJson("node-b~primary~0192f3c1-7a1b-7c3d-9e4f-0a1b2c3d4e5f")},\"headers\":{{\"a\":\"b\"}},\"content\":\"x\",\"correlationId\":\"corr-9\",\"culture\":\"fr-FR\",\"uiCulture\":\"ar-EG\"}}"
+            )
+        );
+        var fromOlderHeaders = NodeRelayFilter.WithholdPayload(
+            Encoding.UTF8.GetBytes(
+                $"{{\"row\":{_RowJson("node-b~primary~0192f3c1-7a1b-7c3d-9e4f-0a1b2c3d4e5f")},\"headers\":{{\"{Headers.Culture}\":\"de-DE\",\"{Headers.UICulture}\":\"en-US\"}},\"content\":\"x\"}}"
+            )
+        );
+        var headerless = NodeRelayFilter.WithholdPayload(
+            Encoding.UTF8.GetBytes(
+                $"{{\"row\":{_RowJson("node-b~primary~0192f3c1-7a1b-7c3d-9e4f-0a1b2c3d4e5f")},\"content\":\"x\"}}"
+            )
+        );
+        var notDetail = NodeRelayFilter.WithholdPayload(Encoding.UTF8.GetBytes("[1,2]"));
+        var notJson = NodeRelayFilter.WithholdPayload(Encoding.UTF8.GetBytes("<html>"));
+
+        // then
+        using var detail = JsonDocument.Parse(kept!);
+        detail.RootElement.GetProperty("correlationId").GetString().Should().Be("corr-9");
+        detail.RootElement.GetProperty("culture").GetString().Should().Be("fr-FR");
+        detail.RootElement.GetProperty("uiCulture").GetString().Should().Be("ar-EG");
+        detail.RootElement.GetProperty("headers").EnumerateObject().Should().BeEmpty();
+        detail.RootElement.GetProperty("content").GetString().Should().BeEmpty();
+        using var older = JsonDocument.Parse(fromOlderHeaders!);
+        older.RootElement.GetProperty("culture").GetString().Should().Be("de-DE");
+        older.RootElement.GetProperty("uiCulture").GetString().Should().Be("en-US");
+        older.RootElement.GetProperty("headers").EnumerateObject().Should().BeEmpty();
+        using var withoutHeaders = JsonDocument.Parse(headerless!);
+        withoutHeaders.RootElement.GetProperty("payloadWithheld").GetBoolean().Should().BeTrue();
+        withoutHeaders.RootElement.TryGetProperty("culture", out _).Should().BeFalse();
+        withoutHeaders.RootElement.TryGetProperty("uiCulture", out _).Should().BeFalse();
+        notDetail.Should().BeNull();
+        notJson.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("""{"content":"x"}""", "x")]
+    [InlineData("\uFEFF{\"content\":\"x\"}", "x")]
+    [InlineData("""{"correlationId":"corr-1"}""", null)]
+    public void should_read_a_relayed_search_body_with_or_without_a_byte_order_mark(string body, string? content)
+    {
+        NodeRelayFilter
+            .ReadSearch(Encoding.UTF8.GetBytes(body))
+            .Should()
+            .NotBeNull()
+            .And.Match<MessagingSearchRequest>(search => search.Content == content);
+    }
+
+    [Fact]
+    public async Task should_refuse_an_unreadable_relayed_search_body_from_a_viewer_as_the_local_search_does_and_call_no_node()
+    {
+        // given
+        await using var nodeA = await _StartAAsync(payloadPolicy: "MessagingOperators");
+        using var client = MessagingCommandHost.Client(nodeA);
+        var viewer = await MessagingCommandHost.SignInAsync(client, "viewer", AbortToken);
+        using var request = new HttpRequestMessage(
+            HttpMethod.Post,
+            new Uri($"{_Api}/published/search?node=node-b", UriKind.Relative)
+        )
+        {
+            Content = new StringContent("not json", Encoding.UTF8, "application/json"),
+        };
+        request.Headers.TryAddWithoutValidation("Cookie", viewer);
+        request.Headers.TryAddWithoutValidation("X-Requested-With", "XMLHttpRequest");
+
+        // when
+        using var response = await client.SendAsync(request, AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        using var problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync(AbortToken));
+        problem.RootElement.GetProperty("rules").GetProperty("body").GetString().Should().Be("json");
+        _network.Calls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_refuse_a_relayed_search_body_with_a_byte_order_mark_from_a_viewer_and_call_no_node()
+    {
+        // given: a body a stream reader reads as a content search, preceded by a UTF-8 byte order mark
+        await using var nodeA = await _StartAAsync(payloadPolicy: "MessagingOperators");
+        using var client = MessagingCommandHost.Client(nodeA);
+        var viewer = await MessagingCommandHost.SignInAsync(client, "viewer", AbortToken);
+        using var request = new HttpRequestMessage(
+            HttpMethod.Post,
+            new Uri($"{_Api}/published/search?node=node-b", UriKind.Relative)
+        )
+        {
+            Content = new ByteArrayContent([.. Encoding.UTF8.Preamble, .. """{"content":"national"}"""u8]),
+        };
+        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        request.Headers.TryAddWithoutValidation("Cookie", viewer);
+        request.Headers.TryAddWithoutValidation("X-Requested-With", "XMLHttpRequest");
+
+        // when
+        using var response = await client.SendAsync(request, AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        _network.Calls.Should().BeEmpty();
+    }
+
     [Theory]
     [InlineData("/../../../internal/metrics")]
     [InlineData("/messages/published/a\\..\\..\\..\\..\\internal")]
@@ -161,7 +408,16 @@ public sealed class ForwardingRelayTests : TestBase
         var peer = await forwarding.Directory.FindAsync("node-b", AbortToken);
 
         // when
-        var relay = () => forwarding.Client.RelayAsync(peer!, path, new ClaimsPrincipal(), AbortToken);
+        var relay = () =>
+            forwarding.Client.RelayAsync(
+                peer!,
+                MessagingDashboardOptions.ModuleId,
+                forwarding.NodeName,
+                path,
+                new ClaimsPrincipal(),
+                false,
+                AbortToken
+            );
 
         // then
         await relay.Should().ThrowAsync<InvalidOperationException>();
@@ -189,16 +445,13 @@ public sealed class ForwardingRelayTests : TestBase
     public async Task should_report_node_b_as_not_answering_and_follow_no_redirect_when_node_b_answers_302()
     {
         // given
-        _network.Answer(
-            "node-b",
-            _ =>
-            {
-                var redirect = new HttpResponseMessage(HttpStatusCode.Found);
-                redirect.Headers.Location = new Uri("https://node-x/stolen");
+        _network.Answer("node-b", _ =>
+        {
+            var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+            redirect.Headers.Location = new Uri("https://node-x/stolen");
 
-                return redirect;
-            }
-        );
+            return redirect;
+        });
         await using var nodeA = await _StartAAsync();
         using var client = MessagingCommandHost.Client(nodeA);
         var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
@@ -252,10 +505,10 @@ public sealed class ForwardingRelayTests : TestBase
             configure: services =>
             {
                 services.AddSingleton<INodeDiscoveryProvider>(_discovery);
-                services.PostConfigure<MessagingDashboardOptions>(module =>
+                services.PostConfigure<HeadlessDashboardOptions>(dashboard =>
                 {
-                    module.Forwarding.Key = ForwardingHost.Key;
-                    module.Forwarding.AllowInsecurePeers = true;
+                    dashboard.Forwarding.Key = ForwardingHost.Key;
+                    dashboard.Forwarding.AllowInsecurePeers = true;
                 });
             }
         );
@@ -291,10 +544,10 @@ public sealed class ForwardingRelayTests : TestBase
     {
         // given
         const string body = "<script>alert(document.cookie)</script>";
-        _network.Answer(
-            "node-b",
-            _ => new HttpResponseMessage(status) { Content = new StringContent(body, Encoding.UTF8, "text/html") }
-        );
+        _network.Answer("node-b", _ => new HttpResponseMessage(status)
+        {
+            Content = new StringContent(body, Encoding.UTF8, "text/html"),
+        });
         await using var nodeA = await _StartAAsync();
         using var client = MessagingCommandHost.Client(nodeA);
         var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
@@ -318,13 +571,8 @@ public sealed class ForwardingRelayTests : TestBase
     public async Task should_report_node_b_as_not_answering_when_its_answer_is_larger_than_the_cap()
     {
         // given
-        _network.Answer(
-            "node-b",
-            _ =>
-                _Json(
-                    HttpStatusCode.OK,
-                    "\"" + new string('x', MessagingForwardingOptions.DefaultMaxResponseBytes) + "\""
-                )
+        _network.Answer("node-b", _ =>
+            _Json(HttpStatusCode.OK, "\"" + new string('x', DashboardForwardingOptions.DefaultMaxResponseBytes) + "\"")
         );
         await using var nodeA = await _StartAAsync();
         using var client = MessagingCommandHost.Client(nodeA);
@@ -350,7 +598,7 @@ public sealed class ForwardingRelayTests : TestBase
     {
         // given: a 1024-byte answer
         _network.Answer("node-b", _ => _Json(HttpStatusCode.OK, "\"" + new string('x', 1022) + "\""));
-        await using var nodeA = await _StartAAsync(options => options.Forwarding.MaxResponseBytes = cap);
+        await using var nodeA = await _StartAAsync(options => options.MaxResponseBytes = cap);
         using var client = MessagingCommandHost.Client(nodeA);
         var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
 
@@ -372,15 +620,30 @@ public sealed class ForwardingRelayTests : TestBase
     public async Task should_refuse_to_start_when_the_response_cap_is_not_positive(int cap)
     {
         // when
-        var start = () => _StartAAsync(options => options.Forwarding.MaxResponseBytes = cap);
+        var start = () => _StartAAsync(options => options.MaxResponseBytes = cap);
 
         // then
         var failure = await start.Should().ThrowAsync<Exception>();
         failure.Which.ToString().Should().Contain("Forwarding.MaxResponseBytes must be greater than 0.");
     }
 
-    private Task<WebApplication> _StartAAsync(Action<MessagingDashboardOptions>? options = null) =>
-        ForwardingHost.StartAsync("node-a", _network, _discovery, _time, _log, AbortToken, options);
+    private Task<WebApplication> _StartAAsync(
+        Action<DashboardForwardingOptions>? options = null,
+        string? payloadPolicy = null
+    ) =>
+        ForwardingHost.StartAsync(
+            "node-a",
+            _network,
+            _discovery,
+            _time,
+            _log,
+            AbortToken,
+            options,
+            moduleOptions: payloadPolicy is null ? null : module => module.PayloadPolicy = payloadPolicy
+        );
+
+    private static string _RowJson(string id) =>
+        $"{{\"id\":\"{id}\",\"store\":\"primary\",\"storageId\":\"{id[^36..]}\"}}";
 
     private static HttpResponseMessage _Json(HttpStatusCode status, string json)
     {
@@ -392,7 +655,9 @@ public sealed class ForwardingRelayTests : TestBase
 
     private static async Task<WebApplication> _ListenAsync(Action<WebApplication> map)
     {
-        var builder = WebApplication.CreateSlimBuilder();
+        var builder = WebApplication.CreateSlimBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
         var app = builder.Build();

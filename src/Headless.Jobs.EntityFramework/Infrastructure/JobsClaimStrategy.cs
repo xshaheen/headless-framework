@@ -78,8 +78,8 @@ internal sealed partial class CompatibleJobsClaimStrategy<TDbContext, TTimeJob, 
 {
     private readonly Lock _compatibilityLock = new();
 
-    private readonly ILogger _logger =
-        logger ?? NullLogger<CompatibleJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>>.Instance;
+    private readonly ILogger _logger = logger
+        ?? NullLogger<CompatibleJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>>.Instance;
 
     private IJobsClaimStrategy<TTimeJob, TCronJob>? _selectedStrategy;
 
@@ -233,12 +233,15 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
     IJobsOwnerIdentity ownerIdentity,
     SchedulerOptionsBuilder optionsBuilder,
     JobsRunFilter? runFilter = null,
-    JobsClusterConcurrency? clusterConcurrency = null
+    JobsClusterConcurrency? clusterConcurrency = null,
+    JobsMetrics? metrics = null
 ) : IJobsClaimStrategy<TTimeJob, TCronJob>
     where TDbContext : DbContext
     where TTimeJob : TimeJobEntity<TTimeJob>, new()
     where TCronJob : CronJobEntity, new()
 {
+    private readonly JobsMetrics _metrics = metrics ?? JobsMetrics.Default;
+
     private readonly TimeSpan _leaseDuration = optionsBuilder.LeaseDuration;
 
     // Gates every root claim, including the direct claim whose candidates a filtered peek already chose, so a claim
@@ -276,6 +279,13 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);
 
+        var storeNow = await JobsStoreClock
+            .TryGetStatementUtcNowAsync(dbContext, cancellationToken)
+            .ConfigureAwait(false)
+            is { } dbUtcNow
+            ? new DateTimeOffset(dbUtcNow, TimeSpan.Zero)
+            : timeProvider.GetUtcNow();
+
         // Claimed and yielded ONE root at a time on purpose: a consumer that stops enumerating (cancellation, host
         // stop) must leave the remaining candidates unclaimed for the next sweep rather than stranding rows it will
         // never execute under a lease. Pinned by
@@ -290,18 +300,26 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             // for why a subquery gate is unsound). The acquire predicate closes the same-clock-tick token residue:
             // even if a racing winner's DB-clock UpdatedAt lands on the peeked value, its fresh foreign lease
             // fails the loser's re-evaluated claimability arms.
+            var jobs = dbContext.Set<TTimeJob>();
             var claim = await _ClaimTimeJobTreeAsync(
                     dbContext,
                     q =>
                         q.Where(x => x.UpdatedAt == expectedUpdatedAt)
                             .Where(x =>
-                                x.ExecutionTime == null
-                                || x.ExecutionTime <= DateTime.UtcNow.AddSeconds(JobsDueSlack.Seconds)
+                                x.Function == JobContract.WorkflowWaitFunction
+                                    ? x.ExecutionTime != null && x.ExecutionTime <= DateTime.UtcNow
+                                    : x.ExecutionTime == null
+                                        || x.ExecutionTime <= DateTime.UtcNow.AddSeconds(JobsDueSlack.Seconds)
                             )
                             .WhereRunnable(_runFilter)
-                            .WhereCanAcquireUsingDatabaseClock(owner),
+                            .WhereNotIncompatibleBackedOff(storeNow)
+                            .WhereWorkflowDeadlineNotExpired(dbContext, storeNow)
+                            .WhereCanAcquireUsingDatabaseClock(owner)
+                            .WhereClaimableUnderParentTerminalGate(jobs)
+                            .WhereJoinGroupComplete(jobs)
+                            .WhereWorkflowCompletionReady(jobs),
                     set =>
-                        $"({set.Column(nameof(TimeJobEntity.ExecutionTime))} IS NULL OR {set.Column(nameof(TimeJobEntity.ExecutionTime))} <= {set.DatabaseNowSql(nameof(TimeJobEntity.ExecutionTime), TimeSpan.FromSeconds(JobsDueSlack.Seconds))})",
+                        $"(({set.Column(nameof(TimeJobEntity.Function))} = {set.Parameter(nameof(TimeJobEntity.Function), JobContract.WorkflowWaitFunction)} AND {set.Column(nameof(TimeJobEntity.ExecutionTime))} IS NOT NULL AND {set.Column(nameof(TimeJobEntity.ExecutionTime))} <= {set.DatabaseNowSql(nameof(TimeJobEntity.ExecutionTime), TimeSpan.Zero)}) OR ({set.Column(nameof(TimeJobEntity.Function))} <> {set.Parameter(nameof(TimeJobEntity.Function), JobContract.WorkflowWaitFunction)} AND ({set.Column(nameof(TimeJobEntity.ExecutionTime))} IS NULL OR {set.Column(nameof(TimeJobEntity.ExecutionTime))} <= {set.DatabaseNowSql(nameof(TimeJobEntity.ExecutionTime), TimeSpan.FromSeconds(JobsDueSlack.Seconds))})))",
                     rootId,
                     owner,
                     cancellationToken
@@ -313,7 +331,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                 // A function the run filter excludes is refused by the gate, not lost to another node.
                 if (_runFilter.Allows(timeJob.Function))
                 {
-                    JobsMetrics.ClaimConflicts(JobsMetrics.ClaimStrategyCas, 1);
+                    _metrics.ClaimConflicts(JobsMetrics.ClaimStrategyCas, 1);
                 }
 
                 continue;
@@ -346,7 +364,12 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             .ConfigureAwait(false);
 
         var context = dbContext.Set<TTimeJob>();
-        var now = timeProvider.GetUtcNow();
+        var storeNow = await JobsStoreClock
+            .TryGetStatementUtcNowAsync(dbContext, cancellationToken)
+            .ConfigureAwait(false)
+            is { } dbUtcNow
+            ? new DateTimeOffset(dbUtcNow, TimeSpan.Zero)
+            : timeProvider.GetUtcNow();
 
         // Flat root load + in-memory rebuild of the non-timed subtree to MaxChainDepth (replaces a fixed-depth
         // nested projection).
@@ -356,11 +379,15 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             .AsNoTracking()
             .Where(x => x.ExecutionTime != null)
             .WhereRunnable(_runFilter)
+            .WhereNotIncompatibleBackedOff(storeNow)
+            .WhereWorkflowDeadlineNotExpired(dbContext, storeNow)
             .WhereCanFallbackClaimUsingDatabaseClock()
             .Where(x => x.ExecutionTime <= DateTime.UtcNow.AddSeconds(-1))
             // The fallback selects timed rows directly (ExecutionTime != null), so a timed descendant is
             // gated here too — claimable only once its parent reached its matching terminal state.
             .WhereClaimableUnderParentTerminalGate(context)
+            .WhereJoinGroupComplete(context)
+            .WhereWorkflowCompletionReady(context)
             .OrderBy(x => x.ExecutionTime)
             .ThenBy(x => x.Id)
             .Take(JobsClaimStrategyDefaults.MaxClaimBatchSize)
@@ -396,8 +423,12 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                         q.Where(x => x.UpdatedAt == expectedUpdatedAt)
                             .Where(x => x.ExecutionTime != null && x.ExecutionTime <= DateTime.UtcNow.AddSeconds(-1))
                             .WhereRunnable(_runFilter)
+                            .WhereNotIncompatibleBackedOff(storeNow)
+                            .WhereWorkflowDeadlineNotExpired(dbContext, storeNow)
                             .WhereCanFallbackClaimUsingDatabaseClock()
-                            .WhereClaimableUnderParentTerminalGate(context),
+                            .WhereClaimableUnderParentTerminalGate(context)
+                            .WhereJoinGroupComplete(context)
+                            .WhereWorkflowCompletionReady(context),
                     set =>
                         $"{set.Column(nameof(TimeJobEntity.ExecutionTime))} <= {set.DatabaseNowSql(nameof(TimeJobEntity.ExecutionTime), TimeSpan.FromSeconds(-1))}",
                     rootId,
@@ -409,7 +440,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             if (claim is not { } claimed)
             {
                 // The sweep selected this row as claimable; it is gone because another node claimed it first.
-                JobsMetrics.ClaimConflicts(JobsMetrics.ClaimStrategyCas, 1);
+                _metrics.ClaimConflicts(JobsMetrics.ClaimStrategyCas, 1);
                 continue;
             }
 
@@ -486,7 +517,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
 
             if (granted.Count == 0)
             {
-                JobsMetrics.ClaimConflicts(JobsMetrics.ClaimStrategyCas, 1);
+                _metrics.ClaimConflicts(JobsMetrics.ClaimStrategyCas, 1);
                 continue;
             }
 
@@ -680,7 +711,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             )
             .ConfigureAwait(false);
 
-        JobsMetrics.ClaimConflicts(JobsMetrics.ClaimStrategyCas, lostCount);
+        _metrics.ClaimConflicts(JobsMetrics.ClaimStrategyCas, lostCount);
 
         await using var dbContext = await dbContextFactory
             .CreateDbContextAsync(cancellationToken)
@@ -788,10 +819,17 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
         }
 
         var set = JobsRowSet.For<TTimeJob>(dbContext);
+        var backoffCol = set.Column(nameof(TimeJobEntity.IncompatibleBackoffUntil));
+        var backoffNow = set.DatabaseNowSql(nameof(TimeJobEntity.IncompatibleBackoffUntil));
         var condition =
             $"{set.Column(nameof(TimeJobEntity.UpdatedAt))} = {set.Parameter(nameof(TimeJobEntity.UpdatedAt), candidate.UpdatedAt)}"
             + $" AND {_StatusIn(set, JobStatus.Idle, JobStatus.Queued)}"
+            + $" AND ({backoffCol} IS NULL OR {backoffCol} <= {backoffNow})"
             + $" AND {inlineDue(set)}";
+        if (WorkflowDeadlineGateSql.BuildForRowSet(set, dbContext, timeProvider.GetUtcNow()) is { } deadlineGate)
+        {
+            condition += $" AND {deadlineGate}";
+        }
         set.Value(nameof(TimeJobEntity.Status), JobStatus.Queued).DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
 
         var granted = await JobsLeaseGrant
@@ -826,7 +864,8 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                 _leaseDuration,
                 _maxChainDepth,
                 OnFrontierBeforeLease,
-                cancellationToken
+                sqliteStoreNow: timeProvider.GetUtcNow(),
+                cancellationToken: cancellationToken
             )
             .ConfigureAwait(false);
 

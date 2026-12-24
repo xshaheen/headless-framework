@@ -27,7 +27,7 @@ public sealed class EfAuditLogStoreTests : TestBase
         await using (conn)
         await using (db)
         {
-            var store = new EfAuditLogStore([]);
+            var store = new EfAuditLogStore([], TestAuditLogMetrics.CommittedRows());
             IReadOnlyList<AuditLogEntryData> entries = [_CreateEntryData("first"), _CreateEntryData("second")];
 
             var handles = store.Save(entries, db);
@@ -70,7 +70,7 @@ public sealed class EfAuditLogStoreTests : TestBase
         await using (conn)
         await using (db)
         {
-            var store = new EfAuditLogStore([]);
+            var store = new EfAuditLogStore([], TestAuditLogMetrics.CommittedRows());
 
             // when
             var act = () => store.PrepareForRetry(db);
@@ -88,7 +88,7 @@ public sealed class EfAuditLogStoreTests : TestBase
         await using (conn)
         await using (db)
         {
-            var store = new EfAuditLogStore([]);
+            var store = new EfAuditLogStore([], TestAuditLogMetrics.CommittedRows());
             _ = store.Save([_CreateEntryData()], db);
             await db.SaveChangesAsync(AbortToken);
 
@@ -116,7 +116,7 @@ public sealed class EfAuditLogStoreTests : TestBase
         await using (conn)
         await using (db)
         {
-            var store = new EfAuditLogStore([]);
+            var store = new EfAuditLogStore([], TestAuditLogMetrics.CommittedRows());
             var handle = store.Save([_CreateEntryData()], db).Single();
 
             // when
@@ -144,7 +144,7 @@ public sealed class EfAuditLogStoreTests : TestBase
         await using (conn)
         await using (db)
         {
-            var store = new EfAuditLogStore([]);
+            var store = new EfAuditLogStore([], TestAuditLogMetrics.CommittedRows());
             var handle = store.Save([_CreateEntryData()], db).Single();
             await db.SaveChangesAsync(AbortToken);
 
@@ -167,7 +167,7 @@ public sealed class EfAuditLogStoreTests : TestBase
         await using (conn)
         await using (db)
         {
-            var store = new EfAuditLogStore([]);
+            var store = new EfAuditLogStore([], TestAuditLogMetrics.CommittedRows());
             var handle = store.Save([_CreateEntryData()], db).Single();
             await db.SaveChangesAsync(AbortToken);
             handle.ReleaseAfterCommit();
@@ -189,7 +189,7 @@ public sealed class EfAuditLogStoreTests : TestBase
     public void should_throw_argument_exception_when_save_saving_context_is_not_a_db_context()
     {
         // given
-        var store = new EfAuditLogStore([]);
+        var store = new EfAuditLogStore([], TestAuditLogMetrics.CommittedRows());
 
         // when
         var act = () => store.Save([_CreateEntryData()], new object());
@@ -202,12 +202,69 @@ public sealed class EfAuditLogStoreTests : TestBase
     public async Task should_throw_argument_exception_when_save_async_saving_context_is_not_a_db_context()
     {
         // given
-        var store = new EfAuditLogStore([]);
+        var store = new EfAuditLogStore([], TestAuditLogMetrics.CommittedRows());
 
         // when
         var act = () => store.SaveAsync([_CreateEntryData()], new object(), AbortToken);
 
         // then
         await act.Should().ThrowAsync<ArgumentException>();
+    }
+
+    [Fact]
+    public async Task should_count_batched_rows_once_when_save_commits()
+    {
+        // given
+        var (db, conn) = AuditStoreDbContext.Create();
+        await using (conn)
+        await using (db)
+        {
+            using var meterFactory = new IsolatedMeterFactory();
+            var metrics = new AuditLogMetrics(meterFactory);
+            var committed = 0L;
+            using var listener = new System.Diagnostics.Metrics.MeterListener();
+            listener.InstrumentPublished = (instrument, meterListener) =>
+            {
+                if (
+                    ReferenceEquals(instrument.Meter, meterFactory.Meter)
+                    && string.Equals(instrument.Name, AuditLogMetrics.RowsWrittenName, StringComparison.Ordinal)
+                )
+                {
+                    meterListener.EnableMeasurementEvents(instrument);
+                }
+            };
+            listener.SetMeasurementEventCallback<long>((_, measurement, _, _) => committed += measurement);
+            listener.Start();
+
+            var committedRows = new Headless.AuditLog.Internal.EfAuditLogCommittedRows(metrics);
+            var store = new EfAuditLogStore([], committedRows);
+            IReadOnlyList<AuditLogEntryData> entries =
+            [
+                _CreateEntryData("first"),
+                _CreateEntryData("second"),
+                _CreateEntryData("third"),
+            ];
+
+            // when
+            _ = store.Save(entries, db);
+            committedRows.Track(db, []);
+            await db.SaveChangesAsync(AbortToken);
+
+            // then
+            committed.Should().Be(3);
+        }
+    }
+
+    private sealed class IsolatedMeterFactory : System.Diagnostics.Metrics.IMeterFactory
+    {
+        public System.Diagnostics.Metrics.Meter? Meter { get; private set; }
+
+        public System.Diagnostics.Metrics.Meter Create(System.Diagnostics.Metrics.MeterOptions options)
+        {
+            Meter = new System.Diagnostics.Metrics.Meter(options);
+            return Meter;
+        }
+
+        public void Dispose() => Meter?.Dispose();
     }
 }

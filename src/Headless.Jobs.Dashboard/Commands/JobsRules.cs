@@ -24,6 +24,9 @@ internal static class JobsRules
     public const string OccurrenceCancel = "An occurrence cannot be cancelled — pause its cron job instead";
     public const string RunningDelete = "Running — cancel it first";
     public const string KeyedDelete = "Keyed runs are kept — cancel the key instead";
+    public const string WorkflowMemberDelete =
+        "Part of a workflow — delete the workflow from its root step after it finishes";
+    public const string RunningWorkflowDelete = "Workflow is still running — cancel or wait for it to finish first";
     public const string Paused = "Paused — resume first";
     public const string OverlapForbidden = "Running — this cron job does not allow overlapping runs";
     public const string AlreadyPaused = "Already paused";
@@ -35,6 +38,7 @@ internal static class JobsRules
     public const string FinishedEdit = "Already finished — duplicate it instead";
     public const string ClaimedEdit = "Claimed with its chain — it can no longer be edited";
     public const string KeyedEdit = "Keyed runs change through their key";
+    public const string WorkflowMemberEdit = "Part of a workflow — workflow steps cannot be edited";
     public const string ChainStepEdit = "A chain step runs after its parent — edit the chain's first step";
 
     public const string UnsupportedContractEdit =
@@ -52,9 +56,17 @@ internal static class JobsRules
     public const string CancelFirst = "Cancel first";
     public const string ChainForceDelete = "Part of a chain — chain steps are not deleted one by one";
     public const string RunningCronDelete = "Running — wait or cancel the occurrence";
+    public const string CompensationJobMutation =
+        "Compensation undo jobs are owned by workflow rollback and cannot be mutated individually";
+    public const string ActiveWorkflowDelete = "Workflow is still running, compensating, or awaiting repair";
 
     public static string? Requeue(JobRunSummary run, bool isChainMember)
     {
+        if (run.IsCompensationJob)
+        {
+            return CompensationJobMutation;
+        }
+
         if (run.Status is JobStatus.InProgress or JobStatus.Queued)
         {
             return RunningRequeue;
@@ -62,7 +74,12 @@ internal static class JobsRules
 
         var refusal =
             run.Kind == JobRunKind.TimeJob
-                ? JobRequeueRules.RefuseTimeJob(run.Status, isChainMember, run.BusinessKey, _IsCurrent(run))
+                ? JobRequeueRules.RefuseTimeJob(
+                    run.Status,
+                    isChainMember || run.WorkflowId is not null,
+                    run.BusinessKey,
+                    _IsCurrent(run)
+                )
                 : JobRequeueRules.RefuseCronJobOccurrence(run.Status);
 
         return refusal switch
@@ -83,6 +100,11 @@ internal static class JobsRules
             return OccurrenceCancel;
         }
 
+        if (run.IsCompensationJob)
+        {
+            return CompensationJobMutation;
+        }
+
         if (run.Status is not (JobStatus.Idle or JobStatus.Queued or JobStatus.InProgress))
         {
             return Finished;
@@ -91,14 +113,37 @@ internal static class JobsRules
         return run.CancelRequested ? CancelPending : null;
     }
 
-    public static string? Delete(JobRunSummary run)
+    public static string? Delete(JobRunSummary run, JobWorkflowStatus? workflowStatus = null)
     {
         if (run.Status == JobStatus.InProgress)
         {
             return RunningDelete;
         }
 
-        return run.Kind == JobRunKind.TimeJob && run.BusinessKey is not null ? KeyedDelete : null;
+        if (run.Kind == JobRunKind.TimeJob && run.IsCompensationJob)
+        {
+            return CompensationJobMutation;
+        }
+
+        if (run.Kind == JobRunKind.TimeJob && run.BusinessKey is not null)
+        {
+            return KeyedDelete;
+        }
+
+        if (run.Kind == JobRunKind.TimeJob && run.WorkflowId is not null)
+        {
+            if (run.ParentId is not null)
+            {
+                return WorkflowMemberDelete;
+            }
+
+            if (workflowStatus is { } status && !status.IsFinal())
+            {
+                return status == JobWorkflowStatus.Running ? RunningWorkflowDelete : ActiveWorkflowDelete;
+            }
+        }
+
+        return null;
     }
 
     public static string? RunNow(CronJobEntity cronJob, bool hasUnfinishedOccurrence)
@@ -142,9 +187,19 @@ internal static class JobsRules
             return OccurrenceEdit;
         }
 
+        if (run.IsCompensationJob)
+        {
+            return CompensationJobMutation;
+        }
+
         if (run.BusinessKey is not null)
         {
             return KeyedEdit;
+        }
+
+        if (run.WorkflowId is not null)
+        {
+            return WorkflowMemberEdit;
         }
 
         if (run.ParentId is not null)
@@ -169,12 +224,17 @@ internal static class JobsRules
             return OccurrenceDuplicate;
         }
 
+        if (run.IsCompensationJob)
+        {
+            return CompensationJobMutation;
+        }
+
         if (run.Status is JobStatus.Idle or JobStatus.Queued or JobStatus.InProgress)
         {
             return UnfinishedDuplicate;
         }
 
-        return isChainMember ? ChainDuplicate : null;
+        return isChainMember || run.WorkflowId is not null ? ChainDuplicate : null;
     }
 
     // Force delete removes the stored row of a run whose cancel was requested but which has not stopped. It keeps the
@@ -186,12 +246,17 @@ internal static class JobsRules
             return OccurrenceForceDelete;
         }
 
+        if (run.IsCompensationJob)
+        {
+            return CompensationJobMutation;
+        }
+
         if (run.BusinessKey is not null)
         {
             return KeyedDelete;
         }
 
-        if (isChainMember)
+        if (isChainMember || run.WorkflowId is not null)
         {
             return ChainForceDelete;
         }

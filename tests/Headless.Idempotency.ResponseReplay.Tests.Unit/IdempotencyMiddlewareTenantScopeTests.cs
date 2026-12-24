@@ -94,14 +94,11 @@ public sealed class IdempotencyMiddlewareTenantScopeTests : IdempotencyMiddlewar
         var middleware = _CreateMiddleware(operations, _Anonymous(), requireUserIdentity: false);
         IHttpIdempotencyContext? idempotency = null;
 
-        await middleware.InvokeAsync(
-            CreateContext(idempotencyKey: "k1"),
-            ctx =>
-            {
-                idempotency = ctx.GetHttpIdempotencyContext();
-                return Task.CompletedTask;
-            }
-        );
+        await middleware.InvokeAsync(CreateContext(idempotencyKey: "k1"), ctx =>
+        {
+            idempotency = ctx.GetHttpIdempotencyContext();
+            return Task.CompletedTask;
+        });
 
         seen.Should().Equal((string?)null);
         idempotency!.Scope.Should().Be("idem::POST:/v1/test:k1");
@@ -115,14 +112,11 @@ public sealed class IdempotencyMiddlewareTenantScopeTests : IdempotencyMiddlewar
         var middleware = _CreateMiddleware(operations, _Anonymous(), requireUserIdentity: false);
         var nextCalled = false;
 
-        await middleware.InvokeAsync(
-            CreateContext(idempotencyKey: "k1"),
-            _ =>
-            {
-                nextCalled = true;
-                return Task.CompletedTask;
-            }
-        );
+        await middleware.InvokeAsync(CreateContext(idempotencyKey: "k1"), _ =>
+        {
+            nextCalled = true;
+            return Task.CompletedTask;
+        });
 
         nextCalled.Should().BeTrue();
         seen.Should().Equal((string?)null);
@@ -199,12 +193,11 @@ public sealed class IdempotencyMiddlewareTenantScopeTests : IdempotencyMiddlewar
     [Fact]
     public async Task should_peek_and_readmit_under_the_claim_tenant_while_waiting()
     {
+        var time = new TimerSignalingFakeTimeProvider(TestNow);
         using var ambient = _currentTenant.Change(_AmbientTenant);
         var operations = Substitute.For<IIdempotentOperations>();
-        AdmitReturns(
-            operations,
-            InFlight,
-            key => Replay(key, new IdempotencyResponseSnapshot { StatusCode = 201, Body = new byte[] { 7 } })
+        AdmitReturns(operations, InFlight, key =>
+            Replay(key, new IdempotencyResponseSnapshot { StatusCode = 201, Body = new byte[] { 7 } })
         );
         PeekReturns(operations, IdempotencyPeekStatus.Completed);
         var admitted = _RecordStoreTenants(operations);
@@ -222,11 +215,13 @@ public sealed class IdempotencyMiddlewareTenantScopeTests : IdempotencyMiddlewar
             operations: operations,
             currentTenant: _currentTenant,
             currentUser: _Authenticated("u1", _ClaimTenant),
-            timeProvider: TimeProvider.System
+            timeProvider: time
         );
         var context = CreateContext(idempotencyKey: "k1");
 
-        await middleware.InvokeAsync(context, _ => Task.CompletedTask);
+        var invocation = middleware.InvokeAsync(context, _ => Task.CompletedTask);
+        await AdvancePollsAsync(time, 1);
+        await invocation.Bounded();
 
         context.Response.StatusCode.Should().Be(201);
         admitted.Should().Equal(_ClaimTenant, _ClaimTenant);
@@ -241,14 +236,11 @@ public sealed class IdempotencyMiddlewareTenantScopeTests : IdempotencyMiddlewar
         var middleware = _CreateMiddleware(operations, _Authenticated("u1", _ClaimTenant));
         string? handlerTenant = null;
 
-        await middleware.InvokeAsync(
-            CreateContext(idempotencyKey: "k1"),
-            _ =>
-            {
-                handlerTenant = _currentTenant.Id;
-                return Task.CompletedTask;
-            }
-        );
+        await middleware.InvokeAsync(CreateContext(idempotencyKey: "k1"), _ =>
+        {
+            handlerTenant = _currentTenant.Id;
+            return Task.CompletedTask;
+        });
 
         handlerTenant.Should().Be(_AmbientTenant);
         _currentTenant.Id.Should().Be(_AmbientTenant);

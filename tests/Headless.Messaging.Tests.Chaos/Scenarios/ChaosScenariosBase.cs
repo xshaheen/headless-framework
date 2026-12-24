@@ -112,14 +112,11 @@ public abstract class ChaosScenariosBase(ChaosStackFixture stack) : MultiHostGua
 
         // when — delayed rows come due across the spread while one host after another restarts
         var lead = TimeSpan.FromSeconds(5);
-        await _ForEachBoundedAsync(
-            size.Rows,
-            async index =>
-            {
-                var delay = lead + (size.Spread * index / size.Rows);
-                await run.PublishWorkAsync(live[index % live.Length], run.Key(index), delay, AbortToken);
-            }
-        );
+        await _ForEachBoundedAsync(size.Rows, async index =>
+        {
+            var delay = lead + (size.Spread * index / size.Rows);
+            await run.PublishWorkAsync(live[index % live.Length], run.Key(index), delay, AbortToken);
+        });
 
         var restarts = 0;
         bool sent;
@@ -272,6 +269,7 @@ public abstract class ChaosScenariosBase(ChaosStackFixture stack) : MultiHostGua
     {
         // given
         var size = Profile.StorageFlap;
+        var rate = stack is SqlServerChaosFixture ? size.SqlServerMessagesPerSecond : size.PostgreSqlMessagesPerSecond;
         await using var run = _NewRun(settings =>
         {
             settings.StorageThroughProxy = true;
@@ -291,7 +289,7 @@ public abstract class ChaosScenariosBase(ChaosStackFixture stack) : MultiHostGua
         {
             var flapper = _FlapStorageAsync(size, () => flaps++, flapping.Token);
             attempted = await run.PublishAtRateAsync(
-                size.MessagesPerSecond,
+                rate,
                 size.Duration,
                 index => hosts[index % hosts.Length],
                 AbortToken
@@ -301,11 +299,14 @@ public abstract class ChaosScenariosBase(ChaosStackFixture stack) : MultiHostGua
         }
 
         await stack.StorageProxy.EnableAsync(AbortToken);
+        // wall-clock: the summary reports how much of the recovery window the drain used, the margin a size change reads
+        var loadEnded = TimeProvider.System.GetTimestamp();
         var recovered = await run.Ledger.WaitUntilAsync(
             progress => progress.AllAcceptedCompleted,
             _Recovery,
             AbortToken
         );
+        var drainedIn = TimeProvider.System.GetElapsedTime(loadEnded);
         await _WatchForLateDuplicatesAsync();
 
         // then
@@ -330,7 +331,7 @@ public abstract class ChaosScenariosBase(ChaosStackFixture stack) : MultiHostGua
         _Report(
             "storage flap under load",
             violations,
-            $"rate {size.MessagesPerSecond}/s for {_Seconds(size.Duration)}, publishes attempted {attempted}, flaps {flaps}, dead-lettered {deadLettered}, failed rows {failedRows}; {verdict.Describe()}"
+            $"rate {rate}/s for {_Seconds(size.Duration)}, publishes attempted {attempted}, flaps {flaps}, drained in {_Seconds(drainedIn)} of {_Seconds(_Recovery)}, dead-lettered {deadLettered}, failed rows {failedRows}; {verdict.Describe()}"
         );
         violations.Should().BeEmpty();
     }

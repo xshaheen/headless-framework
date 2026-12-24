@@ -99,4 +99,25 @@ public readonly record struct JobFunctionRegistration
     /// <see langword="null"/> or an invalid policy fails startup. Optional by the additive-only policy above.
     /// </remarks>
     public Func<Reliability.FailurePolicy>? FailurePolicy { get; init; }
+
+    /// <summary>
+    /// Formatting culture tag seeded onto this function's cron definition, or <see langword="null"/> to use the
+    /// executing host's default culture. Ignored for time jobs. Optional by the additive-only policy above.
+    /// </summary>
+    public string? Culture { get; init; }
+
+    /// <summary>
+    /// UI culture tag seeded onto this function's cron definition, or <see langword="null"/> to follow
+    /// <see cref="Culture"/> (when set) or the executing host's default UI culture. Ignored for time jobs.
+    /// Optional by the additive-only policy above.
+    /// </summary>
+    public string? UICulture { get; init; }
+
+    /// <summary>
+    /// Per-attempt execution timeout declared on <c>[Job(TimeoutSeconds = ...)]</c> (or resolved on the host's frozen
+    /// registry): <see langword="null"/> when unset (inherits the host default on declaration; no timeout once
+    /// resolved), <see cref="TimeSpan.Zero"/> on a raw declaration to explicitly turn off any host default, or a
+    /// positive duration. Optional by the additive-only policy above.
+    /// </summary>
+    public TimeSpan? ExecutionTimeout { get; init; }
 }

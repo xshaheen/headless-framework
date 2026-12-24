@@ -32,6 +32,25 @@ public static class SetupDashboardAuthentication
     extension(IServiceCollection services)
     {
         /// <summary>
+        /// Binds the <see cref="AuthConfig"/> named <paramref name="name"/> from the
+        /// <c>Headless:Dashboard:Authentication:{name}</c> configuration section with startup validation and registers
+        /// the scoped <see cref="IAuthService"/> keyed by <paramref name="name"/>. Named instances read only their own
+        /// sub-section and never inherit values from the default section.
+        /// </summary>
+        /// <param name="name">The dashboard's authentication name: the options name and the service key.</param>
+        /// <returns>The same <paramref name="services"/> collection for chaining.</returns>
+        /// <exception cref="ArgumentException"><paramref name="name"/> is <see langword="null"/>, empty, or white space.</exception>
+        public IServiceCollection AddDashboardAuthentication(string name)
+        {
+            Argument.IsNotNullOrWhiteSpace(name);
+
+            var sectionPath = ConfigurationPath.Combine(AuthConfig.SectionPath, name);
+            services.Configure<AuthConfig, AuthConfigValidator>(sectionPath, name);
+
+            return _AddDashboardAuthenticationCore(services, name);
+        }
+
+        /// <summary>
         /// Binds the <see cref="AuthConfig"/> named <paramref name="name"/> from <paramref name="configuration"/> with
         /// startup validation and registers the scoped <see cref="IAuthService"/> keyed by <paramref name="name"/>.
         /// </summary>
@@ -295,13 +314,11 @@ public static class SetupDashboardAuthentication
     private static IServiceCollection _AddDashboardAuthenticationCore(IServiceCollection services, string name)
     {
         // TryAdd keeps a consumer's own IAuthService registered under the same key ahead of this default.
-        services.TryAddKeyedScoped<IAuthService>(
-            name,
-            static (serviceProvider, key) =>
-                new AuthService(
-                    serviceProvider.GetRequiredService<IOptionsMonitor<AuthConfig>>().Get((string)key!),
-                    serviceProvider.GetRequiredService<ILogger<AuthService>>()
-                )
+        services.TryAddKeyedScoped<IAuthService>(name, static (serviceProvider, key) =>
+            new AuthService(
+                serviceProvider.GetRequiredService<IOptionsMonitor<AuthConfig>>().Get((string)key!),
+                serviceProvider.GetRequiredService<ILogger<AuthService>>()
+            )
         );
 
         DashboardEndpointAccess.AddDashboardScheme(services, name);

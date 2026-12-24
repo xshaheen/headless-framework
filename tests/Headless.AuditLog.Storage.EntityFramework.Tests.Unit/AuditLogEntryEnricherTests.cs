@@ -24,7 +24,7 @@ public sealed class AuditLogEntryEnricherTests : TestBase
         var (db, conn) = ExtendedAuditDbContext.Create();
         await using var connection = conn;
         await using var context = db;
-        var store = new EfAuditLogStore([new CategoryEnricher()]);
+        var store = new EfAuditLogStore([new CategoryEnricher()], TestAuditLogMetrics.CommittedRows());
 
         // when
         store.Save(
@@ -37,9 +37,7 @@ public sealed class AuditLogEntryEnricherTests : TestBase
         await context.SaveChangesAsync(AbortToken);
 
         // then
-        (await _CategoriesAsync(context))
-            .Should()
-            .Equal("order", "user");
+        (await _CategoriesAsync(context)).Should().Equal("order", "user");
     }
 
     [Fact]
@@ -52,13 +50,22 @@ public sealed class AuditLogEntryEnricherTests : TestBase
         var auditLog = _CreateAuditLog(context, new CategoryEnricher());
 
         // when
-        await auditLog.LogAsync(new AuditLogWriteRequest { Action = "pii.revealed" }, AbortToken);
+        await auditLog.LogAsync(
+            new AuditLogWriteRequest
+            {
+                Action = "pii.revealed",
+                Properties = new Dictionary<string, object?>(StringComparer.Ordinal) { ["category"] = "review" },
+            },
+            AbortToken
+        );
+        var entry = context.ChangeTracker.Entries<AuditLogEntry>().Single();
+        entry.Entity.Properties.Should().BeNull();
+        entry.Metadata.FindProperty(nameof(AuditLogEntry.Properties)).Should().BeNull();
         await context.SaveChangesAsync(AbortToken);
 
         // then
-        (await _CategoriesAsync(context))
-            .Should()
-            .Equal("pii");
+        (await _CategoriesAsync(context)).Should().Equal("review");
+        (await context.Set<AuditLogEntry>().AsNoTracking().SingleAsync(AbortToken)).NewValues.Should().BeNull();
     }
 
     [Fact]
@@ -75,9 +82,7 @@ public sealed class AuditLogEntryEnricherTests : TestBase
         await context.SaveChangesAsync(AbortToken);
 
         // then
-        (await _CategoriesAsync(context))
-            .Should()
-            .Equal("PII");
+        (await _CategoriesAsync(context)).Should().Equal("PII");
     }
 
     [Fact]
@@ -87,7 +92,7 @@ public sealed class AuditLogEntryEnricherTests : TestBase
         var (db, conn) = ExtendedAuditDbContext.Create();
         await using var connection = conn;
         await using var context = db;
-        var store = new EfAuditLogStore([new FailingEnricher()]);
+        var store = new EfAuditLogStore([new FailingEnricher()], TestAuditLogMetrics.CommittedRows());
         var auditLog = _CreateAuditLog(context, new FailingEnricher());
 
         // when
@@ -113,7 +118,8 @@ public sealed class AuditLogEntryEnricherTests : TestBase
             Substitute.For<ICorrelationIdProvider>(),
             new FakeTimeProvider(_Timestamp),
             Options.Create(new AuditLogOptions()),
-            enrichers
+            enrichers,
+            TestAuditLogMetrics.CommittedRows()
         );
     }
 
@@ -154,12 +160,13 @@ public sealed class AuditLogEntryEnricherTests : TestBase
         }
     }
 
-    /// <summary>Files a row under the first segment of its action.</summary>
+    /// <summary>Defaults to the first segment of the action when no category was supplied.</summary>
     private sealed class CategoryEnricher : IAuditLogEntryEnricher
     {
         public void Enrich(EntityEntry<AuditLogEntry> entry)
         {
-            entry.Property<string>(ExtendedAuditDbContext.Category).CurrentValue = entry.Entity.Action.Split('.')[0];
+            entry.Property<string>(ExtendedAuditDbContext.Category).CurrentValue =
+                entry.Entity.Properties?.GetValueOrDefault("category") as string ?? entry.Entity.Action.Split('.')[0];
         }
     }
 

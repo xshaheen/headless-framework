@@ -65,9 +65,7 @@ public sealed class HeadlessRedisScriptsLoaderLoadingTests(RedisTestFixture fixt
         );
 
         // then
-        ((int)result)
-            .Should()
-            .Be(1);
+        ((int)result).Should().Be(1);
         (await db.StringGetAsync(key)).ToString().Should().Be("2");
     }
 
@@ -99,9 +97,7 @@ public sealed class HeadlessRedisScriptsLoaderLoadingTests(RedisTestFixture fixt
         );
 
         // then - the first call loaded the script, and both ran it
-        ((int)first)
-            .Should()
-            .Be(1);
+        ((int)first).Should().Be(1);
         ((int)second).Should().Be(1);
         (await db.StringGetAsync(key)).ToString().Should().Be("2");
         (await _CachedScriptCountAsync()).Should().Be(1);

@@ -660,7 +660,23 @@ internal sealed class AzureBlobStorage(
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="expiry"/> is not positive.</exception>
     /// <exception cref="InvalidOperationException">Thrown when the <see cref="BlobServiceClient"/> cannot generate a SAS URI (no account key or user-delegation credentials).</exception>
-    public ValueTask<Uri> GetPresignedDownloadUrlAsync(
+    public async ValueTask<Uri> GetPresignedDownloadUrlAsync(
+        BlobLocation location,
+        TimeSpan expiry,
+        PresignedDownloadOptions? options = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var presigned = await GetPresignedDownloadUrlWithExpiryAsync(location, expiry, options, cancellationToken)
+            .ConfigureAwait(false);
+
+        return presigned.Url;
+    }
+
+    /// <inheritdoc />
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="expiry"/> is not positive.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when the <see cref="BlobServiceClient"/> cannot generate a SAS URI (no account key or user-delegation credentials).</exception>
+    public ValueTask<PresignedBlobUrl> GetPresignedDownloadUrlWithExpiryAsync(
         BlobLocation location,
         TimeSpan expiry,
         PresignedDownloadOptions? options = null,
@@ -677,7 +693,23 @@ internal sealed class AzureBlobStorage(
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="expiry"/> is not positive.</exception>
     /// <exception cref="InvalidOperationException">Thrown when the <see cref="BlobServiceClient"/> cannot generate a SAS URI (no account key or user-delegation credentials).</exception>
-    public ValueTask<Uri> GetPresignedUploadUrlAsync(
+    public async ValueTask<Uri> GetPresignedUploadUrlAsync(
+        BlobLocation location,
+        TimeSpan expiry,
+        PresignedUploadConstraints? constraints = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var presigned = await GetPresignedUploadUrlWithExpiryAsync(location, expiry, constraints, cancellationToken)
+            .ConfigureAwait(false);
+
+        return presigned.Url;
+    }
+
+    /// <inheritdoc />
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="expiry"/> is not positive.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when the <see cref="BlobServiceClient"/> cannot generate a SAS URI (no account key or user-delegation credentials).</exception>
+    public ValueTask<PresignedBlobUrl> GetPresignedUploadUrlWithExpiryAsync(
         BlobLocation location,
         TimeSpan expiry,
         PresignedUploadConstraints? constraints = null,
@@ -698,7 +730,7 @@ internal sealed class AzureBlobStorage(
     /// <exception cref="InvalidOperationException">
     /// Thrown when the <see cref="BlobServiceClient"/> was not built with signing credentials and cannot generate a SAS URI.
     /// </exception>
-    private async ValueTask<Uri> _GetPresignedUrlAsync(
+    private async ValueTask<PresignedBlobUrl> _GetPresignedUrlAsync(
         BlobLocation location,
         TimeSpan expiry,
         BlobSasPermissions permissions,
@@ -715,12 +747,15 @@ internal sealed class AzureBlobStorage(
 
         var blobClient = blobServiceClient.GetBlobContainerClient(azureContainer).GetBlobClient(key);
 
+        // The SAS encodes its expiry in whole seconds, dropping the fraction, so drop it here to report what is signed.
+        var expiresAt = timeProvider.GetUtcNow().Add(expiry).TruncateToSeconds();
+
         var builder = new BlobSasBuilder
         {
             BlobContainerName = blobClient.BlobContainerName,
             BlobName = blobClient.Name,
             Resource = "b",
-            ExpiresOn = timeProvider.GetUtcNow().Add(expiry),
+            ExpiresOn = expiresAt,
             // The SAS is a bearer credential; restrict it to HTTPS so it can't be replayed over plaintext HTTP.
             // When the client targets an http:// endpoint (an emulator such as Azurite), allow http too — the
             // emulator rejects an https-only (spr=https) SAS. Real Azure endpoints are https, so this stays
@@ -745,20 +780,19 @@ internal sealed class AzureBlobStorage(
         // Account-key (StorageSharedKeyCredential) clients can sign the SAS locally.
         if (blobClient.CanGenerateSasUri)
         {
-            return blobClient.GenerateSasUri(builder);
+            return new PresignedBlobUrl(blobClient.GenerateSasUri(builder), expiresAt);
         }
 
         // AAD / DefaultAzureCredential / Managed Identity clients have no account key, so fall back to a
         // user-delegation SAS. This requires the identity to hold an RBAC role granting
         // "Microsoft.Storage/storageAccounts/blobServices/generateUserDelegationKey" (e.g. "Storage Blob Delegator")
         // plus a data role for the GET/PUT itself. The delegation key — and therefore the SAS — is capped at 7 days.
-        var userDelegationKey = await _GetUserDelegationKeyAsync(builder.ExpiresOn, cancellationToken)
-            .ConfigureAwait(false);
+        var userDelegationKey = await _GetUserDelegationKeyAsync(expiresAt, cancellationToken).ConfigureAwait(false);
 
         var sas = builder.ToSasQueryParameters(userDelegationKey, blobServiceClient.AccountName);
         var uriBuilder = new BlobUriBuilder(blobClient.Uri) { Sas = sas };
 
-        return uriBuilder.ToUri();
+        return new PresignedBlobUrl(uriBuilder.ToUri(), expiresAt);
     }
 
     // Requesting a delegation key is a service round trip; one key signs any number of SAS tokens, so a page that

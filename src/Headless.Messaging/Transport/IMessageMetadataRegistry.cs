@@ -40,7 +40,10 @@ public sealed record MessageMetadata
         Func<object, string?>? correlationSelector,
         IReadOnlyDictionary<Type, object> providerConfigs,
         bool requiresRoutingAffinity = false,
-        bool rawPayload = false
+        bool rawPayload = false,
+        Func<object, string?>? routingAffinityKeySelector = null,
+        TimeSpan? deliverWithin = null,
+        bool isOptional = false
     )
     {
         Route = route;
@@ -50,6 +53,9 @@ public sealed record MessageMetadata
         ProviderConfigs = providerConfigs;
         RequiresRoutingAffinity = requiresRoutingAffinity;
         RawPayload = rawPayload;
+        RoutingAffinityKeySelector = routingAffinityKeySelector;
+        DeliverWithin = deliverWithin;
+        IsOptional = isOptional;
     }
 
     /// <summary>Gets the route: contract type, resolved message name, and lane.</summary>
@@ -64,6 +70,9 @@ public sealed record MessageMetadata
     /// <summary>Gets the selector that reads a correlation identifier from a payload, when one was declared.</summary>
     public Func<object, string?>? CorrelationSelector { get; }
 
+    /// <summary>Gets the selector that reads a routing affinity key from a payload, when one was declared.</summary>
+    public Func<object, string?>? RoutingAffinityKeySelector { get; }
+
     /// <summary>
     /// Gets the provider configs attached to the contract, keyed by config type. A provider finds its own by type.
     /// </summary>
@@ -74,6 +83,18 @@ public sealed record MessageMetadata
 
     /// <summary>Gets whether the route accepts raw payloads from producers that send no Headless envelope.</summary>
     public bool RawPayload { get; }
+
+    /// <summary>
+    /// Gets the default delivery deadline the contract declared, which a publish that sets no
+    /// <see cref="MessageOptions.DeliverWithin" /> applies; <see langword="null" /> when the contract declared none.
+    /// </summary>
+    public TimeSpan? DeliverWithin { get; }
+
+    /// <summary>
+    /// Gets whether this route came solely from optional framework announcements and may be skipped when the default
+    /// transport does not carry its lane.
+    /// </summary>
+    internal bool IsOptional { get; }
 }
 
 /// <summary>Lane-qualified identity of a declared contract routed by its logical message name.</summary>

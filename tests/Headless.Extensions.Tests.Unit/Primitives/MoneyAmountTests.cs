@@ -81,9 +81,7 @@ public sealed class MoneyAmountTests
         var zero = MoneyAmount.Zero;
 
         // then
-        ((decimal)zero)
-            .Should()
-            .Be(0m);
+        ((decimal)zero).Should().Be(0m);
         zero.Should().Be(new MoneyAmount(0m));
     }
 

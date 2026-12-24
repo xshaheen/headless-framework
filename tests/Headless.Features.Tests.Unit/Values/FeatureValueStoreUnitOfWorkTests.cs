@@ -36,13 +36,12 @@ public sealed class FeatureValueStoreUnitOfWorkTests : TestBase
                 )
             );
         _cache
-            .TryInsertAsync(
-                Arg.Any<string>(),
-                Arg.Any<FeatureValueCacheItem?>(),
+            .TryInsertAllAsync(
+                Arg.Any<IDictionary<string, FeatureValueCacheItem>>(),
                 Arg.Any<TimeSpan?>(),
                 Arg.Any<CancellationToken>()
             )
-            .Returns(ValueTask.FromResult(true));
+            .Returns(call => ValueTask.FromResult(call.ArgAt<IDictionary<string, FeatureValueCacheItem>>(0).Count));
 
         _sut = new FeatureValueStore(
             Substitute.For<IFeatureDefinitionManager>(),
@@ -256,13 +255,10 @@ public sealed class FeatureValueStoreUnitOfWorkTests : TestBase
         return _cache
             .ReceivedCalls()
             .Where(call =>
-                string.Equals(call.GetMethodInfo().Name, nameof(ICache.TryInsertAsync), StringComparison.Ordinal)
+                string.Equals(call.GetMethodInfo().Name, nameof(ICache.TryInsertAllAsync), StringComparison.Ordinal)
             )
-            .ToDictionary(
-                call => (string)call.GetArguments()[0]!,
-                call => ((FeatureValueCacheItem)call.GetArguments()[1]!).Value,
-                StringComparer.Ordinal
-            );
+            .SelectMany(call => (IDictionary<string, FeatureValueCacheItem>)call.GetArguments()[0]!)
+            .ToDictionary(pair => pair.Key, pair => pair.Value.Value, StringComparer.Ordinal);
     }
 
     private static string _CacheKey(string name)

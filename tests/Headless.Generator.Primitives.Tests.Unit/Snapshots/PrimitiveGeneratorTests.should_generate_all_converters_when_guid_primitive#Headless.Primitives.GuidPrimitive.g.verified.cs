@@ -41,7 +41,7 @@ public readonly partial struct GuidPrimitive : global::System.IEquatable<GuidPri
     public Type GetUnderlyingPrimitiveType() => typeof(Guid);
 
     /// <inheritdoc/>
-    public Guid GetUnderlyingPrimitiveValue() => this;
+    public Guid GetUnderlyingPrimitiveValue() => _valueOrThrow;
 
     private Guid _valueOrThrow => _isInitialized ? _value : throw new InvalidPrimitiveValueException("The domain value has not been initialized", this);
 
@@ -172,7 +172,7 @@ public readonly partial struct GuidPrimitive : global::System.IEquatable<GuidPri
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static GuidPrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => Guid.Parse(s, provider);
+    public static GuidPrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => new(Guid.Parse(s, provider));
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -249,25 +249,25 @@ public readonly partial struct GuidPrimitive : global::System.IEquatable<GuidPri
 
     #endregion
 
-    #region Implicit Operators
+    #region Conversion Operators
 
-    /// <summary>Implicit conversion from <see cref = "Guid"/> to <see cref = "GuidPrimitive"/></summary>
+    /// <summary>Explicit conversion from <see cref = "Guid"/> to <see cref = "GuidPrimitive"/></summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator GuidPrimitive(Guid value) => new(value);
+    public static explicit operator GuidPrimitive(Guid value) => new(value);
 
-    /// <summary>Implicit conversion from <see cref = "Guid"/> (nullable) to <see cref = "GuidPrimitive"/> (nullable)</summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator GuidPrimitive?(Guid? value) => value is null ? null : new(value.Value);
-
-    /// <summary>Implicit conversion from <see cref = "GuidPrimitive"/> to <see cref = "Guid"/></summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator Guid(GuidPrimitive value) => (Guid)value._valueOrThrow;
-
-    /// <summary>Implicit conversion from <see cref = "GuidPrimitive"/> (nullable) to <see cref = "Guid"/> (nullable)</summary>
+    /// <summary>Explicit conversion from <see cref = "Guid"/> (nullable) to <see cref = "GuidPrimitive"/> (nullable)</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator Guid?(GuidPrimitive? value) => value is null ? null : (Guid?)value.Value._valueOrThrow;
+    public static explicit operator GuidPrimitive?(Guid? value) => value is null ? null : new(value.Value);
+
+    /// <summary>Explicit conversion from <see cref = "GuidPrimitive"/> to <see cref = "Guid"/></summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static explicit operator Guid(GuidPrimitive value) => (Guid)value._valueOrThrow;
+
+    /// <summary>Explicit conversion from <see cref = "GuidPrimitive"/> (nullable) to <see cref = "Guid"/> (nullable)</summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    [return: NotNullIfNotNull(nameof(value))]
+    public static explicit operator Guid?(GuidPrimitive? value) => value is null ? null : (Guid?)value.Value._valueOrThrow;
 
     #endregion
 

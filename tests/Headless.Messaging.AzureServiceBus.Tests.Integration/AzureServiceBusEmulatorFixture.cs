@@ -3,12 +3,13 @@
 using System.Globalization;
 using Headless.Messaging;
 using Headless.Messaging.AzureServiceBus;
+using Headless.Messaging.Transport;
 
 namespace Tests;
 
 /// <summary>
-/// Runs the Azure Service Bus provider against the local emulator with <c>AutoProvision = false</c>, on the fixed entities
-/// <c>Emulator/Config.json</c> declares. The real namespace stays the evidence for provisioning, the administration API,
+/// Runs the Azure Service Bus provider against the local emulator at its defaults, which only check the topology, on the
+/// fixed entities <c>Emulator/Config.json</c> declares. The real namespace stays the evidence for provisioning, the administration API,
 /// and every-instance subscriptions, which the emulator cannot stand in for.
 /// </summary>
 /// <remarks>
@@ -33,26 +34,57 @@ public sealed class AzureServiceBusEmulatorFixture : IAsyncLifetime
     /// </summary>
     public const string KeySequencingQueueName = "emulator-queue-key-sequencing";
 
+    /// <summary>
+    /// The queue <c>Config.json</c> declares for the batch scenario's consumer that closes its batches on size, used by
+    /// no other test. The scenario's host publishes to it by message name, so no session hands it out.
+    /// </summary>
+    public const string BatchSizeQueueName = "emulator-queue-batch-size";
+
+    /// <summary>
+    /// The queue <c>Config.json</c> declares for the batch scenario's consumer that closes its batch on its maximum
+    /// wait, used by no other test.
+    /// </summary>
+    public const string BatchTimeQueueName = "emulator-queue-batch-time";
+
     private const string _EulaUrl =
         "https://github.com/Azure/azure-service-bus-emulator-installer/blob/main/EMULATOR_EULA.txt";
 
     // Config.json declares this many queues; each session takes one of its own, so no test reads another's leftovers.
-    private const int _QueueCount = 16;
+    private const int _QueueCount = 24;
 
     // Config.json declares one more queue whose max delivery count is this, for the one scenario that spends it.
     private const int _DeliveryLimitQueueMaxDeliveryCount = 3;
     private const string _DeliveryLimitQueueName = "emulator-queue-delivery-limit-3";
 
+    /// <summary>
+    /// How long the one <c>Config.json</c> queue for the expiry scenario keeps a message. The conformance message carries
+    /// no delivery deadline, so the queue's default time-to-live decides, and Service Bus also caps a message's own
+    /// time-to-live at it. It therefore applies to the scenario's fresh message too: it must cover the consumer opening
+    /// its receive link, which the processor does on its first receive, after the consumer reports ready.
+    /// </summary>
+    public static readonly TimeSpan TimeToLiveQueueTimeToLive = TimeSpan.FromSeconds(5);
+    private const string _TimeToLiveQueueName = "emulator-queue-ttl-5s";
+
+    // Config.json declares one session-enabled queue, the only Service Bus entity that orders the messages of one key.
+    private const string _SessionQueueName = "emulator-queue-sessions";
+
     private AzureServiceBusEmulatorContainer? _emulator;
     private int _queuesTaken;
     private int _deliveryLimitQueueTaken;
+    private int _timeToLiveQueueTaken;
+    private int _sessionQueueTaken;
 
     /// <summary>The two subscriptions <c>Config.json</c> declares on <see cref="TopicName"/>, each matching every message.</summary>
     public static IReadOnlyList<string> FanOutSubscriptions { get; } = ["emulator-fanout-a", "emulator-fanout-b"];
 
     public string ConnectionString => _RequireEmulator().ConnectionString;
 
-    /// <summary>The connection string an administration client uses to create and delete emulator entities.</summary>
+    /// <summary>
+    /// The connection string for the emulator's management port. A host sets it as
+    /// <see cref="AzureServiceBusMessagingOptions.AdministrationConnectionString"/>, because <see cref="ConnectionString"/>
+    /// names only the AMQP port, and an administration client built from it sends HTTP to that port, which ends the
+    /// response unanswered.
+    /// </summary>
     public string AdministrationConnectionString => _RequireEmulator().AdministrationConnectionString;
 
     public async ValueTask InitializeAsync()
@@ -72,26 +104,24 @@ public sealed class AzureServiceBusEmulatorFixture : IAsyncLifetime
     }
 
     /// <summary>
-    /// Opens a session on a queue no other session of this run has used, with the session's header builder installed.
-    /// The emulator cannot create a queue, so a <see cref="TransportConformanceSessionOptions.DeliveryLimit"/> must match
-    /// the one <c>Config.json</c> queue declared for it.
+    /// Opens a session on a queue no other session of this run has used, with the session's header builder and
+    /// concurrency. A delivery limit, a time-to-live, and routing affinity are properties of the queue, so each one must
+    /// match a queue <c>Config.json</c> declared for it, and a session asks for at most one of them.
     /// </summary>
     public ValueTask<TransportConsumerConformanceSession> CreateQueueSessionAsync(
         TransportConformanceSessionOptions options,
         CancellationToken cancellationToken
     )
     {
-        AzureServiceBusFixture.RequireSupportedSessionOptions(options);
         var connectionString = ConnectionString;
-        var queueName = options.DeliveryLimit switch
-        {
-            null => _TakeQueue(),
-            _DeliveryLimitQueueMaxDeliveryCount => _TakeDeliveryLimitQueue(),
-            var limit => throw new NotSupportedException(
-                $"Emulator/Config.json declares no queue whose max delivery count is {limit.Value.ToString(CultureInfo.InvariantCulture)}."
-            ),
-        };
+        var queueName = _TakeQueue(options);
         var group = $"group-{Guid.NewGuid():N}";
+        // A session that asks for no concurrency keeps the shared builder's default of two, which the other emulator
+        // scenarios were written against.
+        ConsumerClientRequest? request =
+            options.Concurrency == new TransportConformanceSessionOptions().Concurrency
+                ? null
+                : new(group, options.Concurrency, MessageLane.Queue);
 
         return AzureServiceBusFixture.CreateSessionAsync(
             connectionString,
@@ -110,9 +140,38 @@ public sealed class AzureServiceBusEmulatorFixture : IAsyncLifetime
                     AzureServiceBusMessagingOptions.DefaultTopicPath,
                     disposeEntity: null,
                     replacementToken,
+                    enableSessions: options.RoutingAffinity,
+                    request: request,
                     sessionOptions: options
                 ),
+            enableSessions: options.RoutingAffinity,
+            request: request,
             sessionOptions: options
+        );
+    }
+
+    /// <summary>Gets the Docker host port the emulator's AMQP endpoint is published on, for a proxy to forward to.</summary>
+    public int AmqpHostPort => _RequireEmulator().AmqpHostPort;
+
+    /// <summary>
+    /// Opens a session on a queue no other session of this run has used, whose producer and consumer reach the emulator's
+    /// AMQP endpoint at <paramref name="amqpAddress"/> (<c>host:port</c>) instead of its published port.
+    /// </summary>
+    public ValueTask<TransportConsumerConformanceSession> CreateQueueSessionAsync(
+        string amqpAddress,
+        CancellationToken cancellationToken
+    )
+    {
+        _RequireEmulator();
+
+        return AzureServiceBusFixture.CreateSessionAsync(
+            AzureServiceBusEmulatorContainer.ConnectionStringFor(amqpAddress),
+            MessageLane.Queue,
+            _TakeQueue(),
+            $"group-{Guid.NewGuid():N}",
+            AzureServiceBusMessagingOptions.DefaultTopicPath,
+            disposeEntity: null,
+            cancellationToken
         );
     }
 
@@ -159,9 +218,7 @@ public sealed class AzureServiceBusEmulatorFixture : IAsyncLifetime
     {
         RequireEulaAccepted();
 
-#pragma warning disable CA2000 // Ownership moves to the returned session, or the catch disposes it.
         var emulator = await AzureServiceBusEmulatorContainer.StartAsync(stableAmqpAddress: true, cancellationToken);
-#pragma warning restore CA2000
 
         try
         {
@@ -212,12 +269,25 @@ public sealed class AzureServiceBusEmulatorFixture : IAsyncLifetime
             StringComparison.OrdinalIgnoreCase
         );
 
+    /// <summary>Gets the started emulator, for tests of its own port check.</summary>
+    internal AzureServiceBusEmulatorContainer Emulator => _RequireEmulator();
+
     private AzureServiceBusEmulatorContainer _RequireEmulator()
     {
         RequireEulaAccepted();
 
         return _emulator
             ?? throw new InvalidOperationException("The Azure Service Bus emulator fixture has not been initialized.");
+    }
+
+    /// <summary>
+    /// Takes a plain <c>Config.json</c> queue no other test of this run has used, for a test that drives the provider
+    /// through a host instead of a session.
+    /// </summary>
+    public string TakeQueue()
+    {
+        _RequireEmulator();
+        return _TakeQueue();
     }
 
     private string _TakeQueue()
@@ -231,12 +301,46 @@ public sealed class AzureServiceBusEmulatorFixture : IAsyncLifetime
             );
     }
 
-    private string _TakeDeliveryLimitQueue()
+    private string _TakeQueue(TransportConformanceSessionOptions options)
     {
-        return Interlocked.Exchange(ref _deliveryLimitQueueTaken, 1) == 0
-            ? _DeliveryLimitQueueName
+        // Only the options a Config.json queue or the consumer request carries; anything else has no emulator entity.
+        if (
+            options with
+            {
+                Concurrency = 1,
+                HeaderBuilder = null,
+                DeliveryLimit = null,
+                DeadLettering = false,
+                TimeToLive = null,
+                RoutingAffinity = false,
+            } != new TransportConformanceSessionOptions()
+        )
+        {
+            throw new NotSupportedException($"The emulator leaves do not configure {options}.");
+        }
+
+        return (options.DeliveryLimit, options.TimeToLive, options.RoutingAffinity) switch
+        {
+            (null, null, false) => _TakeQueue(),
+            (_DeliveryLimitQueueMaxDeliveryCount, null, false) => _TakeOnce(
+                ref _deliveryLimitQueueTaken,
+                _DeliveryLimitQueueName
+            ),
+            (null, { } timeToLive, false) when timeToLive == TimeToLiveQueueTimeToLive => _TakeOnce(
+                ref _timeToLiveQueueTaken,
+                _TimeToLiveQueueName
+            ),
+            (null, null, true) => _TakeOnce(ref _sessionQueueTaken, _SessionQueueName),
+            _ => throw new NotSupportedException($"Emulator/Config.json declares no queue that serves {options}."),
+        };
+    }
+
+    private static string _TakeOnce(ref int taken, string queueName)
+    {
+        return Interlocked.Exchange(ref taken, 1) == 0
+            ? queueName
             : throw new InvalidOperationException(
-                $"The emulator queue '{_DeliveryLimitQueueName}' is in use; declare another in Emulator/Config.json."
+                $"The emulator queue '{queueName}' is in use; declare another in Emulator/Config.json."
             );
     }
 

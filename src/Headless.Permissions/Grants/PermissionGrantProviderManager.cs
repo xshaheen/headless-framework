@@ -57,8 +57,8 @@ public sealed class PermissionGrantProviderManager : IPermissionGrantProviderMan
 public interface IPermissionGrantProviderManager
 {
     /// <summary>
-    /// Grant providers ordered by registration priority; last-registered has the highest priority index.
-    /// The built-in order (lowest to highest) is Role then User.
+    /// Grant providers in registration order; the built-ins are Role then User. Every provider is asked on a check and
+    /// the order never decides the outcome.
     /// </summary>
     IReadOnlyList<IPermissionGrantProvider> ValueProviders { get; }
 }

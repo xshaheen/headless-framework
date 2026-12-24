@@ -15,7 +15,7 @@ public sealed partial class PaymobCashInAuthenticatorTests : TestBase
     {
         // given - Paymob responses routinely carry fields not present in the model;
         // they must land in [JsonExtensionData] instead of failing deserialization
-        var timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var timeProvider = new FakeTimeProvider(_ClockStart);
         var apiKey = CashInTestData.Text(Faker);
         var token = CashInTestData.Text(Faker);
         var config = fixture.CashInOptions with { ApiKey = apiKey };
@@ -36,7 +36,7 @@ public sealed partial class PaymobCashInAuthenticatorTests : TestBase
         var result = await authenticator.RequestAuthenticationTokenAsync(AbortToken);
 
         // then
-        result.Token.Should().Be(token);
-        result.ExtensionData.Should().ContainKey("unknown_field");
+        result.Value!.Token.Should().Be(token);
+        result.Value.ExtensionData.Should().ContainKey("unknown_field");
     }
 }

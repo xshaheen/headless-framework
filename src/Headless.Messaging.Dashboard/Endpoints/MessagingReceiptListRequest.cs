@@ -9,15 +9,22 @@ namespace Headless.Messaging.Dashboard;
 /// The query of the operator ledger: <c>?actor=&amp;targetKind=&amp;operationType=&amp;from=&amp;before=&amp;after=&amp;limit=</c>.
 /// </summary>
 /// <remarks><c>after</c> is the <c>nextCursor</c> an earlier page returned.</remarks>
-internal sealed record MessagingReceiptListRequest(
-    string? Actor,
-    string? TargetKind,
-    string? OperationType,
-    DateTimeOffset? From,
-    DateTimeOffset? Before,
-    string? After,
-    int? Limit
-);
+internal sealed record MessagingReceiptListRequest
+{
+    public string? Actor { get; init; }
+
+    public string? TargetKind { get; init; }
+
+    public string? OperationType { get; init; }
+
+    public DateTimeOffset? From { get; init; }
+
+    public DateTimeOffset? Before { get; init; }
+
+    public string? After { get; init; }
+
+    public int? Limit { get; init; }
+}
 
 /// <summary>Refuses a ledger query that names a target kind, an operation type, or a cursor the ledger does not know.</summary>
 internal sealed class MessagingReceiptListRequestValidator : AbstractValidator<MessagingReceiptListRequest>

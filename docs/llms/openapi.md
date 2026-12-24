@@ -38,7 +38,7 @@ app.MapOpenApi("/openapi/{documentName}.json");
 app.MapScalarOpenApi();
 ```
 
-**Verify:** `GET /openapi/v1.json` (or `/openapi/{surface document name}.json`) answers 200 with an `openapi` field that starts with `3.2` and an `info.title` of `{Entry assembly product} API`. `GET /scalar` answers 200 with the UI. In a test, request the document through `WebApplicationFactory` and assert both.
+**Verify:** `GET /openapi/v1.json` answers 200 with an `openapi` field that starts with `3.2`. Check that `info.title` matches the application product title even through `WebApplicationFactory`. For a surface document, request `/openapi/{surface document name}.json` and check its configured title. `GET /scalar` answers 200 with the UI.
 
 ## Agent Rules
 
@@ -51,10 +51,16 @@ app.MapScalarOpenApi();
 - Write a custom transformer against Microsoft.OpenApi 3. A response or request body maps media types as `IOpenApiMediaType`: cast an entry to `OpenApiMediaType` before you set its `Schema`, `Example`, `Examples`, or `Encoding`, because a referenced media type is read-only.
 - Turn on `GenerateDocumentationFile` in the project that declares a documented type or action. Every Headless document reads XML comments from the `.xml` file each assembly ships, and an assembly without the file contributes nothing:
   - A type's and a property's summary (or a positional record's `param`) become schema descriptions. This includes a type that only a property reaches, such as an enum or a nested object: its shared component takes the type's summary, and each property that refers to it keeps its own comment beside the `$ref` (on the `oneOf` of a nullable one).
+  - A type's or a property's `<example>` becomes the schema's `examples`. Write the wire value: JSON, or plain text for a string. Text that is not a value of the schema's type, `null` included, is left out.
+  - A primitive's own type summary is not published, because the document shows the underlying value. Comment the property or parameter that uses `MoneyAmount`, `UserId`, or your own primitive.
   - An action's summary, remarks, and parameter comments become the operation's.
-  - A package's `.xml` file reaches `bin` only through `CopyDocumentationFilesFromPackages`. The `Headless.OpenApi` package turns it on in every project that references it, directly or through another package, so the comments on Headless types come through too. Set it to `false` to keep package documentation out of the build and publish output.
+  - `<c>` and `<see langword="..."/>` render as Markdown inline code.
+  - A package's `.xml` file reaches `bin` only through `CopyDocumentationFilesFromPackages`. The `Headless.OpenApi` package turns it on in every project that references it, directly or through another package, so the comments on Headless types come through too. Set it to `false` to keep package documentation out of the build and publish output; Headless types then publish no descriptions or examples.
+  - A single-file host reads the `.xml` files that `dotnet publish` leaves beside the executable, so deploy them with it.
   - A description already set by an attribute or by the native XML-comment generator wins.
 - Reference `Microsoft.AspNetCore.OpenApi` directly in a project that calls `AddOpenApi(...)`. With only a transitive reference the build fails with CS9137 (interceptors not enabled), because the package's build targets do not flow transitively.
+- Set a stable operation id with `WithOperationId(...)` or `[OperationId(...)]`, never with `WithName`. An endpoint name must be unique across the app, so a repeated `WithName` fails every request, and it cannot repeat across surface documents. See [Operation ids](#operation-ids).
+- Declare each error code your endpoint answers with `.ProducesErrorCode(StatusCodes.Status409Conflict, MyErrors.Codes.X)` or `[ProducesErrorCode(StatusCodes.Status409Conflict, MyErrors.Codes.X)]`, never only in a description. A generated client reads codes from `x-headless-problem-codes`; a code in prose is invisible to it. See [Client semantics extensions](#client-semantics-extensions).
 - Headless ships no Swagger UI. Use `MapScalarOpenApi()` or any UI that reads `/openapi/{documentName}.json`.
 
 ## Core Concepts
@@ -64,31 +70,37 @@ app.MapScalarOpenApi();
 | Kind | Transformer behavior |
 |---|---|
 | Schema | Headless primitives (`IPrimitive<T>`: `MoneyAmount`, `Month`, `AccountId`, `UserId`, and every generated primitive) become their underlying JSON type, inlined rather than published as components. A collection of them (`IReadOnlyList<UserId>`) gets that type as its `items`, which the native generator leaves out |
+| Schema | `LocalizedText` (`Headless.Primitives`) becomes a named `LocalizedText` object component with string `additionalProperties` (`{ "type": "object", "additionalProperties": { "type": "string" } }`), matching `LocalizedTextJsonConverter`. Collections (`IReadOnlyList<LocalizedText>`) and dictionaries (`Dictionary<string, LocalizedText>`) get that component as their `items` or `additionalProperties` |
 | Schema | Numbers become plain `integer` or `number`. The Headless web JSON options read numbers from strings, so the native generator writes `["integer", "string"]` plus a digits pattern. The string alternative and its pattern are removed, except where `JsonNumberHandling.WriteAsString` applies (property, declaring type, or options), because those numbers are written as strings |
 | Schema | FluentValidation rules become constraints (see below) |
 | Schema | Every non-nullable property joins the object's `required` set |
 | Operation | A member typed by a generic type parameter, in every response and JSON body schema, follows the annotation of the type argument where the type is used: `DataEnvelope<User>` publishes `data` as non-nullable and required, `DataEnvelope<User?>` as nullable, each in its own component (see below) |
-| Operation | Operation ids for operations the native generator leaves unnamed |
-| Operation | `deprecated` from `[Obsolete]` or an Asp.Versioning deprecated version. Parameter descriptions from model metadata |
+| Operation | Operation ids: an explicit `[OperationId]` or `WithOperationId(...)` first, then one for each operation the native generator leaves unnamed |
+| Operation | `deprecated` from `[Obsolete]`. Parameter descriptions from model metadata |
 | Operation | Query parameter names in camelCase, except names that start with `$` |
 | Operation | 401 when the endpoint requires authentication, including through the fallback policy. 403 when its named policy, roles, required tenant, or applied policy requirements can refuse an authenticated user |
-| Operation | `If-Match` header plus 400, 409, and 428 on `[RequireIfMatch]` endpoints. A header the endpoint binds itself is marked required instead of repeated |
+| Operation | `If-Match` header plus 400, 412, and 428 on `[RequireIfMatch]` endpoints, the 412 for a stale tag. A header the endpoint binds itself is marked required instead of repeated. With `AllowCreateOnly`, `If-Match` is optional, an optional `If-None-Match` header documents `*`, and the 412 also covers a create-only write whose resource already exists |
 | Operation | The rate limiter's rejection status (429 under `UseHeadlessProblemDetails()`, else 503) on endpoints a limiter applies to |
-| Operation | `ETag` header on 2xx responses whose body type implements `IHasEntityTag` |
+| Operation | [File downloads](#file-downloads) use a string schema for each declared media type, with `format: binary` outside `text/*` |
+| Operation | `ETag` header on 2xx responses whose body type implements `IHasEntityTag`, or is a `DataEnvelope<T>`, `ValueEnvelope<T>`, or `OperationsDataEnvelope<T>` whose `T` implements it |
+| Operation | `x-headless-idempotency` and `x-headless-problem-codes` from the `If-Match` requirement, the idempotency contract, and `ProducesErrorCode` declarations, plus the problem response of a declared status the operation does not list yet (see [Client semantics extensions](#client-semantics-extensions)) |
 | Operation | 400 on operations that bind a body or a route, query, header, or form value. 413 on operations with a request body. The antiforgery token header and its 400 on endpoints that validate one |
 | Operation | The FluentValidation constraints and `required` of each part of an MVC `[FromForm]` model, dotted nested parts included (see below) |
 | Operation | Root-validator rules on dotted JSON member paths as use-site `allOf` overlays, without changing the nested type's shared component |
 | Operation | The multipart encoding `contentType` and a description of each file part that a form's `ContentTypes`, `FileNotEmpty`, `GreaterThanOrEqualTo`, or `LessThanOrEqualTo` rule constrains |
 | Operation | Security requirements on operations that require authentication |
 | Operation | 404, 409, and 422 on every operation, the standard problem responses, unless a marker, the surface, or `StandardProblemResponses` turns them off |
-| Operation | Typed problem-details schema and example under `application/problem+json` for 400, 401, 403, 404, 408, 409, 413, 422, 428, 429, 500, 501, and 503, plus the `Retry-After` header on 429 and 503 |
+| Operation | Typed problem-details schema and example under `application/problem+json` for 400, 401, 403, 404, 408, 409, 412, 413, 422, 428, 429, 500, 501, and 503, plus the `Retry-After` header on 429 and 503 |
 | Operation | `tenantRequired` 403 example on endpoints that require a tenant |
 | Operation | Under tenant catalog resolution: the tenant header, and the 400, 404, and (with detailed errors) 403 rejections with their examples and `Cache-Control` header |
 | Operation | `4XX` and `5XX` range responses typed with `HeadlessProblemDetails` on every operation, last, so they cover only the statuses the operation does not list |
-| Document | Title `{Entry assembly product} API` and the framework response-conventions description |
+| Operation | Every header parameter's schema typed `{ "type": "string" }`, after every transformer that declares a header |
+| Document | Title `{Application assembly product} API` and the framework response-conventions description |
 | Document | Every configured security scheme, and one per credential of each authentication scheme that describes its credentials, under `components.securitySchemes` |
 | Document | A `servers` entry with a `tenant` variable per tenant host template |
 | Document | Duplicate operation ids numbered (`Orders_Find`, `Orders_Find2`) |
+| Document | `x-headless-entity-tag-source` on an `If-Match` write with a declared GET or a matching GET that documents `ETag` |
+| Document | `x-headless-error-codes`, `x-headless-message-codes` (when message catalogs exist), and `x-headless-headers` at the root: error and message codes from the application's assemblies, referenced Headless packages, `ErrorCodeAssemblies`, and endpoint `ProducesErrorCode` declarations, plus the header names |
 | Document | A generic component removed when every use moved to its nullable variant |
 | Document | The `null` alternative of every `oneOf` or `anyOf` listed last, so a nullable object reads as the object first in generated clients |
 | Document | Native `ProblemDetails`, `HttpValidationProblemDetails`, and `ValidationProblemDetails` components removed once no response references them |
@@ -107,6 +119,7 @@ Headless document, operation, and schema transformers for the native ASP.NET Cor
 ### API and behavior
 
 - `AddHeadlessOpenApi(string documentName = "v1", Action<OpenApiOptions>? configure = null)` registers one native document with the Headless transformers, then runs `configure`.
+- The default title reads the product of the assembly named by `IHostEnvironment.ApplicationName`. For example, `Orders.Service` becomes `Orders Service API`. A test host can serve the same title without rewriting snapshots. If the host name is missing or the assembly cannot load, Headless uses the process entry assembly. Without a product, the existing title stays in place.
 - `AddHeadlessApiSurfaceDocuments(IEnumerable<string>? documentNames = null, Action<OpenApiOptions, ApiSurfaceDescriptor>? configure = null)` registers one document per API surface, filtered to that surface's endpoints and titled from `surface.OpenApi.Title`.
 - `ConfigureHeadlessOpenApi(Action<HeadlessOpenApiOptions>)` and `ConfigureHeadlessOpenApi(Action<HeadlessOpenApiOptions, IServiceProvider>)` configure the shared enrichment.
 - `OpenApiOptions.AddHeadlessTransformers()` adds the transformers to a natively registered document.
@@ -114,8 +127,9 @@ Headless document, operation, and schema transformers for the native ASP.NET Cor
 - `HeadlessOpenApiOptions.StandardProblemResponses` (default `true`) documents 404, 409, and 422 on every operation. `false` turns them off API-wide.
 - `HeadlessOpenApiOptions.ProblemResponseRanges` (default `true`) documents the `4XX` and `5XX` range responses on every operation. `false` turns them off API-wide, for a client generator that mishandles range keys.
 - `StandardProblemResponsesAttribute` (`[StandardProblemResponses]`, `[StandardProblemResponses(false)]`) on a controller or action, and `WithStandardProblemResponses()` or `WithoutStandardProblemResponses()` on a Minimal API endpoint, route group, `MapControllers()`, or `MapApiSurface(...)`, from `Headless.Api`, turn the standard problem responses on or off for that endpoint. `ApiSurfaceOpenApiOptions.StandardProblemResponses` (`bool?`, `null` inherits) sets a surface default.
-- To document your own endpoint or feature without a reference to this package, attach the metadata it reads. From `Headless.Api.Abstractions`: `HttpContractMetadata` (endpoint headers and responses), `IEnvironmentRestrictionMetadata` (environment-restricted endpoints), `IHttpCredentialSchemeOptions` (on authentication scheme options, the credentials the scheme reads), `StandardProblemResponsesAttribute`, and `TenantCatalogResolutionDescription`. From `Headless.FluentValidation`: `IFileSizeValidator` and `IFileContentTypeValidator` (file rules).
-- Problem-details schema types: `HeadlessProblemDetails`, `BadRequestProblemDetails`, `BadRequestValidationProblemDetails`, `UnauthorizedProblemDetails`, `ForbiddenProblemDetails`, `EntityNotFoundProblemDetails`, `RequestTimeoutProblemDetails`, `ConflictProblemDetails`, `PayloadTooLargeProblemDetails`, `UnprocessableEntityProblemDetails`, `PreconditionRequiredProblemDetails`, `TooManyRequestsProblemDetails`, `InternalServerErrorProblemDetails`, `NotImplementedProblemDetails`, and `ServiceUnavailableProblemDetails`.
+- `OperationIdAttribute` (`[OperationId("Orders_Get")]`) on an MVC action or a Minimal API handler method, and `WithOperationId("Orders_Get")` on a Minimal API endpoint, from `Headless.Api`, set the operation id the document publishes. See [Operation ids](#operation-ids).
+- To document your own endpoint or feature without a reference to this package, attach the metadata it reads. From `Headless.Api.Abstractions`: `HttpContractMetadata` (endpoint headers and responses), `IEnvironmentRestrictionMetadata` (environment-restricted endpoints), `IHttpCredentialSchemeOptions` (on authentication scheme options, the credentials the scheme reads), `OperationIdAttribute`, `StandardProblemResponsesAttribute`, and `TenantCatalogResolutionDescription`. From `Headless.FluentValidation`: `IFileSizeValidator` and `IFileContentTypeValidator` (file rules).
+- Problem-details schema types: `HeadlessProblemDetails`, `BadRequestProblemDetails`, `BadRequestValidationProblemDetails`, `UnauthorizedProblemDetails`, `ForbiddenProblemDetails`, `EntityNotFoundProblemDetails`, `RequestTimeoutProblemDetails`, `ConflictProblemDetails`, `PreconditionFailedProblemDetails`, `PayloadTooLargeProblemDetails`, `UnprocessableEntityProblemDetails`, `PreconditionRequiredProblemDetails`, `TooManyRequestsProblemDetails`, `InternalServerErrorProblemDetails`, `NotImplementedProblemDetails`, and `ServiceUnavailableProblemDetails`.
 
 ### Install
 
@@ -125,7 +139,7 @@ dotnet add package Headless.OpenApi
 
 ### Setup and use
 
-For versioned documents, register one document per version. Asp.Versioning's API Explorer sets each description's group name, and the native default `ShouldInclude` keeps the descriptions whose group matches the document name:
+To publish several documents, register each by name and set the group name of its endpoints (`WithGroupName("v2")`, `[ApiExplorerSettings(GroupName = "v2")]`). The native default `ShouldInclude` keeps the descriptions whose group matches the document name:
 
 ```csharp
 builder.Services.AddHeadlessOpenApi("v1");
@@ -148,11 +162,11 @@ builder.Services.AddHeadlessOpenApi(
 );
 ```
 
-**Verify:** `GET /openapi/v1.json` and `GET /openapi/v2.json` each answer 200 and list only their version's paths. A customization shows in the document, here `info.version` of `2024-01` and the `servers` entry.
+**Verify:** `GET /openapi/v1.json` and `GET /openapi/v2.json` each answer 200 and list only their own paths, plus every endpoint that has no group name. A customization shows in the document, here `info.version` of `2024-01` and the `servers` entry.
 
 #### API surfaces
 
-`AddHeadlessApiSurfaceDocuments()` infers every surface registered before it and closes surface registration, so a later surface registration throws. An explicit list publishes only the named documents. Each name must match a configured `OpenApi.DocumentName`, and an unknown name fails startup. The surface filter runs before schema generation, so another surface's paths and schemas cannot leak into a document. The filter is independent of API Explorer groups. To narrow a surface to one version, set `ShouldInclude` in the callback, which composes with the surface filter.
+`AddHeadlessApiSurfaceDocuments()` infers every surface registered before it and closes surface registration, so a later surface registration throws. An explicit list publishes only the named documents. Each name must match a configured `OpenApi.DocumentName`, and an unknown name fails startup. The surface filter runs before schema generation, so another surface's paths and schemas cannot leak into a document. The filter is independent of API Explorer groups. To narrow a surface to one API Explorer group, set `ShouldInclude` in the callback, which composes with the surface filter.
 
 ```csharp
 builder.Services.AddHeadlessApiSurfaceDocuments(
@@ -181,7 +195,13 @@ The document publishes these security schemes under `components.securitySchemes`
 - `SecuritySchemes` adds any number of named schemes.
 - Each registered authentication scheme whose options implement `IHttpCredentialSchemeOptions` publishes one scheme per credential: the first under the authentication scheme's name, each further one under that name plus its location. The `Headless.Api.Identity` handlers implement it. `AddApiKey()` publishes `ApiKey` (the configured `ApiKeyHeaderName` header) and, with `AllowApiKeyInQueryString`, `ApiKeyQuery` (the `ApiKeyParamName` query parameter). `AddBasicSchema()` publishes `Basic` (HTTP `basic`).
 
-Leave `AddApiKeySecurity` off when you use those handlers. A configured scheme wins over a discovered one with the same name. Every operation that requires authentication gets one security requirement per accepted scheme, so a client may satisfy any one of them. `SecuritySchemeSelector` chooses the accepted schemes per operation. Without it, every registered scheme is accepted.
+Leave `AddApiKeySecurity` off when you use those handlers. A configured scheme wins over a discovered one with the same name. Each entry in an operation's `security` array is an alternative.
+
+For MVC and Minimal APIs, Headless combines named policies, explicit authentication schemes and inline policies through ASP.NET Core's `AuthorizationPolicy.CombineAsync`. It uses your application's `IAuthorizationPolicyProvider`, including its default and fallback policies. An unknown policy on a protected endpoint fails generation. `AllowAnonymous` skips policy lookup and scheme selection.
+
+- When the policy names authentication schemes, the operation offers matching components by exact name and any additional credentials discovered on those handlers. An unmapped scheme adds no entry, even if that leaves the operation without `security`.
+- When the policy names no schemes, the operation offers every registered component.
+- Set `SecuritySchemeSelector` to override both rules. Read the combined `AuthorizationPolicy` from the selector's `ApiDescription` to map a handler to a component alias or check whether another requirement rules out delegated credentials. The selector changes only the document.
 
 ```csharp
 builder.Services.ConfigureHeadlessOpenApi(options =>
@@ -200,16 +220,18 @@ builder.Services.ConfigureHeadlessOpenApi(options =>
         Scheme = "bearer",
         BearerFormat = "JWT",
     };
+    // The application registers authentication handlers named Tenant and Admin.
     options.SecuritySchemeSelector = description =>
-        description
-            .ActionDescriptor.EndpointMetadata.OfType<IAuthorizeData>()
-            .Any(data => data.Policy?.StartsWith("Administrator", StringComparison.Ordinal) == true)
-            ? ["AdministratorBearer"]
-            : ["TenantBearer"];
+        description.GetProperty<AuthorizationPolicy>()!.AuthenticationSchemes.Select(name => name switch
+        {
+            "Admin" => "AdministratorBearer",
+            "Tenant" => "TenantBearer",
+            _ => name,
+        });
 });
 ```
 
-**Verify:** the document's `components.securitySchemes` lists each scheme name, and an operation that requires authentication carries a `security` entry for each scheme the selector accepts. A selector that returns an unregistered name fails document generation.
+**Verify:** check that an operation whose policy specifies only `Admin` lists only `AdministratorBearer` in `security`. An anonymous operation has no generated security requirement. A selector that returns an unregistered name fails document generation.
 
 `HeadlessOpenApiOptions`:
 
@@ -219,20 +241,45 @@ builder.Services.ConfigureHeadlessOpenApi(options =>
 | `AddApiKeySecurity` | `false` | Publishes the `ApiKey` header scheme |
 | `ApiKeyHeaderName` | `"X-Api-Key"` | Header the built-in `ApiKey` scheme reads, the `Headless.Api.Identity` handler's default |
 | `SecuritySchemes` | empty | Additional schemes by component name |
-| `SecuritySchemeSelector` | `null` | Per-operation accepted scheme names. `null` accepts every registered scheme |
+| `SecuritySchemeSelector` | `null` | Overrides the policy's scheme selection with OpenAPI component names |
 | `FluentValidationRules` | empty | Rules that add to or replace `FluentValidationRule.DefaultRules` by `RuleName` |
 | `ThrowOnSchemaProcessingError` | `false` | Fail generation when a FluentValidation rule throws, instead of logging and skipping it |
+| `ErrorCodeAssemblies` | empty | Additional assemblies whose generated resource catalogs and public `*ErrorCodes` classes join the root `x-headless-error-codes` and `x-headless-message-codes` tables, for an external package or unloaded assembly outside the application's dependency graph |
 
-Startup validation fails the host on an empty `ApiKeyHeaderName` while the API-key scheme is on, on an empty or `null` scheme entry, and on a custom scheme named `Bearer` or `ApiKey` while the matching built-in scheme is on.
+Startup validation fails the host on an empty `ApiKeyHeaderName` while the API-key scheme is on, on an empty or `null` scheme entry, on a `null` `ErrorCodeAssemblies` entry, and on a custom scheme named `Bearer` or `ApiKey` while the matching built-in scheme is on.
+
+#### File downloads
+
+For a handler returning `Results<FileContentHttpResult, ProblemHttpResult>`, declare all formats for 200 in one call. Repeating `Produces` for the same status can drop earlier formats. The return type alone leaves the 200 without content because the handler chooses the media type at runtime.
+
+```csharp
+var route = app.MapGet("/reports/{format}", Download)
+    .Produces<FileContentHttpResult>(200, "application/pdf", "text/markdown")
+    .ProducesProblem(400);
+```
+
+For MVC, put `[ProducesResponseType<FileContentResult>(200, "application/pdf", "text/markdown")]` on the action. For a stream, use `FileStreamHttpResult` or MVC's `FileStreamResult`. These declarations describe the response. The handler still supplies the bytes and content type.
+
+If `TypedResults.File` or `ControllerBase.File` supplies a download name, document the header with `HttpContractMetadata` from `Headless.Api`. Chain the following metadata on the Minimal API route. In MVC, add the same metadata to the matching action in a `MapControllers().Add(...)` convention. Set `Required` only if every 200 sends the header.
+
+```csharp
+var attachment = new HttpContractMetadata
+{
+    ResponseHeaders = [new("Content-Disposition", 200, "Attachment filename.") { Required = true }],
+};
+route.WithMetadata(attachment);
+```
+
+**Verify:** In `/openapi/v1.json`, check that the 200 lists both media types. PDF has `type: string` and `format: binary`. Markdown has `type: string`. Check the header against an actual download before regenerating the client.
 
 ### Design constraints
 
 **Authorization responses follow the policies the middleware applies.**
 
-- 401 and the security requirement need one of these: `[Authorize]` or `RequireAuthorization()` data, an `AuthorizationPolicy` or `IAuthorizationRequirementData` in the metadata, an MVC authorization filter that denies anonymous users, or a `FallbackPolicy` (which applies to every endpoint with no authorization data or policy). `[AllowAnonymous]` removes them.
+- Headless adds 401 and selects security schemes for `[Authorize]` or `RequireAuthorization()` data, an `AuthorizationPolicy` or `IAuthorizationRequirementData` in the metadata, an MVC `AuthorizeFilter`, or a `FallbackPolicy` (which applies to every endpoint with no authorization data or policy). `[AllowAnonymous]` suppresses both additions.
 - 403 also needs a named policy, roles, an effective `RequireTenant`, or a claims, name, operation, roles, assertion, or `TenantRequirement` requirement in an applied policy or requirement data.
 - A bare `[Authorize]` or `RequireAuthorization()` applies `DefaultPolicy`. With the default `DefaultPolicy` it only authenticates, so it produces 401 but not 403. A `DefaultPolicy` or `FallbackPolicy` that holds `TenantRequirement` adds 403 and the `tenantRequired` example, unless the endpoint's later tenancy metadata is `AllowMissingTenant`.
-- Policies come from `AuthorizationOptions`. Named policies are not resolved and always count as able to refuse. A custom `IAuthorizationPolicyProvider` that builds its default or fallback policy elsewhere is not seen.
+- A named policy always counts as able to refuse. Its requirements also contribute to the tenant header and the `tenantRequired` example.
 - The roles of `[Authorize(Roles = ...)]` become the requirement's scopes, which OpenAPI 3.1 and later allow for any scheme type.
 - A selector that returns an unregistered scheme name fails generation, because the requirement would reference a missing component.
 
@@ -268,7 +315,7 @@ For a document that feeds NSwag or `typescript-fetch`, set `ProblemResponseRange
 - A status the operation already documents keeps its description, and its example stays under a name (`badRequest`, `notFound`, `forbidden`) beside the tenant examples. With the standard problem responses on, the tenant 404 always joins the standard 404. A 400 declared as a validation problem gets no tenant example, because its schema has no `error` member.
 - Each host template of `AddHostSource` without a `?` or `*` label adds a server `https://{template}` with a `tenant` variable, after the servers the document already lists.
 
-**Rate-limit and entity-tag responses follow metadata and options.** A limiter applies when the endpoint carries `EnableRateLimitingAttribute` (`RequireRateLimiting(...)`, `[EnableRateLimiting]`) or `RateLimiterOptions.GlobalLimiter` is set. `DisableRateLimiting` anywhere in the metadata removes it, as in the middleware. The documented status is `RateLimiterOptions.RejectionStatusCode`: 429 after `UseHeadlessProblemDetails()`, the native 503 otherwise. The document cannot see whether `UseRateLimiter()` runs. A 2xx response whose body type implements `IHasEntityTag` documents an optional `ETag` header. The body type decides, because the document cannot see whether the entity-tag profile (`AddHeadlessMvcEntityTagConcurrency()`, or `AddHeadlessMinimalApiEntityTagConcurrency()` with `.WithEntityTag()`) is on.
+**Rate-limit and entity-tag responses follow metadata and options.** A limiter applies when the endpoint carries `EnableRateLimitingAttribute` (`RequireRateLimiting(...)`, `[EnableRateLimiting]`) or `RateLimiterOptions.GlobalLimiter` is set. `DisableRateLimiting` anywhere in the metadata removes it, as in the middleware. The documented status is `RateLimiterOptions.RejectionStatusCode`: 429 after `UseHeadlessProblemDetails()`, the native 503 otherwise. The document cannot see whether `UseRateLimiter()` runs. A 2xx response whose body type implements `IHasEntityTag`, or is a single-value envelope (`DataEnvelope<T>`, `ValueEnvelope<T>`, `OperationsDataEnvelope<T>`) whose `T` implements it, documents an optional `ETag` header. The body type decides, because the document cannot see whether the entity-tag profile (`AddHeadlessMvcEntityTagConcurrency()`, or `AddHeadlessMinimalApiEntityTagConcurrency()` with `.WithEntityTag()`) is on.
 
 **Feature contracts render without feature references.** An endpoint's `HttpContractMetadata` (`Headless.Api.Abstractions`) becomes header parameters, responses, and response headers:
 
@@ -299,6 +346,8 @@ Their error responses come from the transformers like any other operation's, so 
 
 **Primitives are inlined.** A type that implements `IPrimitive<T>` serializes as its underlying value through its own converter, which the native generator cannot see through. Its schema becomes the underlying JSON type and format (`MoneyAmount` is `number`/`decimal`, `Month` is `integer`/`int32`, `AccountId` and `UserId` are `string`), nullable for `T?`, and it gets no component. A string primitive with `[StringLength(min, max)]` (`Headless.Generator.Primitives`) also gets `minLength` and `maxLength`, unless the attribute sets `validate: false`. A primitive that wraps another primitive (`Price : IPrimitive<Amount>`) takes the innermost value's type and format, and the tightest `[StringLength]` bounds across the chain, because a value must pass every primitive in it. Nothing else about a primitive reaches the document. Primitives from every assembly need no registration.
 
+**`LocalizedText` publishes as a string-map component.** `LocalizedText` (`Headless.Primitives`) serializes through `LocalizedTextJsonConverter` as a flat JSON object mapping BCP-47 culture tags to strings (`{"ar":"...","en":"..."}`) and does not implement `IPrimitive<T>`. Headless publishes its `LocalizedText` component with `"type": "object"` and `"additionalProperties": { "type": "string" }` (no `properties`), preserving its XML summary, nullable `oneOf: [$ref, null]` properties, and typed `items` / `additionalProperties` on collections and dictionaries of `LocalizedText`. When a custom `CreateSchemaReferenceId` returns `null` for `LocalizedText`, the object map is inlined instead (with `"type": ["object", "null"]` on nullable properties).
+
 **FluentValidation rules.** The type's `IValidator<T>` is resolved from the document-generation scope. Rules map to schema keywords as follows:
 
 | Rule | Schema effect |
@@ -315,7 +364,7 @@ Their error responses come from the transformers like any other operation's, so 
 - A child validator chosen from the instance (`SetValidator(x => new NameValidator(x.Kind))`, `Include(x => ...)`) cannot be built without a request. It is logged as a warning and skipped. With `ThrowOnSchemaProcessingError` set, it fails generation instead.
 - A rule or component under `When` or `Unless` is skipped, because it does not hold for every request.
 - `RuleForEach` constraints land on `items`. A `RuleForEach` `NotNull` or `NotEmpty` never makes the collection itself required, because FluentValidation skips a null collection.
-- A parameter bound from one property of an `[AsParameters]` or `[FromQuery]` type takes that type's rules for the property.
+- A parameter bound from one property or constructor parameter of an `[AsParameters]` or `[FromQuery]` type takes the concrete bound type's rules (including inherited properties and unconditional `Include()` chains).
 - An MVC `[FromForm]` model publishes each leaf property as its own multipart part (`Avatar`, `Name.First`). Each part takes the same rules and `required` that a JSON body member gets, from the model's validator under the part's path (`RuleFor(x => x.Name.First)`) and, at each nested level, from the validator registered for that level's type or attached with `SetValidator`. A part is `required` when its property is non-nullable or a `NotNull` or `NotEmpty` rule applies. The exception is a part below a nullable or optional object (`Backup.Number` with `ProfilePhone? Backup`), because a flat form cannot express "required when the parent is sent". A file part stays a `$ref` to the shared `IFormFile` component, so its constraints are only `required` and the file description below.
 - A Minimal API `[FromForm]` model is published as a component, which takes the rules like a JSON body.
 - The `Headless.Api.FluentValidation` file rules on a form model (`[FromForm]` in a Minimal API, or the type that declares an MVC form property) describe its file parts. `ContentTypes` sets the part's multipart encoding `contentType`, and several rules intersect. The accepted types and the size bounds of `FileNotEmpty`, `GreaterThanOrEqualTo`, and `LessThanOrEqualTo` (the tightest win) join the part's description, beside its `$ref`, so the shared `IFormFile` component stays unchanged. OpenAPI has no keyword for the size of a binary part (`maxLength` counts characters), so the bounds are text only. A custom rule takes part by implementing `IFileSizeValidator` or `IFileContentTypeValidator`.
@@ -334,19 +383,112 @@ Their error responses come from the transformers like any other operation's, so 
 
 **Problem-details schemas describe what the response carries.** Each known status gets its typed schema as a shared component, referenced from every operation, with a nested `ErrorDescriptor` component. The `4XX` and `5XX` ranges reference `HeadlessProblemDetails`, which carries only the members every problem shares.
 
-- The `error` member of 400, 401, 403, 404, 408, 429, 501, and 503 is optional and nullable. 413 and 500 carry no `error`.
+- The `error` member of 400, 401, 403, 404, 408, 429, 501, and 503 is optional and nullable. 412 and 428 carry a required `error`. 413 and 500 carry no `error`.
 - `retryAfter` is required on 429 and optional on 503, matching the `Retry-After` header (required on 429, optional on 503).
+- `limit` and `windowSeconds` on 429 (`TooManyRequestsProblemDetails`) are optional and nullable. They appear only when the rejecting limiter publishes `HeadlessRateLimitMetadata.Limit` or `HeadlessRateLimitMetadata.Window` (such as `PartitionedAttemptRateLimiter`).
 - A 400 declared as `HttpValidationProblemDetails` (`ProducesValidationProblem()`, or the .NET `AddValidation()` filter) gets `BadRequestValidationProblemDetails` instead: the native title, no `detail`, and `errors` as member names mapped to plain message arrays, plus the Headless diagnostics members.
 - The native `ProblemDetails` and `HttpValidationProblemDetails` components a declaration published are removed when no response references them any more.
 - Other media types the endpoint declared for an error response keep their schema. Only `application/problem+json` is typed, and only when the endpoint declared no problem type of its own there. `Produces<SeatTakenProblem>(409, "application/problem+json")` keeps the `SeatTakenProblem` schema and gets no example. The native `ProblemDetails` and `HttpValidationProblemDetails` that `ProducesProblem()`, `ProducesValidationProblem()`, and `[ProducesResponseType<ProblemDetails>]` declare are replaced.
 - Example text is English, because a cached document is served to readers of every culture.
 
-**Operation ids.** A route or endpoint name wins (`WithName`, `[HttpGet(Name = ...)]`). An unnamed MVC action becomes `{Controller}_{Action}` without an `Async` suffix. An unnamed Minimal API endpoint becomes its method plus its path segments:
+#### Operation ids
+
+An explicit id wins: `WithOperationId("Orders_Get")` on a Minimal API endpoint, or `[OperationId("Orders_Get")]` on an MVC action or a Minimal API handler method. The innermost one wins, so an endpoint's own id beats its route group's. Next comes a route or endpoint name (`WithName`, `[HttpGet(Name = ...)]`). An unnamed MVC action becomes `{Controller}_{Action}` without an `Async` suffix. An unnamed Minimal API endpoint becomes its method plus its path segments:
 
 - A literal segment adds its words.
 - A segment that is only a parameter adds `By` and the parameter name, with its constraint, default, optional, and catch-all markers dropped. The list and the item of one resource therefore get distinct ids whatever order they are mapped in: `GET /things` is `GetThings`, `GET /things/{id:guid}` is `GetThingsById`, `GET /orders/{orderId}/items/{itemId?}` is `GetOrdersByOrderIdItemsByItemId`, and `GET /files/{**path}` is `GetFilesByPath`.
 - A parameter that shares its segment with literal text adds nothing. It is a prefix every operation of a group shares, such as an API version, so `GET /v{version}/things` is `GetVThings` and `GET /v{version}/things/{id}` is `GetVThingsById`.
-- Ids that still repeat are numbered in path order, as a last resort. Name the endpoint (`WithName`) when an id must not depend on the path.
+- Derived ids that still repeat inside one document are numbered in path order, as a last resort. A derived id that collides with an explicit id is numbered, and the explicit id keeps its name.
+
+An explicit id must be unique within its document. Two operations with the same explicit id fail the document: generating it throws an `InvalidOperationException` that names the document, the id, and each operation, so the request for `/openapi/{documentName}.json` fails. `WithOperationId(...)` on a route group gives its id to every endpoint below it that sets none of its own, so a group with two such endpoints fails the same way. Set the id on each endpoint instead.
+
+Set an id with `WithOperationId(...)` when it must not depend on the path, such as when you move a controller to Minimal API and generated clients must keep their method names. Do not use `WithName` for that. `WithName` registers an endpoint name for link generation, and ASP.NET Core requires endpoint names to be unique across the app: a repeated name fails every request with `InvalidOperationException` (`Duplicate endpoint name ... Endpoint names must be globally unique`). An explicit id registers nothing, so endpoints in different documents, such as two API surfaces, may publish the same id.
+
+```csharp
+// Minimal API: on the endpoint.
+app.MapGet("/orders/{id:guid}", (Guid id) => TypedResults.Ok(id)).WithOperationId("Orders_Get");
+
+// MVC: on the action.
+[HttpGet("{id:guid}")]
+[OperationId("Orders_Get")]
+public IActionResult Get(Guid id) => Ok(id);
+```
+
+**Verify:** `GET /openapi/{documentName}.json` lists the operation with `"operationId": "Orders_Get"`.
+
+#### Client semantics extensions
+
+Every Headless document carries `x-headless-*` vendor extensions that tell a client generator, in any language, what an operation needs and what it can answer. The extensions reflect endpoint metadata and application options. A generator plugin may rely on their shapes. A tool that ignores `x-` extensions still sees the same document, except for two changes it can observe: every header parameter is a string, and a declared error code whose status the operation did not list adds that problem response.
+
+| Extension | Where | Shape | Present when |
+| --- | --- | --- | --- |
+| `x-headless-idempotency` | operation | `{ "header": string, "required": boolean }` | The idempotency middleware covers the operation (`[RequireIdempotencyKey]`, `.RequireIdempotencyKey()`, `.WithIdempotency(...)`). `header` is the application-level `HttpIdempotencyOptions.HeaderName` (`Idempotency-Key` by default), and `required` is `KeyRequired`. The header parameter is still declared. |
+| `x-headless-problem-codes` | operation | `[{ "status": integer, "code": string }]`, ordered by status, then code | The operation can answer at least one known error code: the `If-Match` precondition codes of `[RequireIfMatch]` (400 `g:if_match_invalid`, 412 `g:precondition_failed`, 428 `g:if_match_required`, and 400 `g:if_none_match_invalid` for create-only writes), the idempotency codes of the endpoint's options, and every `(statusCode, code)` pair the endpoint declares with `ProducesErrorCode`. |
+| `x-headless-entity-tag-source` | operation | string: an `operationId` | An `If-Match` write declares a GET in the document as its [tag source](#declare-an-entity-tag-source), or a GET on the same path template documents `ETag` on a successful response. |
+| `x-headless-error-codes` | document root | `[{ "code": string, "constants": [{ "package": string, "type": string, "group": string, "name": string }] }]`, ordered by code | Always. Every error code from generated resource catalogs (`Headless.Generator.Resources`), public `*ErrorCodes` classes, and endpoint `ProducesErrorCode` declarations. See [the wire contract](api.md#the-wire-contract-for-non-net-clients). |
+| `x-headless-message-codes` | document root | `[{ "code": string, "constants": [{ "package": string, "type": string, "group": string, "name": string }] }]`, ordered by code | Present when one or more assemblies register generated `*Messages` catalogs via `ResourceCatalogAttribute`. |
+| `x-headless-headers` | document root | `[{ "name": string, "package": string, "constant": string }]`, ordered by name | Always. The `HttpHeaderNames` table of the wire contract. |
+
+Every header parameter's schema is `{ "type": "string" }`, because a header travels as text. A bound `[FromHeader] int` header is a string in the document, not an integer.
+
+What the extensions leave out:
+
+- An operation with no such metadata gets no `x-headless-problem-codes`. A code is never guessed: the 404, 409, and 422 that [standard problem responses](#headlessopenapi) add to every operation carry no listed code, and validation field codes depend on the validator, so they are not listed per operation.
+
+**Add your own codes to the table.** Define catalogs with `Headless.Generator.Resources` (recommended; zero-reflection `[assembly: ResourceCatalogAttribute]` registration for both error and message codes) or keep constants in a public static `*ErrorCodes` class. The tables discover your application's project assemblies, MVC application parts, endpoint assemblies, and referenced Headless packages from the host's dependency graph, independent of runtime assembly load order, and exclude third-party packages. When codes live in an assembly outside that set, such as a shared NuGet contracts package with hand-written `*ErrorCodes` classes or a dynamically loaded plugin, add that assembly:
+
+```csharp
+builder.Services.ConfigureHeadlessOpenApi(options =>
+    options.ErrorCodeAssemblies.Add(typeof(OrderErrors).Assembly)
+);
+```
+
+Declare the error codes and HTTP statuses your own handler or services answer so a generated client can branch on them per operation. The declaration is optional: the root table already lists every catalog code. A status the operation does not document yet is added as a typed problem response:
+
+```csharp
+// Minimal API: on the endpoint or its route group.
+app.MapPost("/orders", CreateOrder)
+    .ProducesErrorCode(StatusCodes.Status409Conflict, OrderErrors.Codes.OutOfStock)
+    .ProducesErrorCode(StatusCodes.Status409Conflict, OrderErrors.Codes.PriceChanged)
+    .ProducesErrorCode(StatusCodes.Status422UnprocessableEntity, OrderErrors.Codes.PriceChanged);
+
+// MVC: on the action or the controller, once per status/code pair.
+[HttpPost]
+[ProducesErrorCode(StatusCodes.Status409Conflict, OrderErrors.Codes.OutOfStock)]
+public IActionResult Create(CreateOrderRequest request) => Ok();
+```
+
+`ProducesErrorCodeAttribute` (`Headless.Api.Abstractions`) throws `ArgumentOutOfRangeException` when `statusCode` is outside 400 to 599 and `ArgumentException` when `code` is empty or whitespace.
+
+The declarations are endpoint metadata, so a test can check that a handler answers only codes its operation declares without generating a document: read `endpoint.Metadata.GetOrderedMetadata<ProducesErrorCodeAttribute>()` from `EndpointDataSource.Endpoints`, and compare each attribute's `StatusCode` and `Code` with the responses the handler can return.
+
+A middleware or filter you write declares its codes through `HttpContractMetadata`: set `ErrorCodes` on each `HttpResponseDescription`, and set `IdempotencyKey` to the key header when the feature makes retries safe (see [the API guide](api.md)).
+
+**Verify:** `GET /openapi/v1.json` lists your code in the root `x-headless-error-codes` (and message codes in `x-headless-message-codes` when present), shows `x-headless-problem-codes` on the endpoint with your code beside its declared status, `x-headless-idempotency` on each idempotent write, and `x-headless-entity-tag-source` on each `If-Match` write with a declared or inferred source. In a test, request the document through `WebApplicationFactory` and assert each extension.
+
+##### Declare an entity tag source
+
+Name the GET that returns the strong `ETag` the write accepts. Either reference an MVC GET action by controller type and `nameof(...)` so renames stay compile-time checked (`[EntityTagSource<TController>(nameof(...))]`, `[EntityTagSource(typeof(TController), nameof(...))]`, or `WithEntityTagSource<TController>(nameof(...))`), or pass its published `operationId` with matching casing (pin the read's id with `WithOperationId` or `[OperationId]` to keep string references stable when routes change). Apply `WithEntityTagSource` or `[EntityTagSource]` from `Headless.Api` to the write, controller, or route group:
+
+```csharp
+app.MapGet("/orders/{id:guid}", ReadOrder).WithOperationId("Orders_Get");
+app.MapPost("/orders/{id:guid}/approval", ApproveOrder)
+    .RequireIfMatch()
+    .WithEntityTagSource("Orders_Get");
+```
+
+```csharp
+[HttpPost("{id:guid}/approval")]
+[RequireIfMatch]
+[EntityTagSource<OrdersController>(nameof(OrdersController.GetByIdAsync))]
+public IActionResult Approve(Guid id) => ApproveOrder(id);
+```
+
+OpenAPI resolves a controller-and-action reference against the document's `GET` operations after operation id assignment and deduplication, so it emits the read's published `operationId` whether it came from `{Controller}_{Action}`, `[HttpGet(Name = ...)]`, `[OperationId(...)]`, or deduplication numbering. Always name the concrete routed controller type that serves the GET (not an abstract base controller that declares an inherited method). When one GET action carries several `[HttpGet]` route templates, OpenAPI picks the route matching the write's path template or else the first in path order. When more than one `GET` action method on the same controller matches in the same document (for example, overloaded `GET` methods), document generation throws `InvalidOperationException`; disambiguate with distinct action method names or pin the target read with `[OperationId]` and reference it by string.
+
+An endpoint's or action's own declaration takes precedence over its route group's or controller's. The declaration changes OpenAPI only. The read must emit the tag at runtime, even when its successful response metadata omits the header. If the target does not match a GET in a particular document, such as a surface or version that excludes it, that document omits the extension for the write.
+
+When there is no declaration, OpenAPI infers a source only from a GET that documents an `ETag` response header on a `2xx` response and shares the write's path template. Parameter names are ignored, so `/orders/{id}` matches `/orders/{orderId}`. If the runtime already sends the tag from an untyped GET, declare that source explicitly or return a typed result that documents the tag.
 
 ### Runtime behavior
 

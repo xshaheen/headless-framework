@@ -1,9 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Net.Sockets;
 using Azure;
 using Azure.Communication.Email;
 using Headless.Emails;
 using Headless.Emails.Azure;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
 
@@ -14,7 +16,13 @@ public sealed class AzureCommunicationEmailSenderTests : TestBase
     private const string _SenderAddress = "sender@example.com";
     private const string _RecipientAddress = "recipient@example.com";
 
-    private readonly CapturingLogger<AzureCommunicationEmailSender> _logger = new();
+    private readonly RecordingLoggerProvider _logs = new();
+    private readonly ILogger<AzureCommunicationEmailSender> _logger;
+
+    public AzureCommunicationEmailSenderTests()
+    {
+        _logger = _logs.CreateLogger<AzureCommunicationEmailSender>();
+    }
 
     [Fact]
     public async Task should_return_succeeded_when_operation_completes_with_succeeded_status()
@@ -29,7 +37,7 @@ public sealed class AzureCommunicationEmailSenderTests : TestBase
         // then
         response.Success.Should().BeTrue();
         response.ProviderMessageId.Should().Be("op-123");
-        _logger.Messages.Should().BeEmpty();
+        _logs.Entries.Should().BeEmpty();
     }
 
     [Fact]
@@ -46,7 +54,7 @@ public sealed class AzureCommunicationEmailSenderTests : TestBase
         // invariant is asserted on the LOG path, not the response.
         response.Success.Should().BeFalse();
         response.FailureError.Should().Contain("Failed");
-        _logger.Messages.Should().NotBeEmpty();
+        _logs.Entries.Should().NotBeEmpty();
         _AssertLogsHaveNoAddress();
     }
 
@@ -64,7 +72,7 @@ public sealed class AzureCommunicationEmailSenderTests : TestBase
         // no-PII invariant is asserted on the LOG path, not the response.
         response.Success.Should().BeFalse();
         response.FailureError.Should().Be(exception.Message);
-        _logger.Messages.Should().NotBeEmpty();
+        _logs.Entries.Should().NotBeEmpty();
         _AssertLogsHaveNoAddress();
     }
 
@@ -81,7 +89,7 @@ public sealed class AzureCommunicationEmailSenderTests : TestBase
         // then - it is returned as a failed response rather than thrown; the log records only the type.
         response.Success.Should().BeFalse();
         response.FailureError.Should().Be(exception.Message);
-        _logger.Messages.Should().NotBeEmpty();
+        _logs.Entries.Should().NotBeEmpty();
         _AssertLogsHaveNoAddress();
     }
 
@@ -118,11 +126,113 @@ public sealed class AzureCommunicationEmailSenderTests : TestBase
         // then - it is a delivery failure, not a caller cancellation, so it is returned rather than thrown.
         response.Success.Should().BeFalse();
         response.FailureError.Should().NotBeNull();
+        response.FailureKind.Should().Be(EmailFailureKind.Unknown);
+    }
+
+    [Fact]
+    public async Task should_classify_acs_request_failures_and_transport_faults()
+    {
+        var cases = new (Exception Exception, EmailFailureKind Expected)[]
+        {
+            (
+                new RequestFailedException(400, "suppressed", "EmailAddressSuppressed", null),
+                EmailFailureKind.InvalidRecipient
+            ),
+            (new RequestFailedException(429, "rate limited", "TooManyRequests", null), EmailFailureKind.RateLimited),
+            (new RequestFailedException(429, "rate limited", "Other", null), EmailFailureKind.RateLimited),
+            (new RequestFailedException(401, "unauthorized", "Unauthorized", null), EmailFailureKind.AuthFailure),
+            (new RequestFailedException(403, "forbidden", "Other", null), EmailFailureKind.AuthFailure),
+            (new RequestFailedException(400, "bad sender", "DomainNotLinked", null), EmailFailureKind.MessageRejected),
+            (new RequestFailedException(400, "bad request", "Other", null), EmailFailureKind.MessageRejected),
+            (new RequestFailedException(503, "unavailable", "ServiceUnavailable", null), EmailFailureKind.Transient),
+            (
+                new RequestFailedException(
+                    500,
+                    "connect failed",
+                    "Other",
+                    new SocketException((int)SocketError.ConnectionRefused)
+                ),
+                EmailFailureKind.Transient
+            ),
+            (new RequestFailedException(500, "internal error", "InternalError", null), EmailFailureKind.Unknown),
+            (new SocketException((int)SocketError.HostNotFound), EmailFailureKind.Transient),
+        };
+
+        foreach (var (exception, expected) in cases)
+        {
+            var sender = new AzureCommunicationEmailSender(new FakeEmailClient(_ => throw exception), _logger);
+
+            var response = await sender.SendAsync(_Request(), AbortToken);
+
+            response.Success.Should().BeFalse();
+            response.FailureKind.Should().Be(expected, $"for {exception.Message}");
+        }
+    }
+
+    [Theory]
+    [InlineData("Retry-After", "30", 30_000)]
+    [InlineData("retry-after-ms", "2500", 2_500)]
+    [InlineData("x-ms-retry-after-ms", "1500", 1_500)]
+    public async Task should_surface_retry_after_from_raw_response_headers_on_request_failed(
+        string headerName,
+        string headerValue,
+        int expectedMilliseconds
+    )
+    {
+        using var rawResponse = new FakeAzureResponse(
+            429,
+            "Too Many Requests",
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [headerName] = headerValue }
+        );
+        var exception = new RequestFailedException(rawResponse);
+        var sender = new AzureCommunicationEmailSender(new FakeEmailClient(_ => throw exception), _logger);
+
+        var response = await sender.SendAsync(_Request(), AbortToken);
+
+        response.Success.Should().BeFalse();
+        response.FailureKind.Should().Be(EmailFailureKind.RateLimited);
+        response.RetryAfter.Should().Be(TimeSpan.FromMilliseconds(expectedMilliseconds));
+    }
+
+    private sealed class FakeAzureResponse(int status, string reasonPhrase, Dictionary<string, string> headers)
+        : Response
+    {
+        public override int Status => status;
+
+        public override string ReasonPhrase => reasonPhrase;
+
+        public override Stream? ContentStream { get; set; }
+
+        public override string ClientRequestId { get; set; } = string.Empty;
+
+        public override void Dispose() { }
+
+        protected override bool ContainsHeader(string name) => headers.ContainsKey(name);
+
+        protected override IEnumerable<Azure.Core.HttpHeader> EnumerateHeaders() =>
+            headers.Select(static kvp => new Azure.Core.HttpHeader(kvp.Key, kvp.Value));
+
+        protected override bool TryGetHeader(string name, [NotNullWhen(true)] out string? value) =>
+            headers.TryGetValue(name, out value);
+
+        protected override bool TryGetHeaderValues(string name, [NotNullWhen(true)] out IEnumerable<string>? values)
+        {
+            if (headers.TryGetValue(name, out var value))
+            {
+                values = [value];
+
+                return true;
+            }
+
+            values = null;
+
+            return false;
+        }
     }
 
     private void _AssertLogsHaveNoAddress()
     {
-        foreach (var message in _logger.Messages)
+        foreach (var message in _logs.Entries.Select(static e => e.Message))
         {
             message.Should().NotContain(_RecipientAddress).And.NotContain(_SenderAddress);
         }
@@ -158,33 +268,6 @@ public sealed class AzureCommunicationEmailSenderTests : TestBase
         )
         {
             return Task.FromResult(onSend(message));
-        }
-    }
-
-    private sealed class CapturingLogger<T> : ILogger<T>
-    {
-        public List<string> Messages { get; } = [];
-
-        public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull
-        {
-            return null;
-        }
-
-        public bool IsEnabled(LogLevel logLevel)
-        {
-            return true;
-        }
-
-        public void Log<TState>(
-            LogLevel logLevel,
-            EventId eventId,
-            TState state,
-            Exception? exception,
-            Func<TState, Exception?, string> formatter
-        )
-        {
-            Messages.Add(formatter(state, exception));
         }
     }
 }

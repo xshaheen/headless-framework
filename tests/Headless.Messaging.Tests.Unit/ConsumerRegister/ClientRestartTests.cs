@@ -31,10 +31,8 @@ public sealed class ClientRestartTests : TestBase
 
         // given: two clients on one subscription
         var probe = new PipelineProbe();
-        await using var host = await PipelineHosts.StartAsync(
-            probe,
-            AbortToken,
-            static setup => setup.Options.ConsumerThreadCount = 2
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, static setup =>
+            setup.Options.ConsumerThreadCount = 2
         );
         var subscription = host
             .Broker.SubscriptionsFor(MessageLane.Queue, PipelineOrder.Name)
@@ -94,7 +92,7 @@ public sealed class ClientRestartTests : TestBase
         var order = host.OrderSubscription();
         var refund = host.RefundSubscription();
         _OnlyClient(host, order).CloseChannel();
-        var hold = host.ClientFactory().Hold(order, skip: 1);
+        var hold = host.ClientFactory().Hold(order, skip: 0);
         var restart = host.Register().ReStartAsync(cancellationToken: AbortToken).AsTask();
         await host.WithinBoundAsync(hold.Entered, AbortToken);
 
@@ -110,6 +108,49 @@ public sealed class ClientRestartTests : TestBase
     }
 
     [Fact]
+    public async Task should_stay_unhealthy_until_the_replacement_of_a_degraded_subscription_has_started()
+    {
+        // given: the restart of a degraded subscription retired its client and is creating the replacement
+        await using var host = await LedgerHosts.StartAsync(new PipelineProbe(), AbortToken);
+        var order = host.OrderSubscription();
+        _OnlyClient(host, order).CloseChannel();
+        var hold = host.ClientFactory().Hold(order, skip: 0);
+        var restart = host.Register().ReStartAsync(cancellationToken: AbortToken).AsTask();
+        await host.WithinBoundAsync(hold.Entered, AbortToken);
+
+        // then: with no handle left to carry the failure, the register still reads unhealthy
+        host.Register().IsHealthy().Should().BeFalse();
+
+        // and when: the replacement starts, the register is healthy again
+        hold.Release();
+        await host.WithinBoundAsync(restart, AbortToken);
+        host.Register().IsHealthy().Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_turn_healthy_again_after_a_restart_canceled_while_waiting_behind_another()
+    {
+        // given: one restart holds the gate while it creates a degraded subscription's replacement
+        await using var host = await LedgerHosts.StartAsync(new PipelineProbe(), AbortToken);
+        var order = host.OrderSubscription();
+        _OnlyClient(host, order).CloseChannel();
+        var hold = host.ClientFactory().Hold(order, skip: 0);
+        var restart = host.Register().ReStartAsync(cancellationToken: AbortToken).AsTask();
+        await host.WithinBoundAsync(hold.Entered, AbortToken);
+
+        // when: a second restart gives up while it waits for the gate
+        using var canceled = new CancellationTokenSource();
+        await canceled.CancelAsync();
+        var waiting = async () => await host.Register().ReStartAsync(cancellationToken: canceled.Token);
+        await waiting.Should().ThrowAsync<OperationCanceledException>();
+
+        // then: the canceled restart leaves no mark, so the register is healthy once the first one finishes
+        hold.Release();
+        await host.WithinBoundAsync(restart, AbortToken);
+        host.Register().IsHealthy().Should().BeTrue();
+    }
+
+    [Fact]
     public async Task should_apply_a_topology_change_requested_during_a_subscription_restart_once_it_finishes()
     {
         // given: the restart of a degraded subscription is creating its replacement client
@@ -117,7 +158,7 @@ public sealed class ClientRestartTests : TestBase
         await using var host = await LedgerHosts.StartAsync(probe, AbortToken);
         var order = host.OrderSubscription();
         _OnlyClient(host, order).CloseChannel();
-        var hold = host.ClientFactory().Hold(order, skip: 1);
+        var hold = host.ClientFactory().Hold(order, skip: 0);
         var restart = host.Register().ReStartAsync(cancellationToken: AbortToken).AsTask();
         await host.WithinBoundAsync(hold.Entered, AbortToken);
 
@@ -181,7 +222,17 @@ public sealed class ClientRestartTests : TestBase
         var order = host.OrderSubscription();
         var refund = host.RefundSubscription();
         await host.EnqueueAsync("order-1", AbortToken);
-        await host.WaitUntilAsync(() => host.LedgerCircuit().State == CircuitBreakerState.Open, AbortToken);
+
+        // The trip turns the circuit Open before it arms the open timer, and pauses both subscriptions only after, so
+        // waiting for the pauses keeps the clock still until the timer exists; a clock moved in between would leave the
+        // timer due after this test stops moving it, and the circuit would never half-open.
+        await host.WaitUntilAsync(
+            () =>
+                host.Broker.ClientsOf(order).All(static c => c.IsPaused)
+                && host.Broker.ClientsOf(refund).All(static c => c.IsPaused),
+            AbortToken
+        );
+        host.LedgerCircuit().State.Should().Be(CircuitBreakerState.Open);
         await host.RunForAsync(_OpenDuration + PipelineHosts.PollInterval, AbortToken);
         var survivor = _OnlyClient(host, refund);
         await host.WaitUntilAsync(
@@ -189,10 +240,16 @@ public sealed class ClientRestartTests : TestBase
             AbortToken
         );
 
-        // and: the order subscription lost its channel, and its replacement client will fail after the probe client
-        // read its message names, which is after starting it aborted the circuit's half-open probe
+        // and: the order subscription lost its channel, and its replacement client will fail when subscribing,
+        // which is after starting it aborted the circuit's half-open probe
         _OnlyClient(host, order).CloseChannel();
-        host.ClientFactory().Fail(order, skip: 1, new InvalidOperationException("The client factory failed."));
+        var failNextSubscribe = 1;
+        host.ClientFactory()
+            .WrapClients(inner => new FailOnSubscribeClient(inner, () =>
+                Interlocked.Exchange(ref failNextSubscribe, 0) == 1
+                    ? new InvalidOperationException("The client subscribe failed.")
+                    : null
+            ));
 
         // when
         var failed = async () => await host.Register().ReStartAsync(cancellationToken: AbortToken);
@@ -306,8 +363,13 @@ public sealed class ClientRestartTests : TestBase
         var probe = new PipelineProbe();
         await using var host = await LedgerHosts.StartAsync(probe, AbortToken);
         var order = host.OrderSubscription();
+        var failNextSubscribe = 1;
         host.ClientFactory()
-            .Fail(order, skip: 1, new BrokerConnectionException(new InvalidOperationException("The broker is down.")));
+            .WrapClients(inner => new FailOnSubscribeClient(inner, () =>
+                Interlocked.Exchange(ref failNextSubscribe, 0) == 1
+                    ? new BrokerConnectionException(new InvalidOperationException("The broker is down."))
+                    : null
+            ));
 
         var failed = async () => await host.Register().ReStartAsync(force: true, AbortToken);
         await failed.Should().ThrowAsync<BrokerConnectionException>();
@@ -375,4 +437,57 @@ public sealed class ClientRestartTests : TestBase
         string.Equals(id, "order-1", StringComparison.Ordinal) && attempt == 1
             ? throw new TimeoutException("The dependency timed out.")
             : ValueTask.CompletedTask;
+
+    private sealed class FailOnSubscribeClient(IConsumerClient inner, Func<Exception?> nextFailure) : IConsumerClient
+    {
+        public BrokerAddress BrokerAddress => inner.BrokerAddress;
+        public Func<TransportMessage, object?, Task>? OnMessageCallback => inner.OnMessageCallback;
+        public Action<LogMessageEventArgs>? OnLogCallback => inner.OnLogCallback;
+
+        public void AttachCallbacks(
+            Func<TransportMessage, object?, Task>? onMessage,
+            Action<LogMessageEventArgs>? onLog
+        ) => inner.AttachCallbacks(onMessage, onLog);
+
+        public void AttachReestablishedCallback(Func<CancellationToken, Task>? onReestablished) =>
+            inner.AttachReestablishedCallback(onReestablished);
+
+        public ValueTask<ICollection<string>> FetchMessageNamesAsync(
+            IEnumerable<string> messageNames,
+            CancellationToken cancellationToken = default
+        ) => inner.FetchMessageNamesAsync(messageNames, cancellationToken);
+
+        public ValueTask SubscribeAsync(IEnumerable<string> messageNames, CancellationToken cancellationToken = default)
+        {
+            if (nextFailure() is { } failure)
+            {
+                throw failure;
+            }
+
+            return inner.SubscribeAsync(messageNames, cancellationToken);
+        }
+
+        public ValueTask ListeningAsync(TimeSpan timeout, CancellationToken cancellationToken) =>
+            inner.ListeningAsync(timeout, cancellationToken);
+
+        public ValueTask WaitUntilReadyAsync(CancellationToken cancellationToken = default) =>
+            inner.WaitUntilReadyAsync(cancellationToken);
+
+        public ValueTask CommitAsync(object? sender, CancellationToken cancellationToken = default) =>
+            inner.CommitAsync(sender, cancellationToken);
+
+        public ValueTask RejectAsync(object? sender, CancellationToken cancellationToken = default) =>
+            inner.RejectAsync(sender, cancellationToken);
+
+        public ValueTask PauseAsync(CancellationToken cancellationToken = default) =>
+            inner.PauseAsync(cancellationToken);
+
+        public ValueTask ResumeAsync(CancellationToken cancellationToken = default) =>
+            inner.ResumeAsync(cancellationToken);
+
+        public ValueTask ShutdownAsync(TimeSpan timeout, CancellationToken cancellationToken = default) =>
+            inner.ShutdownAsync(timeout, cancellationToken);
+
+        public ValueTask DisposeAsync() => inner.DisposeAsync();
+    }
 }

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Fencing.Sqlite;
 
@@ -10,7 +11,14 @@ namespace Headless.Fencing.Sqlite;
 /// shared by every fencing provider and configured through <see cref="FencingStorageOptions" />.
 /// </remarks>
 [PublicAPI]
-public sealed class SqliteFencingOptions : RelationalFencingOptions;
+[ConfigurationSchema(SectionPath)]
+public sealed class SqliteFencingOptions : RelationalFencingOptions
+{
+    /// <summary>
+    /// The canonical configuration section path for SQLite fencing options (<c>Headless:Fencing:Sqlite</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Fencing:Sqlite";
+}
 
 internal sealed class SqliteFencingOptionsValidator()
     : RelationalFencingOptionsValidator<SqliteFencingOptions>("SQLite");

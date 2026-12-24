@@ -6,9 +6,9 @@ namespace Headless.Settings;
 
 /// <summary>Provides read and write access to setting values from a named source.</summary>
 /// <remarks>
-/// New members arrive as default interface members. <see cref="SetAllEnlistedAsync" /> defaults to throwing
-/// <see cref="NotSupportedException" />, so <c>unit.Settings</c> refuses a provider that cannot write inside a unit of
-/// work; <see cref="StoreSettingValueProvider" /> implements it.
+/// The write and delete members are required, because <see cref="ISettingManager"/> routes every one of them to the
+/// providers that own the name. A provider whose writes can run inside a unit of work also implements
+/// <see cref="IEnlistableSettingValueProvider"/>.
 /// </remarks>
 public interface ISettingValueProvider : ISettingValueReadProvider
 {
@@ -29,6 +29,12 @@ public interface ISettingValueProvider : ISettingValueReadProvider
     /// <param name="providerKey">Optional scoping key (e.g. tenant or user identifier).</param>
     /// <param name="cancellationToken">The abort token.</param>
     Task ClearAsync(SettingDefinition setting, string? providerKey, CancellationToken cancellationToken = default);
+
+    /// <summary>Deletes every value this provider stores under <paramref name="providerKey"/> as one operation.</summary>
+    /// <param name="providerKey">Optional scoping key (e.g. tenant or user identifier).</param>
+    /// <param name="cancellationToken">The abort token.</param>
+    /// <returns>The names whose values were deleted; empty when the scope stored none.</returns>
+    Task<IReadOnlyList<string>> DeleteAllAsync(string? providerKey, CancellationToken cancellationToken);
 
     /// <summary>Stores or clears several values scoped to <paramref name="providerKey"/> as one write.</summary>
     /// <remarks>
@@ -57,29 +63,6 @@ public interface ISettingValueProvider : ISettingValueReadProvider
                 await SetAsync(setting, value, providerKey, cancellationToken).ConfigureAwait(false);
             }
         }
-    }
-
-    /// <summary>
-    /// Persists <paramref name="values"/> scoped to <paramref name="providerKey"/> inside
-    /// <paramref name="unitOfWork" />'s transaction; a <see langword="null"/> value clears the setting.
-    /// </summary>
-    /// <param name="unitOfWork">The unit whose transaction holds the writes.</param>
-    /// <param name="values">The setting definitions and the values to store.</param>
-    /// <param name="providerKey">Optional scoping key (e.g. tenant or user identifier).</param>
-    /// <param name="cancellationToken">The abort token.</param>
-    /// <exception cref="InvalidOperationException">The unit cannot host the writes.</exception>
-    /// <exception cref="NotSupportedException">This provider cannot write inside a unit of work.</exception>
-    Task SetAllEnlistedAsync(
-        IUnitOfWork unitOfWork,
-        IReadOnlyList<KeyValuePair<SettingDefinition, string?>> values,
-        string? providerKey,
-        CancellationToken cancellationToken
-    )
-    {
-        throw new NotSupportedException(
-            $"The setting value provider '{Name}' cannot write inside a unit of work. Write through the injected "
-                + "ISettingManager, or implement SetAllEnlistedAsync."
-        );
     }
 
     /// <summary>
@@ -174,12 +157,12 @@ public interface ISettingValueReadProvider
 
     /// <summary>
     /// Returns the stored value for <paramref name="setting"/> as seen inside <paramref name="unitOfWork" />'s
-    /// transaction. <c>SettingManager</c> uses it for the inherited-value comparison of an enlisted write, so a value
-    /// the unit already wrote is seen.
+    /// transaction.
     /// </summary>
     /// <remarks>
     /// The default is <see cref="GetOrDefaultAsync"/>, which is right for a provider whose values do not live in the
-    /// unit's database (configuration, definition defaults). A provider that reads that database overrides it.
+    /// unit's database (configuration, definition defaults). A provider that reads that database overrides both this
+    /// member and <see cref="GetAllEnlistedAsync"/>, which <c>SettingManager</c> calls for batched fallback reads.
     /// </remarks>
     /// <param name="unitOfWork">The unit whose transaction runs the read.</param>
     /// <param name="setting">The setting definition to look up.</param>
@@ -194,5 +177,29 @@ public interface ISettingValueReadProvider
     )
     {
         return GetOrDefaultAsync(setting, providerKey, cancellationToken);
+    }
+
+    /// <summary>
+    /// Returns the stored values for all <paramref name="settings"/> as seen inside <paramref name="unitOfWork" />'s
+    /// transaction. <c>SettingManager</c> uses it for batched inherited-value comparisons of an enlisted write, so
+    /// values the unit already wrote are seen.
+    /// </summary>
+    /// <remarks>
+    /// The default is <see cref="GetAllAsync"/>, which is right for a provider whose values do not live in the unit's
+    /// database (configuration, definition defaults). A provider that reads that database overrides it.
+    /// </remarks>
+    /// <param name="unitOfWork">The unit whose transaction runs the read.</param>
+    /// <param name="settings">The setting definitions to look up.</param>
+    /// <param name="providerKey">Optional scoping key (e.g. tenant or user identifier).</param>
+    /// <param name="cancellationToken">The abort token.</param>
+    /// <returns>A list of <see cref="SettingValue"/> entries; a <see langword="null"/> <c>Value</c> indicates no stored entry.</returns>
+    Task<List<SettingValue>> GetAllEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        SettingDefinition[] settings,
+        string? providerKey,
+        CancellationToken cancellationToken
+    )
+    {
+        return GetAllAsync(settings, providerKey, cancellationToken);
     }
 }

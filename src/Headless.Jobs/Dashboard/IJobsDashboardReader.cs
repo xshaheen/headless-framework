@@ -53,8 +53,74 @@ internal interface IJobsDashboardReader
     /// <summary>Returns the run, a time job or a cron occurrence, or <see langword="null"/> when none has the id.</summary>
     Task<JobRunSummary?> GetRunAsync(Guid id, CancellationToken cancellationToken);
 
+    /// <summary>Returns the runs of <paramref name="kind"/> matching <paramref name="ids"/>, keyed by identifier.</summary>
+    Task<IReadOnlyDictionary<Guid, JobRunSummary>> GetRunsAsync(
+        JobRunKind kind,
+        IReadOnlyCollection<Guid> ids,
+        CancellationToken cancellationToken
+    );
+
     /// <summary>Returns the ids of a time job's children; empty for a cron occurrence or a job with none.</summary>
     Task<IReadOnlyList<Guid>> GetChildIdsAsync(Guid timeJobId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Returns a time job's children, read with the job in one store call; empty for a cron occurrence or a job with
+    /// none.
+    /// </summary>
+    Task<IReadOnlyList<JobsChildRun>> GetChildrenAsync(Guid timeJobId, CancellationToken cancellationToken);
+
+    /// <summary>Returns each branch of the fan-out join <paramref name="joinId"/>; empty for any other row.</summary>
+    Task<IReadOnlyList<JobJoinBranch>> GetJoinBranchesAsync(Guid joinId, CancellationToken cancellationToken);
+
+    /// <summary>Returns the workflow instance's current status, or <see langword="null"/> when no instance exists.</summary>
+    Task<JobWorkflowStatus?> GetWorkflowStatusAsync(Guid workflowId, CancellationToken cancellationToken);
+
+    /// <summary>Returns the full durable workflow summary, or <see langword="null"/> when no instance exists.</summary>
+    Task<JobWorkflowRun?> GetWorkflowAsync(Guid workflowId, CancellationToken cancellationToken);
+
+    /// <summary>Lists persisted workflow instances newest first with keyset pagination.</summary>
+    Task<IReadOnlyList<JobWorkflowListItem>> ListWorkflowsAsync(
+        JobWorkflowStatus? status,
+        int limit,
+        DateTimeOffset? afterCreatedAt,
+        Guid? afterId,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>Counts workflow instances currently in <paramref name="status"/>, capped at <paramref name="cap"/>.</summary>
+    Task<JobRunCount> CountWorkflowsByStatusAsync(
+        JobWorkflowStatus status,
+        int cap,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>Lists compensation descriptors and linked undo job status for one workflow without payloads.</summary>
+    Task<IReadOnlyList<JobWorkflowCompensationItem>> GetWorkflowCompensationsAsync(
+        Guid workflowId,
+        bool failedOnly,
+        int limit,
+        Guid? afterStepId,
+        int? afterOrdinal,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>Lists append-only workflow lifecycle events in ascending revision order.</summary>
+    Task<IReadOnlyList<JobWorkflowEvent>?> GetWorkflowEventsAsync(
+        Guid workflowId,
+        long? afterRevision,
+        int limit,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Returns active unmatched early signal replies, newest first, up to <paramref name="limit"/>, starting strictly
+    /// after <paramref name="after"/> when supplied, without payloads.
+    /// </summary>
+    Task<IReadOnlyList<JobUnmatchedSignalReply>> GetUnmatchedSignalRepliesAsync(
+        int limit,
+        JobUnmatchedSignalCursor? after,
+        CancellationToken cancellationToken
+    );
 
     Task<IReadOnlyList<JobAttemptEntity>> GetAttemptsAsync(
         JobRunKind kind,
@@ -78,6 +144,12 @@ internal interface IJobsDashboardReader
     );
 
     Task<CronJobEntity?> GetCronJobAsync(Guid id, CancellationToken cancellationToken);
+
+    /// <summary>Returns the cron jobs matching <paramref name="ids"/>, keyed by identifier.</summary>
+    Task<IReadOnlyDictionary<Guid, CronJobEntity>> GetCronJobsByIdsAsync(
+        IReadOnlyCollection<Guid> ids,
+        CancellationToken cancellationToken
+    );
 
     Task<IReadOnlyList<CronJobEntity>> GetCronJobsAsync(CancellationToken cancellationToken);
 
@@ -133,7 +205,8 @@ internal sealed record JobsDashboardFunction(
     JobPriority Priority,
     int MaxConcurrency,
     string? RequestType,
-    string? CronExpression
+    string? CronExpression,
+    long? TimeoutMilliseconds = null
 );
 
 /// <summary>A live node and the functions its run filter claims, or <see langword="null"/> when it published none.</summary>
@@ -156,3 +229,6 @@ internal sealed record JobsDashboardNode(
 
 /// <summary>A run's stored request: its JSON, and why the host cannot bind it, when it cannot.</summary>
 internal sealed record JobsDashboardRequest(string Json, string? Unsupported);
+
+/// <summary>The fields the dashboard shows for a child of a time job.</summary>
+internal sealed record JobsChildRun(Guid Id, string Function, JobStatus Status, string? TraceParent);

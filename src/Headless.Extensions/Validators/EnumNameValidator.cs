@@ -61,9 +61,8 @@ public static class EnumNameValidator
         }
 
         return ignoreCase
-            ? _IgnoreCaseNames.GetOrAdd(
-                enumType,
-                static type => Enum.GetNames(type).ToFrozenSet(StringComparer.OrdinalIgnoreCase)
+            ? _IgnoreCaseNames.GetOrAdd(enumType, static type =>
+                Enum.GetNames(type).ToFrozenSet(StringComparer.OrdinalIgnoreCase)
             )
             : _OrdinalNames.GetOrAdd(enumType, static type => Enum.GetNames(type).ToFrozenSet(StringComparer.Ordinal));
     }

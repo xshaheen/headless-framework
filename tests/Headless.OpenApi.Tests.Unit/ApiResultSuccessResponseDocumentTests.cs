@@ -19,9 +19,8 @@ namespace Tests;
 /// </summary>
 public sealed class ApiResultSuccessResponseDocumentTests : TestBase
 {
-    private static Task<JsonNode> _GetDocumentAsync()
-    {
-        return OpenApiTestHost.GetDocumentAsync(
+    private static readonly SharedDocuments _Documents = new(cancellationToken =>
+        OpenApiTestHost.GetDocumentsAsync(
             builder =>
             {
                 builder
@@ -38,9 +37,8 @@ public sealed class ApiResultSuccessResponseDocumentTests : TestBase
                 var jobs = app.MapGroup("/minimal/jobs").AllowAnonymous();
                 jobs.MapPost("/created", () => ApiResult<JobView>.Ok(new JobView("j1")).ToCreatedHttpResult(j => j.Id));
                 jobs.MapPost("/valued", () => ApiResult<JobView>.Ok(new JobView("j1")).ToAcceptedHttpResult());
-                jobs.MapPost(
-                    "/valued-location",
-                    () => ApiResult<JobView>.Ok(new JobView("j1")).ToAcceptedHttpResult(j => $"/jobs/{j.Id}")
+                jobs.MapPost("/valued-location", () =>
+                    ApiResult<JobView>.Ok(new JobView("j1")).ToAcceptedHttpResult(j => $"/jobs/{j.Id}")
                 );
                 jobs.MapPost("/unit", () => ApiResult.Ok().ToAcceptedHttpResult());
                 jobs.MapPost(
@@ -54,10 +52,12 @@ public sealed class ApiResultSuccessResponseDocumentTests : TestBase
                         sender.DispatchAcceptedAsync(request, "/jobs", cancellationToken)
                 );
             },
-            "v1",
-            AbortToken
-        );
-    }
+            ["v1"],
+            cancellationToken
+        )
+    );
+
+    private static Task<JsonNode> _GetDocumentAsync() => _Documents.ReadAsync("v1", AbortToken);
 
     [Theory]
     [InlineData("/minimal/jobs/created", "201")]

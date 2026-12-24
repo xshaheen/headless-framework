@@ -121,9 +121,7 @@ public sealed class TenantResolutionOutcomeTests
         var second = TenantResolutionOutcome.Resolved(tenant);
 
         // then
-        (first == second)
-            .Should()
-            .BeTrue();
+        (first == second).Should().BeTrue();
         first.Equals(second).Should().BeTrue();
         first.GetHashCode().Should().Be(second.GetHashCode());
         (first != second).Should().BeFalse();
@@ -145,8 +143,6 @@ public sealed class TenantResolutionOutcomeTests
         var second = TenantResolutionOutcome.Resolved(new TenantInfo("ten_1", "acme", "Acme", isEnabled: true));
 
         // then
-        (first == second)
-            .Should()
-            .BeFalse();
+        (first == second).Should().BeFalse();
     }
 }

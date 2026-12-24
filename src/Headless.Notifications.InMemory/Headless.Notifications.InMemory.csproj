@@ -1,0 +1,17 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>In-process (single-instance) send-ledger storage provider for Headless.Notifications using TimeProvider clocks and RowLeaseRules fencing parity. Intended for tests and local development only.</Description>
+    <PackageTags>headless;notifications;in-memory;testing;dotnet</PackageTags>
+    <RootNamespace>Headless.Notifications.InMemory</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Notifications.InMemory.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Notifications.Tests.Harness" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
+    <ProjectReference Include="..\Headless.Fencing.Abstractions\Headless.Fencing.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Notifications\Headless.Notifications.csproj" />
+    <ProjectReference Include="..\Headless.UnitOfWork\Headless.UnitOfWork.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,8 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using FluentValidation;
 using Headless.Hosting;
 using Headless.Logging;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -81,6 +83,32 @@ public sealed class RunHeadlessAsyncTests : TestBase
         section.Calls.Should().Be(0);
         run.StandardOutput.Should().BeEmpty();
         run.StandardError.Should().Contain("Concurrency must be positive.");
+    }
+
+    [Fact]
+    public async Task should_name_configuration_key_on_describe_stderr_when_section_bound_option_is_invalid()
+    {
+        // given
+        var section = new StubSection("jobs");
+
+        // when
+        var run = await HostConsoleRun.DescribeAsync(
+            builder =>
+            {
+                builder.Configuration.AddInMemoryCollection([new("Sms:Twilio:From", "")]);
+                builder.Services.AddStubSection(section);
+                builder.Services.Configure<SampleSmsOptions, SampleSmsOptionsValidator>(
+                    builder.Configuration.GetSection("Sms:Twilio")
+                );
+            },
+            AbortToken
+        );
+
+        // then
+        run.ExitCode.Should().Be(1);
+        section.Calls.Should().Be(0);
+        run.StandardOutput.Should().BeEmpty();
+        run.StandardError.Should().Contain("describe failed:").And.Contain("Sms:Twilio:From");
     }
 
     [Fact]
@@ -274,23 +302,25 @@ public sealed class RunHeadlessAsyncTests : TestBase
     }
 
     [Fact]
-    public async Task should_report_the_manifest_failure_when_the_run_is_already_cancelled()
+    public async Task should_report_the_manifest_failure_when_the_run_is_cancelled_meanwhile()
     {
-        // given
-        using var cancelled = new CancellationTokenSource();
-        await cancelled.CancelAsync();
+        // given: a run cancelled while the validator that fails it is still running
+        using var cancellation = new CancellationTokenSource();
 
         // when
         var run = await HostConsoleRun.RunAsync(
             builder =>
-                builder.Services.AddStartupValidator(_ => new FailingValidator("The cache provider is missing.")),
+                builder.Services.AddStartupValidator(_ => new CancellingValidator(
+                    cancellation,
+                    "The cache provider is missing."
+                )),
             ["describe"],
-            cancelled.Token
+            cancellation.Token
         );
 
         // then
         run.ExitCode.Should().Be(1);
-        run.StandardError.Should().Contain("Host manifest failed:");
+        run.StandardError.Should().Contain("describe failed:").And.Contain("The cache provider is missing.");
     }
 
     [Fact]
@@ -442,6 +472,29 @@ public sealed class RunHeadlessAsyncTests : TestBase
     private sealed class SampleOptions
     {
         public int Concurrency { get; set; }
+    }
+
+    private sealed class SampleSmsOptions
+    {
+        public string? From { get; set; }
+    }
+
+    private sealed class SampleSmsOptionsValidator : AbstractValidator<SampleSmsOptions>
+    {
+        public SampleSmsOptionsValidator()
+        {
+            RuleFor(x => x.From).NotEmpty().WithMessage("From is required.");
+        }
+    }
+
+    private sealed class CancellingValidator(CancellationTokenSource run, string message) : IHeadlessStartupValidator
+    {
+        public async Task ValidateAsync(CancellationToken cancellationToken)
+        {
+            await run.CancelAsync();
+
+            throw new InvalidOperationException(message);
+        }
     }
 
     private sealed class FailingValidator(string message) : IHeadlessStartupValidator

@@ -26,7 +26,7 @@ internal sealed class BenchmarkDatabase : IAsyncDisposable
     // pull from changing server behavior between runs. SQL Server runs under x86_64 emulation on an ARM64 host, so
     // only its relative figures are meaningful there.
     private const string _PostgreSqlImage =
-        "postgres:18.1-alpine3.23@sha256:aa6eb304ddb6dd26df23d05db4e5cb05af8951cda3e0dc57731b771e0ef4ab29";
+        "postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328";
 
     private const string _SqlServerImage =
         "mcr.microsoft.com/mssql/server:2022-CU19-ubuntu-22.04@sha256:147ee765ff1db3b86ce6ec05908e51fd0dab2feda5dd85b2721f28c77ca305eb";

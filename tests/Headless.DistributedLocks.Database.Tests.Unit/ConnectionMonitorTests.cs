@@ -2,6 +2,7 @@
 
 using System.Data;
 using System.Threading.Channels;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Time.Testing;
 using Tests.Fakes;
@@ -11,7 +12,7 @@ namespace Tests;
 public sealed class ConnectionMonitorTests : TestBase
 {
     private const int _CommandTimeoutSeconds = 7;
-    private readonly TimerRecordingTimeProvider _timeProvider = new();
+    private readonly TimerSignalingFakeTimeProvider _timeProvider = new();
 
     [Fact]
     public async Task should_start_monitoring_and_probe_the_connection_when_a_monitoring_handle_is_registered()
@@ -136,49 +137,119 @@ public sealed class ConnectionMonitorTests : TestBase
     }
 
     [Fact]
-    public async Task should_wake_an_in_flight_monitoring_probe_to_let_a_contended_acquirer_take_the_connection_lock()
+    public async Task should_end_the_idle_wait_without_cancelling_a_command_when_an_acquirer_needs_the_connection()
     {
-        // given (a monitoring probe is in flight and holding the connection lock until it is cancelled — this models the
-        // long server-side monitoring sleep that the FIFO-with-retry AcquireConnectionLockAsync path must interrupt)
+        // given (the monitor is in its idle wait and holds the connection lock until that wait is cancelled)
         var (connection, fake) = _CreateConnection();
         await using var _ = connection;
 
-        var probeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var probeObservedCancellation = false;
-
-        fake.ExecuteNonQueryHandler = async (_, cancellationToken) =>
+        var waitEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        connection.WaitWhileIdleHandler = cancellationToken =>
         {
-            probeEntered.TrySetResult();
+            waitEntered.TrySetResult();
 
-            try
-            {
-                // Hold the connection lock (as a real server-side sleep would) until the contended acquirer cancels us.
-                await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                probeObservedCancellation = true;
-                throw;
-            }
-
-            return 0;
+            return Task.Delay(Timeout.Infinite, cancellationToken);
         };
 
         using var handle = connection.GetConnectionMonitoringHandle();
-        await probeEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        await waitEntered.Task.Bounded();
 
-        // when (a caller needs the connection while the probe holds the lock; AcquireConnectionLockAsync must fire
-        // state-changed to cancel the in-flight probe and let this acquirer in, retrying until it wins the lock)
-        var releaser = await connection
+        // when
+        using var releaser = await connection
             .ConnectionMonitor.AcquireConnectionLockAsync(AbortToken)
             .AsTask()
-            .WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+            .Bounded();
 
-        // then (the acquirer got the lock by waking/cancelling the in-flight probe — not by waiting out a timeout)
+        // then (no query was in flight to cancel: a server ignores a cancel request that arrives before the command
+        // starts, which would leave this acquirer waiting for the driver to break the connection)
         releaser.Should().NotBeNull();
-        probeObservedCancellation.Should().BeTrue("the contended acquire must cancel the in-flight monitoring probe");
+        fake.ExecuteNonQueryCount.Should().Be(0);
+        handle.ConnectionLostToken.IsCancellationRequested.Should().BeFalse();
+    }
 
-        releaser!.Dispose();
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_not_dispose_the_interrupt_source_when_it_interrupts_the_worker(bool isStop)
+    {
+        // given (a registration that races the cancellation and disposal of its source is silently dropped, so the worker
+        // would sleep through the interrupt and the release behind it would stall for a full idle wait)
+        var (connection, _) = _CreateConnection();
+        await using var __ = connection;
+
+        var waitToken = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        connection.WaitWhileIdleHandler = cancellationToken =>
+        {
+            waitToken.TrySetResult(cancellationToken);
+
+            return Task.Delay(Timeout.Infinite, cancellationToken);
+        };
+
+        using var handle = connection.GetConnectionMonitoringHandle();
+        var token = await waitToken.Task.Bounded();
+
+        // when
+        if (isStop)
+        {
+            await connection.ConnectionMonitor.StopAsync().AsTask().Bounded();
+        }
+        else
+        {
+            using var releaser = await connection
+                .ConnectionMonitor.AcquireConnectionLockAsync(AbortToken)
+                .AsTask()
+                .Bounded();
+        }
+
+        // then (a disposed source throws when its wait handle is read)
+        token.IsCancellationRequested.Should().BeTrue();
+        await _DrainUntilAsync(() => _IsSourceDisposed(token), iterations: 500);
+        _IsSourceDisposed(token).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_not_pass_a_cancellable_token_to_the_monitoring_probe()
+    {
+        // given
+        var (connection, fake) = _CreateConnection();
+        await using var _ = connection;
+
+        var canBeCancelled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fake.ExecuteNonQueryHandler = (_, cancellationToken) =>
+        {
+            canBeCancelled.TrySetResult(cancellationToken.CanBeCanceled);
+
+            return Task.FromResult(0);
+        };
+
+        // when
+        using var handle = connection.GetConnectionMonitoringHandle();
+
+        // then
+        (await canBeCancelled.Task.Bounded()).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_not_prepare_the_monitoring_probe()
+    {
+        // given (a provider that prepares its commands. Npgsql bounds preparation by the connection's command timeout,
+        // which can be unlimited, so a prepared probe on a silently dead connection could hold the lock forever)
+        var (connection, fake) = _CreateConnection();
+        await using var _ = connection;
+
+        var isPrepared = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fake.ExecuteNonQueryHandler = (command, _) =>
+        {
+            isPrepared.TrySetResult(command.IsPrepared);
+
+            return Task.FromResult(0);
+        };
+
+        // when
+        using var handle = connection.GetConnectionMonitoringHandle();
+
+        // then
+        (await isPrepared.Task.Bounded()).Should().BeFalse();
     }
 
     [Fact]
@@ -285,6 +356,20 @@ public sealed class ConnectionMonitorTests : TestBase
         return (connection, fake);
     }
 
+    private static bool _IsSourceDisposed(CancellationToken token)
+    {
+        try
+        {
+            _ = token.WaitHandle;
+
+            return false;
+        }
+        catch (ObjectDisposedException)
+        {
+            return true;
+        }
+    }
+
     /// <summary>
     /// A task that completes when <paramref name="token"/> is cancelled. The monitor cancels handle tokens on a
     /// background task, so a test awaits this instead of reading <c>IsCancellationRequested</c> straight away.
@@ -298,29 +383,6 @@ public sealed class ConnectionMonitorTests : TestBase
     }
 
     /// <summary>
-    /// A <see cref="FakeTimeProvider"/> that records the due time of every timer created on it, so a test can advance
-    /// time only after the code under test has armed the timer that advance is meant to fire.
-    /// </summary>
-    private sealed class TimerRecordingTimeProvider : FakeTimeProvider
-    {
-        private readonly Channel<TimeSpan> _createdTimers = Channel.CreateUnbounded<TimeSpan>();
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            var timer = base.CreateTimer(callback, state, dueTime, period);
-            _createdTimers.Writer.TryWrite(dueTime);
-
-            return timer;
-        }
-
-        /// <summary>Waits for the next created timer whose due time matches, skipping the others.</summary>
-        public async Task WaitForTimerAsync(Func<TimeSpan, bool> match, CancellationToken cancellationToken)
-        {
-            while (!match(await _createdTimers.Reader.ReadAsync(cancellationToken).AsTask().Bounded())) { }
-        }
-    }
-
-    /// <summary>
     /// Gives queued background work a short, bounded chance to run, stopping early once <paramref name="condition"/>
     /// holds. Use it only before asserting that something did <em>not</em> happen; the budget is a fixed number of
     /// scheduler turns, so it can end before slow work finishes.
@@ -331,6 +393,7 @@ public sealed class ConnectionMonitorTests : TestBase
         {
             if (i % 100 == 0)
             {
+                // real-wait: lets timer callbacks run before a negative check; absent work raises no signal
                 await TimeProvider.System.Delay(TimeSpan.FromMilliseconds(1), AbortToken);
             }
             else

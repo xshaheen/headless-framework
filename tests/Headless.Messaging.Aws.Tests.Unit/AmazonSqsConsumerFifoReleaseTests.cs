@@ -6,6 +6,7 @@ using Amazon.SQS;
 using Amazon.SQS.Model;
 using Headless.Messaging;
 using Headless.Messaging.Aws;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -275,7 +276,7 @@ public sealed class AmazonSqsConsumerFifoReleaseTests : TestBase
     {
         var options = new AmazonSqsMessagingOptions
         {
-            Region = Amazon.RegionEndpoint.USEast1,
+            Region = "us-east-1",
             SqsServiceUrl = "http://localhost:4566",
             SnsServiceUrl = "http://localhost:4566",
         };

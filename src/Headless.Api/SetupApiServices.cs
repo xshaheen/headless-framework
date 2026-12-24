@@ -3,6 +3,7 @@
 using System.IO.Compression;
 using System.Text.Json;
 using Headless.Checks;
+using Headless.Hosting;
 using Headless.Http;
 using Headless.MultiTenancy;
 using Headless.Serializer;
@@ -17,6 +18,8 @@ using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Options;
+using Microsoft.Net.Http.Headers;
 
 namespace Headless.Api;
 
@@ -70,27 +73,48 @@ public static class SetupApiServices
         /// <see cref="Microsoft.AspNetCore.Http.IProblemDetailsService"/> with a
         /// <c>CustomizeProblemDetails</c> hook that normalizes the response through the creator, and
         /// <see cref="HeadlessApiExceptionHandler"/> as a singleton
-        /// <see cref="Microsoft.AspNetCore.Diagnostics.IExceptionHandler"/>.
+        /// <see cref="Microsoft.AspNetCore.Diagnostics.IExceptionHandler"/>. Every registered
+        /// <see cref="Microsoft.AspNetCore.Diagnostics.IExceptionHandler"/>, the application's own included whether
+        /// registered before or after this call, runs inside the culture the request negotiated, unless it was
+        /// inserted ahead of every other handler after this call.
         /// </summary>
         /// <remarks>
         /// The exception handler maps the following exception types to HTTP status codes:
         /// <list type="bullet">
         /// <item><description><see cref="Headless.UnauthorizedException"/> → 401</description></item>
+        /// <item><description><see cref="Headless.VersionMismatchException"/> → 412 with <c>g:precondition_failed</c> when the endpoint's <c>If-Match</c> check accepted the request's tag (an <see cref="IIfMatchContext"/> set by hand does not count), else 409 carrying the exception's descriptors</description></item>
         /// <item><description><see cref="Headless.ConflictException"/> → 409</description></item>
+        /// <item><description><see cref="IfMatchRequiredException"/> → 428 with <c>g:if_match_required</c></description></item>
+        /// <item><description><see cref="IfMatchInvalidException"/> → 400 with <c>g:if_match_invalid</c></description></item>
+        /// <item><description><see cref="PreconditionFailedException"/> → 412 with <c>g:precondition_failed</c></description></item>
         /// <item><description><see cref="Headless.EntityNotFoundException"/> → 404</description></item>
         /// <item><description><see cref="Headless.MultiTenancy.CrossTenantWriteException"/> → 409 with <c>g:cross_tenant_write</c></description></item>
         /// <item><description><see cref="Headless.MultiTenancy.MissingTenantContextException"/> → 403 with <c>g:tenant_required</c></description></item>
         /// <item><description><see cref="Headless.MultiTenancy.TenantMismatchException"/> → 403 with <c>g:tenant_mismatch</c></description></item>
         /// <item><description><c>FluentValidation.ValidationException</c> → 422</description></item>
-        /// <item><description><c>Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException</c> (matched by name) → 409</description></item>
+        /// <item><description><c>Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException</c> (matched by name) → 412 with <c>g:precondition_failed</c> when the endpoint's <c>If-Match</c> check accepted the request's tag (an <see cref="IIfMatchContext"/> set by hand does not count), else 409 with <c>g:concurrency_failure</c></description></item>
         /// <item><description><c>Microsoft.EntityFrameworkCore.DbUpdateException</c> (matched by name) caused by a PostgreSQL, SQL Server, or SQLite unique-constraint violation → 409 with <c>g:unique_violation</c></description></item>
         /// <item><description><see cref="Headless.ServiceUnavailableException"/> and derived types → 503 with <c>Cache-Control: no-store</c> and the exception's descriptor, without <c>Retry-After</c></description></item>
         /// <item><description><see cref="TimeoutException"/> → 503 without <c>Retry-After</c> (a server-side wait ran out, not a slow client)</description></item>
         /// <item><description><see cref="NotImplementedException"/> → 501</description></item>
-        /// <item><description><see cref="Microsoft.AspNetCore.Http.BadHttpRequestException"/> → its <c>StatusCode</c> (400 for an unbindable body, 413 for an oversized one)</description></item>
+        /// <item><description><see cref="Microsoft.AspNetCore.Http.BadHttpRequestException"/> → its <c>StatusCode</c> (400 for an unbindable body, 413 for an oversized one), or 413 when it wraps a form over its <see cref="FormOptions"/> limits</description></item>
+        /// <item><description><see cref="InvalidDataException"/> thrown by ASP.NET Core's form reader for a form over its <see cref="FormOptions"/> limits → 413 (one the application throws is left to the next handler)</description></item>
         /// <item><description>Client-cancelled (<see cref="OperationCanceledException"/> with <c>RequestAborted</c>) → 499</description></item>
         /// </list>
         /// All other exceptions return <see langword="false"/> and are left to subsequent handlers.
+        /// <para>
+        /// Every problem response written through <see cref="Microsoft.AspNetCore.Http.IProblemDetailsService"/>,
+        /// <c>Results.Problem</c>, or the MVC problem results adds <c>Accept-Language</c> to its <c>Vary</c> header,
+        /// whatever the request's <c>Accept</c> header, because the body follows the request culture.
+        /// </para>
+        /// <para>
+        /// Once <c>UseHeadless</c> adds the exception handler middleware, it also turns on
+        /// <see cref="RouteHandlerOptions.ThrowOnBadRequest"/> in every environment, so a Minimal API binding failure
+        /// reaches the handler instead of ending as a bare 400. To keep ASP.NET Core's bare status codes, set it back to
+        /// <see langword="false"/> on the resolved options after <c>UseHeadless</c>; a <c>Configure</c> call is
+        /// overwritten. Without that step (no <c>UseHeadless</c>, or its exception handler step off) ASP.NET Core's
+        /// default stays, because a thrown binding failure needs that middleware.
+        /// </para>
         /// </remarks>
         /// <returns>The same service collection.</returns>
         public IServiceCollection AddHeadlessProblemDetails()
@@ -123,15 +147,54 @@ public static class SetupApiServices
                     }
 
                     creator.Normalize(context.ProblemDetails);
+
+                    // The body is in the request culture, so a shared cache must key it by the language asked for.
+                    // MVC problem results invoke this hook directly rather than through the service, so it stamps too.
+                    ResponseVary.Append(context.HttpContext.Response, HeaderNames.AcceptLanguage);
+
+                    // A body written for an exception can carry its text (the developer exception page writes the
+                    // message and the full ToString()), so it is masked like the exception's log entry.
+                    if (
+                        context.Exception is not null
+                        && context.HttpContext.RequestServices.GetService<ILogTextMasker>() is { } masker
+                    )
+                    {
+                        ProblemDetailsExceptionText.Mask(context.ProblemDetails, masker);
+                    }
                 };
             });
 
-            // Single IExceptionHandler covers framework-known exceptions (tenancy, conflict, validation,
+            // Single IExceptionHandler covers framework-known exceptions (tenancy, conflict, If-Match, validation,
             // not-found, EF concurrency, timeout, not-implemented, unreadable request, cancellation) for MVC actions,
             // Minimal-API endpoints, middleware, hosted services, and hubs. ASP.NET Core's
             // AddExceptionHandler<T>() uses plain AddSingleton which is not idempotent; using
             // TryAddEnumerable directly collapses duplicate registrations to a single descriptor.
             services.TryAddEnumerable(ServiceDescriptor.Singleton<IExceptionHandler, HeadlessApiExceptionHandler>());
+
+            // The exception handler middleware runs every handler after request localization has unwound, so a
+            // handler placed first re-applies the request culture for the app's own handlers, wherever they were
+            // registered.
+            RequestCultureSeedExceptionHandler.Register(services);
+
+            // An unreadable request is the client's fault: it must not reach the error log, even when the handler
+            // leaves a client that takes no JSON to the application's error page.
+            services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<
+                    IPostConfigureOptions<ExceptionHandlerOptions>,
+                    UnreadableRequestDiagnostics
+                >()
+            );
+
+            // The hook above runs only when a writer accepts the request; a client that does not accept JSON gets the
+            // body from Results.Problem's or the exception handler's own fallback, which still asks this service first.
+            if (!services.IsAdded<AcceptLanguageVaryProblemDetailsService.RegistrationMarker>())
+            {
+                services.AddSingleton(new AcceptLanguageVaryProblemDetailsService.RegistrationMarker());
+                services.TryDecorateWith<
+                    Microsoft.AspNetCore.Http.IProblemDetailsService,
+                    AcceptLanguageVaryProblemDetailsService
+                >();
+            }
 
             return services;
         }

@@ -1,8 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FileSignatures;
+using Headless.Api;
 using Headless.Checks;
 using Headless.IO;
+using Headless.Logging;
 using Headless.Tus.Internal;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -18,7 +20,7 @@ namespace Headless.Tus;
 [PublicAPI]
 public static class SetupTus
 {
-    private const string _StoresHint = "`UseS3`, `UseAzure`, or `UseStore`";
+    private const string _StoresHint = "`UseS3`, `UseAzure`, `UseFileSystem`, or `UseStore`";
 
     extension(IServiceCollection services)
     {
@@ -26,7 +28,7 @@ public static class SetupTus
         /// Registers the host's tus upload store, the upload endpoints declared through <c>AddUploadEndpoint</c>,
         /// and the job that removes expired incomplete uploads. The <paramref name="configure"/> callback must
         /// select exactly one store through a <c>Use*</c> member, such as <c>tus.UseS3(…)</c>,
-        /// <c>tus.UseAzure(…)</c>, or <c>tus.UseStore(…)</c>.
+        /// <c>tus.UseAzure(…)</c>, <c>tus.UseFileSystem(…)</c>, or <c>tus.UseStore(…)</c>.
         /// </summary>
         /// <param name="configure">
         /// Delegate that selects the store, declares the upload endpoints, and configures locks and cleanup.
@@ -81,25 +83,37 @@ public static class SetupTus
         }
 
         services.TryAddSingleton(TimeProvider.System);
+        services.AddMetrics();
+        services.AddSingleton<TusMetrics>();
         services.Configure<TusExpiredUploadsCleanupOptions, TusExpiredUploadsCleanupOptionsValidator>(_ => { });
 
         // Registered even when no endpoint is declared, so MapHeadlessTus can tell a missing AddHeadlessTus call from
         // a name that was never declared.
         services.AddSingleton(new TusEndpointRegistry(setup.Endpoints.Values));
+        services.AddSingleton(new CorsExposedHeaders(TusCorsDefaults.ExposedHeaders));
+
+        if (setup.Endpoints.Count > 0)
+        {
+            services.TryAddEnumerable(ServiceDescriptor.Singleton<ILogPathRedactor, TusLogPathRedactor>());
+            services.AddHeadlessRequestLogRedaction();
+        }
 
         // Registered whether or not uploads are scoped by tenant: the tenancy setup that turns scoping on may run
         // after this call, and a store that keeps uploads per tenant asks on every call.
         services.AddSingleton<TusTenantScope>();
         services.AddSingleton<TusUploadBinding>();
+        services.AddSingleton<TusUploadLifecycle>();
         services.AddSingleton<TusUploadAuthorizer>();
         services.AddSingleton<TusUploadRemover>();
+        services.AddSingleton<TusUploadFinishing>();
         services.AddSingleton<TusContentCheck>();
         services.AddSingleton<TusConfigurationFactory>();
 
         // The lookup compares an upload with the caller of the current request, which it reaches through the
         // accessor.
         services.AddHttpContextAccessor();
-        services.TryAddSingleton<ITusUploads, TusUploads>();
+        services.TryAddSingleton<TusUploads>();
+        services.TryAddSingleton<ITusUploads>(static provider => provider.GetRequiredService<TusUploads>());
 
         // The content check's collaborators. Both are TryAdd, so the ones an application registered are kept, for
         // example an inspector limited to the formats it accepts. The factory defers building the inspector's

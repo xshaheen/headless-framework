@@ -1,0 +1,15 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>Record email attempts and script per-recipient responses in tests without sending messages.</Description>
+    <PackageTags>headless;emails;testing;dotnet</PackageTags>
+    <RootNamespace>Headless.Emails.Testing</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
+    <ProjectReference Include="..\Headless.Emails.Abstractions\Headless.Emails.Abstractions.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\Headless.Extensions\Collections\ChangeSignal.cs" Link="Internal\ChangeSignal.cs" />
+    <Compile Include="..\Headless.Testing.Shared\SendRecorder.cs" Link="Internal\SendRecorder.cs" />
+  </ItemGroup>
+</Project>

@@ -23,6 +23,21 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         cancellationToken.ThrowIfCancellationRequested();
         Argument.IsPositive(expectedGeneration);
         JobIntentFingerprint.RejectOrdinaryMutation(job);
+        if (job.WorkflowId is not null)
+        {
+            throw TimeJobEditGuard.WorkflowIdCallerSuppliedRefused();
+        }
+
+        if (TimeJobEditGuard.HasCallerSuppliedWorkflowMetadataOnCreate(job))
+        {
+            throw TimeJobEditGuard.WorkflowMetadataCallerSuppliedRefused();
+        }
+
+        if (JobContract.IsWorkflowCompletionFunction(job.Function))
+        {
+            throw TimeJobEditGuard.WorkflowCompletionRowRefused();
+        }
+
         JobIntentFingerprint.Normalize(job);
         lock (_keyedOperations)
         {
@@ -75,7 +90,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             if (_childrenIndex.TryGetValue(row.Id, out var children) && !children.IsEmpty)
             {
                 throw new NotSupportedException(
-                    "A keyed run cannot adopt existing children. Keyed JobChain scheduling is unsupported."
+                    "A keyed run cannot adopt existing children. Keyed JobWorkflow scheduling is unsupported."
                 );
             }
 
@@ -115,6 +130,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         )
                     );
                 }
+
+                // Replacing a keyed generation clears the superseded generation's checkpoints.
+                _RemoveOwnerCheckpointsLocked(JobValueOwnerKind.TimeJob, current.Id);
             }
 
             // The published row replaces the barrier readers could already see, so it carries its own marker.
@@ -204,7 +222,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         if (parentId is { } id && _timeJobs.TryGetValue(id, out var parent) && parent.BusinessKey is not null)
         {
             throw new InvalidOperationException(
-                "An ordinary job cannot attach to a retained keyed parent. Keyed JobChain scheduling is unsupported."
+                "An ordinary job cannot attach to a retained keyed parent. Keyed JobWorkflow scheduling is unsupported."
             );
         }
     }

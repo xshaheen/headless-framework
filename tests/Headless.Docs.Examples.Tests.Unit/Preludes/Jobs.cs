@@ -47,6 +47,12 @@ namespace DocsPrelude
 
     public sealed record RefundPayment(string OrderId);
 
+    public sealed record ReserveStock(string OrderId);
+
+    public sealed record ShipOrder(string OrderId);
+
+    public sealed record CancelOrder(string OrderId);
+
     public sealed record InvoiceRequest(string InvoiceId);
 
     public sealed record CreateInvoice(string InvoiceId);

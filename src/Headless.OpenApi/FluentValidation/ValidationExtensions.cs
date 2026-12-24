@@ -96,9 +96,8 @@ internal static class ValidationExtensions
 
         foreach (var adapter in adapters)
         {
-            var getValidator = _GetValidatorMethods.GetValue(
-                adapter.GetType(),
-                static type => type.GetMethod(nameof(ChildValidatorAdaptor<,>.GetValidator))
+            var getValidator = _GetValidatorMethods.GetValue(adapter.GetType(), static type =>
+                type.GetMethod(nameof(ChildValidatorAdaptor<,>.GetValidator))
             );
 
             if (getValidator is null)
@@ -164,9 +163,8 @@ internal static class ValidationExtensions
     /// </summary>
     public static bool IsCollectionRule(this IValidationRule rule)
     {
-        return Array.Exists(
-            rule.GetType().GetInterfaces(),
-            i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(ICollectionRule<,>)
+        return Array.Exists(rule.GetType().GetInterfaces(), i =>
+            i.IsGenericType && i.GetGenericTypeDefinition() == typeof(ICollectionRule<,>)
         );
     }
 

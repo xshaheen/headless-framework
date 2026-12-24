@@ -116,9 +116,8 @@ public sealed class DisableResponseReplayTests : IdempotencyMiddlewareTestBase
         var endpoint = _CreateEndpoint(HttpMethods.Post);
 
         // when: the order a group's RequireIdempotencyKey() and the endpoint's DisableResponseReplay() run in
-        _ApplyConventions(
-            endpoint,
-            static builder => builder.RequireIdempotencyKey().WithIdempotency(_ => { }).DisableResponseReplay()
+        _ApplyConventions(endpoint, static builder =>
+            builder.RequireIdempotencyKey().WithIdempotency(_ => { }).DisableResponseReplay()
         );
 
         // then

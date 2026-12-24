@@ -14,20 +14,24 @@ namespace Headless.Encryption;
 /// Keys live only in process memory, never in a distributed cache. An evicted key is cleared once the last operation
 /// using it has released it, so eviction never clears a key under a running encryption.
 /// </remarks>
-internal sealed class DataKeyCache(TimeProvider timeProvider, EncryptionOptions options) : IDisposable
+internal sealed class DataKeyCache(TimeProvider timeProvider, EncryptionOptions options)
+    : IDataKeyCacheInvalidator,
+        IDisposable
 {
     private readonly ConcurrentDictionary<Guid, DataKeyEntry> _keys = new();
     private readonly ConcurrentDictionary<(string Scope, DataKeyKind Kind), ActiveKey> _active = new();
 
-    // Each shred on this host takes the next generation and records it for its scope. A key read from the store before
-    // a shred carries an older generation, so caching it afterwards is refused: an in-flight load cannot put a shredded
-    // key back. The map holds only scopes shredded on this host.
-    private readonly ConcurrentDictionary<string, long> _shreddedAt = new(StringComparer.Ordinal);
+    // Serialize publication with invalidation so an old load cannot replace a newer entry, even briefly.
+    // Cache hits and the store and key-service calls stay outside the lock.
+    private readonly Lock _gate = new();
+    private readonly Dictionary<string, long> _shreddedAt = [with(StringComparer.Ordinal)];
+    private readonly Dictionary<(string Scope, DataKeyKind Kind), long> _activeInvalidatedAt = [];
+    private long _clearedAt;
     private long _generation;
 
     public int Count => _keys.Count;
 
-    /// <summary>Gets the shred generation; read it before the store read whose result will be cached.</summary>
+    /// <summary>Gets the invalidation generation before the store read whose result will be cached.</summary>
     public long Generation => Volatile.Read(ref _generation);
 
     /// <summary>Takes a lease on a cached, unexpired key.</summary>
@@ -50,91 +54,70 @@ internal sealed class DataKeyCache(TimeProvider timeProvider, EncryptionOptions 
 
     /// <summary>
     /// Caches <paramref name="key" />, which the cache now owns and clears on eviction, and returns a lease on it; or
-    /// clears it and returns <see langword="null" /> when its scope was shredded on this host after
+    /// clears it and returns <see langword="null" /> when its scope was shredded or the cache cleared after
     /// <paramref name="generation" /> was read.
     /// </summary>
     public DataKeyLease? Add(StoredDataKey stored, byte[] key, long generation)
     {
-        if (_ShreddedSince(stored.Scope, generation))
+        lock (_gate)
         {
-            CryptographicOperations.ZeroMemory(key);
-
-            return null;
-        }
-
-        var entry = new DataKeyEntry(stored, key, timeProvider.GetUtcNow() + options.KeyCacheDuration);
-
-        // Taken before publishing, so the entry cannot be cleared by an eviction racing this call.
-        var lease = entry.TryAcquire()!;
-
-        if (_keys.Count >= options.KeyCacheSize)
-        {
-            _Trim();
-        }
-
-        // Not AddOrUpdate: its update factory can run more than once under contention, which would drop the
-        // replaced entry's cache reference twice.
-        while (true)
-        {
-            if (_keys.TryGetValue(stored.KeyId, out var previous))
+            if (_InvalidatedSince(stored.Scope, generation))
             {
-                if (_keys.TryUpdate(stored.KeyId, entry, previous))
-                {
-                    previous.Release();
+                CryptographicOperations.ZeroMemory(key);
 
-                    break;
-                }
+                return null;
             }
-            else if (_keys.TryAdd(stored.KeyId, entry))
+
+            Forget(stored.KeyId);
+            if (_keys.Count >= options.KeyCacheSize)
             {
-                break;
+                _Trim();
             }
+
+            // Acquire before publishing so a concurrent eviction cannot clear the key under this caller.
+            var entry = new DataKeyEntry(stored, key, timeProvider.GetUtcNow() + options.KeyCacheDuration);
+            var lease = entry.TryAcquire();
+            _keys[stored.KeyId] = entry;
+
+            return lease;
         }
-
-        // A shred that began after the first check either recorded its generation before this read, or its eviction
-        // pass runs after the entry was published and removes it.
-        if (_ShreddedSince(stored.Scope, generation))
-        {
-            _Evict(stored.KeyId, entry);
-            lease.Dispose();
-
-            return null;
-        }
-
-        return lease;
     }
 
-    public Guid? GetActive(string scope, DataKeyKind kind)
+    public Guid? GetActive(string scope, DataKeyKind kind) => _GetActiveEntry(scope, kind)?.KeyId;
+
+    public int? GetActiveVersion(string scope, DataKeyKind kind) => _GetActiveEntry(scope, kind)?.Version;
+
+    public void SetActive(string scope, DataKeyKind kind, Guid keyId, int version, long generation)
     {
-        if (!_active.TryGetValue((scope, kind), out var active))
+        lock (_gate)
         {
-            return null;
-        }
+            var now = timeProvider.GetUtcNow();
 
-        if (active.ExpiresAt <= timeProvider.GetUtcNow())
-        {
-            _active.TryRemove(KeyValuePair.Create((scope, kind), active));
-
-            return null;
-        }
-
-        return active.KeyId;
-    }
-
-    public void SetActive(string scope, DataKeyKind kind, Guid keyId, long generation)
-    {
-        var active = new ActiveKey(keyId, timeProvider.GetUtcNow() + options.KeyCacheDuration);
-        _active[(scope, kind)] = active;
-
-        if (_ShreddedSince(scope, generation))
-        {
-            _active.TryRemove(KeyValuePair.Create((scope, kind), active));
+            if (
+                !_InvalidatedSince(scope, generation)
+                && (
+                    !_activeInvalidatedAt.TryGetValue((scope, kind), out var invalidatedAt)
+                    || generation >= invalidatedAt
+                )
+                && (
+                    !_active.TryGetValue((scope, kind), out var existing)
+                    || existing.ExpiresAt <= now
+                    || version >= existing.Version
+                )
+            )
+            {
+                _active[(scope, kind)] = new ActiveKey(keyId, version, now + options.KeyCacheDuration);
+            }
         }
     }
 
     public void ForgetActive(string scope, DataKeyKind kind)
     {
-        _active.TryRemove((scope, kind), out _);
+        lock (_gate)
+        {
+            _activeInvalidatedAt[(scope, kind)] = Interlocked.Increment(ref _generation);
+            _active.TryRemove((scope, kind), out _);
+        }
     }
 
     /// <summary>Evicts one key, such as a retired version.</summary>
@@ -149,35 +132,45 @@ internal sealed class DataKeyCache(TimeProvider timeProvider, EncryptionOptions 
     /// <summary>Forgets every key and active id of <paramref name="scope" />.</summary>
     public void ForgetScope(string scope)
     {
-        // Recorded before the eviction pass, so an entry published concurrently is either refused by Add or evicted here.
-        _shreddedAt[scope] = Interlocked.Increment(ref _generation);
-
-        foreach (var (keyId, entry) in _keys)
+        lock (_gate)
         {
-            if (string.Equals(entry.Scope, scope, StringComparison.Ordinal))
+            _shreddedAt[scope] = Interlocked.Increment(ref _generation);
+
+            foreach (var (keyId, entry) in _keys)
+            {
+                if (string.Equals(entry.Scope, scope, StringComparison.Ordinal))
+                {
+                    _Evict(keyId, entry);
+                }
+            }
+
+            foreach (var kind in Enum.GetValues<DataKeyKind>())
+            {
+                _active.TryRemove((scope, kind), out _);
+            }
+        }
+    }
+
+    public void Clear()
+    {
+        lock (_gate)
+        {
+            _clearedAt = Interlocked.Increment(ref _generation);
+            _shreddedAt.Clear();
+            _activeInvalidatedAt.Clear();
+            _active.Clear();
+
+            foreach (var (keyId, entry) in _keys)
             {
                 _Evict(keyId, entry);
             }
         }
-
-        foreach (var kind in Enum.GetValues<DataKeyKind>())
-        {
-            _active.TryRemove((scope, kind), out _);
-        }
     }
 
-    public void Dispose()
-    {
-        foreach (var (keyId, entry) in _keys)
-        {
-            _Evict(keyId, entry);
-        }
+    public void Dispose() => Clear();
 
-        _active.Clear();
-    }
-
-    private bool _ShreddedSince(string scope, long generation) =>
-        _shreddedAt.TryGetValue(scope, out var shreddedAt) && shreddedAt > generation;
+    private bool _InvalidatedSince(string scope, long generation) =>
+        generation < _clearedAt || (_shreddedAt.TryGetValue(scope, out var shreddedAt) && generation < shreddedAt);
 
     private void _Evict(Guid keyId, DataKeyEntry entry)
     {
@@ -212,7 +205,24 @@ internal sealed class DataKeyCache(TimeProvider timeProvider, EncryptionOptions 
         }
     }
 
-    private sealed record ActiveKey(Guid KeyId, DateTimeOffset ExpiresAt);
+    private ActiveKey? _GetActiveEntry(string scope, DataKeyKind kind)
+    {
+        if (!_active.TryGetValue((scope, kind), out var active))
+        {
+            return null;
+        }
+
+        if (active.ExpiresAt <= timeProvider.GetUtcNow())
+        {
+            _active.TryRemove(KeyValuePair.Create((scope, kind), active));
+
+            return null;
+        }
+
+        return active;
+    }
+
+    private sealed record ActiveKey(Guid KeyId, int Version, DateTimeOffset ExpiresAt);
 }
 
 /// <summary>One cached, unwrapped data key, reference-counted so it is cleared only when nothing uses it.</summary>

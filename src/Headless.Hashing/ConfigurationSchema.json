@@ -1,0 +1,74 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "SecretHasher": {
+          "type": "object",
+          "description": "Configures the settings of ISecretHasher that hold for every algorithm.",
+          "properties": {
+            "CostCheck": {
+              "type": "object",
+              "description": "Gets or sets the startup check that measures the selected algorithm's hash duration.",
+              "properties": {
+                "MaximumDuration": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Gets or sets the longest acceptable hash duration. Defaults to 1 second.",
+                  "default": "00:00:01"
+                },
+                "MinimumDuration": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Gets or sets the shortest acceptable hash duration. Defaults to 5 milliseconds.",
+                  "default": "00:00:00.0050000"
+                },
+                "Mode": {
+                  "type": "string",
+                  "enum": [
+                    "Off",
+                    "Warn",
+                    "Strict"
+                  ],
+                  "description": "Gets or sets what happens when the measured cost is out of range. Defaults to SecretHasherCostCheckMode.Warn.",
+                  "default": "Warn"
+                }
+              },
+              "additionalProperties": false
+            },
+            "MaxSecretLength": {
+              "type": "integer",
+              "description": "Gets or sets the maximum secret length in UTF-16 code units. Longer secrets are rejected before hashing, which keeps a caller from spending unbounded work on attacker-sized input. Defaults to 1024.",
+              "default": 1024
+            },
+            "Pbkdf2Sha256": {
+              "type": "object",
+              "description": "PBKDF2-SHA256 cost parameters, configured through UsePbkdf2Sha256.",
+              "properties": {
+                "HashSize": {
+                  "type": "integer",
+                  "description": "Gets or sets the hash length in bytes. Must be between 16 and 64. Defaults to 32.",
+                  "default": 32
+                },
+                "Iterations": {
+                  "type": "integer",
+                  "description": "Gets or sets the iteration count. Must be between SecretHashLimits.MinPbkdf2Iterations and SecretHashLimits.MaxPbkdf2Iterations. Defaults to 600,000 (OWASP).",
+                  "default": 600000
+                },
+                "SaltSize": {
+                  "type": "integer",
+                  "description": "Gets or sets the salt length in bytes. Must be between 16 and 64. Defaults to 16.",
+                  "default": 16
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    }
+  }
+}

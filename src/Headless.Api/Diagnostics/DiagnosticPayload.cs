@@ -18,9 +18,8 @@ internal static class DiagnosticPayload
 
     public static bool TryGet<T>(object payload, string name, [MaybeNullWhen(false)] out T value)
     {
-        var property = _Properties.GetOrAdd(
-            (payload.GetType(), name),
-            static key => key.Type.GetProperty(key.Name, BindingFlags.Instance | BindingFlags.Public)
+        var property = _Properties.GetOrAdd((payload.GetType(), name), static key =>
+            key.Type.GetProperty(key.Name, BindingFlags.Instance | BindingFlags.Public)
         );
 
         if (property?.GetValue(payload) is T typed)

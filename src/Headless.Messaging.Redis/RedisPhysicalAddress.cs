@@ -16,9 +16,8 @@ internal static class RedisPhysicalAddress
 {
     // Redis consumer group names are binary-safe strings with no documented length limit, so a Bus identity keeps its
     // name unless it holds characters the builder never keeps.
-    private static readonly BusNameRules _BusConsumerGroupRules = new(
-        maxLength: int.MaxValue,
-        isAllowed: static _ => true
+    private static readonly BusNameRules _BusConsumerGroupRules = new(maxLength: int.MaxValue, isAllowed: static _ =>
+        true
     );
 
     public static string BusStream(string hostPrefix, string logicalName) => _Qualify(hostPrefix, "bus", logicalName);
@@ -55,6 +54,18 @@ internal static class RedisPhysicalAddress
     /// are separate namespaces, and distinct streams map to distinct channels.
     /// </summary>
     public static string WakeChannel(string stream) => $"{Argument.IsNotNullOrWhiteSpace(stream)}:wake";
+
+    // The lane is part of the key because a Bus and a Queue subscription can share a group name while reading other
+    // streams, and the prefix because hosts with different prefixes read different streams under the same group name.
+    public static string ConsumerNameLease(string hostPrefix, MessageLane lane, string consumerName)
+    {
+        return lane switch
+        {
+            MessageLane.Bus => _Qualify(hostPrefix, "consumers:bus", consumerName),
+            MessageLane.Queue => _Qualify(hostPrefix, "consumers:queue", consumerName),
+            _ => throw new ArgumentOutOfRangeException(nameof(lane), lane, message: null),
+        };
+    }
 
     private static string _Qualify(string hostPrefix, string lane, string logicalName)
     {

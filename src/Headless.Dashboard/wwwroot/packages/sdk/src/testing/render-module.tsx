@@ -58,6 +58,7 @@ export function renderModule(definition: ModuleDefinition, options: RenderModule
   const permission: ModulePermission = {
     canView: options.permissions?.canView ?? true,
     canOperate: options.permissions?.canOperate ?? true,
+    canReadPayload: options.permissions?.canReadPayload ?? true,
   }
   const stream = createFakeStream()
   const client = createDashboardClient()

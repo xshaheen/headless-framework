@@ -1,27 +1,16 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Diagnostics;
+using Headless.Jobs;
 
 namespace Tests;
 
 /// <summary>Runs the lease-renewal cost suite against PostgreSQL, counted from Npgsql's command tracing.</summary>
-[Collection<PostgreSqlJobsCoordinationFixture>]
+[Collection<PostgreSqlJobsClaimsCollection>]
 public sealed class PostgreSqlLeaseRenewalCostTests(PostgreSqlJobsCoordinationFixture fixture)
     : JobsLeaseRenewalCostConformanceTests<PostgreSqlJobsCoordinationFixture>(fixture)
 {
     protected override JobsRoundTripMeter CreateMeter() => new NpgsqlCommandMeter();
-
-    [Fact]
-    public override Task a_running_time_job_renews_its_lease_without_a_probe_or_a_transaction()
-    {
-        return base.a_running_time_job_renews_its_lease_without_a_probe_or_a_transaction();
-    }
-
-    [Fact]
-    public override Task a_running_cron_occurrence_renews_its_lease_in_one_statement_without_a_transaction()
-    {
-        return base.a_running_cron_occurrence_renews_its_lease_in_one_statement_without_a_transaction();
-    }
 
     /// <summary>
     /// Counts the commands Npgsql traces in the measured call's own async flow, so tests running in parallel add
@@ -39,8 +28,7 @@ public sealed class PostgreSqlLeaseRenewalCostTests(PostgreSqlJobsCoordinationFi
             _listener = new ActivityListener
             {
                 ShouldListenTo = static source => string.Equals(source.Name, "Npgsql", StringComparison.Ordinal),
-                Sample = static (ref ActivityCreationOptions<ActivityContext> _) =>
-                    ActivitySamplingResult.AllDataAndRecorded,
+                Sample = static (ref _) => ActivitySamplingResult.AllDataAndRecorded,
                 ActivityStopped = static activity =>
                 {
                     if (_Measuring.Value is { } meter)
@@ -52,7 +40,7 @@ public sealed class PostgreSqlLeaseRenewalCostTests(PostgreSqlJobsCoordinationFi
             ActivitySource.AddActivityListener(_listener);
         }
 
-        public override async Task<JobsStoreCost> MeasureAsync(Func<Task<int>> call)
+        public override async Task<JobsStoreCost> MeasureAsync(Func<Task<JobLeaseRenewalResult>> call)
         {
             Interlocked.Exchange(ref _commands, 0);
             _Measuring.Value = this;

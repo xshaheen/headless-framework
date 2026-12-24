@@ -44,7 +44,7 @@ public readonly partial struct Price : global::System.IEquatable<Price>
     public Type GetUnderlyingPrimitiveType() => typeof(decimal);
 
     /// <inheritdoc/>
-    public Amount GetUnderlyingPrimitiveValue() => _valueOrThrow;
+    public Amount GetUnderlyingPrimitiveValue() => new Amount(_valueOrThrow);
 
     private decimal _valueOrThrow => _isInitialized ? _value : throw new InvalidPrimitiveValueException("The domain value has not been initialized", this);
 
@@ -62,7 +62,7 @@ public readonly partial struct Price : global::System.IEquatable<Price>
     {
         if (validate)
         {
-            ValidateOrThrow(value);
+            ValidateOrThrow(new Amount(value));
         }
         _value = value;
         _isInitialized = true;
@@ -96,7 +96,7 @@ public readonly partial struct Price : global::System.IEquatable<Price>
             return false;
         }
 
-        result = new (value, false);
+        result = new ((decimal)value, false);
         errorMessage = null;
         return true;
     }
@@ -175,7 +175,7 @@ public readonly partial struct Price : global::System.IEquatable<Price>
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static Price Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => Amount.Parse(s, provider);
+    public static Price Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => new((decimal)Amount.Parse(s, provider));
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -270,7 +270,7 @@ public readonly partial struct Price : global::System.IEquatable<Price>
     public void ReadXml(XmlReader reader)
     {
         var value = reader.ReadElementContentAs<decimal>();
-        ValidateOrThrow(value);
+        ValidateOrThrow(new Amount(value));
         System.Runtime.CompilerServices.Unsafe.AsRef(in _value) = value;
         System.Runtime.CompilerServices.Unsafe.AsRef(in _isInitialized) = true;
     }
@@ -280,34 +280,34 @@ public readonly partial struct Price : global::System.IEquatable<Price>
 
     #endregion
 
-    #region Implicit Operators
+    #region Conversion Operators
 
-    /// <summary>Implicit conversion from <see cref = "decimal"/> to <see cref = "Price"/></summary>
+    /// <summary>Explicit conversion from <see cref = "decimal"/> to <see cref = "Price"/></summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator Price(decimal value) => new(value);
+    public static explicit operator Price(decimal value) => new(value);
 
-    /// <summary>Implicit conversion from <see cref = "decimal"/> (nullable) to <see cref = "Price"/> (nullable)</summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator Price?(decimal? value) => value is null ? null : new(value.Value);
-
-    /// <summary>Implicit conversion from <see cref = "Price"/> to <see cref = "decimal"/></summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator decimal(Price value) => (decimal)value._valueOrThrow;
-
-    /// <summary>Implicit conversion from <see cref = "Price"/> (nullable) to <see cref = "decimal"/> (nullable)</summary>
+    /// <summary>Explicit conversion from <see cref = "decimal"/> (nullable) to <see cref = "Price"/> (nullable)</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator decimal?(Price? value) => value is null ? null : (decimal?)value.Value._valueOrThrow;
+    public static explicit operator Price?(decimal? value) => value is null ? null : new(value.Value);
 
-    /// <summary>Implicit conversion from <see cref = "Amount"/> to <see cref = "Price"/></summary>
+    /// <summary>Explicit conversion from <see cref = "Price"/> to <see cref = "decimal"/></summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator Price(Amount value) => new(value);
+    public static explicit operator decimal(Price value) => (decimal)value._valueOrThrow;
 
-    /// <summary>Implicit conversion from <see cref = "Amount"/> (nullable) to <see cref = "Price"/> (nullable)</summary>
+    /// <summary>Explicit conversion from <see cref = "Price"/> (nullable) to <see cref = "decimal"/> (nullable)</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator Price?(Amount? value) => value is null ? null : new((decimal)value.Value);
+    public static explicit operator decimal?(Price? value) => value is null ? null : (decimal?)value.Value._valueOrThrow;
+
+    /// <summary>Explicit conversion from <see cref = "Amount"/> to <see cref = "Price"/></summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static explicit operator Price(Amount value) => new((decimal)value);
+
+    /// <summary>Explicit conversion from <see cref = "Amount"/> (nullable) to <see cref = "Price"/> (nullable)</summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    [return: NotNullIfNotNull(nameof(value))]
+    public static explicit operator Price?(Amount? value) => value is null ? null : new((decimal)value.Value);
 
     #endregion
 

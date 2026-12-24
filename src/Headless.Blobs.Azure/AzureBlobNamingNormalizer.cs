@@ -58,16 +58,16 @@ public sealed partial class AzureBlobNamingNormalizer : IBlobNamingNormalizer
 
     #region Helpers
 
-    [GeneratedRegex("[^a-z0-9-]", RegexOptions.None, 100)]
+    [GeneratedRegex("[^a-z0-9-]", RegexOptions.None, RegexPatterns.MatchTimeoutMilliseconds)]
     private static partial Regex OnlyLettersNumbersAndDash { get; }
 
-    [GeneratedRegex("-{2,}", RegexOptions.None, 100)]
+    [GeneratedRegex("-{2,}", RegexOptions.None, RegexPatterns.MatchTimeoutMilliseconds)]
     private static partial Regex ConsecutiveDashes { get; }
 
-    [GeneratedRegex("^-", RegexOptions.None, 100)]
+    [GeneratedRegex("^-", RegexOptions.None, RegexPatterns.MatchTimeoutMilliseconds)]
     private static partial Regex StartWithDash { get; }
 
-    [GeneratedRegex("-$", RegexOptions.None, 100)]
+    [GeneratedRegex("-$", RegexOptions.None, RegexPatterns.MatchTimeoutMilliseconds)]
     private static partial Regex EndWithDash { get; }
 
     #endregion

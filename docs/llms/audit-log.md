@@ -30,8 +30,8 @@ Inject `IAuditLog<TContext>`, `IAuditLogWriter<TContext>`, and `IReadAuditLog<TC
 - Property policy runs in this order: framework default exclusions, explicit `ExcludeFromAudit()`, then the `PropertyFilter` veto, and only then sensitive handling. A strategy passed to `IsAuditSensitive(...)` overrides `AuditLogOptions.SensitiveDataStrategy`.
 - Properties of an EF complex type (`ComplexProperty(...)`, nested ones included) are recorded on the owning entity's row under a dotted path, such as `Shipping.City` or `Shipping.Geo.Latitude`. Configure them with `ExcludeFromAudit()` and `IsAuditSensitive(...)` on the `ComplexTypePropertyBuilder`, or on the `ComplexPropertyBuilder` for the whole complex property (`customer.ComplexProperty(c => c.Contact).ExcludeFromAudit()`). Any excluded ancestor excludes a member. The nearest sensitive marking, from the member outward, sets its strategy. `DefaultExcludedProperties` and `PropertyFilter` see the dotted path. Complex collections are not captured.
 - Register once: `services.AddHeadlessAuditLog(setup => setup.Use...)` with exactly one `Use...` call. Put audit behavior in `setup.ConfigureOptions(...)` and table shape in `setup.ConfigureStorage(...)`.
-- With EF storage, call the registration for the database the context runs on: `UsePostgreSqlEntityFramework<TContext>()`, `UseSqlServerEntityFramework<TContext>()`, or `UseEntityFramework<TContext>()` for any other database. Startup refuses a mismatch and names the right one. Also register the context, register a singleton `IDbContextFactory<TContext>` (`AddDbContextFactory`, `AddPooledDbContextFactory`, `AddHeadlessDbContext`, or `AddHeadlessDbContextPool`; all default to singleton), and call `modelBuilder.ConfigureHeadlessAuditLog(this)` in `OnModelCreating`. Startup fails when the call is missing, and refuses a scoped or transient factory with `InvalidServiceLifetimeException`.
-- With raw storage, call `setup.UsePostgreSql(connectionString)` or `setup.UseSqlServer(connectionString)`, or the parameterless overload to reuse the connection from `AddPostgreSqlSql` or `AddSqlServerSql`. Run `resources provision` to create the table. A host start only verifies it.
+- With EF storage, call the registration for the database the context runs on: `UsePostgreSqlEntityFramework<TContext>()`, `UseSqlServerEntityFramework<TContext>()`, or `UseEntityFramework<TContext>()` for any other database. Startup refuses a mismatch and names the right one. Also register the context, register a singleton `IDbContextFactory<TContext>` (`AddDbContextFactory`, `AddPooledDbContextFactory`, `AddHeadlessDbContext`, or `AddHeadlessDbContextPool`; all default to singleton), and call `modelBuilder.ConfigureHeadlessAuditLog(this)` in `OnModelCreating`. Startup fails when the call is missing, and refuses a scoped or transient factory with `InvalidServiceLifetimeException`. When additional `DbContext` types share the same audit table, register each with `setup.AddAuditContext<TOtherContext>()` alongside the primary `Use*EntityFramework<TPrimary>()` call and map `AuditLogEntry` with `ExcludeFromMigrations()` in the additional context.
+- With raw storage, call `setup.UsePostgreSql()` or `setup.UseSqlServer()` to bind `Headless:AuditLog:Storage:PostgreSql` / `Headless:AuditLog:Storage:SqlServer` when present and fall back to the connection from `AddPostgreSqlSql` or `AddSqlServerSql`, or pass a connection string, `IConfiguration`, or delegate. Run `resources provision` to create the table. A host start only verifies it.
 - Raw storage stores rows only. Automatic capture and the fluent policy need EF Core. Without EF Core, log explicit events.
 - Use `IAuditLog<TContext>` for an explicit event that must commit or roll back with the caller's changes. Never insert `AuditLogEntry` rows yourself. In an application with several contexts, pick the logger by `TContext`.
 - Use `IAuditLogWriter<TContext>` for an event that must persist even though no `SaveChanges` follows, such as a denied request. It commits at once. On EF storage it needs `IDbContextFactory<TContext>`.
@@ -46,12 +46,13 @@ Inject `IAuditLog<TContext>`, `IAuditLogWriter<TContext>`, and `IReadAuditLog<TC
 - Read `OldValues` and `NewValues` values as `JsonElement` after a round trip (`GetDecimal()`, `GetBoolean()`). Keys keep the captured property names, so `NewValues[ChangedFields[0]]` works. Enums are stored by camelCase name (`"active"`). The stored format ignores the host's JSON options. To reproduce the stored text, for example for an integrity hash, serialize with `AuditLogJson.SerializerOptions` (`Headless.AuditLog`).
 - `CaptureErrorStrategy` defaults to `Continue`: a capture failure logs an error and the save proceeds. A failure for one entity skips that entity's row. A failure of the whole capture skips the batch. Set `Throw` to abort the save instead.
 - `MissingTransactionStrategy` defaults to `Continue`: when raw storage cannot join the caller's transaction, it writes on its own connection and logs a warning. Set `Throw` when rows for rolled-back work are unacceptable. EF storage ignores the setting. See [Transaction enrollment on raw storage](#transaction-enrollment-on-raw-storage).
+- Count committed audit rows with the `headless.audit_log.rows.written` counter. Begin transactions through `IUnitOfWorkFactory`, not `db.Database.BeginTransactionAsync()`, or their rows are not counted. See [Metrics](#metrics).
 
 ## Core Concepts
 
 ### Two flavors of audit entry
 
-1. **Automatic property-level entries.** A `SaveChanges` on an audited entity writes one row per changed entity with `OldValues`, `NewValues`, `ChangedFields`, and a `ChangeType` of `Created`, `Updated`, or `Deleted`. The action is `entity.created`, `entity.updated`, `entity.deleted`, `entity.soft_deleted`, or `entity.restored`.
+1. **Automatic property-level entries.** A `SaveChanges` on an audited entity writes one row per changed entity with `OldValues`, `NewValues`, `ChangedFields`, and a `ChangeType` of `Created`, `Updated`, or `Deleted`. The action is `entity.created`, `entity.updated`, `entity.deleted`, `entity.soft_deleted`, or `entity.restored`. For `Updated`, capture compares each modified property's original and current values through its EF `ValueComparer` and omits properties whose value did not move, so full-entity updates (`DbContext.Update`, ASP.NET Core Identity's `UserManager.UpdateAsync`) record only changed columns and write no row when nothing changed.
 2. **Explicit business events.** `IAuditLog<TContext>.LogAsync(request)` records an event with no entity change: a read, a PII reveal, cross-tenant access, a failure. You set every field through `AuditLogWriteRequest`, including `Action` (such as `"pii.revealed"` or `"report.downloaded"`) and an optional `Data` payload. The row has no `OldValues` and no `ChangeType`. `IAuditLogWriter<TContext>.WriteAsync(request)` records the same kind of row but commits it at once. See [Standalone writes](#standalone-writes).
 
 ### What gets captured
@@ -60,7 +61,7 @@ Inject `IAuditLog<TContext>`, `IAuditLogWriter<TContext>`, and `IReadAuditLog<TC
 - **Entity.** `EntityType` is the full CLR type name. `EntityId` is a plain string for a single-column key and a JSON array for a composite key.
 - **Change data.** `OldValues` and `NewValues` as `Dictionary<string, object?>`, and `ChangedFields` as `List<string>`.
 - **Outcome.** `Success` and an optional `ErrorCode`.
-- **Time.** `CreatedAt`, in UTC.
+- **Time.** Both explicit writers store `AuditLogWriteRequest.CreatedAt` in UTC. Leave it null to use `TimeProvider.GetUtcNow()`. For historical imports, use a trusted event time. It determines query order and retention eligibility. On a monthly partitioned PostgreSQL table, the partition for that UTC month must already exist.
 
 ### Sensitive data handling
 
@@ -70,9 +71,15 @@ A property marked `IsAuditSensitive()` gets a strategy at capture time:
 |---|---|
 | `Redact` (default) | The value becomes `"***"`. The name still appears in `ChangedFields`. |
 | `Exclude` | The property is omitted from `OldValues`, `NewValues`, and `ChangedFields`. |
-| `Transform` | The value passes through `AuditLogOptions.SensitiveValueTransformer` (hash, mask, tokenize). The transformer receives a `SensitiveValueContext` (`EntityType`, `PropertyName`, `PropertyClrType`, `Value`) and must be pure and synchronous. Startup validation fails when `Transform` is in effect and no transformer is set. |
+| `Transform` | The value passes through `AuditLogOptions.SensitiveValueTransformer` (hash, mask, tokenize). The transformer receives a `SensitiveValueContext` (`EntityType`, `PropertyName`, `PropertyClrType`, `Value`) and must be pure and synchronous. Startup validation fails when `Transform` is in effect and no transformer is set. When the transformer throws, the value becomes `"***"` and a warning names the entity, property, and exception type; the exception itself is not logged, because its message can contain the value. |
 
 An explicitly excluded property or a `PropertyFilter` veto is never treated as sensitive, because exclusion runs first.
+
+For explicit events, register the JSON names to protect with `setup.ConfigureOptions(o => o.SensitiveDataKeys.Add("email"))`. EF model annotations do not apply to `Data`. Both writers match whole names ignoring case at every depth, including objects in arrays. A match applies the strategy to the entire value. JSON embedded in a string stays opaque.
+
+With any keys configured, the writer snapshots `Data` in the audit JSON format before enrichment. For `Transform`, the callback receives the matched `JsonElement` (including JSON null), the original property name, and the request's `EntityType` or, when absent, its `Action`. Return a safe replacement. A thrown exception aborts the explicit write. With no keys configured, the payload passes through unchanged.
+
+**Verify:** log an event containing a nested `Email` and a sibling `EmailCount`. With the rule above and the default strategy, read back `"***"` for `Email` and the original number for `EmailCount`.
 
 ### Testing audit coverage
 
@@ -312,7 +319,10 @@ public sealed class AuditLogPartitionsJob(IAuditLogPartitions<AppDbContext> part
 }
 ```
 
+- **Partition horizon health check.** Register `healthChecks.AddPostgreSqlAuditLogPartitions()` (raw storage) or `healthChecks.AddPostgreSqlAuditLogPartitions<TContext>()` (EF storage) to monitor the monthly partition horizon on `pg_inherits` and `pg_class`. It reports `Healthy` when the current month and the configured months ahead exist (with a 24-hour rollover grace window on the first day of a month when the next month is not yet required), `Degraded` when future months are missing or when the current month is missing while a `DEFAULT` partition exists, and `Unhealthy` (or the configured `failureStatus`) when the current month is missing without a `DEFAULT` partition.
+- **EF write-failure critical log.** `UsePostgreSqlEntityFramework<TContext>()` automatically registers a `SaveChangesInterceptor` that emits a `LogLevel.Critical` log entry (`EventName = "AuditWriteFailed"`) whenever `SaveChanges` fails with a `PostgresException` targeting the configured audit table or one of its partitions (for example `23514` from a missing monthly partition or `P0001` from the append-only trigger), before the exception propagates.
 - **No default partition.** A row whose `created_at` falls in no partition fails its insert with `23514`. With EF storage that fails the `SaveChanges` that produced it. Keep the horizon at one month or more, and run the job.
+- **Testing with a fake clock.** Set `HeadlessTestServer<TProgram>.InitialTimeProvider` before starting the host. Raw PostgreSQL provisioning creates partitions for that clock. EF migrations create the initial months on PostgreSQL's real clock. After migrating, call `IAuditLogPartitions<TContext>.EnsureAsync` before the first audited save if the fake month is outside that range. On either path, call it again after advancing beyond the provisioned months.
 - **`EnsureAsync`** returns how many partitions it created. A second call returns 0. It measures the current month by the registered `TimeProvider`. On an append-only table it also adds the `TRUNCATE` guard to every partition that lacks one.
 - **`DropExpiredAsync(olderThan)`** drops every partition whose whole range ended more than `olderThan` ago and returns the count. A month with one day still inside the period stays. `PurgeAsync` still deletes single rows on a partitioned table.
 - **Least privilege.** Both members call `SECURITY DEFINER` functions closed to `PUBLIC`: `{schema}.{table}_ensure_partitions(from, months_ahead)` and `{schema}.{table}_drop_partitions(cutoff)`. A login with no DDL rights keeps the partitions once granted `EXECUTE`. `PostgreSqlAuditLogPartitionFunctions.GrantExecuteStatement(role, table, schema)` (`Headless.AuditLog.Storage.PostgreSql`) returns that grant for both functions. Run it as their owner in a migration or a deploy step. The framework runs it for nobody. `MinimumRetention` (or the helper's `minimumRetention:`) puts the same floor under the drop function.
@@ -325,6 +335,25 @@ public sealed class AuditLogPartitionsJob(IAuditLogPartitions<AppDbContext> part
 - SQL Server partitioning is not provided. Its options validation refuses `Partitioning`, and no `IAuditLogPartitions<TContext>` is registered.
 
 **Verify:** on raw storage, `dotnet app.dll resources verify` reports the `AuditLogPartitions` resource `Ok`. On either storage, a test that calls `EnsureAsync` twice gets 0 from the second call.
+
+### Metrics
+
+Every storage records the rows it committed under the `Headless.AuditLog` meter (`AuditLogDiagnostics.MeterName`). Subscribe with `metrics.AddAuditLogInstrumentation()` (namespace `OpenTelemetry.Metrics`), or with `AddMeter` and the constant. `builder.AddHeadless()` with `OpenTelemetry.Enabled` already subscribes to every `Headless.*` meter. Nothing is recorded until something subscribes.
+
+| Instrument | Kind | Unit | Attributes | Meaning |
+| --- | --- | --- | --- | --- |
+| `headless.audit_log.rows.written` | Counter | `{row}` | `headless.audit_log.storage` (`postgresql`, `sqlserver`, `entity_framework`) | Audit rows whose transaction committed: automatic entity rows, `LogAsync` events, and `WriteAsync` events alike. |
+
+A row counts when its transaction commits, never when it is written, so a rollback adds nothing:
+
+- A write that commits on its own counts at once: `IAuditLogWriter<TContext>.WriteAsync`, a `MissingTransactionStrategy.Continue` fallback, and a save with no transaction open.
+- A write inside a unit of work counts when the unit commits. This covers `IUnitOfWorkFactory.RunAsync(db, …)` and `BeginAsync(db)`, and the transaction a `HeadlessDbContext` save begins for itself.
+- A write inside a transaction you began without a unit of work, such as `db.Database.BeginTransactionAsync()`, is not counted, because nothing reports that commit. To count those rows, begin the transaction with `IUnitOfWorkFactory.BeginAsync(db)` or `RunAsync(db, …)` instead.
+- With EF storage, a `LogAsync` row counts when the `SaveChanges` that writes it commits. A row the caller never saves is never counted.
+
+No measurement carries a user id, a tenant id, an action, or an entity key. For per-tenant or per-action numbers, query the table through `IReadAuditLog<TContext>`.
+
+**Verify:** run the host with `metrics.AddAuditLogInstrumentation()` and the console or OTLP exporter, call `IAuditLogWriter<TContext>.WriteAsync` once, and read one `headless.audit_log.rows.written` point of `1` with your storage's `headless.audit_log.storage` value. In a test, record the meter with `TelemetryRecorder(AuditLogDiagnostics.MeterName)` from `Headless.Testing`, log two events inside `IUnitOfWorkFactory.RunAsync(db, …)`, and assert that the counter sums to `2` after the call returns.
 
 ### Schema setup
 
@@ -370,7 +399,7 @@ The audit log contracts. It registers no services.
 - `IReadAuditLog<TContext>`: keyset-paged queries returning `ContinuationPage<AuditLogEntryData>`. See [Paging audit history](#paging-audit-history).
 - `IAuditLogRetention<TContext>`: `PurgeAsync(olderThan, limit)`, the only sanctioned delete. See [Retention and append-only storage](#retention-and-append-only-storage).
 - `IAuditLogPartitions<TContext>`: `EnsureAsync()` and `DropExpiredAsync(olderThan)`, PostgreSQL only. See [Monthly partitions (PostgreSQL)](#monthly-partitions-postgresql).
-- `AuditLogWriteRequest`: required `Action`, optional `EntityType`, `EntityId`, `Data`, `Success` (default `true`), `ErrorCode`, `IpAddress`, and `UserAgent`.
+- `AuditLogWriteRequest`: required `Action`, optional `CreatedAt`, `EntityType`, `EntityId`, `Data`, `Properties`, `Success` (default `true`), `ErrorCode`, `IpAddress`, and `UserAgent`.
 - `AuditLogQuery`: the filters, `Direction` (`AuditLogSortDirection.NewestFirst` or `OldestFirst`), `Size` (default 100), and `ContinuationToken`.
 - `AuditLogEntryData`: the stored entry. `OldValues` and `NewValues` are `Dictionary<string, object?>`.
 - `AuditLogOptions`, `SensitiveDataStrategy`, `SensitiveValueContext`, `AuditChangeType`, and `MissingTransactionStrategy`.
@@ -423,7 +452,8 @@ var page = await readAuditLog.QueryAsync(
 |---|---|---|
 | `IsEnabled` | `true` | Master switch. `false` disables capture and explicit writes. |
 | `AuditByDefault` | `false` | Policy for entities with no explicit `IsAudited()` or `ExcludeFromAudit()`. |
-| `SensitiveDataStrategy` | `Redact` | Global strategy for properties marked `IsAuditSensitive()`. |
+| `SensitiveDataStrategy` | `Redact` | Strategy for `SensitiveDataKeys` and default for properties marked `IsAuditSensitive()`. |
+| `SensitiveDataKeys` | Empty | JSON property names to protect in explicit `Data` on every provider. |
 | `SensitiveValueTransformer` | `null` | Required when the effective strategy is `Transform`. Pure and synchronous. |
 | `EntityFilter` | `null` | Returns `true` to exclude a type. Cached per type. |
 | `PropertyFilter` | `null` | Returns `true` to exclude a property. Receives the dotted path for a complex type's property. Cached per `(Type, propertyName)`. |
@@ -440,8 +470,9 @@ The registration, the options, and the storage options.
 ### API and behavior
 
 - `AddHeadlessAuditLog(setup => setup.Use...)` (namespace `Headless.AuditLog`) is the only entry point. It requires exactly one storage registration.
-- The setup builder exposes `ConfigureOptions(...)` for `AuditLogOptions` and `ConfigureStorage(...)` for `AuditLogStorageOptions`. `ConfigureStorage` also accepts the `Headless:AuditLog:Storage` configuration section.
+- The setup builder exposes `ConfigureOptions(...)` for `AuditLogOptions` (parameterless `ConfigureOptions()` binds `Headless:AuditLog`, plus `IConfiguration` and delegate overloads) and `ConfigureStorage(...)` for `AuditLogStorageOptions` (parameterless `ConfigureStorage()` binds `Headless:AuditLog:Storage`, plus `IConfiguration` and `Action<AuditLogStorageOptions>` overloads).
 - `AuditLogJson.SerializerOptions` is the fixed format of the JSON columns. Use it only to reproduce stored text.
+- `AuditLogDiagnostics.MeterName` names the meter of the committed-row counter, and `metrics.AddAuditLogInstrumentation()` subscribes to it. See [Metrics](#metrics).
 
 ### Install
 
@@ -496,6 +527,7 @@ EF Core audit storage for any database. On PostgreSQL or SQL Server, use that da
 ### API and behavior
 
 - `setup.UseEntityFramework<TContext>()` registers EF storage. Audit rows join the saving `DbContext`.
+- `setup.AddAuditContext<TAdditionalContext>()` registers an additional `DbContext` that shares the same audit table. It registers `IAuditLog<TAdditionalContext>`, `IAuditLogWriter<TAdditionalContext>`, and `IReadAuditLog<TAdditionalContext>`, requires a singleton `IDbContextFactory<TAdditionalContext>`, and validates `ConfigureHeadlessAuditLog(this)` and the database provider at startup. Retention (`IAuditLogRetention<TContext>`) and PostgreSQL partitions (`IAuditLogPartitions<TContext>`) remain on the primary context. Calling `AddAuditContext` without EF storage throws `InvalidOperationException` during registration.
 - `modelBuilder.ConfigureHeadlessAuditLog(this)` maps `AuditLogEntry`. It reads `AuditLogStorageOptions` from the context's services and names objects in the database's convention: snake_case on PostgreSQL (`audit_log_entries`, `created_at`, `pk_audit_log_entries`, `ix_audit_log_entries_tenant_time`), PascalCase elsewhere (`AuditLogEntries`, `PK_AuditLogEntries`, `IX_AuditLogEntries_TenantTime`). It is idempotent. The `(AuditLogStorageOptions, StorageNamingStyle)` overload takes both explicitly. Pass `HeadlessStorageNaming.ForProvider(Database.ProviderName)` so names match the raw providers.
 - `AuditLogEntry` is the mapped entity. `ConfigureHeadlessAuditLog` excludes it from capture. Never call `IsAudited()` on it: audit rows would audit themselves.
 - The key is `(CreatedAt, Id)`, ready for range partitioning. Indexes cover tenant+time, tenant+action+time, tenant+entity+time, tenant+actor+time, tenant+account+time, and correlation id, each ending in `(CreatedAt, Id)`.
@@ -530,6 +562,7 @@ services.AddHeadlessAuditLog(setup =>
     setup.UsePostgreSqlEntityFramework<AppDbContext>(); // Headless.AuditLog.Storage.PostgreSql.EntityFramework
     // setup.UseSqlServerEntityFramework<AppDbContext>(); // Headless.AuditLog.Storage.SqlServer.EntityFramework
     // setup.UseEntityFramework<AppDbContext>();          // any other database
+    // setup.AddAuditContext<BillingDbContext>();         // optional additional DbContext sharing the audit table
 });
 ```
 
@@ -584,7 +617,8 @@ public sealed class AuditCategoryEnricher : IAuditLogEntryEnricher
 {
     public void Enrich(EntityEntry<AuditLogEntry> entry)
     {
-        entry.Property<string>("Category").CurrentValue = entry.Entity.Action.Split('.')[0];
+        entry.Property<string>("Category").CurrentValue =
+            entry.Entity.Properties?.GetValueOrDefault("category") as string ?? entry.Entity.Action.Split('.')[0];
     }
 }
 
@@ -593,9 +627,10 @@ services.AddSingleton<IAuditLogEntryEnricher, AuditCategoryEnricher>();
 
 - **When it runs.** Once per row, when the row is added to its `DbContext` and before it is saved. This covers change capture, `IAuditLog<TContext>.LogAsync`, and `IAuditLogWriter<TContext>.WriteAsync`, on all three EF registrations. Enrichers run in registration order, at any lifetime.
 - **What it reads.** The row's own fields are set. The `EntityId` of an entity with a database-generated key is not known yet.
+- **Event metadata.** `entry.Entity.Properties` holds the explicit request's metadata only while enrichers run. It is null for automatic changes. The writer never adds it to `NewValues`. Only copy safe values into mapped columns, since the sensitive key policy covers `Data` alone.
 - **Failure.** An enricher exception fails the write and removes the row from the context, so a caller that catches it and saves anyway writes no half-filled row.
 - **Reading.** `AuditLogEntryData` does not carry added columns. Query `DbSet<AuditLogEntry>` and read them with `EF.Property<T>(entry, "Category")`, which also translates in a `Where`.
-- **Raw storage.** `UsePostgreSql` and `UseSqlServer` have a fixed table and call no enricher.
+- **Raw storage.** `UsePostgreSql` and `UseSqlServer` have a fixed table, ignore `Properties` and call no enricher.
 
 #### Explicit event logging
 
@@ -605,6 +640,7 @@ await auditLog.LogAsync(new AuditLogWriteRequest
     Action = "pii.revealed",
     EntityType = typeof(Patient).FullName,
     EntityId = id.ToString(),
+    Properties = new Dictionary<string, object?> { ["category"] = "review" },
 });
 ```
 
@@ -737,7 +773,7 @@ Raw PostgreSQL audit storage over Npgsql, with no EF Core dependency.
 
 ### API and behavior
 
-- `UsePostgreSql` has the overloads `(string connectionString)`, `(IConfiguration)`, `(Action<PostgreSqlAuditLogOptions>)`, and `(Action<PostgreSqlAuditLogOptions, IServiceProvider>)`, plus a parameterless `UsePostgreSql()` that reads the connection registered by `AddPostgreSqlSql`.
+- `UsePostgreSql` has the overloads `(string connectionString)`, `(IConfiguration)`, `(Action<PostgreSqlAuditLogOptions>)`, and `(Action<PostgreSqlAuditLogOptions, IServiceProvider>)`, plus a parameterless `UsePostgreSql()` that binds `Headless:AuditLog:Storage:PostgreSql` when present and falls back to the connection registered by `AddPostgreSqlSql`.
 - Automatic entries join the saving context's Npgsql transaction. `IAuditLog<TContext>` joins the transaction of the scope's `TContext`. Otherwise `MissingTransactionStrategy` applies. See [Transaction enrollment on raw storage](#transaction-enrollment-on-raw-storage).
 - `IAuditLogWriter<TContext>` always commits on its own connection.
 - The table is `audit_log_entries` (unless `TableName` is set), with snake_case columns, key `pk_{table}`, and indexes `ix_{table}_tenant_time`, `ix_{table}_tenant_action_time`, `ix_{table}_tenant_entity_time`, `ix_{table}_tenant_actor_time`, `ix_{table}_tenant_account_time`, and `ix_{table}_correlation`, each ending in `(created_at, id)`.
@@ -775,7 +811,9 @@ setup.UsePostgreSql(options =>
     options.CommandTimeout = TimeSpan.FromSeconds(60);
 });
 
-setup.UsePostgreSql(builder.Configuration.GetSection("Headless:AuditLog:PostgreSql"));
+setup.UsePostgreSql(); // binds Headless:AuditLog:Storage:PostgreSql when present, falling back to AddPostgreSqlSql
+
+setup.UsePostgreSql(builder.Configuration.GetSection("Headless:AuditLog:Storage:PostgreSql"));
 
 setup.UsePostgreSql((options, sp) =>
     options.ConnectionString = sp.GetRequiredService<IConfiguration>().GetConnectionString("AuditLog")!);
@@ -809,7 +847,7 @@ Raw SQL Server audit storage over `Microsoft.Data.SqlClient`, with no EF Core de
 
 ### API and behavior
 
-- `UseSqlServer` has the overloads `(string connectionString)`, `(IConfiguration)`, `(Action<SqlServerAuditLogOptions>)`, and `(Action<SqlServerAuditLogOptions, IServiceProvider>)`, plus a parameterless `UseSqlServer()` that reads the connection registered by `AddSqlServerSql`.
+- `UseSqlServer` has the overloads `(string connectionString)`, `(IConfiguration)`, `(Action<SqlServerAuditLogOptions>)`, and `(Action<SqlServerAuditLogOptions, IServiceProvider>)`, plus a parameterless `UseSqlServer()` that binds `Headless:AuditLog:Storage:SqlServer` when present and falls back to the connection registered by `AddSqlServerSql`.
 - Automatic entries join the saving context's `SqlTransaction`. `IAuditLog<TContext>` joins the transaction of the scope's `TContext`. Otherwise `MissingTransactionStrategy` applies. See [Transaction enrollment on raw storage](#transaction-enrollment-on-raw-storage).
 - `IAuditLogWriter<TContext>` always commits on its own connection.
 - The table is `AuditLogEntries` (unless `TableName` is set), with PascalCase columns, key `PK_{table}`, and indexes `IX_{table}_TenantTime`, `IX_{table}_TenantActionTime`, `IX_{table}_TenantEntityTime`, `IX_{table}_TenantActorTime`, `IX_{table}_TenantAccountTime`, and `IX_{table}_Correlation`, each ending in `(CreatedAt, Id)`.
@@ -847,7 +885,9 @@ setup.UseSqlServer(options =>
     options.CommandTimeout = TimeSpan.FromSeconds(60);
 });
 
-setup.UseSqlServer(builder.Configuration.GetSection("Headless:AuditLog:SqlServer"));
+setup.UseSqlServer(); // binds Headless:AuditLog:Storage:SqlServer when present, falling back to AddSqlServerSql
+
+setup.UseSqlServer(builder.Configuration.GetSection("Headless:AuditLog:Storage:SqlServer"));
 
 setup.UseSqlServer((options, sp) =>
     options.ConnectionString = sp.GetRequiredService<IConfiguration>().GetConnectionString("AuditLog")!);

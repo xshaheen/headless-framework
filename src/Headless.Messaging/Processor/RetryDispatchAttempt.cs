@@ -264,4 +264,11 @@ internal interface IRetryDispatcher
         Action? onAbandonedBeforeExecution,
         CancellationToken cancellationToken = default
     );
+
+    /// <summary>
+    /// Whether <paramref name="consumerIdentity"/> on <paramref name="lane"/> has a persisted retry queued or running on this
+    /// host, handed over by an earlier pickup. The pickup puts such a consumer's newly claimed rows back instead of queuing
+    /// them.
+    /// </summary>
+    bool HasPendingRetries(MessageLane lane, string? consumerIdentity);
 }

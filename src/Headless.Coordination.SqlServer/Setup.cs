@@ -5,6 +5,7 @@ using Headless.Coordination.SqlServer;
 using Headless.Sql;
 using Headless.Sql.SqlServer;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Extension = Headless.Coordination.RelationalCoordinationProviderExtension<
     Headless.Coordination.SqlServer.SqlServerCoordinationOptions,
     Headless.Coordination.SqlServer.SqlServerCoordinationOptionsValidator,
@@ -23,19 +24,33 @@ public static class SetupCoordinationSqlServer
     extension(HeadlessCoordinationSetupBuilder setup)
     {
         /// <summary>
-        /// Configures SQL Server storage with the connection registered by <c>AddSqlServerSql</c>, so one
-        /// connection string serves every feature that shares the database.
+        /// Configures SQL Server storage by binding <see cref="SqlServerCoordinationOptions"/> from the canonical
+        /// <see cref="SqlServerCoordinationOptions.SectionPath"/> (<c>Headless:Coordination:SqlServer</c>) section
+        /// when present, and falling back to the connection registered by <c>AddSqlServerSql</c> when no connection
+        /// string is configured there.
         /// </summary>
         /// <returns>The setup builder for chaining.</returns>
         /// <remarks>
-        /// Options resolution throws <see cref="InvalidOperationException"/> when <c>AddSqlServerSql</c> was not
-        /// called or registered another provider's connection.
+        /// Options resolution throws <see cref="InvalidOperationException"/> when no configuration section is present
+        /// and <c>AddSqlServerSql</c> was not called or registered another provider's connection.
         /// </remarks>
         public HeadlessCoordinationSetupBuilder UseSqlServer()
         {
-            return setup.UseSqlServer(
-                (options, services) => options.ConnectionString = services.GetSqlServerConnectionString()
+            setup.RegisterExtension(
+                new Extension(
+                    _Provider,
+                    static (options, services) =>
+                        services.BindSectionOrSharedSqlServerConnection(
+                            options,
+                            SqlServerCoordinationOptions.SectionPath,
+                            static o => !string.IsNullOrWhiteSpace(o.ConnectionString),
+                            static (o, connectionString) => o.ConnectionString = connectionString
+                        ),
+                    SqlServerCoordinationOptions.SectionPath
+                )
             );
+
+            return setup;
         }
 
         /// <summary>

@@ -1,11 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Headless.PushNotifications;
 using Headless.PushNotifications.Apns;
 using Headless.PushNotifications.Apns.Internal;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -18,32 +18,30 @@ using Microsoft.Extensions.Time.Testing;
 #pragma warning disable xUnit1045 // The rows are notification object graphs; these theories do not need per-row enumeration in Test Explorer.
 namespace Tests;
 
-public sealed class ApnsCertificateAuthTests : TestBase
+public sealed class ApnsCertificateAuthTests(ApnsCertificateFixture certificates)
+    : TestBase,
+        IClassFixture<ApnsCertificateFixture>
 {
-    private const string _Password = "p12-test-password";
+    private const string _Password = ApnsCertificateFixture.Password;
     private const string _DeviceToken = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
-    private X509Certificate2 _serverCertificate = null!;
-    private X509Certificate2 _clientCertificate = null!;
-    private string _clientPkcs12 = null!;
+    private readonly X509Certificate2 _serverCertificate = certificates.Server;
+    private readonly X509Certificate2 _clientCertificate = certificates.Client;
+    private readonly string _clientPkcs12 = certificates.ClientPkcs12;
     private FakeApnsServer _server = null!;
 
     public override async ValueTask InitializeAsync()
     {
         await base.InitializeAsync();
 
-        var now = DateTimeOffset.UtcNow;
-        _serverCertificate = TestCertificates.CreateServer(now.AddDays(-1), now.AddDays(30));
-        _clientCertificate = TestCertificates.CreateClient(now.AddDays(-1), now.AddDays(300));
-        _clientPkcs12 = TestCertificates.ToPkcs12Base64(_clientCertificate, _Password);
+        // Each test gets its own server, so the requests it records, its responder, and the client certificates it
+        // accepts never come from another test.
         _server = await FakeApnsServer.StartTlsAsync(_serverCertificate, _clientCertificate.Thumbprint, AbortToken);
     }
 
     protected override async ValueTask DisposeAsyncCore()
     {
         await _server.DisposeAsync();
-        _serverCertificate.Dispose();
-        _clientCertificate.Dispose();
         await base.DisposeAsyncCore();
     }
 
@@ -179,10 +177,8 @@ public sealed class ApnsCertificateAuthTests : TestBase
     public async Task should_send_the_push_types_a_certificate_allows(ApnsNotification notification, bool voip)
     {
         // given
-        await using var provider = _server.CreateCertificateProvider(
-            _clientPkcs12,
-            _Password,
-            o => o.PushType = voip ? ApnsPushType.Voip : ApnsPushType.Alert
+        await using var provider = _server.CreateCertificateProvider(_clientPkcs12, _Password, o =>
+            o.PushType = voip ? ApnsPushType.Voip : ApnsPushType.Alert
         );
         var service = provider.GetRequiredService<IApnsPushNotificationService>();
 
@@ -266,7 +262,7 @@ public sealed class ApnsCertificateAuthTests : TestBase
             clock.GetUtcNow().AddDays(10)
         );
         var pkcs12 = TestCertificates.ToPkcs12Base64(certificate, _Password);
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         using var host = _BuildHost(clock, pkcs12, logs);
 
         // when
@@ -274,11 +270,11 @@ public sealed class ApnsCertificateAuthTests : TestBase
         await host.StopAsync(AbortToken);
 
         // then
-        var warning = logs.Entries.Should().ContainSingle(e => e.EventName == "ApnsCertificateExpiringSoon").Subject;
+        var warning = logs.Entries.Should().ContainSingle(e => e.EventId.Name == "ApnsCertificateExpiringSoon").Subject;
         warning.Level.Should().Be(LogLevel.Warning);
-        logs.Entries.Should().NotContain(e => e.Text.Contains(_Password, StringComparison.Ordinal));
+        logs.Entries.Should().NotContain(e => e.Rendered.Contains(_Password, StringComparison.Ordinal));
         var certificatePrefix = pkcs12[..40];
-        logs.Entries.Should().NotContain(e => e.Text.Contains(certificatePrefix, StringComparison.Ordinal));
+        logs.Entries.Should().NotContain(e => e.Rendered.Contains(certificatePrefix, StringComparison.Ordinal));
     }
 
     [Fact]
@@ -290,7 +286,7 @@ public sealed class ApnsCertificateAuthTests : TestBase
             clock.GetUtcNow().AddDays(-300),
             clock.GetUtcNow().AddDays(60)
         );
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         using var host = _BuildHost(clock, TestCertificates.ToPkcs12Base64(certificate, _Password), logs);
 
         // when
@@ -298,7 +294,7 @@ public sealed class ApnsCertificateAuthTests : TestBase
         await host.StopAsync(AbortToken);
 
         // then
-        logs.Entries.Should().NotContain(e => e.EventName == "ApnsCertificateExpiringSoon");
+        logs.Entries.Should().NotContain(e => e.EventId.Name == "ApnsCertificateExpiringSoon");
     }
 
     [Fact]
@@ -310,7 +306,7 @@ public sealed class ApnsCertificateAuthTests : TestBase
             clock.GetUtcNow().AddDays(-300),
             clock.GetUtcNow().AddDays(-1)
         );
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         using var host = _BuildHost(clock, TestCertificates.ToPkcs12Base64(certificate, _Password), logs);
 
         // when
@@ -352,9 +348,7 @@ public sealed class ApnsCertificateAuthTests : TestBase
         var act = async () => await check.StartAsync(AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<InvalidOperationException>())
-            .Which.Message.Should()
-            .Contain("expired");
+        (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Message.Should().Contain("expired");
     }
 
     [Fact]
@@ -392,8 +386,8 @@ public sealed class ApnsCertificateAuthTests : TestBase
     {
         // given
         using var renewed = TestCertificates.CreateClient(
-            DateTimeOffset.UtcNow.AddDays(-1),
-            DateTimeOffset.UtcNow.AddDays(365)
+            TestCertificates.HandshakeNotBefore,
+            TestCertificates.HandshakeNotAfter
         );
         _server.AcceptClientCertificate(renewed.Thumbprint);
         var configuration = new ConfigurationBuilder()
@@ -437,19 +431,19 @@ public sealed class ApnsCertificateAuthTests : TestBase
     )
     {
         // given
-        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 9, 25, 10, 0, 0, TimeSpan.Zero));
         var monitor = new TestOptionsMonitor(_CertificateOptions(_clientPkcs12));
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         using var holder = _CreateHolder(monitor, clock, logs);
-        using var expired = TestCertificates.CreateClient(
-            clock.GetUtcNow().AddDays(-300),
-            clock.GetUtcNow().AddDays(-1)
-        );
+        // Only the expired scenario presents this certificate, so only it generates the key pair.
+        using var expired = string.Equals(scenario, "expired", StringComparison.Ordinal)
+            ? TestCertificates.CreateClient(clock.GetUtcNow().AddDays(-300), clock.GetUtcNow().AddDays(-1))
+            : null;
         const string renewedPassword = "renewed-password";
         var renewed = scenario switch
         {
             "expired" => _CertificateOptions(
-                TestCertificates.ToPkcs12Base64(expired, renewedPassword),
+                TestCertificates.ToPkcs12Base64(expired!, renewedPassword),
                 renewedPassword
             ),
             "wrong_password" => _CertificateOptions(_clientPkcs12, renewedPassword),
@@ -473,21 +467,21 @@ public sealed class ApnsCertificateAuthTests : TestBase
 
         // then
         holder.Certificate.Thumbprint.Should().Be(_clientCertificate.Thumbprint);
-        var error = logs.Entries.Should().ContainSingle(e => e.EventName == "ApnsCertificateReloadFailed").Subject;
+        var error = logs.Entries.Should().ContainSingle(e => e.EventId.Name == "ApnsCertificateReloadFailed").Subject;
         error.Level.Should().Be(LogLevel.Error);
-        logs.Entries.Should().NotContain(e => e.Text.Contains(renewedPassword, StringComparison.Ordinal));
-        logs.Entries.Should().NotContain(e => e.Text.Contains(_Password, StringComparison.Ordinal));
+        logs.Entries.Should().NotContain(e => e.Rendered.Contains(renewedPassword, StringComparison.Ordinal));
+        logs.Entries.Should().NotContain(e => e.Rendered.Contains(_Password, StringComparison.Ordinal));
         var certificatePrefix = _clientPkcs12[..40];
-        logs.Entries.Should().NotContain(e => e.Text.Contains(certificatePrefix, StringComparison.Ordinal));
+        logs.Entries.Should().NotContain(e => e.Rendered.Contains(certificatePrefix, StringComparison.Ordinal));
     }
 
     [Fact]
     public void should_swap_in_a_valid_renewed_certificate_and_keep_the_replaced_one_usable()
     {
         // given
-        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 9, 25, 10, 0, 0, TimeSpan.Zero));
         var monitor = new TestOptionsMonitor(_CertificateOptions(_clientPkcs12));
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         using var holder = _CreateHolder(monitor, clock, logs);
         var original = holder.Certificate;
         using var renewed = TestCertificates.CreateClient(
@@ -503,17 +497,17 @@ public sealed class ApnsCertificateAuthTests : TestBase
         // An in-flight handshake may still hold the replaced certificate, so it is not disposed yet.
         original.HasPrivateKey.Should().BeTrue();
         original.Thumbprint.Should().Be(_clientCertificate.Thumbprint);
-        logs.Entries.Should().ContainSingle(e => e.EventName == "ApnsCertificateReloaded");
-        logs.Entries.Should().NotContain(e => e.Text.Contains(_Password, StringComparison.Ordinal));
+        logs.Entries.Should().ContainSingle(e => e.EventId.Name == "ApnsCertificateReloaded");
+        logs.Entries.Should().NotContain(e => e.Rendered.Contains(_Password, StringComparison.Ordinal));
     }
 
     [Fact]
     public void should_not_reload_when_a_change_leaves_the_certificate_fields_alone()
     {
         // given
-        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 9, 25, 10, 0, 0, TimeSpan.Zero));
         var monitor = new TestOptionsMonitor(_CertificateOptions(_clientPkcs12));
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         using var holder = _CreateHolder(monitor, clock, logs);
         var original = holder.Certificate;
         var changed = _CertificateOptions(_clientPkcs12);
@@ -527,7 +521,7 @@ public sealed class ApnsCertificateAuthTests : TestBase
         holder.Certificate.Should().BeSameAs(original);
         logs.Entries.Should()
             .NotContain(e =>
-                e.EventName != null && e.EventName.StartsWith("ApnsCertificate", StringComparison.Ordinal)
+                e.EventId.Name != null && e.EventId.Name.StartsWith("ApnsCertificate", StringComparison.Ordinal)
             );
     }
 
@@ -535,7 +529,7 @@ public sealed class ApnsCertificateAuthTests : TestBase
     public void should_ignore_a_change_to_another_instance()
     {
         // given
-        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 9, 25, 10, 0, 0, TimeSpan.Zero));
         var monitor = new TestOptionsMonitor(_CertificateOptions(_clientPkcs12));
         using var holder = _CreateHolder(monitor, clock);
         var original = holder.Certificate;
@@ -611,10 +605,10 @@ public sealed class ApnsCertificateAuthTests : TestBase
             clock.GetUtcNow().AddDays(32).AddHours(12)
         );
         var pkcs12 = TestCertificates.ToPkcs12Base64(certificate, _Password);
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         using var host = _BuildHost(clock, pkcs12, logs);
         await host.StartAsync(AbortToken);
-        logs.Entries.Should().NotContain(e => e.EventName == "ApnsCertificateExpiringSoon");
+        logs.Entries.Should().NotContain(e => e.EventId.Name == "ApnsCertificateExpiringSoon");
 
         // when: two daily checks bring the expiry within 30 days
         clock.Advance(ApnsCertificateExpiryCheck.RecheckPeriod);
@@ -622,7 +616,7 @@ public sealed class ApnsCertificateAuthTests : TestBase
         clock.Advance(ApnsCertificateExpiryCheck.RecheckPeriod);
 
         // then
-        var warning = logs.Entries.Should().ContainSingle(e => e.EventName == "ApnsCertificateExpiringSoon").Subject;
+        var warning = logs.Entries.Should().ContainSingle(e => e.EventId.Name == "ApnsCertificateExpiringSoon").Subject;
         warning.Level.Should().Be(LogLevel.Warning);
 
         // when: the checks run past the expiry
@@ -633,12 +627,12 @@ public sealed class ApnsCertificateAuthTests : TestBase
 
         // then
         var expired = logs
-            .Entries.Where(e => string.Equals(e.EventName, "ApnsCertificateExpired", StringComparison.Ordinal))
+            .Entries.Where(e => string.Equals(e.EventId.Name, "ApnsCertificateExpired", StringComparison.Ordinal))
             .ToList();
         expired.Should().NotBeEmpty().And.OnlyContain(e => e.Level == LogLevel.Error);
-        logs.Entries.Should().NotContain(e => e.Text.Contains(_Password, StringComparison.Ordinal));
+        logs.Entries.Should().NotContain(e => e.Rendered.Contains(_Password, StringComparison.Ordinal));
         var certificatePrefix = pkcs12[..40];
-        logs.Entries.Should().NotContain(e => e.Text.Contains(certificatePrefix, StringComparison.Ordinal));
+        logs.Entries.Should().NotContain(e => e.Rendered.Contains(certificatePrefix, StringComparison.Ordinal));
 
         await host.StopAsync(AbortToken);
     }
@@ -659,7 +653,7 @@ public sealed class ApnsCertificateAuthTests : TestBase
         var monitor = new TestOptionsMonitor(
             _CertificateOptions(TestCertificates.ToPkcs12Base64(certificate, _Password))
         );
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         using var holder = _CreateHolder(monitor, clock, logs);
         using var loggerFactory = new LoggerFactory([logs]);
         using var check = new ApnsCertificateExpiryCheck(
@@ -670,7 +664,7 @@ public sealed class ApnsCertificateAuthTests : TestBase
             loggerFactory.CreateLogger<ApnsCertificateExpiryCheck>()
         );
         await check.StartAsync(AbortToken);
-        logs.Entries.Count(e => string.Equals(e.EventName, "ApnsCertificateExpiringSoon", StringComparison.Ordinal))
+        logs.Entries.Count(e => string.Equals(e.EventId.Name, "ApnsCertificateExpiringSoon", StringComparison.Ordinal))
             .Should()
             .Be(1);
 
@@ -679,7 +673,7 @@ public sealed class ApnsCertificateAuthTests : TestBase
         clock.Advance(ApnsCertificateExpiryCheck.RecheckPeriod);
 
         // then
-        logs.Entries.Count(e => string.Equals(e.EventName, "ApnsCertificateExpiringSoon", StringComparison.Ordinal))
+        logs.Entries.Count(e => string.Equals(e.EventId.Name, "ApnsCertificateExpiringSoon", StringComparison.Ordinal))
             .Should()
             .Be(1);
 
@@ -688,10 +682,10 @@ public sealed class ApnsCertificateAuthTests : TestBase
         clock.Advance(TimeSpan.FromDays(400));
 
         // then
-        logs.Entries.Count(e => string.Equals(e.EventName, "ApnsCertificateExpiringSoon", StringComparison.Ordinal))
+        logs.Entries.Count(e => string.Equals(e.EventId.Name, "ApnsCertificateExpiringSoon", StringComparison.Ordinal))
             .Should()
             .Be(1);
-        logs.Entries.Should().NotContain(e => e.EventName == "ApnsCertificateExpired");
+        logs.Entries.Should().NotContain(e => e.EventId.Name == "ApnsCertificateExpired");
     }
 
     #endregion
@@ -872,53 +866,38 @@ public sealed class ApnsCertificateAuthTests : TestBase
         }
     }
 
-    private sealed record LogEntry(LogLevel Level, string? EventName, string Text);
+    #endregion
+}
 
-    private sealed class CapturingLoggerProvider : ILoggerProvider
+/// <summary>
+/// The server and client certificates the tests share, generated once for the class: generating an RSA key pair and
+/// importing it costs far more than a test that only presents the certificate, and no test changes either one.
+/// </summary>
+public sealed class ApnsCertificateFixture : IDisposable
+{
+    public const string Password = "p12-test-password";
+
+    public ApnsCertificateFixture()
     {
-        private readonly ConcurrentQueue<LogEntry> _entries = new();
-
-        public IReadOnlyList<LogEntry> Entries => [.. _entries];
-
-        public ILogger CreateLogger(string categoryName)
-        {
-            return new CapturingLogger(_entries);
-        }
-
-        public void Dispose() { }
-
-        private sealed class CapturingLogger(ConcurrentQueue<LogEntry> entries) : ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state)
-                where TState : notnull
-            {
-                return null;
-            }
-
-            public bool IsEnabled(LogLevel logLevel)
-            {
-                return true;
-            }
-
-            public void Log<TState>(
-                LogLevel logLevel,
-                EventId eventId,
-                TState state,
-                Exception? exception,
-                Func<TState, Exception?, string> formatter
-            )
-            {
-                var values = state is IEnumerable<KeyValuePair<string, object?>> pairs
-                    ? string.Join(' ', pairs.Select(p => $"{p.Key}={p.Value}"))
-                    : "";
-                entries.Enqueue(
-                    new LogEntry(logLevel, eventId.Name, $"{formatter(state, exception)} {values} {exception}")
-                );
-            }
-        }
+        Server = TestCertificates.CreateServer(TestCertificates.HandshakeNotBefore, TestCertificates.HandshakeNotAfter);
+        Client = TestCertificates.CreateClient(TestCertificates.HandshakeNotBefore, TestCertificates.HandshakeNotAfter);
+        ClientPkcs12 = TestCertificates.ToPkcs12Base64(Client, Password);
     }
 
-    #endregion
+    /// <summary>The TLS certificate each test's server presents.</summary>
+    public X509Certificate2 Server { get; }
+
+    /// <summary>The client certificate each test's server accepts.</summary>
+    public X509Certificate2 Client { get; }
+
+    /// <summary><see cref="Client"/> with its private key as a base64 PKCS#12 file protected by <see cref="Password"/>.</summary>
+    public string ClientPkcs12 { get; }
+
+    public void Dispose()
+    {
+        Server.Dispose();
+        Client.Dispose();
+    }
 }
 
 /// <summary>Self-signed certificates generated in process, so no certificate file or secret is committed.</summary>
@@ -926,6 +905,11 @@ internal static class TestCertificates
 {
     private const string _ServerAuthOid = "1.3.6.1.5.5.7.3.1";
     private const string _ClientAuthOid = "1.3.6.1.5.5.7.3.2";
+
+    // The operating system's clock judges a certificate in a real TLS handshake, and no test controls that clock, so
+    // the window is wide enough to be valid whenever the tests run.
+    public static readonly DateTimeOffset HandshakeNotBefore = new(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    public static readonly DateTimeOffset HandshakeNotAfter = new(2099, 12, 31, 0, 0, 0, TimeSpan.Zero);
 
     public static X509Certificate2 CreateServer(DateTimeOffset notBefore, DateTimeOffset notAfter)
     {

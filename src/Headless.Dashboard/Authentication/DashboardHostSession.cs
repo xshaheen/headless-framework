@@ -106,11 +106,10 @@ internal static class DashboardHostSession
     )
     {
         var scheme = SchemeName(authenticationName);
-        var timeProvider =
-            context
-                .RequestServices.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
-                .Get(scheme)
-                .TimeProvider
+        var timeProvider = context
+            .RequestServices.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+            .Get(scheme)
+            .TimeProvider
             ?? TimeProvider.System;
         var now = timeProvider.GetUtcNow();
 

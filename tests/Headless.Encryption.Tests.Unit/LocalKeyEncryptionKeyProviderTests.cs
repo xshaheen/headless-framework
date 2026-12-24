@@ -13,6 +13,7 @@ public sealed class LocalKeyEncryptionKeyProviderTests : TestBase
         Scope = "charity-a",
         KeyId = Guid.CreateVersion7(),
         Kind = DataKeyKind.Data,
+        Version = 1,
     };
 
     [Fact]
@@ -30,9 +31,14 @@ public sealed class LocalKeyEncryptionKeyProviderTests : TestBase
     }
 
     [Theory]
-    [InlineData("charity-b", null)]
-    [InlineData(null, DataKeyKind.Lookup)]
-    public async Task should_refuse_a_wrapped_key_moved_to_another_context(string? scope, DataKeyKind? kind)
+    [InlineData("charity-b", null, null)]
+    [InlineData(null, DataKeyKind.Lookup, null)]
+    [InlineData(null, null, 2)]
+    public async Task should_refuse_a_wrapped_key_moved_to_another_context(
+        string? scope,
+        DataKeyKind? kind,
+        int? version
+    )
     {
         var provider = _Provider(EncryptionTestHost.KeyOne);
         var wrapped = await provider.WrapAsync(RandomNumberGenerator.GetBytes(32), _Context, AbortToken);
@@ -41,6 +47,7 @@ public sealed class LocalKeyEncryptionKeyProviderTests : TestBase
             Scope = scope ?? _Context.Scope,
             KeyId = _Context.KeyId,
             Kind = kind ?? _Context.Kind,
+            Version = version ?? _Context.Version,
         };
 
         var act = () => provider.UnwrapAsync(wrapped, moved, AbortToken).AsTask();

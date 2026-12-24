@@ -21,6 +21,10 @@ Commands:
 from __future__ import annotations
 
 import argparse
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None
 import gzip
 import json
 import re
@@ -40,6 +44,10 @@ DIAGNOSTIC = re.compile(
     r"^(?P<file>[^(\s][^(]*)\((?P<line>\d+)(?:,\d+)?\): (?P<severity>warning|error) (?P<id>[A-Za-z]+\d+): (?P<message>.*?)(?: \[(?P<project>[^\]]+)\])?$"
 )
 MAX_LISTED = 50
+# The summary names the slowest modules from here up, so a suite worth splitting or speeding up is visible in every proof.
+SLOW_MODULE_SECONDS = 10
+# The folder, under a bundle's analyzers/, of the findings read from the compiler logs of the build.
+BUILD_LOG_REPORT = "build"
 
 
 @dataclass
@@ -60,6 +68,8 @@ class TestModule:
     failed: int = 0
     skipped: int = 0
     failures: list[dict[str, str]] = field(default_factory=list)
+    # Wall-clock time of the run; 0 for a module reused from an earlier bundle, which took no time in this one.
+    seconds: float = 0.0
 
 
 _ROOT_PREFIX = REPO_ROOT.as_posix() + "/"
@@ -69,6 +79,19 @@ def relative(path: str) -> str:
     # Tools report absolute paths under the checkout, so a prefix strip is enough; resolving every
     # path costs a filesystem call each, and an analyzer report carries tens of thousands.
     return path.removeprefix(_ROOT_PREFIX)
+
+
+def _append_stage(directory: Path, stage: Stage) -> None:
+    line = json.dumps(asdict(stage)) + "\n"
+    with (directory / "stages.jsonl").open("a", encoding="utf-8") as stages:
+        if fcntl is not None:
+            fcntl.flock(stages.fileno(), fcntl.LOCK_EX)
+        try:
+            stages.write(line)
+            stages.flush()
+        finally:
+            if fcntl is not None:
+                fcntl.flock(stages.fileno(), fcntl.LOCK_UN)
 
 
 def run_stage(directory: Path, name: str, command: list[str]) -> int:
@@ -83,8 +106,7 @@ def run_stage(directory: Path, name: str, command: list[str]) -> int:
             log.write(line)
         exit_code = process.wait()
     stage = Stage(name, command, exit_code, round(time.monotonic() - started, 1), log_path.name)
-    with (directory / "stages.jsonl").open("a", encoding="utf-8") as stages:
-        stages.write(json.dumps(asdict(stage)) + "\n")
+    _append_stage(directory, stage)
     return exit_code
 
 
@@ -92,8 +114,7 @@ def skip_stage(directory: Path, name: str, reason: str) -> int:
     directory.mkdir(parents=True, exist_ok=True)
     print(f"[proof] {name} skipped: {reason}")
     stage = Stage(name, [], -1, 0.0, "", reason)
-    with (directory / "stages.jsonl").open("a", encoding="utf-8") as stages:
-        stages.write(json.dumps(asdict(stage)) + "\n")
+    _append_stage(directory, stage)
     return 0
 
 
@@ -128,10 +149,21 @@ def compiler_diagnostics(directory: Path) -> list[dict[str, str]]:
     return diagnostics
 
 
+def is_shared_file(file: str) -> bool:
+    """Whether the repository file sits beside the project folders, so only the projects that link it compile it."""
+    path = Path(file)
+    if not file or path.is_absolute():
+        return False
+    return not any(next((REPO_ROOT / parent).glob("*.csproj"), None) for parent in path.parents)
+
+
 def analyzer_findings(directory: Path, project_dirs: list[str]) -> list[dict[str, str]]:
-    """Findings in the analyzed projects only: `dotnet format` also reports on referenced projects."""
-    findings: list[dict[str, str]] = []
+    """Visible findings of the analyzed projects, each once however many projects compile its file."""
+    findings: dict[tuple[str, str, str, str], dict[str, str]] = {}
     for report in sorted(directory.rglob("format-report.json")):
+        # A compiler log covers its own project's compile and nothing else, so all of it counts, a file linked from
+        # outside the project's folder included. `dotnet format` also reports on the projects a project references.
+        own_compile = report.parent.name == BUILD_LOG_REPORT
         for document in json.loads(report.read_text(encoding="utf-8")):
             for change in document.get("FileChanges", []):
                 description: str = change.get("FormatDescription", "")
@@ -139,25 +171,50 @@ def analyzer_findings(directory: Path, project_dirs: list[str]) -> list[dict[str
                 if severity == "hidden":
                     continue
                 file = relative(document.get("FilePath", ""))
-                if project_dirs and not file.startswith(tuple(project_dirs)):
+                if not own_compile and project_dirs and not file.startswith(tuple(project_dirs)) and not is_shared_file(file):
                     continue
-                findings.append(
-                    {
-                        "severity": severity,
-                        "id": change.get("DiagnosticId", ""),
-                        "file": file,
-                        "line": str(change.get("LineNumber", "")),
-                        "message": message.split(": ", 1)[-1],
-                    }
-                )
-    return findings
+                finding = {
+                    "severity": severity,
+                    "id": change.get("DiagnosticId", ""),
+                    "file": file,
+                    "line": str(change.get("LineNumber", "")),
+                    "message": message.split(": ", 1)[-1],
+                }
+                findings.setdefault((file, finding["line"], str(change.get("CharNumber", "")), finding["id"]), finding)
+    return list(findings.values())
+
+
+def trx_seconds(root: ET.Element) -> float:
+    times = root.find("t:Times", TRX_NS)
+    if times is None:
+        return 0.0
+    try:
+        # Before Python 3.11 datetime reads neither a seventh fractional digit nor a trailing Z, and TRX files have both.
+        start, finish = (
+            datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", times.get(name, "")).replace("Z", "+00:00"))
+            for name in ("start", "finish")
+        )
+        return round(max((finish - start).total_seconds(), 0.0), 1)
+    except (ValueError, TypeError):
+        return 0.0
+
+
+def module_trx_files(directory: Path) -> list[Path]:
+    """The TRX file each test module wrote.
+
+    After a run of several modules, dotnet test also merges their files into merged/merged-<guid>.trx, which would count
+    every result a second time under a module that does not exist.
+    """
+    return sorted(trx for trx in directory.rglob("*.trx") if trx.parent.name != "merged")
 
 
 def test_modules(directory: Path) -> list[TestModule]:
     modules: list[TestModule] = []
-    for trx in sorted(directory.rglob("*.trx")):
+    for trx in module_trx_files(directory):
         root = ET.parse(trx).getroot()
-        module = TestModule(module=re.sub(r"_net[\d.]+_\w+$", "", trx.stem))
+        module = TestModule(module=trx_module(trx))
+        if trx.parent.name != REUSED_TESTS:
+            module.seconds = trx_seconds(root)
         for result in root.iterfind(".//t:Results/t:UnitTestResult", TRX_NS):
             outcome = result.get("outcome", "")
             if outcome == "Passed":
@@ -196,8 +253,136 @@ def coverage(report: ET.Element | None, assemblies: set[str]) -> list[dict[str, 
     return sorted(rows, key=lambda row: str(row["assembly"]))
 
 
-def git(*args: str) -> str:
-    return subprocess.run(["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, check=False).stdout.strip()
+class GitFailure(Exception):
+    """A git command failed where the caller cannot read an empty answer as "nothing"."""
+
+
+def git(*args: str, strict: bool = False) -> str:
+    done = subprocess.run(["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, check=False)
+    if strict and done.returncode != 0:
+        raise GitFailure(f"git {' '.join(args)}: {done.stderr.strip() or f'exit {done.returncode}'}")
+    return done.stdout.strip()
+
+
+COVERAGE_NOT_NEEDED = 3
+
+
+def _project_assembly_name(project_rel: str) -> str:
+    """Resolve <AssemblyName> from a .csproj when set, else fall back to the project file stem."""
+    path = REPO_ROOT / project_rel
+    try:
+        root = ET.fromstring(path.read_text(encoding="utf-8"))
+    except (OSError, ET.ParseError):
+        return path.stem
+    for elem in root.iter():
+        if elem.tag.rsplit("}", 1)[-1] == "AssemblyName" and elem.text and elem.text.strip():
+            name = elem.text.strip()
+            if "$(" not in name:
+                return name
+    return path.stem
+
+
+def write_coverage_settings(directory: Path, base_settings: Path, out_path: Path) -> int:
+    """Write a runsettings file scoped to the changed src/ assemblies, preserving all base exclusions.
+
+    Falls back to copying base_settings verbatim whenever changed src/ files sit outside the changed
+    src/ project folders (for example shared source included by multiple projects) or no measured src/
+    project changed.
+    """
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    affected_path = directory / "affected.json"
+    if not affected_path.is_file() or not base_settings.is_file():
+        shutil.copyfile(base_settings, out_path)
+        return 0
+    try:
+        affected = json.loads(affected_path.read_text(encoding="utf-8"))
+        projects = affected.get("changed_projects") or []
+        base = affected.get("base") or ""
+        src_projects = [
+            p for p in projects
+            if isinstance(p, str) and p.startswith("src/") and not UNMEASURED_ASSEMBLY.search(Path(p).stem)
+        ]
+        if not src_projects or not base:
+            shutil.copyfile(base_settings, out_path)
+            return 0
+        project_dirs = tuple(f"{Path(p).parent.as_posix().rstrip('/')}/" for p in src_projects)
+        sources = changed_source_lines(base, strict=True)
+        for source in sources:
+            parts = Path(source).parts
+            if UNMEASURED_ASSEMBLY.search(parts[1] if len(parts) > 2 else ""):
+                continue
+            if not source.startswith(project_dirs):
+                shutil.copyfile(base_settings, out_path)
+                return 0
+        assemblies = sorted({_project_assembly_name(p) for p in src_projects})
+        tree = ET.parse(base_settings)
+        root = tree.getroot()
+        code_cov = root.find(".//CodeCoverage")
+        if code_cov is None:
+            shutil.copyfile(base_settings, out_path)
+            return 0
+        module_paths = code_cov.find("ModulePaths")
+        if module_paths is None:
+            module_paths = ET.SubElement(code_cov, "ModulePaths")
+        existing_include = module_paths.find("Include")
+        if existing_include is not None:
+            module_paths.remove(existing_include)
+        include = ET.Element("Include")
+        for asm in assemblies:
+            item = ET.SubElement(include, "ModulePath")
+            item.text = rf".*{re.escape(asm)}\.dll$"
+        module_paths.insert(0, include)
+        tree.write(out_path, encoding="utf-8", xml_declaration=False)
+    except (OSError, ValueError, ET.ParseError, GitFailure):
+        shutil.copyfile(base_settings, out_path)
+    return 0
+
+
+def coverage_needed(directory: Path) -> int:
+    """Exit 0 when a coverage report could say something about this change, 3 when it could not.
+
+    A report answers for the changed src/ projects the settings measure (their rows in the summary and the unit floor)
+    and for every changed src/ C# line outside the unmeasured packages (the changed-line floors). The second half reads
+    the same lines the gate judges, so source no project owns in the graph, such as the folder several generators
+    compile as shared source, still gets its report. A change that edits neither (test projects, the test-helper
+    packages, build files that select no src/ project) has no floor a report could hold it to, so the gate that asks
+    collects none. With no changed src/ project the summary used to list the coverage of every assembly the selected
+    tests loaded; that list judged nothing and goes with the report.
+
+    "Not needed" is 3 and not 1, so that a failure of this command stops the gate instead of turning coverage off. A
+    bundle this cannot read, a missing base, and a failed git call are all such failures: each would otherwise leave
+    the changed lines empty and read as "not needed".
+    """
+    path = directory / "affected.json"
+    if not path.is_file():
+        print(f"[proof] {path} is missing, so the change cannot be read", file=sys.stderr)
+        return 1
+    try:
+        affected = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        print(f"[proof] {path} is not JSON, so the change cannot be read: {error}", file=sys.stderr)
+        return 1
+    projects = affected.get("changed_projects") if isinstance(affected, dict) else None
+    base = affected.get("base") if isinstance(affected, dict) else None
+    if not isinstance(projects, list) or not all(isinstance(project, str) for project in projects):
+        print(f"[proof] {path} has no changed_projects list, so the change cannot be read", file=sys.stderr)
+        return 1
+    if not isinstance(base, str) or not base:
+        print(f"[proof] {path} names no base, so the changed lines cannot be read", file=sys.stderr)
+        return 1
+    if any(project.startswith("src/") and not UNMEASURED_ASSEMBLY.search(Path(project).stem) for project in projects):
+        return 0
+    try:
+        sources = changed_source_lines(base, strict=True)
+    except GitFailure as error:
+        print(f"[proof] the changed lines cannot be read: {error}", file=sys.stderr)
+        return 1
+    for source in sources:
+        parts = Path(source).parts
+        if not UNMEASURED_ASSEMBLY.search(parts[1] if len(parts) > 2 else ""):
+            return 0
+    print("[proof] coverage not collected: the change edits no src/ code the coverage settings measure", file=sys.stderr)
+    return COVERAGE_NOT_NEEDED
 
 
 DEFAULT_FLOORS = {"unit": 60.0, "line": 80.0, "branch": 70.0}
@@ -215,19 +400,21 @@ class LineHit:
     branches: int = 0
 
 
-def changed_source_lines(base: str | None) -> dict[str, set[int]]:
+def changed_source_lines(base: str | None, strict: bool = False) -> dict[str, set[int]]:
     """Lines this side adds or changes in src/ C# files, including uncommitted and untracked work.
 
     Diffing the merge base rather than BASE itself keeps commits upstream has, and this branch does not, out of the set.
+    A caller that would act on an empty answer passes strict, so a base that does not resolve or a failed git call
+    raises GitFailure instead of looking like a change with no lines.
     """
     if not base:
         return {}
-    merge_base = git("merge-base", "HEAD", base)
+    merge_base = git("merge-base", "HEAD", base, strict=strict)
     if not merge_base:
         return {}
     changed: dict[str, set[int]] = {}
     current: str | None = None
-    for line in git("diff", "--unified=0", "--no-color", "--no-ext-diff", "--diff-filter=AMR", merge_base, "--", "src/*.cs").splitlines():
+    for line in git("diff", "--unified=0", "--no-color", "--no-ext-diff", "--diff-filter=AMR", merge_base, "--", "src/*.cs", strict=strict).splitlines():
         if line.startswith("+++ "):
             target = line[4:]
             current = target[2:] if target.startswith("b/") else None
@@ -236,7 +423,7 @@ def changed_source_lines(base: str | None) -> dict[str, set[int]]:
         if match and current:
             start, count = int(match["start"]), int(match["count"] or 1)
             changed.setdefault(current, set()).update(range(start, start + count))
-    for path in git("ls-files", "--others", "--exclude-standard", "--", "src/*.cs").splitlines():
+    for path in git("ls-files", "--others", "--exclude-standard", "--", "src/*.cs", strict=strict).splitlines():
         line_count = len((REPO_ROOT / path).read_text(encoding="utf-8", errors="replace").splitlines())
         changed[path] = set(range(1, line_count + 1))
     return {path: lines for path, lines in changed.items() if lines}
@@ -456,13 +643,16 @@ def empty_selection_stage(affected: dict) -> Stage | None:
     return Stage("affected-selection", [], 1, 0.0, "", note)
 
 
-def unreported_modules(directory: Path, stages: list[Stage]) -> tuple[Stage | None, dict[str, list[str]]]:
+def unreported_modules(modules: list[TestModule], stages: list[Stage]) -> tuple[Stage | None, dict[str, list[str]]]:
     """Fail a bundle whose test stage ran but left modules without a result.
 
     A module that never wrote a TRX crashed, or never started because the session's time budget ran out first: a
     whole-solution integration run once stopped at its 15 min `--timeout` with 12 of 81 modules unreported, and the
     summary still read as a short failure list. Each suite stage's own solution filter names the modules it was asked to
     run, so the modules missing from its results are named here instead of silently dropping out of the totals.
+
+    A module that found no test is missing too, unless a filter may have excluded them all: dotnet test judges "no tests
+    ran" once over the whole run, so a suite whose discovery broke passes beside the suites that did run.
     """
     missing: dict[str, list[str]] = {}
     for stage in stages:
@@ -472,16 +662,17 @@ def unreported_modules(directory: Path, stages: list[Stage]) -> tuple[Stage | No
         if not listing.is_file():
             continue
         expected = [PurePosixPath(line).stem for line in listing.read_text(encoding="utf-8").split()]
-        reported = {trx_module(trx) for trx in (directory / stage.name).rglob("*.trx")}
+        filtered = any(argument.startswith("--filter") for argument in stage.command)
+        reported = {module.module for module in modules if filtered or module.passed + module.failed + module.skipped}
         absent = [module for module in expected if module not in reported]
         if absent:
             missing[stage.name] = absent
     if not missing:
         return None, missing
-    count = sum(len(modules) for modules in missing.values())
-    listed = "; ".join(f"{suite}: {', '.join(modules)}" for suite, modules in missing.items())
+    count = sum(len(names) for names in missing.values())
+    listed = "; ".join(f"{suite}: {', '.join(names)}" for suite, names in missing.items())
     note = (
-        f"{count} test module(s) never reported a result (a crash, or the session stopped before they ran): {listed}; "
+        f"{count} test module(s) never reported a result (a crash, no test found, or the session stopped first): {listed}; "
         "read the suite's log, then re-run them with make test-failed"
     )
     return Stage("unreported-modules", [], 1, 0.0, "", note), missing
@@ -528,7 +719,7 @@ def summarize(
     selection_stage = empty_selection_stage(affected)
     if selection_stage is not None:
         stages.append(selection_stage)
-    unreported_stage, unreported = unreported_modules(directory, stages)
+    unreported_stage, unreported = unreported_modules(modules, stages)
     if unreported_stage is not None:
         stages.append(unreported_stage)
     failed_stages = [stage.name for stage in stages if stage.exit_code > 0]
@@ -635,6 +826,11 @@ def render_markdown(summary: dict) -> str:
     for file, packages in affected.get("package_version_changes", {}).items():
         lines.append(f"Package versions changed in `{file}`; selected by lock file: {', '.join(f'`{p}`' for p in packages)}.")
 
+    slowest = sorted((m for m in tests["modules"] if m.get("seconds", 0) >= SLOW_MODULE_SECONDS), key=lambda m: -m["seconds"])[:3]
+    if slowest:
+        names = ", ".join(f"`{m['module']}` {m['seconds']}s" for m in slowest)
+        lines.append(f"Slowest test modules: {names}.")
+
     noteworthy = [m for m in tests["modules"] if m["failed"] or m["skipped"]]
     if noteworthy:
         clean = len(tests["modules"]) - len(noteworthy)
@@ -728,7 +924,7 @@ def render_gate(gate: dict | None) -> list[str]:
     detail = [f"- **{reason}**" for reason in gate["reasons"]]
     if gate["result"] == "warn":
         detail.append(
-            "- Add the tests, or explain each miss in a Coverage below floor row of the PR's Verification table "
+            "- Add the tests, or explain each miss in a sentence of the PR description "
             "(AGENTS.md: glue code, integration-only behavior, an unreachable branch, or test cost above the risk)."
         )
     detail += [f"- uncovered: {entry}" for entry in gate["uncovered"][:MAX_LISTED]]
@@ -741,9 +937,10 @@ def render_gate(gate: dict | None) -> list[str]:
 
 # What to run to repeat a failed non-test stage on its own; the module rerun covers only unit-tests.
 STAGE_RERUN = {
-    "format": "make format-check-changed (make format writes the fix)",
+    "format": "make format-check-changed (make format-changed writes the fix)",
+    "locks": "make check-locks (make restore writes the fix)",
     "test-discipline": "make test-discipline (its message names each file, rule, and fix)",
-    "restore": "make build-affected",
+    "restore": "make restore, then make build-affected",
     "build": "make build-affected",
     "analyzers": "make quality-analyzers-affected",
     "coverage-merge": "make verify-affected",
@@ -854,7 +1051,7 @@ def write_module_results(directory: Path, modules: list[TestModule]) -> None:
         return
     reused = read_json(directory / REUSED_MODULES)
     by_name = {module.module: module for module in modules}
-    trx_by_name = {trx_module(trx): trx for trx in directory.rglob("*.trx")}
+    trx_by_name = {trx_module(trx): trx for trx in module_trx_files(directory)}
     origin = {"bundle": relative(str(directory)), "commit": git("rev-parse", "HEAD"), "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     results: dict[str, dict[str, object]] = {}
     for project, key in keys.items():
@@ -1093,7 +1290,7 @@ def analyze_changed(run: Path, configuration: str, severity: str, diagnostics: l
             stale.append(project)
         else:
             findings.extend(error_log_findings(logs, severity, wanted))
-    report_dir = run / "analyzers" / "build"
+    report_dir = run / "analyzers" / BUILD_LOG_REPORT
     report_dir.mkdir(parents=True, exist_ok=True)
     (report_dir / "format-report.json").write_text(json.dumps(findings, indent=1), encoding="utf-8")
     print(f"[analyzers] {len(projects) - len(stale)} project(s) read from the build's compiler logs", file=sys.stderr)
@@ -1142,6 +1339,12 @@ def main() -> int:
     reuse_mods.add_argument("--dir", required=True, type=Path)
     reuse_mods.add_argument("--root", type=Path, default=REPO_ROOT / "artifacts" / "proof", help="where the bundles live")
     reuse_mods.add_argument("--coverage", choices=("true", "false"), default="false", help="true: reuse only modules whose earlier run kept coverage")
+    needed = commands.add_parser("coverage-needed", help="exit 3 when the change edits no src/ code the coverage settings measure, so a report could judge nothing")
+    needed.add_argument("--dir", required=True, type=Path)
+    cov_settings = commands.add_parser("coverage-settings", help="write a runsettings file scoped to the changed src/ assemblies")
+    cov_settings.add_argument("--dir", required=True, type=Path)
+    cov_settings.add_argument("--base-settings", required=True, type=Path)
+    cov_settings.add_argument("--out", required=True, type=Path)
     keep = commands.add_parser("keep-coverage", help="gzip each keyed module's Cobertura report into coverage/modules/ before the merge deletes it")
     keep.add_argument("--dir", required=True, type=Path)
     clean = commands.add_parser("analyzers-clean", help="exit 1 when the bundle's analyzer stage reported a visible finding")
@@ -1183,6 +1386,10 @@ def main() -> int:
         return reuse_modules(args.dir, args.root, args.coverage == "true")
     if args.command == "keep-coverage":
         return keep_module_coverage(args.dir)
+    if args.command == "coverage-needed":
+        return coverage_needed(args.dir)
+    if args.command == "coverage-settings":
+        return write_coverage_settings(args.dir, args.base_settings, args.out)
     if args.command == "reuse":
         return reuse_bundle(args.dir, args.root, args.key)
     floors = {"unit": args.unit_floor, "line": args.line_floor, "branch": args.branch_floor}

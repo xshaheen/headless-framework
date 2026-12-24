@@ -423,7 +423,7 @@ internal sealed partial class InMemoryDataStorage
             );
             if (row?.InboxKey is { } key && outcome is InboxOperationOutcome.Applied)
             {
-                MessagingMetrics.RecordInbox(
+                _metrics.RecordInbox(
                     operationType is MessagingOperationType.ForceReprocess
                         ? InboxMetricKind.Replay
                         : InboxMetricKind.Retention,

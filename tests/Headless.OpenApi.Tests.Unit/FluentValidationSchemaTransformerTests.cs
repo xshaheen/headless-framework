@@ -16,8 +16,23 @@ namespace Tests;
 
 public sealed class FluentValidationSchemaTransformerTests : TestBase
 {
+    private static readonly SharedDocuments _Documents = new(cancellationToken =>
+        OpenApiTestHost.GetDocumentsAsync(
+            builder =>
+            {
+                ValidatedApi.AddServices(builder);
+                builder.Services.AddHeadlessOpenApi();
+            },
+            ValidatedApi.Map,
+            ["v1"],
+            cancellationToken
+        )
+    );
+
+    private static Task<JsonNode> _GetDocumentAsync() => _Documents.ReadAsync("v1", AbortToken);
+
     private static Task<JsonNode> _GetDocumentAsync(
-        CapturingLoggerProvider? logs = null,
+        CapturingLoggerProvider? logs,
         Action<HeadlessOpenApiOptions>? configure = null
     ) =>
         OpenApiTestHost.GetDocumentAsync(
@@ -74,6 +89,50 @@ public sealed class FluentValidationSchemaTransformerTests : TestBase
     }
 
     [Fact]
+    public async Task should_apply_rules_to_positional_record_as_parameters_query()
+    {
+        var document = await _GetDocumentAsync();
+        var operation = document.Operation("/contacts/positional", "get");
+
+        var page = operation.Parameter("page")["schema"]!;
+        var size = operation.Parameter("size")["schema"]!;
+        var search = operation.Parameter("search")["schema"]!;
+
+        ((int?)page["minimum"]).Should().Be(1);
+        ((int?)size["minimum"]).Should().Be(1);
+        ((int?)size["maximum"]).Should().Be(100);
+        ((int?)search["maxLength"]).Should().Be(50);
+    }
+
+    [Fact]
+    public async Task should_apply_rules_from_derived_validator_to_inherited_as_parameters_properties()
+    {
+        var document = await _GetDocumentAsync();
+        var operation = document.Operation("/contacts/derived", "get");
+
+        var size = operation.Parameter("size")["schema"]!;
+        var search = operation.Parameter("search")["schema"]!;
+
+        ((int?)size["minimum"]).Should().Be(1);
+        ((int?)size["maximum"]).Should().Be(200);
+        ((int?)search["maxLength"]).Should().Be(80);
+    }
+
+    [Fact]
+    public async Task should_apply_included_validator_rules_to_as_parameters_query()
+    {
+        var document = await _GetDocumentAsync();
+        var operation = document.Operation("/contacts/included", "get");
+
+        var size = operation.Parameter("size")["schema"]!;
+        var search = operation.Parameter("search")["schema"]!;
+
+        ((int?)size["minimum"]).Should().Be(1);
+        ((int?)size["maximum"]).Should().Be(50);
+        ((int?)search["maxLength"]).Should().Be(30);
+    }
+
+    [Fact]
     public async Task should_describe_a_validated_type_without_properties()
     {
         var document = await _GetDocumentAsync();
@@ -124,17 +183,15 @@ public sealed class FluentValidationSchemaTransformerTests : TestBase
     {
         using var logs = new CapturingLoggerProvider();
 
-        var document = await _GetDocumentAsync(
-            logs,
-            options =>
-                options.FluentValidationRules.Add(
-                    new FluentValidationRule
-                    {
-                        RuleName = "Broken",
-                        Matches = validator => validator is ILengthValidator,
-                        Apply = _ => throw new InvalidOperationException("broken rule"),
-                    }
-                )
+        var document = await _GetDocumentAsync(logs, options =>
+            options.FluentValidationRules.Add(
+                new FluentValidationRule
+                {
+                    RuleName = "Broken",
+                    Matches = validator => validator is ILengthValidator,
+                    Apply = _ => throw new InvalidOperationException("broken rule"),
+                }
+            )
         );
 
         ((int?)document.Schema("ContactRequest")["properties"]!["given_name"]!["maxLength"]).Should().Be(40);
@@ -167,7 +224,7 @@ public sealed class FluentValidationSchemaTransformerTests : TestBase
     [Fact]
     public async Task should_fail_generation_on_an_include_that_fails_when_configured_to_throw()
     {
-        var act = () => _GetDocumentAsync(configure: options => options.ThrowOnSchemaProcessingError = true);
+        var act = () => _GetDocumentAsync(logs: null, options => options.ThrowOnSchemaProcessingError = true);
 
         await act.Should().ThrowAsync<TargetInvocationException>();
     }
@@ -180,6 +237,10 @@ internal static class ValidatedApi
     {
         builder.Services.AddScoped<IValidator<ContactRequest>, ContactRequestValidator>();
         builder.Services.AddScoped<IValidator<ContactQuery>, ContactQueryValidator>();
+        builder.Services.AddScoped<IValidator<PositionalPagedQuery>, PositionalPagedQueryValidator>();
+        builder.Services.AddScoped<IValidator<BasePagedQuery>, BasePagedQueryValidator>();
+        builder.Services.AddScoped<IValidator<DerivedPagedQuery>, DerivedPagedQueryValidator>();
+        builder.Services.AddScoped<IValidator<IncludedPagedQuery>, IncludedPagedQueryValidator>();
         builder.Services.AddScoped<IValidator<EmptyRequest>, EmptyRequestValidator>();
         builder.Services.AddScoped<IValidator<IncludeFailureRequest>, IncludeFailureRequestValidator>();
         builder.Services.AddScoped<IValidator<FaultyRequest>>(_ =>
@@ -191,6 +252,9 @@ internal static class ValidatedApi
     {
         app.MapPost("/contacts", (ContactRequest request) => TypedResults.Ok(request.FirstName));
         app.MapGet("/contacts", ([AsParameters] ContactQuery query) => TypedResults.Ok(query.Page));
+        app.MapGet("/contacts/positional", ([AsParameters] PositionalPagedQuery query) => TypedResults.Ok(query.Page));
+        app.MapGet("/contacts/derived", ([AsParameters] DerivedPagedQuery query) => TypedResults.Ok(query.Size));
+        app.MapGet("/contacts/included", ([AsParameters] IncludedPagedQuery query) => TypedResults.Ok(query.Size));
         app.MapPost("/empty", (EmptyRequest request) => TypedResults.Ok(request.GetHashCode()));
         app.MapPost("/faulty", (FaultyRequest request) => TypedResults.Ok(request.Name));
         app.MapPost("/include-failure", (IncludeFailureRequest request) => TypedResults.Ok(request.Name));
@@ -227,6 +291,59 @@ public sealed class ContactQueryValidator : AbstractValidator<ContactQuery>
     {
         RuleFor(x => x.Page).NotNull();
         RuleFor(x => x.Term).NotNull();
+    }
+}
+
+public sealed record PositionalPagedQuery(int? Page = 1, int? Size = 20, string? Search = null);
+
+public sealed class PositionalPagedQueryValidator : AbstractValidator<PositionalPagedQuery>
+{
+    public PositionalPagedQueryValidator()
+    {
+        RuleFor(x => x.Page).GreaterThanOrEqualTo(1);
+        RuleFor(x => x.Size).InclusiveBetween(1, 100);
+        RuleFor(x => x.Search).MaximumLength(50);
+    }
+}
+
+public abstract class BasePagedQuery
+{
+    public int? Size { get; init; }
+}
+
+public sealed class DerivedPagedQuery : BasePagedQuery
+{
+    public string? Search { get; init; }
+}
+
+public sealed class DerivedPagedQueryValidator : AbstractValidator<DerivedPagedQuery>
+{
+    public DerivedPagedQueryValidator()
+    {
+        RuleFor(x => x.Size).InclusiveBetween(1, 200);
+        RuleFor(x => x.Search).MaximumLength(80);
+    }
+}
+
+public sealed class BasePagedQueryValidator : AbstractValidator<BasePagedQuery>
+{
+    public BasePagedQueryValidator()
+    {
+        RuleFor(x => x.Size).InclusiveBetween(1, 50);
+    }
+}
+
+public sealed class IncludedPagedQuery : BasePagedQuery
+{
+    public string? Search { get; init; }
+}
+
+public sealed class IncludedPagedQueryValidator : AbstractValidator<IncludedPagedQuery>
+{
+    public IncludedPagedQueryValidator()
+    {
+        Include(new BasePagedQueryValidator());
+        RuleFor(x => x.Search).MaximumLength(30);
     }
 }
 

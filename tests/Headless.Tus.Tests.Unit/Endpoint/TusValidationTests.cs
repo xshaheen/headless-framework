@@ -638,7 +638,7 @@ public sealed class TusValidationTests : TestBase
     private sealed class QuotaValidator(ValidatorLog log) : ITusUploadValidator
     {
         public ValueTask<TusUploadValidationResult> ValidateAsync(
-            TusUploadRequest request,
+            TusUploadValidationRequest request,
             CancellationToken cancellationToken
         )
         {
@@ -658,7 +658,7 @@ public sealed class TusValidationTests : TestBase
     private sealed class BlockedNameValidator(ValidatorLog log) : ITusUploadValidator
     {
         public ValueTask<TusUploadValidationResult> ValidateAsync(
-            TusUploadRequest request,
+            TusUploadValidationRequest request,
             CancellationToken cancellationToken
         )
         {
@@ -676,7 +676,7 @@ public sealed class TusValidationTests : TestBase
     private sealed class NotBobValidator(ICurrentUser user) : ITusUploadValidator
     {
         public ValueTask<TusUploadValidationResult> ValidateAsync(
-            TusUploadRequest request,
+            TusUploadValidationRequest request,
             CancellationToken cancellationToken
         )
         {
@@ -706,7 +706,7 @@ public sealed class TusValidationTests : TestBase
     private sealed class RecordingValidator(SeenRequests seen) : ITusUploadValidator
     {
         public ValueTask<TusUploadValidationResult> ValidateAsync(
-            TusUploadRequest request,
+            TusUploadValidationRequest request,
             CancellationToken cancellationToken
         )
         {

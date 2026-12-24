@@ -46,7 +46,7 @@ public readonly partial struct LongValue : global::System.IEquatable<LongValue>
     public Type GetUnderlyingPrimitiveType() => typeof(ulong);
 
     /// <inheritdoc/>
-    public ulong GetUnderlyingPrimitiveValue() => this;
+    public ulong GetUnderlyingPrimitiveValue() => _valueOrThrow;
 
     private ulong _valueOrThrow => _isInitialized ? _value : throw new InvalidPrimitiveValueException("The domain value has not been initialized", this);
 
@@ -177,7 +177,7 @@ public readonly partial struct LongValue : global::System.IEquatable<LongValue>
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static LongValue Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => ulong.Parse(s, provider);
+    public static LongValue Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => new(ulong.Parse(s, provider));
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -295,25 +295,25 @@ public readonly partial struct LongValue : global::System.IEquatable<LongValue>
 
     #endregion
 
-    #region Implicit Operators
+    #region Conversion Operators
 
-    /// <summary>Implicit conversion from <see cref = "ulong"/> to <see cref = "LongValue"/></summary>
+    /// <summary>Explicit conversion from <see cref = "ulong"/> to <see cref = "LongValue"/></summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator LongValue(ulong value) => new(value);
+    public static explicit operator LongValue(ulong value) => new(value);
 
-    /// <summary>Implicit conversion from <see cref = "ulong"/> (nullable) to <see cref = "LongValue"/> (nullable)</summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator LongValue?(ulong? value) => value is null ? null : new(value.Value);
-
-    /// <summary>Implicit conversion from <see cref = "LongValue"/> to <see cref = "ulong"/></summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator ulong(LongValue value) => (ulong)value._valueOrThrow;
-
-    /// <summary>Implicit conversion from <see cref = "LongValue"/> (nullable) to <see cref = "ulong"/> (nullable)</summary>
+    /// <summary>Explicit conversion from <see cref = "ulong"/> (nullable) to <see cref = "LongValue"/> (nullable)</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator ulong?(LongValue? value) => value is null ? null : (ulong?)value.Value._valueOrThrow;
+    public static explicit operator LongValue?(ulong? value) => value is null ? null : new(value.Value);
+
+    /// <summary>Explicit conversion from <see cref = "LongValue"/> to <see cref = "ulong"/></summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static explicit operator ulong(LongValue value) => (ulong)value._valueOrThrow;
+
+    /// <summary>Explicit conversion from <see cref = "LongValue"/> (nullable) to <see cref = "ulong"/> (nullable)</summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    [return: NotNullIfNotNull(nameof(value))]
+    public static explicit operator ulong?(LongValue? value) => value is null ? null : (ulong?)value.Value._valueOrThrow;
 
     #endregion
 

@@ -4,8 +4,12 @@ using Tests.Toxiproxy;
 
 namespace Tests;
 
-[Collection("Kafka")]
-public sealed class KafkaNetworkFaultTests(KafkaFixture fixture) : NetworkFaultTestsBase
+/// <summary>
+/// The network-fault suite. Every scenario starts a proxy and a broker of its own and never reaches the broker of
+/// <see cref="KafkaCollection"/>, so the class sits with the outage suite and runs beside that collection.
+/// </summary>
+[Collection("KafkaConnectivity")]
+public sealed class KafkaNetworkFaultTests : NetworkFaultTestsBase
 {
     private ProxiedKafkaContainer? _broker;
 
@@ -15,40 +19,33 @@ public sealed class KafkaNetworkFaultTests(KafkaFixture fixture) : NetworkFaultT
         CancellationToken cancellationToken
     )
     {
-        // The collection's broker advertises its own mapped port, so a client would leave the proxy after the
-        // bootstrap: this broker advertises the route instead.
-#pragma warning disable CA2000 // Ownership moves to the returned session, or the catch disposes it.
+        // A broker shared with other suites advertises its own mapped port, so a client would leave the proxy after
+        // the bootstrap: this broker advertises the route instead.
         var toxiproxy = new ToxiproxyServer();
-#pragma warning restore CA2000
         ProxiedKafkaContainer? broker = null;
 
         try
         {
             await toxiproxy.StartAsync(cancellationToken);
             broker = await ProxiedKafkaContainer.StartAsync(toxiproxy, cancellationToken);
-            var proxiedBootstrap = broker.ProxiedBootstrap;
-            var session = await fixture.CreateConformanceSessionAsync(
+            var session = await KafkaFixture.CreateConformanceSessionAsync(
+                broker.ProxiedBootstrap,
                 cancellationToken,
-                createReplacement: false,
-                configure: options => options.Servers = proxiedBootstrap
+                createReplacement: false
             );
             _broker = broker;
 
-            return new NetworkFaultSession(
-                session,
-                broker.Proxy,
-                async () =>
+            return new NetworkFaultSession(session, broker.Proxy, async () =>
+            {
+                try
                 {
-                    try
-                    {
-                        await broker.DisposeAsync();
-                    }
-                    finally
-                    {
-                        await toxiproxy.DisposeAsync();
-                    }
+                    await broker.DisposeAsync();
                 }
-            );
+                finally
+                {
+                    await toxiproxy.DisposeAsync();
+                }
+            });
         }
         catch
         {
@@ -62,11 +59,15 @@ public sealed class KafkaNetworkFaultTests(KafkaFixture fixture) : NetworkFaultT
         }
     }
 
+    // No scenario of this suite opens a session off the proxied route, and the class holds no broker between scenarios
+    // to open one on.
     protected override ValueTask<TransportConsumerConformanceSession> CreateSessionAsync(
         CancellationToken cancellationToken
     )
     {
-        return fixture.CreateConformanceSessionAsync(cancellationToken);
+        throw new NotSupportedException(
+            $"{nameof(KafkaNetworkFaultTests)} opens its sessions through {nameof(CreateNetworkFaultSessionAsync)}."
+        );
     }
 
     [Fact]
@@ -78,17 +79,5 @@ public sealed class KafkaNetworkFaultTests(KafkaFixture fixture) : NetworkFaultT
                     _broker ?? throw new InvalidOperationException("The proxied broker has not started.")
                 ).PublishDirectAsync(message, cancellationToken)
         );
-    }
-
-    [Fact]
-    public override Task should_resume_delivery_once_after_the_connection_is_dropped()
-    {
-        return base.should_resume_delivery_once_after_the_connection_is_dropped();
-    }
-
-    [Fact]
-    public override Task should_keep_consuming_after_publishes_during_an_outage()
-    {
-        return base.should_keep_consuming_after_publishes_during_an_outage();
     }
 }

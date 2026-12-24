@@ -78,6 +78,12 @@ public sealed class SubscribeExecutorCallbackPublishTests : TestBase
 
             await unitOfWork.CompleteAsync(cancellationToken).ConfigureAwait(false);
         }
+
+        public Task ExecuteBatchAsync(
+            IReadOnlyList<MediumMessage> messages,
+            Func<IUnitOfWork, CancellationToken, Task<InboxBatchSettlement>> handler,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException("These tests run single-message consumers only.");
     }
 
     /// <summary>
@@ -215,7 +221,7 @@ public sealed class SubscribeExecutorCallbackPublishTests : TestBase
             Origin = new Message(headers, "{}"),
             Content = "{}",
             Lane = MessageLane.Bus,
-            Added = DateTimeOffset.UtcNow,
+            Added = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
         };
     }
 
@@ -328,6 +334,59 @@ public sealed class SubscribeExecutorCallbackPublishTests : TestBase
         rows[0].IsEnlisted.Should().BeFalse();
         countingProvider.ScopesCreated.Should().Be(0);
     }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task callback_response_should_fail_without_writing_a_row_when_type_or_name_is_restricted_to_queue(
+        bool restrictByType,
+        bool useInlineSingleLane
+    )
+    {
+        // given — callbacks publish on Bus; restrict either the callback result type or a contract owning _CallbackName
+        await using var host = _BuildMessagingHost(services =>
+            services.ConfigureMessaging(messaging =>
+            {
+                if (restrictByType)
+                {
+                    if (useInlineSingleLane)
+                    {
+                        messaging.Message<CallbackOrderShipped>("callbacks.other", MessageLanes.Queue);
+                    }
+                    else
+                    {
+                        messaging.Message<CallbackOrderShipped>("callbacks.other", MessageLanes.Both);
+                        messaging.RestrictTo<CallbackOrderShipped>(MessageLane.Queue);
+                    }
+                }
+                else if (useInlineSingleLane)
+                {
+                    messaging.Message<QueueOnlyCallbackTarget>(_CallbackName, MessageLanes.Queue);
+                }
+                else
+                {
+                    messaging.Message<QueueOnlyCallbackTarget>(_CallbackName, MessageLanes.Both);
+                    messaging.RestrictTo<QueueOnlyCallbackTarget>(MessageLane.Queue);
+                }
+            })
+        );
+        var executor = _CreateExecutor(
+            host,
+            _InvokerReturningCallback(inScope: false),
+            new MessagingOptions { MinimumInboxGuarantee = InboxGuarantee.ProcessLocal }
+        );
+
+        // when
+        var result = await executor.ExecuteAsync(_CreateMediumMessage(), host, _CreateDescriptor(), AbortToken);
+
+        // then
+        result.Succeeded.Should().BeFalse();
+        (await _PublishedRowsAsync(host)).Should().BeEmpty();
+    }
+
+    private sealed record QueueOnlyCallbackTarget(string Id);
 }
 
 public sealed class CallbackOrderShippedConsumer : IConsume<CallbackOrderShipped>

@@ -108,9 +108,7 @@ public abstract partial class DataStorageTestsBase
             .Subject;
 
         // then: the old owner can neither renew its lease nor record the outcome of its attempt
-        (await _RenewAsync(storage, published, attempt, TimeSpan.FromMinutes(1)))
-            .Should()
-            .BeFalse();
+        (await _RenewAsync(storage, published, attempt, TimeSpan.FromMinutes(1))).Should().BeFalse();
         (await _WriteSucceededAsync(storage, published, attempt))
             .Should()
             .BeFalse("an attempt whose lease another node took must not write the row");
@@ -143,7 +141,7 @@ public abstract partial class DataStorageTestsBase
         // given: a node whose application clock is an hour off the database's holds a two-second lease
         var skew = applicationClockAhead ? TimeSpan.FromHours(1) : TimeSpan.FromHours(-1);
         var skewedStorage = CreateStorageWithTimeProvider(
-            new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UtcNow.Add(skew))
+            new Microsoft.Extensions.Time.Testing.FakeTimeProvider((await GetDatabaseUtcNowOrSkipAsync()).Add(skew))
         );
         if (skewedStorage is null)
         {

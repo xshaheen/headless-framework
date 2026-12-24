@@ -13,6 +13,8 @@ namespace Tests;
 
 public sealed class UnregisteredFunctionReleaseTests : TestBase
 {
+    private static readonly DateTime _ScheduledAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
     [Fact]
     public async Task releases_the_row_when_the_function_is_not_registered_on_this_node()
     {
@@ -21,7 +23,9 @@ public sealed class UnregisteredFunctionReleaseTests : TestBase
         // budget. It must be RELEASED (Idle, owner and lease cleared, RetryCount untouched) so a node that HAS
         // the registration can run it — a local registry gap must not poison the job.
         var manager = Substitute.For<IInternalJobManager>();
-        manager.RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(1));
+        manager
+            .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(JobLeaseRenewalResult.Active));
         manager
             .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(1));
@@ -48,7 +52,7 @@ public sealed class UnregisteredFunctionReleaseTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = "not-on-this-node",
             Type = JobType.TimeJob,
-            ExecutionTime = DateTime.UtcNow,
+            ExecutionTime = _ScheduledAt,
             RetryIntervals = [0],
             Status = JobStatus.Queued,
             RunCondition = RunCondition.OnSuccess,
@@ -72,7 +76,9 @@ public sealed class UnregisteredFunctionReleaseTests : TestBase
     {
         var updates = new ConcurrentQueue<(Guid JobId, JobStatus Status, bool ReleaseLock, CancellationToken Token)>();
         var manager = Substitute.For<IInternalJobManager>();
-        manager.RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(1));
+        manager
+            .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(JobLeaseRenewalResult.Active));
         manager
             .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
             .Returns(call =>
@@ -104,7 +110,7 @@ public sealed class UnregisteredFunctionReleaseTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = "registered-parent",
             Type = JobType.TimeJob,
-            ExecutionTime = DateTime.UtcNow,
+            ExecutionTime = _ScheduledAt,
             RetryIntervals = [0],
             Status = JobStatus.Queued,
             CachedDelegate = (_, _, _) => Task.CompletedTask,
@@ -115,7 +121,7 @@ public sealed class UnregisteredFunctionReleaseTests : TestBase
             ParentId = parent.JobId,
             FunctionName = "not-on-this-node",
             Type = JobType.TimeJob,
-            ExecutionTime = DateTime.UtcNow,
+            ExecutionTime = _ScheduledAt,
             RetryIntervals = [0],
             Status = JobStatus.Idle,
             RunCondition = runCondition,

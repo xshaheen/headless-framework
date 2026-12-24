@@ -12,6 +12,7 @@ Legacy "idempotency as a uniqueness guard" (409 on any duplicate key) makes the 
 - **Same key, lock acquisition timed out under `WaitAndReplay`** → 409 Conflict (`g:idempotency_in_flight_timeout`)
 - **`Idempotency-Key` header malformed** (length over 255, control characters, multi-valued) → 400 Bad Request (`g:idempotency_key_malformed`)
 - **New key** → execute fresh
+- **Scrubbing settled responses** → attach subject/resource tags via `HttpContext.GetHttpIdempotencyContext()?.AddTag(...)` (or `unit.Idempotency.AddTagAsync`) and replace matching settled responses inside an erasure transaction with `unit.Idempotency.ReplaceHttpResponsesByTagAsync(tag, HttpIdempotencyReplacementResponse.FromProblemDetails(...))` while keeping the settled admission row, fingerprint, and retention intact.
 
 ## Install
 

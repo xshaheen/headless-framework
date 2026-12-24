@@ -15,7 +15,7 @@ packages:
 - Call `base.OnModelCreating(modelBuilder)`.
 - Declare `IsTenantOwned()` on the entity builder, or implement `IMultiTenant`.
 
-Queries compare the mapped or shadow tenant property with `ICurrentTenant.Id`. The named filter is `HeadlessQueryFilters.MultiTenancyFilter` (the string `"MultiTenantFilter"`), and your own filters stay. `ExecuteUpdate` and `ExecuteDelete` apply the filter but skip the `SaveChanges` guard and the tenant concurrency predicate. `IgnoreMultiTenancyFilter()` removes the filter from one query.
+Queries compare the mapped or shadow tenant property with `ICurrentTenant.Id`. The named filter is `HeadlessQueryFilters.MultiTenancyFilter` (the string `"MultiTenantFilter"`), and your own filters under other names stay. A filter of your own under that name on a tenant-owned root fails the model build with `InvalidOperationException` naming the entity, because the tenant filter would otherwise replace it. Give your filter another name. `ExecuteUpdate` and `ExecuteDelete` apply the filter but skip the `SaveChanges` guard and the tenant concurrency predicate. `IgnoreMultiTenancyFilter()` removes the filter from one query.
 
 **Verify:** in a test, insert rows for tenants `a` and `b`, then query inside `currentTenant.Change("a")` and assert only tenant `a` rows return.
 
@@ -26,6 +26,7 @@ Ownership is set on the root entity and drives the query filter, the optional wr
 - **Tenant-owned aggregates** use `IsTenantOwned(propertyName = "TenantId")` or implement `IMultiTenant`. `IsNotTenantOwned()` excludes a root even when it implements the interface. Roots owned only through `IsTenantOwned()` require a tenant. `IMultiTenant` roots keep their own nullability, except under tenant-owned Identity.
 - **Platform-level entities** stay unowned: cross-tenant infrastructure (outbox rows, audit events, system schedules), shared catalogs (vendor, product, and lookup tables), and cross-tenant read models. Filtering them per tenant would hide rows from legitimate readers or force every reader to bypass the filter.
 - **The entity that defines the tenant**, the row whose `Id` is the tenant id, is a special case. Owning it routes every lookup through `ICurrentTenant`, which usually breaks onboarding, support tooling, and cross-tenant administration. Protect those rows with an admin authorization policy instead, unless you have a specific reason to own them.
+- **Tenant property type.** The property is a `string`, or a strongly typed key whose value converter stores a string. Use a typed key when tenant-owned rows need a foreign key to an entity with a typed primary key. A tenant id that does not survive the conversion unchanged throws `InvalidOperationException` instead of matching other rows. See [Strongly typed tenant keys](../orm.md#strongly-typed-tenant-keys).
 - **Tenant id storage.** You configure the tenant column's type, conversion, collation, and database checks in your own model and migrations. Headless picks no collation, adds no check constraint, and never trims or normalizes an id. The write guard compares ids ordinally in memory. Queries, concurrency predicates, unique indexes, and foreign keys use database equality, so make sure distinct ids stay distinct under your collation and conversions.
 - **Schema rollout.** No backfill or migration runs automatically. Follow [Tenant schema rollout](../orm.md#tenant-schema-rollout), and review the generated migrations for each database provider you use.
 - **Identity** has its own opt-in, `ConfigureTenantOwnedIdentity(modelBuilder)` after the base model call. It scopes normalized user and role names per tenant and enforces same-tenant relationships with composite foreign keys. External-login pairs and passkey credential ids stay global. Tenant ownership of an existing Identity row cannot change, even under the write-guard bypass. See [Identity tenant configuration](../identity.md#tenant-owned-identity).
@@ -43,7 +44,9 @@ builder.AddHeadlessTenancy(tenancy => tenancy.EntityFramework(ef => ef.GuardTena
 
 `GuardTenantWrites()` is the only way to turn it on. `TenantGuardOptions.GuardWrites` reports the state and has no public setter. When the seam asked for the guard but the options resolve to off, for example because a later registration replaced `IOptions<TenantGuardOptions>`, startup fails with `HEADLESS_TENANCY_EF_WRITE_GUARD_DISABLED`.
 
-With the guard on, `SaveChanges` checks tenant-owned entries before local domain-event handlers run. If a handler runs, it checks the resulting entries again before anything is written:
+With the guard on, `SaveChanges` checks tenant-owned entries as it processes them. When custom save-entry processors or local domain-event handlers run, the pipeline checks the resulting entries again before sending them to EF Core.
+
+The guard enforces these rules:
 
 - A missing tenant is stamped from `ICurrentTenant.Id` when the entry becomes `Added`, including a state change to `Added`. A supplied tenant is kept. Adding under tenant A and saving under tenant B fails.
 - An `Added` entity whose explicit `TenantId` differs from the current tenant fails with `CrossTenantWriteException`.

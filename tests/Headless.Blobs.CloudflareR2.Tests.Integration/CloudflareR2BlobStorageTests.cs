@@ -4,9 +4,10 @@ using Amazon.Runtime;
 using Amazon.S3;
 using Amazon.S3.Model;
 using Headless.Blobs;
-using Headless.Blobs.Aws;
 using Headless.Blobs.CloudflareR2;
+using Headless.Blobs.S3;
 using Headless.IO;
+using Headless.Testing;
 using Microsoft.Extensions.Options;
 
 namespace Tests;
@@ -34,9 +35,7 @@ public sealed class CloudflareR2BlobStorageTests : BlobStorageTestsBase
     {
         var (accountId, accessKey, secretKey) = _RequireR2Credentials();
 
-#pragma warning disable CA2000 // Disposed by AwsBlobStorage on its own DisposeAsync.
         var client = _CreateR2Client(accountId, accessKey, secretKey);
-#pragma warning restore CA2000
 
         return _CreateR2Storage(client);
     }
@@ -55,15 +54,13 @@ public sealed class CloudflareR2BlobStorageTests : BlobStorageTestsBase
             AuthenticationRegion = "auto",
         };
 
-#pragma warning disable CA2000 // Disposed via the storage.
         var client = new AmazonS3Client(new BasicAWSCredentials("ak", "sk"), config);
-#pragma warning restore CA2000
 
-        await using var storage = new AwsBlobStorage(
+        await using var storage = new S3BlobStorage(
             client,
             new MimeTypeProvider(),
             TimeProvider.System,
-            Options.Create(new AwsBlobStorageOptions()),
+            Options.Create(new S3BlobStorageOptions()),
             new R2BlobNamingNormalizer()
         );
 
@@ -82,9 +79,7 @@ public sealed class CloudflareR2BlobStorageTests : BlobStorageTestsBase
     {
         var (accountId, accessKey, secretKey) = _RequireR2Credentials();
 
-#pragma warning disable CA2000 // Disposed by the storage.
         var client = _CreateR2Client(accountId, accessKey, secretKey);
-#pragma warning restore CA2000
         await using var storage = _CreateR2Storage(client);
         var presigned = (IPresignedUrlBlobStorage)storage;
 
@@ -116,9 +111,7 @@ public sealed class CloudflareR2BlobStorageTests : BlobStorageTestsBase
     {
         var (accountId, accessKey, secretKey) = _RequireR2Credentials();
 
-#pragma warning disable CA2000 // Disposed by the storage.
         var client = _CreateR2Client(accountId, accessKey, secretKey);
-#pragma warning restore CA2000
         await using var storage = _CreateR2Storage(client);
         var presigned = (IPresignedUrlBlobStorage)storage;
         const string fileName = "تقرير مارس.pdf";
@@ -156,9 +149,7 @@ public sealed class CloudflareR2BlobStorageTests : BlobStorageTestsBase
     {
         var (accountId, accessKey, secretKey) = _RequireR2Credentials();
 
-#pragma warning disable CA2000 // Disposed by the storage.
         var client = _CreateR2Client(accountId, accessKey, secretKey);
-#pragma warning restore CA2000
         await using var storage = _CreateR2Storage(client);
         var presigned = (IPresignedUrlBlobStorage)storage;
 
@@ -196,9 +187,7 @@ public sealed class CloudflareR2BlobStorageTests : BlobStorageTestsBase
     {
         var (accountId, accessKey, secretKey) = _RequireR2Credentials();
 
-#pragma warning disable CA2000 // Disposed by the storage.
         var client = _CreateR2Client(accountId, accessKey, secretKey);
-#pragma warning restore CA2000
         await using var storage = _CreateR2Storage(client);
         var presigned = (IPresignedUrlBlobStorage)storage;
 
@@ -222,311 +211,18 @@ public sealed class CloudflareR2BlobStorageTests : BlobStorageTestsBase
         // is a few seconds ahead sees the URL live past its nominal expiry. Poll until it is denied, within a bound
         // far above any sane skew and far below "never expires".
         using var http = new HttpClient();
-        var started = TimeProvider.System.GetTimestamp();
-        bool denied;
 
-        do
-        {
-            await Task.Delay(TimeSpan.FromSeconds(1), AbortToken);
-            using var response = await http.GetAsync(url, AbortToken);
-            denied = !response.IsSuccessStatusCode;
-        } while (!denied && TimeProvider.System.GetElapsedTime(started) < TimeSpan.FromSeconds(30));
+        await Eventually.UntilAsync(
+            async ct =>
+            {
+                using var response = await http.GetAsync(url, ct);
 
-        denied.Should().BeTrue("a presigned URL must stop working shortly after it expires");
-    }
-
-    #endregion
-
-    #region List / Round-trip
-
-    [Fact]
-    public override Task can_get_empty_file_list_on_missing_directory()
-    {
-        return base.can_get_empty_file_list_on_missing_directory();
-    }
-
-    [Fact]
-    public override Task can_get_file_list_for_single_folder()
-    {
-        return base.can_get_file_list_for_single_folder();
-    }
-
-    [Fact]
-    public override Task can_get_file_list_for_single_file()
-    {
-        return base.can_get_file_list_for_single_file();
-    }
-
-    [Fact]
-    public override Task can_get_file_info()
-    {
-        return base.can_get_file_info();
-    }
-
-    [Fact]
-    public override Task can_get_non_existent_file_info()
-    {
-        return base.can_get_non_existent_file_info();
-    }
-
-    [Fact]
-    public override Task can_manage_files()
-    {
-        return base.can_manage_files();
-    }
-
-    [Fact]
-    public override Task can_move_files()
-    {
-        return base.can_move_files();
-    }
-
-    [Fact]
-    public override Task can_round_trip_seekable_stream()
-    {
-        return base.can_round_trip_seekable_stream();
-    }
-
-    [Fact]
-    public override Task will_reset_stream_position()
-    {
-        return base.will_reset_stream_position();
-    }
-
-    [Fact]
-    public override Task can_save_over_existing_stored_content()
-    {
-        return base.can_save_over_existing_stored_content();
-    }
-
-    [Fact]
-    public override Task failed_overwrite_keeps_the_previous_blob_and_metadata()
-    {
-        return base.failed_overwrite_keeps_the_previous_blob_and_metadata();
-    }
-
-    [Fact]
-    public override Task can_concurrently_manage_files()
-    {
-        return base.can_concurrently_manage_files();
-    }
-
-    #endregion
-
-    #region Token paging
-
-    [Fact]
-    public override Task token_paging_returns_every_key_once_in_ordinal_order_when_uploads_are_unsorted()
-    {
-        return base.token_paging_returns_every_key_once_in_ordinal_order_when_uploads_are_unsorted();
-    }
-
-    [Fact]
-    public override Task token_paging_round_trips_across_serialization()
-    {
-        return base.token_paging_round_trips_across_serialization();
-    }
-
-    [Fact]
-    public override Task list_rejects_malformed_continuation_token()
-    {
-        return base.list_rejects_malformed_continuation_token();
-    }
-
-    #endregion
-
-    #region Delete by prefix / glob
-
-    [Fact]
-    public override Task delete_by_prefix_removes_only_matching_blobs()
-    {
-        return base.delete_by_prefix_removes_only_matching_blobs();
-    }
-
-    [Fact]
-    public override Task can_delete_entire_folder()
-    {
-        return base.can_delete_entire_folder();
-    }
-
-    [Fact]
-    public override Task can_delete_entire_folder_with_wildcard()
-    {
-        return base.can_delete_entire_folder_with_wildcard();
-    }
-
-    [Fact]
-    public override Task can_delete_folder_with_multi_folder_wildcards()
-    {
-        return base.can_delete_folder_with_multi_folder_wildcards();
-    }
-
-    [Fact]
-    public override Task can_delete_specific_files()
-    {
-        return base.can_delete_specific_files();
-    }
-
-    [Fact]
-    public override Task can_delete_nested_folder()
-    {
-        return base.can_delete_nested_folder();
-    }
-
-    [Fact]
-    public override Task can_delete_specific_files_in_nested_folder()
-    {
-        return base.can_delete_specific_files_in_nested_folder();
-    }
-
-    #endregion
-
-    #region Metadata / Move with metadata
-
-    [Fact]
-    public override Task metadata_round_trips_and_sidecar_is_hidden()
-    {
-        return base.metadata_round_trips_and_sidecar_is_hidden();
-    }
-
-    [Fact]
-    public override Task move_relocates_blob_and_metadata()
-    {
-        return base.move_relocates_blob_and_metadata();
-    }
-
-    [Fact]
-    public override Task list_metadata_is_opt_in()
-    {
-        return base.list_metadata_is_opt_in();
-    }
-
-    #endregion
-
-    #region Normalization round-trip
-
-    [Fact]
-    public override Task normalization_round_trips_through_bulk_and_info()
-    {
-        return base.normalization_round_trips_through_bulk_and_info();
-    }
-
-    #endregion
-
-    #region Bulk operations
-
-    [Fact]
-    public override Task bulk_upload_reports_per_blob_results()
-    {
-        return base.bulk_upload_reports_per_blob_results();
-    }
-
-    [Fact]
-    public override Task bulk_upload_failure_does_not_abort_batch()
-    {
-        return base.bulk_upload_failure_does_not_abort_batch();
-    }
-
-    [Fact]
-    public override Task bulk_delete_reports_per_entry_results()
-    {
-        return base.bulk_delete_reports_per_entry_results();
-    }
-
-    [Fact]
-    public override Task bulk_delete_reports_each_blob_by_identity()
-    {
-        return base.bulk_delete_reports_each_blob_by_identity();
-    }
-
-    #endregion
-
-    #region Container management capability
-
-    [Fact]
-    public override Task container_management_capability_matches_support_flag()
-    {
-        return base.container_management_capability_matches_support_flag();
-    }
-
-    [Fact]
-    public override Task container_manager_rejects_traversal_container()
-    {
-        return base.container_manager_rejects_traversal_container();
-    }
-
-    [Fact]
-    public override Task requires_container_provisioning_reflects_backend_reality()
-    {
-        return base.requires_container_provisioning_reflects_backend_reality();
-    }
-
-    #endregion
-
-    #region Empty / missing container (no throw)
-
-    [Fact]
-    public override Task can_call_delete_all_async_with_empty_container()
-    {
-        return base.can_call_delete_all_async_with_empty_container();
-    }
-
-    [Fact]
-    public override Task can_call_delete_with_empty_container()
-    {
-        return base.can_call_delete_with_empty_container();
-    }
-
-    [Fact]
-    public override Task can_call_bulk_Delete_with_empty_container()
-    {
-        return base.can_call_bulk_Delete_with_empty_container();
-    }
-
-    [Fact]
-    public override Task can_call_move_with_empty_container()
-    {
-        return base.can_call_move_with_empty_container();
-    }
-
-    [Fact]
-    public override Task can_call_copy_with_empty_container()
-    {
-        return base.can_call_copy_with_empty_container();
-    }
-
-    [Fact]
-    public override Task can_call_exists_with_empty_container()
-    {
-        return base.can_call_exists_with_empty_container();
-    }
-
-    [Fact]
-    public override Task can_call_download_with_empty_container()
-    {
-        return base.can_call_download_with_empty_container();
-    }
-
-    [Fact]
-    public override Task can_call_get_blob_info_with_empty_container()
-    {
-        return base.can_call_get_blob_info_with_empty_container();
-    }
-
-    [Fact]
-    public override Task can_call_list_with_empty_container()
-    {
-        return base.can_call_list_with_empty_container();
-    }
-
-    #endregion
-
-    #region Path traversal & construction security
-
-    [Fact]
-    public override Task bulk_delete_with_traversal_path_reports_failure()
-    {
-        return base.bulk_delete_with_traversal_path_reports_failure();
+                return !response.IsSuccessStatusCode;
+            },
+            timeout: TimeSpan.FromSeconds(30),
+            interval: TimeSpan.FromSeconds(1),
+            cancellationToken: AbortToken
+        );
     }
 
     #endregion
@@ -563,7 +259,7 @@ public sealed class CloudflareR2BlobStorageTests : BlobStorageTestsBase
         );
     }
 
-    private static AwsBlobStorage _CreateR2Storage(IAmazonS3 client)
+    private static S3BlobStorage _CreateR2Storage(IAmazonS3 client)
     {
         return new(
             client,
@@ -571,7 +267,7 @@ public sealed class CloudflareR2BlobStorageTests : BlobStorageTestsBase
             TimeProvider.System,
             // R2-forced behavior: no ACLs, no chunked encoding, payload signing disabled.
             Options.Create(
-                new AwsBlobStorageOptions
+                new S3BlobStorageOptions
                 {
                     CannedAcl = null,
                     UseChunkEncoding = false,

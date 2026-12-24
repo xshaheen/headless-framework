@@ -26,15 +26,12 @@ public sealed class HybridCacheInvalidationContractTests : TestBase
                 services.AddHeadlessCaching(setup =>
                 {
                     setup.AddMemoryTier();
-                    setup.RegisterTierProvider(
-                        CacheConstants.RemoteCacheProvider,
-                        svc =>
-                        {
-                            var remote = new InMemoryRemoteCacheAdapter(l2);
-                            svc.AddSingleton<IRemoteCache>(remote);
-                            svc.AddKeyedSingleton<ICache>(CacheConstants.RemoteCacheProvider, remote);
-                        }
-                    );
+                    setup.RegisterTierProvider(CacheConstants.RemoteCacheProvider, svc =>
+                    {
+                        var remote = new InMemoryRemoteCacheAdapter(l2);
+                        svc.AddSingleton<IRemoteCache>(remote);
+                        svc.AddKeyedSingleton<ICache>(CacheConstants.RemoteCacheProvider, remote);
+                    });
                     setup.UseHybrid();
                     setup.UseMessagingBackplane();
                 });
@@ -71,5 +68,68 @@ public sealed class HybridCacheInvalidationContractTests : TestBase
             .ContainSingle(metadata => metadata.ConsumerType == typeof(HybridCacheInvalidationConsumer))
             .Which.MessageName.Should()
             .Be("headless.caching.hybrid.invalidation");
+    }
+
+    [Fact]
+    public async Task should_still_fail_startup_on_a_queue_only_default_transport()
+    {
+        // given — hybrid cache invalidation requires Bus delivery and is never skipped on a Queue-only default
+        using var l2 = new InMemoryCache(TimeProvider.System, new InMemoryCacheOptions());
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(TimeProvider.System);
+        services.AddHeadlessCaching(setup =>
+        {
+            setup.AddMemoryTier();
+            setup.RegisterTierProvider(CacheConstants.RemoteCacheProvider, svc =>
+            {
+                var remote = new InMemoryRemoteCacheAdapter(l2);
+                svc.AddSingleton<IRemoteCache>(remote);
+                svc.AddKeyedSingleton<ICache>(CacheConstants.RemoteCacheProvider, remote);
+            });
+            setup.UseHybrid();
+            setup.UseMessagingBackplane();
+        });
+        services.AddHeadlessMessaging(static setup =>
+        {
+            setup.UseInMemory();
+            setup.UseInMemoryStorage();
+            setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
+        });
+
+        foreach (
+            var descriptor in services
+                .Where(static d =>
+                    !d.IsKeyedService
+                    && (
+                        d.ServiceType == typeof(IBusTransport)
+                        || (
+                            d.ServiceType == typeof(MessagingProviderCapabilities)
+                            && d.ImplementationInstance
+                                is MessagingProviderCapabilities { Role: MessagingProviderRole.Transport }
+                        )
+                    )
+                )
+                .ToList()
+        )
+        {
+            services.Remove(descriptor);
+        }
+
+        services.AddMessagingProviderCapabilities(
+            MessagingProviderCapabilities.Transport(
+                "QueueOnly",
+                [MessageLane.Queue],
+                supportsIndependentLaneTopology: false
+            )
+        );
+
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<MessagingConfigurationException>().WithMessage("*Bus*QueueOnly*");
     }
 }

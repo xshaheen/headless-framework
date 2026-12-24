@@ -385,7 +385,78 @@ public sealed class MailkitEmailSenderTests : TestBase
         var result = await sender.SendAsync(_Request(), AbortToken);
 
         result.Success.Should().BeFalse();
+        result.FailureKind.Should().Be(EmailFailureKind.MessageRejected);
         client.SendCount.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_classify_smtp_command_authentication_protocol_and_transport_failures()
+    {
+        var cases = new (Exception Exception, EmailFailureKind Expected)[]
+        {
+            (new AuthenticationException("bad credentials"), EmailFailureKind.AuthFailure),
+            (
+                new SmtpCommandException(
+                    SmtpErrorCode.UnexpectedStatusCode,
+                    SmtpStatusCode.AuthenticationRequired,
+                    "auth required"
+                ),
+                EmailFailureKind.AuthFailure
+            ),
+            (
+                new SmtpCommandException(
+                    SmtpErrorCode.MessageNotAccepted,
+                    SmtpStatusCode.ExceededStorageAllocation,
+                    "quota exceeded"
+                ),
+                EmailFailureKind.QuotaExceeded
+            ),
+            (
+                new SmtpCommandException(
+                    SmtpErrorCode.RecipientNotAccepted,
+                    SmtpStatusCode.MailboxUnavailable,
+                    "no such user"
+                ),
+                EmailFailureKind.InvalidRecipient
+            ),
+            (
+                new SmtpCommandException(
+                    SmtpErrorCode.UnexpectedStatusCode,
+                    SmtpStatusCode.ServiceNotAvailable,
+                    "try again"
+                ),
+                EmailFailureKind.Transient
+            ),
+            (
+                new SmtpCommandException(
+                    SmtpErrorCode.MessageNotAccepted,
+                    SmtpStatusCode.TransactionFailed,
+                    "rejected"
+                ),
+                EmailFailureKind.MessageRejected
+            ),
+            (
+                new SmtpCommandException(SmtpErrorCode.UnexpectedStatusCode, SmtpStatusCode.Ok, "unexpected"),
+                EmailFailureKind.Unknown
+            ),
+            (new SmtpProtocolException("bad greeting"), EmailFailureKind.Unknown),
+            (
+                new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.ConnectionRefused),
+                EmailFailureKind.Transient
+            ),
+        };
+
+        foreach (var (exception, expected) in cases)
+        {
+            await using var client = new ScriptedSmtpClient();
+            client.Behaviors.Enqueue(_ => throw exception);
+            var sender = _Sender(client);
+
+            var result = await sender.SendAsync(_Request(), AbortToken);
+
+            result.Success.Should().BeFalse();
+            result.FailureKind.Should().Be(expected, $"for {exception.GetType().Name} ({exception.Message})");
+        }
     }
 
     [Fact]

@@ -168,6 +168,7 @@ public sealed class EventDerivationTests : TestBase
             new CoordinationOptions(),
             source,
             new FakeTimeProvider(),
+            new FakeTimeProvider(),
             new FakeHostApplicationLifetime(),
             NullLogger<MembershipService>.Instance
         );
@@ -177,7 +178,6 @@ public sealed class EventDerivationTests : TestBase
             service,
             source,
             new CoordinationOptions(),
-            new FakeTimeProvider(),
             new FakeTimeProvider(),
             [],
             NullLogger<MembershipHeartbeatBackgroundService>.Instance

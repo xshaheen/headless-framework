@@ -58,6 +58,7 @@ public sealed class JobsModuleSourcesTests : TestBase
                 CountLimit = 100_000,
                 SampleSize = 5,
                 User = _User,
+                CanReadPayload = true,
             },
             AbortToken
         );
@@ -110,6 +111,7 @@ public sealed class JobsModuleSourcesTests : TestBase
         var failed = figures[1];
         failed.Value.Should().Be(1);
         failed.Comparison!.Value.Should().Be(1);
+        failed.Comparison.Period.Should().Be(TimeSpan.FromHours(24));
         failed.Comparison.HigherIsBetter.Should().BeFalse();
     }
 
@@ -130,7 +132,7 @@ public sealed class JobsModuleSourcesTests : TestBase
         share.Value.Should().Be(0);
         share.Comparison.Should().NotBeNull("every figure carries its comparison");
         share.Comparison!.Value.Should().BeNull();
-        share.Comparison.Label.Should().Be("no runs finished in the previous 24 h");
+        share.Comparison.Period.Should().Be(TimeSpan.FromHours(24));
     }
 
     [Fact]
@@ -327,31 +329,23 @@ public sealed class JobsModuleSourcesTests : TestBase
     {
         // given: the store reports Failed past the cap, and one run waits Idle
         var counted = new List<JobRunQuery>();
-        await using var node = JobsModuleNode.Create(
-            _time,
-            backend: inner =>
-                InterceptedJobsDashboardBackend.Wrap(
-                    inner,
-                    (method, args, proceed) =>
-                    {
-                        if (
-                            !string.Equals(
-                                method,
-                                nameof(IJobsDashboardReader.CountRunsAsync),
-                                StringComparison.Ordinal
-                            ) || args[0] is not JobRunQuery query
-                        )
-                        {
-                            return proceed();
-                        }
-
-                        counted.Add(query);
-
-                        return query.Statuses is { Count: 1 } statuses && statuses.Contains(JobStatus.Failed)
-                            ? Task.FromResult(new JobRunCount(JobRunCount.DefaultCap, Capped: true))
-                            : proceed();
-                    }
+        await using var node = JobsModuleNode.Create(_time, backend: inner =>
+            InterceptedJobsDashboardBackend.Wrap(inner, (method, args, proceed) =>
+            {
+                if (
+                    !string.Equals(method, nameof(IJobsDashboardReader.CountRunsAsync), StringComparison.Ordinal)
+                    || args[0] is not JobRunQuery query
                 )
+                {
+                    return proceed();
+                }
+
+                counted.Add(query);
+
+                return query.Statuses is { Count: 1 } statuses && statuses.Contains(JobStatus.Failed)
+                    ? Task.FromResult(new JobRunCount(JobRunCount.DefaultCap, Capped: true))
+                    : proceed();
+            })
         );
         await node.Store.AddTimeJobsAsync([JobsModuleNode.IdleJob(_time.GetUtcNow())], AbortToken);
 
@@ -361,10 +355,21 @@ public sealed class JobsModuleSourcesTests : TestBase
         // then
         counts
             .Keys.Should()
-            .BeEquivalentTo("Idle", "Queued", "InProgress", "Succeeded", "DueDone", "Failed", "Cancelled", "Skipped");
+            .BeEquivalentTo(
+                "Idle",
+                "Queued",
+                "InProgress",
+                "Succeeded",
+                "DueDone",
+                "Failed",
+                "Cancelled",
+                "Skipped",
+                "WorkflowsCompensationFailed"
+            );
         counts["Failed"].Should().Be(new DashboardCount { Count = JobRunCount.DefaultCap, Capped = true });
         counts["Idle"].Should().Be(new DashboardCount { Count = 1, Capped = false });
         counts["Succeeded"].Should().Be(new DashboardCount { Count = 0, Capped = false });
+        counts["WorkflowsCompensationFailed"].Should().Be(new DashboardCount { Count = 0, Capped = false });
         counted.Select(query => query.Statuses?.Count).Should().HaveCount(8).And.OnlyContain(count => count == 1);
     }
 
@@ -415,6 +420,43 @@ public sealed class JobsModuleSourcesTests : TestBase
         answer.Items[1].At.Should().BeNull();
         answer.Items[1].TimestampKind.Should().Be(DashboardTraceTimestampKind.Due);
         answer.Limited.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_relate_a_fan_out_step_to_every_branch_of_its_group_with_each_state()
+    {
+        // given
+        await using var node = JobsModuleNode.Create(_time);
+        var fanOut = JobsModuleNode.IdleJob(_time.GetUtcNow());
+        fanOut.Status = JobStatus.Succeeded;
+        var first = JobsModuleNode.IdleJob(_time.GetUtcNow());
+        first.ParentId = fanOut.Id;
+        first.Status = JobStatus.Failed;
+        var second = JobsModuleNode.IdleJob(_time.GetUtcNow());
+        second.ParentId = fanOut.Id;
+        await node.Store.AddTimeJobsAsync([fanOut, first, second], AbortToken);
+
+        // when
+        var groups = await node.Module.GetRelatedAsync(
+            new DashboardRelatedRequest
+            {
+                Target = new ObjectRef
+                {
+                    Module = "jobs",
+                    Kind = "run",
+                    Id = fanOut.Id.ToString(),
+                },
+                User = _User,
+            },
+            AbortToken
+        );
+
+        // then
+        var chain = groups.Should().ContainSingle(group => group.Id == "jobs.chain").Subject;
+        chain
+            .Items.Select(static item => (item.Target.Id, item.Status))
+            .Should()
+            .BeEquivalentTo([(first.Id.ToString(), "Failed"), (second.Id.ToString(), "Idle")]);
     }
 
     [Fact]

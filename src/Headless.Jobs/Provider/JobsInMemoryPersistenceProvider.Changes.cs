@@ -59,9 +59,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         IEnumerable<(Guid Id, DateTime ChangedAt)> rows = kind switch
         {
-            JobChangeKind.TimeJob => _timeJobs.Values.Select(static x => (x.Id, x.ChangedAt)),
+            JobChangeKind.TimeJob => _timeJobs
+                .Values.Where(static x => !JobContract.IsWorkflowCompletionFunction(x.Function))
+                .Select(static x => (x.Id, x.ChangedAt)),
             JobChangeKind.CronJob => _cronJobs.Values.Select(static x => (x.Id, x.ChangedAt)),
             JobChangeKind.CronJobOccurrence => _cronOccurrences.Values.Select(static x => (x.Id, x.ChangedAt)),
+            JobChangeKind.Workflow => _workflowInstances.Values.Select(static x => (x.Id, x.ChangedAt)),
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown change kind."),
         };
 
@@ -105,6 +108,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         foreach (var occurrence in _cronOccurrences.Values)
         {
             yield return occurrence.ChangedAt;
+        }
+
+        foreach (var instance in _workflowInstances.Values)
+        {
+            yield return instance.ChangedAt;
         }
     }
 }

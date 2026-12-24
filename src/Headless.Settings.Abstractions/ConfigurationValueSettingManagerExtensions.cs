@@ -107,5 +107,25 @@ public static class ConfigurationValueSettingManagerExtensions
                 cancellationToken
             );
         }
+
+        /// <summary>Returns a named set of setting values from the <see cref="SettingValueProviderNames.Configuration"/> provider.</summary>
+        /// <param name="settingNames">The setting names to resolve. Duplicate names resolve once.</param>
+        /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers for settings without a configuration value.</param>
+        /// <param name="cancellationToken">The abort token.</param>
+        /// <returns>A read-only list of <see cref="SettingValue"/> instances for the requested settings that resolved.</returns>
+        public Task<IReadOnlyList<SettingValue>> GetAllInConfigurationAsync(
+            IReadOnlyCollection<string> settingNames,
+            bool fallback = true,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return settingManager.GetAllAsync(
+                settingNames,
+                SettingValueProviderNames.Configuration,
+                providerKey: null,
+                fallback,
+                cancellationToken
+            );
+        }
     }
 }

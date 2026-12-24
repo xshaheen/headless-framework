@@ -17,11 +17,10 @@ internal static class PayloadEndpoints
     /// <summary>Maps the endpoint on <paramref name="dashboard"/>, the route group at the dashboard's base path.</summary>
     internal static void Map(IEndpointRouteBuilder dashboard)
     {
-        // Typed as a result-returning handler: a lambda over HttpContext alone binds as a RequestDelegate, which
-        // would discard the IResult and send an empty 200.
-        Func<HttpContext, Task<IResult>> handler = static context => _GetAsync(context, context.RequestAborted);
-
-        dashboard.MapGet("/api/payload", handler).RequireDashboardShellAccess(moduleId: null).ExcludeFromDescription();
+        dashboard
+            .MapGet("/api/payload", _GetAsync)
+            .RequireDashboardShellAccess(moduleId: null)
+            .ExcludeFromDescription();
     }
 
     private static async Task<IResult> _GetAsync(HttpContext context, CancellationToken cancellationToken)
@@ -52,7 +51,8 @@ internal static class PayloadEndpoints
             .GetSessionSnapshotAsync(context)
             .ConfigureAwait(false);
 
-        if (!access.MayView(owner.Id))
+        // Reading a payload needs the view permission and, for a module with a payload policy, that policy too.
+        if (!access.MayReadPayload(owner.Id))
         {
             return Results.StatusCode(StatusCodes.Status403Forbidden);
         }
@@ -65,6 +65,7 @@ internal static class PayloadEndpoints
         };
 
         var limit = services.GetRequiredService<IOptions<HeadlessDashboardOptions>>().Value.AggregationTimeout;
+        // The registered clock, as ModuleFanOut uses for the same AggregationTimeout.
         using var timeout = new CancellationTokenSource(limit, services.GetRequiredService<TimeProvider>());
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         DashboardPayload? raw;

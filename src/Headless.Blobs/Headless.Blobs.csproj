@@ -6,7 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Blobs.Tests.Unit" />
-    <InternalsVisibleTo Include="Headless.Blobs.Aws" />
+    <InternalsVisibleTo Include="Headless.Blobs.S3" />
     <InternalsVisibleTo Include="Headless.Blobs.Azure" />
     <InternalsVisibleTo Include="Headless.Blobs.CloudflareR2" />
     <InternalsVisibleTo Include="Headless.Blobs.FileSystem" />

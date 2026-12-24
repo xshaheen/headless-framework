@@ -2,7 +2,9 @@
 
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.PostgreSql;
+using Headless.Hosting.Schema;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
@@ -90,5 +92,110 @@ public sealed class PostgreSqlDistributedLockSetupTests : TestBase
 
         // then
         provider.GetRequiredService<NpgsqlDataSource>().Should().BeSameAs(appDataSource);
+    }
+
+    [Fact]
+    public async Task should_register_only_transaction_locks_when_called_standalone()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddHeadlessPostgreSqlTransactionLocks();
+
+        await using var provider = services.BuildServiceProvider();
+
+        // then — registers IUnitOfWorkTransactionLocks without making PostgreSQL the lease provider or adding schema work
+        provider
+            .GetRequiredService<IUnitOfWorkTransactionLocks>()
+            .Should()
+            .BeOfType<PostgreSqlUnitOfWorkTransactionLocks>();
+        provider.GetService<IDistributedLock>().Should().BeNull();
+        provider.GetService<IDistributedReadWriteLock>().Should().BeNull();
+        provider.GetService<PostgresLockDataSource>().Should().BeNull();
+        provider.GetService<IReleaseSignal>().Should().BeNull();
+        provider.GetServices<SchemaContribution>().Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_compose_standalone_transaction_locks_with_use_postgresql_in_either_order(
+        bool standaloneFirst
+    )
+    {
+        // given
+        using var configuration = new ConfigurationManager
+        {
+            [$"{PostgreSqlDistributedLockOptions.SectionPath}:KeyPrefix"] = "ignored:",
+            [$"{PostgreSqlDistributedLockOptions.SectionPath}:CommandTimeout"] = "invalid",
+        };
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(configuration);
+
+        if (standaloneFirst)
+        {
+            services.AddHeadlessPostgreSqlTransactionLocks();
+        }
+
+        services.AddHeadlessDistributedLocks(setup =>
+            setup.UsePostgreSql(options =>
+            {
+                options.ConnectionString = "Host=localhost;Database=headless";
+                options.KeyPrefix = "custom:";
+                options.EnablePushWakeup = false;
+            })
+        );
+
+        if (!standaloneFirst)
+        {
+            services.AddHeadlessPostgreSqlTransactionLocks();
+        }
+
+        await using var provider = services.BuildServiceProvider();
+
+        // then — one feature registration, provider options preserved
+        services.Count(d => d.ServiceType == typeof(IUnitOfWorkTransactionLocks)).Should().Be(1);
+        provider
+            .GetRequiredService<IUnitOfWorkTransactionLocks>()
+            .Should()
+            .BeOfType<PostgreSqlUnitOfWorkTransactionLocks>();
+        provider.GetRequiredService<IDistributedLock>().Should().BeOfType<ConnectionScopedDistributedLock>();
+        provider
+            .GetRequiredService<IOptions<PostgreSqlDistributedLockOptions>>()
+            .Value.KeyPrefix.Should()
+            .Be("custom:");
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void should_fail_validation_when_standalone_transaction_locks_key_prefix_is_empty(string keyPrefix)
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddHeadlessPostgreSqlTransactionLocks();
+        services.Configure<PostgreSqlDistributedLockOptions>(options => options.KeyPrefix = keyPrefix);
+
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => provider.GetRequiredService<IOptions<PostgreSqlDistributedLockOptions>>().Value;
+
+        // then
+        act.Should().Throw<OptionsValidationException>();
+    }
+
+    [Fact]
+    public void should_throw_when_another_transaction_locks_provider_is_already_registered()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddSingleton(Substitute.For<IUnitOfWorkTransactionLocks>());
+
+        // when
+        var act = () => services.AddHeadlessPostgreSqlTransactionLocks();
+
+        // then
+        act.Should().Throw<InvalidOperationException>().WithMessage("*already registered*");
     }
 }

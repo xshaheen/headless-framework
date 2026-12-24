@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Text.Json.Serialization.Metadata;
 using FluentValidation;
 using FluentValidation.Validators;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.ApiExplorer;
 using Microsoft.AspNetCore.Mvc.Infrastructure;
 using Microsoft.AspNetCore.Mvc.ModelBinding.Metadata;
@@ -32,9 +33,76 @@ namespace Headless.OpenApi;
 /// is set.
 /// </para>
 /// </remarks>
-internal sealed class FluentValidationSchemaTransformer : IOpenApiSchemaTransformer
+internal sealed class FluentValidationSchemaTransformer : IOpenApiSchemaTransformer, IOpenApiOperationTransformer
 {
     private ILogger? _logger;
+
+    public Task TransformAsync(
+        OpenApiOperation operation,
+        OpenApiOperationTransformerContext context,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            operation.Parameters is not { Count: > 0 }
+            || context.Description.GetEndpointMetadata().OfType<MethodInfo>().FirstOrDefault() is not { } method
+        )
+        {
+            return Task.CompletedTask;
+        }
+
+        List<Type>? asParameterTypes = null;
+
+        foreach (var parameter in method.GetParameters())
+        {
+            if (parameter.IsDefined(typeof(AsParametersAttribute), inherit: true))
+            {
+                (asParameterTypes ??= []).Add(parameter.ParameterType);
+            }
+        }
+
+        if (asParameterTypes is null)
+        {
+            return Task.CompletedTask;
+        }
+
+        var services = context.ApplicationServices;
+        RuleApplier? applier = null;
+
+        foreach (var parameterDescription in context.Description.ParameterDescriptions)
+        {
+            if (_GetAsParameterMember(parameterDescription) is not var (declaringType, propertyName))
+            {
+                continue;
+            }
+
+            // ASP.NET Core describes each [AsParameters] member via its PropertyInfo (whose DeclaringType is the base
+            // type for inherited properties) or ConstructorInfo (for positional records). Resolve the concrete
+            // [AsParameters] type so rules on or included by the derived validator apply, and an unrelated base
+            // validator does not leak onto a derived query.
+            var containerType = asParameterTypes.FirstOrDefault(type => type == declaringType)
+                ?? asParameterTypes.FirstOrDefault(type => declaringType.IsAssignableFrom(type));
+
+            if (containerType is null || _GetValidator(services, containerType) is not { } validator)
+            {
+                continue;
+            }
+
+            var openApiParameter = operation.Parameters.FirstOrDefault(p =>
+                string.Equals(p.Name, parameterDescription.Name, StringComparison.OrdinalIgnoreCase)
+            );
+
+            if (openApiParameter?.Schema is not OpenApiSchema schema)
+            {
+                continue;
+            }
+
+            applier ??= new RuleApplier(services, _GetLogger(services));
+            applier.ApplyToParameter(schema, containerType, propertyName, validator);
+        }
+
+        return Task.CompletedTask;
+    }
 
     public Task TransformAsync(
         OpenApiSchema schema,
@@ -74,7 +142,9 @@ internal sealed class FluentValidationSchemaTransformer : IOpenApiSchemaTransfor
 
     private static (Type DeclaringType, string PropertyName)? _GetBoundProperty(ApiParameterDescription? parameter)
     {
-        // MVC binds each property of a [FromQuery] complex type with property metadata.
+        // MVC binds each property of a [FromQuery] complex type with property metadata carrying the concrete container
+        // type. Minimal API [AsParameters] members are handled in TransformAsync(OpenApiOperation, ...), where the
+        // endpoint's handler method gives the concrete [AsParameters] parameter type.
         if (
             parameter?.ModelMetadata is
             { MetadataKind: ModelMetadataKind.Property, ContainerType: { } containerType, PropertyName: { } name }
@@ -83,15 +153,27 @@ internal sealed class FluentValidationSchemaTransformer : IOpenApiSchemaTransfor
             return (containerType, name);
         }
 
-        // Minimal APIs describe each [AsParameters] property through a parameter surrogate whose member is the property.
+        return null;
+    }
+
+    private static (Type DeclaringType, string PropertyName)? _GetAsParameterMember(ApiParameterDescription parameter)
+    {
+        if (parameter.ParameterDescriptor is not IParameterInfoParameterDescriptor { ParameterInfo: var parameterInfo })
+        {
+            return null;
+        }
+
+        if (parameterInfo.Member is PropertyInfo { DeclaringType: { } propertyDeclaringType } property)
+        {
+            return (propertyDeclaringType, property.Name);
+        }
+
         if (
-            parameter?.ParameterDescriptor is IParameterInfoParameterDescriptor
-            {
-                ParameterInfo.Member: PropertyInfo { DeclaringType: { } declaringType } property,
-            }
+            parameterInfo.Member is ConstructorInfo { DeclaringType: { } constructorDeclaringType }
+            && parameterInfo.Name is { Length: > 0 } parameterName
         )
         {
-            return (declaringType, property.Name);
+            return (constructorDeclaringType, parameterName);
         }
 
         return null;
@@ -105,8 +187,8 @@ internal sealed class FluentValidationSchemaTransformer : IOpenApiSchemaTransfor
     // One logger per transformer, which belongs to one application's document; a race only creates a spare logger.
     private ILogger _GetLogger(IServiceProvider services)
     {
-        return _logger ??=
-            (ILogger?)services.GetService<ILoggerFactory>()?.CreateLogger<FluentValidationSchemaTransformer>()
+        return _logger ??= (ILogger?)
+            services.GetService<ILoggerFactory>()?.CreateLogger<FluentValidationSchemaTransformer>()
             ?? NullLogger.Instance;
     }
 
@@ -118,8 +200,8 @@ internal sealed class FluentValidationSchemaTransformer : IOpenApiSchemaTransfor
 
         public RuleApplier(IServiceProvider services, ILogger logger)
         {
-            var options =
-                services.GetService<IOptions<HeadlessOpenApiOptions>>()?.Value ?? new HeadlessOpenApiOptions();
+            var options = services.GetService<IOptions<HeadlessOpenApiOptions>>()?.Value
+                ?? new HeadlessOpenApiOptions();
             _logger = logger;
             _rules = options.GetFluentValidationRules();
             _throwOnError = options.ThrowOnSchemaProcessingError;
@@ -148,6 +230,33 @@ internal sealed class FluentValidationSchemaTransformer : IOpenApiSchemaTransfor
         }
 
         public void ApplyToParameter(
+            OpenApiSchema schema,
+            Type declaringType,
+            string propertyName,
+            IValidator validator
+        )
+        {
+            _ApplyToParameter(schema, declaringType, propertyName, validator);
+
+            try
+            {
+                foreach (var included in validator.GetValidatorsIncludingIncludes(_logger, _throwOnError).Skip(1))
+                {
+                    _ApplyToParameter(schema, declaringType, propertyName, included);
+                }
+            }
+            catch (Exception e)
+            {
+                _logger.LogIncludeRulesFailed(e, declaringType.Name);
+
+                if (_throwOnError)
+                {
+                    throw;
+                }
+            }
+        }
+
+        private void _ApplyToParameter(
             OpenApiSchema schema,
             Type declaringType,
             string propertyName,

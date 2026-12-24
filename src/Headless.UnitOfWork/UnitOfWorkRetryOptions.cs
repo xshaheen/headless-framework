@@ -20,7 +20,7 @@ namespace Headless.UnitOfWork;
 /// <para>
 /// A replay re-runs the whole block on a fresh connection, transaction, and unit. Whatever the strategy classifies,
 /// the runner never replays a block whose commit started — the commit may have succeeded on the server before it
-/// failed on the wire — or one that called <see cref="IUnitOfWork.PreventRetry" />; those faults surface to the
+/// failed on the wire — or one that called <see cref="IUnitOfWork.PreventRetry()" />; those faults surface to the
 /// caller.
 /// </para>
 /// <para>

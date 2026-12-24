@@ -6,6 +6,7 @@ using Headless;
 using Headless.Api;
 using Headless.Api.ServiceDefaults;
 using Headless.MultiTenancy;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
@@ -83,7 +84,7 @@ public sealed class SkipTenantResolutionTests : TestBase
     [Fact]
     public async Task should_not_emit_middleware_ordering_warning_when_endpoint_marked_skip_resolution_and_unauthenticated()
     {
-        var loggerProvider = new CapturingLoggerProvider();
+        var loggerProvider = new RecordingLoggerProvider();
         await using var app = await _CreateAppAsync(options =>
         {
             options.ApplyTenantMiddlewareBeforeAuthentication = true;
@@ -282,9 +283,8 @@ public sealed class SkipTenantResolutionTests : TestBase
             app.UseHeadlessTenancy();
             app.UseAuthorization();
 
-            app.MapGet(
-                    "/skip-and-allow-missing",
-                    (ICurrentTenant t) => Results.Json(new TenantResponse(t.Id, t.IsAvailable))
+            app.MapGet("/skip-and-allow-missing", (ICurrentTenant t) =>
+                    Results.Json(new TenantResponse(t.Id, t.IsAvailable))
                 )
                 .SkipTenantResolution()
                 .AllowMissingTenant();
@@ -322,14 +322,11 @@ public sealed class SkipTenantResolutionTests : TestBase
             unmarkedGroup.MapGet("/child", (ICurrentTenant t) => Results.Json(new TenantResponse(t.Id, t.IsAvailable)));
 
             // Probes that HeadlessTenancyResolutionApplied is set even when the skip path is taken.
-            app.MapGet(
-                    "/skip-feature-check",
-                    (HttpContext ctx, ICurrentTenant t) =>
-                    {
-                        var applied = ctx.Features.Get<HeadlessTenancyResolutionApplied>() is not null;
-                        return Results.Json(new FeatureCheckResponse(t.Id, t.IsAvailable, applied));
-                    }
-                )
+            app.MapGet("/skip-feature-check", (HttpContext ctx, ICurrentTenant t) =>
+                {
+                    var applied = ctx.Features.Get<HeadlessTenancyResolutionApplied>() is not null;
+                    return Results.Json(new FeatureCheckResponse(t.Id, t.IsAvailable, applied));
+                })
                 .SkipTenantResolution();
 
             app.MapControllers();

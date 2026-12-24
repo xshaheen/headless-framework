@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Coordination;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
 
@@ -8,17 +9,20 @@ namespace Tests;
 
 public sealed class DeadOwnerReconcileIntervalTests : TestBase
 {
+    private const string _Category = "Headless.Coordination.DeadOwnerReconcileInterval";
+
     private static readonly CoordinationOptions _DefaultCoordination = new();
 
     [Fact]
     public void should_default_to_half_the_dead_retention_window_without_a_warning()
     {
-        var logger = new RecordingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger(_Category);
 
         var interval = DeadOwnerReconcileInterval.Resolve(configured: null, _DefaultCoordination, logger);
 
         interval.Should().Be(TimeSpan.FromSeconds(15));
-        logger.Entries.Should().BeEmpty();
+        logs.Entries.Should().BeEmpty();
     }
 
     [Theory]
@@ -26,26 +30,28 @@ public sealed class DeadOwnerReconcileIntervalTests : TestBase
     [InlineData(15)]
     public void should_keep_a_configured_interval_at_or_below_the_ceiling(int seconds)
     {
-        var logger = new RecordingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger(_Category);
 
         var interval = DeadOwnerReconcileInterval.Resolve(TimeSpan.FromSeconds(seconds), _DefaultCoordination, logger);
 
         interval.Should().Be(TimeSpan.FromSeconds(seconds));
-        logger.Entries.Should().BeEmpty();
+        logs.Entries.Should().BeEmpty();
     }
 
     [Fact]
     public void should_clamp_a_configured_interval_above_the_ceiling_and_warn_once()
     {
-        var logger = new RecordingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger(_Category);
 
         var interval = DeadOwnerReconcileInterval.Resolve(TimeSpan.FromMinutes(1), _DefaultCoordination, logger);
 
         interval.Should().Be(TimeSpan.FromSeconds(15));
-        logger.Entries.Should().ContainSingle();
-        logger.Entries[0].Level.Should().Be(LogLevel.Warning);
-        logger.Entries[0].EventId.Should().Be(14);
-        logger.Entries[0].Message.Should().Contain("00:01:00").And.Contain("00:00:15").And.Contain("00:00:30");
+        var entry = logs.Entries.Should().ContainSingle().Subject;
+        entry.Level.Should().Be(LogLevel.Warning);
+        entry.EventId.Id.Should().Be(14);
+        entry.Message.Should().Contain("00:01:00").And.Contain("00:00:15").And.Contain("00:00:30");
     }
 
     [Fact]
@@ -61,18 +67,22 @@ public sealed class DeadOwnerReconcileIntervalTests : TestBase
     [Fact]
     public void should_keep_a_configured_interval_when_coordination_is_absent()
     {
-        var logger = new RecordingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger(_Category);
 
         var interval = DeadOwnerReconcileInterval.Resolve(TimeSpan.FromMinutes(1), coordination: null, logger);
 
         interval.Should().Be(TimeSpan.FromMinutes(1));
-        logger.Entries.Should().BeEmpty();
+        logs.Entries.Should().BeEmpty();
     }
 
     [Fact]
     public void should_default_to_half_the_stock_retention_window_when_coordination_is_absent()
     {
-        var interval = DeadOwnerReconcileInterval.Resolve(configured: null, coordination: null, new RecordingLogger());
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger(_Category);
+
+        var interval = DeadOwnerReconcileInterval.Resolve(configured: null, coordination: null, logger);
 
         interval.Should().Be(TimeSpan.FromSeconds(15));
     }
@@ -80,7 +90,8 @@ public sealed class DeadOwnerReconcileIntervalTests : TestBase
     [Fact]
     public void should_keep_a_configured_interval_when_the_retention_window_is_not_positive()
     {
-        var logger = new RecordingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger(_Category);
 
         var interval = DeadOwnerReconcileInterval.Resolve(
             TimeSpan.FromMinutes(1),
@@ -89,33 +100,6 @@ public sealed class DeadOwnerReconcileIntervalTests : TestBase
         );
 
         interval.Should().Be(TimeSpan.FromMinutes(1));
-        logger.Entries.Should().BeEmpty();
-    }
-
-    private sealed class RecordingLogger : ILogger
-    {
-        public List<(LogLevel Level, int EventId, string Message)> Entries { get; } = [];
-
-        public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull
-        {
-            return null;
-        }
-
-        public bool IsEnabled(LogLevel logLevel)
-        {
-            return true;
-        }
-
-        public void Log<TState>(
-            LogLevel logLevel,
-            EventId eventId,
-            TState state,
-            Exception? exception,
-            Func<TState, Exception?, string> formatter
-        )
-        {
-            Entries.Add((logLevel, eventId.Id, formatter(state, exception)));
-        }
+        logs.Entries.Should().BeEmpty();
     }
 }

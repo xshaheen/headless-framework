@@ -144,6 +144,25 @@ public sealed class ScopedCache<T> : ICache<T>
     }
 
     /// <inheritdoc />
+    public ValueTask<int> TryInsertAllAsync(
+        IDictionary<string, T> value,
+        TimeSpan? expiration,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(value);
+        var scopePrefix = _Prefix();
+        var scoped = new Dictionary<string, T>(value.Count, StringComparer.Ordinal);
+
+        foreach (var (key, val) in value)
+        {
+            scoped[string.Concat(scopePrefix, key)] = val;
+        }
+
+        return _cache.TryInsertAllAsync(scoped, expiration, cancellationToken);
+    }
+
+    /// <inheritdoc />
     public ValueTask<bool> TryReplaceAsync(
         string key,
         T? value,
@@ -248,13 +267,23 @@ public sealed class ScopedCache<T> : ICache<T>
     /// <inheritdoc />
     public ValueTask<CacheValue<ICollection<T>>> GetSetAsync(
         string key,
-        int? pageIndex = null,
+        int pageIndex = 1,
         int pageSize = 100,
         CancellationToken cancellationToken = default
     )
     {
         Argument.IsNotNullOrEmpty(key);
         return _cache.GetSetAsync<T>(_ScopeKey(key), pageIndex, pageSize, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public ValueTask<CacheValue<ICollection<T>>> GetAllSetMembersAsync(
+        string key,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNullOrEmpty(key);
+        return _cache.GetAllSetMembersAsync<T>(_ScopeKey(key), cancellationToken);
     }
 
     /// <inheritdoc />

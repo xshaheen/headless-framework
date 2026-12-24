@@ -20,6 +20,24 @@ public static class SetupRedisCache
     extension(HeadlessCachingSetupBuilder setup)
     {
         /// <summary>
+        /// Uses the Redis cache as the default (unkeyed) <see cref="ICache"/> and <see cref="IRemoteCache"/>,
+        /// binding <see cref="RedisCacheOptions"/> from the <see cref="RedisCacheOptions.SectionPath"/>
+        /// (<c>Headless:Caching:Redis</c>) configuration section. Configuration cannot bind the multiplexer, so it
+        /// comes from the registered <see cref="IConnectionMultiplexer"/>.
+        /// </summary>
+        /// <returns>The setup builder for chaining.</returns>
+        public HeadlessCachingSetupBuilder UseRedis()
+        {
+            setup.RegisterDefaultProvider(CacheConstants.RemoteCacheProvider, static services =>
+            {
+                services.Configure<RedisCacheOptions, RedisCacheOptionsValidator>(RedisCacheOptions.SectionPath);
+                _AddCacheCore(services, isDefault: true);
+            });
+
+            return setup;
+        }
+
+        /// <summary>
         /// Uses the Redis cache as the default (unkeyed) <see cref="ICache"/> and <see cref="IRemoteCache"/>.
         /// Also registers the <see cref="CacheConstants.RemoteCacheProvider"/> role key. The cache's Lua scripts load
         /// in a warm-up after the host starts, so neither the start nor the first cache call waits for them.
@@ -32,14 +50,11 @@ public static class SetupRedisCache
         {
             Argument.IsNotNull(setupAction);
 
-            setup.RegisterDefaultProvider(
-                CacheConstants.RemoteCacheProvider,
-                services =>
-                {
-                    services.Configure<RedisCacheOptions, RedisCacheOptionsValidator>(setupAction);
-                    _AddCacheCore(services, isDefault: true);
-                }
-            );
+            setup.RegisterDefaultProvider(CacheConstants.RemoteCacheProvider, services =>
+            {
+                services.Configure<RedisCacheOptions, RedisCacheOptionsValidator>(setupAction);
+                _AddCacheCore(services, isDefault: true);
+            });
 
             return setup;
         }
@@ -54,14 +69,11 @@ public static class SetupRedisCache
         {
             Argument.IsNotNull(setupAction);
 
-            setup.RegisterDefaultProvider(
-                CacheConstants.RemoteCacheProvider,
-                services =>
-                {
-                    services.Configure<RedisCacheOptions, RedisCacheOptionsValidator>(setupAction);
-                    _AddCacheCore(services, isDefault: true);
-                }
-            );
+            setup.RegisterDefaultProvider(CacheConstants.RemoteCacheProvider, services =>
+            {
+                services.Configure<RedisCacheOptions, RedisCacheOptionsValidator>(setupAction);
+                _AddCacheCore(services, isDefault: true);
+            });
 
             return setup;
         }
@@ -77,14 +89,29 @@ public static class SetupRedisCache
         {
             Argument.IsNotNull(configuration);
 
-            setup.RegisterDefaultProvider(
-                CacheConstants.RemoteCacheProvider,
-                services =>
-                {
-                    services.Configure<RedisCacheOptions, RedisCacheOptionsValidator>(configuration);
-                    _AddCacheCore(services, isDefault: true);
-                }
-            );
+            setup.RegisterDefaultProvider(CacheConstants.RemoteCacheProvider, services =>
+            {
+                services.Configure<RedisCacheOptions, RedisCacheOptionsValidator>(configuration);
+                _AddCacheCore(services, isDefault: true);
+            });
+
+            return setup;
+        }
+
+        /// <summary>
+        /// Adds the Redis cache as the remote tier of a default hybrid cache, binding
+        /// <see cref="RedisCacheOptions"/> from the <see cref="RedisCacheOptions.SectionPath"/>
+        /// (<c>Headless:Caching:Redis</c>) configuration section. Configuration cannot bind the multiplexer, so it
+        /// comes from the registered <see cref="IConnectionMultiplexer"/>.
+        /// </summary>
+        /// <returns>The setup builder for chaining.</returns>
+        public HeadlessCachingSetupBuilder AddRedisTier()
+        {
+            setup.RegisterTierProvider(CacheConstants.RemoteCacheProvider, static services =>
+            {
+                services.Configure<RedisCacheOptions, RedisCacheOptionsValidator>(RedisCacheOptions.SectionPath);
+                _AddCacheCore(services, isDefault: false);
+            });
 
             return setup;
         }
@@ -100,14 +127,11 @@ public static class SetupRedisCache
         {
             Argument.IsNotNull(setupAction);
 
-            setup.RegisterTierProvider(
-                CacheConstants.RemoteCacheProvider,
-                services =>
-                {
-                    services.Configure<RedisCacheOptions, RedisCacheOptionsValidator>(setupAction);
-                    _AddCacheCore(services, isDefault: false);
-                }
-            );
+            setup.RegisterTierProvider(CacheConstants.RemoteCacheProvider, services =>
+            {
+                services.Configure<RedisCacheOptions, RedisCacheOptionsValidator>(setupAction);
+                _AddCacheCore(services, isDefault: false);
+            });
 
             return setup;
         }
@@ -122,14 +146,11 @@ public static class SetupRedisCache
         {
             Argument.IsNotNull(setupAction);
 
-            setup.RegisterTierProvider(
-                CacheConstants.RemoteCacheProvider,
-                services =>
-                {
-                    services.Configure<RedisCacheOptions, RedisCacheOptionsValidator>(setupAction);
-                    _AddCacheCore(services, isDefault: false);
-                }
-            );
+            setup.RegisterTierProvider(CacheConstants.RemoteCacheProvider, services =>
+            {
+                services.Configure<RedisCacheOptions, RedisCacheOptionsValidator>(setupAction);
+                _AddCacheCore(services, isDefault: false);
+            });
 
             return setup;
         }
@@ -144,14 +165,11 @@ public static class SetupRedisCache
         {
             Argument.IsNotNull(configuration);
 
-            setup.RegisterTierProvider(
-                CacheConstants.RemoteCacheProvider,
-                services =>
-                {
-                    services.Configure<RedisCacheOptions, RedisCacheOptionsValidator>(configuration);
-                    _AddCacheCore(services, isDefault: false);
-                }
-            );
+            setup.RegisterTierProvider(CacheConstants.RemoteCacheProvider, services =>
+            {
+                services.Configure<RedisCacheOptions, RedisCacheOptionsValidator>(configuration);
+                _AddCacheCore(services, isDefault: false);
+            });
 
             return setup;
         }
@@ -221,14 +239,12 @@ public static class SetupRedisCache
             services.AddKeyedSingleton<ISerializer>(name, (sp, _) => serializerFactory(sp));
         }
 
-        services.TryAddKeyedSingleton(
-            loaderKey,
-            (sp, _) =>
-                new HeadlessRedisScriptsLoader(
-                    sp.GetRequiredService<IOptionsMonitor<RedisCacheOptions>>().Get(name).ConnectionMultiplexer,
-                    sp.GetService<TimeProvider>(),
-                    sp.GetService<ILogger<HeadlessRedisScriptsLoader>>()
-                )
+        services.TryAddKeyedSingleton(loaderKey, (sp, _) =>
+            new HeadlessRedisScriptsLoader(
+                sp.GetRequiredService<IOptionsMonitor<RedisCacheOptions>>().Get(name).ConnectionMultiplexer,
+                sp.GetService<TimeProvider>(),
+                sp.GetService<ILogger<HeadlessRedisScriptsLoader>>()
+            )
         );
         _AddScriptsWarmup(services, loaderKey);
 
@@ -249,19 +265,17 @@ public static class SetupRedisCache
             HeadlessHealthCheckTags.Redis
         );
 
-        services.AddKeyedSingleton<ICache>(
-            name,
-            (sp, _) =>
-                new RedisCache(
-                    sp.GetKeyedService<ISerializer>(name) ?? sp.GetRequiredService<ISerializer>(),
-                    sp.GetRequiredService<TimeProvider>(),
-                    sp.GetRequiredService<IOptionsMonitor<RedisCacheOptions>>().Get(name),
-                    sp.GetRequiredKeyedService<HeadlessRedisScriptsLoader>(loaderKey),
-                    sp.GetService<ILogger<RedisCache>>(),
-                    sp.GetService<ICacheFactoryLockProvider>(),
-                    sp.GetService<CacheInstrumentationConfig>(),
-                    sp.GetService<CacheEventsConfig>()
-                )
+        services.AddKeyedSingleton<ICache>(name, (sp, _) =>
+            new RedisCache(
+                sp.GetKeyedService<ISerializer>(name) ?? sp.GetRequiredService<ISerializer>(),
+                sp.GetRequiredService<TimeProvider>(),
+                sp.GetRequiredService<IOptionsMonitor<RedisCacheOptions>>().Get(name),
+                sp.GetRequiredKeyedService<HeadlessRedisScriptsLoader>(loaderKey),
+                sp.GetService<ILogger<RedisCache>>(),
+                sp.GetService<ICacheFactoryLockProvider>(),
+                sp.GetService<CacheInstrumentationConfig>(),
+                sp.GetService<CacheEventsConfig>()
+            )
         );
 
         return services;
@@ -321,14 +335,12 @@ public static class SetupRedisCache
         services.AddOptions<RedisCacheOptions>().PostConfigure<IServiceProvider>(_UseRegisteredMultiplexer);
         _ApplyHostPrefix(services);
         services.AddSingletonOptionValue<RedisCacheOptions>();
-        services.TryAddKeyedSingleton(
-            RedisCacheServiceKeys.ScriptsLoader,
-            (sp, _) =>
-                new HeadlessRedisScriptsLoader(
-                    sp.GetRequiredService<RedisCacheOptions>().ConnectionMultiplexer,
-                    sp.GetService<TimeProvider>(),
-                    sp.GetService<ILogger<HeadlessRedisScriptsLoader>>()
-                )
+        services.TryAddKeyedSingleton(RedisCacheServiceKeys.ScriptsLoader, (sp, _) =>
+            new HeadlessRedisScriptsLoader(
+                sp.GetRequiredService<RedisCacheOptions>().ConnectionMultiplexer,
+                sp.GetService<TimeProvider>(),
+                sp.GetService<ILogger<HeadlessRedisScriptsLoader>>()
+            )
         );
         _AddScriptsWarmup(services, RedisCacheServiceKeys.ScriptsLoader);
         services.TryAddSingleton<IRemoteCache, RedisCache>();
@@ -348,9 +360,8 @@ public static class SetupRedisCache
 
         if (!isDefault)
         {
-            services.AddKeyedSingleton<ICache>(
-                CacheConstants.RemoteCacheProvider,
-                provider => provider.GetRequiredService<IRemoteCache>()
+            services.AddKeyedSingleton<ICache>(CacheConstants.RemoteCacheProvider, provider =>
+                provider.GetRequiredService<IRemoteCache>()
             );
         }
         else
@@ -372,6 +383,27 @@ public static class SetupRedisCacheNamed
 {
     extension(HeadlessCacheInstanceBuilder instance)
     {
+        /// <summary>
+        /// Uses the Redis cache for this named instance, binding <see cref="RedisCacheOptions"/> from the
+        /// <c>Headless:Caching:Redis:{name}</c> configuration section. Named instances read only their own
+        /// sub-section and never inherit values from the default section. Configuration cannot bind the multiplexer,
+        /// so it comes from the registered <see cref="IConnectionMultiplexer"/>.
+        /// </summary>
+        /// <returns>The instance builder for chaining.</returns>
+        public HeadlessCacheInstanceBuilder UseRedis()
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(RedisCacheOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+            {
+                services.Configure<RedisCacheOptions, RedisCacheOptionsValidator>(sectionPath, name);
+                SetupRedisCache.AddNamedCacheCore(services, instance);
+            });
+
+            return instance;
+        }
+
         /// <summary>
         /// Uses the Redis cache for this named instance, resolvable as a keyed <see cref="ICache"/> service
         /// or through <see cref="ICacheProvider"/>. The instance owns its own scripts loader bound to its own

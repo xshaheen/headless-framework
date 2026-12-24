@@ -59,10 +59,8 @@ public sealed class DefinitionStoreSeederTests : TestBase
     [InlineData(typeof(NotSupportedException))]
     public async Task should_not_retry_a_failure_that_cannot_pass_next_time(Type exceptionType)
     {
-        var sut = new TestSeeder(
-            new FakeTimeProvider(),
-            failures: int.MaxValue,
-            failure: () => (Exception)Activator.CreateInstance(exceptionType, "permanent")!
+        var sut = new TestSeeder(new FakeTimeProvider(), failures: int.MaxValue, failure: () =>
+            (Exception)Activator.CreateInstance(exceptionType, "permanent")!
         );
 
         await FluentActions.Awaiting(() => sut.SeedAsync(AbortToken)).Should().ThrowAsync<Exception>();

@@ -76,6 +76,12 @@ public sealed class ClusterEndpointsTests : TestBase
         var suspected = await ClusterDashboardHost.GetJsonAsync(app, _Api + "/nodes?state=suspected", AbortToken);
         using var left = await ClusterDashboardHost.GetAsync(client, _Api + "/nodes?state=Left", cookie, AbortToken);
         using var number = await ClusterDashboardHost.GetAsync(client, _Api + "/nodes?state=1", cookie, AbortToken);
+        using var combined = await ClusterDashboardHost.GetAsync(
+            client,
+            _Api + "/nodes?state=Alive,Suspected",
+            cookie,
+            AbortToken
+        );
 
         // then
         suspected
@@ -92,6 +98,7 @@ public sealed class ClusterEndpointsTests : TestBase
             .Should()
             .Be("enum");
         number.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        combined.StatusCode.Should().Be(HttpStatusCode.BadRequest);
     }
 
     [Fact]
@@ -227,10 +234,8 @@ public sealed class ClusterEndpointsTests : TestBase
     public async Task should_report_no_coordination_and_a_registered_monitor_on_a_health_only_host()
     {
         // given a host that registers its health checks before the module, with no Coordination
-        await using var app = await ClusterDashboardHost.StartAsync(
-            AbortToken,
-            before: static services =>
-                services.AddHealthChecks().AddCheck("db", static () => HealthCheckResult.Healthy())
+        await using var app = await ClusterDashboardHost.StartAsync(AbortToken, before: static services =>
+            services.AddHealthChecks().AddCheck("db", static () => HealthCheckResult.Healthy())
         );
         using var client = ClusterDashboardHost.Client(app);
         var cookie = await ClusterDashboardHost.SignInAsync(client, "ops", AbortToken);
@@ -249,13 +254,11 @@ public sealed class ClusterEndpointsTests : TestBase
     }
 
     [Fact]
-    public async Task should_report_a_registered_health_half_without_a_monitor_when_checks_come_after_the_module()
+    public async Task should_report_a_registered_health_half_with_a_monitor_when_checks_come_after_the_module()
     {
         // given
-        await using var app = await ClusterDashboardHost.StartAsync(
-            AbortToken,
-            after: static services =>
-                services.AddHealthChecks().AddCheck("db", static () => HealthCheckResult.Healthy())
+        await using var app = await ClusterDashboardHost.StartAsync(AbortToken, after: static services =>
+            services.AddHealthChecks().AddCheck("db", static () => HealthCheckResult.Healthy())
         );
 
         // when
@@ -264,7 +267,166 @@ public sealed class ClusterEndpointsTests : TestBase
         // then
         summary.GetProperty("coordination").ValueKind.Should().Be(JsonValueKind.Null);
         summary.GetProperty("health").GetProperty("registered").GetBoolean().Should().BeTrue();
-        summary.GetProperty("health").GetProperty("monitor").GetBoolean().Should().BeFalse();
+        summary.GetProperty("health").GetProperty("monitor").GetBoolean().Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_list_each_duty_with_its_holder_and_the_node_that_last_made_progress()
+    {
+        // given two alive nodes that beat at different times, and a dead node with the smallest age but the oldest beat;
+        // the election's hash ranks the first of these names over the second for this duty
+        const string duty = "jobs.stall-reclaim";
+        const string holder = "orders-api-0@14";
+        const string standby = "orders-api-1@2";
+        _membership.SetSnapshot(
+            _Declaring("orders-worker-2@3", NodeLivenessState.Dead, _Beat.AddMinutes(-5), (duty, TimeSpan.Zero)),
+            _Declaring(standby, NodeLivenessState.Alive, _Beat, (duty, TimeSpan.FromMinutes(3))),
+            _Declaring(
+                holder,
+                NodeLivenessState.Alive,
+                _Beat.AddSeconds(-4),
+                (duty, TimeSpan.FromSeconds(10)),
+                ("custom.cleanup", TimeSpan.FromSeconds(1))
+            ),
+            FakeMembership.Node("orders-worker-0@7")
+        );
+        await using var app = await ClusterDashboardHost.StartAsync(AbortToken, membership: _membership);
+        var readsBefore = _membership.SnapshotReads;
+
+        // when
+        var body = await ClusterDashboardHost.GetJsonAsync(app, _Api + "/duties", AbortToken);
+
+        // then the duties are ordered by name, and each instant is the node's own beat less its age
+        (_membership.SnapshotReads - readsBefore).Should().Be(1);
+        var items = body.GetProperty("items").EnumerateArray().ToList();
+        items.Select(static item => item.GetProperty("name").GetString()).Should().Equal("custom.cleanup", duty);
+        // the standby ranks first for this one, but does not declare it
+        items[0].GetProperty("holder").GetString().Should().Be(holder);
+        items[1].GetProperty("holder").GetString().Should().Be(holder);
+        items[1].GetProperty("lastProgressNode").GetString().Should().Be(holder);
+        items[1].GetProperty("lastProgressAt").GetDateTimeOffset().Should().Be(_Beat.AddSeconds(-14));
+        var nodes = items[1].GetProperty("nodes").EnumerateArray().ToList();
+        nodes
+            .Select(static node => node.GetProperty("id").GetString())
+            .Should()
+            .Equal("orders-api-0@14", "orders-api-1@2", "orders-worker-2@3");
+        nodes
+            .Where(static node => node.GetProperty("isHolder").GetBoolean())
+            .Select(static node => node.GetProperty("id").GetString())
+            .Should()
+            .Equal(holder);
+        var dead = nodes[2];
+        dead.GetProperty("state").GetString().Should().Be("Dead");
+        dead.GetProperty("lastProgressAt").GetDateTimeOffset().Should().Be(_Beat.AddMinutes(-5));
+    }
+
+    [Fact]
+    public async Task should_keep_naming_a_stalled_holder_while_another_node_makes_the_latest_progress()
+    {
+        // given the elected node's progress is old and the other node's is fresh
+        const string duty = "jobs.orphan-reclaim";
+        const string holder = "orders-api-1@2";
+        const string standby = "orders-api-0@14";
+        _membership.SetSnapshot(
+            _Declaring(holder, NodeLivenessState.Alive, _Beat, (duty, TimeSpan.FromMinutes(10))),
+            _Declaring(standby, NodeLivenessState.Alive, _Beat, (duty, TimeSpan.FromSeconds(3)))
+        );
+        await using var app = await ClusterDashboardHost.StartAsync(AbortToken, membership: _membership);
+
+        // when
+        var body = await ClusterDashboardHost.GetJsonAsync(app, _Api + "/duties", AbortToken);
+
+        // then
+        var item = body.GetProperty("items").EnumerateArray().Should().ContainSingle().Subject;
+        item.GetProperty("holder").GetString().Should().Be(holder);
+        item.GetProperty("lastProgressNode").GetString().Should().Be(standby);
+        item.GetProperty("lastProgressAt").GetDateTimeOffset().Should().Be(_Beat.AddSeconds(-3));
+    }
+
+    [Fact]
+    public async Task should_name_the_holder_when_another_node_made_progress_at_the_same_instant()
+    {
+        // given a tie the holder would lose to the node listed before it
+        const string duty = "jobs.orphan-reclaim";
+        const string holder = "orders-api-1@2";
+        _membership.SetSnapshot(
+            _Declaring("orders-api-0@14", NodeLivenessState.Alive, _Beat, (duty, TimeSpan.Zero)),
+            _Declaring(holder, NodeLivenessState.Alive, _Beat, (duty, TimeSpan.Zero))
+        );
+        await using var app = await ClusterDashboardHost.StartAsync(AbortToken, membership: _membership);
+
+        // when
+        var body = await ClusterDashboardHost.GetJsonAsync(app, _Api + "/duties", AbortToken);
+
+        // then
+        var item = body.GetProperty("items").EnumerateArray().Should().ContainSingle().Subject;
+        item.GetProperty("holder").GetString().Should().Be(holder);
+        item.GetProperty("lastProgressNode").GetString().Should().Be(holder);
+    }
+
+    [Fact]
+    public async Task should_write_a_null_holder_when_only_a_suspected_node_declares_the_duty()
+    {
+        // given
+        _membership.SetSnapshot(
+            _Declaring("orders-api-0@14", NodeLivenessState.Suspected, _Beat, ("custom.cleanup", TimeSpan.Zero))
+        );
+        await using var app = await ClusterDashboardHost.StartAsync(AbortToken, membership: _membership);
+
+        // when
+        var body = await ClusterDashboardHost.GetJsonAsync(app, _Api + "/duties", AbortToken);
+
+        // then
+        var item = body.GetProperty("items").EnumerateArray().Should().ContainSingle().Subject;
+        item.GetProperty("holder").ValueKind.Should().Be(JsonValueKind.Null);
+        item.GetProperty("lastProgressNode").GetString().Should().Be("orders-api-0@14");
+    }
+
+    [Fact]
+    public async Task should_clamp_an_age_a_custom_store_did_not_bound()
+    {
+        // given
+        _membership.SetSnapshot(
+            _Declaring(
+                "orders-api-0@14",
+                NodeLivenessState.Alive,
+                _Beat,
+                ("custom.ancient", TimeSpan.MaxValue),
+                ("custom.negative", TimeSpan.MinValue)
+            )
+        );
+        await using var app = await ClusterDashboardHost.StartAsync(AbortToken, membership: _membership);
+
+        // when
+        var body = await ClusterDashboardHost.GetJsonAsync(app, _Api + "/duties", AbortToken);
+
+        // then
+        body.GetProperty("items")
+            .EnumerateArray()
+            .Select(static item => item.GetProperty("lastProgressAt").GetDateTimeOffset())
+            .Should()
+            .Equal(DateTimeOffset.MinValue, _Beat);
+    }
+
+    [Fact]
+    public async Task should_answer_no_duties_when_no_node_declares_one_and_404_without_coordination()
+    {
+        // given
+        await using var app = await ClusterDashboardHost.StartAsync(AbortToken, membership: _membership);
+        await using var healthOnly = await ClusterDashboardHost.StartAsync(AbortToken, after: static services =>
+            services.AddHealthChecks()
+        );
+        using var client = ClusterDashboardHost.Client(healthOnly);
+        var cookie = await ClusterDashboardHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        var body = await ClusterDashboardHost.GetJsonAsync(app, _Api + "/duties", AbortToken);
+        using var missing = await ClusterDashboardHost.GetAsync(client, _Api + "/duties", cookie, AbortToken);
+
+        // then
+        body.GetProperty("items").GetArrayLength().Should().Be(0);
+        missing.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await missing.Content.ReadAsStringAsync(AbortToken)).Should().Contain("AddHeadlessCoordination");
     }
 
     [Fact]
@@ -306,6 +468,13 @@ public sealed class ClusterEndpointsTests : TestBase
         viewer.GetProperty("items").GetArrayLength().Should().Be(5);
         anonymous.IsSuccessStatusCode.Should().BeFalse();
     }
+
+    private static NodeLivenessSnapshot _Declaring(
+        string identity,
+        NodeLivenessState state,
+        DateTimeOffset lastHeartbeatAt,
+        params (string Name, TimeSpan Age)[] duties
+    ) => FakeMembership.WithDuties(FakeMembership.Node(identity, state, lastHeartbeatAt: lastHeartbeatAt), duties);
 
     private static MembershipEventLogEntry _Entry(
         long sequence,

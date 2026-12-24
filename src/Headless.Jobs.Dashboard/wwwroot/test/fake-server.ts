@@ -6,7 +6,7 @@ import { vi } from 'vitest'
 import type { CronJob, JobFunction, JobNode } from '../src/cron.ts'
 import { addDays, type DailyBucket } from '../src/insight.tsx'
 import jobs from '../src/module.ts'
-import type { Attempt, Run } from '../src/runs.ts'
+import type { Attempt, Run, UnmatchedSignalReply } from '../src/runs.ts'
 
 export const now = new Date('2026-11-05T10:00:00Z')
 
@@ -63,6 +63,8 @@ export function node(overrides: Partial<JobNode> = {}): JobNode {
     lastHeartbeatAt: '2026-11-05T09:59:50Z',
     lastHostException: null,
     lastHostExceptionAt: null,
+    schedulerState: 'Running',
+    schedulerStateReason: null,
     ...overrides,
   }
 }
@@ -132,6 +134,26 @@ export const commands: CommandDefinition[] = [
     confirmation: 'none',
     requiresReason: false,
     supportsFilter: false,
+  },
+  {
+    ...base,
+    id: 'jobs.stop-scheduler',
+    label: 'Stop scheduler',
+    objectKind: 'node',
+    confirmation: 'confirm',
+    requiresReason: true,
+    supportsFilter: false,
+    inverseCommandId: 'jobs.start-scheduler',
+  },
+  {
+    ...base,
+    id: 'jobs.start-scheduler',
+    label: 'Start scheduler',
+    objectKind: 'node',
+    confirmation: 'confirm',
+    requiresReason: true,
+    supportsFilter: false,
+    inverseCommandId: 'jobs.stop-scheduler',
   },
   {
     ...base,
@@ -297,6 +319,8 @@ export interface FakeServer {
   /** The registered functions; the two billing functions, both claimed by node-a, by default. */
   functions?: JobFunction[]
   nodes?: JobNode[]
+  /** Unmatched early signal replies, as `GET jobs/signals/unmatched` answers them. */
+  unmatchedSignals?: (Omit<UnmatchedSignalReply, 'id'> & { id?: string })[]
   /** The counts of one day for `GET jobs/series/daily`, `null` for a day the store could not read; zeros by default. */
   daily?: (date: string) => Partial<NonNullable<DailyBucket['counts']>> | null
   extra?: (request: ApiRequest) => unknown
@@ -312,6 +336,7 @@ export function server({
   attention = [],
   functions: registered = functions,
   nodes = [],
+  unmatchedSignals = [],
   daily,
   extra,
 }: FakeServer) {
@@ -379,15 +404,37 @@ export function server({
         throw new DashboardApiError(404, 'Not found')
       }
 
-      return { run: row, children: [] }
+      return {
+        run: row,
+        children: [],
+        ...(row.joinPolicy
+          ? {
+              branches: runs
+                .filter((candidate) => candidate.joinId === row.id)
+                .map(({ id, function: fn, status }) => ({ id, function: fn, status })),
+            }
+          : {}),
+      }
     }
 
     if (request.method === 'GET' && request.path === 'jobs/functions') {
       return { items: registered }
     }
 
+    if (request.method === 'GET' && request.path === 'jobs/signals/unmatched') {
+      const limit = Number(query.limit ?? '100')
+      const offset = query.after ? Number(query.after) : 0
+      const normalized = unmatchedSignals.map((reply, index) => ({
+        ...reply,
+        id: reply.id ?? `sig${index.toString(16).padStart(8, '0')}`,
+      }))
+      const slice = normalized.slice(offset, offset + limit)
+      const nextCursor = offset + slice.length < normalized.length ? String(offset + slice.length) : undefined
+      return { items: slice, nextCursor, snapshotAt: '2026-11-05T10:00:00Z' }
+    }
+
     if (request.method === 'GET' && request.path === 'jobs/nodes') {
-      return { items: nodes }
+      return { items: [...nodes] }
     }
 
     if (request.method === 'GET' && request.path === 'jobs/series/daily') {
@@ -457,6 +504,37 @@ export function server({
 
     if (request.path === 'jobs/commands/allowed') {
       const ids = [query.id ?? []].flat()
+
+      if (query.kind === 'node') {
+        return {
+          objects: ids.map((id) => {
+            const target = nodes.find((candidate) => candidate.identity === id)
+
+            return {
+              kind: 'node',
+              id,
+              commands: commands
+                .filter((command) => command.objectKind === 'node')
+                .map((command) => {
+                  let reason: string | undefined
+
+                  if (!target) {
+                    reason = 'Node is not live.'
+                  } else if (target.schedulerState === 'Unknown') {
+                    reason = target.schedulerStateReason ?? 'Scheduler state is unknown.'
+                  } else if (command.id === 'jobs.stop-scheduler' && target.schedulerState === 'Stopped') {
+                    reason = 'Scheduler is already stopped.'
+                  } else if (command.id === 'jobs.start-scheduler' && target.schedulerState === 'Running') {
+                    reason = 'Scheduler is already running.'
+                  }
+
+                  return { id: command.id, allowed: !reason, disabledReason: reason }
+                }),
+            }
+          }),
+        }
+      }
+
       const all: (Run | CronJob)[] = [...runs, ...cronJobs]
 
       return {

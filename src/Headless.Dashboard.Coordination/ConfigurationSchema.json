@@ -1,0 +1,33 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Dashboard": {
+          "type": "object",
+          "properties": {
+            "Coordination": {
+              "type": "object",
+              "description": "Configuration for Coordination-membership-based node discovery used by the Headless dashboard. Controls the dashboard address this node publishes in its Coordination membership descriptor and the endpoint key used to discover peer nodes.",
+              "properties": {
+                "AdvertisedAddress": {
+                  "type": "string",
+                  "description": "Gets or sets the absolute http or https address at which peer nodes can reach this node's dashboard (for example, https://node-a.internal:5001).",
+                  "default": ""
+                },
+                "EndpointKey": {
+                  "type": "string",
+                  "description": "Gets or sets the key in NodeDescriptor.Endpoints under which this node publishes AdvertisedAddress and looks up peer dashboard addresses. Default: headless.dashboard.",
+                  "default": "headless.dashboard"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

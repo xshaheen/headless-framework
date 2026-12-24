@@ -46,6 +46,7 @@ export interface EmailAttachment {
   contentType: string
   sizeBytes: number
   isOmitted: boolean
+  contentId?: string | null
 }
 
 export interface EmailDetail extends CaptureRow {
@@ -53,6 +54,10 @@ export interface EmailDetail extends CaptureRow {
   to: Address[]
   cc: Address[]
   bcc: Address[]
+  replyTo: Address[]
+  headers?: Record<string, string> | null
+  tags?: Record<string, string> | null
+  idempotencyKey?: string | null
   subject: string
   hasHtml: boolean
   textBody?: string | null
@@ -197,10 +202,27 @@ export function useChannelCommands(kind: ChannelKind) {
   return { all, delete: find('delete'), clear: find('clear') }
 }
 
-export const channelNouns: Readonly<Record<ChannelKind, { one: string; many: string; setup: string }>> = {
-  email: { one: 'email', many: 'emails', setup: 'AddHeadlessEmails' },
-  sms: { one: 'SMS', many: 'SMS', setup: 'AddHeadlessSms' },
-  push: { one: 'push', many: 'push notifications', setup: 'AddHeadlessPushNotifications' },
+export const channelNouns: Readonly<
+  Record<ChannelKind, { one: string; many: string; setup: string; emptyHint: string }>
+> = {
+  email: {
+    one: 'email',
+    many: 'emails',
+    setup: 'AddHeadlessEmails',
+    emptyHint: 'Call IEmailSender.SendAsync on your development sender with a test email to capture it here.',
+  },
+  sms: {
+    one: 'SMS',
+    many: 'SMS',
+    setup: 'AddHeadlessSms',
+    emptyHint: 'Call ISmsSender.SendAsync on your development sender with a test SMS to capture it here.',
+  },
+  push: {
+    one: 'push',
+    many: 'push notifications',
+    setup: 'AddHeadlessPushNotifications',
+    emptyHint: 'Send one from the app.',
+  },
 }
 
 export function encodingName(encoding: SmsEncoding) {

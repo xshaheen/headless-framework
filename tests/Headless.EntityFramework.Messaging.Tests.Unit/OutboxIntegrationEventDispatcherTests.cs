@@ -284,9 +284,7 @@ public sealed class OutboxIntegrationEventDispatcherTests : TestBase
         var act = async () => await dispatcher.DispatchAsync(unitOfWork, events, AbortToken);
 
         // then — the failure surfaces from the dispatch, and the held row is dropped, not written
-        (await act.Should().ThrowAsync<InvalidOperationException>())
-            .Which.Should()
-            .BeSameAs(failure);
+        (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(failure);
         outbox.Log.Should().Equal("begin", "publish", "dispose");
     }
 

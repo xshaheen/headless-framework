@@ -159,24 +159,78 @@ internal sealed class TusS3StateStore(
     }
 
     /// <summary>
-    /// Records a finished upload: writes its completed record, then deletes its state object. Deleting the state is the
-    /// commit point, because readers fall back to the record only once the state is gone.
+    /// Records a finished upload: copies its committing state into the completed record only if that exact committing
+    /// ETag still owns the state, marks the state committed with <c>If-Match</c> on the same ETag, then deletes the
+    /// state object.
     /// </summary>
     /// <remarks>
-    /// The record is written unconditionally. The caller has already moved the state to committing with a conditional
-    /// write, so the expiry sweep no longer removes the upload; every request that finishes the same upload derives the
-    /// record from the same state, so a second writer stores identical content, and a crash between the two writes is
-    /// repaired by the next attempt simply writing the record again.
+    /// <para>
+    /// Both the record publication and the commit fence work on Amazon S3, Cloudflare R2, and S3-compatible servers
+    /// without relying on conditional <c>DeleteObject</c> (which R2 does not support). <c>CopyObject</c> with
+    /// <c>x-amz-copy-source-if-match</c> refuses to create the completed record if the expiry sweep already claimed or
+    /// removed the state object. Marking the state <see cref="TusS3UploadStatus.Committed"/> with <c>If-Match</c>
+    /// before deleting it ensures that a completion stalled between the copy and the delete fails as stale if the
+    /// sweep reclaimed the upload in between, and once committed the sweep never deletes the upload's objects even if
+    /// the final state delete stalls.
+    /// </para>
     /// </remarks>
+    /// <exception cref="AmazonS3Exception">
+    /// Another request changed or removed the state since this completion marked it committing (see
+    /// <see cref="IsStaleWrite"/>).
+    /// </exception>
     public async Task CommitCompletionAsync(
         TusS3Keys keys,
         string fileId,
+        TusS3LoadedUpload upload,
         TusS3CompletedRecord record,
         CancellationToken cancellationToken
     )
     {
-        await _PutAsync(keys.CompletedRecord(fileId), record.ToJson(), PutCondition.None, cancellationToken)
-            .ConfigureAwait(false);
+        var state = upload.State ?? throw new InvalidOperationException("A completed upload needs no completion.");
+
+        if (state.Status != TusS3UploadStatus.Committed)
+        {
+            var committingEtag = upload.ETag
+                ?? throw new InvalidOperationException("A committing upload has no ETag to fence its record.");
+
+            try
+            {
+                await s3.CopyObjectAsync(
+                        new CopyObjectRequest
+                        {
+                            SourceBucket = options.Bucket,
+                            SourceKey = keys.Info(fileId),
+                            DestinationBucket = options.Bucket,
+                            DestinationKey = keys.CompletedRecord(fileId),
+                            ETagToMatch = committingEtag,
+                        },
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+            catch (AmazonS3Exception e) when (IsStaleWrite(e))
+            {
+                memo.Remove(_MemoKey(keys, fileId));
+                logger.LogS3StaleWriteRejected(fileId);
+
+                throw;
+            }
+
+            state.Status = TusS3UploadStatus.Committed;
+
+            try
+            {
+                await UpdateAsync(keys, fileId, upload, cancellationToken).ConfigureAwait(false);
+            }
+            catch (AmazonS3Exception e) when (IsStaleWrite(e))
+            {
+                // If the copy landed in the narrow window after a winning sweep already deleted the record key, remove
+                // the unowned record before rethrowing the stale write.
+                await _RemoveUnownedCompletedRecordAsync(keys, fileId).ConfigureAwait(false);
+
+                throw;
+            }
+        }
 
         await s3.DeleteObjectAsync(
                 new DeleteObjectRequest { BucketName = options.Bucket, Key = keys.Info(fileId) },
@@ -185,6 +239,112 @@ internal sealed class TusS3StateStore(
             .ConfigureAwait(false);
 
         memo.Set(_MemoKey(keys, fileId), TusS3LoadedUpload.Finished(record));
+    }
+
+    private async Task _RemoveUnownedCompletedRecordAsync(TusS3Keys keys, string fileId)
+    {
+        try
+        {
+            var current = await ReadIncompleteAsync(keys, fileId, CancellationToken.None).ConfigureAwait(false);
+
+            if (current is { State.Status: not TusS3UploadStatus.Gone })
+            {
+                return;
+            }
+
+            if (current is null && await _ObjectExistsAsync(keys.FinishedObject(fileId)).ConfigureAwait(false))
+            {
+                return;
+            }
+
+            await s3.DeleteObjectAsync(
+                    new DeleteObjectRequest { BucketName = options.Bucket, Key = keys.CompletedRecord(fileId) },
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
+
+            logger.LogS3UnownedCompletedRecordRemoved(fileId);
+        }
+#pragma warning disable CA1031 // The stale write is what the caller reports; a failed cleanup only leaves storage cost.
+        catch (Exception e)
+#pragma warning restore CA1031
+        {
+            logger.LogS3UnownedCompletedRecordRemoveFailed(e, fileId);
+        }
+    }
+
+    private async Task<bool> _ObjectExistsAsync(string key)
+    {
+        try
+        {
+            await s3.GetObjectMetadataAsync(
+                    new GetObjectMetadataRequest { BucketName = options.Bucket, Key = key },
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
+
+            return true;
+        }
+        catch (AmazonS3Exception e) when (e.StatusCode is HttpStatusCode.NotFound)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Reads a completed upload's record straight from storage with the ETag that fences its next write, or returns
+    /// <see langword="null"/> when no record exists.
+    /// </summary>
+    /// <exception cref="InvalidDataException">The stored record is not one this build can read.</exception>
+    public async Task<(TusS3CompletedRecord Record, string ETag)?> ReadCompletedAsync(
+        TusS3Keys keys,
+        string fileId,
+        CancellationToken cancellationToken
+    )
+    {
+        var record = await _TryGetAsync(keys.CompletedRecord(fileId), cancellationToken).ConfigureAwait(false);
+
+        return record is null ? null : (TusS3CompletedRecord.FromJson(record.Value.Content), record.Value.ETag);
+    }
+
+    /// <summary>
+    /// Rewrites a completed upload's record, only if storage still holds the version <paramref name="etag"/> names.
+    /// </summary>
+    /// <returns>the ETag of the record as written</returns>
+    /// <exception cref="AmazonS3Exception">Another writer changed or deleted the record first (see <see cref="IsStaleWrite"/>).</exception>
+    public async Task<string> UpdateCompletedRecordAsync(
+        TusS3Keys keys,
+        string fileId,
+        TusS3CompletedRecord record,
+        string etag,
+        CancellationToken cancellationToken
+    )
+    {
+        // Whatever this request remembered is older than the write, whether or not the write succeeds.
+        memo.Remove(_MemoKey(keys, fileId));
+
+        return await _PutAsync(
+                keys.CompletedRecord(fileId),
+                record.ToJson(),
+                PutCondition.Match(etag),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>Writes an empty object at <paramref name="key"/>, replacing any object already there.</summary>
+    public Task PutMarkerAsync(string key, CancellationToken cancellationToken)
+    {
+        return _PutAsync(key, [], PutCondition.None, cancellationToken);
+    }
+
+    /// <summary>Deletes the object at <paramref name="key"/>; one that does not exist is already deleted.</summary>
+    public Task DeleteKeyAsync(string key, CancellationToken cancellationToken)
+    {
+        return s3.DeleteObjectAsync(
+            new DeleteObjectRequest { BucketName = options.Bucket, Key = key },
+            cancellationToken
+        );
     }
 
     /// <summary>
@@ -255,7 +415,7 @@ internal sealed class TusS3StateStore(
             request.IfMatch = condition.ETag;
         }
 
-        TusS3RequestPresets.Apply(request, options.Provider);
+        TusS3RequestPresets.Apply(request, options.Provider, s3.Config?.ServiceURL);
 
         var response = await s3.PutObjectAsync(request, cancellationToken).ConfigureAwait(false);
 

@@ -125,4 +125,33 @@ public sealed class PostgreSqlSequencesFixture
         await using var command = new NpgsqlCommand(sql, connection);
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
+
+    public Type CommandCancelledExceptionType => typeof(PostgresException);
+
+    // The loop runs on the server, so the wait is one command; its timeout fails the test when nothing ever blocks.
+    public async Task WaitUntilBlockedAsync(
+        SequencesUnit waiter,
+        SequencesUnit holder,
+        CancellationToken cancellationToken
+    )
+    {
+        // A DO block takes no parameters, so the process ids, integers, are written into the text.
+        var waiterId = ((NpgsqlConnection)waiter.Connection).ProcessID.ToString(CultureInfo.InvariantCulture);
+        var holderId = ((NpgsqlConnection)holder.Connection).ProcessID.ToString(CultureInfo.InvariantCulture);
+        await using var monitor = new NpgsqlConnection(ConnectionString);
+        await monitor.OpenAsync(cancellationToken);
+        await using var command = new NpgsqlCommand(
+            $"""
+            DO $$
+            BEGIN
+                WHILE NOT ({holderId} = ANY (pg_catalog.pg_blocking_pids({waiterId}))) LOOP
+                    PERFORM pg_catalog.pg_sleep(0.01);
+                END LOOP;
+            END $$;
+            """,
+            monitor
+        );
+        command.CommandTimeout = 30;
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
 }

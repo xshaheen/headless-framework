@@ -230,8 +230,6 @@ public static class SetupSettings
             static name => new SettingsStorageProviderRegistration(name)
         );
 
-        serviceCollection.Configure<SettingsStorageOptions>(options => setup.StorageOptions.CopyTo(options));
-
         foreach (var extension in setup.Extensions)
         {
             extension.AddServices(serviceCollection);
@@ -264,9 +262,10 @@ public static class SetupSettings
         services.AddHeadlessHostIdentity();
 
         // The change announcement's wire name is declared rather than convention-derived, so services sharing a
-        // broker agree on it whatever naming conventions each configures. Inert when the host does not use messaging.
+        // broker agree on it whatever naming conventions each configures. Optional on the default transport: inert
+        // when messaging is absent, and skipped when the default transport carries no Bus.
         services.ConfigureMessaging(static messaging =>
-            messaging.Message<SettingChangedMessage>(SettingChangedMessage.MessageName, "1")
+            messaging.OptionalMessage<SettingChangedMessage>(SettingChangedMessage.MessageName, MessageLanes.Bus, "1")
         );
 
         services.TryAddSingleton<ISettingErrorsDescriptor, DefaultSettingErrorsDescriptor>();
@@ -298,12 +297,12 @@ public static class SetupSettings
         );
 
         services.TryAddSingleton<ISettingValueProviderManager, SettingValueProviderManager>();
-        services.TryAddSingleton<ISettingManager, SettingManager>();
+        services.TryAddSingleton<ISettingManager>(_CreateSettingManager);
 
         // unit.Settings: the enlisted writes, resolved by the unit of work from this container. A second, stateless
         // SettingManager instance, so a host that replaces ISettingManager keeps the framework's enlisted path.
         services.AddUnitOfWork();
-        services.TryAddSingleton<IUnitOfWorkSettings, SettingManager>();
+        services.TryAddSingleton<IUnitOfWorkSettings>(_CreateSettingManager);
 
         // The manager stamps an enlisted write's change announcement with the writing tenant. Same fallback as
         // Permissions, Messaging, and Jobs: an AsyncLocal-backed tenant, replaced by any real tenancy registration.
@@ -313,6 +312,20 @@ public static class SetupSettings
 
         return services;
     }
+
+    private static SettingManager _CreateSettingManager(IServiceProvider sp) =>
+        new(
+            sp.GetRequiredService<ISettingDefinitionManager>(),
+            sp.GetRequiredService<ISettingValueStore>(),
+            sp.GetRequiredService<ISettingValueProviderManager>(),
+            sp.GetRequiredService<ISettingEncryptionService>(),
+            sp.GetRequiredService<ISettingErrorsDescriptor>(),
+            sp.GetRequiredService<IHostIdentityAccessor>(),
+            sp.GetRequiredService<ICurrentTenant>(),
+            OptionalAnnouncementBus.Resolve(sp),
+            sp.GetService<ILogger<SettingManager>>(),
+            sp.GetService<IUserTenantResolver>()
+        );
 
     private sealed record SettingsStorageProviderRegistration(string Provider);
 }

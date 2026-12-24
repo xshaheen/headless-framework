@@ -15,6 +15,8 @@ namespace Tests;
 
 public sealed class AzureBlobStoragePresignedTests : TestBase
 {
+    private static readonly DateTimeOffset _SigningTime = new(2026, 1, 15, 10, 0, 0, TimeSpan.Zero);
+
     private static AzureBlobStorage _CreateStorageWithoutSigningCredentials()
     {
         // An anonymous client (no account key / user delegation key) cannot generate a SAS, so the presigned
@@ -65,7 +67,7 @@ public sealed class AzureBlobStoragePresignedTests : TestBase
     public async Task download_presigned_signs_the_response_header_overrides_into_the_sas()
     {
         // given
-        var sut = _CreateStorageWithAccountKey(new FakeTimeProvider(DateTimeOffset.UtcNow));
+        var sut = _CreateStorageWithAccountKey(new FakeTimeProvider(_SigningTime));
         const string fileName = "تقرير مارس.pdf";
 
         // when
@@ -88,7 +90,7 @@ public sealed class AzureBlobStoragePresignedTests : TestBase
     public async Task download_presigned_url_is_unchanged_when_the_options_are_empty()
     {
         // given
-        var sut = _CreateStorageWithAccountKey(new FakeTimeProvider(DateTimeOffset.UtcNow));
+        var sut = _CreateStorageWithAccountKey(new FakeTimeProvider(_SigningTime));
         var location = new BlobLocation("mycontainer", "report.pdf");
 
         // when
@@ -108,6 +110,31 @@ public sealed class AzureBlobStoragePresignedTests : TestBase
         withEmptyOptions.Should().Be(withoutOptions);
         var keys = System.Web.HttpUtility.ParseQueryString(withoutOptions.Query).AllKeys;
         keys.Should().NotContain(["rscd", "rsct"]);
+    }
+
+    [Fact]
+    public async Task presigned_expiry_matches_the_signed_url_when_the_clock_has_a_fractional_second()
+    {
+        // given
+        var now = new DateTimeOffset(2099, 1, 1, 10, 0, 0, TimeSpan.Zero).AddMilliseconds(999.9);
+        var sut = _CreateStorageWithAccountKey(new FakeTimeProvider(now));
+        var location = new BlobLocation("mycontainer", "report.pdf");
+        var expiry = TimeSpan.FromMinutes(5);
+
+        // when
+        var download = await sut.GetPresignedDownloadUrlWithExpiryAsync(
+            location,
+            expiry,
+            cancellationToken: AbortToken
+        );
+        var upload = await sut.GetPresignedUploadUrlWithExpiryAsync(location, expiry, cancellationToken: AbortToken);
+
+        // then
+        foreach (var presigned in new[] { download, upload })
+        {
+            System.Web.HttpUtility.ParseQueryString(presigned.Url.Query)["se"].Should().Be("2099-01-01T10:05:00Z");
+            presigned.ExpiresAt.Should().Be(new DateTimeOffset(2099, 1, 1, 10, 5, 0, TimeSpan.Zero));
+        }
     }
 
     [Fact]

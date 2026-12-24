@@ -7,136 +7,41 @@ namespace Tests;
 
 public sealed class NumericGenericOverloadsTests
 {
-    // IsPositive tests for generic INumber<T> overloads
-
     [Fact]
-    public void is_positive_uint_with_zero_throws()
+    public void is_positive_generic_numeric_overloads()
     {
-        // given
-        const uint argument = 0u;
+        BigInteger positiveBig = new(12345);
+        BigInteger negativeBig = new(-12345);
+        var positiveHalf = (Half)5.5;
+        var negativeHalf = (Half)(-5.5);
 
-        // when
-        Action action = () => Argument.IsPositive(argument);
+        Argument.IsPositive(positiveBig).Should().Be(positiveBig);
+        Argument.IsPositive(positiveHalf).Should().Be(positiveHalf);
 
-        // then
-        action.Should().ThrowExactly<ArgumentOutOfRangeException>();
+        ((Action)(() => Argument.IsPositive(0u))).Should().ThrowExactly<ArgumentOutOfRangeException>();
+        ((Action)(() => Argument.IsPositive(negativeBig))).Should().ThrowExactly<ArgumentOutOfRangeException>();
+        ((Action)(() => Argument.IsPositive(negativeHalf))).Should().ThrowExactly<ArgumentOutOfRangeException>();
     }
 
     [Fact]
-    public void is_positive_big_integer_with_positive_value_does_not_throw()
+    public void is_negative_generic_numeric_overloads()
     {
-        // given
-        BigInteger value = new(12345);
+        BigInteger negativeBig = new(-12345);
+        BigInteger positiveBig = new(12345);
+        var negativeHalf = (Half)(-5.5);
+        var positiveHalf = (Half)5.5;
 
-        // when & then
-        Argument.IsPositive(value).Should().Be(value);
+        Argument.IsNegative(negativeBig).Should().Be(negativeBig);
+        Argument.IsNegative(negativeHalf).Should().Be(negativeHalf);
+
+        ((Action)(() => Argument.IsNegative(positiveBig))).Should().ThrowExactly<ArgumentOutOfRangeException>();
+        ((Action)(() => Argument.IsNegative(positiveHalf))).Should().ThrowExactly<ArgumentOutOfRangeException>();
     }
 
     [Fact]
-    public void is_positive_big_integer_with_negative_value_throws()
+    public void or_zero_generic_numeric_overloads_accept_zero()
     {
-        // given
-        BigInteger argument = new(-12345);
-
-        // when
-        Action action = () => Argument.IsPositive(argument);
-
-        // then
-        action.Should().ThrowExactly<ArgumentOutOfRangeException>();
-    }
-
-    [Fact]
-    public void is_positive_half_with_positive_value_does_not_throw()
-    {
-        // given
-        var value = (Half)5.5;
-
-        // when & then
-        Argument.IsPositive(value).Should().Be(value);
-    }
-
-    [Fact]
-    public void is_positive_half_with_negative_value_throws()
-    {
-        // given
-        var argument = (Half)(-5.5);
-
-        // when
-        Action action = () => Argument.IsPositive(argument);
-
-        // then
-        action.Should().ThrowExactly<ArgumentOutOfRangeException>();
-    }
-
-    // IsNegative tests for generic INumber<T> overloads
-
-    [Fact]
-    public void is_negative_big_integer_with_negative_value_does_not_throw()
-    {
-        // given
-        BigInteger value = new(-12345);
-
-        // when & then
-        Argument.IsNegative(value).Should().Be(value);
-    }
-
-    [Fact]
-    public void is_negative_big_integer_with_positive_value_throws()
-    {
-        // given
-        BigInteger argument = new(12345);
-
-        // when
-        Action action = () => Argument.IsNegative(argument);
-
-        // then
-        action.Should().ThrowExactly<ArgumentOutOfRangeException>();
-    }
-
-    [Fact]
-    public void is_negative_half_with_negative_value_does_not_throw()
-    {
-        // given
-        var value = (Half)(-5.5);
-
-        // when & then
-        Argument.IsNegative(value).Should().Be(value);
-    }
-
-    [Fact]
-    public void is_negative_half_with_positive_value_throws()
-    {
-        // given
-        var argument = (Half)5.5;
-
-        // when
-        Action action = () => Argument.IsNegative(argument);
-
-        // then
-        action.Should().ThrowExactly<ArgumentOutOfRangeException>();
-    }
-
-    // IsPositiveOrZero tests for generic INumber<T> overloads
-
-    [Fact]
-    public void is_positive_or_zero_half_with_zero_does_not_throw()
-    {
-        // given
-        var value = Half.Zero;
-
-        // when & then
-        Argument.IsPositiveOrZero(value).Should().Be(value);
-    }
-
-    // IsNegativeOrZero tests for generic INumber<T> overloads
-
-    [Fact]
-    public void is_negative_or_zero_half_with_zero_does_not_throw()
-    {
-        // given
-        var value = Half.Zero;
-
-        // when & then
-        Argument.IsNegativeOrZero(value).Should().Be(value);
+        Argument.IsPositiveOrZero(Half.Zero).Should().Be(Half.Zero);
+        Argument.IsNegativeOrZero(Half.Zero).Should().Be(Half.Zero);
     }
 }

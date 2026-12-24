@@ -2,6 +2,7 @@
 
 using Amazon.S3.Model;
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Tus;
 
@@ -14,8 +15,14 @@ namespace Headless.Tus;
 /// client comes from the application's DI registration, and its client-level settings (endpoint, path style,
 /// authentication region, checksum mode) are the application's to set.
 /// </remarks>
+[ConfigurationSchema(SectionPath)]
 public sealed class TusS3StoreOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for TUS S3 store options (<c>Headless:Tus:S3</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Tus:S3";
+
     /// <summary>The minimum size of every part except the last, which S3 and R2 both enforce.</summary>
     internal const int MinPartSize = 5 * 1024 * 1024;
 
@@ -166,35 +173,36 @@ internal static class TusS3RequestPresets
 {
     // Parts and tail segments are buffered in memory before they are sent, so aws-chunked streaming buys nothing and is
     // the mode S3-compatible servers most often reject; a plain Content-Length body works everywhere.
-    public static void Apply(PutObjectRequest request, TusS3Provider provider)
+    public static void Apply(PutObjectRequest request, TusS3Provider provider, string? serviceUrl = null)
     {
         request.UseChunkEncoding = false;
 
-        if (_DisablePayloadSigning(provider) is { } disable)
+        if (_DisablePayloadSigning(provider, serviceUrl) is { } disable)
         {
             request.DisablePayloadSigning = disable;
         }
     }
 
-    /// <inheritdoc cref="Apply(PutObjectRequest, TusS3Provider)"/>
-    public static void Apply(UploadPartRequest request, TusS3Provider provider)
+    /// <inheritdoc cref="Apply(PutObjectRequest, TusS3Provider, string)"/>
+    public static void Apply(UploadPartRequest request, TusS3Provider provider, string? serviceUrl = null)
     {
         request.UseChunkEncoding = false;
 
-        if (_DisablePayloadSigning(provider) is { } disable)
+        if (_DisablePayloadSigning(provider, serviceUrl) is { } disable)
         {
             request.DisablePayloadSigning = disable;
         }
     }
 
-    // R2 accepts unsigned payloads over https and skipping the payload hash saves a pass over every part. A
-    // compatible server may be plain http, where the SDK refuses unsigned payloads, so it stays signed. AWS keeps the
-    // SDK default.
-    private static bool? _DisablePayloadSigning(TusS3Provider provider)
+    internal static bool IsLoopbackHttp(Uri uri) =>
+        string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.Ordinal) && uri.IsLoopback;
+
+    // R2 accepts unsigned payloads over HTTPS. The SDK requires signing for local HTTP emulators.
+    private static bool? _DisablePayloadSigning(TusS3Provider provider, string? serviceUrl)
     {
         return provider switch
         {
-            TusS3Provider.R2 => true,
+            TusS3Provider.R2 => !Uri.TryCreate(serviceUrl, UriKind.Absolute, out var uri) || !IsLoopbackHttp(uri),
             TusS3Provider.S3Compatible => false,
             _ => null,
         };

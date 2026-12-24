@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using Headless.DistributedLocks;
+using Headless.Hosting;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.RequestReply;
 using Headless.Messaging.Retry;
@@ -41,6 +42,10 @@ internal sealed partial class ConsumerRegister(
     // releases the lock, so this is the usual takeover delay; one acquire per interval per subscription is cheap.
     internal static readonly TimeSpan ActiveHostRetryInterval = TimeSpan.FromSeconds(5);
 
+    // Bounds how many subscription groups connect and resolve names in parallel during start or restart, so a host with
+    // many groups starts concurrently without bursting broker connections on high-core machines.
+    private static readonly int _MaxGroupStartupConcurrency = Math.Clamp(Environment.ProcessorCount * 2, 4, 16);
+
     private readonly ConcurrentDictionary<string, SubscriptionHandle> _subscriptionHandles = new(
         StringComparer.Ordinal
     );
@@ -54,11 +59,11 @@ internal sealed partial class ConsumerRegister(
     // advances would never allow, so they run on the back-off clock rather than the registered TimeProvider.
     private readonly TimeProvider _backoffClock = BackoffClock.Resolve(serviceProvider);
 
-    private readonly MessagingTelemetry _telemetry =
-        serviceProvider.GetService<MessagingTelemetry>() ?? MessagingTelemetry.Default;
+    private readonly MessagingTelemetry _telemetry = serviceProvider.GetService<MessagingTelemetry>()
+        ?? MessagingTelemetry.Default;
 
-    private readonly InboxMetricPolicy _inboxMetricPolicy =
-        serviceProvider.GetService<InboxMetricPolicy>() ?? new InboxMetricPolicy(TenantTagName: null);
+    private readonly InboxMetricPolicy _inboxMetricPolicy = serviceProvider.GetService<InboxMetricPolicy>()
+        ?? new InboxMetricPolicy(TenantTagName: null);
 
     private readonly IMessagingCapabilityModel _capabilityModel =
         serviceProvider.GetRequiredService<IMessagingCapabilityModel>();
@@ -71,6 +76,7 @@ internal sealed partial class ConsumerRegister(
     // Resolved on start, beside the other pipeline services; null only in a host built without messaging's setup.
     private IDistributedLock? _lockProvider;
     private SequentialIntakeHolds? _intakeHolds;
+    private IMessageWorkObserver? _workObserver;
 
 #pragma warning disable CA2213 // False positive: the container owns the shared singleton and disposes it with the host.
     private readonly ConsumerRateLimiters? _rateLimiters = serviceProvider.GetService<ConsumerRateLimiters>();
@@ -111,6 +117,11 @@ internal sealed partial class ConsumerRegister(
     // Set when a subscription's replacement failed to start: it has no handle to carry the failure, so the register
     // holds it until the next pass recreates the missing subscription.
     private volatile bool _needsPartialRestart;
+
+    // Counts the restarts in flight that an unhealthy register asked for. A rebuild retires the degraded handles before
+    // their replacements start, so for that window no handle carries the failure; without this the register would read
+    // healthy until each replacement started or failed again.
+    private int _healthRestarts;
     private int _pendingTopologyRefresh;
 
     private MethodMatcherCache _selector = null!;
@@ -125,7 +136,7 @@ internal sealed partial class ConsumerRegister(
 
     public bool IsHealthy()
     {
-        if (_needsFullRestart || _needsPartialRestart)
+        if (_needsFullRestart || _needsPartialRestart || Volatile.Read(ref _healthRestarts) > 0)
         {
             return false;
         }
@@ -172,6 +183,7 @@ internal sealed partial class ConsumerRegister(
         _subscribeInvoker = serviceProvider.GetRequiredService<ISubscribeInvoker>();
         _lockProvider = serviceProvider.GetKeyedService<IDistributedLock>(MessagingKeys.LockProvider);
         _intakeHolds = serviceProvider.GetService<SequentialIntakeHolds>();
+        _workObserver = serviceProvider.GetService<IMessageWorkObserver>();
 
         try
         {
@@ -225,6 +237,7 @@ internal sealed partial class ConsumerRegister(
             }
 
             Interlocked.Exchange(ref _pendingTopologyRefresh, 0);
+            _ShutDownIfHostIsStopping();
             throw;
         }
     }
@@ -241,9 +254,30 @@ internal sealed partial class ConsumerRegister(
             return;
         }
 
-        if (!IsHealthy() || force)
+        var restoringHealth = !IsHealthy();
+
+        if (restoringHealth || force)
         {
-            await _restartGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            // Counted before the gate: the degraded handles still report the failure while this restart waits.
+            if (restoringHealth)
+            {
+                Interlocked.Increment(ref _healthRestarts);
+            }
+
+            try
+            {
+                await _restartGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                if (restoringHealth)
+                {
+                    Interlocked.Decrement(ref _healthRestarts);
+                }
+
+                throw;
+            }
+
             try
             {
                 // Rebuilding single subscriptions needs a running generation to keep. Before one runs, or once a
@@ -261,6 +295,11 @@ internal sealed partial class ConsumerRegister(
             }
             finally
             {
+                if (restoringHealth)
+                {
+                    Interlocked.Decrement(ref _healthRestarts);
+                }
+
                 try
                 {
                     _restartGate.Release();
@@ -536,6 +575,19 @@ internal sealed partial class ConsumerRegister(
         );
     }
 
+    /// <summary>
+    /// Starts the shutdown after a failed start or restart cleaned up, when the host is stopping. The cleanup removes
+    /// the callback that starts it, and a start that the host's stop canceled can clean up before that callback runs.
+    /// A shutdown that already started stays the only one.
+    /// </summary>
+    private void _ShutDownIfHostIsStopping()
+    {
+        if (_hostStoppingToken.IsCancellationRequested)
+        {
+            _OnCancellationRequested();
+        }
+    }
+
     public ValueTask DisposeAsync()
     {
         return new ValueTask(_StartShutdown(_options.ShutdownTimeout));
@@ -580,7 +632,12 @@ internal sealed partial class ConsumerRegister(
     {
         lock (_shutdownLock)
         {
-            Interlocked.Exchange(ref _state, (int)LifecycleState.Disposing);
+            // A later call finds the shutdown running or finished, and must not move Disposed back to Disposing.
+            if (_shutdownTask is null)
+            {
+                Interlocked.Exchange(ref _state, (int)LifecycleState.Disposing);
+            }
+
             _quiesceTask ??= _stoppingCts.CancelAsync();
         }
     }
@@ -883,179 +940,252 @@ internal sealed partial class ConsumerRegister(
     }
 
     /// <summary>
-    /// Starts a client generation for each of <paramref name="subscriptions"/> and returns once each client receives,
-    /// with the establishment hooks that generation raised.
+    /// Starts a client generation for each of <paramref name="subscriptions"/> concurrently and returns once each
+    /// client receives, with the establishment hooks that generation raised.
     /// </summary>
     private async ValueTask<IReadOnlyCollection<Task>> _StartSubscriptionsAsync(
-        IReadOnlyCollection<
-            KeyValuePair<ConsumerSubscriptionKey, IReadOnlyList<ConsumerExecutorDescriptor>>
-        > subscriptions
+        KeyValuePair<ConsumerSubscriptionKey, IReadOnlyList<ConsumerExecutorDescriptor>>[] subscriptions
     )
     {
-        List<Task>? startupTasks = null;
+        if (subscriptions.Length == 0)
+        {
+            return [];
+        }
+
         var establishments = new ConcurrentQueue<Task>();
+        var startupTasks = new ConcurrentQueue<Task>();
 
         // The transports whose broker refused a subscription in this pass: their remaining subscriptions would only wait
         // out the same connect failure, so they are left for the next pass.
-        HashSet<string>? unreachableTransports = null;
+        var unreachableTransports = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
 
-        foreach (var match in subscriptions)
+        if (subscriptions.Length == 1)
         {
-            var subscriptionKey = match.Key;
-            var transportKey = subscriptionKey.TransportName ?? string.Empty;
-            if (unreachableTransports?.Contains(transportKey) == true)
+            await _StartSubscriptionGroupAsync(
+                    subscriptions[0],
+                    unreachableTransports,
+                    establishments,
+                    startupTasks,
+                    _stoppingCts.Token
+                )
+                .ConfigureAwait(false);
+        }
+        else
+        {
+            await Parallel
+                .ForEachAsync(
+                    subscriptions,
+                    new ParallelOptions
+                    {
+                        MaxDegreeOfParallelism = _MaxGroupStartupConcurrency,
+                        CancellationToken = _stoppingCts.Token,
+                    },
+                    (match, ct) =>
+                        _StartSubscriptionGroupAsync(match, unreachableTransports, establishments, startupTasks, ct)
+                )
+                .ConfigureAwait(false);
+        }
+
+        if (!startupTasks.IsEmpty)
+        {
+            await Task.WhenAll(startupTasks).ConfigureAwait(false);
+        }
+
+        return establishments;
+    }
+
+    private async ValueTask _StartSubscriptionGroupAsync(
+        KeyValuePair<ConsumerSubscriptionKey, IReadOnlyList<ConsumerExecutorDescriptor>> match,
+        ConcurrentDictionary<string, byte> unreachableTransports,
+        ConcurrentQueue<Task> establishments,
+        ConcurrentQueue<Task> startupTasks,
+        CancellationToken cancellationToken
+    )
+    {
+        var subscriptionKey = match.Key;
+        var transportKey = subscriptionKey.TransportName ?? string.Empty;
+        if (unreachableTransports.ContainsKey(transportKey))
+        {
+            return;
+        }
+
+        var connectivity = _ConnectivityOf(subscriptionKey);
+        var handleName = _CreateHandleName(subscriptionKey);
+        var everyInstance = subscriptionKey.Kind is ConsumerSubscriptionKind.EveryInstance;
+        var descriptors = match.Value;
+
+        var requestedNames = new string[descriptors.Count];
+        // A sequential consumer orders by the order its deliveries are admitted in, so they must be admitted one
+        // at a time: one client that hands over one delivery at a time. Its concurrency applies after admission,
+        // in the dispatcher, where it bounds how many keys run at once.
+        var sequential = false;
+        // A runtime subscription carries a handler id; no deploy step knows it, so its client creates its topology.
+        var provisionsTopology = false;
+
+        for (var i = 0; i < descriptors.Count; i++)
+        {
+            var descriptor = descriptors[i];
+            requestedNames[i] = descriptor.MessageName;
+
+            if (!everyInstance && descriptor.Sequential)
             {
-                continue;
+                sequential = true;
             }
 
-            var connectivity = _ConnectivityOf(subscriptionKey);
-            var handleName = _CreateHandleName(subscriptionKey);
-            var everyInstance = subscriptionKey.Kind is ConsumerSubscriptionKind.EveryInstance;
-            var descriptors = match.Value;
-
-            // A sequential consumer orders by the order its deliveries are admitted in, so they must be admitted one
-            // at a time: one client that hands over one delivery at a time. Its concurrency applies after admission,
-            // in the dispatcher, where it bounds how many keys run at once.
-            var sequential = !everyInstance && descriptors.Any(static d => d.Sequential);
-            var limit = sequential ? (byte)1 : _selector.GetSubscriptionConcurrentLimit(subscriptionKey);
-
-            // Across hosts, one at a time must take the subscription in, or each would order only its share.
-            var intake = _ResolveSequentialIntake(subscriptionKey, descriptors);
-            var singleActiveConsumer = intake is SequentialIntake.BrokerSingleActiveConsumer;
-            if (intake is SequentialIntake.Unguarded && _unguardedSequentialLogged.TryAdd(handleName, 0))
+            if (descriptor.HandlerId is not null)
             {
-                _logger.LogSequentialIntakeUnguarded(handleName);
+                provisionsTopology = true;
             }
+        }
 
-            // A runtime subscription carries a handler id; no deploy step knows it, so its client creates its topology.
-            var provisionsTopology = descriptors.Any(static d => d.HandlerId is not null);
+        var limit = sequential ? (byte)1 : _selector.GetSubscriptionConcurrentLimit(subscriptionKey);
 
-            ICollection<string> messageNames;
-            try
-            {
-                await using var client = await _CreateConsumerClientAsync(
+        // Across hosts, one at a time must take the subscription in, or each would order only its share.
+        var intake = _ResolveSequentialIntake(subscriptionKey, descriptors);
+        var singleActiveConsumer = intake is SequentialIntake.BrokerSingleActiveConsumer;
+        if (intake is SequentialIntake.Unguarded && _unguardedSequentialLogged.TryAdd(handleName, 0))
+        {
+            _logger.LogSequentialIntakeUnguarded(handleName);
+        }
+
+        if (intake is SequentialIntake.DistributedLock)
+        {
+            var lockedHandle = await _RegisterSubscriptionHandleAsync(
+                    subscriptionKey,
+                    handleName,
+                    everyInstance,
+                    descriptors,
+                    connectivity
+                )
+                .ConfigureAwait(false);
+
+            var lockedStartupReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var lockedGroupToken = lockedHandle.Cts.Token;
+            var lockedTask = Task.Run(
+                () =>
+                    _ListenWhileHoldingLockAsync(
                         subscriptionKey,
+                        lockedHandle,
                         limit,
                         provisionsTopology,
-                        singleActiveConsumer,
-                        _stoppingCts.Token
-                    )
-                    .ConfigureAwait(false);
-                // The probe belongs to no handle, and its failures surface as exceptions here, so its events log and
-                // report connectivity without touching any subscription's health.
-                client.AttachCallbacks(
-                    onMessage: null,
-                    onLog: log => _WriteLog(log, handle: null, client: null, connectivity)
-                );
-                messageNames = await client
-                    .FetchMessageNamesAsync(match.Value.Select(x => x.MessageName), _stoppingCts.Token)
-                    .ConfigureAwait(false);
-            }
-            catch (BrokerConnectionException e)
+                        requestedNames,
+                        lockedStartupReady,
+                        lockedGroupToken
+                    ),
+                CancellationToken.None
+            );
+
+            lockedHandle.ConsumerTasks.Add(lockedTask);
+            startupTasks.Enqueue(lockedStartupReady.Task);
+            return;
+        }
+
+        IConsumerClient? firstClient = null;
+        ICollection<string> messageNames;
+        try
+        {
+            firstClient = await _CreateConsumerClientAsync(
+                    subscriptionKey,
+                    limit,
+                    provisionsTopology,
+                    singleActiveConsumer,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            // Before the handle exists, failures surface here, so events log and report connectivity without touching
+            // any subscription's health. Once the handle is registered below, _RegisterMessageProcessor replaces these.
+            firstClient.AttachCallbacks(onMessage: null, onLog: log =>
+                _WriteLog(log, handle: null, client: null, connectivity)
+            );
+            messageNames = await firstClient
+                .FetchMessageNamesAsync(requestedNames, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (BrokerConnectionException e)
+        {
+            if (firstClient is not null)
             {
-                connectivity.ReportBrokerFailure();
-                _logger.FailedToConnectToBroker(e);
-
-                if (_transports is not { Named.Count: > 0 })
-                {
-                    // This and every later subscription in the pass get no handle, so no handle can carry the failure.
-                    _needsFullRestart = true;
-                    return establishments;
-                }
-
-                // With several brokers, one that is down must not stop the others: the subscriptions of this transport
-                // stay missing, and the next pass recreates exactly those, leaving the running ones alone.
-                _needsPartialRestart = true;
-                (unreachableTransports ??= [with(StringComparer.Ordinal)]).Add(transportKey);
-                continue;
+                await firstClient.DisposeAsync().ConfigureAwait(false);
             }
 
-            var groupCts = CancellationTokenSource.CreateLinkedTokenSource(_stoppingCts.Token);
-            var handle = new SubscriptionHandle
+            connectivity.ReportBrokerFailure();
+            _logger.FailedToConnectToBroker(e);
+
+            if (_transports is not { Named.Count: > 0 })
             {
-                Logger = _logger,
-                Cts = groupCts,
-                SubscriptionName = handleName,
-                Shape = _GetGroupShape(subscriptionKey, descriptors),
-                Connectivity = connectivity,
-                CircuitKeys = everyInstance
-                    ? []
-                    : match.Value.Select(CircuitBreakerKeys.For).ToFrozenSet(StringComparer.Ordinal),
-            };
-
-            _subscriptionHandles[handleName] = handle;
-
-            if (_circuitBreakerStateManager is not null)
-            {
-                foreach (var circuitKey in handle.CircuitKeys)
-                {
-                    // Re-registering on restart replaces the previous generation's callbacks; they resolve the handles
-                    // at call time, so they always reach the current clients.
-                    _circuitBreakerStateManager.RegisterConsumerCallbacks(
-                        circuitKey,
-                        onPause: epoch => _ApplyCircuitIntentAsync(circuitKey, pause: true, epoch),
-                        onResume: epoch => _ApplyCircuitIntentAsync(circuitKey, pause: false, epoch)
-                    );
-
-                    // Normalize HalfOpen → Open: the aborted probe is invalid on rebuilt transport clients.
-                    // This is a no-op during initial startup (no circuits are in HalfOpen then).
-                    await _circuitBreakerStateManager.AbortHalfOpenProbeAsync(circuitKey).ConfigureAwait(false);
-
-                    // If the circuit is Open (or was just re-normalized from HalfOpen),
-                    // pre-pause the new handle so newly created clients get paused via AddClientAsync.
-                    if (_circuitBreakerStateManager.TryGetOpenEpoch(circuitKey, out var openEpoch))
-                    {
-                        await _PauseSubscriptionAsync(handle, openEpoch).ConfigureAwait(false);
-                    }
-                }
+                // This and every later subscription in the pass get no handle, so no handle can carry the failure.
+                _needsFullRestart = true;
+                unreachableTransports.TryAdd(transportKey, 0);
+                return;
             }
+
+            // With several brokers, one that is down must not stop the others: the subscriptions of this transport
+            // stay missing, and the next pass recreates exactly those, leaving the running ones alone.
+            _needsPartialRestart = true;
+            unreachableTransports.TryAdd(transportKey, 0);
+            return;
+        }
+        // A group that creates its own topology has no deploy step to wait for, so its failure reaches the caller.
+        catch (ResourceProvisioningException e) when (!provisionsTopology)
+        {
+            if (firstClient is not null)
+            {
+                await firstClient.DisposeAsync().ConfigureAwait(false);
+            }
+
+            // The broker answered, so only this subscription's objects are missing: it stays without a handle, the
+            // others start, and the next transport check recreates it once the deployment provisions them.
+            _needsPartialRestart = true;
+            _logger.LogConsumerTopologyMissing(e, handleName);
+            return;
+        }
+        catch
+        {
+            if (firstClient is not null)
+            {
+                await firstClient.DisposeAsync().ConfigureAwait(false);
+            }
+
+            throw;
+        }
+
+        var firstClientOwned = false;
+        try
+        {
+            var handle = await _RegisterSubscriptionHandleAsync(
+                    subscriptionKey,
+                    handleName,
+                    everyInstance,
+                    descriptors,
+                    connectivity
+                )
+                .ConfigureAwait(false);
 
             // An every-instance subscription belongs to this process, so a second client would open a second
             // subscription and deliver every message twice here; its concurrency still applies inside the one client.
             // A second client on a sequential subscription would compete for its deliveries and admit them out of order.
             var clientCount = everyInstance || sequential ? 1 : _options.ConsumerThreadCount;
 
-            if (intake is SequentialIntake.DistributedLock)
-            {
-                var startupReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                var task = Task
-                    .Factory.StartNew(
-                        () =>
-                            _ListenWhileHoldingLockAsync(
-                                subscriptionKey,
-                                handle,
-                                limit,
-                                provisionsTopology,
-                                messageNames,
-                                startupReady,
-                                groupCts.Token
-                            ),
-                        CancellationToken.None,
-                        TaskCreationOptions.LongRunning,
-                        TaskScheduler.Default
-                    )
-                    .Unwrap();
-
-                handle.ConsumerTasks.Add(task);
-                startupTasks ??= [];
-                startupTasks.Add(startupReady.Task);
-                continue;
-            }
-
             // Read once: the handle disposes its token source after cancelling it, and a disposed source refuses .Token.
-            var groupToken = groupCts.Token;
+            var groupToken = handle.Cts.Token;
 
             for (var i = 0; i < clientCount; i++)
             {
                 var startupReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                var task = Task
-                    .Factory.StartNew(
-                        async () =>
+                var precreatedClient = i == 0 ? firstClient : null;
+                if (precreatedClient is not null)
+                {
+                    firstClientOwned = true;
+                }
+
+                var task = Task.Run(
+                    async () =>
+                    {
+                        try
                         {
-                            try
-                            {
-                                var failureMark = connectivity.FailureMark;
-                                var innerClient = await _CreateConsumerClientAsync(
+                            var failureMark = connectivity.FailureMark;
+                            var innerClient = precreatedClient
+                                ?? await _CreateConsumerClientAsync(
                                         subscriptionKey,
                                         limit,
                                         provisionsTopology,
@@ -1064,83 +1194,134 @@ internal sealed partial class ConsumerRegister(
                                     )
                                     .ConfigureAwait(false);
 
-                                await handle.AddClientAsync(innerClient).ConfigureAwait(false);
+                            await handle.AddClientAsync(innerClient).ConfigureAwait(false);
 
-                                _RegisterMessageProcessor(innerClient, subscriptionKey, handle, groupToken);
+                            _RegisterMessageProcessor(innerClient, subscriptionKey, handle, groupToken);
 
-                                Action? onReady = null;
-                                if (everyInstance)
-                                {
-                                    onReady = () =>
-                                        establishments.Enqueue(
-                                            _RaiseSubscriptionEstablished(handleName, descriptors, groupToken)
-                                        );
-
-                                    // A transport that recovers the subscription on its own reports it here, so the
-                                    // consumer learns about a gap the core never saw.
-                                    innerClient.AttachReestablishedCallback(_ =>
+                            Action? onReady = null;
+                            if (everyInstance)
+                            {
+                                onReady = () =>
+                                    establishments.Enqueue(
                                         _RaiseSubscriptionEstablished(handleName, descriptors, groupToken)
                                     );
-                                }
 
-                                await innerClient.SubscribeAsync(messageNames, groupToken).ConfigureAwait(false);
-                                await _AwaitConsumerReadyThenListenAsync(
-                                        innerClient,
-                                        startupReady,
-                                        onReady,
-                                        connectivity,
-                                        failureMark,
-                                        groupToken
-                                    )
-                                    .ConfigureAwait(false);
+                                // A transport that recovers the subscription on its own reports it here, so the
+                                // consumer learns about a gap the core never saw.
+                                innerClient.AttachReestablishedCallback(_ =>
+                                    _RaiseSubscriptionEstablished(handleName, descriptors, groupToken)
+                                );
+                            }
 
-                                // A client listens until its subscription stops, so one that returned while the
-                                // subscription runs consumes nothing more: report it, and the next transport check
-                                // rebuilds the subscription.
-                                if (!groupToken.IsCancellationRequested)
-                                {
-                                    handle.MarkClientLoopFailed();
-                                    _logger.LogConsumerClientStoppedListening(handleName);
-                                }
-                            }
-                            // Only the subscription's own cancellation is a stop; a client's internal cancellation that
-                            // ends its loop is a failure, handled below.
-                            catch (OperationCanceledException) when (groupToken.IsCancellationRequested)
+                            await innerClient.SubscribeAsync(messageNames, groupToken).ConfigureAwait(false);
+                            await _AwaitConsumerReadyThenListenAsync(
+                                    innerClient,
+                                    startupReady,
+                                    onReady,
+                                    connectivity,
+                                    failureMark,
+                                    groupToken
+                                )
+                                .ConfigureAwait(false);
+
+                            // A client listens until its subscription stops, so one that returned while the
+                            // subscription runs consumes nothing more: report it, and the next transport check
+                            // rebuilds the subscription.
+                            if (!groupToken.IsCancellationRequested)
                             {
-                                startupReady.TrySetCanceled(groupToken);
-                            }
-                            catch (BrokerConnectionException e)
-                            {
-                                startupReady.TrySetException(e);
                                 handle.MarkClientLoopFailed();
-                                connectivity.ReportBrokerFailure();
-                                _logger.FailedToConnectToBroker(e);
+                                _logger.LogConsumerClientStoppedListening(handleName);
                             }
-                            catch (Exception e)
-                            {
-                                startupReady.TrySetException(e);
-                                handle.MarkClientLoopFailed();
-                                _logger.ConsumerProcessingLoopFailed(e);
-                            }
-                        },
-                        CancellationToken.None,
-                        TaskCreationOptions.LongRunning,
-                        TaskScheduler.Default
-                    )
-                    .Unwrap();
+                        }
+                        // Only the subscription's own cancellation is a stop; a client's internal cancellation that
+                        // ends its loop is a failure, handled below.
+                        catch (OperationCanceledException) when (groupToken.IsCancellationRequested)
+                        {
+                            startupReady.TrySetCanceled(groupToken);
+                        }
+                        catch (BrokerConnectionException e)
+                        {
+                            startupReady.TrySetException(e);
+                            handle.MarkClientLoopFailed();
+                            connectivity.ReportBrokerFailure();
+                            _logger.FailedToConnectToBroker(e);
+                        }
+                        catch (ResourceProvisioningException e) when (!provisionsTopology)
+                        {
+                            _OnTopologyMissing(handle, startupReady, e);
+                        }
+                        catch (Exception e)
+                        {
+                            startupReady.TrySetException(e);
+                            handle.MarkClientLoopFailed();
+                            _logger.ConsumerProcessingLoopFailed(e);
+                        }
+                    },
+                    CancellationToken.None
+                );
 
                 handle.ConsumerTasks.Add(task);
-                startupTasks ??= [];
-                startupTasks.Add(startupReady.Task);
+                startupTasks.Enqueue(startupReady.Task);
+            }
+        }
+        finally
+        {
+            if (!firstClientOwned)
+            {
+                await firstClient.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async ValueTask<SubscriptionHandle> _RegisterSubscriptionHandleAsync(
+        ConsumerSubscriptionKey subscriptionKey,
+        string handleName,
+        bool everyInstance,
+        IReadOnlyList<ConsumerExecutorDescriptor> descriptors,
+        TransportConnectivity connectivity
+    )
+    {
+        var groupCts = CancellationTokenSource.CreateLinkedTokenSource(_stoppingCts.Token);
+        var handle = new SubscriptionHandle
+        {
+            Logger = _logger,
+            Cts = groupCts,
+            SubscriptionName = handleName,
+            Shape = _GetGroupShape(subscriptionKey, descriptors),
+            Connectivity = connectivity,
+            CircuitKeys = everyInstance
+                ? []
+                : descriptors.Select(CircuitBreakerKeys.For).ToFrozenSet(StringComparer.Ordinal),
+        };
+
+        _subscriptionHandles[handleName] = handle;
+
+        if (_circuitBreakerStateManager is not null)
+        {
+            foreach (var circuitKey in handle.CircuitKeys)
+            {
+                // Re-registering on restart replaces the previous generation's callbacks; they resolve the handles
+                // at call time, so they always reach the current clients.
+                _circuitBreakerStateManager.RegisterConsumerCallbacks(
+                    circuitKey,
+                    onPause: epoch => _ApplyCircuitIntentAsync(circuitKey, pause: true, epoch),
+                    onResume: epoch => _ApplyCircuitIntentAsync(circuitKey, pause: false, epoch)
+                );
+
+                // Normalize HalfOpen → Open: the aborted probe is invalid on rebuilt transport clients.
+                // This is a no-op during initial startup (no circuits are in HalfOpen then).
+                await _circuitBreakerStateManager.AbortHalfOpenProbeAsync(circuitKey).ConfigureAwait(false);
+
+                // If the circuit is Open (or was just re-normalized from HalfOpen),
+                // pre-pause the new handle so newly created clients get paused via AddClientAsync.
+                if (_circuitBreakerStateManager.TryGetOpenEpoch(circuitKey, out var openEpoch))
+                {
+                    await _PauseSubscriptionAsync(handle, openEpoch).ConfigureAwait(false);
+                }
             }
         }
 
-        if (startupTasks is { Count: > 0 })
-        {
-            await Task.WhenAll(startupTasks).ConfigureAwait(false);
-        }
-
-        return establishments;
+        return handle;
     }
 
     private SequentialIntake _ResolveSequentialIntake(
@@ -1256,12 +1437,34 @@ internal sealed partial class ConsumerRegister(
             _ConnectivityOf(handle).ReportBrokerFailure();
             _logger.FailedToConnectToBroker(e);
         }
+        catch (ResourceProvisioningException e) when (!provisionsTopology)
+        {
+            _OnTopologyMissing(handle, startupReady, e);
+        }
         catch (Exception e)
         {
             startupReady.TrySetException(e);
             handle.MarkClientLoopFailed();
             _logger.ConsumerProcessingLoopFailed(e);
         }
+    }
+
+    /// <summary>
+    /// A client that found its broker objects missing leaves its subscription degraded instead of failing the start: the
+    /// deployment's <c>resources provision</c> creates them while the host runs unready, and the transport check rebuilds
+    /// the subscription once they exist. Marked before the start is released, so a started host already reports it. A
+    /// group that creates its own topology (a runtime subscription) never takes this path: no deploy step would create
+    /// what it is missing, so its failure reaches the caller as any other start failure does.
+    /// </summary>
+    private void _OnTopologyMissing(
+        SubscriptionHandle handle,
+        TaskCompletionSource startupReady,
+        ResourceProvisioningException exception
+    )
+    {
+        handle.MarkClientLoopFailed();
+        _logger.LogConsumerTopologyMissing(exception, handle.SubscriptionName);
+        startupReady.TrySetResult();
     }
 
     private async Task<IDistributedLease?> _TryAcquireActiveHostAsync(
@@ -1328,7 +1531,11 @@ internal sealed partial class ConsumerRegister(
             // Admitted deliveries run on the host's token, so losing the lease stops intake but not their handlers.
             _RegisterMessageProcessor(client, subscriptionKey, handle, stoppingToken);
 
-            await client.SubscribeAsync(messageNames, listening.Token).ConfigureAwait(false);
+            var resolvedMessageNames = await client
+                .FetchMessageNamesAsync(messageNames, listening.Token)
+                .ConfigureAwait(false);
+
+            await client.SubscribeAsync(resolvedMessageNames, listening.Token).ConfigureAwait(false);
             await _AwaitConsumerReadyThenListenAsync(
                     client,
                     startupReady,
@@ -1541,6 +1748,7 @@ internal sealed partial class ConsumerRegister(
             _needsFullRestart = true;
             Interlocked.CompareExchange(ref _state, (int)LifecycleState.NotStarted, (int)LifecycleState.Starting);
             Interlocked.Exchange(ref _pendingTopologyRefresh, 0);
+            _ShutDownIfHostIsStopping();
             throw;
         }
 
@@ -2297,4 +2505,16 @@ internal static partial class ConsumerRegisterLog
         Message = "A consumer client of subscription '{SubscriptionName}' stopped listening before its subscription was stopped; the subscription consumes nothing on it until it is rebuilt."
     )]
     internal static partial void LogConsumerClientStoppedListening(this ILogger logger, string subscriptionName);
+
+    [LoggerMessage(
+        EventId = 4147,
+        EventName = "ConsumerTopologyMissing",
+        Level = LogLevel.Error,
+        Message = "Subscription '{SubscriptionName}' consumes nothing: the broker objects it reads are not provisioned. The transport check retries it every 30 seconds until the deployment provisions them."
+    )]
+    internal static partial void LogConsumerTopologyMissing(
+        this ILogger logger,
+        ResourceProvisioningException exception,
+        string subscriptionName
+    );
 }

@@ -47,7 +47,7 @@ public sealed class UnitOfWorkSequencesFeatureTests : TestBase
         // then
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*ISequenceGenerator*");
         _AssertStoreUntouched(context);
-        unit.DidNotReceive().PreventRetry();
+        unit.DidNotReceive().PreventRetry(Arg.Any<string>());
     }
 
     [Fact]
@@ -81,7 +81,7 @@ public sealed class UnitOfWorkSequencesFeatureTests : TestBase
         // then
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage($"*{state}*");
         _AssertStoreUntouched(context);
-        unit.DidNotReceive().PreventRetry();
+        unit.DidNotReceive().PreventRetry(Arg.Any<string>());
     }
 
     [Fact]
@@ -99,7 +99,7 @@ public sealed class UnitOfWorkSequencesFeatureTests : TestBase
         // then
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*relational resource*");
         _AssertStoreUntouched(context);
-        unit.DidNotReceive().PreventRetry();
+        unit.DidNotReceive().PreventRetry(Arg.Any<string>());
     }
 
     [Fact]
@@ -116,7 +116,7 @@ public sealed class UnitOfWorkSequencesFeatureTests : TestBase
         // then
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*already completed*");
         _AssertStoreUntouched(context);
-        unit.DidNotReceive().PreventRetry();
+        unit.DidNotReceive().PreventRetry(Arg.Any<string>());
     }
 
     [Fact]
@@ -149,7 +149,7 @@ public sealed class UnitOfWorkSequencesFeatureTests : TestBase
 
         // then
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("different database");
-        unit.DidNotReceive().PreventRetry();
+        unit.DidNotReceive().PreventRetry(Arg.Any<string>());
         await context
             .Store.DidNotReceiveWithAnyArgs()
             .IncrementEnlistedAsync(default!, default, default, default, AbortToken);
@@ -169,7 +169,7 @@ public sealed class UnitOfWorkSequencesFeatureTests : TestBase
         Received.InOrder(() =>
         {
             context.Store.ValidateEnlistment(unit);
-            unit.PreventRetry();
+            unit.PreventRetry(Arg.Any<string>());
             _ = context.Store.IncrementEnlistedAsync(
                 unit,
                 Arg.Any<SequenceKey>(),
@@ -191,7 +191,7 @@ public sealed class UnitOfWorkSequencesFeatureTests : TestBase
         await context.Feature.NextAsync(unit, "invoice", cancellationToken: AbortToken);
 
         // then
-        unit.DidNotReceive().PreventRetry();
+        unit.DidNotReceive().PreventRetry(Arg.Any<string>());
         context.Store.Received(1).ValidateEnlistment(unit);
     }
 

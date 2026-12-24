@@ -18,6 +18,9 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
     where TTimeJob : TimeJobEntity<TTimeJob>, new()
     where TCronJob : CronJobEntity, new()
 {
+    private const string _ReplayPreventedReason =
+        "A job scheduled through unit.Jobs joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (BeginAsync or RunAsync) to keep the save replayable.";
+
     // Captured unit of work + live relational resource for one coordinated enqueue.
     private readonly record struct CoordinatedJobContext(
         IUnitOfWork UnitOfWork,
@@ -82,7 +85,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
         // the events a replayed block would need to re-dispatch.
         if (!context.Relational.IsOwned)
         {
-            context.UnitOfWork.PreventRetry();
+            context.UnitOfWork.PreventRetry(_ReplayPreventedReason);
         }
     }
 
@@ -170,10 +173,14 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
         CoordinatedJobContext context,
         JobsPostCommitSignal signal,
         JobChangeKind kind,
-        Guid[] ids
+        Guid[] ids,
+        Guid? workflowInstanceId = null
     )
     {
-        _SignalOnCommit(context.UnitOfWork, new ChangeMarkerRestampSignal(context.Writer, kind, ids, signal));
+        _SignalOnCommit(
+            context.UnitOfWork,
+            new ChangeMarkerRestampSignal(context.Writer, kind, ids, signal, workflowInstanceId)
+        );
     }
 
     // A coordinated time-job write inserts each entity with its whole chain, so every node of the tree is re-stamped.
@@ -202,7 +209,8 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
         ICoordinatedJobWriter<TTimeJob, TCronJob> Writer,
         JobChangeKind Kind,
         Guid[] Ids,
-        JobsPostCommitSignal Inner
+        JobsPostCommitSignal Inner,
+        Guid? WorkflowInstanceId = null
     ) : JobsPostCommitSignal(Inner.JobScope)
     {
         public override async Task RunAsync(DateTimeOffset now, CancellationToken cancellationToken)
@@ -212,6 +220,12 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
             try
             {
                 await Writer.RestampChangesAsync(Kind, Ids, cancellationToken).ConfigureAwait(false);
+                if (WorkflowInstanceId is { } workflowId)
+                {
+                    await Writer
+                        .RestampWorkflowInstanceChangeAsync(workflowId, cancellationToken)
+                        .ConfigureAwait(false);
+                }
             }
             catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {

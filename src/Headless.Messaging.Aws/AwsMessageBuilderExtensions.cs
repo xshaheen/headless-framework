@@ -104,9 +104,8 @@ internal sealed class AwsMessageConfig<TMessage>(Func<TMessage, string?>? messag
             ? []
             :
             [
-                new ProviderHeaderContribution(
-                    AwsMessagingHeaders.MessageGroupId,
-                    message => _ValidateMessageGroupId(messageGroupIdSelector((TMessage)message))
+                new ProviderHeaderContribution(AwsMessagingHeaders.MessageGroupId, message =>
+                    _ValidateMessageGroupId(messageGroupIdSelector((TMessage)message))
                 ),
             ];
 

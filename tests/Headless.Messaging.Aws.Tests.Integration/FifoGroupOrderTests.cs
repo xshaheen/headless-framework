@@ -30,7 +30,9 @@ public sealed class FifoGroupOrderTests(LocalStackTestFixture fixture) : TestBas
             4,
             options,
             NullLogger<AmazonSqsConsumerClient>.Instance,
-            MessageLane.Queue
+            MessageLane.Queue,
+            // The test owns its queue, so the client creates it in place of 'resources provision'.
+            provisionsTopology: true
         );
         var queueUrls = await consumer.FetchMessageNamesAsync([destination], AbortToken);
         await consumer.SubscribeAsync(queueUrls, AbortToken);
@@ -94,7 +96,7 @@ public sealed class FifoGroupOrderTests(LocalStackTestFixture fixture) : TestBas
         return Options.Create(
             new AmazonSqsMessagingOptions
             {
-                Region = Amazon.RegionEndpoint.USEast1,
+                Region = "us-east-1",
                 SnsServiceUrl = fixture.ConnectionString,
                 SqsServiceUrl = fixture.ConnectionString,
                 Credentials = new BasicAWSCredentials("test", "test"),

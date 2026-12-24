@@ -55,74 +55,41 @@ public sealed class ValueConverterTests : TestBase
     }
 
     [Theory]
-    [InlineData(null)]
     [InlineData("")]
+    [InlineData("   ")]
     [InlineData("{}")]
-    public void should_read_empty_locale_storage_as_null(string? storedValue)
+    public void should_read_empty_localized_text_storage_as_empty(string storedValue)
     {
-        var fromProvider = new LocalesValueConverter().ConvertFromProviderExpression.Compile();
+        var fromProvider = new LocalizedTextValueConverter().ConvertFromProviderExpression.Compile();
 
-        fromProvider(storedValue).Should().BeNull();
+        fromProvider(storedValue).Should().BeSameAs(LocalizedText.Empty);
     }
 
     [Fact]
-    public void should_round_trip_nested_locales()
+    public void should_round_trip_localized_text()
     {
-        Locales locales = new()
-        {
-            ["en"] = new Dictionary<string, string>(StringComparer.Ordinal) { ["name"] = "Book" },
-            ["ar"] = new Dictionary<string, string>(StringComparer.Ordinal) { ["name"] = "كتاب" },
-        };
+        var text = LocalizedText.Create(("en", "Book"), ("ar", "كتاب"));
 
-        var result = _RoundTrip(new LocalesValueConverter(), locales);
+        var result = _RoundTrip(new LocalizedTextValueConverter(), text);
 
-        result.Should().BeEquivalentTo(locales);
+        result.Equals(text).Should().BeTrue();
     }
 
     [Fact]
-    public void locale_comparer_should_use_deep_order_independent_equality_and_snapshot_the_outer_dictionary()
+    public void localized_text_comparer_should_compare_by_value_and_snapshot_by_identity()
     {
-        var comparer = new LocalesValueComparer();
-        Locales first = new()
-        {
-            ["en"] = new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["name"] = "Book",
-                ["description"] = "Description",
-            },
-        };
-        Locales same = new()
-        {
-            ["en"] = new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["description"] = "Description",
-                ["name"] = "Book",
-            },
-        };
+        var comparer = new LocalizedTextValueComparer();
+        var first = LocalizedText.Create(("en", "Book"), ("ar", "كتاب"));
+        var same = LocalizedText.Create(("AR", "كتاب"), ("EN", "Book"));
+        var changed = first.With("en", "Novel");
         var equals = comparer.EqualsExpression.Compile();
+        var hash = comparer.HashCodeExpression.Compile();
         var snapshot = comparer.SnapshotExpression.Compile()(first);
 
         equals(first, same).Should().BeTrue();
-        equals(first, null).Should().BeFalse();
-        snapshot.Should().NotBeSameAs(first);
-        snapshot!["fr"] = new Dictionary<string, string>(StringComparer.Ordinal) { ["name"] = "Livre" };
-        first.Should().NotContainKey("fr");
-    }
-
-    [Fact]
-    public void locale_comparer_should_snapshot_inner_dictionaries_so_in_place_edits_are_detected()
-    {
-        var comparer = new LocalesValueComparer();
-        Locales current = new()
-        {
-            ["en"] = new Dictionary<string, string>(StringComparer.Ordinal) { ["name"] = "Book" },
-        };
-        var snapshot = comparer.SnapshotExpression.Compile()(current);
-
-        current["en"]["name"] = "Novel";
-
-        snapshot!["en"]["name"].Should().Be("Book");
-        comparer.EqualsExpression.Compile()(current, snapshot).Should().BeFalse();
+        hash(first).Should().Be(hash(same));
+        equals(first, changed).Should().BeFalse();
+        snapshot.Should().BeSameAs(first);
     }
 
     [Fact]

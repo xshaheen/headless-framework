@@ -10,6 +10,11 @@ namespace Headless.Coordination;
 [PublicAPI]
 public sealed class CoordinationOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for shared coordination options (<c>Headless:Coordination</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Coordination";
+
     /// <summary>Default store key prefix applied to all coordination entries.</summary>
     public const string DefaultKeyPrefix = "coordination:";
 
@@ -52,6 +57,12 @@ public sealed class CoordinationOptions
     /// such as datacenter or version information.
     /// </summary>
     public Dictionary<string, string> Metadata { get; } = [with(StringComparer.Ordinal)];
+
+    /// <summary>
+    /// Gets named service endpoints written to the node descriptor during <see cref="INodeMembership.RegisterAsync"/>,
+    /// keyed by endpoint name (for example, <c>headless.dashboard</c>).
+    /// </summary>
+    public Dictionary<string, string> Endpoints { get; } = [with(StringComparer.Ordinal)];
 
     /// <summary>
     /// Gets or sets how often the heartbeat background service calls <see cref="INodeMembership.HeartbeatAsync"/>.
@@ -101,7 +112,8 @@ public sealed class CoordinationOptions
 
     /// <summary>
     /// Gets or sets the action taken when the local process detects that its own membership identity is lost,
-    /// such as when another node supersedes the incarnation or the store evicts the heartbeat.
+    /// such as when another node supersedes the incarnation, the store evicts the heartbeat, or the store stays
+    /// unreachable until the process fences itself.
     /// </summary>
     public MembershipLostBehavior MembershipLostBehavior { get; set; } = MembershipLostBehavior.StopApplication;
 }

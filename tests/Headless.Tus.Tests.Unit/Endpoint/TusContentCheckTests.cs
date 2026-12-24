@@ -659,10 +659,8 @@ public sealed class TusContentCheckTests : TestBase
         var png = _Png();
 
         // when
-        using var response = await host.CreateAsync(
-            png.Length,
-            _Metadata("cat.png", "image/png"),
-            configure: request => request.Content = _Body(png)
+        using var response = await host.CreateAsync(png.Length, _Metadata("cat.png", "image/png"), configure: request =>
+            request.Content = _Body(png)
         );
 
         // then

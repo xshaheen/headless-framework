@@ -3,7 +3,6 @@
 using System.Data;
 using Headless.Fencing;
 using Headless.Sql;
-using Headless.Sql.PostgreSql;
 using Microsoft.EntityFrameworkCore;
 
 namespace Headless.Jobs.Infrastructure;
@@ -43,6 +42,7 @@ internal static class JobsSubtreeLeaseWalk
         TimeSpan leaseDuration,
         int maxChainDepth,
         Func<Task>? onBeforeFirstLease = null,
+        DateTimeOffset? sqliteStoreNow = null,
         CancellationToken cancellationToken = default
     )
         where TTimeJob : TimeJobEntity<TTimeJob>, new()
@@ -73,13 +73,23 @@ internal static class JobsSubtreeLeaseWalk
                 .ToDictionary(g => g.Key, g => g.Select(x => x.NodeId).Distinct().ToArray());
             var parentIds = rootsByParent.Select(g => g.Key).ToArray();
 
-            var children = await jobs.AsNoTracking()
+            var childrenQuery = jobs.AsNoTracking()
                 .Where(x =>
                     x.ParentId != null
                     && ((IEnumerable<Guid>)parentIds).Contains(x.ParentId.Value)
                     && x.Status == JobStatus.Idle
                     && x.ExecutionTime == null
-                )
+                    && x.Function != JobContract.WorkflowWaitFunction
+                );
+
+            // Claiming a due workflow wait root runs only the timeout handler; never pre-lease its Catch or
+            // OnSuccess descendants under the timeout worker's lease.
+            if (depth == 1)
+            {
+                childrenQuery = childrenQuery.Where(x => x.Parent!.Function != JobContract.WorkflowWaitFunction);
+            }
+
+            var children = await childrenQuery
                 .Select(x => new { x.Id, x.ParentId })
                 .ToArrayAsync(cancellationToken)
                 .ConfigureAwait(false);
@@ -129,8 +139,13 @@ internal static class JobsSubtreeLeaseWalk
                 var condition =
                     $"{status} = {set.Parameter(nameof(TimeJobEntity.Status), JobStatus.Idle)}"
                     + $" AND {set.Column(nameof(TimeJobEntity.ExecutionTime))} IS NULL"
+                    + $" AND {set.Column(nameof(TimeJobEntity.Function))} <> {set.Parameter(nameof(TimeJobEntity.Function), JobContract.WorkflowWaitFunction)}"
                     + $" AND {set.InIds(nameof(TimeJobEntity.ParentId), parentIdsByRoot[rootId])}"
                     + $" AND {JobsLeaseGrant.CurrentFence(columns, "jobs_root", rootParameter, generationParameter)}";
+                if (WorkflowDeadlineGateSql.BuildForRowSet(set, context, sqliteStoreNow) is { } deadlineGate)
+                {
+                    condition += $" AND {deadlineGate}";
+                }
                 set.DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
 
                 var granted = await JobsLeaseGrant
@@ -211,17 +226,24 @@ internal static class JobsSubtreeLeaseWalk
                 var nodeParameter = set.Parameter(nameof(TimeJobEntity.Id), node.Key);
                 var generationParameter = set.LeaseParameter(nameof(RowLeaseSnapshot.Generation), node.Generation);
                 var holderParameter = set.LeaseParameter(nameof(RowLeaseSnapshot.Holder), owner);
+                var rootNotWait =
+                    depth == 1
+                        ? $" AND EXISTS (SELECT 1 FROM {columns.Table} AS jobs_root_fn WHERE jobs_root_fn.{columns.Id} = {nodeParameter} AND jobs_root_fn.{set.Column(nameof(TimeJobEntity.Function))} <> {set.Parameter(nameof(TimeJobEntity.Function), JobContract.WorkflowWaitFunction)})"
+                        : string.Empty;
                 var where =
                     $"{set.InIds(nameof(TimeJobEntity.ParentId), frontier)}"
                     + $" AND {set.Column(nameof(TimeJobEntity.Status))} = {set.Parameter(nameof(TimeJobEntity.Status), JobStatus.Idle)}"
                     + $" AND {set.Column(nameof(TimeJobEntity.ExecutionTime))} IS NULL"
+                    + $" AND {set.Column(nameof(TimeJobEntity.Function))} <> {set.Parameter(nameof(TimeJobEntity.Function), JobContract.WorkflowWaitFunction)}"
+                    + rootNotWait
                     + $" AND {JobsLeaseGrant.HeldLive(columns, holderParameter)}"
                     + $" AND {JobsLeaseGrant.CurrentFence(columns, "jobs_node", nodeParameter, generationParameter)}";
                 var deadline = JobsLeaseGrant.StoredDeadline(columns, "jobs_deadline", nodeParameter);
-                var sql =
-                    dialect is PostgreSqlDialect || JobsSqlDialects.IsSqlite(dialect)
-                        ? $"UPDATE {columns.Table} SET {columns.ExpiresAt} = {deadline} WHERE {where} RETURNING {columns.Id};"
-                        : $"UPDATE {columns.Table} SET {columns.ExpiresAt} = {deadline} OUTPUT inserted.{columns.Id} WHERE {where};";
+                // SQL Server takes an index hint on a FROM source only, never on the UPDATE target itself.
+                var byParent = JobsSqlDialects.SqlServerSeekHint(set.Index(nameof(TimeJobEntity.ParentId)));
+                var sql = JobsSqlDialects.UsesReturning(context)
+                    ? $"UPDATE {columns.Table} SET {columns.ExpiresAt} = {deadline} WHERE {where} RETURNING {columns.Id};"
+                    : $"UPDATE job SET {columns.ExpiresAt} = {deadline} OUTPUT inserted.{columns.Id} FROM {columns.Table} AS job {byParent} WHERE {where};";
 
                 await using var command = connection.CreateCommand();
                 command.Transaction = JobsLeaseRows.Transaction(context);

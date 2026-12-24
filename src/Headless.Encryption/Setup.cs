@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Diagnostics.CodeAnalysis;
 using Headless.Checks;
 using Headless.Hosting;
 using Headless.MultiTenancy;
@@ -63,9 +64,9 @@ public static class SetupEncryption
 
             services.AddOptions<EncryptionOptions, EncryptionOptionsValidator>();
 
-            if (setup.OptionsConfigurator is not null)
+            foreach (var configureOptions in setup.OptionsConfigurators)
             {
-                services.Configure(setup.OptionsConfigurator);
+                configureOptions(services);
             }
 
             // A null FieldContext.Scope resolves to the current tenant, so ICurrentTenant must follow
@@ -80,6 +81,7 @@ public static class SetupEncryption
                 sp.GetRequiredService<TimeProvider>(),
                 sp.GetRequiredService<IOptions<EncryptionOptions>>().Value
             ));
+            services.TryAddSingleton<IDataKeyCacheInvalidator>(static sp => sp.GetRequiredService<DataKeyCache>());
             services.TryAddSingleton(static sp => new KeyEncryptionKeyProviders(
                 sp.GetRequiredService<IKeyEncryptionKeyProvider>(),
                 sp.GetServices<PreviousKeyEncryptionKeyProvider>()
@@ -93,6 +95,7 @@ public static class SetupEncryption
                 sp.GetRequiredService<IDataKeyStore>()
             ));
             services.AddWarmup<KeyEncryptionKeyWarmup>();
+            services.AddHostCommand<EncryptionKeysCommand>();
 
             setup.KeyStores[0].AddServices(services);
             setup.KeyEncryptionKeyProviders[0].AddServices(services);
@@ -101,6 +104,26 @@ public static class SetupEncryption
             {
                 _AddPrevious(services, previous);
             }
+
+            return services;
+        }
+
+        /// <summary>
+        /// Registers <typeparamref name="TGuard" /> as an <see cref="ILookupKeyRetirementGuard" />, so
+        /// <see cref="IDataKeyManager.RetireAsync" /> and the <c>keys retire</c> verb refuse while its rows still use the
+        /// version. Registering the same type again does nothing.
+        /// </summary>
+        /// <typeparam name="TGuard">The guard; resolved from a new scope on every retirement.</typeparam>
+        /// <returns>The service collection to support method chaining.</returns>
+        /// <exception cref="ArgumentNullException">The service collection is <see langword="null" />.</exception>
+        public IServiceCollection AddLookupKeyRetirementGuard<
+            [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TGuard
+        >()
+            where TGuard : class, ILookupKeyRetirementGuard
+        {
+            Argument.IsNotNull(services);
+
+            services.TryAddEnumerable(ServiceDescriptor.Scoped<ILookupKeyRetirementGuard, TGuard>());
 
             return services;
         }

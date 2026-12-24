@@ -5,11 +5,12 @@ packages:
 
 # Run recurring jobs
 
-> Part of [Jobs](../jobs.md). Declare cron jobs and seed them at deploy time, create recurring definitions at run time, pause and resume them, and control missed runs, overlap, time zones, and DST.
+> Part of [Jobs](../jobs.md). Declare cron jobs and seed them at deploy time, create recurring definitions at run time, publish messages from them without duplicates, pause and resume them, and control missed runs, overlap, time zones, and DST.
 
 ## Cron expressions and time zones
 
 - **Six fields, seconds first.** `"0 */5 * * * *"` fires every five minutes. A five-field expression is rejected (`HF003` on the attribute). A value that starts with `%`, such as `"%Reports:UsCron%"`, names a configuration key resolved per host at startup.
+- **Month and day names.** The month and day-of-week fields take English names in any case, alone, in lists, and in ranges: `"0 0 9 * * MON-FRI"`, `"0 0 0 1 JAN,JUL *"`. A name is any leading part of the full name (`MON`, `Monday`, `Thurs`). Use the three-letter form, because a shorter part resolves to the first name it starts, so `T` is Tuesday and `MA` is March. A step after `/` is always a number. Write a range low to high (`MON-FRI`). A `[Job]` attribute value such as `FRI-MON` fails with `HF003`. A `%Section:Key` value or a run-time definition is not checked for this, and the scheduler runs `FRI-MON` as `MON-FRI`, not Friday through Monday.
 - **Zone.** A definition uses its own `TimeZone` (attribute) or `RecurringJobOptions.TimeZoneId`, else the scheduler's `SchedulerTimeZone`. Both must be IANA zones. An unknown or non-IANA `TimeZoneId` is rejected. `AddHeadlessJobs` throws `InvalidOperationException` when `SchedulerTimeZone` has no IANA id, such as a Windows id, a custom zone, or a non-IANA `TimeZoneInfo.Local`. `TimeZoneInfo.Utc` is accepted.
 - **Same zone on every node.** When nodes disagree, a tick still never runs twice, but each tick fires at the time projected in the zone of whichever node advanced it last, and missed-run detection can be wrong. Nodes with different `SchedulerTimeZone` also never reach [fleet agreement](#fleet-agreement).
 - **Occurrences are stored in UTC.** Each firing creates a `CronJobOccurrenceEntity` with its own `Id`, claimed and run like a time job.
@@ -59,7 +60,7 @@ builder.Services.AddHeadlessJobs(options =>
 ```
 
 - `SeedRecurringJob<TArgs>(key, request, cronExpression, options?)` addresses the job that accepts `TArgs`. `SeedRecurringJob<TJob>(key, cronExpression, options?)` addresses a job without arguments by its class.
-- `RecurringJobOptions` carries the zone, description, retries, retry intervals, node-death policy, and correlation and causation ids. The missed-run and overlap policies come from the job.
+- `RecurringJobOptions` carries the zone, culture (`Culture`, `UICulture`), description, retries, retry intervals, node-death policy, and correlation and causation ids. The missed-run and overlap policies come from the job. Cron definitions never capture ambient culture (neither during `seed` nor at run time); declare `[Job(Culture = ..., UICulture = ...)]` or pass `RecurringJobOptions` when a recurring job needs a fixed culture. Each generated occurrence snapshots the definition's `Culture` and `UICulture`.
 - The request is serialized when the seed runs, with the host's request serialization settings.
 - The builder rejects a blank key or expression at once. Startup validation, which the `seed` verb runs before writing anything, rejects: two declarations with one key (ordinal comparison), a job the host does not register, `SeedRecurringJob<TJob>` on a job that takes arguments, invalid options, and a cron that cannot fire (not six fields, no future occurrence, an unset `%name%` key, or a zone the host cannot resolve). The cron check matters because the seed restores the declared expression over the stored one, so a typo would replace a working schedule with one that never runs.
 
@@ -85,7 +86,7 @@ With `UseDistributedLock`, a seed that finds the lock held waits up to the 2-min
 Each seed applies these rules to the rows of its own seed owner:
 
 - **One row per declaration.** Each `[Job(Cron)]` function and each declaration key has one definition, whose primary key derives from the owner and the function or key. A declaration key never shares a row with an attribute cron, even when it equals the function name.
-- **Code wins on job, expression, zone, and arguments.** When the stored expression or zone differs, the seed restores it. When a declaration's stored arguments or contract version differ, the seed rewrites both. When a seeded row was pointed at another job, the seed restores the declared job with its arguments and contract version. This overrides values an operator changed through the dashboard or `ICronJobManager.UpdateAsync`. A restore resets the schedule position without replaying missed runs. Arguments compare by a hash of their canonical JSON, so hosts that serialize the same arguments differently, or with and without GZip, do not rewrite each other's row. An attribute cron's arguments and contract version are never rewritten.
+- **Code wins on job, expression, zone, culture, and arguments.** When the stored expression, zone, or culture differs, the seed restores it. When a declaration's stored arguments or contract version differ, the seed rewrites both. When a seeded row was pointed at another job, the seed restores the declared job with its arguments and contract version. This overrides values an operator changed through the dashboard or `ICronJobManager.UpdateAsync`. A schedule, job, or argument restore resets the schedule position without replaying missed runs; a culture-only change updates `Culture` and `UICulture` in place without bumping `ScheduleRevision` or resetting the schedule position. Arguments compare by a hash of their canonical JSON, so hosts that serialize the same arguments differently, or with and without GZip, do not rewrite each other's row. An attribute cron's arguments and contract version are never rewritten.
 - **Policies are written at creation only.** Missed-run, overlap, retry, node-death, description, and lineage values are set when the seed creates the definition. Later code changes do not reach it, and operator edits stay. Change them through `ICronJobManager`.
 - **An operator's pause survives.** A live seeded definition stays paused across seeds. Re-declaring a retired definition unpauses it.
 - **Removed definitions stop without deleting running work.** For each owned definition missing from the set, the seed deletes its `Idle` and `Queued` occurrences. If an occurrence is still `InProgress`, the seed retires the definition: it pauses the row and marks it retired, keeping the definition, running occurrences, and history so workers can finish. A later seed deletes the retired definition once nothing runs. Without a running occurrence, removal deletes the definition and all its occurrences at once. Renaming a key retires or deletes the old definition and creates a new one with a fresh schedule position.
@@ -123,9 +124,42 @@ var recurringId = await scheduler.ScheduleRecurringAsync(
 - The call resolves the job's failure policy into the definition's stored retries when it creates the definition.
 - Through `unit.Jobs`, the definition commits with the unit ([atomic-enqueue.md](atomic-enqueue.md)). Through the injected scheduler it is its own commit.
 - `ICronJobManager.AddAsync` and `AddBatchAsync` also insert a new definition per call. On an EF backend other than PostgreSQL and SQL Server they throw `NotSupportedException` ([storage.md](storage.md#backend-support)).
-- Change a definition's expression, zone, or policies through `ICronJobManager.UpdateAsync`. A schedule edit retires the pending occurrence and creates its replacement.
+- Change a definition's expression, zone, or policies through `ICronJobManager.UpdateAsync`. A schedule edit retires the pending occurrence and creates its replacement, which runs at the new schedule's next instant.
 
 **Verify:** the returned id resolves through `ICronJobManager` or the dashboard's Cron jobs view, with its next fire time.
+
+## Publish a message from a recurring job
+
+When a cron job publishes a message through `IBus`, set the publish's `MessageId` from the occurrence's `JobContext.Id`. A retry or crash re-run of the same occurrence then publishes under the same id, and the consumer's inbox admits the repeat as a duplicate instead of running the handler again. Without an explicit id, each attempt gets a fresh one, and a job that fails after its publish sends the message twice.
+
+```csharp
+using Headless.Jobs;
+using Headless.Messaging;
+
+public sealed record InvoiceRunDue(DateTimeOffset DueAt);
+
+[Job("billing.invoice-run", Cron = "0 0 2 * * *", TimeZone = "Europe/Berlin")]
+public sealed class InvoiceRunJob(IBus bus) : IJob
+{
+    public async ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    {
+        var message = new InvoiceRunDue(new DateTimeOffset(context.ScheduledFor, TimeSpan.Zero));
+
+        // context.Id is the occurrence's row id: every attempt of this occurrence publishes under one message id.
+        await bus.PublishAsync(
+            message,
+            new PublishOptions { MessageId = $"billing.invoice-run:{context.Id:N}" },
+            cancellationToken
+        );
+    }
+}
+```
+
+- **What deduplicates.** The consumer's inbox, for a `[BusConsumer]` or `[QueueConsumer]` class on PostgreSQL or SQL Server storage, while the first copy's inbox row is retained (`InboxRetention`, 30 days by default). The outbox stores each attempt's publish as its own row. [When a publish throws](../messaging/publishing.md#when-a-publish-throws) lists the cases where the handler can still run twice, so keep it idempotent by business key.
+- **What shares an id.** `JobContext.Id` stays the same across retries, crash re-runs, and requeues of one occurrence. The next tick, and a misfire recovery run, are new occurrences with new ids, so each publishes a new message. When the message must be unique per period whichever occurrence sends it, build the id from `context.ScheduledFor` instead.
+- **Atomic with the job's own writes.** An injected `IBus` publishes on its own commit. When the publish must commit or roll back with the job's database writes, publish through `unit.Outbox` instead ([atomic-enqueue.md](atomic-enqueue.md)).
+
+**Verify:** in an integration test on PostgreSQL or SQL Server messaging storage, give the job one retry and make it throw after the publish on its first attempt (`context.RetryCount == 0`). Assert that the job ran twice and the consumer's handler ran once. The dashboard's Published view shows two rows under one message id.
 
 ## Pause and resume
 
@@ -141,7 +175,7 @@ public static async Task<bool> PauseThenResumeAsync(IJobScheduler scheduler, Gui
 ```
 
 - **Pause** returns `true` only when it marks the definition paused and skips its pending `Idle` and `Queued` occurrences in one write. It never cancels an `InProgress` occurrence. While paused, no node claims an occurrence of the definition, including one a lapsed lease or a dead node returned to `Idle`, which waits for resume.
-- **Resume** returns `true` only when it wins the definition's revision check and creates exactly one occurrence strictly after the resume instant. It never replays the paused interval: missed-run recovery sees no backlog for the paused span.
+- **Resume** returns `true` only when it wins the definition's revision check and creates exactly one occurrence strictly after the resume instant. That occurrence stays `Idle` until the store's clock reaches its instant, and runs then. It never replays the paused interval: missed-run recovery sees no backlog for the paused span.
 
 **Verify:** after a pause, the definition's pending occurrences show `Skipped`, and no new occurrence appears until resume.
 

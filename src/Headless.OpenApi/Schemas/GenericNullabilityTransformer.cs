@@ -51,6 +51,10 @@ internal sealed class GenericNullabilityTransformer : IOpenApiOperationTransform
     // One walker per document generation; the transformer itself is shared by every request for the document.
     private static readonly ConditionalWeakTable<OpenApiDocument, DocumentWalker> _Walkers = [];
 
+    // Derived read-only serializer options keyed by the host's source options so STJ's JsonTypeInfo cache survives
+    // across document generations without pinning disposed hosts.
+    private static readonly ConditionalWeakTable<JsonSerializerOptions, JsonSerializerOptions> _JsonOptionsCache = [];
+
     public Task TransformAsync(
         OpenApiOperation operation,
         OpenApiOperationTransformerContext context,
@@ -167,11 +171,18 @@ internal sealed class GenericNullabilityTransformer : IOpenApiOperationTransform
         {
             _document = document;
 
-            // The serializer options the generator builds schemas with, copied because reading type info locks them.
-            var source =
-                services.GetService<IOptions<JsonOptions>>()?.Value.SerializerOptions ?? JsonSerializerOptions.Web;
-            _jsonOptions = new JsonSerializerOptions(source);
-            _jsonOptions.TypeInfoResolver ??= new DefaultJsonTypeInfoResolver();
+            // The serializer options the generator builds schemas with, copied once per source instance because
+            // reading type info locks them.
+            var source = services.GetService<IOptions<JsonOptions>>()?.Value.SerializerOptions
+                ?? JsonSerializerOptions.Web;
+            _jsonOptions = _JsonOptionsCache.GetValue(source, static options =>
+            {
+                var copy = new JsonSerializerOptions(options);
+                copy.TypeInfoResolver ??= new DefaultJsonTypeInfoResolver();
+                copy.MakeReadOnly();
+
+                return copy;
+            });
             _nestedRules = new FluentValidationNestedRules(document, _jsonOptions, services);
         }
 
@@ -215,39 +226,155 @@ internal sealed class GenericNullabilityTransformer : IOpenApiOperationTransform
         /// </summary>
         public void RemoveUnreferencedReplacedComponents()
         {
-            if (_document.Components?.Schemas is not { } schemas)
+            if (_document.Components?.Schemas is not { } schemas || _replaced.Count == 0)
             {
                 return;
             }
 
-            var candidates = _replaced
-                .Where(schemas.ContainsKey)
-                .ToDictionary(id => id, id => schemas[id], StringComparer.Ordinal);
+            Dictionary<string, IOpenApiSchema>? candidates = null;
 
-            // A removed component may be the only one referring to another candidate, so repeat until nothing changes.
-            while (candidates.Count > 0)
+            foreach (var id in _replaced)
             {
-                foreach (var id in candidates.Keys)
+                if (schemas.Remove(id, out var schema))
                 {
-                    schemas.Remove(id);
+                    candidates ??= [with(StringComparer.Ordinal)];
+                    candidates[id] = schema;
                 }
+            }
 
-                var json = _Serialize(_document);
-                var restored = candidates
-                    .Where(candidate =>
-                        json.Contains($"\"#/components/schemas/{candidate.Key}\"", StringComparison.Ordinal)
-                    )
-                    .ToList();
+            if (candidates is null)
+            {
+                return;
+            }
 
-                foreach (var (id, schema) in restored)
+            var reachable = new HashSet<string>(StringComparer.Ordinal);
+            var queue = new Queue<string>();
+            var visited = new HashSet<IOpenApiSchema>(ReferenceEqualityComparer.Instance);
+            var collector = new CandidateReferenceCollector(candidates, reachable, queue, visited);
+
+            // Walk the document without the candidate components so only references from paths, other components,
+            // and non-candidate schemas seed the worklist; then restore and walk each reachable candidate once.
+            new OpenApiWalker(collector).Walk(_document);
+
+            while (queue.Count > 0)
+            {
+                var id = queue.Dequeue();
+                var schema = candidates[id];
+                schemas[id] = schema;
+                _CollectSchemaReferences(schema, visited, collector.Enqueue);
+            }
+        }
+
+        private static void _CollectSchemaReferences(
+            IOpenApiSchema? schema,
+            HashSet<IOpenApiSchema> visited,
+            Action<string> onReference
+        )
+        {
+            if (schema is null || !visited.Add(schema))
+            {
+                return;
+            }
+
+            if (schema is OpenApiSchemaReference { Reference.Id: { } id })
+            {
+                onReference(id);
+                return;
+            }
+
+            if (schema.Discriminator?.Mapping is { Count: > 0 } mapping)
+            {
+                foreach (var target in mapping.Values)
                 {
-                    schemas[id] = schema;
-                    candidates.Remove(id);
+                    if (target.Reference.Id is { } mappedId)
+                    {
+                        onReference(mappedId);
+                    }
                 }
+            }
 
-                if (restored.Count == 0)
+            _CollectDictionary(schema.Properties, visited, onReference);
+            _CollectDictionary(schema.PatternProperties, visited, onReference);
+            _CollectDictionary(schema.Definitions, visited, onReference);
+            _CollectList(schema.AllOf, visited, onReference);
+            _CollectList(schema.OneOf, visited, onReference);
+            _CollectList(schema.AnyOf, visited, onReference);
+            _CollectSchemaReferences(schema.Items, visited, onReference);
+            _CollectSchemaReferences(schema.AdditionalProperties, visited, onReference);
+            _CollectSchemaReferences(schema.Not, visited, onReference);
+
+            if (schema is OpenApiSchema concrete)
+            {
+                _CollectDictionary(concrete.DependentSchemas, visited, onReference);
+                _CollectSchemaReferences(concrete.Contains, visited, onReference);
+                _CollectSchemaReferences(concrete.UnevaluatedPropertiesSchema, visited, onReference);
+                _CollectSchemaReferences(concrete.ContentSchema, visited, onReference);
+                _CollectSchemaReferences(concrete.PropertyNames, visited, onReference);
+                _CollectSchemaReferences(concrete.If, visited, onReference);
+                _CollectSchemaReferences(concrete.Then, visited, onReference);
+                _CollectSchemaReferences(concrete.Else, visited, onReference);
+            }
+        }
+
+        private static void _CollectDictionary(
+            IDictionary<string, IOpenApiSchema>? schemas,
+            HashSet<IOpenApiSchema> visited,
+            Action<string> onReference
+        )
+        {
+            if (schemas is null)
+            {
+                return;
+            }
+
+            foreach (var child in schemas.Values)
+            {
+                _CollectSchemaReferences(child, visited, onReference);
+            }
+        }
+
+        private static void _CollectList(
+            IList<IOpenApiSchema>? schemas,
+            HashSet<IOpenApiSchema> visited,
+            Action<string> onReference
+        )
+        {
+            if (schemas is null)
+            {
+                return;
+            }
+
+            foreach (var child in schemas)
+            {
+                _CollectSchemaReferences(child, visited, onReference);
+            }
+        }
+
+        private sealed class CandidateReferenceCollector(
+            Dictionary<string, IOpenApiSchema> candidates,
+            HashSet<string> reachable,
+            Queue<string> queue,
+            HashSet<IOpenApiSchema> visited
+        ) : OpenApiVisitorBase
+        {
+            public override void Visit(IOpenApiReferenceHolder referenceHolder)
+            {
+                if (referenceHolder is OpenApiSchemaReference { Reference.Id: { } id })
                 {
-                    break;
+                    Enqueue(id);
+                }
+            }
+
+            public override void Visit(IOpenApiSchema schema)
+            {
+                _CollectSchemaReferences(schema, visited, Enqueue);
+            }
+
+            public void Enqueue(string id)
+            {
+                if (candidates.ContainsKey(id) && reachable.Add(id))
+                {
+                    queue.Enqueue(id);
                 }
             }
         }
@@ -711,7 +838,7 @@ internal sealed class GenericNullabilityTransformer : IOpenApiOperationTransform
             return copy;
         }
 
-        private static string _Serialize(IOpenApiSerializable element)
+        private static string _Serialize(OpenApiSchema element)
         {
             using var writer = new StringWriter(CultureInfo.InvariantCulture);
             element.SerializeAsV31(new OpenApiJsonWriter(writer));

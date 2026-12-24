@@ -9,7 +9,8 @@ internal static class SeekableBuffer
     private const int _ChunkSize = 80 * 1024;
 
     /// <summary>
-    /// Reads <paramref name="stream" /> to its end into one exact-size, read-only <see cref="MemoryStream" />.
+    /// Reads <paramref name="stream" /> to its end into one exact-size, read-only <see cref="MemoryStream" />, or
+    /// returns <see langword="null" /> as soon as it is longer than <paramref name="maxBytes" />.
     /// </summary>
     /// <remarks>
     /// A plain <c>CopyToAsync</c> into a growing <see cref="MemoryStream" /> doubles its array as it goes, allocating
@@ -17,7 +18,7 @@ internal static class SeekableBuffer
     /// exact-size array allocates the input once there. The result is a <see cref="MemoryStream" /> on purpose: a
     /// provider can recognise it as safe for synchronous reads and read it without another copy.
     /// </remarks>
-    public static async Task<MemoryStream> ReadAsync(Stream stream, CancellationToken cancellationToken)
+    public static async Task<MemoryStream?> ReadAsync(Stream stream, long maxBytes, CancellationToken cancellationToken)
     {
         var chunks = new List<byte[]>();
         var lastLength = 0;
@@ -42,9 +43,16 @@ internal static class SeekableBuffer
 
             if (filled > 0)
             {
+                total += filled;
+
+                // Stop at the first byte past the limit, so an endless or oversized body costs at most one chunk more.
+                if (total > maxBytes)
+                {
+                    return null;
+                }
+
                 chunks.Add(chunk);
                 lastLength = filled;
-                total += filled;
             }
 
             if (filled < chunk.Length)

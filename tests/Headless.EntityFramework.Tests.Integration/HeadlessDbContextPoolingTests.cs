@@ -98,9 +98,7 @@ public sealed class HeadlessDbContextPoolingTests : TestBase
 
         var first = await factory.CreateDbContextAsync(AbortToken);
         await using var forgottenTransaction = await first.Database.BeginTransactionAsync(AbortToken);
-#pragma warning disable CA2000 // Not a leak to fix: the forgotten handle is the scenario under test.
         unitOfWorkFactory.Enlist(first, forgottenTransaction);
-#pragma warning restore CA2000
         await first.DisposeAsync();
 
         // when
@@ -172,9 +170,7 @@ public sealed class HeadlessDbContextPoolingTests : TestBase
         var context = scope.ServiceProvider.GetRequiredService<EagerServicesContext>();
 
         // then — the registration's binding replaces the fallback
-        ((IHeadlessDbContext)context)
-            .ServiceProvider.Should()
-            .BeSameAs(scope.ServiceProvider);
+        ((IHeadlessDbContext)context).ServiceProvider.Should().BeSameAs(scope.ServiceProvider);
     }
 
     private sealed class PooledTenantContext(DbContextOptions<PooledTenantContext> options) : HeadlessDbContext(options)

@@ -53,40 +53,32 @@ public sealed class KafkaConsumerClientRawPayloadTests : TestBase
         arrivalName.Should().BeNull();
     }
 
-    [Fact]
-    public void should_identify_a_record_by_its_topic_partition_offset_and_timestamp()
+    [Theory]
+    [InlineData(_StoredAtMs, TimestampType.CreateTime, true)]
+    [InlineData(0L, TimestampType.NotAvailable, false)]
+    public void should_derive_native_facts_from_kafka_record(
+        long timestampMs,
+        TimestampType timestampType,
+        bool hasStoredAt
+    )
     {
         // given
-        var record = _Record(_RawName, headers: [], new Timestamp(_StoredAtMs, TimestampType.CreateTime));
+        var record = _Record(_RawName, timestamp: new Timestamp(timestampMs, timestampType));
 
         // when
         var facts = KafkaConsumerClient.NativeFacts(record);
 
         // then
         facts.ProducerMessageId.Should().BeNull();
-        facts.PositionId.Should().Be($"kafka:{_RawName}:3:42:{_StoredAtMs}");
-        facts.StoredAt.Should().Be(DateTimeOffset.FromUnixTimeMilliseconds(_StoredAtMs));
-    }
-
-    [Fact]
-    public void should_give_no_stored_time_when_the_record_has_no_timestamp()
-    {
-        // given
-        var record = _Record(_RawName, headers: [], new Timestamp(0, TimestampType.NotAvailable));
-
-        // when
-        var facts = KafkaConsumerClient.NativeFacts(record);
-
-        // then
-        facts.PositionId.Should().Be($"kafka:{_RawName}:3:42:0");
-        facts.StoredAt.Should().BeNull();
+        facts.PositionId.Should().Be($"kafka:{_RawName}:3:42:{timestampMs}");
+        facts.StoredAt.Should().Be(hasStoredAt ? DateTimeOffset.FromUnixTimeMilliseconds(timestampMs) : null);
     }
 
     [Fact]
     public async Task should_complete_a_headerless_record_when_its_topic_is_a_raw_contract()
     {
         // given
-        var record = _Record(_RawName, headers: [], new Timestamp(_StoredAtMs, TimestampType.LogAppendTime));
+        var record = _Record(_RawName, timestamp: new Timestamp(_StoredAtMs, TimestampType.LogAppendTime));
 
         // when
         var (delivered, committed) = await _ConsumeOneAsync(record, subscribed: [_RawName]);
@@ -106,58 +98,38 @@ public sealed class KafkaConsumerClientRawPayloadTests : TestBase
         delivered.Value.Body.ToArray().Should().Equal("{}"u8.ToArray());
     }
 
-    [Fact]
-    public async Task should_terminally_commit_a_headerless_record_when_its_topic_is_a_strict_contract()
+    [Theory]
+    [InlineData(_StrictName, _StrictName, null)]
+    [InlineData(_RawName, _RawName, _StrictName)]
+    [InlineData(_RawName, "^runs\\..*$", null)]
+    public async Task should_terminally_commit_malformed_or_unroutable_record(
+        string topic,
+        string subscribed,
+        string? headerMessageName
+    )
     {
         // given
-        var record = _Record(_StrictName, headers: [], new Timestamp(_StoredAtMs, TimestampType.CreateTime));
+        Confluent.Kafka.Headers headers = headerMessageName is not null
+            ? [new Header(MessagingHeaders.MessageName, Encoding.UTF8.GetBytes(headerMessageName))]
+            : [];
+        var record = _Record(topic, headers);
 
         // when
-        var (delivered, committed) = await _ConsumeOneAsync(record, subscribed: [_StrictName]);
+        var (delivered, committed) = await _ConsumeOneAsync(record, [subscribed]);
 
         // then
         delivered.Should().BeNull();
         committed.Should().BeTrue();
     }
 
-    [Fact]
-    public async Task should_terminally_commit_when_a_header_names_another_contract_on_a_raw_topic()
-    {
-        // given
-        Confluent.Kafka.Headers headers =
-        [
-            new Header(MessagingHeaders.MessageName, Encoding.UTF8.GetBytes(_StrictName)),
-        ];
-        var record = _Record(_RawName, headers, new Timestamp(_StoredAtMs, TimestampType.CreateTime));
-
-        // when
-        var (delivered, committed) = await _ConsumeOneAsync(record, subscribed: [_RawName]);
-
-        // then
-        delivered.Should().BeNull();
-        committed.Should().BeTrue();
-    }
-
-    [Fact]
-    public async Task should_terminally_commit_a_headerless_record_when_only_a_wildcard_matched_its_topic()
-    {
-        // given
-        var record = _Record(_RawName, headers: [], new Timestamp(_StoredAtMs, TimestampType.CreateTime));
-
-        // when
-        var (delivered, committed) = await _ConsumeOneAsync(record, subscribed: ["^runs\\..*$"]);
-
-        // then
-        delivered.Should().BeNull();
-        committed.Should().BeTrue();
-    }
-
-    private KafkaConsumerClient _CreateClient(IConsumer<string, byte[]> consumer)
-    {
-        var serviceProvider = new ServiceCollection().AddSingleton(_gate).BuildServiceProvider();
-
-        return new KafkaConsumerClient("test-group", 1, _options, serviceProvider, consumerFactory: _ => consumer);
-    }
+    private KafkaConsumerClient _CreateClient(IConsumer<string, byte[]> consumer) =>
+        new(
+            "test-group",
+            1,
+            _options,
+            new ServiceCollection().AddSingleton(_gate).BuildServiceProvider(),
+            consumerFactory: _ => consumer
+        );
 
     private async Task<(TransportMessage? Delivered, bool Committed)> _ConsumeOneAsync(
         ConsumeResult<string, byte[]> record,
@@ -167,8 +139,8 @@ public sealed class KafkaConsumerClientRawPayloadTests : TestBase
         var consumer = Substitute.For<IConsumer<string, byte[]>>();
         var consumeCallCount = 0;
         consumer
-            .Consume(Arg.Any<TimeSpan>())
-            .Returns(_ =>
+            .Consume(TimeSpan.Zero)
+            .ReturnsForAnyArgs(_ =>
                 Interlocked.Increment(ref consumeCallCount) == 1 ? record : throw new OperationCanceledException()
             );
 
@@ -223,21 +195,19 @@ public sealed class KafkaConsumerClientRawPayloadTests : TestBase
 
     private static ConsumeResult<string, byte[]> _Record(
         string topic,
-        Confluent.Kafka.Headers headers,
-        Timestamp timestamp
-    )
-    {
-        return new ConsumeResult<string, byte[]>
+        Confluent.Kafka.Headers? headers = null,
+        Timestamp? timestamp = null
+    ) =>
+        new()
         {
             TopicPartitionOffset = new TopicPartitionOffset(topic, new Partition(3), new Offset(42)),
             Message = new Message<string, byte[]>
             {
                 Value = "{}"u8.ToArray(),
-                Headers = headers,
-                Timestamp = timestamp,
+                Headers = headers ?? [],
+                Timestamp = timestamp ?? new Timestamp(_StoredAtMs, TimestampType.CreateTime),
             },
         };
-    }
 
     private static Headless.Messaging.Transport.MessageMetadata _Route(string name, string version, bool raw = false) =>
         new(

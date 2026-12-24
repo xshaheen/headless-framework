@@ -26,72 +26,6 @@ public sealed class RedisDistributedSemaphoreStorageTests(RedisTestFixture fixtu
         await Task.Delay(amount + TimeSpan.FromMilliseconds(50), TimeProvider.System, cancellationToken);
     }
 
-    [Fact]
-    public override Task should_allow_up_to_max_count_holders()
-    {
-        return base.should_allow_up_to_max_count_holders();
-    }
-
-    [Fact]
-    public override Task should_not_exceed_max_count_under_concurrent_acquires()
-    {
-        return base.should_not_exceed_max_count_under_concurrent_acquires();
-    }
-
-    [Fact]
-    public override Task should_reacquire_after_release_and_advance_fencing_token()
-    {
-        return base.should_reacquire_after_release_and_advance_fencing_token();
-    }
-
-    [Fact]
-    public override Task should_not_advance_fencing_token_on_capacity_rejected_acquire()
-    {
-        return base.should_not_advance_fencing_token_on_capacity_rejected_acquire();
-    }
-
-    [Fact]
-    public override Task should_reacquire_after_slot_expiry()
-    {
-        return base.should_reacquire_after_slot_expiry();
-    }
-
-    [Fact]
-    public override Task should_fail_to_extend_an_expired_slot_that_no_acquire_has_pruned_yet()
-    {
-        return base.should_fail_to_extend_an_expired_slot_that_no_acquire_has_pruned_yet();
-    }
-
-    [Fact]
-    public override Task should_extend_live_slot_and_not_re_add_expired_slot()
-    {
-        return base.should_extend_live_slot_and_not_re_add_expired_slot();
-    }
-
-    [Fact]
-    public override Task should_not_shorten_live_slot_on_shorter_extend()
-    {
-        return base.should_not_shorten_live_slot_on_shorter_extend();
-    }
-
-    [Fact]
-    public override Task should_validate_live_holder()
-    {
-        return base.should_validate_live_holder();
-    }
-
-    [Fact]
-    public override Task should_exclude_expired_holder_from_count_and_validate()
-    {
-        return base.should_exclude_expired_holder_from_count_and_validate();
-    }
-
-    [Fact]
-    public override Task should_allow_exactly_max_count_concurrent_holders_under_parallel_load()
-    {
-        return base.should_allow_exactly_max_count_concurrent_holders_under_parallel_load();
-    }
-
     // Redis-specific tests stay in leaf:
 
     [Fact]
@@ -158,9 +92,9 @@ public sealed class RedisDistributedSemaphoreStorageTests(RedisTestFixture fixtu
         var holdersKey = _GetHoldersKey(resource);
         const string leaseId = "expired-lock-1";
         var db = fixture.ConnectionMultiplexer.GetDatabase();
-        var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        var pastExpiryScore = nowMs - 60_000;
-        await db.SortedSetAddAsync(holdersKey, leaseId, pastExpiryScore);
+        // Redis compares the score with its own TIME, so any instant long past counts as expired.
+        var pastExpiry = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        await db.SortedSetAddAsync(holdersKey, leaseId, pastExpiry.ToUnixTimeMilliseconds());
 
         var count = await fixture.SemaphoreStorage.GetCountAsync(resource, AbortToken);
         var valid = await fixture.SemaphoreStorage.ValidateAsync(resource, leaseId, AbortToken);
@@ -176,26 +110,29 @@ public sealed class RedisDistributedSemaphoreStorageTests(RedisTestFixture fixtu
         var holdersKey = _GetHoldersKey(resource);
         const string leaseId = "long-ttl-lock";
         var ttl = TimeSpan.FromDays(30);
+        var before = await _ReadRedisTimeMsAsync();
 
         var result = await fixture.SemaphoreStorage.TryAcquireAsync(resource, leaseId, 1, ttl, AbortToken);
 
+        var after = await _ReadRedisTimeMsAsync();
         result.Acquired.Should().BeTrue();
         var db = fixture.ConnectionMultiplexer.GetDatabase();
         var score = await db.SortedSetScoreAsync(holdersKey, leaseId);
         score.Should().NotBeNull();
-        var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         score!.Value.Should().BeGreaterThan(int.MaxValue);
-        score!.Value.Should().BeGreaterThan(nowMs + TimeSpan.FromDays(29).TotalMilliseconds);
+        score!.Value.Should().BeInRange(before + ttl.TotalMilliseconds, after + ttl.TotalMilliseconds);
+    }
+
+    // The acquire script scores a slot by Redis's own TIME, so its expiry is compared with that clock.
+    private async Task<long> _ReadRedisTimeMsAsync()
+    {
+        var time = await fixture.ConnectionMultiplexer.GetServers()[0].TimeAsync();
+
+        return new DateTimeOffset(time).ToUnixTimeMilliseconds();
     }
 
     private static string _GetHoldersKey(string resource)
     {
         return "{" + resource + "}:holders";
-    }
-
-    [Fact]
-    public override Task should_issue_greater_fencing_token_after_all_slots_released()
-    {
-        return base.should_issue_greater_fencing_token_after_all_slots_released();
     }
 }

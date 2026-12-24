@@ -3,6 +3,7 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using Headless.Hosting;
+using Headless.Messaging.Processor;
 using Headless.MultiTenancy;
 using Microsoft.Extensions.Logging;
 using OpenTelemetry;
@@ -21,14 +22,30 @@ internal sealed class MessagingTelemetry(
     IActivityTagEnricher[] enrichers,
     ILogger<MessagingTelemetry>? logger = null,
     TenantTelemetryOptions? tenantTelemetry = null,
-    ILogTextMasker? masker = null
+    ILogTextMasker? masker = null,
+    MessagingMetrics? metrics = null
 )
 {
+    internal MessagingMetrics Metrics { get; } = metrics ?? MessagingMetrics.Default;
+
+    internal bool IsEnabled => MessagingDiagnostics.ActivitySource.HasListeners() || Metrics.AnyEnabled;
+
     /// <summary>
     /// The app's text masker when <c>AddHeadlessRedaction</c> registered one; <see langword="null"/> otherwise, and then
     /// span exception events are recorded from the raw exception.
     /// </summary>
     public ILogTextMasker? Masker { get; } = masker;
+
+    /// <summary>
+    /// The failure text a message stores as its <c>ExceptionInfo</c>, which the storage persists and the dashboard
+    /// shows: the exception's expanded messages and stack traces, masked by <see cref="Masker"/> when one is registered.
+    /// </summary>
+    public string ExceptionInfoOf(Exception exception)
+    {
+        var text = exception.ExpandMessage();
+
+        return Masker?.Mask(text) ?? text;
+    }
 
     private readonly TenantTelemetryOptions _tenantTelemetry = tenantTelemetry ?? new TenantTelemetryOptions();
 
@@ -36,6 +53,10 @@ internal sealed class MessagingTelemetry(
     // TenantTelemetryOptions, which is only resolvable from the container, while the enricher snapshot is built at
     // registration time.
     private readonly bool _hasEnrichers = enrichers.Length > 0 || (tenantTelemetry?.EnrichTraces ?? true);
+
+    // The batch span describes many messages, so the per-message enrichers cannot run on it; it writes the lane tags
+    // itself, and only when the lane enricher is configured, so SuppressLaneTags holds for batch spans too.
+    private readonly bool _tagsLane = Array.Exists(enrichers, static enricher => enricher is LaneTagEnricher);
 
     /// <summary>
     /// Shared fallback instance carrying the default tenant attribute and built-in enrichers (lane, delivery mode,
@@ -100,7 +121,7 @@ internal sealed class MessagingTelemetry(
         return activity;
     }
 
-    public static void PersistStop(
+    public void PersistStop(
         Activity? activity,
         string operation,
         long startTimestampMs,
@@ -119,7 +140,7 @@ internal sealed class MessagingTelemetry(
             )
         );
 
-        MessagingMetrics.RecordPersistence(operation, elapsedMs, isPublish: true, lane, delivery);
+        Metrics.RecordPersistence(operation, elapsedMs, isPublish: true, lane, delivery);
 
         activity?.Stop();
     }
@@ -148,7 +169,7 @@ internal sealed class MessagingTelemetry(
         var extracted = _Extract(message.Headers);
 
         // Message size is a metric regardless of whether a span is sampled (subscribing to the meter is the toggle).
-        MessagingMetrics.RecordMessageBodySize(message.Body.Length, message.Name, broker.Name);
+        Metrics.RecordMessageBodySize(message.Body.Length, message.Name, broker.Name);
 
         var activity = MessagingDiagnostics.Start("message.publish", ActivityKind.Producer, extracted.ActivityContext);
         if (activity is null)
@@ -196,7 +217,7 @@ internal sealed class MessagingTelemetry(
         return activity;
     }
 
-    public static void PublishStop(
+    public void PublishStop(
         Activity? activity,
         TransportMessage message,
         BrokerAddress broker,
@@ -216,12 +237,12 @@ internal sealed class MessagingTelemetry(
         );
 
         var delivery = DeliveryMetadata.Read(message.Headers);
-        MessagingMetrics.RecordPublish(message.Name, broker, lane, delivery, elapsedMs);
+        Metrics.RecordPublish(message.Name, broker, lane, delivery, elapsedMs);
 
         activity?.Stop();
     }
 
-    public static void PublishError(
+    public void PublishError(
         Activity? activity,
         TransportMessage message,
         BrokerAddress broker,
@@ -233,7 +254,7 @@ internal sealed class MessagingTelemetry(
     {
         var errorType = ErrorTypeOf(exception);
         var delivery = DeliveryMetadata.Read(message.Headers);
-        MessagingMetrics.RecordPublish(message.Name, broker, lane, delivery, elapsedMs, errorType);
+        Metrics.RecordPublish(message.Name, broker, lane, delivery, elapsedMs, errorType);
 
         if (activity is null)
         {
@@ -246,7 +267,7 @@ internal sealed class MessagingTelemetry(
         activity.Stop();
     }
 
-    public static void PublishAmbiguous(
+    public void PublishAmbiguous(
         Activity? activity,
         TransportMessage message,
         BrokerAddress broker,
@@ -257,7 +278,7 @@ internal sealed class MessagingTelemetry(
     )
     {
         var delivery = DeliveryMetadata.Read(message.Headers);
-        MessagingMetrics.RecordPublish(
+        Metrics.RecordPublish(
             message.Name,
             broker,
             lane,
@@ -343,7 +364,7 @@ internal sealed class MessagingTelemetry(
         return activity;
     }
 
-    public static void ConsumeStop(
+    public void ConsumeStop(
         Activity? activity,
         TransportMessage message,
         BrokerAddress broker,
@@ -361,13 +382,13 @@ internal sealed class MessagingTelemetry(
             )
         );
 
-        MessagingMetrics.RecordReceive(message.Name, broker, message.GetConsumerIdentity(), elapsedMs);
-        MessagingMetrics.RecordPersistence(message.Name, elapsedMs, isPublish: false);
+        Metrics.RecordReceive(message.Name, broker, message.GetConsumerIdentity(), elapsedMs);
+        Metrics.RecordPersistence(message.Name, elapsedMs, isPublish: false);
 
         activity?.Stop();
     }
 
-    public static void ConsumeError(
+    public void ConsumeError(
         Activity? activity,
         TransportMessage message,
         BrokerAddress broker,
@@ -377,7 +398,7 @@ internal sealed class MessagingTelemetry(
     )
     {
         var errorType = ErrorTypeOf(exception);
-        MessagingMetrics.RecordReceive(message.Name, broker, message.GetConsumerIdentity(), elapsedMs, errorType);
+        Metrics.RecordReceive(message.Name, broker, message.GetConsumerIdentity(), elapsedMs, errorType);
 
         if (activity is null)
         {
@@ -454,7 +475,7 @@ internal sealed class MessagingTelemetry(
         return activity;
     }
 
-    public static void SubscriberInvokeStop(
+    public void SubscriberInvokeStop(
         Activity? activity,
         Message message,
         string method,
@@ -473,12 +494,12 @@ internal sealed class MessagingTelemetry(
             )
         );
 
-        MessagingMetrics.RecordProcess(message.Name, messagingSystem, message.GetConsumerIdentity(), method, elapsedMs);
+        Metrics.RecordProcess(message.Name, messagingSystem, message.GetConsumerIdentity(), method, elapsedMs);
 
         activity?.Stop();
     }
 
-    public static void SubscriberInvokeError(
+    public void SubscriberInvokeError(
         Activity? activity,
         Message message,
         string method,
@@ -489,7 +510,7 @@ internal sealed class MessagingTelemetry(
     )
     {
         var errorType = ErrorTypeOf(exception);
-        MessagingMetrics.RecordProcess(
+        Metrics.RecordProcess(
             message.Name,
             messagingSystem,
             message.GetConsumerIdentity(),
@@ -507,6 +528,212 @@ internal sealed class MessagingTelemetry(
         activity.SetStatus(ActivityStatusCode.Error, exception.Message);
         _RecordException(activity, exception, masker);
         activity.Stop();
+    }
+
+    // --- Batch consume (message.consume.batch) --------------------------------------------------------------
+
+    /// <summary>
+    /// Starts the span of one batch consumer handler call, which takes the place of <c>subscriber.invoke</c> for a batch.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// No single message caused the batch, so the span is a root that links each member's propagated context instead of
+    /// continuing any one member's trace. Whatever activity, baggage, or consume-scope context flowed in with the thread
+    /// that closed the batch belongs to one member's delivery, so it is cleared for the rest of the caller's async flow;
+    /// a handler's publish then continues the batch span, or no trace when the span is not recorded.
+    /// </para>
+    /// <para>
+    /// <c>headless.messaging.batch.completion</c> carries why the batch closed. A retried row runs as a batch of one that
+    /// no batch window closed, so its span carries no completion attribute.
+    /// </para>
+    /// </remarks>
+    public Activity? ConsumeBatchStart(
+        ConsumerExecutorDescriptor descriptor,
+        IReadOnlyList<MediumMessage> rows,
+        string? tenantId,
+        ConsumeBatchCompletion? completion,
+        string? messagingSystem
+    )
+    {
+        Activity.Current = null;
+        Baggage.Current = default;
+        MessagingAmbientContext.Current = default;
+
+        var links = new List<ActivityLink>(rows.Count);
+        foreach (var row in rows)
+        {
+            var context = _Extract(row.Origin.Headers).ActivityContext;
+            if (context != default)
+            {
+                links.Add(new ActivityLink(context));
+            }
+        }
+
+        var activity = MessagingDiagnostics.ActivitySource.StartActivity(
+            "message.consume.batch",
+            ActivityKind.Consumer,
+            parentContext: default,
+            tags: null,
+            links
+        );
+        if (activity is null)
+        {
+            return null;
+        }
+
+        _SetOperationTags(
+            activity,
+            MessagingMetrics.OperationNameProcess,
+            MessagingMetrics.OperationTypeProcess,
+            descriptor.MessageName,
+            messagingSystem
+        );
+        activity.SetTag(MessagingMetrics.TagConsumerGroupName, descriptor.ResolvedConsumerIdentity);
+        activity.SetTag("code.function.name", descriptor.MethodName);
+        activity.SetTag(MessagingMetrics.TagBatchMessageCount, rows.Count);
+
+        if (_tagsLane)
+        {
+            var (lane, destinationKind) = LaneTagEnricher.ToTagValues(descriptor.Lane);
+            activity.SetTag(MessagingTags.Lane, lane);
+            activity.SetTag(MessagingTags.DestinationKind, destinationKind);
+        }
+
+        if (completion is { } closedBy)
+        {
+            activity.SetTag(MessagingTags.BatchCompletion, BatchCompletionTagValue(closedBy));
+        }
+
+        if (!string.IsNullOrWhiteSpace(tenantId))
+        {
+            TenantTelemetry.TagActivity(activity, _tenantTelemetry, tenantId);
+        }
+
+        return activity;
+    }
+
+    /// <summary>
+    /// Ends the span of a batch handler call that returned: one exception event per member the handler failed, carrying
+    /// the member's message id, and an error status when it failed every member. The call is one
+    /// <c>messaging.process.duration</c> measurement, with the same dimensions a single-message invocation records.
+    /// </summary>
+    public void ConsumeBatchStop(
+        Activity? activity,
+        ConsumerExecutorDescriptor descriptor,
+        IReadOnlyList<ConsumeContext> members,
+        IReadOnlyDictionary<ConsumeContext, Exception> failures,
+        string? messagingSystem,
+        ILogTextMasker? masker,
+        long elapsedMs
+    )
+    {
+        // Every member failed: the dependency the handler calls failed, as the circuit also counts it.
+        string? errorType = null;
+        if (failures.Count > 0 && failures.Count == members.Count && failures.TryGetValue(members[0], out var first))
+        {
+            errorType = ErrorTypeOf(first);
+        }
+
+        Metrics.RecordProcess(
+            descriptor.MessageName,
+            messagingSystem,
+            descriptor.ResolvedConsumerIdentity,
+            descriptor.MethodName,
+            elapsedMs,
+            errorType
+        );
+
+        if (activity is null)
+        {
+            return;
+        }
+
+        if (failures.Count > 0 && activity.IsAllDataRequested)
+        {
+            foreach (var member in members)
+            {
+                if (failures.TryGetValue(member, out var exception))
+                {
+                    _RecordFailedMember(activity, member.MessageId, exception, masker);
+                }
+            }
+        }
+
+        if (errorType is not null)
+        {
+            activity.SetTag(MessagingMetrics.TagErrorType, errorType);
+            activity.SetStatus(ActivityStatusCode.Error, "The handler failed every message of the batch.");
+        }
+
+        activity.Stop();
+    }
+
+    /// <summary>Ends the span of a batch handler call that threw: nothing in the batch completed.</summary>
+    public void ConsumeBatchError(
+        Activity? activity,
+        ConsumerExecutorDescriptor descriptor,
+        string? messagingSystem,
+        Exception exception,
+        ILogTextMasker? masker,
+        long elapsedMs
+    )
+    {
+        var errorType = ErrorTypeOf(exception);
+        Metrics.RecordProcess(
+            descriptor.MessageName,
+            messagingSystem,
+            descriptor.ResolvedConsumerIdentity,
+            descriptor.MethodName,
+            elapsedMs,
+            errorType
+        );
+
+        if (activity is null)
+        {
+            return;
+        }
+
+        activity.SetTag(MessagingMetrics.TagErrorType, errorType);
+        activity.SetStatus(ActivityStatusCode.Error, exception.Message);
+        _RecordException(activity, exception, masker);
+        activity.Stop();
+    }
+
+    /// <summary>The bounded value of <c>headless.messaging.batch.completion</c> for <paramref name="completion"/>.</summary>
+    internal static string BatchCompletionTagValue(ConsumeBatchCompletion completion)
+    {
+        return completion switch
+        {
+            ConsumeBatchCompletion.Size => "size",
+            ConsumeBatchCompletion.Time => "time",
+            ConsumeBatchCompletion.Pressure => "pressure",
+            ConsumeBatchCompletion.HalfOpen => "half_open",
+            ConsumeBatchCompletion.Shutdown => "shutdown",
+            _ => "unknown",
+        };
+    }
+
+    // The member's id rides on the event, never on a metric, where it would be an unbounded dimension.
+    private static void _RecordFailedMember(
+        Activity activity,
+        string messageId,
+        Exception exception,
+        ILogTextMasker? masker
+    )
+    {
+        var tags = new TagList { { "messaging.message.id", messageId } };
+        if (masker is null)
+        {
+            activity.AddException(exception, tags);
+            return;
+        }
+
+        // Matches the masker's own exception event; that one takes no extra tags, so the id could not ride on it.
+        var masked = masker.Mask(exception);
+        tags.Add("exception.message", masked.Message);
+        tags.Add("exception.stacktrace", masker.Mask(exception.ToString()));
+        tags.Add("exception.type", exception.GetType().ToString());
+        activity.AddException(masked, tags);
     }
 
     // --- Helpers --------------------------------------------------------------------------------------------
@@ -592,11 +819,8 @@ internal sealed class MessagingTelemetry(
         // Read the configured propagator dynamically: the app's OpenTelemetry setup assigns
         // Propagators.DefaultTextMapPropagator (W3C TraceContext + Baggage), and that may happen after this
         // type is first touched. Caching it in a static field would freeze a no-op propagator.
-        return Propagators.DefaultTextMapPropagator.Extract(
-            default,
-            headers,
-            static (carrier, key) =>
-                carrier.TryGetValue(key, out var value) && !string.IsNullOrEmpty(value) ? [value] : []
+        return Propagators.DefaultTextMapPropagator.Extract(default, headers, static (carrier, key) =>
+            carrier.TryGetValue(key, out var value) && !string.IsNullOrEmpty(value) ? [value] : []
         );
     }
 
@@ -616,10 +840,8 @@ internal sealed class MessagingTelemetry(
 
     private static void _Inject(PropagationContext context, IDictionary<string, string?> headers)
     {
-        Propagators.DefaultTextMapPropagator.Inject(
-            context,
-            headers,
-            static (carrier, key, value) => carrier[key] = value
+        Propagators.DefaultTextMapPropagator.Inject(context, headers, static (carrier, key, value) =>
+            carrier[key] = value
         );
     }
 

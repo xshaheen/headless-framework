@@ -27,18 +27,39 @@ public static class SetupMessagingSqlServer
     extension(MessagingSetupBuilder setup)
     {
         /// <summary>
-        /// Configures SQL Server storage with the connection registered by <c>AddSqlServerSql</c>, so one
-        /// connection string serves every feature that shares the database.
+        /// Configures SQL Server storage, binding <see cref="SqlServerOptions"/> from the
+        /// <see cref="SqlServerOptions.SectionPath"/> (<c>Headless:Messaging:Storage:SqlServer</c>) configuration
+        /// section when <see cref="IConfiguration"/> is registered and falling back to the connection registered by
+        /// <c>AddSqlServerSql</c> when <see cref="SqlServerOptions.ConnectionString"/> is not set.
         /// </summary>
         /// <returns>The setup builder for chaining.</returns>
         /// <remarks>
-        /// Options resolution throws <see cref="InvalidOperationException"/> when <c>AddSqlServerSql</c> was not
-        /// called or registered another provider's connection.
+        /// Options resolution throws <see cref="InvalidOperationException"/> when no connection is configured and
+        /// <c>AddSqlServerSql</c> was not called or registered another provider's connection.
         /// </remarks>
         public MessagingSetupBuilder UseSqlServer()
         {
-            return setup.UseSqlServer(
-                (options, services) => options.ConnectionString = services.GetSqlServerConnectionString()
+            return _AddSqlServerStorageCore(setup, services =>
+                services
+                    .AddOptions<SqlServerOptions, SqlServerOptionsValidator>()
+                    .Configure<IServiceProvider>(
+                        (options, serviceProvider) =>
+                        {
+                            serviceProvider
+                                .GetService<IConfiguration>()
+                                ?.GetSection(SqlServerOptions.SectionPath)
+                                .Bind(options);
+
+                            options.Version = setup.Options.Version;
+                        }
+                    )
+                    .PostConfigure<IServiceProvider>(
+                        static (options, serviceProvider) =>
+                        {
+                            options.ConnectionString ??= serviceProvider.GetSqlServerConnectionString();
+                        }
+                    )
+                    .TrackConfigurationSection(SqlServerOptions.SectionPath)
             );
         }
 
@@ -59,13 +80,11 @@ public static class SetupMessagingSqlServer
         public MessagingSetupBuilder UseSqlServer(IConfiguration configuration)
         {
             Argument.IsNotNull(configuration);
-            return _AddSqlServerStorageCore(
-                setup,
-                services =>
-                    services
-                        .AddOptions<SqlServerOptions, SqlServerOptionsValidator>()
-                        .Bind(configuration)
-                        .Configure(options => options.Version = setup.Options.Version)
+            return _AddSqlServerStorageCore(setup, services =>
+                services
+                    .AddOptions<SqlServerOptions, SqlServerOptionsValidator>()
+                    .BindSection(configuration)
+                    .Configure(options => options.Version = setup.Options.Version)
             );
         }
 
@@ -77,9 +96,8 @@ public static class SetupMessagingSqlServer
         {
             Argument.IsNotNull(configure);
             configure += options => options.Version = setup.Options.Version;
-            return _AddSqlServerStorageCore(
-                setup,
-                services => services.Configure<SqlServerOptions, SqlServerOptionsValidator>(configure)
+            return _AddSqlServerStorageCore(setup, services =>
+                services.Configure<SqlServerOptions, SqlServerOptionsValidator>(configure)
             );
         }
 
@@ -91,15 +109,27 @@ public static class SetupMessagingSqlServer
         {
             Argument.IsNotNull(configure);
             configure += (options, _) => options.Version = setup.Options.Version;
-            return _AddSqlServerStorageCore(
-                setup,
-                services => services.Configure<SqlServerOptions, SqlServerOptionsValidator>(configure)
+            return _AddSqlServerStorageCore(setup, services =>
+                services.Configure<SqlServerOptions, SqlServerOptionsValidator>(configure)
             );
         }
     }
 
     extension(OutboxStorageBuilder outbox)
     {
+        /// <summary>
+        /// Stores this additional outbox's published rows in SQL Server, binding <see cref="SqlServerOptions"/> from
+        /// the <c>Headless:Messaging:Storage:SqlServer:{name}</c> configuration section. Named outboxes read only
+        /// their own sub-section and never inherit values from the default section.
+        /// </summary>
+        /// <returns>The messaging setup builder, for chaining.</returns>
+        /// <exception cref="InvalidOperationException">This outbox already has a storage.</exception>
+        public MessagingSetupBuilder UseSqlServer()
+        {
+            var sectionPath = ConfigurationPath.Combine(SqlServerOptions.SectionPath, outbox.Name);
+            return AddSqlServerOutboxCore(outbox, options => options.BindSection(sectionPath));
+        }
+
         /// <summary>Stores this additional outbox's published rows in a SQL Server database.</summary>
         /// <param name="connectionString">The connection string of the outbox's database.</param>
         /// <returns>The messaging setup builder, for chaining.</returns>
@@ -119,7 +149,7 @@ public static class SetupMessagingSqlServer
         public MessagingSetupBuilder UseSqlServer(IConfiguration configuration)
         {
             Argument.IsNotNull(configuration);
-            return AddSqlServerOutboxCore(outbox, options => options.Bind(configuration));
+            return AddSqlServerOutboxCore(outbox, options => options.BindSection(configuration));
         }
 
         /// <summary>Stores this additional outbox's published rows in SQL Server, configured by a delegate.</summary>

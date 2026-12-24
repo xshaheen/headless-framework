@@ -25,8 +25,37 @@ public sealed class SmsFailureKindsTests
             .FromException(new SocketException((int)SocketError.ConnectionRefused))
             .Should()
             .Be(SmsFailureKind.Transient);
+        SmsFailureKinds
+            .FromException(new SocketException((int)SocketError.TryAgain))
+            .Should()
+            .Be(SmsFailureKind.Transient);
         SmsFailureKinds.FromException(new BrokenCircuitException()).Should().Be(SmsFailureKind.Transient);
         SmsFailureKinds.FromException(new RateLimiterRejectedException()).Should().Be(SmsFailureKind.Transient);
+    }
+
+    [Fact]
+    public void should_walk_inner_exceptions_when_classifying_sdk_wrapped_transport_faults()
+    {
+        var wrappedConnectionError = new InvalidOperationException(
+            "wrapper",
+            new HttpRequestException(HttpRequestError.ConnectionError, "refused")
+        );
+        var wrappedSocketRefused = new InvalidOperationException(
+            "wrapper",
+            new HttpRequestException("outer", new SocketException((int)SocketError.ConnectionRefused))
+        );
+        var wrappedCircuitOpen = new InvalidOperationException("wrapper", new BrokenCircuitException());
+        var wrappedTimeout = new InvalidOperationException("wrapper", new TimeoutException());
+        var wrappedReset = new InvalidOperationException(
+            "wrapper",
+            new SocketException((int)SocketError.ConnectionReset)
+        );
+
+        SmsFailureKinds.FromException(wrappedConnectionError).Should().Be(SmsFailureKind.Transient);
+        SmsFailureKinds.FromException(wrappedSocketRefused).Should().Be(SmsFailureKind.Transient);
+        SmsFailureKinds.FromException(wrappedCircuitOpen).Should().Be(SmsFailureKind.Transient);
+        SmsFailureKinds.FromException(wrappedTimeout).Should().Be(SmsFailureKind.Unknown);
+        SmsFailureKinds.FromException(wrappedReset).Should().Be(SmsFailureKind.Unknown);
     }
 
     [Fact]

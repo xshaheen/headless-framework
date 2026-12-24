@@ -25,6 +25,9 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
     // 10,000 parts less four claim windows of 64 at the defaults.
     private const long _DefaultPartBudget = 9_744;
 
+    // Carries a fraction of a second, so an expiry the store truncates to whole seconds does not compare equal.
+    private static readonly DateTimeOffset _FarFuture = new(3000, 1, 1, 0, 0, 0, 123, TimeSpan.Zero);
+
     private readonly S3TestClient _client = backend.CreateClient();
 
     private readonly TusS3StoreOptions _options = new() { Bucket = TusS3StoreFactory.Bucket, Prefix = "s3-store/" };
@@ -47,6 +50,7 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
         await base.DisposeAsyncCore();
     }
 
+    [Fact]
     public virtual async Task should_store_length_offset_and_metadata_at_creation()
     {
         // given
@@ -56,9 +60,7 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
         var fileId = await _store.CreateFileAsync(10 * _MiB, metadata, AbortToken);
 
         // then
-        (await _store.GetUploadLengthAsync(fileId, AbortToken))
-            .Should()
-            .Be(10 * _MiB);
+        (await _store.GetUploadLengthAsync(fileId, AbortToken)).Should().Be(10 * _MiB);
         (await _store.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(0);
         (await _store.GetUploadMetadataAsync(fileId, AbortToken)).Should().Be(metadata);
         (await _store.FileExistAsync(fileId, AbortToken)).Should().BeTrue();
@@ -70,6 +72,7 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
         (await _raw.GetSizeAsync(_raw.Keys.FinishedObject(fileId), AbortToken)).Should().BeNull();
     }
 
+    [Fact]
     public virtual async Task should_round_trip_the_largest_metadata_the_azure_store_accepts()
     {
         // given - 7,168 characters: a three-letter key, a space, and 7,164 base64 characters
@@ -80,11 +83,10 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
         var fileId = await _store.CreateFileAsync(100, metadata, AbortToken);
 
         // then
-        (await _store.GetUploadMetadataAsync(fileId, AbortToken))
-            .Should()
-            .Be(metadata);
+        (await _store.GetUploadMetadataAsync(fileId, AbortToken)).Should().Be(metadata);
     }
 
+    [Fact]
     public virtual async Task should_reject_malformed_metadata_at_creation()
     {
         var act = () => _store.CreateFileAsync(100, "filename not-base64!", AbortToken);
@@ -92,6 +94,7 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
         await act.Should().ThrowAsync<TusStoreException>();
     }
 
+    [Fact]
     public virtual async Task should_complete_a_zero_length_upload_at_creation()
     {
         // given
@@ -101,9 +104,7 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
         var fileId = await _store.CreateFileAsync(0, metadata, AbortToken);
 
         // then - an empty finished object and a completed record exist before any PATCH, and no state object
-        (await _raw.GetSizeAsync(_raw.Keys.FinishedObject(fileId), AbortToken))
-            .Should()
-            .Be(0);
+        (await _raw.GetSizeAsync(_raw.Keys.FinishedObject(fileId), AbortToken)).Should().Be(0);
         (await _raw.ReadStateAsync(fileId, AbortToken)).Should().BeNull();
         var record = await _raw.ReadCompletedRecordAsync(fileId, AbortToken);
         record!.UploadLength.Should().Be(0);
@@ -116,22 +117,22 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
         (await _store.GetUploadConcatAsync(fileId, AbortToken)).Should().BeNull();
 
         // and a completed upload keeps no expiry
-        await _store.SetExpirationAsync(fileId, DateTimeOffset.UtcNow.AddMinutes(-5), AbortToken);
+        await _store.SetExpirationAsync(fileId, new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero), AbortToken);
         (await _store.GetExpirationAsync(fileId, AbortToken)).Should().BeNull();
     }
 
+    [Fact]
     public virtual async Task should_complete_a_zero_length_partial_upload_at_creation()
     {
         // when
         var fileId = await _store.CreatePartialFileAsync(0, metadata: null, AbortToken);
 
         // then
-        (await _raw.GetSizeAsync(_raw.Keys.FinishedObject(fileId), AbortToken))
-            .Should()
-            .Be(0);
+        (await _raw.GetSizeAsync(_raw.Keys.FinishedObject(fileId), AbortToken)).Should().Be(0);
         (await _store.GetUploadConcatAsync(fileId, AbortToken)).Should().BeOfType<FileConcatPartial>();
     }
 
+    [Fact]
     public virtual async Task should_report_a_deferred_length_until_it_is_declared()
     {
         // given
@@ -142,12 +143,11 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
         await _store.SetUploadLengthAsync(fileId, 5_000, AbortToken);
 
         // then
-        (await _store.GetUploadLengthAsync(fileId, AbortToken))
-            .Should()
-            .Be(5_000);
+        (await _store.GetUploadLengthAsync(fileId, AbortToken)).Should().Be(5_000);
         (await _raw.ReadStateAsync(fileId, AbortToken))!.Status.Should().Be(TusS3UploadStatus.Active);
     }
 
+    [Fact]
     public virtual async Task should_reject_a_declared_length_below_the_offset()
     {
         // given
@@ -162,6 +162,7 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
         (await _store.GetUploadLengthAsync(fileId, AbortToken)).Should().BeNull();
     }
 
+    [Fact]
     public virtual async Task should_reject_a_declared_length_above_the_deferred_cap()
     {
         // given - 9,744 parts of the default 8 MiB part size
@@ -180,6 +181,7 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
         (await _store.GetUploadLengthAsync(fileId, AbortToken)).Should().Be(cap);
     }
 
+    [Fact]
     public virtual async Task should_finish_on_a_redeclared_length_when_completing_from_a_declared_length_failed()
     {
         // given - a deferred upload holding 1,000 bytes, whose finished object cannot be written yet
@@ -190,7 +192,7 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
             await _store.AppendDataAsync(fileId, body, AbortToken);
         }
 
-        var expires = DateTimeOffset.UtcNow.AddMinutes(30);
+        var expires = _FarFuture;
         await _store.SetExpirationAsync(fileId, expires, AbortToken);
         var finishedObjectPath = "/" + _raw.Keys.FinishedObject(fileId);
         _client.Gate.FailWhen(request =>
@@ -212,9 +214,7 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
         state.ExpiresAtBeforeCompleting.Should().BeCloseTo(expires, TimeSpan.FromMilliseconds(1));
 
         // and the client still sees a deferred length at the same offset, with no expiry, so it declares again
-        (await _store.GetUploadLengthAsync(fileId, AbortToken))
-            .Should()
-            .BeNull();
+        (await _store.GetUploadLengthAsync(fileId, AbortToken)).Should().BeNull();
         (await _store.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(content.Length);
         (await _store.GetExpirationAsync(fileId, AbortToken)).Should().BeNull();
         var different = () => _store.SetUploadLengthAsync(fileId, 2_000, AbortToken);
@@ -225,19 +225,18 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
         await _store.SetUploadLengthAsync(fileId, content.Length, AbortToken);
 
         // then - the upload is complete, with its bytes as one object and no working set left
-        (await _store.GetUploadLengthAsync(fileId, AbortToken))
-            .Should()
-            .Be(content.Length);
+        (await _store.GetUploadLengthAsync(fileId, AbortToken)).Should().Be(content.Length);
         (await _store.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(content.Length);
         (await _raw.ReadFinishedObjectAsync(fileId, AbortToken)).Should().Equal(content);
         (await _raw.ReadStateAsync(fileId, AbortToken)).Should().BeNull();
         (await _raw.ListSegmentKeysAsync(fileId, AbortToken)).Should().BeEmpty();
     }
 
+    [Fact]
     public virtual async Task should_report_an_upload_gone_once_its_multipart_upload_outlives_the_abort_window()
     {
         // given - a provider that aborts incomplete multipart uploads after seven days
-        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var clock = new FakeTimeProvider();
         var options = new TusS3StoreOptions
         {
             Bucket = _options.Bucket,
@@ -270,6 +269,7 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
         after.StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
 
+    [Fact]
     public virtual async Task should_let_only_one_of_two_racing_creates_with_the_same_id_win()
     {
         // given - an id provider that hands both requests the same id
@@ -289,6 +289,7 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
         creates.Count(task => task.IsCompletedSuccessfully).Should().Be(1);
     }
 
+    [Fact]
     public virtual async Task should_reject_a_stale_state_write_without_overwriting_the_winner()
     {
         // given - two stores on separate clients, so one writer can be held after it read the state
@@ -301,7 +302,7 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
         await otherClient.Gate.WaitForArrivalAsync(AbortToken);
 
         // when - another request writes first, then the held writer proceeds with its old ETag
-        var expires = DateTimeOffset.UtcNow.AddMinutes(30);
+        var expires = _FarFuture;
         await _store.SetExpirationAsync(fileId, expires, AbortToken);
         otherClient.Gate.Disarm();
         otherClient.Gate.ReleaseOne();
@@ -339,106 +340,8 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
     }
 }
 
-[Collection<TusS3MinioFixture>]
-public sealed class MinioTusS3StoreTests(TusS3MinioFixture fixture) : TusS3StoreTestsBase(fixture)
-{
-    [Fact]
-    public override Task should_store_length_offset_and_metadata_at_creation() =>
-        base.should_store_length_offset_and_metadata_at_creation();
-
-    [Fact]
-    public override Task should_round_trip_the_largest_metadata_the_azure_store_accepts() =>
-        base.should_round_trip_the_largest_metadata_the_azure_store_accepts();
-
-    [Fact]
-    public override Task should_reject_malformed_metadata_at_creation() =>
-        base.should_reject_malformed_metadata_at_creation();
-
-    [Fact]
-    public override Task should_complete_a_zero_length_upload_at_creation() =>
-        base.should_complete_a_zero_length_upload_at_creation();
-
-    [Fact]
-    public override Task should_complete_a_zero_length_partial_upload_at_creation() =>
-        base.should_complete_a_zero_length_partial_upload_at_creation();
-
-    [Fact]
-    public override Task should_report_a_deferred_length_until_it_is_declared() =>
-        base.should_report_a_deferred_length_until_it_is_declared();
-
-    [Fact]
-    public override Task should_reject_a_declared_length_below_the_offset() =>
-        base.should_reject_a_declared_length_below_the_offset();
-
-    [Fact]
-    public override Task should_reject_a_declared_length_above_the_deferred_cap() =>
-        base.should_reject_a_declared_length_above_the_deferred_cap();
-
-    [Fact]
-    public override Task should_finish_on_a_redeclared_length_when_completing_from_a_declared_length_failed() =>
-        base.should_finish_on_a_redeclared_length_when_completing_from_a_declared_length_failed();
-
-    [Fact]
-    public override Task should_report_an_upload_gone_once_its_multipart_upload_outlives_the_abort_window() =>
-        base.should_report_an_upload_gone_once_its_multipart_upload_outlives_the_abort_window();
-
-    [Fact]
-    public override Task should_let_only_one_of_two_racing_creates_with_the_same_id_win() =>
-        base.should_let_only_one_of_two_racing_creates_with_the_same_id_win();
-
-    [Fact]
-    public override Task should_reject_a_stale_state_write_without_overwriting_the_winner() =>
-        base.should_reject_a_stale_state_write_without_overwriting_the_winner();
-}
+[Collection<TusS3RustFsFixture>]
+public sealed class RustFsTusS3StoreTests(TusS3RustFsFixture fixture) : TusS3StoreTestsBase(fixture);
 
 [Collection<TusS3LocalStackFixture>]
-public sealed class LocalStackTusS3StoreTests(TusS3LocalStackFixture fixture) : TusS3StoreTestsBase(fixture)
-{
-    [Fact]
-    public override Task should_store_length_offset_and_metadata_at_creation() =>
-        base.should_store_length_offset_and_metadata_at_creation();
-
-    [Fact]
-    public override Task should_round_trip_the_largest_metadata_the_azure_store_accepts() =>
-        base.should_round_trip_the_largest_metadata_the_azure_store_accepts();
-
-    [Fact]
-    public override Task should_reject_malformed_metadata_at_creation() =>
-        base.should_reject_malformed_metadata_at_creation();
-
-    [Fact]
-    public override Task should_complete_a_zero_length_upload_at_creation() =>
-        base.should_complete_a_zero_length_upload_at_creation();
-
-    [Fact]
-    public override Task should_complete_a_zero_length_partial_upload_at_creation() =>
-        base.should_complete_a_zero_length_partial_upload_at_creation();
-
-    [Fact]
-    public override Task should_report_a_deferred_length_until_it_is_declared() =>
-        base.should_report_a_deferred_length_until_it_is_declared();
-
-    [Fact]
-    public override Task should_reject_a_declared_length_below_the_offset() =>
-        base.should_reject_a_declared_length_below_the_offset();
-
-    [Fact]
-    public override Task should_reject_a_declared_length_above_the_deferred_cap() =>
-        base.should_reject_a_declared_length_above_the_deferred_cap();
-
-    [Fact]
-    public override Task should_finish_on_a_redeclared_length_when_completing_from_a_declared_length_failed() =>
-        base.should_finish_on_a_redeclared_length_when_completing_from_a_declared_length_failed();
-
-    [Fact]
-    public override Task should_report_an_upload_gone_once_its_multipart_upload_outlives_the_abort_window() =>
-        base.should_report_an_upload_gone_once_its_multipart_upload_outlives_the_abort_window();
-
-    [Fact]
-    public override Task should_let_only_one_of_two_racing_creates_with_the_same_id_win() =>
-        base.should_let_only_one_of_two_racing_creates_with_the_same_id_win();
-
-    [Fact]
-    public override Task should_reject_a_stale_state_write_without_overwriting_the_winner() =>
-        base.should_reject_a_stale_state_write_without_overwriting_the_winner();
-}
+public sealed class LocalStackTusS3StoreTests(TusS3LocalStackFixture fixture) : TusS3StoreTestsBase(fixture);

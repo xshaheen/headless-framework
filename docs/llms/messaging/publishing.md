@@ -95,6 +95,18 @@ await publisher.PublishAsync(message, new PublishOptions { DeliverWithin = TimeS
 await queue.EnqueueAsync(message, o => o.WithDeliverWithin(TimeSpan.FromSeconds(30)), cancellationToken);
 ```
 
+When every publish of a message type needs a deadline, declare it once on the contract with `DeliverWithin(TimeSpan)`, so a call site that forgets the option still gets one:
+
+```csharp
+services.ConfigureMessaging(messaging =>
+    messaging.Message<PriceChanged>("prices.changed", MessageLanes.Bus).DeliverWithin(TimeSpan.FromMinutes(2))
+);
+```
+
+- **A per-call value wins over the contract default,** shorter or longer. A publish that sets no `DeliverWithin` uses the default on every active lane, outbox writes included. There is no per-call way to remove the default: pass a longer `DeliverWithin` instead.
+- **The contract default obeys the same publish-time rules.** A non-positive default throws `ArgumentOutOfRangeException` when the contract is declared. A `Delay` or `ScheduledAt` due at or after the default deadline throws `ArgumentException` naming the contract's `DeliverWithin`, so a scheduled publish of such a message passes a longer per-call value.
+- **Two declarations of one contract must agree on it.** Declarations that differ only in `DeliverWithin` fail as conflicting, like any other contract setting.
+
 - **The deadline is absolute and stamped once.** The publisher's registered `TimeProvider` adds `DeliverWithin` to the time the publish builds its envelope (after publish middleware) and writes it as the reserved `headless-deliver-by` header (`Headers.DeliverBy`, UTC ISO 8601). Retries and redeliveries read that one instant; nothing extends it.
 - **Validated at publish, before any side effect.** A non-positive `DeliverWithin` throws `ArgumentOutOfRangeException`. A `Delay` or `ScheduledAt` due at or after the deadline throws `ArgumentException`. A shorter delay is fine: the deadline counts from publish time.
 - **Each side checks it on its own clock.** Clock skew shifts the window, so keep host clocks synchronized and leave headroom in short deadlines. An unreadable `headless-deliver-by` value (a foreign producer's) is ignored.
@@ -109,8 +121,9 @@ await queue.EnqueueAsync(message, o => o.WithDeliverWithin(TimeSpan.FromSeconds(
 | An operator force-reprocesses a received message | The replayed generation drops `headless-deliver-by` and runs: the operator works past the deadline on purpose |
 
 - **Dropped rows are `Failed` with a reason**, not a separate status. Their `FailureFingerprint` is `v1:expired`. Requeuing a dropped published row does not deliver it, because the stored deadline still applies. To run a dropped received message anyway, force-reprocess it.
-- **Native broker TTL.** RabbitMQ and Azure Service Bus receive the remaining time at send, so an unconsumed message expires inside the broker. The framework never sees a broker expiry, so watch the broker's own metrics. With RabbitMQ dead-lettering on, or a Service Bus entity that dead-letters on expiry, an expired message goes to the dead-letter queue. RabbitMQ expires a message only at the head of its queue, so behind a backlog the consumer check drops it. Kafka, Redis Streams, NATS JetStream, Amazon SQS, and the in-memory transport get no broker TTL; the relay and consumer checks still apply.
-- **Requests use their own deadline.** `RequestOptions` has no `DeliverWithin`; see [request-reply.md § Deadlines](request-reply.md#deadlines-timeouts-and-clock-skew). A `DeliverWithin` that publish middleware sets on a request is ignored.
+- **Native broker TTL.** RabbitMQ and Azure Service Bus receive the remaining time at send, so an unconsumed message expires inside the broker. The framework never sees a broker expiry, so watch the broker's own metrics. A Service Bus entity that dead-letters on expiry moves an expired message to its dead-letter subqueue. RabbitMQ expires a message only at the head of its queue, so behind a backlog the consumer check drops it. Kafka, Redis Streams, NATS JetStream, Amazon SQS, and the in-memory transport get no broker TTL; the relay and consumer checks still apply.
+- **RabbitMQ with dead-lettering on sets no broker TTL.** When `QueueArguments.EnableDeadLettering` is on, an expired message would land in a `headless_dlq.` queue nothing reads, so the transport sends it without `expiration` and the consumer drops it when it reads it. See [rabbitmq.md](rabbitmq.md) for what that costs a queue nobody consumes.
+- **Requests use their own deadline.** `RequestOptions` has no `DeliverWithin`, and a contract's `DeliverWithin` default does not apply to a request; see [request-reply.md § Deadlines](request-reply.md#deadlines-timeouts-and-clock-skew). A `DeliverWithin` that publish middleware sets on a request is ignored.
 
 ## Scheduling and revocation
 
@@ -155,7 +168,7 @@ public sealed class OrderEvents(IBus bus)
 }
 ```
 
-- `PublishOptionsBuilder` and `QueueOptionsBuilder` (namespace `Headless.Messaging`) offer `WithHeader`, `WithHeaders`, `WithCorrelationId`, `WithCausationId`, `WithMessageId`, `WithTenantId`, `WithDelay`, `WithScheduledAt`, `WithDeliverWithin`, and `Build`. Set `DeliveryMode` and other advanced values on the record, or with `builder.Build() with { ... }`.
+- `PublishOptionsBuilder` and `QueueOptionsBuilder` (namespace `Headless.Messaging`) offer `WithHeader`, `WithHeaders`, `WithCorrelationId`, `WithCausationId`, `WithMessageId`, `WithTenantId`, `WithCulture`, `WithDelay`, `WithScheduledAt`, `WithDeliverWithin`, and `Build`. Set `DeliveryMode` and other advanced values on the record, or with `builder.Build() with { ... }`.
 - A callback runs synchronously, exactly once, on a fresh builder. Async-void callbacks are unsupported. A throwing callback submits nothing.
 - A builder supports sequential reuse, not concurrent mutation. Header input is copied on each call and on each `Build()`. Keys are ordinal and the last write wins.
 - `Build()` leaves `DeliveryMode` `null`, so the publish inherits the policy. It does not validate; the publisher validates headers, tenancy, and positive delays (zero is invalid).
@@ -163,18 +176,46 @@ public sealed class OrderEvents(IBus bus)
 
 `IBus` and `IQueue` are singletons that never look for a unit of work, so any singleton or hosted service can take them directly. A custom `IBus` or `IQueue` implementation or test double returns a `PublishReceipt`.
 
+## When a publish throws
+
+A `Durable` `IBus.PublishAsync` or `IQueue.EnqueueAsync` writes its outbox row on the storage's own connection. When the database fails during that write, the call throws the driver's exception unchanged: an `NpgsqlException` on PostgreSQL or a `SqlException` on SQL Server, both `DbException`. A cancelled token throws `OperationCanceledException`.
+
+- **The exception does not tell you whether the row was written.** The database can commit the insert and then lose the reply. That publish throws the same exception type as a write that never reached the database, and its message is still delivered.
+- **Retry with the same message id.** Set `MessageId` on `PublishOptions` or `QueueOptions` before the first attempt, from the business operation (for example `$"order-placed:{orderId}"`), and pass the same value on every retry. Without it, each attempt gets a fresh id, and nothing can tell the retry from a new message. A recurring job takes the id from its occurrence: see [Publish a message from a recurring job](../jobs/recurring.md#publish-a-message-from-a-recurring-job).
+- **The outbox stores a retry as a second row.** It does not deduplicate on the message id, so a retry after a lost reply sends the message twice.
+- **The consumer's inbox runs the handler once.** For a `[BusConsumer]` or `[QueueConsumer]` class on PostgreSQL or SQL Server storage, the second copy is admitted as a duplicate of the first, and the handler does not run again. This holds while the first copy's inbox row is retained: `InboxRetention`, 30 days by default (see [Tune](consumers.md#tune)).
+- **Make these handlers idempotent by business key.** The handler can run twice for a runtime subscription, an every-instance Bus consumer, in-memory storage after a restart, a retry that arrives after the inbox row expired, and a retry with a different message id.
+- **An enlisted publish fails with its unit.** `unit.Outbox` writes inside your transaction, so the exception comes from your own commit, and your writes share its unknown outcome. Retry the unit only when its writes are safe to repeat, and keep the message id.
+
+```csharp
+var options = new QueueOptions { MessageId = $"order-placed:{message.OrderId}" };
+
+// A DbException does not say whether the row was written. Retrying with the same id is safe:
+// the consumer's inbox admits the second copy as a duplicate.
+await queue.EnqueueAsync(message, options, cancellationToken);
+```
+
+**Verify:** in an integration test, route the storage's connection through a proxy that drops the database's reply to the insert, retry the publish with the same `MessageId`, and assert that the consumer's handler ran once. The Published view of the dashboard shows both rows under one message id.
+
 ## Envelope, headers, and correlation
 
 Every message carries framework headers: message id, message name, contract version, type, sent time, lane, root correlation id, optional causation id, and optional tenant id.
 
 ### Reserved and custom headers
 
-- **Reserved names are rejected** in custom publish headers, `RequestOptions.Headers`, and provider contributions: `MessageId`, `ContractVersion`, `CorrelationId`, `CausationId`, `CorrelationSequence`, `CallbackName`, `MessageName`, `Type`, `SentTime`, `DelayTime`, `DeliverBy` (`headless-deliver-by`), `Intent`, `RequestId` (`headless-request-id`), `ReplyTo` (`headless-reply-to`), `RequestDeadline` (`headless-request-deadline`), `InReplyTo` (`headless-in-reply-to`), `ReplyStatus` (`headless-reply-status`), and `TransportAddress` (`headless-transport-address`), as named on the `Headers` class.
-- **Never write `Headers.TenantId` directly.** Set `MessageOptions.TenantId` or use ambient tenancy; see [Strict Publish Tenancy](#strict-publish-tenancy).
+- **Reserved names are rejected** in custom publish headers, `RequestOptions.Headers`, and provider contributions: `MessageId`, `ContractVersion`, `CorrelationId`, `CausationId`, `CorrelationSequence`, `CallbackName`, `MessageName`, `Type`, `SentTime`, `DelayTime`, `DeliverBy` (`headless-deliver-by`), `Intent`, `RequestId` (`headless-request-id`), `ReplyTo` (`headless-reply-to`), `RequestDeadline` (`headless-request-deadline`), `InReplyTo` (`headless-in-reply-to`), `ReplyStatus` (`headless-reply-status`), `TransportAddress` (`headless-transport-address`), `Culture` (`headless-culture`), and `UICulture` (`headless-ui-culture`), as named on the `Headers` class.
+- **Never write `Headers.TenantId`, `Headers.Culture`, or `Headers.UICulture` directly.** Set `MessageOptions.TenantId`, `Culture`, or `UICulture` (or `.WithCulture(...)`), or rely on ambient propagation; see [Strict Publish Tenancy](#strict-publish-tenancy) and [Culture propagation](#culture-propagation).
 - **A header name** must be 1 to 255 printable ASCII characters (`!` through `~`) other than `:`, which every transport can carry. Any other name throws `InvalidOperationException` at the publish call, so an outbox row never fails on every retry later.
 - **Header values** reject control characters before publish, including explicit `MessageId`, `CorrelationId`, `CallbackName`, and `TenantId`.
 - **`PublishOptions.MessageName`** follows the same validator as registered message names.
-- **Contract version.** `Message<T>(name, version)` sets it (default `"1"`). `PublishOptions.ContractVersion` overrides it for one send. Consumers check it before deserialization and expose it as `ConsumeContext.ContractVersion`; a missing header reads as `"1"`, except on a `RawPayload()` lane, which fills in the contract's own version.
+- **Contract version.** `Message<T>(name, lanes, version)` sets it (default `"1"`). `PublishOptions.ContractVersion` overrides it for one send. Consumers check it before deserialization and expose it as `ConsumeContext.ContractVersion`. A missing header reads as `"1"`, except on a `RawPayload()` lane, which fills in the contract's own version.
+
+### Polymorphic payloads
+
+The payload follows System.Text.Json's polymorphic rules, whichever contract you publish it under:
+
+- **A listed subtype carries its discriminator.** A type that a `[JsonDerivedType]` base lists is written with a leading `$type` member, even when you publish it under its own contract. A consumer of the base reads the subtype back. A consumer of the subtype skips the member under the default options, but a reader that rejects unknown members, such as one on the internal JSON preset (`JsonConstants.CreateInternalJsonOptions()`), refuses it.
+- **An unlisted subtype cannot be published.** When a type's base class or interface carries `[JsonDerivedType]` but does not list that type, `PublishAsync` and `EnqueueAsync` throw `NotSupportedException`, and a responder that returns it faults the call with `response_not_sent`. List the type on the base, or remove the attribute from the base.
 
 ### Correlation and causation
 
@@ -188,7 +229,17 @@ Every message carries framework headers: message id, message name, contract vers
 
 An explicit or selector correlation id, or an explicit causation id, longer than 200 characters (`CausalScope.IdMaxLength`) throws `ArgumentOutOfRangeException` at publish.
 
-`MessageOptions.SuppressAmbientBusinessContext = true` turns off the ambient correlation, causation, and tenant defaults, the running job's included, so a forwarder can replay a captured snapshot. Explicit options and the contract's selector still apply, and trace propagation is unchanged.
+`MessageOptions.SuppressAmbientBusinessContext = true` turns off the ambient correlation, causation, tenant, and culture defaults, the running job's included, so a forwarder can replay a captured snapshot. Explicit options and the contract's selector still apply, and trace propagation is unchanged.
+
+### Culture propagation
+
+By default (`MessagingOptions.PropagateCulture = true`), every publish stamps the ambient `CultureInfo.CurrentCulture` and `CultureInfo.CurrentUICulture` into the reserved `headless-culture` (`Headers.Culture`) and `headless-ui-culture` (`Headers.UICulture`) headers, and every consumer, request-reply responder, callback, retry, and `OnTerminal` handler runs inside a `CultureHelper.Use(...)` scope restored from those headers.
+
+- **Explicit overrides.** Set `Culture` and `UICulture` on `PublishOptions`, `QueueOptions`, `OutboxOptions`, or `RequestOptions`, or call `.WithCulture(culture, uiCulture)` on `PublishOptionsBuilder` or `QueueOptionsBuilder`. Setting `Culture` alone (`UICulture` omitted) applies that culture to both formatting and UI culture. Setting `UICulture` alone keeps the ambient formatting culture when propagation is enabled. Explicit values still apply when `PropagateCulture` is `false`.
+- **When ambient capture is skipped.** System messages (`IsSystemMessage = true`), `SuppressAmbientBusinessContext = true`, `PropagateCulture = false`, and `CultureInfo.InvariantCulture` (empty name) do not stamp ambient culture headers.
+- **Validation.** Explicit culture tags are validated strictly at publish with `CultureHelper.TryGetCultureInfo` (recognized BCP-47 tags up to `MessageOptions.CultureMaxLength`, 128 characters); invalid tags throw `ArgumentException`. On consume, invalid wire header values log a warning (EventId 4160) and leave the host default culture untouched.
+- **Batch consumers.** Batches stay grouped by `(consumer, message type, tenant)` and are not split by culture. Read `Culture` and `UICulture` on each member `ConsumeContext` and wrap per-item work with `CultureHelper.Use(...)` when needed.
+- **Dashboard.** The Messaging dashboard message inspector displays `Culture` and `UI culture` under Identity whenever those headers are recorded (including when headers and body are withheld under a payload policy).
 
 ### Transport address
 

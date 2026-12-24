@@ -3,6 +3,7 @@
 using Headless.Caching;
 using Headless.Checks;
 using Headless.Context;
+using Headless.DistributedLocks;
 using Headless.Hosting;
 using Headless.Messaging;
 using Headless.MultiTenancy;
@@ -11,6 +12,8 @@ using Headless.UnitOfWork;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Headless.Permissions;
 
@@ -66,8 +69,9 @@ public static class SetupPermissions
 
         /// <summary>
         /// Registers <typeparamref name="T"/> as an additional grant provider. The provider participates in
-        /// AWS IAM-style resolution: an explicit <c>Prohibited</c> from any provider overrides all grants;
-        /// registration order determines priority (last-registered = highest priority).
+        /// AWS IAM-style resolution: every provider is asked, an explicit <c>Prohibited</c> from any of them denies,
+        /// and otherwise a <c>Granted</c> from any of them grants. Registration order never decides the outcome; it only
+        /// orders <see cref="GrantedPermissionResult.Providers"/>.
         /// </summary>
         public IServiceCollection AddPermissionGrantProvider<T>()
             where T : class, IPermissionGrantProvider
@@ -89,13 +93,14 @@ public static class SetupPermissions
         {
             services.Configure<PermissionManagementProvidersOptions>(options =>
             {
-                // Last-added provider has the highest priority
-                options.GrantProviders.Add<RolePermissionGrantProvider>();
-                options.GrantProviders.Add<UserPermissionGrantProvider>();
+                // The app may have added a built-in itself before AddHeadlessPermissions; a second entry would ask it
+                // twice on every check.
+                options.GrantProviders.TryAdd<RolePermissionGrantProvider>();
+                options.GrantProviders.TryAdd<UserPermissionGrantProvider>();
             });
 
-            services.AddSingleton<RolePermissionGrantProvider>();
-            services.AddSingleton<UserPermissionGrantProvider>();
+            services.TryAddSingleton<RolePermissionGrantProvider>();
+            services.TryAddSingleton<UserPermissionGrantProvider>();
         }
     }
 
@@ -121,8 +126,6 @@ public static class SetupPermissions
             ["UseEntityFramework", "UsePostgreSql", "UseSqlServer"],
             static name => new PermissionsStorageProviderRegistration(name)
         );
-
-        serviceCollection.Configure<PermissionsStorageOptions>(options => setup.StorageOptions.CopyTo(options));
 
         foreach (var extension in setup.Extensions)
         {
@@ -151,12 +154,18 @@ public static class SetupPermissions
         services.AddHeadlessHostIdentity();
 
         // The change announcements' wire names are declared rather than convention-derived, so services sharing a
-        // broker agree on them whatever naming conventions each configures. Inert when the host does not use messaging.
+        // broker agree on them whatever naming conventions each configures. Optional on the default transport: inert
+        // when messaging is absent, and skipped when the default transport carries no Bus.
         services.ConfigureMessaging(static messaging =>
         {
-            messaging.Message<PermissionGrantChangedMessage>(PermissionGrantChangedMessage.MessageName, "1");
-            messaging.Message<DynamicPermissionDefinitionsChanged>(
+            messaging.OptionalMessage<PermissionGrantChangedMessage>(
+                PermissionGrantChangedMessage.MessageName,
+                MessageLanes.Bus,
+                "1"
+            );
+            messaging.OptionalMessage<DynamicPermissionDefinitionsChanged>(
                 DynamicPermissionDefinitionsChanged.MessageName,
+                MessageLanes.Bus,
                 "1"
             );
         });
@@ -172,7 +181,20 @@ public static class SetupPermissions
          */
         services.TryAddSingleton<IPermissionDefinitionSerializer, PermissionDefinitionSerializer>();
         services.TryAddSingleton<IStaticPermissionDefinitionStore, StaticPermissionDefinitionStore>();
-        services.TryAddSingleton<IDynamicPermissionDefinitionStore, DynamicPermissionDefinitionStore>();
+        services.AddStartupValidator<PermissionDefinitionsStartupValidator>();
+        services.TryAddSingleton<IDynamicPermissionDefinitionStore>(static sp => new DynamicPermissionDefinitionStore(
+            sp.GetRequiredService<IPermissionDefinitionRecordRepository>(),
+            sp.GetRequiredService<IStaticPermissionDefinitionStore>(),
+            sp.GetRequiredService<IPermissionDefinitionSerializer>(),
+            sp.GetRequiredService<ICache>(),
+            sp.GetRequiredService<IDistributedLock>(),
+            sp.GetRequiredService<IGuidGenerator>(),
+            sp.GetRequiredService<IHostIdentityAccessor>(),
+            sp.GetRequiredService<IOptions<PermissionManagementOptions>>(),
+            sp.GetRequiredService<IOptions<PermissionManagementProvidersOptions>>(),
+            sp.GetRequiredService<TimeProvider>(),
+            OptionalAnnouncementBus.Resolve(sp)
+        ));
         services.TryAddSingleton<IPermissionDefinitionManager, PermissionDefinitionManager>();
 
         // Value Services
@@ -198,12 +220,12 @@ public static class SetupPermissions
 
         services.TryAddSingleton<IPermissionGrantStore, PermissionGrantStore>();
         services.TryAddSingleton<IPermissionGrantProviderManager, PermissionGrantProviderManager>();
-        services.TryAddSingleton<IPermissionManager, PermissionManager>();
+        services.TryAddSingleton<IPermissionManager>(_CreatePermissionManager);
 
         // unit.Permissions: the enlisted writes, resolved by the unit of work from this container. A second, stateless
         // PermissionManager instance, so a host that replaces IPermissionManager keeps the framework's enlisted path.
         services.AddUnitOfWork();
-        services.TryAddSingleton<IUnitOfWorkPermissions, PermissionManager>();
+        services.TryAddSingleton<IUnitOfWorkPermissions>(_CreatePermissionManager);
 
         // One handler for both requirement types, so a combined policy reads every named permission in one call.
         services.AddSingleton<IAuthorizationHandler, PermissionRequirementHandler>();
@@ -233,6 +255,18 @@ public static class SetupPermissions
 
         return services;
     }
+
+    private static PermissionManager _CreatePermissionManager(IServiceProvider sp) =>
+        new(
+            sp.GetRequiredService<IPermissionDefinitionManager>(),
+            sp.GetRequiredService<IPermissionGrantProviderManager>(),
+            sp.GetRequiredService<IPermissionGrantStore>(),
+            sp.GetRequiredService<IPermissionErrorsDescriptor>(),
+            sp.GetRequiredService<IHostIdentityAccessor>(),
+            sp.GetRequiredService<ICurrentTenant>(),
+            OptionalAnnouncementBus.Resolve(sp),
+            sp.GetService<ILogger<PermissionManager>>()
+        );
 
     private sealed record PermissionsStorageProviderRegistration(string Provider);
 }

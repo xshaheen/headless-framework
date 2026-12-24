@@ -13,7 +13,7 @@ namespace Headless.DevInbox.Dashboard;
 /// </summary>
 /// <remarks>
 /// Its object kinds are <c>email</c>, <c>sms</c>, and <c>push</c>. A channel whose store the host did not register
-/// serves no count, resolves nothing, and answers its routes with <c>404</c> <c>channel_unconfigured</c>.
+/// serves no count, resolves nothing, and answers its routes with <c>404</c> <c>dev_inbox:channel_unconfigured</c>.
 /// </remarks>
 internal sealed class DevInboxModule
     : IDashboardModule,
@@ -24,8 +24,10 @@ internal sealed class DevInboxModule
         IDashboardOperationRunner
 {
     private readonly DevInboxChannels _channels;
+    private readonly DevInboxTemplateRegistry _templates;
     private readonly DevInboxEndpoints _endpoints;
     private readonly EmailContentEndpoints _content;
+    private readonly TemplatePreviewEndpoints _templateEndpoints;
     private readonly DevInboxCommands _commands;
     private readonly DevInboxChangeSource _changes;
 
@@ -35,8 +37,10 @@ internal sealed class DevInboxModule
         Argument.IsNotNull(publisher);
 
         _channels = new DevInboxChannels(stores);
+        _templates = stores.Templates;
         _endpoints = new DevInboxEndpoints(_channels);
         _content = new EmailContentEndpoints(_channels.Email);
+        _templateEndpoints = new TemplatePreviewEndpoints(_templates);
         _commands = new DevInboxCommands(Id, _channels, publisher);
         _changes = new DevInboxChangeSource(Id, _channels);
     }
@@ -56,6 +60,7 @@ internal sealed class DevInboxModule
 
         _endpoints.Map(endpoints);
         _content.Map(endpoints);
+        _templateEndpoints.Map(endpoints);
     }
 
     public Task<IReadOnlyDictionary<string, DashboardCount>> GetCountsAsync(
@@ -63,15 +68,20 @@ internal sealed class DevInboxModule
         CancellationToken cancellationToken
     )
     {
-        // An unregistered channel's key stays out, so the sidebar reads its count as unknown rather than zero. A store
-        // holds at most its capacity, so no count is capped.
-        IReadOnlyDictionary<string, DashboardCount> counts = _channels.All.ToDictionary(
+        // An unregistered channel or template catalog stays out, so the sidebar reads its count as unknown rather than
+        // zero. A store holds at most its capacity, so no count is capped.
+        var counts = _channels.All.ToDictionary(
             static channel => channel.CountKey,
             static channel => new DashboardCount { Count = channel.Count },
             StringComparer.Ordinal
         );
 
-        return Task.FromResult(counts);
+        if (_templates.IsConfigured)
+        {
+            counts[TemplatePreviewEndpoints.CountKey] = new DashboardCount { Count = _templates.Count };
+        }
+
+        return Task.FromResult<IReadOnlyDictionary<string, DashboardCount>>(counts);
     }
 
     public Task<IReadOnlyList<DashboardObject>> ResolveAsync(
@@ -81,17 +91,19 @@ internal sealed class DevInboxModule
     {
         Argument.IsNotNull(request);
 
-        if (!DevInboxEndpoints.TryParseId(request.Query, out var id))
+        var found = new List<DashboardObject>();
+
+        if (DevInboxEndpoints.TryParseId(request.Query, out var id))
         {
-            return Task.FromResult<IReadOnlyList<DashboardObject>>([]);
+            found.AddRange(_channels.All.Select(channel => channel.Describe(Id, id)).OfType<DashboardObject>());
         }
 
-        IReadOnlyList<DashboardObject> found =
-        [
-            .. _channels.All.Select(channel => channel.Describe(Id, id)).OfType<DashboardObject>(),
-        ];
+        if (_templates.Find(request.Query) is { } template)
+        {
+            found.Add(template.Describe(Id));
+        }
 
-        return Task.FromResult(found);
+        return Task.FromResult<IReadOnlyList<DashboardObject>>(found);
     }
 
     public Task<string> GetStartCursorAsync(CancellationToken cancellationToken)

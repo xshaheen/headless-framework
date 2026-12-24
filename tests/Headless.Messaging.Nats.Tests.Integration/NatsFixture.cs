@@ -87,7 +87,7 @@ public sealed class NatsFixture : HeadlessNatsFixture
     }
 
     /// <summary>
-    /// Creates the stream an operator would provision for hosts that run with stream provisioning disabled: it captures
+    /// Creates the stream an operator manages outside this provider, which hosts bind: it captures
     /// every Queue subject under <see cref="OperatorMessageNamePrefix"/>, and keeps acknowledged messages, so a test can
     /// see what was published to it.
     /// </summary>
@@ -96,7 +96,7 @@ public sealed class NatsFixture : HeadlessNatsFixture
         return EnsureStreamAsync(OperatorStreamName, OperatorStreamSubjects, StreamConfigRetention.Limits);
     }
 
-    /// <summary>The stream an operator provisions for hosts without stream provisioning, which they bind to.</summary>
+    /// <summary>The stream an operator manages outside this provider, which hosts bind.</summary>
     public const string OperatorStreamName = "OPERATOR_RR";
 
     /// <summary>The subjects the operator stream captures: every Queue subject under the operator prefix.</summary>
@@ -188,6 +188,29 @@ public sealed class NatsFixture : HeadlessNatsFixture
             failEnvelopeBuild: false,
             cancellationToken,
             options: options
+        );
+    }
+
+    /// <summary>
+    /// Opens a queue session whose client only binds its stream and durable, as a registered subscription's client does,
+    /// after creating them the way <c>resources provision</c> would. Its replacement provisions again before it binds, as
+    /// a deploy that restores a deleted durable does.
+    /// </summary>
+    public ValueTask<TransportConsumerConformanceSession> CreateBindingConformanceSessionAsync(
+        CancellationToken cancellationToken
+    )
+    {
+        return _CreateConformanceSessionAsync(
+            ConnectionString,
+            StreamConfigStorage.Memory,
+            MessageLane.Queue,
+            streamName: null,
+            destination: null,
+            group: null,
+            createReplacement: true,
+            failEnvelopeBuild: false,
+            cancellationToken,
+            provisionsTopology: false
         );
     }
 
@@ -362,7 +385,8 @@ public sealed class NatsFixture : HeadlessNatsFixture
         bool failEnvelopeBuild,
         CancellationToken cancellationToken,
         ConsumerClientRequest? request = null,
-        TransportConformanceSessionOptions? sessionOptions = null
+        TransportConformanceSessionOptions? sessionOptions = null,
+        bool provisionsTopology = true
     )
     {
         sessionOptions ??= new TransportConformanceSessionOptions();
@@ -370,11 +394,30 @@ public sealed class NatsFixture : HeadlessNatsFixture
         destination ??= $"{streamName}.probe";
         group ??= $"group-{Guid.NewGuid():N}"[..30];
 
+        if (!provisionsTopology)
+        {
+            // The deploy step: a provisioning client creates the stream and binds the durable once it is ready, and the
+            // durable outlives the client.
+            await using var deploy = await _CreateConformanceSessionAsync(
+                connectionString,
+                storage,
+                lane,
+                streamName,
+                destination,
+                group,
+                createReplacement: false,
+                failEnvelopeBuild,
+                cancellationToken,
+                request,
+                sessionOptions
+            );
+            await deploy.StartAsync(cancellationToken: cancellationToken);
+        }
+
         var services = new ServiceCollection().BuildServiceProvider();
         var natsOptions = new NatsMessagingOptions
         {
             Servers = connectionString,
-            StreamProvisioning = NatsStreamProvisioning.Reconcile,
             StreamOptions = config =>
             {
                 config.Storage = storage;
@@ -420,7 +463,6 @@ public sealed class NatsFixture : HeadlessNatsFixture
                 return [];
             };
         }
-#pragma warning disable CA2000 // Ownership transfers to the returned conformance session or the catch cleanup path.
         var pool = new Headless.Messaging.Nats.NatsConnectionPool(
             NullLogger<Headless.Messaging.Nats.NatsConnectionPool>.Instance,
             options
@@ -431,29 +473,32 @@ public sealed class NatsFixture : HeadlessNatsFixture
             new Headless.Messaging.Nats.NatsStreamProvisioner(options),
             lane
         );
-#pragma warning restore CA2000
         IConsumerClient? consumer = null;
 
         try
         {
             if (request is null)
             {
-#pragma warning disable CA2000 // False positive: the client transfers to consumer, which the session or the catch disposes.
                 var client = new NatsConsumerClient(
                     group,
                     sessionOptions.Concurrency,
                     options,
                     services,
-                    lane: _ToMessageLane(lane)
+                    lane: _ToMessageLane(lane),
+                    // A session stands in for a deployed host and its topology at once, so the client creates it, unless
+                    // the session provisioned the topology first and binds it as a registered subscription does.
+                    provisionsTopology: provisionsTopology
                 );
-#pragma warning restore CA2000
                 consumer = client;
                 await client.ConnectAsync(cancellationToken);
             }
             else
             {
                 consumer = await new NatsConsumerClientFactory(options, services).CreateAsync(
-                    request,
+                    request with
+                    {
+                        ProvisionsTopology = provisionsTopology,
+                    },
                     cancellationToken
                 );
             }
@@ -483,7 +528,8 @@ public sealed class NatsFixture : HeadlessNatsFixture
                             createReplacement: false,
                             failEnvelopeBuild,
                             replacementToken,
-                            sessionOptions: sessionOptions
+                            sessionOptions: sessionOptions,
+                            provisionsTopology: provisionsTopology
                         )
                     : null
             );
@@ -520,5 +566,20 @@ public sealed class NatsFixture : HeadlessNatsFixture
     }
 }
 
-[CollectionDefinition("Nats", DisableParallelization = true)]
+/// <summary>
+/// Every suite that uses the collection's NATS server. They share its JetStream account, where a stream may not claim
+/// a subject another stream holds and several suites use fixed stream names, so they run one at a time. Each instance
+/// of <see cref="NatsFixture"/> starts a server of its own, so a second collection on it would start a second server
+/// rather than share this one. The collection runs beside <see cref="NatsFaultCollection"/> and
+/// <see cref="NatsConnectivityCollection"/>, whose tests never reach this server.
+/// </summary>
+[CollectionDefinition("Nats")]
 public sealed class NatsCollection : ICollectionFixture<NatsFixture>;
+
+/// <summary>
+/// The fault suites, on a NATS server of their own. Each of their tests waits out a cut link or a restarted server
+/// and the recovery after it, which no suite of <see cref="NatsCollection"/> has to queue behind once the two
+/// collections hold separate servers.
+/// </summary>
+[CollectionDefinition("NatsFault")]
+public sealed class NatsFaultCollection : ICollectionFixture<NatsFixture>;

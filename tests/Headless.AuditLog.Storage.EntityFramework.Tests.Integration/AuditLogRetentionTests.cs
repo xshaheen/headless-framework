@@ -59,10 +59,8 @@ public sealed class AuditLogRetentionTests : TestBase
         // built and cached that model; so the rejection lands in setup or in the read, and both belong to the act
         var act = async () =>
         {
-            var (sp, conn) = await AuditIntegrationFixture.CreateAsync(
-                configure: null,
-                configureServices: services =>
-                    services.Configure<AuditLogStorageOptions>(options => options.AppendOnly = true)
+            var (sp, conn) = await AuditIntegrationFixture.CreateAsync(configure: null, configureServices: services =>
+                services.Configure<AuditLogStorageOptions>(options => options.AppendOnly = true)
             );
             await using var ownedConnection = conn;
             await using var ownedProvider = sp;
@@ -80,14 +78,12 @@ public sealed class AuditLogRetentionTests : TestBase
         // given - as with append-only, the rejection lands in setup or in the read
         var act = async () =>
         {
-            var (sp, conn) = await AuditIntegrationFixture.CreateAsync(
-                configure: null,
-                configureServices: services =>
-                    services.Configure<AuditLogStorageOptions>(options =>
-                    {
-                        options.Partitioning = AuditLogPartitioning.Monthly;
-                        options.MinimumRetention = TimeSpan.FromDays(30);
-                    })
+            var (sp, conn) = await AuditIntegrationFixture.CreateAsync(configure: null, configureServices: services =>
+                services.Configure<AuditLogStorageOptions>(options =>
+                {
+                    options.Partitioning = AuditLogPartitioning.Monthly;
+                    options.MinimumRetention = TimeSpan.FromDays(30);
+                })
             );
             await using var ownedConnection = conn;
             await using var ownedProvider = sp;
@@ -106,12 +102,8 @@ public sealed class AuditLogRetentionTests : TestBase
     public async Task should_refuse_the_owners_purge_and_offer_no_partitions_without_a_database_package()
     {
         // given - the provider-neutral registration: the owner's purge and the partitions belong to PostgreSQL's package
-        var (sp, conn) = await AuditIntegrationFixture.CreateAsync(
-            configure: null,
-            configureServices: services =>
-                services.Configure<AuditLogStorageOptions>(options =>
-                    options.PurgeAuthority = AuditLogPurgeAuthority.Owner
-                )
+        var (sp, conn) = await AuditIntegrationFixture.CreateAsync(configure: null, configureServices: services =>
+            services.Configure<AuditLogStorageOptions>(options => options.PurgeAuthority = AuditLogPurgeAuthority.Owner)
         );
         await using var _ = conn;
         await using var __ = sp;

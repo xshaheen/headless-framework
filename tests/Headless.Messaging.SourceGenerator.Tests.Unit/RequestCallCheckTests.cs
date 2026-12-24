@@ -240,33 +240,31 @@ public sealed class RequestCallCheckTests : TestBase
             .Contain("'Pricing.OtherQuote' for 'Pricing.GetQuote'");
     }
 
-    private static string _ReplyCaller(string responseType) =>
-        $$"""
-            namespace Checkout
+    private static string _ReplyCaller(string responseType) => $$"""
+        namespace Checkout
+        {
+            public sealed class CheckoutPricing(IRequestClient requests)
             {
-                public sealed class CheckoutPricing(IRequestClient requests)
-                {
-                    public Task<Reply<global::{{responseType}}>> QuoteAsync(CancellationToken cancellationToken) =>
-                        requests.GetReplyAsync<global::Pricing.GetQuote, global::{{responseType}}>(new global::Pricing.GetQuote("sku"), cancellationToken: cancellationToken);
-                }
+                public Task<Reply<global::{{responseType}}>> QuoteAsync(CancellationToken cancellationToken) =>
+                    requests.GetReplyAsync<global::Pricing.GetQuote, global::{{responseType}}>(new global::Pricing.GetQuote("sku"), cancellationToken: cancellationToken);
             }
-            """;
+        }
+        """;
 
     /// <summary>
     /// A caller that requests a <c>Pricing.GetQuote</c> and expects <paramref name="responseType"/>; it names the contract
     /// types fully, so it compiles both beside the contracts and in an assembly that references them.
     /// </summary>
-    private static string _Caller(string responseType) =>
-        $$"""
-            namespace Checkout
+    private static string _Caller(string responseType) => $$"""
+        namespace Checkout
+        {
+            public sealed class CheckoutPricing(IRequestClient requests)
             {
-                public sealed class CheckoutPricing(IRequestClient requests)
-                {
-                    public Task<global::{{responseType}}> QuoteAsync(CancellationToken cancellationToken) =>
-                        requests.RequestAsync<global::Pricing.GetQuote, global::{{responseType}}>(new global::Pricing.GetQuote("sku"), cancellationToken: cancellationToken);
-                }
+                public Task<global::{{responseType}}> QuoteAsync(CancellationToken cancellationToken) =>
+                    requests.RequestAsync<global::Pricing.GetQuote, global::{{responseType}}>(new global::Pricing.GetQuote("sku"), cancellationToken: cancellationToken);
             }
-            """;
+        }
+        """;
 
     /// <summary>Compiles the contracts and the responder, with the generator, into an assembly a caller can reference.</summary>
     private static MetadataReference _GenerateResponderAssembly()

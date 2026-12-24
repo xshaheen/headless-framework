@@ -38,10 +38,13 @@ internal static class MessagingCommandHost
         Action<MessagingSetupBuilder>? messaging = null
     )
     {
-        var builder = WebApplication.CreateSlimBuilder();
+        var builder = WebApplication.CreateSlimBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton(time);
+        builder.Services.AddSingleton<StopOnDispose>();
         builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
         builder
             .Services.AddAuthentication(RoleBearerHandler.SchemeName)
@@ -90,6 +93,7 @@ internal static class MessagingCommandHost
         {
             app.MapHeadlessDashboard();
             await app.StartAsync(cancellationToken);
+            StopOnDispose.Attach(app);
         }
         catch
         {

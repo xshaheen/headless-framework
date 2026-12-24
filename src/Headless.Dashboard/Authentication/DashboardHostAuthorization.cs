@@ -200,13 +200,11 @@ internal static class DashboardHostAuthorization
             return;
         }
 
-        options.AddPolicy(
-            name,
-            policy =>
-                policy
-                    .AddAuthenticationSchemes(DashboardHostSession.SchemeName(authenticationName))
-                    .RequireAuthenticatedUser()
-                    .AddRequirements(new HostPolicyRequirement(authenticationName, operate))
+        options.AddPolicy(name, policy =>
+            policy
+                .AddAuthenticationSchemes(DashboardHostSession.SchemeName(authenticationName))
+                .RequireAuthenticatedUser()
+                .AddRequirements(new HostPolicyRequirement(authenticationName, operate))
         );
     }
 

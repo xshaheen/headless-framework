@@ -39,7 +39,7 @@ public sealed class MessagingTelemetryTests : TestBase
         persist!.OperationName.Should().Be("message.persist");
         persist.GetTagItem(MessagingTags.RequestedDeliveryMode).Should().Be("durable");
         persist.GetTagItem(MessagingTags.ResolvedDeliveryMode).Should().Be("durable");
-        MessagingTelemetry.PersistStop(persist, persistMessage.Name, 100, 150);
+        telemetry.PersistStop(persist, persistMessage.Name, 100, 150);
 
         // publish (with a tenant header so the tenant attribute is emitted)
         var publishMessage = _CreateTransportMessage(
@@ -81,7 +81,7 @@ public sealed class MessagingTelemetryTests : TestBase
         publish.GetTagItem(TenantTelemetryOptions.DefaultAttributeName).Should().Be("tenant-7");
         publish.GetTagItem(MessagingTags.RequestedDeliveryMode).Should().Be("durable");
         publish.GetTagItem(MessagingTags.ResolvedDeliveryMode).Should().Be("direct");
-        MessagingTelemetry.PublishStop(publish, publishMessage, _Broker, 200, 260);
+        telemetry.PublishStop(publish, publishMessage, _Broker, 200, 260);
 
         // consume
         var consumeMessage = _CreateTransportMessage("orders.placed");
@@ -97,7 +97,7 @@ public sealed class MessagingTelemetryTests : TestBase
         consume.GetTagItem("messaging.consumer.group.name").Should().Be("workers");
         _TagKeys(consume).Should().Contain(["messaging.client.id", "server.address", "server.port"]);
         consume.GetTagItem(MessagingTags.Lane).Should().Be("queue");
-        MessagingTelemetry.ConsumeStop(consume, consumeMessage, _Broker, 300, 330);
+        telemetry.ConsumeStop(consume, consumeMessage, _Broker, 300, 330);
 
         // subscriber invoke (retryCount>0 so the retry-count enricher tag is emitted)
         var invokeMessage = _CreateMessage("orders.placed");
@@ -121,7 +121,7 @@ public sealed class MessagingTelemetryTests : TestBase
         subscriber.GetTagItem("messaging.consumer.group.name").Should().Be("workers");
         _TagKeys(subscriber).Should().Contain(["code.function.name", MessagingTags.RetryCount]);
         subscriber.GetTagItem(MessagingTags.RetryCount).Should().Be(3);
-        MessagingTelemetry.SubscriberInvokeStop(subscriber, invokeMessage, _Method, "TestBroker", 400, 480);
+        telemetry.SubscriberInvokeStop(subscriber, invokeMessage, _Method, "TestBroker", 400, 480);
     }
 
     // Each phase records the semantic-convention instrument with the convention attributes; a failure lands on the
@@ -143,8 +143,8 @@ public sealed class MessagingTelemetryTests : TestBase
             }
         );
         var publish = telemetry.PublishStart(publishMessage, MessageLane.Bus, broker, 200);
-        MessagingTelemetry.PublishStop(publish, publishMessage, broker, 200, 260);
-        MessagingTelemetry.PublishError(
+        telemetry.PublishStop(publish, publishMessage, broker, 200, 260);
+        telemetry.PublishError(
             publish,
             publishMessage,
             broker,
@@ -155,8 +155,8 @@ public sealed class MessagingTelemetryTests : TestBase
 
         var consumeMessage = _CreateTransportMessage("orders.placed");
         var consume = telemetry.ConsumeStart(consumeMessage, MessageLane.Queue, broker, 300);
-        MessagingTelemetry.ConsumeStop(consume, consumeMessage, broker, 300, 330);
-        MessagingTelemetry.ConsumeError(
+        telemetry.ConsumeStop(consume, consumeMessage, broker, 300, 330);
+        telemetry.ConsumeError(
             consume,
             consumeMessage,
             broker,
@@ -175,8 +175,8 @@ public sealed class MessagingTelemetryTests : TestBase
             400,
             broker.Name
         );
-        MessagingTelemetry.SubscriberInvokeStop(subscriber, invokeMessage, _Method, broker.Name, 400, 480);
-        MessagingTelemetry.SubscriberInvokeError(
+        telemetry.SubscriberInvokeStop(subscriber, invokeMessage, _Method, broker.Name, 400, 480);
+        telemetry.SubscriberInvokeError(
             subscriber,
             invokeMessage,
             _Method,
@@ -285,7 +285,7 @@ public sealed class MessagingTelemetryTests : TestBase
     public void should_declare_semantic_convention_units_and_bucket_advice()
     {
         // Touch the type so its instruments exist before the listener asks for them.
-        _ = MessagingMetrics.AnyEnabled;
+        _ = MessagingMetrics.Default.AnyEnabled;
         var instruments = new ConcurrentDictionary<string, Instrument>(StringComparer.Ordinal);
         using var listener = new MeterListener
         {
@@ -342,7 +342,7 @@ public sealed class MessagingTelemetryTests : TestBase
 
         var publishMessage = _CreateTransportMessage("orders.placed");
         var publish = telemetry.PublishStart(publishMessage, MessageLane.Bus, _Broker, 100);
-        MessagingTelemetry.PublishError(
+        telemetry.PublishError(
             publish,
             publishMessage,
             _Broker,
@@ -353,7 +353,7 @@ public sealed class MessagingTelemetryTests : TestBase
 
         var ambiguousMessage = _CreateTransportMessage("orders.placed");
         var ambiguous = telemetry.PublishStart(ambiguousMessage, MessageLane.Bus, _Broker, 100);
-        MessagingTelemetry.PublishAmbiguous(
+        telemetry.PublishAmbiguous(
             ambiguous,
             ambiguousMessage,
             _Broker,
@@ -364,7 +364,7 @@ public sealed class MessagingTelemetryTests : TestBase
 
         var consumeMessage = _CreateTransportMessage("orders.placed");
         var consume = telemetry.ConsumeStart(consumeMessage, MessageLane.Bus, _Broker, 100);
-        MessagingTelemetry.ConsumeError(
+        telemetry.ConsumeError(
             consume,
             consumeMessage,
             _Broker,
@@ -382,7 +382,7 @@ public sealed class MessagingTelemetryTests : TestBase
             0,
             100
         );
-        MessagingTelemetry.SubscriberInvokeError(
+        telemetry.SubscriberInvokeError(
             subscriber,
             invokeMessage,
             _Method,
@@ -428,7 +428,7 @@ public sealed class MessagingTelemetryTests : TestBase
 
         foreach (var kind in Enum.GetValues<InboxMetricKind>())
         {
-            MessagingMetrics.RecordInbox(
+            MessagingMetrics.Default.RecordInbox(
                 kind,
                 consumerIdentity,
                 MessageLane.Queue,
@@ -465,7 +465,7 @@ public sealed class MessagingTelemetryTests : TestBase
         var measurements = new ConcurrentBag<(string Name, KeyValuePair<string, object?>[] Tags)>();
         using var listener = _StartInboxMeterListener(measurements, consumerIdentity);
 
-        MessagingMetrics.RecordInbox(
+        MessagingMetrics.Default.RecordInbox(
             InboxMetricKind.Duplicate,
             consumerIdentity,
             MessageLane.Bus,
@@ -515,7 +515,7 @@ public sealed class MessagingTelemetryTests : TestBase
             message.Headers["traceparent"].Should().Contain(publish!.TraceId.ToHexString());
             message.Headers.Should().ContainKey("baggage");
 
-            MessagingTelemetry.PublishStop(publish, message, _Broker, 100, 120);
+            telemetry.PublishStop(publish, message, _Broker, 100, 120);
 
             // Simulate the consume side arriving with no ambient baggage of its own.
             Baggage.Current = default;
@@ -534,6 +534,47 @@ public sealed class MessagingTelemetryTests : TestBase
         }
     }
 
+    [Fact]
+    public void should_leave_lane_tags_off_a_batch_span_only_when_lane_tags_are_suppressed()
+    {
+        using var listener = _StartActivityListener([]);
+        var descriptor = new ConsumerExecutorDescriptor
+        {
+            ConsumerType = typeof(MessagingTelemetryTests),
+            MessageName = "orders.placed",
+            SubscriptionName = "workers",
+            Lane = MessageLane.Queue,
+        };
+        MediumMessage[] rows =
+        [
+            new()
+            {
+                StorageId = Guid.NewGuid(),
+                Origin = _CreateMessage("orders.placed"),
+                Content = "{}",
+                Lane = MessageLane.Queue,
+            },
+        ];
+        var suppressed = new MessagingTelemetry(
+            new MessagingInstrumentationOptions { SuppressLaneTags = true }.BuildEnrichers()
+        );
+        var tagged = new MessagingTelemetry(new MessagingInstrumentationOptions().BuildEnrichers());
+
+        using (
+            var span = suppressed.ConsumeBatchStart(descriptor, rows, tenantId: null, completion: null, "TestBroker")
+        )
+        {
+            span.Should().NotBeNull();
+            _TagKeys(span!).Should().NotContain([MessagingTags.Lane, MessagingTags.DestinationKind]);
+        }
+
+        using (var span = tagged.ConsumeBatchStart(descriptor, rows, tenantId: null, completion: null, "TestBroker"))
+        {
+            span.Should().NotBeNull();
+            span!.GetTagItem(MessagingTags.Lane).Should().Be("queue");
+        }
+    }
+
     // A custom enricher's tag is present even when the span ends immediately (sync at start).
     [Fact]
     public void should_apply_custom_enricher_tag_synchronously_when_span_starts()
@@ -546,7 +587,7 @@ public sealed class MessagingTelemetryTests : TestBase
         // The tag must already be attached before the span ends — a fire-and-forget async enricher would drop it.
         publish.Should().NotBeNull();
         publish!.GetTagItem("app.custom").Should().Be("value-1");
-        MessagingTelemetry.PublishStop(publish, message, _Broker, 100, 110);
+        telemetry.PublishStop(publish, message, _Broker, 100, 110);
     }
 
     [Fact]
@@ -569,7 +610,7 @@ public sealed class MessagingTelemetryTests : TestBase
         publish!.GetTagItem("app.tenant").Should().Be("tenant-7");
         publish.GetTagItem(TenantTelemetryOptions.DefaultAttributeName).Should().BeNull();
         observedByEnricher.Should().Equal("tenant-7");
-        MessagingTelemetry.PublishStop(publish, message, _Broker, 100, 110);
+        telemetry.PublishStop(publish, message, _Broker, 100, 110);
     }
 
     [Fact]
@@ -588,8 +629,8 @@ public sealed class MessagingTelemetryTests : TestBase
 
         disabledPublish!.GetTagItem(TenantTelemetryOptions.DefaultAttributeName).Should().BeNull();
         noTenantPublish!.GetTagItem(TenantTelemetryOptions.DefaultAttributeName).Should().BeNull();
-        MessagingTelemetry.PublishStop(disabledPublish, tenantMessage, _Broker, 100, 110);
-        MessagingTelemetry.PublishStop(noTenantPublish, noTenantMessage, _Broker, 100, 110);
+        disabled.PublishStop(disabledPublish, tenantMessage, _Broker, 100, 110);
+        MessagingTelemetry.Default.PublishStop(noTenantPublish, noTenantMessage, _Broker, 100, 110);
     }
 
     // A throwing enricher is isolated; the operation and later enrichers are unaffected.
@@ -604,7 +645,7 @@ public sealed class MessagingTelemetryTests : TestBase
         var act = () =>
         {
             publish = telemetry.PublishStart(message, MessageLane.Bus, _Broker, 100);
-            MessagingTelemetry.PublishStop(publish, message, _Broker, 100, 110);
+            telemetry.PublishStop(publish, message, _Broker, 100, 110);
         };
 
         act.Should().NotThrow();

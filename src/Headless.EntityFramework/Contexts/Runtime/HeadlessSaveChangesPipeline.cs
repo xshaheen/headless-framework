@@ -9,6 +9,8 @@ using Headless.UnitOfWork;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -58,9 +60,14 @@ internal sealed class HeadlessSaveChangesPipeline(
     ILogger<HeadlessSaveChangesPipeline>? logger = null
 ) : IHeadlessSaveChangesPipeline
 {
-    private const string _MissingDomainEventDispatcherMessage =
-        "Headless EF collected domain events to publish, but no IDomainEventDispatcher is registered. "
-        + "Call AddHeadlessDbContextServices(...).AddDomainEvents() (or services.AddHeadlessDomainEventDispatcher()).";
+    private const string _HandlerReturnedReason =
+        "A domain-event handler returned during a SaveChanges that commits its own transaction, and a replay of that save would not run the handler again, so anything it wrote outside the change tracker would be lost. Run the save inside RunAsync so a replay re-runs the handlers, or keep the handler's writes in the change tracker.";
+
+    private const string _DispatchedOccurrencesReason =
+        "SaveChanges dispatched domain events inside a RunAsync block and then cleared them, so a replay of the block would commit the entities without re-sending their messages. Raise the events from inside the block that replays, or let the fault reach the caller.";
+
+    private const string _SiblingWriteReason =
+        "A second DbContext saved into a unit of work another context's SaveChanges enlisted, most likely from a domain-event handler, and that save replays without re-running the handler. Save the second context inside a RunAsync block that owns the unit.";
 
     private const string _MissingOutboxDispatcherMessage =
         "Headless EF collected integration events to enqueue, but no IHeadlessOutboxDispatcher is registered. "
@@ -81,8 +88,17 @@ internal sealed class HeadlessSaveChangesPipeline(
         ? builtIn.HasHandler
         : null;
 
-    private readonly ILogger<HeadlessSaveChangesPipeline> _logger =
-        logger ?? NullLogger<HeadlessSaveChangesPipeline>.Instance;
+    private static readonly ConditionalWeakTable<IDbContextOptions, StrongBox<bool>> _PostSaveInterceptorCache = [];
+
+    private static readonly ConditionalWeakTable<
+        IDbContextOptions,
+        StrongBox<bool>
+    >.CreateValueCallback _ComputeHasPostSaveInterceptor = static options => new StrongBox<bool>(
+        _ComputePostSaveInterceptor(options)
+    );
+
+    private readonly ILogger<HeadlessSaveChangesPipeline> _logger = logger
+        ?? NullLogger<HeadlessSaveChangesPipeline>.Instance;
 
     public async Task<int> SaveChangesAsync(
         DbContext context,
@@ -125,6 +141,7 @@ internal sealed class HeadlessSaveChangesPipeline(
 
         if (!_RequiresExplicitTransaction(auditEntries, saveContext, hasHandledDomainEvent))
         {
+            _ValidateFinalTenantWrites(saveContext);
             var result = await baseSaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken).ConfigureAwait(false);
             _CompleteSuccessfulSave(context, saveContext, default, acceptAllChangesOnSuccess);
 
@@ -171,6 +188,7 @@ internal sealed class HeadlessSaveChangesPipeline(
 
         if (!_RequiresExplicitTransaction(auditEntries, saveContext, hasHandledDomainEvent))
         {
+            _ValidateFinalTenantWrites(saveContext);
             var result = baseSaveChanges(acceptAllChangesOnSuccess);
             _CompleteSuccessfulSave(context, saveContext, default, acceptAllChangesOnSuccess);
 
@@ -338,7 +356,6 @@ internal sealed class HeadlessSaveChangesPipeline(
 
         try
         {
-#pragma warning disable AsyncFixer04 // Sync intentionally; _RunBlocking blocks on each unit-of-work verb before the using block ends.
             // Sync twin of _ExecuteWithNewTransactionAsync — same open-then-enlist-then-complete shape.
             using var transaction = state.Context.Database.BeginTransaction(IsolationLevel.ReadCommitted);
             using var unitOfWork = unitOfWorkFactory.Enlist(state.Context, transaction);
@@ -365,7 +382,6 @@ internal sealed class HeadlessSaveChangesPipeline(
             }
 
             return saved.Value;
-#pragma warning restore AsyncFixer04
         }
         catch (Exception exception) when (saved.HasValue)
         {
@@ -407,9 +423,7 @@ internal sealed class HeadlessSaveChangesPipeline(
                 while (_TryTakeDomainOccurrence(state.Context, state.SaveContext) is { } occurrence)
                 {
                     state.CancellationToken.ThrowIfCancellationRequested();
-                    var dispatcher =
-                        domainEventDispatcher
-                        ?? throw new InvalidOperationException(_MissingDomainEventDispatcherMessage);
+                    var dispatcher = _RequireDispatcher(occurrence);
                     if (_MarkHandledOccurrence(state.SaveContext, occurrence))
                     {
                         await dispatcher.DispatchAsync(occurrence, state.CancellationToken).ConfigureAwait(false);
@@ -431,31 +445,40 @@ internal sealed class HeadlessSaveChangesPipeline(
             auditSave = split.Added;
 
             var deferAcceptAllChanges = commitTransaction || _HasAuditEntries(state.AuditEntries.Value);
-            var result = await state
+            var rawSaved = await state
                 .BaseSaveChangesAsync(
                     !deferAcceptAllChanges && state.AcceptAllChangesOnSuccess,
                     state.CancellationToken
                 )
                 .ConfigureAwait(false);
 
-            // The audit rows are not the caller's changes, so they stay out of the returned count.
-            result = Math.Max(0, result - split.Added.Count);
+            // A successful SQL write on this transaction proves PostgreSQL has not aborted it unless a post-save
+            // interceptor or later user-extensible step could still run SQL before commit.
+            var hasPostSaveInterceptor = commitTransaction && _HasPostSaveInterceptor(state.Context);
+            var sqlSucceededSinceLastUserCode = rawSaved > 0 && !hasPostSaveInterceptor;
 
-            auditSave = auditSave.Merge(
-                await auditPersistence
+            // The audit rows are not the caller's changes, so they stay out of the returned count.
+            var result = Math.Max(0, rawSaved - split.Added.Count);
+
+            if (split.Deferred is { Count: > 0 })
+            {
+                var deferredAuditSave = await auditPersistence
                     .ResolveAndPersistAsync(
                         state.Context,
                         split.Deferred,
                         state.BaseSaveChangesAsync,
                         state.CancellationToken
                     )
-                    .ConfigureAwait(false)
-            );
+                    .ConfigureAwait(false);
+                auditSave = auditSave.Merge(deferredAuditSave);
+                sqlSucceededSinceLastUserCode =
+                    deferredAuditSave.PersistedThroughContextSave && !hasPostSaveInterceptor;
+            }
 
             if (state.SaveContext.IntegrationEventEmitters.Count > 0)
             {
-                var dispatcher =
-                    outboxDispatcher ?? throw new InvalidOperationException(_MissingOutboxDispatcherMessage);
+                var dispatcher = outboxDispatcher
+                    ?? throw new InvalidOperationException(_MissingOutboxDispatcherMessage);
 
                 var integrationEvents = state
                     .SaveContext.IntegrationEventEmitters.SelectMany(static emitter => emitter.Events)
@@ -464,21 +487,26 @@ internal sealed class HeadlessSaveChangesPipeline(
 
                 // Handlers can add integration events during the drain, so a caller-owned save that started with
                 // none is re-checked here: with no unit owning the transaction the events would ship non-atomically.
-                var owner =
-                    unitOfWork
+                var owner = unitOfWork
                     ?? throw new InvalidOperationException(
                         HeadlessUnitOfWorkMessages.CallerOwnedTransactionWithoutUnitOfWork
                     );
 
                 await dispatcher.DispatchAsync(owner, integrationEvents, state.CancellationToken).ConfigureAwait(false);
+                sqlSucceededSinceLastUserCode = false;
             }
 
             if (commitTransaction)
             {
                 var providerTransaction = transaction.GetDbTransaction();
-                await PostgreSqlCommitHealthCheck
-                    .VerifyAsync(providerTransaction, state.CancellationToken)
-                    .ConfigureAwait(false);
+
+                if (!sqlSucceededSinceLastUserCode)
+                {
+                    await PostgreSqlCommitHealthCheck
+                        .VerifyAsync(providerTransaction, state.CancellationToken)
+                        .ConfigureAwait(false);
+                }
+
                 state.SaveContext.CommitStarted = true;
                 var cancelledBeforeCommit = state.CancellationToken.IsCancellationRequested;
 
@@ -519,14 +547,14 @@ internal sealed class HeadlessSaveChangesPipeline(
                 // leaves that replay nothing to dispatch: the handlers' and the integration bridge's enlisted rows
                 // roll back with the attempt while the emitters stay empty, so the replayed block would commit the
                 // aggregate without its messages. End replay while the rows are still atomic with the save.
-                unitOfWork?.PreventRetry();
+                unitOfWork?.PreventRetry(_DispatchedOccurrencesReason);
             }
             else if (_WroteIntoObservedUnitThroughSibling(state.Context, unitOfWork, result))
             {
                 // This context joined a unit another context's pipeline save enlisted, most likely from one of that
                 // save's domain-event handlers. The owning pipeline replays its own save without re-running those
                 // handlers, so the rows written here would roll back with the attempt and never be restored.
-                unitOfWork!.PreventRetry();
+                unitOfWork!.PreventRetry(_SiblingWriteReason);
             }
 
             _CompleteSuccessfulSave(state.Context, state.SaveContext, auditSave, state.AcceptAllChangesOnSuccess);
@@ -572,9 +600,7 @@ internal sealed class HeadlessSaveChangesPipeline(
             {
                 while (_TryTakeDomainOccurrence(state.Context, state.SaveContext) is { } occurrence)
                 {
-                    var dispatcher =
-                        domainEventDispatcher
-                        ?? throw new InvalidOperationException(_MissingDomainEventDispatcherMessage);
+                    var dispatcher = _RequireDispatcher(occurrence);
                     if (_MarkHandledOccurrence(state.SaveContext, occurrence))
                     {
                         _RunBlocking(() => dispatcher.DispatchAsync(occurrence));
@@ -593,36 +619,51 @@ internal sealed class HeadlessSaveChangesPipeline(
             auditSave = split.Added;
 
             var deferAcceptAllChanges = commitTransaction || _HasAuditEntries(state.AuditEntries.Value);
-            var result = state.BaseSaveChanges(!deferAcceptAllChanges && state.AcceptAllChangesOnSuccess);
-            result = Math.Max(0, result - split.Added.Count);
+            var rawSaved = state.BaseSaveChanges(!deferAcceptAllChanges && state.AcceptAllChangesOnSuccess);
+            var hasPostSaveInterceptor = commitTransaction && _HasPostSaveInterceptor(state.Context);
+            var sqlSucceededSinceLastUserCode = rawSaved > 0 && !hasPostSaveInterceptor;
+            var result = Math.Max(0, rawSaved - split.Added.Count);
 
-            auditSave = auditSave.Merge(
-                auditPersistence.ResolveAndPersist(state.Context, split.Deferred, state.BaseSaveChanges)
-            );
+            if (split.Deferred is { Count: > 0 })
+            {
+                var deferredAuditSave = auditPersistence.ResolveAndPersist(
+                    state.Context,
+                    split.Deferred,
+                    state.BaseSaveChanges
+                );
+                auditSave = auditSave.Merge(deferredAuditSave);
+                sqlSucceededSinceLastUserCode =
+                    deferredAuditSave.PersistedThroughContextSave && !hasPostSaveInterceptor;
+            }
 
             if (state.SaveContext.IntegrationEventEmitters.Count > 0)
             {
-                var dispatcher =
-                    outboxDispatcher ?? throw new InvalidOperationException(_MissingOutboxDispatcherMessage);
+                var dispatcher = outboxDispatcher
+                    ?? throw new InvalidOperationException(_MissingOutboxDispatcherMessage);
 
                 var integrationEvents = state
                     .SaveContext.IntegrationEventEmitters.SelectMany(static emitter => emitter.Events)
                     .DistinctBy(static occurrence => occurrence.EventId, StringComparer.Ordinal)
                     .ToArray();
 
-                var owner =
-                    unitOfWork
+                var owner = unitOfWork
                     ?? throw new InvalidOperationException(
                         HeadlessUnitOfWorkMessages.CallerOwnedTransactionWithoutUnitOfWork
                     );
 
                 dispatcher.Dispatch(owner, integrationEvents);
+                sqlSucceededSinceLastUserCode = false;
             }
 
             if (commitTransaction)
             {
                 var providerTransaction = transaction.GetDbTransaction();
-                PostgreSqlCommitHealthCheck.Verify(providerTransaction);
+
+                if (!sqlSucceededSinceLastUserCode)
+                {
+                    PostgreSqlCommitHealthCheck.Verify(providerTransaction);
+                }
+
                 state.SaveContext.CommitStarted = true;
 
                 try
@@ -658,13 +699,13 @@ internal sealed class HeadlessSaveChangesPipeline(
             {
                 // Same rule as the async twin: the caller's block replays this save, and the clear below leaves
                 // it nothing to dispatch, so end replay while the enlisted rows are still atomic with the save.
-                unitOfWork?.PreventRetry();
+                unitOfWork?.PreventRetry(_DispatchedOccurrencesReason);
             }
             else if (_WroteIntoObservedUnitThroughSibling(state.Context, unitOfWork, result))
             {
                 // Same rule as the async twin: the owning pipeline replays without re-running the handler that
                 // saved through this sibling, so its rows would be lost with the rolled-back attempt.
-                unitOfWork!.PreventRetry();
+                unitOfWork!.PreventRetry(_SiblingWriteReason);
             }
 
             _CompleteSuccessfulSave(state.Context, state.SaveContext, auditSave, state.AcceptAllChangesOnSuccess);
@@ -700,8 +741,18 @@ internal sealed class HeadlessSaveChangesPipeline(
     {
         if (commitTransaction)
         {
-            unitOfWork?.PreventRetry();
+            unitOfWork?.PreventRetry(_HandlerReturnedReason);
         }
+    }
+
+    private IDomainEventDispatcher _RequireDispatcher(EventContext<object> occurrence)
+    {
+        // Lifecycle events can come from framework records even when the application raises no events of its own.
+        return domainEventDispatcher
+            ?? throw new InvalidOperationException(
+                $"Headless EF collected '{occurrence.Payload.GetType().GetFriendlyTypeName()}', but no IDomainEventDispatcher is registered. "
+                    + "Call services.AddHeadlessDbContextServices().AddDomainEvents() or services.AddHeadlessDomainEventDispatcher()."
+            );
     }
 
     /// <summary>
@@ -722,7 +773,7 @@ internal sealed class HeadlessSaveChangesPipeline(
     }
 
     /// <summary>
-    /// Validates and recaptures tracked entries when the domain-event drain may have changed them.
+    /// Validates and recaptures tracked entries when handlers or custom processors may have changed them.
     /// </summary>
     /// <remarks>
     /// With only the built-in processors, every framework write goes through the change tracker, so the entries
@@ -747,20 +798,35 @@ internal sealed class HeadlessSaveChangesPipeline(
                 : _SnapshotEntries(context);
         saveContext.TrackedEntries = entries;
 
-        if (saveContext.HandlerMayHaveChangedGraph)
+        foreach (var entry in entries)
         {
-            // Handlers can update entries the first pass already validated. Recheck ownership without
-            // rerunning lifecycle processors that may emit events or overwrite stamps.
-            foreach (var processor in _entryProcessors)
-            {
-                if (processor is HeadlessEntitySaveEntryProcessor tenantGuard)
-                {
-                    tenantGuard.ValidateFinalWrites(saveContext, entries);
-                }
-            }
+            HeadlessLocalizedSearchSync.SyncEntry(entry);
         }
 
+        _ValidateFinalTenantWrites(saveContext, entries);
         auditEntries.Value = auditPersistence.CaptureEntries(entries, saveContext);
+    }
+
+    private void _ValidateFinalTenantWrites(
+        HeadlessSaveEntryContext saveContext,
+        IReadOnlyList<EntityEntry>? entries = null
+    )
+    {
+        // Direct saves with only built-ins already validated every pending write in the initial pass.
+        if (entries is null && _hasOnlyBuiltInProcessors)
+        {
+            return;
+        }
+
+        // Handlers and custom processors can change entries after the first pass validates them. Recheck ownership
+        // without rerunning lifecycle processors that may emit events or overwrite stamps.
+        foreach (var processor in _entryProcessors)
+        {
+            if (processor is HeadlessEntitySaveEntryProcessor tenantGuard)
+            {
+                tenantGuard.ValidateFinalWrites(saveContext, entries);
+            }
+        }
     }
 
     private static HashSet<object> _CollectEntities(IReadOnlyList<EntityEntry>? entries)
@@ -909,6 +975,53 @@ internal sealed class HeadlessSaveChangesPipeline(
         return false;
     }
 
+    private static bool _HasPostSaveInterceptor(DbContext context)
+    {
+        var dbContextOptions = context.GetService<IDbContextOptions>();
+        return _PostSaveInterceptorCache.GetValue(dbContextOptions, _ComputeHasPostSaveInterceptor).Value;
+    }
+
+    private static bool _ComputePostSaveInterceptor(IDbContextOptions dbContextOptions)
+    {
+        var interceptors = dbContextOptions.FindExtension<CoreOptionsExtension>()?.Interceptors;
+
+        if (interceptors is null)
+        {
+            return false;
+        }
+
+        foreach (var interceptor in interceptors)
+        {
+            if (interceptor is ISaveChangesInterceptor && _OverridesPostSave(interceptor.GetType()))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool _OverridesPostSave(Type interceptorType)
+    {
+        if (!typeof(SaveChangesInterceptor).IsAssignableFrom(interceptorType))
+        {
+            // Direct ISaveChangesInterceptor implementation: conservatively assume SavedChanges/SavedChangesAsync may run SQL.
+            return true;
+        }
+
+        var syncMethod = interceptorType.GetMethod(
+            nameof(SaveChangesInterceptor.SavedChanges),
+            [typeof(SaveChangesCompletedEventData), typeof(int)]
+        );
+        var asyncMethod = interceptorType.GetMethod(
+            nameof(SaveChangesInterceptor.SavedChangesAsync),
+            [typeof(SaveChangesCompletedEventData), typeof(int), typeof(CancellationToken)]
+        );
+
+        return syncMethod?.DeclaringType != typeof(SaveChangesInterceptor)
+            || asyncMethod?.DeclaringType != typeof(SaveChangesInterceptor);
+    }
+
     private static bool _HasAuditEntries(IReadOnlyList<AuditLogEntryData>? auditEntries)
     {
         return auditEntries is { Count: > 0 };
@@ -945,6 +1058,8 @@ internal sealed class HeadlessSaveChangesPipeline(
     {
         auditPersistence.CompleteSuccessfulSave(context, auditSave, acceptAllChangesOnSuccess);
         saveContext.ClearEmitterMessages();
+        // Released only here, so a save that fails keeps each entry's override for the retry.
+        saveContext.ReleaseStampOverrides();
     }
 
     private void _CompleteCommittedSave(

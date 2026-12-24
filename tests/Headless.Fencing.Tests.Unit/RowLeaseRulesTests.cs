@@ -43,10 +43,7 @@ public sealed class RowLeaseRulesTests : TestBase
     public void should_grant_without_counting_a_takeover_when_the_last_attempt_ended(RowLeaseState state)
     {
         // given
-        var lease = _Ended(state) with
-        {
-            TakeoverCount = 2,
-        };
+        var lease = _Ended(state) with { TakeoverCount = 2 };
 
         // when
         var result = RowLeaseRules.Grant(lease, _Now, _Duration, _AfterSweep);
@@ -135,10 +132,7 @@ public sealed class RowLeaseRulesTests : TestBase
     public void should_treat_an_attempt_expiring_exactly_now_as_expired()
     {
         // given
-        var lease = _Live() with
-        {
-            ExpiresAt = _Now,
-        };
+        var lease = _Live() with { ExpiresAt = _Now };
 
         // when
         var result = RowLeaseRules.Grant(lease, _Now, _Duration, _Allowed);
@@ -399,10 +393,7 @@ public sealed class RowLeaseRulesTests : TestBase
     public void should_revoke_an_active_attempt_whether_live_or_expired(int expiryMinutes)
     {
         // given
-        var lease = _Live(takeovers: 2) with
-        {
-            ExpiresAt = _Now.AddMinutes(expiryMinutes),
-        };
+        var lease = _Live(takeovers: 2) with { ExpiresAt = _Now.AddMinutes(expiryMinutes) };
 
         // when
         var result = RowLeaseRules.Revoke(lease);

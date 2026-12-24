@@ -29,6 +29,8 @@ internal sealed class RelationalPermissionDefinitionRecordRepository(
         "DisplayName",
         "IsEnabled",
         "Providers",
+        "IsSecurityCritical",
+        "DependsOn",
         "ExtraProperties",
     ];
 
@@ -63,10 +65,12 @@ internal sealed class RelationalPermissionDefinitionRecordRepository(
                 await reader.IsDBNullAsync(3, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(3),
                 reader.GetString(4),
                 reader.GetBoolean(5),
-                await reader.IsDBNullAsync(6, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(6)
+                await reader.IsDBNullAsync(6, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(6),
+                reader.GetBoolean(7),
+                await reader.IsDBNullAsync(8, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(8)
             );
 
-            _CopyExtraProperties(reader.GetString(7), record.ExtraProperties);
+            _CopyExtraProperties(reader.GetString(9), record.ExtraProperties);
             result.Add(record);
         }
 
@@ -182,6 +186,8 @@ internal sealed class RelationalPermissionDefinitionRecordRepository(
         _dialect.AddParameter(command, "DisplayName", _Written, record.DisplayName);
         _dialect.AddParameter(command, "IsEnabled", SqlColumnType.Boolean, record.IsEnabled);
         _dialect.AddParameter(command, "Providers", _Written, record.Providers);
+        _dialect.AddParameter(command, "IsSecurityCritical", SqlColumnType.Boolean, record.IsSecurityCritical);
+        _dialect.AddParameter(command, "DependsOn", _Written, record.DependsOn);
         _AddExtraProperties(command, record.ExtraProperties);
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }

@@ -1,10 +1,10 @@
 # Headless.Search.PostgreSql.EntityFramework
 
-Maps Arabic search keys into an EF Core model on PostgreSQL.
+Maps PostgreSQL `pg_trgm` trigram indexes and normalized search keys into an EF Core model.
 
 ## Why use this package
 
-Declares a stored, trigram-indexed search key beside each searchable name, filters a query by a search term that the database normalizes with the same rules, and moves stored keys to a later rule version in a migration.
+Adds language-agnostic PostgreSQL `pg_trgm` index, matching, and word-similarity ranking helpers (`HasTrigramIndex`, `WhereTrigramMatches`, `OrderByTrigramRank`), generic normalized-key helpers for any immutable SQL function (`HasNormalizedSearchKey`, `WhereNormalizedSearchMatches`, `OrderByNormalizedSearchRank`, `SetNormalizedSearchKeyExpression`), and the built-in Arabic search key helpers.
 
 ## Install
 

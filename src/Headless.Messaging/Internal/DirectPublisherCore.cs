@@ -26,12 +26,19 @@ internal static class DirectPublisherCore
         MessagingTelemetry telemetry,
         TimeSpan transportPublishTimeout,
         TimeProvider timeProvider,
+        TimeProvider backoffClock,
+        Func<TransportMessage, CancellationToken, ValueTask<TransportMessage>>? prepareTransport,
         CancellationToken cancellationToken
     )
     {
         var transportMsg = await serializer
             .SerializeToTransportMessageAsync(message, cancellationToken)
             .ConfigureAwait(false);
+
+        if (prepareTransport is not null)
+        {
+            transportMsg = await prepareTransport(transportMsg, cancellationToken).ConfigureAwait(false);
+        }
 
         // A Direct send has no relay to catch an expired message later, so the last instant before the broker call is
         // where its delivery deadline is enforced.
@@ -40,7 +47,8 @@ internal static class DirectPublisherCore
             return false;
         }
 
-        using var timeoutCts = new CancellationTokenSource(transportPublishTimeout, timeProvider);
+        // The deadline above is an app-clock instant; the publish timeout waits out the broker on the back-off clock.
+        using var timeoutCts = new CancellationTokenSource(transportPublishTimeout, backoffClock);
 
         // A caller token that can never be cancelled contributes nothing to the linked source, so skip
         // building one — the timeout source alone carries identical cancellation semantics.
@@ -61,14 +69,14 @@ internal static class DirectPublisherCore
                 throw ex;
             }
 
-            _TracingAfterSend(traceHandle, transportMsg, lane, brokerAddress, nowMs);
+            _TracingAfterSend(traceHandle, transportMsg, lane, brokerAddress, nowMs, telemetry);
             return true;
         }
         catch (OperationCanceledException ex)
         {
             // Cancellation can race transport acceptance. Diagnose the outcome as ambiguous while
             // preserving the caller's original cancellation exception.
-            MessagingTelemetry.PublishAmbiguous(
+            telemetry.PublishAmbiguous(
                 traceHandle.Activity,
                 transportMsg,
                 brokerAddress,
@@ -108,7 +116,7 @@ internal static class DirectPublisherCore
     {
         MessageEventCounterSource.Log.WritePublishMetrics();
 
-        if (!MessagingDiagnostics.IsEnabled)
+        if (!telemetry.IsEnabled)
         {
             return default;
         }
@@ -124,7 +132,8 @@ internal static class DirectPublisherCore
         TransportMessage message,
         MessageLane lane,
         BrokerAddress brokerAddress,
-        Func<long> nowMs
+        Func<long> nowMs,
+        MessagingTelemetry telemetry
     )
     {
         if (!traceHandle.IsRecording)
@@ -132,7 +141,7 @@ internal static class DirectPublisherCore
             return;
         }
 
-        MessagingTelemetry.PublishStop(
+        telemetry.PublishStop(
             traceHandle.Activity,
             message,
             brokerAddress,
@@ -157,7 +166,7 @@ internal static class DirectPublisherCore
             return;
         }
 
-        MessagingTelemetry.PublishError(
+        telemetry.PublishError(
             traceHandle.Activity,
             message,
             brokerAddress,

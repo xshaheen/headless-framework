@@ -11,8 +11,9 @@ public sealed class PackageReferenceFenceTests : TestBase
     [Fact]
     public void should_cover_complete_current_messaging_family()
     {
-        var root = _FindRepositoryRoot();
-        var expected = File.ReadAllLines(Path.Combine(root, "eng", "expected-packages.txt"))
+        // The build copies eng/expected-packages.txt beside the test. Reading that copy keeps the manifest a declared
+        // input of this project, which is what selects these tests when the manifest changes.
+        var expected = File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "expected-packages.txt"))
             .Where(package =>
                 package.Equals("Headless.Messaging", StringComparison.Ordinal)
                 || package.StartsWith("Headless.Messaging.", StringComparison.Ordinal)
@@ -58,7 +59,20 @@ public sealed class PackageReferenceFenceTests : TestBase
         var startInfo = new ProcessStartInfo
         {
             FileName = "dotnet",
-            ArgumentList = { "build", projectPath, "-v:q", "-nologo", "/clp:ErrorsOnly", "-p:NuGetAudit=false" },
+            ArgumentList =
+            {
+                "build",
+                projectPath,
+                "-c",
+                "Release",
+                "-v:q",
+                "-nologo",
+                "/clp:ErrorsOnly",
+                "-p:NuGetAudit=false",
+                "-p:RunAnalyzers=false",
+                "-p:MinVerSkip=true",
+                "-p:GenerateDocumentationFile=false",
+            },
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,

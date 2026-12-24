@@ -1,6 +1,6 @@
 ---
 domain: Utilities
-packages: FluentValidation, Generator.Primitives, Generator.Primitives.Abstractions, Hosting, Http.Resilience, NetTopologySuite, PhoneNumbers, Redis, Sitemaps, Slugs
+packages: FluentValidation, Generator.Primitives, Generator.Primitives.Abstractions, Generator.Resources, Hosting, Http.Resilience, NetTopologySuite, PhoneNumbers, Redis, Sitemaps, Slugs
 ---
 
 # Utilities
@@ -13,9 +13,10 @@ Install each package only when the task needs it. They do not depend on each oth
 
 | Task | Package | Entry point |
 | --- | --- | --- |
-| Validate request models with ready-made rules and stable error codes | `Headless.FluentValidation` | Rules on `IRuleBuilder` (`UniqueElements()`, `Latitude()`, `HttpsOrLoopbackHttpUrl()`, ...), `WithErrorDescriptor`, `ToErrorDescriptors` |
+| Validate request models with ready-made rules and stable error codes | `Headless.FluentValidation` | Rules on `IRuleBuilder` (`UniqueElements()`, `Latitude()`, `HttpsOrLoopbackHttpUrl()`, ...), `WithErrorDescriptor`, `ToValidationFailure`, `ToErrorDescriptors` |
 | Declare a strongly-typed ID or value type | `Headless.Generator.Primitives` + `Headless.Generator.Primitives.Abstractions` | A `partial` type that implements `IPrimitive<T>` |
-| Run a host with deploy verbs, health checks, seeders, and warm-ups | `Headless.Hosting` | `RunHeadlessAsync(args)`, `AddSeeder<T>()`, `AddWarmup<T>()`, `AddHeadlessHealthCheck`, `IResourceProvisioner` |
+| Generate localized error, message, and text catalogs from JSON | `Headless.Generator.Resources` | `*.res.json` files (`errors`, `messages`, `text`), `[GenerateErrorLocalizer]` |
+| Run a host with deploy verbs, health checks, seeders, and warm-ups | `Headless.Hosting` | `RunHeadlessAsync(args)`, `AddSeeder<T>()`, `AddWarmup<T>()`, `AddHostCommand<T>()`, `AddHeadlessHealthCheck`, `IResourceProvisioner` |
 | Give an outbound `HttpClient` a retry policy that matches its side effects | `Headless.Http.Resilience` | `AddEffectResilienceHandler(OutboundEffect)` |
 | Work with geometry for SQL Server geography | `Headless.NetTopologySuite` | `SanitizeForSqlGeography()`, `AddHeadlessNetTopologySuite()` |
 | Format, normalize, and validate phone numbers | `Headless.PhoneNumbers` | `GetInternationalFormat()`, `Normalize()`, `InternationalPhoneNumber()` |
@@ -28,13 +29,20 @@ CAPTCHA verification is its own domain: see [captcha.md](captcha.md).
 ## Agent Rules
 
 - To declare a strongly-typed primitive, install both `Headless.Generator.Primitives` and `Headless.Generator.Primitives.Abstractions`, and declare a `partial` type directly in a namespace that implements `IPrimitive<T>` with a static `Validate` method. Do not hand-write equality, conversions, or converters.
-- Set the `Primitive*` MSBuild properties to `true` for every converter kind you need. Each one defaults to `false`, so a primitive without them serializes to JSON as an empty object and has no EF Core converter.
-- Use the `Headless.FluentValidation` rules (`UniqueElements()`, `Latitude()`, `PageSize()`, `Id()`, ...) instead of writing custom predicates for the same checks. Branch on the error code (`FluentValidatorErrorCodes`), never on the localized message.
+- To declare a string ID, put `[IdPrefix("ord-")]` on it and create values with `OrderId.New(guid)`. Do not hand-write a `Prefix` constant or a `New` method: a hand-written pair does not refuse another type's ID.
+- Convert a primitive only where typed code meets raw data (a request, a database row, a third-party call), and write the conversion out: `new OrderId(text)` or `OrderId.TryCreate(...)` in, `(string)orderId` out. When a call does not compile because it expects another primitive or a raw value, change the parameter or property to the right primitive instead of adding a cast.
+- Define application errors, success messages, and localized text in paired `*.res.json` files with `Headless.Generator.Resources` instead of `.resx` files plus hand-written `*ErrorCodes`/`*ErrorDescriber` classes. Never pass raw error-code string literals to `new ErrorDescriptor(...)` or `ApiResult.Conflict(...)` (`HRESX100`).
+- Set the `Primitive*` MSBuild property to `true` for every converter kind you need besides JSON. Only `PrimitiveJsonConverters` defaults to `true`, so a primitive has no EF Core converter until you turn that one on.
+- Use the `Headless.FluentValidation` rules (`UniqueElements()`, `Latitude()`, `PageSize()`, `Id()`, ...) instead of writing custom predicates for the same checks. Branch on the error code (`FluentValidatorErrors.Codes` for the Headless rules, `FluentValidatorErrorCodes` for FluentValidation's built-in rules), never on the localized message. In a 422 response, FluentValidation's built-in rules report Headless codes too (`NotEmpty()` reports `FluentValidatorErrorCodes.MustBeNotEmpty`, `g:must_be_not_empty`), through `HeadlessFluentValidationErrorCodeMapper`.
 - Pass `WithErrorDescriptor` a factory, such as a describer method group, not a descriptor captured in the validator's constructor. A captured description answers every request in the language of the first one.
+- To add a failure from an `ErrorDescriptor` by hand, such as `context.AddFailure(...)` inside `Custom`, pass `descriptor.ToValidationFailure(context.PropertyPath)`, not `new ValidationFailure(...)`. A hand-built failure has no params, so the 422 error loses them.
 - Use `Headless.PhoneNumbers` for phone validation and formatting. `PhoneNumber.ToString()` returns the raw `+{CountryCode} {Number}`. Call `GetInternationalFormat()` for display.
 - End `Program.cs` with `return await app.RunHeadlessAsync(args);` instead of `app.Run()`. It adds the `describe`, `check`, `resources`, `seed`, and `deploy` verbs that deployments and verification steps run.
 - Run `dotnet <App>.dll deploy` (or `resources provision`, then `seed`) on every release. A starting host never creates tables, queues, or containers, and never runs seeders.
-- Use `AddDeployStepsOnStartup()` only in development and test hosts. Do not use it in production.
+- Use `AddDeployStepsOnStartup()` only in development and test hosts. A `Production` host that calls it fails to start. See [Production guard](#production-guard).
+- Do not acknowledge a production guard rule to make a `Production` start pass. Replace the development-only provider instead, and acknowledge a rule only for a deliberate single-instance or demo deployment.
+- Set `EnvironmentName = Environments.Development` or a test name on every test host you build with `Host.CreateApplicationBuilder` or `WebApplication.CreateBuilder`. A host with no environment runs as `Production`, so the production guard fails it when it registers an in-memory or development provider.
+- Set `DisableHealthChecks = true` on every Aspire client integration (`AddNpgsqlDataSource`, `AddRedisClient`, `AddNatsClient`, and the rest) whose dependency a Headless provider already checks, and add no `AspNetCore.HealthChecks.*` check for it either. Each one probes the same dependency again under another name, because only Headless checks collapse into one per dependency. See [Health checks](#health-checks).
 - Put a misconfiguration that must stop the host in an `IHeadlessStartupValidator`, not in a hosted service. Keep it to in-memory checks.
 - Put first-request preparation (cache loads, script loads) in an `IWarmup`, not in a startup validator or a hosted service's `StartAsync`. Make `WarmUpAsync` safe to repeat: a failed warm-up retries.
 - Register options with `Configure<TOptions, TValidator>(...)` or `AddOptions<TOptions, TValidator>()` from `Headless.Hosting`. Both validate with FluentValidation when the host starts.
@@ -71,7 +79,7 @@ public sealed class UserValidator : AbstractValidator<User>
 }
 ```
 
-**Verify:** no startup signal. In a unit test, validate a model with duplicate roles and assert that `result.Errors` contains an error whose `ErrorCode` is `FluentValidatorErrorCodes.UniqueElements` (`g:unique_elements`, namespace `Headless.FluentValidation.Resources`).
+**Verify:** no startup signal. In a unit test, validate a model with duplicate roles and assert that `result.Errors` contains an error whose `ErrorCode` is `FluentValidatorErrors.Codes.UniqueElements` (`g:unique_elements`, namespace `Headless.FluentValidation`).
 
 ### Validators
 
@@ -84,14 +92,15 @@ public sealed class UserValidator : AbstractValidator<User>
 | URL | `Url`, `HttpUrl`, `HttpsOnlyUrl`, `HttpsOrLoopbackHttpUrl`, `FileUrl`, `FtpUrl`, `MailtoUrl`, `CorsOrigin` |
 | Network | `Ipv4`, `Ipv6`, `IpAddress` |
 | String | `OnlyIntegers`, `OnlyDecimals`, `Slug`, `Username`, `ZipCode`, `HexColor`, `Base64`, `Trimmed`, `Culture` |
+| Localized text | `HasAnyTranslation`, `HasTranslation(culture)`, `HasRequiredCultures(cultures)`, `MinTranslationLength(min)`, `MaxTranslationLength(max)`, `AllowedCultures(cultures)`, `ValidCultures` (for `LocalizedText`; `null` passes each rule so pair with `NotNull()` when required) |
 | Date and time | `InThePast`, `InTheFuture`, `NotInThePast`, `NotInTheFuture`, `MinimumAge`, for `DateTime`, `DateTimeOffset`, `DateOnly`, and their nullable forms. "Now" comes from an injectable `TimeProvider`. |
 | Enum | `EnumName(typeof(TEnum))` |
 | Safe text | `NoScripts` (rejects markup) |
 | Storage identifier | `IsValidIdentifierFor(StorageProvider)` for a known dialect, `IsValidCrossProviderIdentifier` when the dialect is known only at run time |
 | ID | `Id` (non-empty `Guid`, positive `int` or `long`) |
 
-- The phone rules ship in [`Headless.PhoneNumbers`](#headlessphonenumbers). Their error codes (`g:invalid_phone_number`, `g:invalid_country_code`, `g:local_phone_number`, `g:invalid_mobile_number`) are in `FluentValidatorErrorCodes` and `FluentValidatorErrorDescriber.PhoneNumbers`.
-- The `IFormFile` rules (`FileNotEmpty`, `GreaterThanOrEqualTo`, `LessThanOrEqualTo`, `ContentTypes`, `HaveSignatures`) ship in `Headless.Api.FluentValidation`. Their codes and messages live here (`FluentValidatorErrorCodes.File*`, `FluentValidatorErrorDescriber.Files`). A content-type failure reports `g:file_unexpected_content_type` with the accepted types in `{ContentTypes}`. A signature failure reports `g:file_unexpected_signature`. A null file passes every file rule. The size and content-type rules implement `IFileSizeValidator` and `IFileContentTypeValidator`, which Headless.OpenApi reads to document the limits (see [api.md](api.md#headlessapifluentvalidation)).
+- The phone rules ship in [`Headless.PhoneNumbers`](#headlessphonenumbers). Their error codes (`g:invalid_phone_number`, `g:invalid_country_code`, `g:local_phone_number`, `g:invalid_mobile_number`) are in `FluentValidatorErrors`.
+- The `IFormFile` rules (`FileNotEmpty`, `GreaterThanOrEqualTo`, `LessThanOrEqualTo`, `ContentTypes`, `HaveSignatures`) ship in `Headless.Api.FluentValidation`. Their codes and messages live here (`FluentValidatorErrors.File*` and `FluentValidatorErrors.Codes.File*`). A content-type failure reports `g:file_unexpected_content_type` with the accepted types in `{ContentTypes}`. A signature failure reports `g:file_unexpected_signature`. A null file passes every file rule. The size and content-type rules implement `IFileSizeValidator` and `IFileContentTypeValidator`, which Headless.OpenApi reads to document the limits (see [api.md](api.md#headlessapifluentvalidation)).
 - Property paths in the results are camelCase.
 
 ### Error descriptors
@@ -110,6 +119,36 @@ To turn a result into structured API errors, call `ToErrorDescriptors()`:
 ```csharp
 var errors = result.Errors.ToErrorDescriptors(); // IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>>
 ```
+
+- Each error's params hold only scalar values: strings, characters, booleans, numbers, dates and times, GUIDs, enums, and `null`. `ToErrorDescriptors()` always drops `PropertyValue`, so a 422 response never echoes the value the caller submitted. It also drops a non-scalar value, such as a nested object or a collection, from a placeholder or a descriptor param. The description is formatted before the drop, so `{PropertyValue}` in a message still renders. To send a list in params, join it into a string first.
+
+#### Add a descriptor failure from a custom rule
+
+When a rule adds its failure by hand, build the failure from the descriptor with `ToValidationFailure`, so the descriptor's params reach the 422 response:
+
+```csharp
+// static ErrorDescriptor TooManyItems(int max) => new("order:too_many_items", OrderMessages.too_many_items, ("max", max));
+RuleFor(x => x.Items)
+    .Custom(
+        (items, context) =>
+        {
+            if (items.Count > MaxItems)
+            {
+                context.AddFailure(
+                    OrderErrorDescriber.TooManyItems(MaxItems).ToValidationFailure(context.PropertyPath, items.Count)
+                );
+            }
+        }
+    );
+```
+
+- `ToValidationFailure` copies the descriptor's code, description, severity, and params onto the failure. The params go in `FormattedMessagePlaceholderValues`, which `ToErrorDescriptors()` and the framework's 422 responses read, so the error for `items` carries `"params": { "max": 5 }` when `MaxItems` is 5.
+- A descriptor without params produces a failure without params, and the 422 error has no `params` member.
+- The description becomes the failure's message as it is, because FluentValidation formats no message for a failure added by hand. Format a templated description first, such as a `FluentValidatorErrors` description with `{PropertyValue}`, or attach that descriptor to a rule with `WithErrorDescriptor` instead.
+- `WithErrorDescriptor` keeps the descriptor's code, description, and severity, not its params. The 422 params of a rule-built failure are the placeholder values FluentValidation formatted the message with. When the response must carry the descriptor's own params, add the failure in `Custom` with `ToValidationFailure`.
+- The optional `attemptedValue` argument sets `ValidationFailure.AttemptedValue`. It does not appear in the 422 response.
+
+**Verify:** in a unit test, validate a model that breaks the rule, call `result.Errors.ToErrorDescriptors()`, and assert that the error's `Params` contains `max` with the expected value.
 
 ### Regional Arabic
 
@@ -139,13 +178,13 @@ if (ValidatorOptions.Global.LanguageManager is LanguageManager languageManager)
 - Each call overwrites the text for its culture and key. Add your own `ar` or `ar-EG` translations after `AddHeadless()` or after the calls above. A translation added before is replaced.
 - An application that assigns its own `ILanguageManager` that does not derive from `LanguageManager` gets no Headless built-in translations.
 - List `ar-EG` in the request localization's `SupportedUICultures`. With only `ar` listed, an `ar-EG` request resolves to `ar` and reads formal Arabic.
-- If the application sets `SatelliteResourceLanguages`, list `ar-EG` there too. Otherwise the build drops the `ar-EG` satellite assemblies.
+- Framework error and validation messages compile directly into each assembly via `Headless.Generator.Resources`, so no satellite assemblies or `SatelliteResourceLanguages` entries are required for `ar` or `ar-EG`.
 
 ---
 
 ## Headless.Generator.Primitives
 
-A Roslyn source generator that turns a `partial` type implementing `IPrimitive<T>` into a validated value type with equality, conversions, and opt-in converters.
+A Roslyn source generator that turns a `partial` type implementing `IPrimitive<T>` into a validated value type with equality, explicit conversions, a JSON converter, and opt-in converters for other stores and formats.
 
 ### Setup
 
@@ -154,11 +193,10 @@ dotnet add package Headless.Generator.Primitives
 dotnet add package Headless.Generator.Primitives.Abstractions
 ```
 
-Turn on each converter kind you need in the project that declares the primitives:
+The JSON converter is on by default. Turn on each other converter kind you need in the project that declares the primitives:
 
 ```xml
 <PropertyGroup>
-  <PrimitiveJsonConverters>true</PrimitiveJsonConverters>
   <PrimitiveTypeConverters>true</PrimitiveTypeConverters>
   <PrimitiveEntityFrameworkValueConverters>true</PrimitiveEntityFrameworkValueConverters>
 </PropertyGroup>
@@ -181,8 +219,20 @@ public sealed partial class Email : IPrimitive<string>
 }
 
 var email = new Email("user@example.com"); // throws InvalidPrimitiveValueException when Validate fails
-string value = email; // implicit conversion to the underlying value
+string value = (string)email; // conversions are explicit in both directions
 var json = JsonSerializer.Serialize(email); // "user@example.com"
+```
+
+For a string ID, declare the prefix and let the generator write the rest:
+
+```csharp
+using Headless.Generator.Primitives;
+
+[IdPrefix("ord-")]
+public sealed partial class OrderId : IPrimitive<string>;
+
+var id = OrderId.New(Guid.CreateVersion7()); // "ord-" and 32 hexadecimal digits
+OrderId.TryCreate("inv-42", out var none, out var error); // false: Must start with 'ord-' followed by a value.
 ```
 
 To map every primitive of the assembly in EF Core, call the generated helper from `ConfigureConventions`. It lives in `<AssemblyName>.Converters.Extensions`:
@@ -198,27 +248,32 @@ protected override void ConfigureConventions(ModelConfigurationBuilder configura
 
 To map one property, use the generated converter instead: `modelBuilder.Entity<User>().Property(u => u.Email).HasConversion<EmailValueConverter>();`.
 
-**Verify:** the build reports no `HF1xxx` diagnostic. In a unit test, assert that `new Email("bad")` throws `InvalidPrimitiveValueException`, and that `JsonSerializer.Serialize(email)` returns the underlying value as a JSON string, not `{}`.
+**Verify:** the build reports no `HF1xxx` diagnostic. In a unit test, assert that `new Email("bad")` throws `InvalidPrimitiveValueException`, and that `JsonSerializer.Serialize(email)` returns the underlying value as a JSON string, not `{}`. For an ID with a prefix, assert that `OrderId.TryCreate("inv-42", out _)` returns `false`.
 
 ### Configuration
 
-Set these MSBuild properties in the project that declares the primitives. Each defaults to `false`.
+Set these MSBuild properties in the project that declares the primitives.
 
-| Property | Generates |
-| --- | --- |
-| `PrimitiveJsonConverters` | A System.Text.Json converter that reads and writes the underlying value |
-| `PrimitiveTypeConverters` | A `TypeConverter`, for model binding from route and query values |
-| `PrimitiveEntityFrameworkValueConverters` | `{Name}ValueConverter` and the assembly's `AddPrimitivePropertyConversions()` helper |
-| `PrimitiveDapperConverters` | A Dapper type handler per primitive and the assembly's `AddPrimitivesDapperTypeHandlers()` helper |
-| `PrimitiveXmlConverters` | XML serialization support |
-| `PrimitiveMessagePackFormatters` | `{Name}MessagePackFormatter` and a `[MessagePackFormatter]` attribute on the primitive. The project must reference `MessagePack`. |
+| Property | Default | Generates |
+| --- | --- | --- |
+| `PrimitiveJsonConverters` | `true` | A System.Text.Json converter that reads and writes the underlying value. With `false`, a primitive serializes as an object of its public properties, such as `{}`. |
+| `PrimitiveTypeConverters` | `false` | A `TypeConverter`, for model binding from route and query values |
+| `PrimitiveEntityFrameworkValueConverters` | `false` | `{Name}ValueConverter` and the assembly's `AddPrimitivePropertyConversions()` helper |
+| `PrimitiveDapperConverters` | `false` | A Dapper type handler per primitive and the assembly's `AddPrimitivesDapperTypeHandlers()` helper |
+| `PrimitiveXmlConverters` | `false` | XML serialization support |
+| `PrimitiveMessagePackFormatters` | `false` | `{Name}MessagePackFormatter` and a `[MessagePackFormatter]` attribute on the primitive. The project must reference `MessagePack`. |
 
 ### Design and runtime behavior
 
 - The generator handles only a non-generic type declared directly in a namespace (the global namespace included). A nested or generic primitive gets nothing generated (`HF1004`, `HF1005`).
 - Converters go in `<Namespace>.Converters` beside the primitive, or `Converters` for a primitive in the global namespace. The EF Core and Dapper registration helpers go in `<AssemblyName>.Converters.Extensions`, with the assembly name turned into a valid namespace (`My-App` gives `My_App.Converters.Extensions`). Two primitives may share a simple name in different namespaces.
-- Generated members include the validating constructor, `TryCreate(...)` (which does not throw), `IEquatable<T>`, `IComparable<T>`, and the implicit conversion to the underlying type.
-- A primitive may wrap another primitive (`Price : IPrimitive<Amount>` where `Amount : IPrimitive<decimal>`), to any depth. It stores and serializes the innermost value: JSON, TypeConverter, XML, EF Core (`ValueConverter<Price, decimal>`), Dapper, and MessagePack read and write a `decimal`, and `GetUnderlyingPrimitiveType()` returns `typeof(decimal)`. `Validate`, `TryCreate`, `Parse`, and `GetUnderlyingPrimitiveValue()` take or return the wrapped `Amount`. Every value is validated as `Amount`, then as `Price`, so a value either one rejects fails the read. Implicit conversions go both ways to the innermost type, and from `Amount` to `Price`.
+- Generated members include the validating constructor, `TryCreate(...)` (which does not throw), `IEquatable<T>`, `IComparable<T>`, and explicit conversions to and from the underlying type.
+- No conversion is implicit. A raw value where a primitive is expected, a primitive where a raw value is expected, and `==` between two different primitives, or between a primitive and a raw value, do not compile. Two values of the same primitive compare with `==`. In an EF Core query, compare with a primitive: `x.CustomerId == new CustomerId(text)`.
+- `[IdPrefix]` generates `const string Prefix` and `static New(Guid)`, which returns the prefix followed by the GUID in `N` format. The constructor, `TryCreate`, `Parse`, and every converter refuse a value that does not start with the prefix (ordinal, case-sensitive) or that has nothing after it. What follows the prefix can be any text, so add a `Validate` method to restrict it. A declared `Validate` runs after the prefix check and never checks the prefix itself, so test a raw value with `TryCreate`, not `Validate`. Declare it as a public static method: an explicit interface implementation does not compile (`CS0103`). Without one, the generated `Validate` checks the prefix.
+- Adding or changing a prefix rejects stored values that lack it: an EF Core query that reads such a row throws `InvalidPrimitiveValueException`.
+- A primitive may wrap another primitive (`Price : IPrimitive<Amount>` where `Amount : IPrimitive<decimal>`), to any depth. It stores and serializes the innermost value: JSON, TypeConverter, XML, EF Core (`ValueConverter<Price, decimal>`), Dapper, and MessagePack read and write a `decimal`, and `GetUnderlyingPrimitiveType()` returns `typeof(decimal)`. `Validate`, `TryCreate`, `Parse`, and `GetUnderlyingPrimitiveValue()` take or return the wrapped `Amount`. Every value is validated as `Amount`, then as `Price`, so a value either one rejects fails the read. Explicit conversions go both ways to the innermost type, and from `Amount` to `Price`.
+- `[SerializationFormat]` applies to `Parse`, `TryParse`, JSON values and dictionary keys, the `TypeConverter`, and XML. `ToString()`, EF Core, Dapper, and MessagePack ignore it. `Parse` and `TryParse` use the culture you pass, while JSON and XML always use the invariant culture. JSON text in another format throws `JsonException`, as it does for a primitive without a format. A `DateTime` keeps the kind its text states, so include `K` in the format to read a UTC value back as UTC. Declare the attribute on a primitive that wraps a formatted one too: without it, `Parse` and `TryParse` use the wrapped format while JSON, the `TypeConverter`, and XML use the default one.
+- A type may be named after a C# keyword (`@event`). Its converters are named without the escape, such as `eventJsonConverter`.
 - Reading the value of a `default` struct primitive throws `InvalidPrimitiveValueException` ("The domain value has not been initialized").
 - Declaring your own parameterless or value constructor conflicts with the generated one and fails with `CS0111`.
 - A primitive implements `IConvertible` only when its underlying type does, so `Guid`, `DateTimeOffset`, and `TimeSpan` primitives do not.
@@ -229,7 +284,7 @@ Set these MSBuild properties in the project that declares the primitives. Each d
 
 ### Diagnostics
 
-Each rule is reported on the primitive's type name, or on the offending attribute for `HF1012` and `HF1013`. `#pragma warning disable` and `.editorconfig` severity settings apply to them.
+Each rule is reported on the primitive's type name, or on the offending attribute for `HF1006`, `HF1007`, `HF1008`, `HF1012`, and `HF1013`. `#pragma warning disable` and `.editorconfig` severity settings apply to them.
 
 | ID | Severity | Meaning | Fix |
 | --- | --- | --- | --- |
@@ -238,6 +293,9 @@ Each rule is reported on the primitive's type name, or on the offending attribut
 | <a id="hf1002"></a>`HF1002` | Error | The primitive is not declared `partial`. | Add `partial` to the declaration. |
 | <a id="hf1004"></a>`HF1004` | Error | The primitive is declared inside another type. Nothing is generated for it. | Move the declaration directly into a namespace. |
 | <a id="hf1005"></a>`HF1005` | Error | The primitive declares type parameters. Nothing is generated for it. | Remove the type parameters, or declare one primitive per closed type. |
+| <a id="hf1006"></a>`HF1006` | Error | `[IdPrefix]` is on a primitive that does not wrap `string` directly. The prefix is ignored. | Remove the attribute, or wrap `string`. |
+| <a id="hf1007"></a>`HF1007` | Error | The ID prefix is empty or contains whitespace. The prefix is ignored. | Use a short prefix with its separator, such as `ord-`. |
+| <a id="hf1008"></a>`HF1008` | Error | An ID prefix equals or starts with the prefix of another ID in the assembly, so the other ID would accept its values. | Give each ID a prefix that no other prefix starts with. |
 | <a id="hf1012"></a>`HF1012` | Error | `[SerializationFormat]` is on a primitive that does not wrap `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, or `TimeSpan`. The format is ignored. | Remove the attribute, or wrap a date or time type. |
 | <a id="hf1013"></a>`HF1013` | Error | `[SupportedOperations]` is on a primitive that does not wrap a numeric type. The attribute is ignored. | Remove the attribute. |
 | <a id="hf1015"></a>`HF1015` | Warning | A class primitive wraps a value type. | Declare the primitive as a `struct`. |
@@ -255,6 +313,7 @@ Install it with `Headless.Generator.Primitives` (see [its setup](#headlessgenera
 
 | Attribute | Effect |
 | --- | --- |
+| `IdPrefixAttribute` | The prefix every value of a string ID starts with. Generates `Prefix`, `New(Guid)`, and the check that refuses another type's ID. |
 | `StringLengthAttribute` | Minimum and maximum length of a string primitive. A value out of range throws `InvalidPrimitiveValueException`. |
 | `SupportedOperationsAttribute` | Turns on arithmetic operators for a numeric primitive (`Addition`, `Subtraction`, ...) |
 | `SerializationFormatAttribute` | The format string a date or time primitive serializes with |
@@ -278,6 +337,117 @@ public readonly partial struct Quantity : IPrimitive<int>
 **Verify:** the build reports no `HF1xxx` diagnostic, and a unit test asserts that `new Quantity(2) + new Quantity(3)` equals `new Quantity(5)` and that `new Quantity(-1)` throws `InvalidPrimitiveValueException`.
 
 The package also ships `DateOnly` and XML helper extensions. It has no configuration and no runtime registration.
+
+---
+
+## Headless.Generator.Resources
+
+JSON-first Roslyn incremental source generator and analyzer for strongly-typed localized `*Errors`, `*Messages`, and `*Text` catalogs. Compiles locale switches directly into C# with zero `ResourceManager`, zero satellite assemblies, zero `string.Format`, zero boxing, and zero-reflection wire-contract registration.
+
+### Setup
+
+```bash
+dotnet add package Headless.Generator.Resources
+```
+
+Add one pair of `.res.json` files per slice (for example `Orders/Resources/Orders.en.res.json` and `Orders/Resources/Orders.ar.res.json`, plus optional sparse regional overrides such as `Orders.ar-EG.res.json`). The package's `buildTransitive` targets auto-include `**/*.res.json` as `AdditionalFiles` without touching `AdditionalFileItemNames`.
+
+```json
+// Orders/Resources/Orders.en.res.json
+{
+  "name": "Order",
+  "prefix": "order",
+  "errors": {
+    "already_cancelled": "Order is already cancelled.",
+    "payment": {
+      "retry_limit_exceeded": "Too many attempts ({@maxAttempts}). Try again in {wait}."
+    }
+  },
+  "messages": {
+    "cancelled": "Order cancelled."
+  },
+  "text": {
+    "receipt_sms": "Order {orderNumber} confirmed for {amount:N2}.",
+    "items_count": {
+      "$plural": "count",
+      "zero": "No items.",
+      "one": "1 item.",
+      "other": "{count} items."
+    }
+  }
+}
+```
+
+```json
+// Orders/Resources/Orders.ar.res.json
+{
+  "errors": {
+    "already_cancelled": "الطلب ملغى بالفعل.",
+    "payment": {
+      "retry_limit_exceeded": "تجاوزت الحد المسموح ({@maxAttempts}). حاول مرة أخرى بعد {wait}."
+    }
+  },
+  "messages": {
+    "cancelled": "تم إلغاء الطلب."
+  },
+  "text": {
+    "receipt_sms": "تم تأكيد الطلب {orderNumber} بمبلغ {amount:N2}.",
+    "items_count": {
+      "$plural": "count",
+      "zero": "لا عناصر.",
+      "one": "عنصر واحد.",
+      "two": "عنصران.",
+      "few": "{count} عناصر.",
+      "many": "{count} عنصراً.",
+      "other": "{count} عنصر."
+    }
+  }
+}
+```
+
+**Verify:** the build reports no `HRESX*` diagnostic, `OrderErrors.AlreadyCancelled()` returns a cached immutable `ErrorDescriptor` with code `OrderErrors.Codes.AlreadyCancelled` (`order:already_cancelled`), and `HeadlessWireContract.ReadErrorCodes([typeof(OrderErrors).Assembly])` returns every generated error code without exported-type reflection.
+
+### Authoring and behavior
+
+- **Sections:** `errors` emits `<Name>Errors` (methods returning `ErrorDescriptor` + `Codes` constants), `messages` emits `<Name>Messages` (methods returning `MessageDescriptor` + `Codes` constants), and `text` emits `<Name>Text` (methods returning `string`). A `text`-only project needs no reference to `Headless.Primitives`.
+- **Placeholders:** Use named placeholders (`{wait}`, `{amount:N2}`, `{value,10}`). Positional placeholders (`{0}`) are rejected (`HRESX006`). In `errors`, prefix `{@name}` to both format the value into the description and capture `("name", value)` in `ErrorDescriptor.Params`. Escape literal braces as `{{` and `}}`.
+- **CLDR plurals:** Define an object with `"$plural": "count"` (or `"$plural": "@count"` in `errors`) and CLDR categories (`zero`, `one`, `two`, `few`, `many`, `other`; `other` is required). Arabic (`ar`), English, French, Russian/Ukrainian, Polish, Czech/Slovak, and East Asian cardinal rules compile inline with zero allocations.
+- **Culture fallback:** Every generated method takes optional trailing `CultureInfo? uiCulture = null` (defaulting to `CultureInfo.CurrentUICulture`) and, when parameterized, `CultureInfo? formatCulture = null` (defaulting to `CultureInfo.CurrentCulture`). Regional overrides (`ar-EG`) may omit keys that match their parent language (`ar`) and fall back along `CultureInfo.Parent` (`ar-EG` -> `ar` -> neutral).
+- **Partial override hook:** To add typed wrappers, Humanizer formatting, `BidiText.IsolateLtrIfRtl`, or extra `.WithParam(...)` entries, write a `public static` method with the same name in a `partial class` beside the JSON files. The generator automatically renames the generated overloads to `private static _<MethodName>` so call sites see only your typed wrapper.
+- **Opt-in `IErrorDescriptionLocalizer`:** For secondary edge localization (such as overriding external error codes in HTTP `ProblemDetails`), mark a top-level `partial class` with `[GenerateErrorLocalizer]` (or `[GenerateErrorLocalizer(typeof(OrderErrors))]`) from `Headless.Primitives`. Requires `Headless.Api.Abstractions`.
+
+### Configuration
+
+| MSBuild property / item metadata | Default | Effect |
+| --- | --- | --- |
+| `HeadlessResourcesAutoInclude` | `true` | Auto-include `**/*.res.json` as `AdditionalFiles`. Set `false` to opt in manually. |
+| `HeadlessResourcesNeutralCulture` / `NeutralCulture` | `en` | Culture code treated as neutral when no bare `<Stem>.res.json` exists. |
+| `HeadlessResourcesCodeSeparator` / `CodeSeparator` | `:` | Separator joining prefix, nested objects, and entry keys into wire codes (also overridable via JSON `"separator"`). |
+| `HeadlessResourcesVisibility` / `Visibility` | `public` | Generated catalog class visibility (`public` or `internal`; also overridable via JSON `"visibility"`). |
+| `HeadlessResource="true"` (on `AdditionalFiles`) | `false` | Opt in plain `*.en.json` / `*.ar.json` files outside the `*.res.json` suffix. |
+| `SkipFile="true"` (on `AdditionalFiles`) | `false` | Exclude a specific `.res.json` file from generation. |
+| `Namespace`, `ClassName`, `Prefix`, `Link` (on `AdditionalFiles`) | derived | Override namespace, base class name, wire-code prefix, or linked folder path per file (JSON `"namespace"`, `"name"`, `"prefix"` take precedence). |
+
+### Diagnostics
+
+| ID | Severity | Meaning | Fix |
+| --- | --- | --- | --- |
+| <a id="hresx001"></a>`HRESX001` | Error | The JSON file has syntax errors, duplicate keys, or an invalid section/property shape. | Fix the JSON at the reported line and column. |
+| <a id="hresx002"></a>`HRESX002` | Error | A localized `.res.json` file has no neutral sibling (bare file or `HeadlessResourcesNeutralCulture`). | Add the neutral catalog file or set `HeadlessResourcesNeutralCulture`. |
+| <a id="hresx003"></a>`HRESX003` | Error | A base sibling locale is missing a key present in the neutral catalog. | Add the missing translation key to the locale file. |
+| <a id="hresx004"></a>`HRESX004` | Warning | A sibling locale defines a key not present in the neutral catalog. | Remove the orphan key or add it to the neutral catalog. |
+| <a id="hresx005"></a>`HRESX005` | Error | A localized template's placeholders, `{@param}` captures, or `$plural` variable disagree with neutral. | Match placeholder names and `@` markers across locales. |
+| <a id="hresx006"></a>`HRESX006` | Error | Unmatched braces, positional `{0}` placeholder, invalid identifier, alignment, or empty format specifier. | Use valid named placeholders (`{name}`, `{name:format}`) and escape literal braces as `{{`/`}}`. |
+| <a id="hresx007"></a>`HRESX007` | Warning | A translation value is empty or whitespace-only. | Provide a non-empty translation string. |
+| <a id="hresx008"></a>`HRESX008` | Error | `{@name}` parameter capture used in `messages` or `text`. | Remove `@` or move the entry to `errors`. |
+| <a id="hresx009"></a>`HRESX009` | Error | A CLDR plural object is missing `"other"`, uses an unknown category, or has an invalid `"$plural"` name. | Define `"other"` and use only `zero`, `one`, `two`, `few`, `many`, `other`. |
+| <a id="hresx010"></a>`HRESX010` | Error | Two entries across generated catalogs or `*ErrorCodes` classes declare the same wire code. | Rename one key or adjust its `"prefix"` so every wire code is unique. |
+| <a id="hresx011"></a>`HRESX011` | Error | Two keys normalize to the same C# member name, collide with `Codes`, or match the enclosing class name. | Rename one JSON key. |
+| <a id="hresx012"></a>`HRESX012` | Warning | Sibling locale files specify conflicting MSBuild metadata (`Namespace`, `ClassName`, `Prefix`, `Visibility`, `CodeSeparator`). | Set metadata consistently or only on the neutral file. |
+| <a id="hresx013"></a>`HRESX013` | Error | The catalog defines `errors` or `messages` without referencing `Headless.Primitives`. | Reference `Headless.Primitives` or use only the `text` section. |
+| <a id="hresx014"></a>`HRESX014` | Error | A type marked `[GenerateErrorLocalizer]` is not a non-static, non-generic, top-level `partial class`. | Make the target a top-level non-generic `partial class`. |
+| <a id="hresx015"></a>`HRESX015` | Error | `[GenerateErrorLocalizer]` is used without referencing `Headless.Api.Abstractions`. | Reference `Headless.Api.Abstractions`. |
+| <a id="hresx100"></a>`HRESX100` | Warning | A raw string literal is passed as an error code to `ErrorDescriptor`, `ConflictError`, `ApiResult.*`, or `ApiResultError.Custom`. | Pass a catalog constant (`*Errors.Codes.*` or `*ErrorCodes.*`) instead of a raw literal. |
 
 ---
 
@@ -341,14 +511,65 @@ return await app.RunHeadlessAsync(args);
 | `resources <subcommand>` | Provisions, verifies, purges, deletes, lists, or reports resources ([Resource provisioning](#resource-provisioning)) | No |
 | `seed [verify\|list]` | Runs or verifies the seeders ([Database seeders](#database-seeders)) | No |
 | `deploy` | Runs `resources provision`, then `seed`, and stops at the first that fails. Takes no arguments; run the two verbs separately for filters or a timeout. | No |
+| A verb registered with `AddHostCommand` | Runs that `IHostCommand`, such as `keys` from `Headless.Encryption` ([Add a verb](#add-a-verb)) | No |
 | Anything else | Runs the host as `RunAsync` does | Yes |
 
+- **Arguments are checked first.** Every verb parses its arguments before anything else runs. An unknown subcommand or option, an option the subcommand does not take, a repeated option, or a missing value prints the error and the usage to standard error and exits `2`. A value that starts with `-` counts as missing. `describe`, `check`, and `deploy` take no arguments, so `check extra` exits `2`. `<verb> --help` prints the usage to standard output and exits `0`, even when the configuration does not validate.
 - **Every verb validates like a start.** It runs options marked `ValidateOnStart`, then every `IHeadlessStartupValidator`, in the order a real start does. A verb never starts a hosted service, so it opens no broker connection and claims no job. The resource [startup checks](#what-a-starting-host-checks) are skipped, so `resources provision` can create what a start would reject.
 - **Verbs run only `IAsyncStartupValidator` registrations from `Microsoft.Extensions.Options`.** A validator you register only as the obsolete `IStartupValidator` runs on a real start but not during `check`, `describe`, `resources`, `seed`, or `deploy`, so a verb passes a configuration the start rejects. Implement `IHeadlessStartupValidator` for your own checks, or `IAsyncStartupValidator` when you replace the options validator. **Verify:** run `check` with the configuration your validator rejects. The command must exit non-zero with your validator's message.
 - **Run verbs from the host's own entry point.** Only the entry point sees the host's real configuration sources.
 - **Console logging goes to standard error** during a verb, for hosts built with `HostApplicationBuilder` or `WebApplicationBuilder`. A host built with the legacy `Host.CreateDefaultBuilder` can still write Microsoft console logger lines to standard output. `describe` then writes a warning to standard error first. Filter the log lines out, or turn console logging off for the command.
 - **A normal run exits 1 after a background fault.** When the host runs normally, `RunHeadlessAsync` returns 0, or 1 when a `BackgroundService` had faulted by the time the host began stopping. It then writes `Host stopped: {service} failed: {message}` to standard error. A fault the stop causes, such as a disposed client during shutdown, does not count. Orchestrators see the exit code.
+- **A failure prints one line.** When validation fails or a verb throws, standard error gets `<verb> failed: <message>`, such as `check failed: …` or `resources failed: …`, without a stack trace, and the exit code is `1`.
 - The host is disposed in every mode.
+
+#### Add a verb
+
+When an operator step must run against the host's services and configuration without starting the host, add it as a verb instead of a separate console app. A verb parses, validates, and reports exactly like the built-in ones:
+
+```csharp
+public sealed class ReindexCommand(AppDbContext db) : IHostCommand
+{
+    public static HostCommandSyntax Syntax { get; } =
+        new("reindex", "Usage: reindex <run|status> [--table <name>]... [--timeout <seconds>]")
+        {
+            Subcommands = ["run", "status"],
+            RequiresSubcommand = true,
+            Options = [new("table", "-t", "--table") { AllowsRepeat = true }, HostCommandOption.Timeout],
+        };
+
+    public async Task<int> RunAsync(HostCommandContext context, CancellationToken ct)
+    {
+        var tables = context.Arguments.ValuesOf("table");
+
+        if (tables.Count == 0 && context.Arguments.Subcommand == "run")
+        {
+            return await context.UsageErrorAsync("reindex run needs at least one --table.", ct);
+        }
+
+        // ... do the work with db, then report one aligned line per row:
+        await context.WriteOutputAsync(HostCommandTable.Format([new(["orders", "Ok"])]), ct);
+
+        return HostCommandExitCodes.Success;
+    }
+}
+
+services.AddHostCommand<ReindexCommand>();
+```
+
+1. Implement `IHostCommand`. The static `Syntax` names the verb, its usage text, its subcommands, and its options. `RunAsync` receives `context.Arguments`, already parsed.
+2. Declare each option with `HostCommandOption`: `IsSwitch` for a flag with no value, `AllowsRepeat` to keep every value, `Subcommands` to limit it to some subcommands, and `Accepts` with `ValueDescription` to check its value. Use `HostCommandOption.Timeout` for `--timeout <seconds>` and read it with `context.Arguments.Timeout`.
+3. Write the result with `context.WriteOutputAsync` and diagnostics with `context.WriteErrorAsync`. For an argument error the syntax cannot express, such as two options that exclude each other, return `context.UsageErrorAsync(message, ct)`. Return a `HostCommandExitCodes` value: `Success` (0), `Failure` (1), or `Usage` (2).
+4. For an operation that deletes data, call `context.GetDestructiveRefusal(operation, remedy)`. It returns a refusal outside `ResourceProvisioningOptions.DestructiveEnvironments` (Development and Test by default). Print it and return `Usage` unless the operator passed your confirmation switch, as `resources purge --force` does.
+5. Register it with `services.AddHostCommand<TCommand>()`.
+
+- **Names.** The verb matches the first argument exactly and case-sensitively. `HostCommandSyntax` throws `ArgumentException` for an empty verb, one with white space, or one starting with `-`. `AddHostCommand` throws `InvalidOperationException` for a built-in verb or when another type already holds the verb. Registering the same type again does nothing.
+- **Run.** The arguments are parsed and `--help` is answered first. Then the verb validates like a start and resolves the command from a new scope, so it may take scoped services. A normal start never constructs a registered command.
+- **Static abstract member.** `IHostCommand` has a static abstract `Syntax`, so it cannot be a generic type argument. Resolve a command by its own type, never as `IEnumerable<IHostCommand>`.
+
+**Verify:** `dotnet app.dll <verb> --help` prints your usage and exits `0`, `dotnet app.dll <verb>` runs your command and exits with the code it returns, and a host started with no arguments runs as before.
+
+**Test:** call `serviceProvider.RunHostCommandAsync<TCommand>(args, output, error, ct)` with two `StringWriter`s. It parses, validates, scopes, and reports exactly as `RunHeadlessAsync` does, without a host, and returns the exit code.
 
 ### Isolation prefix
 
@@ -424,6 +645,7 @@ A provider package that talks to an external dependency contributes a readiness 
 | Distributed locks `UseRedis` | `distributed-locks-redis` | `redis` | The same endpoint probe through the registered `IConnectionMultiplexer` |
 | Messaging `UseNats` | `messaging-nats` | `messaging` | NATS `PING` on a pooled connection, with a 5-second default timeout |
 | Blobs `UseAzure` | `blobs-azure` (named store: `blobs-azure-{name}`) | `blobs` | Reads one page of the account's container list, or the properties of `AzureStorageOptions.HealthCheckContainerName` when set |
+| Blobs `UseS3`, `UseS3Compatible` | `blobs-s3` (named store: `blobs-s3-{name}`) | `blobs` | `ListBuckets` for one bucket on the store's own client, or `ListObjectsV2` for one key of `HealthCheckContainerName` when set |
 | `AddHeadlessMessaging` | `messaging` | `messaging`, `host-state` | `Unhealthy` before the Messaging host starts and once shutdown begins |
 | `AddHeadlessMessaging` | `messaging-broker` | `messaging`, `host-state` | `Unhealthy` while the broker is unreachable, judged from receive and send outcomes ([Messaging](messaging/operations.md#broker-reachability)) |
 | `AddHeadlessMessaging` | `messaging-consumers` | `messaging`, `host-state` | `Degraded` while any consumer circuit is `Open`, including an operator pause |
@@ -490,7 +712,7 @@ For anything else, change the registration in `services.PostConfigure<HealthChec
 - One dependency gives one check. Checks that reach the same database (same provider, host, port, and database) or the same Redis deployment (same endpoints) collapse into one. The owner's check (`sql-*`, `dbcontext-*`) keeps its name, failure status, and timeout and takes the others' tags. So `jobs-storage-{T}` folds into `dbcontext-{T}`, a Messaging store on the application's database folds into `sql-postgresql`, and `distributed-locks-redis` folds into `cache-redis` when both use one deployment. A store on its own database keeps its own check. Turning the owner off leaves the next check probing the dependency.
 - Two connection pools to one database with different users share one probe. A credential that breaks for one of them shows up in its queries, not in readiness.
 
-**Not covered.** A storage feature configured with its own connection string, instead of the shared `AddPostgreSqlSql` or `AddSqlServerSql` connection or a `HeadlessDbContext`, contributes no check. Add one with `AddHeadlessHealthCheck`. Messaging PostgreSQL and SQL Server storage is the exception: it probes each store's own connection. SQLite and in-memory providers contribute no check. The data-protection key-ring check is opt-in through `AddDataProtectionKeyRing()`, because its probe writes to the store (see [api.md](api.md)).
+**Not covered.** A storage feature configured with its own connection string, instead of the shared `AddPostgreSqlSql` or `AddSqlServerSql` connection or a `HeadlessDbContext`, contributes no check. Add one with `AddHeadlessHealthCheck`. Messaging PostgreSQL and SQL Server storage is the exception: it probes each store's own connection. SQLite and in-memory providers contribute no check. Blobs `UseFileSystem`, `UseRedis`, and `UseSsh` contribute no check either, and Cloudflare R2 contributes one only when `HealthCheckContainerName` is set. The data-protection key-ring check (`AddDataProtectionKeyRing()`, see [api.md](api.md#headlessdataprotectionblobs)) and the PostgreSQL search readiness check (`AddPostgreSqlSearch()`, see [search.md](search.md#headlesssearchpostgresql)) are opt-in because each adds an extra round trip on every probe.
 
 **Add your own check.** `AddHeadlessHealthCheck(name, probe, tags)` contributes a check with the same tags, naming, and failure reporting. The probe receives the check scope's services and a cancellation token. Completing means healthy. Throwing means unhealthy.
 
@@ -510,6 +732,19 @@ builder.Services.AddHeadlessHealthCheck(
 
 **Choose a community check instead** (the Xabaril `AspNetCore.HealthChecks.*` packages) when you need health decided from a query's result (for example replication lag), a dependency no Headless provider owns, or a connection string the application does not otherwise use. Register it under another name next to the contributed checks, or drop the contributed one with `RemoveHealthChecks`.
 
+**Aspire client integrations add their own checks.** `AddNpgsqlDataSource`, `AddRedisClient`, `AddNatsClient`, and the other Aspire client integrations each register a health check by default (`PostgreSql`, `StackExchange.Redis`, `NATS`). Headless cannot tell that such a check reaches the same dependency as its own, so `/health` lists the dependency twice and probes it twice on every request. When a Headless provider already checks the dependency, turn the Aspire check off. Hand the Aspire client to the provider, so the Headless check probes the connection the application uses:
+
+```csharp
+builder.AddRedisClient("redis", configureSettings: static settings => settings.DisableHealthChecks = true);
+builder.AddNatsClient("nats", configureSettings: static settings => settings.DisableHealthChecks = true);
+
+builder.Services.AddHeadlessCaching(setup =>
+    setup.UseRedis((options, provider) =>
+        options.ConnectionMultiplexer = provider.GetRequiredService<IConnectionMultiplexer>()));
+```
+
+For NATS, pass the Aspire connection to Messaging the same way: `UseNats(options => options.UseConnection(provider => provider.GetRequiredService<INatsConnection>()))`. Keep the Aspire check only for a dependency no Headless provider checks. **Verify:** `/health` lists one entry per dependency, such as `cache-redis` and no `StackExchange.Redis`.
+
 ### Health check monitor
 
 `AddHeadlessHealthCheckMonitor()` registers `IHealthCheckMonitor`, which lists the host's health checks, runs them when a caller asks, and keeps each check's last 30 results in memory. Use it to back an operator view of check history. It is opt-in.
@@ -527,7 +762,7 @@ If your `/alive` endpoint filters on another tag, pass that tag (`AddHeadlessHea
 | `ProbeAllAsync(ct)` | Runs every check against its dependency | An operator's "run all checks now" action. Returns the run's `HealthReport`. |
 | `ProbeAsync(name, ct)` | Runs one check against its dependency | An operator's "run this check" action. Matches the name case-insensitively and returns `null` for a name no registration has. |
 
-Display code reads `GetSnapshot()`. Do not call a probe method on every page refresh: each probe reaches the real dependency, and some checks write to their store, such as the opt-in data-protection key-ring check (`AddDataProtectionKeyRing()`), which uploads and deletes a sentinel blob.
+Display code reads `GetSnapshot()`. Do not call a probe method on every page refresh: each probe reaches the real dependency, and some checks write to their store, such as the data-protection key-ring check registered with `KeyRingProbeStyle.WriteProbe`, which uploads and deletes a sentinel blob.
 
 To show this history to operators, add the dashboard's Cluster module (`AddCluster()`, [Headless.Cluster.Dashboard](coordination.md#headlessclusterdashboard)). Register your health checks before `AddCluster()` and it registers the monitor for you; register them after, and call `AddHeadlessHealthCheckMonitor()` yourself, or its Health view names this call as the missing step.
 
@@ -562,7 +797,7 @@ messaging-consumers  Skipped       -  Reports the state of a running host; not r
 - **Which checks run.** Every registered check, with each registration's timeout and failure status, except those tagged `host-state`. Those print as `Skipped`. A check removed with `RemoveHealthChecks` or turned off in configuration is absent.
 - **Output.** One line per check on standard output, ordered by name with skipped checks last: name, status (`Healthy`, `Degraded`, `Unhealthy`, or `Skipped`), duration in milliseconds, and description. A failed probe's line adds the exception message, which the health endpoints withhold. Treat the output as operator-only.
 - **Exit code.** `1` when any check is `Unhealthy` or startup validation fails. Otherwise `0`. `Degraded` does not fail the command, which matches readiness.
-- **Validation failure.** Standard error gets `Host check failed: {message}`, standard output stays empty, no check runs, and the exit code is `1`.
+- **Validation failure.** Standard error gets `check failed: {message}`, standard output stays empty, no check runs, and the exit code is `1`.
 - **No checks.** Standard error gets `No health checks are registered.` and the exit code is `0`.
 
 ### Host manifest
@@ -594,7 +829,7 @@ dotnet MyApp.dll describe | jq '.sections.jobs.functions[].name'
 ```
 
 - **Needs no infrastructure.** No section opens a connection, so `describe` succeeds when the broker and databases are unreachable, for example in CI. Configuration must still be valid: a missing RabbitMQ password, or two outboxes on one database, fails the command as it would fail a start.
-- **Output.** On success, standard output carries only the JSON document and the exit code is `0`. On any failure, standard output stays empty, standard error gets `Host manifest failed: {message}`, and the exit code is `1`.
+- **Output.** On success, standard output carries only the JSON document and the exit code is `0`. On any failure, standard output stays empty, standard error gets `describe failed: {message}`, and the exit code is `1`.
 - `schemaVersion` is `HostManifest.SchemaVersion`. It changes only when a change would break a reader of the old shape.
 - **`host`** is always written: the application and environment names, the entry assembly's and Headless's informational versions, and the .NET runtime, plus `prefix` when the host has an [isolation prefix](#isolation-prefix). It names no machine and no address.
 - **`healthChecks`** is always written: every registered check ordered by name, with its sorted tags, its `failureStatus` (`unhealthy` or `degraded`), and `timeoutSeconds` when it has a timeout. No probe runs.
@@ -676,10 +911,10 @@ The host never creates a resource. It verifies each one, as the provisioner's `S
 | `StartupCheck` | When the resource is missing or changed | Default for |
 | --- | --- | --- |
 | `FailStart` | The host start fails before any hosted service starts, naming every such resource and `resources provision`. | `Schema` (every contribution that is not export-only), `EntityFramework` |
-| `GateReadiness` | The host starts. The `warmup` readiness check stays `Unhealthy`, naming the resource, until it appears. | `RabbitMQ` and any transport topology, `AzureBlob`, `S3Bucket`, and a custom provisioner that does not override it |
+| `GateReadiness` | The host starts. The `warmup` readiness check stays `Unhealthy`, naming the resource, until it appears. | `RabbitMQ` and any transport topology, `AzureBlob`, `S3Bucket`, `BlobS3Bucket`, `TusDirectory`, and a custom provisioner that does not override it |
 | `None` | Nothing at startup. Only `resources verify` checks it. | `MaxMind`, export-only schema contributions |
 
-To change a kind's check, call `services.ConfigureResourceProvisioning(o => o.StartupChecks["RabbitMQ"] = ResourceStartupCheck.None)`. The schema checks read each schema's history once per host. A history row this host does not register logs `SchemaRunnerUnknownStep`.
+To change a kind's check, call `services.ConfigureResourceProvisioning(o => o.StartupChecks["RabbitMQ"] = ResourceStartupCheck.None)`. To disable every resource startup check without listing internal kind names (such as in a database-free host test), call `services.DisableResourceStartupChecks()`, which sets `ResourceProvisioningOptions.DefaultStartupCheck = ResourceStartupCheck.None`, clears earlier per-kind overrides, and short-circuits before resolving any provisioners or sources; later `ConfigureResourceProvisioning` calls can still opt individual kinds back in. The schema checks read each schema's history once per host. A history row this host does not register logs `SchemaRunnerUnknownStep`.
 
 #### Resource kinds
 
@@ -689,15 +924,23 @@ Each kind has a public constant on the type that registers it. Compare `Kind` wi
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `Schema` | `SchemaRunner.ResourceKind` | Every relational storage feature, one per schema contribution | `{dialect}/{schema}/{feature}`. When one feature and schema live in two databases (an additional outbox on its own database), each name ends in `@` and a short hash of its database, so `-n` can pick one. | Applies the missing steps, export-only contributions included | Fails on a missing step or a changed checksum | Deletes the rows of its tables, keeping host-state tables, sequences, and history | Drops its tables and sequences and deletes its history rows, so the next `provision` recreates them. A contribution that declares no objects supports neither. |
 | `EntityFramework` | `HeadlessDbContextMigrationsServiceCollectionExtensions.MigrationsResourceKind` | `AddDbContextMigrations<TContext>()` | The context type name | Applies the pending migrations, after every `Schema` resource | Fails naming each pending migration | Unsupported | Unsupported |
+| `Kafka` | `SetupMessagingKafka.TopologyResourceKind` | `UseKafka` | `topology` | Creates one topic per message a Queue consumer subscribes to and per registered Queue-lane message, with `TopicOptions`. Keeps a topic that already exists | Reads every topic's metadata in one request and checks that each exists | Deletes the records of the topics this host consumes, up to each partition's end | Deletes the topics this host consumes. Keeps the consumer groups. See [Kafka topics](messaging/kafka.md#topics). |
 | `RabbitMQ` (any transport with topology) | `SetupMessagingRabbitMq.TopologyResourceKind` | `UseRabbitMq` | `topology` | Declares the lane exchanges, one queue per competing consumer subscription and registered Queue-lane message, and the bindings. With dead-lettering enabled, also declares the `.dlx` exchanges and `headless_dlq.` queues those live queues use | Passively declares the lane exchanges and checks that the live queues and any configured dead-letter queues exist | Purges the queues this host consumes and their configured dead-letter queues | Deletes the queues this host consumes and their configured dead-letter queues. Keeps the exchanges. See [RabbitMQ topology](messaging/rabbitmq.md#names-and-topology). |
+| `RedisStreams` | `SetupMessagingRedis.TopologyResourceKind` | `UseRedis` | `topology` | Creates one consumer group, with its stream, per stream a competing consumer subscription reads and per registered Queue-lane message (`XGROUP CREATE ... MKSTREAM`). A group that exists counts as created | Reads each stream's groups (`XINFO GROUPS`, one batch) and fails naming the first missing group | Re-creates each group this host consumes at the stream's end, dropping its backlog and pending entries, and trims a Queue-lane stream. Other identities' groups on a shared Bus stream keep their entries | Deletes the groups this host consumes, and a Queue-lane stream once no group reads it. Keeps Bus streams, which every-instance consumers read without a group. Fails on any refusal other than a missing stream, such as an ACL denial. See [Redis topology](messaging/redis.md#names-and-topology). |
+| `AmazonSqs` | `SetupMessagingAws.TopologyResourceKind` | `UseAws` | `topology` | Creates the Bus SNS topics, one SQS queue per competing Bus consumer identity and per registered Queue-lane message, each identity queue's policy for its topics, and the raw-delivery subscriptions | Checks the topics, queues, policy grants, and raw subscriptions without writing, and names every missing one | Purges the queues this host consumes | Unsubscribes and deletes the queues this host consumes. Keeps the topics. See [AWS topology](messaging/aws.md#names-and-topology). |
+| `NatsJetStream` | `SetupMessagingNats.TopologyResourceKind` | `UseNats` | `topology` | Creates or updates the owned streams (derived, or declared with `Own`) every registered message and competing subscription lives on, then one durable per competing subscription, and removes the per-message Bus durables of older releases. Checks `Bind` streams | Lists the streams once and the consumers once per stream, and fails on a missing or divergent stream or durable | Removes the messages of each Queue subject this host consumes from its owned stream, and starts this host's Bus durables over at new messages | Deletes only this host's durables. Keeps every stream, owned or `Bind`, and the messages stored on it. See [NATS topology](messaging/nats.md#subjects-streams-and-durables). |
+| `AzureServiceBus` | `SetupMessagingAzureServiceBus.TopologyResourceKind` | `UseAzureServiceBus` | `topology` | Creates the Bus topic and custom producer topics, one subscription per competing consumer identity with one rule per message it consumes, and one queue per registered Queue-lane message | Lists the topics and queues, reads each Bus subscription's rules, and fails naming every missing entity or rule mismatch, writing nothing | Receives and deletes the messages of the subscriptions and queues this host consumes and of their dead-letter subqueues | Deletes those subscriptions and queues. Keeps the topics. See [Azure Service Bus topology](messaging/azure-service-bus.md#topology). |
 | `AzureBlob` | `SetupTusAzure.ContainerResourceKind` | `UseAzure` in `AddHeadlessTus` | The container name | Creates the container with `ContainerPublicAccessType` | Fails when the container does not exist | Deletes the blobs under `BlobPrefix`, every tenant's uploads included, keeping the container | Deletes the blobs under `BlobPrefix`, then the container only when nothing else is left in it (see [Tus](tus.md#headlesstusazure)) |
-| `S3Bucket` | `SetupTusS3.BucketResourceKind` | `UseS3` in `AddHeadlessTus` | The bucket name | Creates the bucket. A bucket the account already owns counts as created. | Fails when the bucket does not exist | Deletes the store's objects under `Prefix`, every tenant's uploads included, keeping the bucket and every other object | Deletes the same objects, then the bucket only when nothing else is left in it (see [Tus](tus.md#headlesstuss3)) |
+| `S3Bucket` | `SetupTusS3.BucketResourceKind` | `UseS3` or `UseCloudflareR2` in `AddHeadlessTus` | The bucket name | Creates the bucket on AWS and S3-compatible servers (a bucket the account already owns counts as created). On Cloudflare R2 (`UseCloudflareR2` or `Provider = R2`), verifies the bucket exists without calling `PutBucket` (buckets are created out of band). | Fails when the bucket does not exist (and maps R2 `403` to an actionable `ResourceProvisioningException`) | Deletes the store's objects under `Prefix`, every tenant's uploads included, keeping the bucket and every other object | Deletes the same objects, then the bucket only when nothing else is left in it; on Cloudflare R2, skips `DeleteBucket` (see [Tus](tus.md#headlesstuscloudflarer2) and [Tus S3](tus.md#headlesstuss3)) |
+| `TusDirectory` | `SetupTusFileSystem.DirectoryResourceKind` | `UseFileSystem` in `AddHeadlessTus` | The folder's path | Creates the folder, mode `0700` on Unix unless `RestrictDirectoryAccess` is off, and narrows an existing folder's mode | Fails when the folder does not exist or the host cannot create a file in it. The probe file is deleted as it closes | Deletes everything in the folder, every tenant's uploads included, keeping the folder | Deletes the folder and everything in it (see [Tus](tus.md#headlesstusfilesystem)) |
 
 These kinds belong to one package each, and its guide describes the operations:
 
 | Kind | Constant | Registered by |
 | --- | --- | --- |
+| `BlobS3Bucket` | `SetupS3Blob.BucketResourceKind` | `AddS3BucketProvisioner` in `AddHeadlessBlobs` ([S3 and R2 buckets](blobs.md#share-an-s3-client-and-provision-buckets)) |
 | `EncryptionKeys` | `SetupEncryption.KeysResourceKind` | `AddHeadlessEncryption` ([Encryption](encryption.md)) |
+| `DataProtectionKeys` | `BlobStorageDataProtectionOptions.KeysResourceKind` | `PersistKeysToBlobStorage` ([Data protection](api.md#headlessdataprotectionblobs)) |
 | `MaxMind` | `SetupMaxMind.DatabasesResourceKind` | `UseMaxMind` ([IP geolocation](ip-geolocation.md)) |
 | `AuditLogPartitions` | `SetupAuditLogPostgreSql.PartitionsResourceKind` | `UsePostgreSql` with `AuditLogPartitioning.Monthly` ([Audit log](audit-log.md#monthly-partitions-postgresql)) |
 
@@ -713,7 +956,9 @@ if (builder.Environment.IsDevelopment())
 - `AddDeployStepsOnStartup()` provisions every resource, then runs every seeder, before any other hosted service starts. A failure fails the host start, naming each failed resource or the failed seeder.
 - `o.Resources = ResourceStartupAction.ProvisionAndPurge` also purges each resource's data after provisioning. Outside `DestructiveEnvironments` it fails the host start instead of purging.
 - `o.Resources = ResourceStartupAction.None` keeps the seed step only. `o.Seed = false` keeps the resource step only.
+- `o.ResourceKinds = ["NatsJetStream"]` runs the resource step for those `Kind` values only, compared case-insensitively, as `resources provision --kind` does. The host still verifies every resource as it starts. A list that matches no registered resource fails the host start.
 - The resource step runs before every other hosted service, wherever the call sits. The seed step runs at the call's position.
+- In the `Production` environment, the host start and the `describe` and `check` verbs fail on the `Hosting.DeployStepsOnStartup` [production guard](#production-guard) rule before anything is provisioned or seeded.
 - A second call configures the same options again. `TryAddDeployStepsOnStartup(...)` registers the steps only when nothing registered them yet. `HeadlessTestServer` uses it, so an application that registers `ProvisionAndPurge` keeps it under the test server.
 
 Tests and tools call the same runner on a built host: `await host.Services.ProvisionResourcesAsync()`, `PurgeResourcesAsync()`, and `DeleteResourcesAsync()`. Each runs every resource, skips unsupported operations, and then throws one `ResourceProvisioningException` whose `Failures` holds each failed resource's error. `PurgeResourcesAsync` and `DeleteResourcesAsync` throw `InvalidOperationException` and touch nothing when the host's environment is outside `DestructiveEnvironments`. Services built without an `IHostEnvironment` are allowed.
@@ -839,7 +1084,7 @@ internal sealed class OrdersModelValidator(IDbContextFactory<AppDbContext> facto
 services.AddStartupValidator<OrdersModelValidator>();
 ```
 
-**Verify:** with the misconfiguration in place, `dotnet MyApp.dll describe` exits `1` and prints `Host manifest failed:` followed by the validator's message.
+**Verify:** with the misconfiguration in place, `dotnet MyApp.dll describe` exits `1` and prints `describe failed:` followed by the validator's message.
 
 - **Runs before every hosted service.** Validators run before any `StartAsync`, so a misconfigured host fails before background workers or consumers start. The host verbs run them too.
 - **Reports every failure at once.** Each validator runs even after another fails. One failure surfaces as its own exception, unwrapped, so a typed exception such as `MissingRequiredServiceException` keeps its type. Two or more surface as a `StartupValidationException` (an `AggregateException`) whose inner exceptions are the originals. Cancelling startup stops the run and is not reported as a failure.
@@ -893,19 +1138,89 @@ services.RequireSingletonService(
 - **Also requires the registration.** A missing registration still fails with `MissingRequiredServiceException`.
 - The EF storage providers of `Headless.MultiTenancy`, `Headless.Settings`, `Headless.Features`, `Headless.Permissions`, `Headless.AuditLog`, and `Headless.Jobs` require a singleton `IDbContextFactory<TContext>` this way. If one of those features fails to start with `InvalidServiceLifetimeException`, register the factory at singleton lifetime.
 
+### Production guard
+
+A host whose environment is `Production` refuses to start while it uses a setting that only suits development or tests. The `describe` and `check` verbs fail the same way. Each such setting declares a rule with a stable ID, and the host fails with one `ProductionGuardException` that lists every triggered rule, its reason, and the call that acknowledges it.
+
+| Rule ID | Triggered by | Replace it with |
+| --- | --- | --- |
+| `Hosting.DeployStepsOnStartup` | `AddDeployStepsOnStartup()` | `resources provision` and `seed`, or `deploy`, as a release step |
+| `Emails.Dev` | `UseDevelopment` in `Headless.Emails.Dev` | A real email provider |
+| `Sms.Dev` | `UseDevelopment` in `Headless.Sms.Dev` | A real SMS provider |
+| `PushNotifications.Dev` | `UseDevelopment` in `Headless.PushNotifications.Dev` | A real push provider |
+| `Messaging.InMemoryTransport` | `UseInMemory()` on the messaging builder or a named transport | A broker transport |
+| `Messaging.InMemoryStorage` | `UseInMemoryStorage()` | A database storage provider |
+| `Jobs.InMemoryPersistence` | `AddHeadlessJobs` without a durable operational store, including the implicit default | `UseEntityFramework` with a DbContext |
+| `Idempotency.InMemory` | `UseInMemory()` on the idempotency builder | A shared idempotency store |
+| `DistributedLocks.InMemory` | `UseInMemory()` on the distributed-locks builder | A distributed lock provider |
+| `Fencing.InMemory` | `UseInMemory()` on the fencing builder | A shared fencing provider |
+
+`ProductionGuardRules` holds each ID as a constant. `UseNoop()` senders, `Headless.Caching.InMemory`, and the in-memory tenant catalog declare no rule, because each is a valid production choice.
+
+To keep a setting in `Production` on purpose, such as a single-instance demo, acknowledge its rule in code or in configuration:
+
+```csharp
+builder.Services.ConfigureProductionGuard(options =>
+    options.AllowInProduction(ProductionGuardRules.FencingInMemory)
+);
+
+// or, from { "ProductionGuard": { "AllowedRules": [ "Fencing.InMemory" ] } }
+builder.Services.ConfigureProductionGuard(); // binds ProductionGuard (ProductionGuardOptions.SectionPath)
+builder.Services.ConfigureProductionGuard(builder.Configuration.GetSection("ProductionGuard"));
+```
+
+**Verify:** run `DOTNET_ENVIRONMENT=Production dotnet MyApp.dll describe`. It exits `1` and lists each triggered rule ID, and it exits `0` once every listed rule is replaced or acknowledged.
+
+- **`Production` only.** The guard checks `IHostEnvironment.IsProduction()`. `Development`, `Staging`, `Test`, and a custom name such as `prod` start unchanged, so a production deployment under another name is not guarded.
+- **No environment means `Production`.** A host built with `Host.CreateApplicationBuilder()` or `WebApplication.CreateBuilder()` and no `DOTNET_ENVIRONMENT` or `ASPNETCORE_ENVIRONMENT` runs as `Production`. Set the environment on test and tool hosts that register development providers. Services built without an `IHostEnvironment`, such as a bare `ServiceCollection` in a unit test, are not guarded.
+- **Judges the final registration.** `Jobs.InMemoryPersistence` triggers only when the in-memory store is the registration that resolves, so a durable store configured through the Jobs options, or registered after `AddHeadlessJobs`, passes.
+- **Unknown IDs are ignored.** Acknowledging an ID that no rule declares does nothing and does not fail the start.
+- **Runs before deploy steps.** In `Production`, the guard fails the start before `AddDeployStepsOnStartup()` provisions or seeds anything, even with `ServicesStartConcurrently`.
+- **Declare a rule for your own provider** with `services.AddProductionGuardRule(ruleId, reason)`. The overload that takes `Func<IServiceCollection, bool>` reads the final registrations when the host starts and must not resolve services. Declaring an ID again adds nothing.
+
 ### Options with validation
 
 `Configure<TOptions, TValidator>(...)` and `AddOptions<TOptions, TValidator>()` (namespace `Microsoft.Extensions.DependencyInjection`) register the FluentValidation validator, validate the options, and mark them `ValidateOnStart`. Overloads take an `IConfiguration` section, an `Action<TOptions>`, or an `Action<TOptions, IServiceProvider>`, plus an optional options name.
 
 ```csharp
 services.Configure<AppOptions, AppOptionsValidator>(configuration.GetSection("App"));
+// Or bind directly by section path from DI's IConfiguration:
+services.Configure<AppOptions, AppOptionsValidator>("App");
+// Or chain on OptionsBuilder<TOptions>:
+services.AddOptions<AppOptions, AppOptionsValidator>().BindSection("App");
 ```
 
-**Verify:** with an invalid value, the host start and `dotnet MyApp.dll describe` both fail with an `OptionsValidationException` that names the failed rule.
+When options are bound from an `IConfigurationSection` with a non-empty `Path` (or by section path via `BindSection`), FluentValidation failures report `Configuration key '<Section>:<Key>'` (for example `Sms:Twilio:From`, `App:Nested:Url`, or `App:Endpoints:0:Url`) in host startup failures and in `describe` / `check` error lines. When `IConfiguration` is registered in DI, each key failure also notes where the value came from (such as `from appsettings.Development.json` or `from environment variable Sms__Twilio__From`), or `not set; env: Sms__Twilio__From` when no provider supplies the key, without echoing secret values. Root rules report `Configuration section '<Section>'`, and unmappable paths (composite `OverridePropertyName` or dictionary `RuleForEach` paths) report `Configuration section '<Section>' (<PropertyName>)`. Named instances include `instance '<name>'` when section-bound and `{TOptions}[{name}].{PropertyName}` when configured only through delegates; default-named delegate-only or root-`IConfiguration` options report `{TOptions}.{PropertyName}` (or `{TOptions}` for a root rule with an empty property name).
+
+Builders that bind configuration outside `Configure<TOptions, TValidator>(IConfiguration)` can bind and track in one call with `optionsBuilder.BindSection(configuration)`, `optionsBuilder.BindSection("Section:Path")`, `services.BindOptions<TOptions>(configuration, name)`, or `services.BindOptions(instance, configuration)`. For parameterless overloads that must still work on a bare `ServiceCollection` without `IConfiguration` registered (such as in unit tests), use `optionsBuilder.BindOptionalSection("Section:Path")` or `services.ConfigureOptionalSection<TOptions, TValidator>("Section:Path")`, which binds and reloads when `IConfiguration` is present and keeps defaults otherwise. When source-generated binding (`EnableConfigurationBindingGenerator`) requires calling `services.Configure<TOptions>(configuration)` directly, record the section with the low-level `TrackOptionsConfigurationSection` / `TrackConfigurationSection` helpers.
+
+**Verify:** with an invalid value under `App:From`, the host start and `dotnet MyApp.dll describe` / `check` fail with an `OptionsValidationException` that names `App:From` and the failed rule.
 
 An empty string in configuration is a value: a source added later that sets a key to `""` overrides an earlier source, also through `AddConfiguration`, so the bound property becomes `""` and a `NotEmpty` rule fails the start. Remove the key to keep the earlier value.
 
 In a trimmed or native AOT application, use the `Action<TOptions>` overloads. The overloads that bind an `IConfiguration` (`Configure*`, `GetOptions`, `GetRequired`) or validate with data annotations carry `[RequiresUnreferencedCode]`, and the binding ones also `[RequiresDynamicCode]`, so the compiler warns at the call site.
+
+### Configuration schemas and IDE completion
+
+Packages that ship a generated `ConfigurationSchema.json` (including `Headless.Hosting` for `ProductionGuard` and `Headless:HealthChecks`, `Headless.Emails.Mailkit`, and other config-binding packages) pack a `buildTransitive/<PackageId>.targets` file that registers a `<JsonSchemaSegment>` for `appsettings\..*json`.
+
+- **Rider and Visual Studio.** Completion, hover descriptions, defaults, enum values, and unknown-key warnings activate automatically in `appsettings.json` and `appsettings.*.json` after restore.
+- **VS Code.** Each build merges every referenced `<JsonSchemaSegment>` into `obj/headless.appsettings.schema.json` (under `$(BaseIntermediateOutputPath)` so the path stays stable across `Debug`/`Release` and target frameworks). Point `.vscode/settings.json` at that file:
+
+```json
+{
+  "json.schemas": [
+    {
+      "fileMatch": ["appsettings.json", "appsettings.*.json"],
+      "url": "./obj/headless.appsettings.schema.json"
+    }
+  ]
+}
+```
+
+Set `<HeadlessMergedConfigurationSchemaPath>` in your `.csproj` to change the output path, or `<HeadlessMergeConfigurationSchema>false</HeadlessMergeConfigurationSchema>` to disable the merged file. Schemas carry types, defaults, enum values, `TimeSpan` patterns, and descriptions; FluentValidation rules still run at startup.
+
+**Verify:** build the consuming project and confirm `obj/headless.appsettings.schema.json` exists and contains the installed package's `Headless` section (for example `Headless:Emails:Mailkit`).
 
 ### Service registration helpers
 
@@ -1068,6 +1383,7 @@ var key = phone.Normalize(); // lookup-normalized form
 
 - `PhoneNumber` lives in `Headless.Primitives` and holds only `CountryCode` and a digits-only `Number`, so EF mappings and API models use it without libphonenumber. Its `ToString()` returns the raw `+{CountryCode} {Number}`, not a formatted number.
 - `Number` is libphonenumber's national significant number. It keeps a leading zero that a region dials as part of the subscriber number: `FromInternationalFormat("+39 06 1234 5678").Number` is `0612345678`, and `MobilePhoneNumberValidator.IsValid(..., out normalizedNumber)` returns `+2250701234567` for Côte d'Ivoire. A national trunk prefix such as Egypt's `0` is not part of it.
+- `Normalize()`, `Normalize(code, number)`, and `NormalizeInternationalNumber(...)` keep every digit of the national significant number: `NormalizeInternationalNumber("+201200000100")` returns `+201200000100`, and `Normalize(20, "01200000100")` drops only the trunk `0`. They pass the formatted number through `Headless.Text.LookupNormalizer.NormalizePhoneNumber`, which trims, removes spaces, and converts digits to ASCII and drops no digit. Versions before this one dropped one trailing `0`, so a key stored by them for a number ending in `0` is one digit short: re-normalize those rows from the source number.
 - The country and region overloads of `IsValid` require the parsed number to carry that calling code. A `+`-prefixed number from another country (`"+16502530000"` checked against `20`) is refused. Regions that share a calling code, such as `US` and `CA` under `+1`, are not told apart. The `MobilePhoneNumber(...)` rules behave the same way.
 - Every formatting, normalization, and region member parses the number on each call. Cache the result when a hot path formats the same number repeatedly.
 - Convert to and from libphonenumber's `PhoneNumber` with `ToUtilsPhoneNumber()` and `PhoneNumber.FromPhoneNumber(...)`. There is no conversion operator.

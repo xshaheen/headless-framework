@@ -17,8 +17,8 @@ namespace Headless;
 [PublicAPI]
 public class UnauthorizedException : Exception
 {
-    /// <summary>The error code applied when no explicit code is provided.</summary>
-    public const string DefaultErrorCode = ApiResultErrorCodes.Default;
+    /// <summary>The error code applied when no explicit code is provided: <c>g:unauthorized</c>.</summary>
+    public const string DefaultErrorCode = ApiResultErrorCodes.Unauthorized;
 
     /// <summary>Initializes an unauthorized exception from a single <see cref="ErrorDescriptor"/>.</summary>
     /// <param name="error">The descriptor of the unauthorized condition.</param>

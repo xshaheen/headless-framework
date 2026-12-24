@@ -4,6 +4,7 @@ using FluentValidation;
 using Headless.Http;
 using Headless.Security;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Headless.Api.Identity;
 
@@ -52,14 +53,19 @@ public sealed class ApiKeyAuthenticationSchemeOptions
     /// </summary>
     /// <remarks>
     /// <para>
-    /// While an entry lives, a request with the same key skips the key-store lookup, the sign-in and lockout checks,
-    /// and the claims and role queries, and gets its own copy of the principal the first request built. The entry
+    /// While the user's shared version is unchanged, a request with the same key skips the key-store lookup, the sign-in and lockout checks,
+    /// and the claims and role queries, and gets its own copy of the principal an earlier request built. The entry
     /// expires a fixed time after the request that created it; hits do not extend it.
     /// </para>
     /// <para>
-    /// <strong>Trade-off:</strong> a revoked or deactivated key keeps authenticating until its entry expires, and so
-    /// does a user who has since been locked out or disabled, or whose roles or claims changed. Pick a lifetime the
-    /// application can accept for that delay.
+    /// Caching requires
+    /// <see cref="CredentialCacheRegistrationExtensions.AddCredentialCacheInvalidation(IServiceCollection, string)"/>:
+    /// a positive duration without it fails host startup.
+    /// Each request with a cached credential reads its user's shared version, and runs the full check when the
+    /// version changed or cannot be read.
+    /// After a key revocation, sign-in eligibility, role, or claim change commits, call
+    /// <see cref="CredentialCacheInvalidator.InvalidateAsync"/> for that user. Without a successful invalidation, the
+    /// user's cached entries can remain usable until expiry.
     /// </para>
     /// <para>
     /// Only successful authentications are cached: an unknown or rejected key always runs the full check. The cache is
@@ -103,8 +109,8 @@ public sealed class ApiKeyAuthenticationSchemeOptions
 
 internal sealed class ApiKeyAuthenticationSchemeOptionsValidator : AbstractValidator<ApiKeyAuthenticationSchemeOptions>
 {
-    public ApiKeyAuthenticationSchemeOptionsValidator()
+    public ApiKeyAuthenticationSchemeOptionsValidator(IServiceProviderIsService services)
     {
-        Include(new CredentialCacheOptionsValidator());
+        Include(new CredentialCacheOptionsValidator(services));
     }
 }

@@ -80,6 +80,13 @@ public class ShadowPropertyOrder
     public Guid Id { get; set; }
 }
 
+public class BinaryPayloadOrder
+{
+    public Guid Id { get; set; }
+    public byte[] Hash { get; set; } = [];
+    public string Label { get; set; } = "";
+}
+
 public class Address
 {
     public string Street { get; set; } = "";
@@ -124,6 +131,7 @@ public class TestDbContext(DbContextOptions<TestDbContext> options) : DbContext(
     public DbSet<CompositeKeyOrder> CompositeKeyOrders => Set<CompositeKeyOrder>();
     public DbSet<GeneratedKeyOrder> GeneratedKeyOrders => Set<GeneratedKeyOrder>();
     public DbSet<ShadowPropertyOrder> ShadowPropertyOrders => Set<ShadowPropertyOrder>();
+    public DbSet<BinaryPayloadOrder> BinaryPayloadOrders => Set<BinaryPayloadOrder>();
     public DbSet<InheritedAuditEntity> InheritedAuditEntities => Set<InheritedAuditEntity>();
     public DbSet<ExcludedDerivedAuditEntity> ExcludedDerivedAuditEntities => Set<ExcludedDerivedAuditEntity>();
 
@@ -174,6 +182,8 @@ public class TestDbContext(DbContextOptions<TestDbContext> options) : DbContext(
         modelBuilder.Entity<CompositeKeyOrder>().HasKey(e => new { e.TenantId, e.OrderId });
         modelBuilder.Entity<GeneratedKeyOrder>().Property(e => e.Id).ValueGeneratedOnAdd();
         modelBuilder.Entity<ShadowPropertyOrder>().Property(e => e.Id).ValueGeneratedNever();
+        modelBuilder.Entity<BinaryPayloadOrder>().IsAudited();
+        modelBuilder.Entity<BinaryPayloadOrder>().Property(e => e.Id).ValueGeneratedNever();
     }
 }
 
@@ -394,13 +404,13 @@ public sealed partial class EfAuditChangeCaptureTests : TestBase
                 CustomerName = "Alice",
                 Email = "a@b.com",
                 Phone = "555",
-                LastComputedAt = DateTime.UtcNow,
+                LastComputedAt = _Timestamp.UtcDateTime,
             };
             db.Orders.Add(order);
             await db.SaveChangesAsync(AbortToken);
 
             order.CustomerName = "Bob";
-            order.LastComputedAt = DateTime.UtcNow.AddMinutes(1);
+            order.LastComputedAt = _Timestamp.UtcDateTime.AddMinutes(1);
             db.ChangeTracker.DetectChanges();
 
             var sut = _CreateSut();
@@ -936,7 +946,7 @@ public sealed partial class EfAuditChangeCaptureTests : TestBase
             var order = new FrameworkManagedOrder
             {
                 Id = Guid.NewGuid(),
-                CreatedAt = DateTimeOffset.UtcNow,
+                CreatedAt = _Timestamp,
                 Name = "Alice",
             };
             db.FrameworkManagedOrders.Add(order);
@@ -965,7 +975,7 @@ public sealed partial class EfAuditChangeCaptureTests : TestBase
             var order = new FrameworkManagedOrder
             {
                 Id = Guid.NewGuid(),
-                CreatedAt = DateTimeOffset.UtcNow,
+                CreatedAt = _Timestamp,
                 Name = "Alice",
             };
             db.FrameworkManagedOrders.Add(order);
@@ -1105,6 +1115,50 @@ public sealed partial class EfAuditChangeCaptureTests : TestBase
             result.Should().ContainSingle();
             result[0].NewValues.Should().ContainKey("Email").WhoseValue.Should().Be("***");
             logger.ReceivedCalls().Should().ContainSingle(call => _IsTransformerWarningLog(call));
+        }
+    }
+
+    [Fact]
+    public async Task transformer_exception_carrying_the_value_does_not_reach_the_log()
+    {
+        // given
+        var (db, conn) = _CreateDb();
+        await using (conn)
+        await using (db)
+        {
+            const string secret = "alice.secret@example.com";
+            var logger = Substitute.For<ILogger<EfAuditChangeCapture>>();
+            db.Orders.Add(
+                new Order
+                {
+                    Id = Guid.NewGuid(),
+                    CustomerName = "Alice",
+                    Email = secret,
+                    Phone = "555",
+                }
+            );
+            var sut = _CreateSut(
+                opts =>
+                {
+                    opts.SensitiveDataStrategy = SensitiveDataStrategy.Transform;
+                    opts.SensitiveValueTransformer = context =>
+                        throw new InvalidOperationException(
+                            $"Tokenization rejected '{context.Value}'",
+                            new FormatException($"Bad input {context.Value}")
+                        );
+                },
+                logger
+            );
+
+            // when
+            var result = _Capture(sut, db);
+
+            // then
+            result[0].NewValues.Should().ContainKey("Email").WhoseValue.Should().Be("***");
+            var warning = logger.ReceivedCalls().Should().ContainSingle(call => _IsTransformerWarningLog(call)).Subject;
+            var arguments = warning.GetArguments();
+            arguments[3].Should().BeNull("the exception can carry the sensitive value");
+            arguments[2]!.ToString().Should().NotContain(secret).And.Contain(nameof(InvalidOperationException));
         }
     }
 
@@ -1301,12 +1355,12 @@ public sealed partial class EfAuditChangeCaptureTests : TestBase
                 CustomerName = "Alice",
                 Email = "a@b.com",
                 Phone = "555",
-                LastComputedAt = DateTime.UtcNow,
+                LastComputedAt = _Timestamp.UtcDateTime,
             };
             db.Orders.Add(order);
             await db.SaveChangesAsync(AbortToken);
 
-            order.LastComputedAt = DateTime.UtcNow.AddMinutes(5);
+            order.LastComputedAt = _Timestamp.UtcDateTime.AddMinutes(5);
             db.ChangeTracker.DetectChanges();
 
             var sut = _CreateSut();
@@ -1382,6 +1436,218 @@ public sealed partial class EfAuditChangeCaptureTests : TestBase
             entry.ChangedFields.Should().Contain("Email");
             entry.OldValues.Should().ContainKey("Email").WhoseValue.Should().Be("***");
             entry.NewValues.Should().ContainKey("Email").WhoseValue.Should().Be("***");
+        }
+    }
+
+    [Fact]
+    public async Task updated_entity_skips_properties_marked_modified_whose_value_did_not_change()
+    {
+        // given - simulates DbContext.Update / UserManager.UpdateAsync marking every property modified
+        var (db, conn) = _CreateDb();
+        await using (conn)
+        await using (db)
+        {
+            var order = new Order
+            {
+                Id = Guid.NewGuid(),
+                CustomerName = "Alice",
+                Email = "alice@secret.com",
+                Amount = 10m,
+            };
+            db.Orders.Add(order);
+            await db.SaveChangesAsync(AbortToken);
+
+            order.Amount = 25m;
+            db.Update(order);
+
+            var sut = _CreateSut();
+
+            // when
+            var result = _Capture(sut, db);
+
+            // then - only the property whose value moved is recorded; unchanged normal and sensitive fields are skipped
+            var entry = result.Should().ContainSingle().Subject;
+            entry.Action.Should().Be(AuditActionNames.Updated);
+            entry.ChangedFields.Should().Equal("Amount");
+            entry
+                .OldValues.Should()
+                .ContainSingle()
+                .Which.Should()
+                .Be(new KeyValuePair<string, object?>("Amount", 10m));
+            entry
+                .NewValues.Should()
+                .ContainSingle()
+                .Which.Should()
+                .Be(new KeyValuePair<string, object?>("Amount", 25m));
+        }
+    }
+
+    [Fact]
+    public async Task updated_entity_with_all_properties_marked_modified_but_none_changed_produces_no_entry()
+    {
+        // given
+        var (db, conn) = _CreateDb();
+        await using (conn)
+        await using (db)
+        {
+            var order = new Order
+            {
+                Id = Guid.NewGuid(),
+                CustomerName = "Alice",
+                Email = "alice@secret.com",
+                Amount = 10m,
+            };
+            db.Orders.Add(order);
+            await db.SaveChangesAsync(AbortToken);
+
+            db.Update(order);
+
+            var sut = _CreateSut();
+
+            // when
+            var result = _Capture(sut, db);
+
+            // then
+            result.Should().BeEmpty();
+        }
+    }
+
+    [Fact]
+    public async Task updated_entity_does_not_invoke_sensitive_transformer_for_unchanged_modified_property()
+    {
+        // given
+        var (db, conn) = _CreateDb();
+        await using (conn)
+        await using (db)
+        {
+            var order = new PropertyTransformOrder { Id = Guid.NewGuid(), Secret = "top-secret" };
+            db.PropertyTransformOrders.Add(order);
+            await db.SaveChangesAsync(AbortToken);
+
+            db.Update(order);
+
+            var calls = 0;
+            var sut = _CreateSut(opts =>
+                opts.SensitiveValueTransformer = ctx =>
+                {
+                    calls++;
+                    return $"[MASKED:{ctx.Value}]";
+                }
+            );
+
+            // when
+            var result = _Capture(sut, db);
+
+            // then
+            result.Should().BeEmpty();
+            calls.Should().Be(0);
+        }
+    }
+
+    [Fact]
+    public async Task updated_entity_uses_ef_value_comparer_for_byte_array_properties()
+    {
+        // given
+        var (db, conn) = _CreateDb();
+        await using (conn)
+        await using (db)
+        {
+            var order = new BinaryPayloadOrder
+            {
+                Id = Guid.NewGuid(),
+                Hash = [1, 2, 3, 4],
+                Label = "v1",
+            };
+            db.BinaryPayloadOrders.Add(order);
+            await db.SaveChangesAsync(AbortToken);
+
+            // Same byte sequence in a new array instance marked modified must be treated as unchanged
+            order.Hash = [1, 2, 3, 4];
+            order.Label = "v2";
+            db.Update(order);
+
+            var sut = _CreateSut();
+
+            // when
+            var unchangedBytesResult = _Capture(sut, db);
+
+            // then
+            var firstEntry = unchangedBytesResult.Should().ContainSingle().Subject;
+            firstEntry.ChangedFields.Should().Equal("Label");
+
+            // when — bytes actually change
+            order.Hash = [1, 2, 3, 5];
+            db.Entry(order).Property(e => e.Hash).IsModified = true;
+            var changedBytesResult = _Capture(sut, db);
+
+            // then
+            var secondEntry = changedBytesResult.Should().ContainSingle().Subject;
+            secondEntry.ChangedFields.Should().Contain("Hash");
+        }
+    }
+
+    [Fact]
+    public async Task sensitive_transformer_runs_once_for_created_and_deleted_and_twice_for_updated()
+    {
+        // given
+        var (db, conn) = _CreateDb();
+        await using (conn)
+        await using (db)
+        {
+            var emailTransforms = 0;
+            var sut = _CreateSut(opts =>
+            {
+                opts.SensitiveDataStrategy = SensitiveDataStrategy.Transform;
+                opts.SensitiveValueTransformer = ctx =>
+                {
+                    if (string.Equals(ctx.PropertyName, nameof(Order.Email), StringComparison.Ordinal))
+                    {
+                        emailTransforms++;
+                    }
+
+                    return $"t:{ctx.Value}";
+                };
+            });
+
+            // when — Created only needs CurrentValue
+            var order = new Order
+            {
+                Id = Guid.NewGuid(),
+                CustomerName = "Alice",
+                Email = "a@b.com",
+                Phone = "555",
+            };
+            db.Orders.Add(order);
+            var created = _Capture(sut, db);
+
+            // then
+            emailTransforms.Should().Be(1);
+            created.Should().ContainSingle().Which.NewValues!["Email"].Should().Be("t:a@b.com");
+
+            await db.SaveChangesAsync(AbortToken);
+
+            // when — Updated needs both OriginalValue and CurrentValue
+            emailTransforms = 0;
+            order.Email = "c@d.com";
+            db.ChangeTracker.DetectChanges();
+            var updated = _Capture(sut, db);
+
+            // then
+            emailTransforms.Should().Be(2);
+            updated.Should().ContainSingle();
+            updated[0].OldValues!["Email"].Should().Be("t:a@b.com");
+            updated[0].NewValues!["Email"].Should().Be("t:c@d.com");
+
+            await db.SaveChangesAsync(AbortToken);
+
+            // when — Deleted only needs OriginalValue
+            emailTransforms = 0;
+            db.Orders.Remove(order);
+            var deleted = _Capture(sut, db);
+
+            // then
+            emailTransforms.Should().Be(1);
+            deleted.Should().ContainSingle().Which.OldValues!["Email"].Should().Be("t:c@d.com");
         }
     }
 

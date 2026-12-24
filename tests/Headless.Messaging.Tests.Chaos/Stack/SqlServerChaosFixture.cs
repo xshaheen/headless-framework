@@ -14,7 +14,8 @@ public sealed class SqlServerChaosFixture : ChaosStackFixture
 
     public override string Database => "SQL Server";
 
-    public override string StorageConnectionString => _sqlServer.ConnectionString;
+    public override string StorageConnectionString =>
+        new SqlConnectionStringBuilder(_sqlServer.ConnectionString) { MaxPoolSize = StoragePoolSize }.ConnectionString;
 
     public override string ProxiedStorageConnectionString =>
         new SqlConnectionStringBuilder(StorageConnectionString)

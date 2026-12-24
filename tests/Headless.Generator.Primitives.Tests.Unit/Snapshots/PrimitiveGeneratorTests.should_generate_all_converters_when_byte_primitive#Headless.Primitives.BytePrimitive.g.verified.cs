@@ -41,7 +41,7 @@ public readonly partial struct BytePrimitive : global::System.IEquatable<BytePri
     public Type GetUnderlyingPrimitiveType() => typeof(byte);
 
     /// <inheritdoc/>
-    public byte GetUnderlyingPrimitiveValue() => this;
+    public byte GetUnderlyingPrimitiveValue() => _valueOrThrow;
 
     private byte _valueOrThrow => _isInitialized ? _value : throw new InvalidPrimitiveValueException("The domain value has not been initialized", this);
 
@@ -172,7 +172,7 @@ public readonly partial struct BytePrimitive : global::System.IEquatable<BytePri
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static BytePrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => byte.Parse(s, provider);
+    public static BytePrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => new(byte.Parse(s, provider));
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -290,25 +290,25 @@ public readonly partial struct BytePrimitive : global::System.IEquatable<BytePri
 
     #endregion
 
-    #region Implicit Operators
+    #region Conversion Operators
 
-    /// <summary>Implicit conversion from <see cref = "byte"/> to <see cref = "BytePrimitive"/></summary>
+    /// <summary>Explicit conversion from <see cref = "byte"/> to <see cref = "BytePrimitive"/></summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator BytePrimitive(byte value) => new(value);
+    public static explicit operator BytePrimitive(byte value) => new(value);
 
-    /// <summary>Implicit conversion from <see cref = "byte"/> (nullable) to <see cref = "BytePrimitive"/> (nullable)</summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator BytePrimitive?(byte? value) => value is null ? null : new(value.Value);
-
-    /// <summary>Implicit conversion from <see cref = "BytePrimitive"/> to <see cref = "byte"/></summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator byte(BytePrimitive value) => (byte)value._valueOrThrow;
-
-    /// <summary>Implicit conversion from <see cref = "BytePrimitive"/> (nullable) to <see cref = "byte"/> (nullable)</summary>
+    /// <summary>Explicit conversion from <see cref = "byte"/> (nullable) to <see cref = "BytePrimitive"/> (nullable)</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator byte?(BytePrimitive? value) => value is null ? null : (byte?)value.Value._valueOrThrow;
+    public static explicit operator BytePrimitive?(byte? value) => value is null ? null : new(value.Value);
+
+    /// <summary>Explicit conversion from <see cref = "BytePrimitive"/> to <see cref = "byte"/></summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static explicit operator byte(BytePrimitive value) => (byte)value._valueOrThrow;
+
+    /// <summary>Explicit conversion from <see cref = "BytePrimitive"/> (nullable) to <see cref = "byte"/> (nullable)</summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    [return: NotNullIfNotNull(nameof(value))]
+    public static explicit operator byte?(BytePrimitive? value) => value is null ? null : (byte?)value.Value._valueOrThrow;
 
     #endregion
 

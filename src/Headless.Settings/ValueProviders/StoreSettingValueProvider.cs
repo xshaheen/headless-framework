@@ -5,7 +5,7 @@ using Headless.UnitOfWork;
 namespace Headless.Settings;
 
 /// <summary>Base class for <see cref="ISettingValueProvider"/> implementations that delegate persistence to an <see cref="ISettingValueStore"/>.</summary>
-public abstract class StoreSettingValueProvider(ISettingValueStore store) : ISettingValueProvider
+public abstract class StoreSettingValueProvider(ISettingValueStore store) : IEnlistableSettingValueProvider
 {
     /// <inheritdoc/>
     public abstract string Name { get; }
@@ -70,6 +70,12 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : ISet
     }
 
     /// <inheritdoc/>
+    public Task<IReadOnlyList<string>> DeleteAllAsync(string? providerKey, CancellationToken cancellationToken)
+    {
+        return Store.DeleteAsync(Name, NormalizeProviderKey(providerKey), cancellationToken);
+    }
+
+    /// <inheritdoc/>
     public async Task SetAllAsync(
         IReadOnlyList<KeyValuePair<SettingDefinition, string?>> values,
         string? providerKey,
@@ -106,6 +112,23 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : ISet
     }
 
     /// <inheritdoc/>
+    public Task<List<SettingValue>> GetAllEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        SettingDefinition[] settings,
+        string? providerKey,
+        CancellationToken cancellationToken
+    )
+    {
+        return Store.GetAllEnlistedAsync(
+            unitOfWork,
+            settings.Select(x => x.Name).ToHashSet(StringComparer.Ordinal),
+            Name,
+            NormalizeProviderKey(providerKey),
+            cancellationToken
+        );
+    }
+
+    /// <inheritdoc/>
     public Task SetAllEnlistedAsync(
         IUnitOfWork unitOfWork,
         IReadOnlyList<KeyValuePair<SettingDefinition, string?>> values,
@@ -129,7 +152,16 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : ISet
         );
     }
 
-    /// <summary>The key <see cref="GetOrDefaultAsync"/> reads the store with for <paramref name="providerKey"/>.</summary>
+    /// <inheritdoc/>
+    public Task<IReadOnlyList<string>> DeleteAllEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string? providerKey,
+        CancellationToken cancellationToken
+    )
+    {
+        return Store.DeleteEnlistedAsync(unitOfWork, Name, NormalizeProviderKey(providerKey), cancellationToken);
+    }
+
     /// <inheritdoc/>
     public Task<VersionedSettingValues> GetAllVersionedAsync(
         IReadOnlyList<SettingDefinition> settings,
@@ -169,6 +201,7 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : ISet
         );
     }
 
+    /// <summary>The key <see cref="GetOrDefaultAsync"/> reads the store with for <paramref name="providerKey"/>.</summary>
     internal string? ResolveProviderKey(string? providerKey)
     {
         return NormalizeProviderKey(providerKey);

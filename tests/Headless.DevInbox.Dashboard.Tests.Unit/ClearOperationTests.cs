@@ -179,9 +179,8 @@ public sealed class ClearOperationTests : TestBase
     {
         // given
         var published = new RecordingEventPublisher();
-        await using var app = await DevInboxTestHost.StartAsync(
-            AbortToken,
-            configure: services => services.AddSingleton<IDashboardEventPublisher>(published)
+        await using var app = await DevInboxTestHost.StartAsync(AbortToken, configure: services =>
+            services.AddSingleton<IDashboardEventPublisher>(published)
         );
         var module = _Module(app);
         var first = await DevInboxTestHost.SendSmsAsync(app, "one", AbortToken);
@@ -256,6 +255,7 @@ public sealed class ClearOperationTests : TestBase
             CountLimit = 100_000,
             SampleSize = 5,
             User = new ClaimsPrincipal(),
+            CanReadPayload = true,
         };
 
     private static DashboardOperationChunkRequest _Chunk(
@@ -272,5 +272,6 @@ public sealed class ClearOperationTests : TestBase
             Cursor = cursor,
             ChunkSize = chunkSize,
             User = new ClaimsPrincipal(),
+            CanReadPayload = true,
         };
 }

@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using Headless.Hosting;
 using Headless.Hosting.Schema;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -70,20 +71,13 @@ public abstract class SchemaRunnerConformanceTests(ISchemaRunnerFixture fixture)
         var apply = fixture.CreateRunner(schema).ApplyAsync(AbortToken);
 
         // Commit only once the runner waits on the foreign transaction, so the race is forced, not hoped for.
-        var waited = Stopwatch.StartNew();
-        var blocked = false;
-
-        while (!apply.IsCompleted && waited.Elapsed < TimeSpan.FromSeconds(30))
-        {
-            if (await foreign.IsBlockingAnotherSessionAsync(AbortToken))
-            {
-                blocked = true;
-
-                break;
-            }
-
-            await Task.Delay(25, AbortToken);
-        }
+        // A runner that finished first never waited on the foreign creator; one still pending is parked on its lock.
+        await Eventually.UntilAsync(
+            async ct => apply.IsCompleted || await foreign.IsBlockingAnotherSessionAsync(ct),
+            interval: TimeSpan.FromMilliseconds(25),
+            cancellationToken: AbortToken
+        );
+        var blocked = !apply.IsCompleted;
 
         await foreign.CommitAsync(AbortToken);
         var result = await apply;
@@ -219,27 +213,21 @@ public abstract class SchemaRunnerConformanceTests(ISchemaRunnerFixture fixture)
         await host.Services.PurgeResourcesAsync(AbortToken);
 
         // then: clear deletes rows only, so every table and every history row is still there
-        (await fixture.CountTablesAsync(schema, AbortToken))
-            .Should()
-            .Be(fixture.ExpectedTableCount);
+        (await fixture.CountTablesAsync(schema, AbortToken)).Should().Be(fixture.ExpectedTableCount);
         (await fixture.CountHistoryRowsAsync(schema, AbortToken)).Should().Be(fixture.ExpectedStepCount);
 
         // and when
         await host.Services.DeleteResourcesAsync(AbortToken);
 
         // then: only the history table is left, and it no longer records the features
-        (await fixture.CountTablesAsync(schema, AbortToken))
-            .Should()
-            .Be(1);
+        (await fixture.CountTablesAsync(schema, AbortToken)).Should().Be(1);
         (await fixture.CountHistoryRowsAsync(schema, AbortToken)).Should().Be(0);
 
         // and when: the next setup trusts the emptied history and creates everything again
         await host.Services.ProvisionResourcesAsync(AbortToken);
 
         // then
-        (await fixture.CountTablesAsync(schema, AbortToken))
-            .Should()
-            .Be(fixture.ExpectedTableCount);
+        (await fixture.CountTablesAsync(schema, AbortToken)).Should().Be(fixture.ExpectedTableCount);
         (await fixture.CountHistoryRowsAsync(schema, AbortToken)).Should().Be(fixture.ExpectedStepCount);
         await fixture.DropSchemaAsync(schema, AbortToken);
     }
@@ -258,9 +246,7 @@ public abstract class SchemaRunnerConformanceTests(ISchemaRunnerFixture fixture)
         await host.Services.PurgeResourcesAsync(AbortToken);
 
         // then
-        (await fixture.CountForeignRowsAsync(schema, AbortToken))
-            .Should()
-            .Be(1);
+        (await fixture.CountForeignRowsAsync(schema, AbortToken)).Should().Be(1);
         (await fixture.CountHistoryRowsAsync(schema, ISchemaRunnerFixture.ForeignFeature, AbortToken)).Should().Be(1);
         (await fixture.CountHistoryRowsAsync(schema, AbortToken)).Should().Be(fixture.ExpectedStepCount + 1);
 

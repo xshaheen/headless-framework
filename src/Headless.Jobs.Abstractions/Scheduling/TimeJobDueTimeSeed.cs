@@ -3,7 +3,7 @@
 namespace Headless.Jobs;
 
 /// <summary>
-/// Resolves one root time job's due time from the instant the STORE reported inside the inserting write.
+/// Resolves one time job's due time from the instant the STORE reported inside the inserting write.
 /// </summary>
 /// <remarks>
 /// A job enqueued to run now, or after a delay, has no absolute due time until it is written. Stamping it from the
@@ -12,7 +12,10 @@ namespace Headless.Jobs;
 /// which knows which roots are relative and by how much, returns the due time. Mirrors
 /// <see cref="CronSchedulePositionSeeder"/>.
 /// </remarks>
-/// <param name="root">A root job being inserted. Descendants are never passed: they wait for their parent.</param>
+/// <param name="root">
+/// A job being inserted. A provider passes every row of the write, descendants included: a fan-out's branches and join
+/// take a store-clock due time too. The seeder returns <see langword="null"/> for every row it does not resolve.
+/// </param>
 /// <param name="storeUtcNow">The store's instant, read once for the whole write.</param>
 /// <returns>
 /// The due time to persist on <paramref name="root"/>, or <see langword="null"/> to keep the
@@ -36,4 +39,16 @@ public readonly record struct TimeJobDueTimeSeedResult
 
     /// <summary>Rows written, counting inserted children as well as roots.</summary>
     public int AffectedRows { get; init; }
+
+    /// <summary>
+    /// Expired unmatched early signal replies removed or replaced during workflow reservation, so callers can report
+    /// expiry telemetry after commit.
+    /// </summary>
+    public IReadOnlyList<ExpiredUnmatchedSignalReply>? ReplacedExpiredSignalReplies { get; init; }
+
+    /// <summary>
+    /// The persisted UTC deadline instant of an enqueued workflow (resolved from the store clock when authored as a
+    /// relative duration, or the authored absolute UTC instant), or <see langword="null"/> when unbounded.
+    /// </summary>
+    public DateTimeOffset? WorkflowDeadlineAt { get; init; }
 }

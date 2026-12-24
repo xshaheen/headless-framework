@@ -23,6 +23,22 @@ public static class SetupMaxMind
 
     extension(HeadlessIpGeolocationSetupBuilder setup)
     {
+        /// <summary>
+        /// Uses MaxMind databases, binding <see cref="MaxMindOptions" /> from the
+        /// <see cref="MaxMindOptions.SectionPath" /> (<c>Headless:IpGeolocation:MaxMind</c>) configuration section.
+        /// </summary>
+        /// <returns>The same builder.</returns>
+        public HeadlessIpGeolocationSetupBuilder UseMaxMind()
+        {
+            setup.RegisterExtension(
+                new MaxMindOptionsExtension(static services =>
+                    services.AddOptions<MaxMindOptions>().BindSection(MaxMindOptions.SectionPath)
+                )
+            );
+
+            return setup;
+        }
+
         /// <summary>Uses MaxMind databases, binding <see cref="MaxMindOptions" /> from <paramref name="configuration" />.</summary>
         /// <param name="configuration">The section bound to <see cref="MaxMindOptions" />.</param>
         /// <returns>The same builder.</returns>
@@ -32,7 +48,7 @@ public static class SetupMaxMind
             Argument.IsNotNull(configuration);
 
             setup.RegisterExtension(
-                new MaxMindOptionsExtension(services => services.Configure<MaxMindOptions>(configuration))
+                new MaxMindOptionsExtension(services => services.BindOptions<MaxMindOptions>(configuration))
             );
 
             return setup;
@@ -85,15 +101,12 @@ public static class SetupMaxMind
                 ActivatorUtilities.CreateInstance<MaxMindDatabaseProvisioner>(provider)
             );
 
-            services.AddHttpClient(
-                MaxMindOptions.HttpClientName,
-                static (provider, client) =>
-                {
-                    var options = provider.GetRequiredService<IOptions<MaxMindOptions>>().Value;
-                    client.BaseAddress = new Uri(options.DownloadEndpoint);
-                    client.Timeout = options.DownloadTimeout;
-                }
-            );
+            services.AddHttpClient(MaxMindOptions.HttpClientName, static (provider, client) =>
+            {
+                var options = provider.GetRequiredService<IOptions<MaxMindOptions>>().Value;
+                client.BaseAddress = new Uri(options.DownloadEndpoint);
+                client.Timeout = options.DownloadTimeout;
+            });
         }
 
         private static void _ApplyDefaults(MaxMindOptions options, IServiceProvider services)

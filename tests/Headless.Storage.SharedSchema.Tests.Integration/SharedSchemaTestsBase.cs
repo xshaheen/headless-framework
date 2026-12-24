@@ -9,6 +9,7 @@ using Headless.Hosting.Schema;
 using Headless.Jobs;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
+using Headless.Sql;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -54,6 +55,9 @@ public abstract class SharedSchemaTestsBase : TestBase
 
     /// <summary>Selects this provider's messaging storage through the parameterless overload.</summary>
     protected abstract void UseMessagingStorage(MessagingSetupBuilder setup);
+
+    /// <summary>The SQL dialect for portable Jobs claims on this store.</summary>
+    protected abstract ISqlDialect JobsDialect { get; }
 
     /// <summary>Points the Jobs EF Core store at the database.</summary>
     protected abstract void UseJobsStore(DbContextOptionsBuilder db, string connectionString);
@@ -429,7 +433,9 @@ public abstract class SharedSchemaTestsBase : TestBase
 
     private IHost _BuildHost(string connectionString, string nodeId, bool includeJobs)
     {
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
 
         // Hosted services start concurrently so the families' initializers race each other inside one host as well
@@ -452,7 +458,8 @@ public abstract class SharedSchemaTestsBase : TestBase
             {
                 options.DisableBackgroundServices();
                 options.UseEntityFramework(ef =>
-                    ef.UseJobsDbContext<JobsDbContext>(db => UseJobsStore(db, connectionString))
+                    ef.UsePortableClaims(JobsDialect)
+                        .UseJobsDbContext<JobsDbContext>(db => UseJobsStore(db, connectionString))
                 );
             });
         }

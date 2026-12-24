@@ -1,6 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Confluent.Kafka;
+using Confluent.Kafka.Admin;
+using Headless.Messaging.Kafka;
+using Headless.Testing;
 
 namespace Tests;
 
@@ -9,11 +12,80 @@ public sealed class KafkaBrokerFaultTests(KafkaFixture fixture) : BrokerFaultTes
 {
     protected override string ProviderName => "Kafka";
 
+    // Set by the read-fault leaf, whose session must learn of a deleted topic well inside the test's 30 s window.
+    private bool _refreshesMetadataQuickly;
+
     protected override ValueTask<TransportConsumerConformanceSession> CreateSessionAsync(
         CancellationToken cancellationToken
     )
     {
-        return fixture.CreateConformanceSessionAsync(cancellationToken);
+        return _refreshesMetadataQuickly
+            ? fixture.CreateConformanceSessionAsync(cancellationToken, configure: options =>
+                options.MainConfig["topic.metadata.refresh.interval.ms"] = "1000"
+            )
+            : fixture.CreateConformanceSessionAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Deletes the session's topic while the client listens. librdkafka reports the deleted topic through its error
+    /// handler on its next metadata refresh, which ends listening with a missing-topic fault; the replacement session
+    /// creates the topic again, as a deploy that restores it does.
+    /// </summary>
+    protected override async Task FaultReadsAsync(
+        TransportConsumerConformanceSession session,
+        CancellationToken cancellationToken
+    )
+    {
+        var topic = KafkaPhysicalAddress.Topic("", session.Destination);
+        using var admin = new AdminClientBuilder(
+            new AdminClientConfig { BootstrapServers = fixture.ConnectionString }
+        ).Build();
+        await admin.DeleteTopicsAsync([topic]).WaitAsync(cancellationToken);
+
+        // The broker finishes a delete in the background, and a create that lands before it finishes is answered with
+        // TopicAlreadyExists and then loses its topic. The topic leaves the metadata a describe reads before the
+        // delete finishes (a ZooKeeper-mode broker drops it from metadata first and from ZooKeeper last), so "describe
+        // says missing" is not "the name is free". Wait until the broker would accept a create, as a deploy that
+        // restores the topic would come after the delete.
+        await Eventually.UntilAsync(
+            token => _AcceptsCreateAsync(admin, topic, token),
+            static accepted => accepted,
+            TimeSpan.FromSeconds(30),
+            TimeSpan.FromMilliseconds(100),
+            cancellationToken: cancellationToken
+        );
+    }
+
+    // A validate-only create runs the broker's create checks, which refuse a name still marked for deletion, and
+    // creates nothing.
+    private static async Task<bool> _AcceptsCreateAsync(
+        IAdminClient admin,
+        string topic,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            await admin
+                .CreateTopicsAsync(
+                    [
+                        new TopicSpecification
+                        {
+                            Name = topic,
+                            NumPartitions = 1,
+                            ReplicationFactor = 1,
+                        },
+                    ],
+                    new CreateTopicsOptions { ValidateOnly = true }
+                )
+                .WaitAsync(cancellationToken);
+
+            return true;
+        }
+        catch (CreateTopicsException e) when (KafkaTopics.OnlyAlreadyExists(e))
+        {
+            return false;
+        }
     }
 
     protected override async ValueTask<InterruptibleTransportSession> CreateInterruptibleSessionAsync(
@@ -70,30 +142,21 @@ public sealed class KafkaBrokerFaultTests(KafkaFixture fixture) : BrokerFaultTes
             new ConsumerConfig { BootstrapServers = servers, GroupId = group }
         ).Build();
         var partition = new TopicPartition(topic, new Partition(0));
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
 
-        while (DateTime.UtcNow < deadline)
-        {
-            if (reader.Committed([partition], TimeSpan.FromSeconds(5))[0].Offset.Value > 0)
-            {
-                return;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken);
-        }
-
-        throw new TimeoutException($"Group {group} committed no offset on {topic} within 30 s.");
+        // Times out when the group committed no offset on the topic.
+        await Eventually.UntilAsync(
+            () => reader.Committed([partition], TimeSpan.FromSeconds(5))[0].Offset.Value,
+            committedOffset => committedOffset > 0,
+            TimeSpan.FromSeconds(30),
+            TimeSpan.FromMilliseconds(100),
+            cancellationToken: cancellationToken
+        );
     }
 
     [Fact]
-    public override Task should_resume_delivery_once_after_consumer_pause()
+    public override Task should_end_listening_on_a_read_fault_and_resume_on_a_rebuilt_subscription()
     {
-        return base.should_resume_delivery_once_after_consumer_pause();
-    }
-
-    [Fact]
-    public override Task should_resume_delivery_once_after_broker_restart()
-    {
-        return base.should_resume_delivery_once_after_broker_restart();
+        _refreshesMetadataQuickly = true;
+        return base.should_end_listening_on_a_read_fault_and_resume_on_a_rebuilt_subscription();
     }
 }

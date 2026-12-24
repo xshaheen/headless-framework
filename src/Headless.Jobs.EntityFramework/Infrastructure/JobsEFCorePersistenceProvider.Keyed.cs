@@ -63,6 +63,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         Argument.IsNotNull(job);
         Argument.IsPositive(expectedGeneration);
         JobIntentFingerprint.RejectOrdinaryMutation(job);
+        _RejectCallerWorkflowMetadata(job);
         JobIntentFingerprint.Normalize(job);
         JobsKeyedModelConfiguration.ValidateOrdinalScope<TTimeJob>(context);
         var scope = new JobKeyScope(job.Function, job.TenantId);
@@ -132,6 +133,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     JobScheduleDisposition.Conflict
                 );
             }
+
+            // Replacing a keyed generation clears the superseded generation's checkpoints in the same transaction.
+            await DeleteOwnerCheckpointsAsync(context, JobValueOwnerKind.TimeJob, [current.Id], cancellationToken)
+                .ConfigureAwait(false);
         }
 
         job.BusinessKey = key.Value;

@@ -16,7 +16,9 @@ public static class SetupJobsDashboard
     extension(HeadlessDashboardSetupBuilder dashboard)
     {
         /// <summary>
-        /// Adds the Jobs module to the unified dashboard under <see cref="JobsDashboardOptions.ModuleId"/>: runs, cron
+        /// Adds the Jobs module to the unified dashboard under <see cref="JobsDashboardOptions.ModuleId"/>,
+        /// binding <see cref="JobsDashboardOptions"/> from <see cref="JobsDashboardOptions.SectionPath"/>
+        /// (<c>Headless:Jobs:Dashboard</c>) when <see cref="IConfiguration"/> is registered: runs, cron
         /// jobs, functions, and nodes of the store <c>AddHeadlessJobs</c> configured, with Needs you, Overview figures,
         /// live changes from every node, commands, and Operations.
         /// </summary>
@@ -29,7 +31,11 @@ public static class SetupJobsDashboard
         /// <exception cref="InvalidOperationException">A module with the id <c>jobs</c> is already added.</exception>
         public HeadlessDashboardSetupBuilder AddJobs()
         {
-            return dashboard.AddJobs(static _ => { });
+            dashboard.Services.ConfigureOptionalSection<JobsDashboardOptions, JobsDashboardOptionsValidator>(
+                JobsDashboardOptions.SectionPath
+            );
+
+            return _AddJobsModule(dashboard);
         }
 
         /// <summary>Adds the Jobs module configured by <paramref name="setupAction"/>.</summary>
@@ -62,7 +68,8 @@ public static class SetupJobsDashboard
 
         /// <summary>
         /// Adds the Jobs module bound from <paramref name="configuration"/>, with the keys <c>ViewPolicy</c>,
-        /// <c>OperatePolicy</c>, <c>ChangeOverlapWindow</c>, <c>ChangePageSize</c>, and <c>TraceLimit</c>.
+        /// <c>OperatePolicy</c>, <c>PayloadPolicy</c>, <c>ChangeOverlapWindow</c>, <c>ChangePageSize</c>, and
+        /// <c>TraceLimit</c>.
         /// </summary>
         /// <param name="configuration">The configuration section to bind.</param>
         /// <returns>The same builder for chaining.</returns>
@@ -106,14 +113,23 @@ public static class SetupJobsDashboard
             )
         );
 
-        services.TryAddSingleton(provider => new JobsModule(
-            _Reader(provider),
-            _Writer(provider),
-            provider.GetRequiredService<JobsChangePublisher>(),
-            provider.GetRequiredService<JobsDashboardEventNotifier>(),
-            provider.GetRequiredService<TimeProvider>(),
-            provider.GetRequiredService<IOptions<JobsDashboardOptions>>().Value
-        ));
+        services.TryAddSingleton(provider =>
+        {
+            var directory = provider.GetService<PeerDirectory>();
+            var client = provider.GetService<ForwardingClient>();
+            var forwarding = directory is not null && client is not null ? new JobsForwarding(directory, client) : null;
+
+            return new JobsModule(
+                _Reader(provider),
+                _Writer(provider),
+                provider.GetRequiredService<IJobsHostScheduler>(),
+                provider.GetRequiredService<JobsChangePublisher>(),
+                provider.GetRequiredService<JobsDashboardEventNotifier>(),
+                provider.GetRequiredService<TimeProvider>(),
+                provider.GetRequiredService<IOptions<JobsDashboardOptions>>().Value,
+                forwarding
+            );
+        });
 
         return dashboard.AddModule<JobsModule, JobsDashboardOptions>(JobsDashboardOptions.ModuleId);
     }

@@ -1,13 +1,25 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections;
+using System.Diagnostics;
 using System.Net;
+using System.Net.Http.Headers;
+using Headless.Logging;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.Tus;
+using Headless.Tus.Internal;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.HttpLogging;
+using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Primitives;
 using tusdotnet.Interfaces;
 using tusdotnet.Stores;
 
@@ -198,9 +210,8 @@ public sealed class MapHeadlessTusTests : TestBase
         await using var host = await TusEndpointTestHost.StartAsync(setup: null, AbortToken);
 
         // when
-        using var response = await host.CreateAsync(
-            uploadLength: 10,
-            configure: request => request.Headers.Add("Upload-Concat", uploadConcat)
+        using var response = await host.CreateAsync(uploadLength: 10, configure: request =>
+            request.Headers.Add("Upload-Concat", uploadConcat)
         );
 
         // then
@@ -364,6 +375,412 @@ public sealed class MapHeadlessTusTests : TestBase
 
         // then - the default endpoint has its own overload, so a blank name is a mistake, not a way to reach it
         act.Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public async Task should_omit_and_refuse_deferred_length_when_disabled()
+    {
+        // given
+        var setup = new TusEndpointTestHostSetup
+        {
+            ConfigureTus = static (tus, store) =>
+                tus.UseStore(store)
+                    .AddUploadEndpoint(static options =>
+                    {
+                        options.MaxSize = 1000;
+                        options.AllowDeferredLength = false;
+                    }),
+        };
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+
+        // when
+        using var optionsRequest = new HttpRequestMessage(HttpMethod.Options, TusEndpointTestHost.Route);
+        using var optionsResponse = await host.Client.SendAsync(optionsRequest, AbortToken);
+        using var deferred = await host.CreateAsync(uploadLength: null);
+        using var declared = await host.CreateAsync(uploadLength: 10);
+
+        // then
+        var extensions = optionsResponse.Headers.GetValues("Tus-Extension").Should().ContainSingle().Which.Split(',');
+        extensions.Should().NotContain("creation-defer-length");
+        deferred.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        declared.StatusCode.Should().Be(HttpStatusCode.Created);
+    }
+
+    [Fact]
+    public async Task should_omit_creation_with_upload_and_ignore_inline_body_when_disabled()
+    {
+        // given
+        var setup = new TusEndpointTestHostSetup
+        {
+            ConfigureTus = static (tus, store) =>
+                tus.UseStore(store)
+                    .AddUploadEndpoint(static options =>
+                    {
+                        options.MaxSize = 1000;
+                        options.AllowCreationWithUpload = false;
+                    }),
+        };
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+        var content = "hello world"u8.ToArray();
+
+        // when
+        using var optionsRequest = new HttpRequestMessage(HttpMethod.Options, TusEndpointTestHost.Route);
+        using var optionsResponse = await host.Client.SendAsync(optionsRequest, AbortToken);
+        using var created = await host.CreateAsync(content.Length, configure: request =>
+        {
+            request.Content = new ByteArrayContent(content);
+            request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/offset+octet-stream");
+        });
+
+        // then - extension is not advertised and POST creates the upload without writing the inline bytes
+        var extensions = optionsResponse.Headers.GetValues("Tus-Extension").Should().ContainSingle().Which.Split(',');
+        extensions.Should().NotContain("creation-with-upload");
+        created.StatusCode.Should().Be(HttpStatusCode.Created);
+        created.Headers.Contains("Upload-Offset").Should().BeFalse();
+
+        using var head = await host.HeadAsync(created.Headers.Location!.ToString());
+        head.Headers.GetValues("Upload-Offset").Should().ContainSingle().Which.Should().Be("0");
+    }
+
+    [Fact]
+    public async Task should_mask_the_patch_path_in_hosting_logs_and_request_spans_and_skip_http_logging()
+    {
+        using var logs = new RecordingLoggerProvider();
+        var trace = new RequestTrace();
+        var setup = new TusEndpointTestHostSetup
+        {
+            ConfigureServices = services =>
+            {
+                services.AddLogging(builder => builder.AddProvider(logs));
+                services.AddHttpLogging(options => options.LoggingFields = HttpLoggingFields.All);
+                services.Insert(0, ServiceDescriptor.Singleton<IStartupFilter>(trace));
+            },
+            ConfigureMiddleware = static app => app.UseHttpLogging(),
+        };
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+        const string httpLogger = "Microsoft.AspNetCore.HttpLogging.HttpLoggingMiddleware";
+        using var control = await host.SendAsync(HttpMethod.Get, "/control");
+        logs.Entries.Should().Contain(entry => entry.Category == httpLogger);
+        var location = await host.CreateUploadAsync(3);
+        logs.Clear();
+
+        using var patched = await host.PatchAsync(location, [1, 2, 3], offset: 0);
+
+        patched.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        trace.PatchPath.Should().Be("/files/***");
+        var id = TusEndpointTestHost.FileIdOf(location);
+        logs.Entries.Should().Contain(entry => entry.Message.Contains("/files/***", StringComparison.Ordinal));
+        logs.Entries.Should().NotContain(entry => entry.Rendered.Contains(id, StringComparison.Ordinal));
+        logs.Entries.Should().NotContain(entry => entry.Category == httpLogger);
+    }
+
+    // Seed the tag before the redaction filter, as server instrumentation does when a request starts.
+    private sealed class RequestTrace : IStartupFilter
+    {
+        public string? PatchPath { get; private set; }
+
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) =>
+            app =>
+            {
+                app.Use(
+                    async (context, handle) =>
+                    {
+                        using var activity = new Activity("request").Start();
+                        activity.SetTag("url.path", context.Request.Path.Value);
+                        await handle(context);
+                        if (HttpMethods.IsPatch(context.Request.Method))
+                        {
+                            PatchPath = activity.GetTagItem("url.path") as string;
+                        }
+                    }
+                );
+                next(app);
+            };
+    }
+
+    [Fact]
+    public async Task should_redact_only_file_segments_on_mapped_routes_and_disable_http_logging()
+    {
+        var setup = new TusEndpointTestHostSetup
+        {
+            Map = static endpoints =>
+            {
+                endpoints.MapGroup("/orgs/{org}").MapHeadlessTus("/files");
+                endpoints.MapHeadlessTus("/other");
+            },
+        };
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+        ILogPathRedactor[] redactors = [.. host.Services.GetServices<ILogPathRedactor>()];
+        ILogPathRedactor.RedactAny(redactors, "/orgs/acme/FILES/abc/").Should().Be("/orgs/acme/FILES/***");
+        ILogPathRedactor.RedactAny(redactors, "/other/abc").Should().Be("/other/***");
+        ILogPathRedactor.RedactAny(redactors, "/orgs/acme/files").Should().Be("/orgs/acme/files");
+        ILogPathRedactor.RedactAny(redactors, "/other/abc/details").Should().Be("/other/abc/details");
+        ILogPathRedactor.RedactAny(redactors, "/other-files/abc").Should().Be("/other-files/abc");
+
+        var endpoints = host.Services.GetRequiredService<EndpointDataSource>().Endpoints;
+        endpoints.Should().HaveCount(2);
+        foreach (var endpoint in endpoints)
+        {
+            endpoint
+                .Metadata.GetRequiredMetadata<HttpLoggingAttribute>()
+                .LoggingFields.Should()
+                .Be(HttpLoggingFields.None);
+        }
+    }
+
+    [Fact]
+    public async Task should_read_the_routes_again_when_the_first_read_fails()
+    {
+        // given
+        var failing = new FailsOnceEndpointDataSource();
+        var setup = new TusEndpointTestHostSetup
+        {
+            Map = endpoints =>
+            {
+                endpoints.DataSources.Add(failing);
+                endpoints.MapHeadlessTus("/files");
+            },
+        };
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+        ILogPathRedactor[] redactors = [.. host.Services.GetServices<ILogPathRedactor>()];
+        failing.HasFailed.Should().BeFalse("the redactor must be the first to read the endpoints");
+
+        // when
+        var first = ILogPathRedactor.RedactAny(redactors, "/files/abc");
+        var second = ILogPathRedactor.RedactAny(redactors, "/files/abc");
+
+        // then
+        failing.HasFailed.Should().BeTrue();
+        first.Should().Be("/files/abc");
+        second.Should().Be("/files/***");
+    }
+
+    [Fact]
+    public async Task should_follow_routes_mapped_after_the_first_read()
+    {
+        // given
+        string? beforeMapping = null;
+        var setup = new TusEndpointTestHostSetup
+        {
+            ConfigureMiddleware = app =>
+                beforeMapping = ILogPathRedactor.RedactAny(
+                    [.. app.ApplicationServices.GetServices<ILogPathRedactor>()],
+                    "/files/abc"
+                ),
+        };
+
+        // when
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+        ILogPathRedactor[] redactors = [.. host.Services.GetServices<ILogPathRedactor>()];
+
+        // then
+        beforeMapping.Should().Be("/files/abc");
+        ILogPathRedactor.RedactAny(redactors, "/files/abc").Should().Be("/files/***");
+    }
+
+    [Fact]
+    public async Task should_follow_routes_mapped_while_another_read_is_in_progress()
+    {
+        // given - a source that redacts a path each time routing rebuilds its endpoint list, as a traced call on
+        // another thread can, so the redactor reads after the change is announced and before the new list is visible
+        ILogPathRedactor[] redactors = [];
+        var reads = new List<string>();
+        var setup = new TusEndpointTestHostSetup
+        {
+            ConfigureMiddleware = app =>
+            {
+                redactors = [.. app.ApplicationServices.GetServices<ILogPathRedactor>()];
+                reads.Add(ILogPathRedactor.RedactAny(redactors, "/files/abc"));
+            },
+            Map = endpoints =>
+            {
+                endpoints.DataSources.Add(
+                    new CallbackEndpointDataSource(() => reads.Add(ILogPathRedactor.RedactAny(redactors, "/files/abc")))
+                );
+                endpoints.MapHeadlessTus("/files");
+            },
+        };
+
+        // when
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+
+        // then
+        // The third read is the one between the last change token and its list; fewer reads never reach the race.
+        reads.Should().HaveCountGreaterThanOrEqualTo(3).And.OnlyContain(path => path == "/files/abc");
+        ILogPathRedactor.RedactAny(redactors, "/files/abc").Should().Be("/files/***");
+    }
+
+    [Fact]
+    public async Task should_enumerate_an_unchanged_endpoint_list_once()
+    {
+        // given
+        await using var host = await TusEndpointTestHost.StartAsync(setup: null, AbortToken);
+        var endpoints = new CountingEndpointList(host.Services.GetRequiredService<EndpointDataSource>().Endpoints);
+        await using var services = new ServiceCollection()
+            .AddSingleton<EndpointDataSource>(new FixedEndpointDataSource(endpoints))
+            .BuildServiceProvider();
+        ILogPathRedactor[] redactors = [new TusLogPathRedactor(services)];
+
+        // when
+        var first = ILogPathRedactor.RedactAny(redactors, "/files/abc");
+        var second = ILogPathRedactor.RedactAny(redactors, "/files/def");
+
+        // then
+        first.Should().Be("/files/***");
+        second.Should().Be("/files/***");
+        endpoints.Enumerations.Should().Be(1);
+    }
+
+    private sealed class CallbackEndpointDataSource(Action onRead) : EndpointDataSource
+    {
+        public override IReadOnlyList<Microsoft.AspNetCore.Http.Endpoint> Endpoints
+        {
+            get
+            {
+                onRead();
+
+                return [];
+            }
+        }
+
+        public override IChangeToken GetChangeToken()
+        {
+            return new CancellationChangeToken(CancellationToken.None);
+        }
+    }
+
+    private sealed class FixedEndpointDataSource(IReadOnlyList<Microsoft.AspNetCore.Http.Endpoint> endpoints)
+        : EndpointDataSource
+    {
+        public override IReadOnlyList<Microsoft.AspNetCore.Http.Endpoint> Endpoints => endpoints;
+
+        public override IChangeToken GetChangeToken()
+        {
+            return new CancellationChangeToken(CancellationToken.None);
+        }
+    }
+
+    private sealed class CountingEndpointList(IReadOnlyList<Microsoft.AspNetCore.Http.Endpoint> endpoints)
+        : IReadOnlyList<Microsoft.AspNetCore.Http.Endpoint>
+    {
+        public int Enumerations { get; private set; }
+
+        public int Count => endpoints.Count;
+
+        public Microsoft.AspNetCore.Http.Endpoint this[int index] => endpoints[index];
+
+        public IEnumerator<Microsoft.AspNetCore.Http.Endpoint> GetEnumerator()
+        {
+            Enumerations++;
+
+            return endpoints.GetEnumerator();
+        }
+
+        IEnumerator IEnumerable.GetEnumerator()
+        {
+            return GetEnumerator();
+        }
+    }
+
+    /// <summary>Stands in for a read that races endpoint registration: the first read throws, later reads succeed.</summary>
+    private sealed class FailsOnceEndpointDataSource : EndpointDataSource
+    {
+        public bool HasFailed { get; private set; }
+
+        public override IReadOnlyList<Microsoft.AspNetCore.Http.Endpoint> Endpoints
+        {
+            get
+            {
+                if (HasFailed)
+                {
+                    return [];
+                }
+
+                HasFailed = true;
+
+                throw new InvalidOperationException("Collection was modified; enumeration operation may not execute.");
+            }
+        }
+
+        public override IChangeToken GetChangeToken()
+        {
+            return new CancellationChangeToken(CancellationToken.None);
+        }
+    }
+
+    [Theory]
+    [InlineData("/files", "/api/files/")]
+    [InlineData("/api/files", "/api/files/")]
+    [InlineData("/app/files", "/api/app/files/")]
+    public async Task should_apply_a_stripped_prefix_once_to_a_named_endpoint(string path, string expected)
+    {
+        var setup = new TusEndpointTestHostSetup
+        {
+            ConfigureTus = static (tus, store) =>
+                tus.UseStore(store)
+                    .AddUploadEndpoint("docs", static options =>
+                    {
+                        options.MaxSize = 100;
+                        options.PublicPathPrefix = "/api/";
+                    }),
+            ConfigureMiddleware = static app => app.UsePathBase("/api").UsePathBase("/app"),
+            Map = static endpoints => endpoints.MapHeadlessTus("/files", "docs"),
+        };
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+        var location = await host.CreateUploadAsync(10, route: path);
+        location.Should().Be(expected + TusEndpointTestHost.FileIdOf(location));
+        ILogPathRedactor[] redactors = [.. host.Services.GetServices<ILogPathRedactor>()];
+        ILogPathRedactor.RedactAny(redactors, location).Should().Be(expected + "***");
+        ILogPathRedactor.RedactAny(redactors, path + "/abc").Should().Be(path + "/***");
+    }
+
+    [Fact]
+    public async Task should_put_the_forwarded_prefix_into_the_created_location()
+    {
+        // given - a proxy that strips /api and says so in X-Forwarded-Prefix, which the host is told to honor
+        var setup = new TusEndpointTestHostSetup
+        {
+            ConfigureMiddleware = static app =>
+            {
+                var forwarded = new ForwardedHeadersOptions { ForwardedHeaders = ForwardedHeaders.XForwardedPrefix };
+
+                // The test server has no remote address to compare with a trusted proxy.
+                forwarded.KnownProxies.Clear();
+                forwarded.KnownIPNetworks.Clear();
+                app.UseForwardedHeaders(forwarded);
+            },
+        };
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+
+        // when
+        using var created = await host.SendAsync(HttpMethod.Post, TusEndpointTestHost.Route, static request =>
+        {
+            request.Headers.Add("Upload-Length", "10");
+            request.Headers.Add("X-Forwarded-Prefix", "/api");
+        });
+        using var unforwarded = await host.CreateAsync(uploadLength: 10);
+
+        // then - the client gets the URL it can reach through the proxy, and a direct request keeps its own
+        created.StatusCode.Should().Be(HttpStatusCode.Created);
+        created.Headers.Location!.ToString().Should().StartWith("/api/files/");
+        unforwarded.Headers.Location!.ToString().Should().StartWith("/files/");
+    }
+
+    [Fact]
+    public async Task should_put_the_path_base_into_the_created_location()
+    {
+        // given - an application mounted under /api
+        var setup = new TusEndpointTestHostSetup { ConfigureMiddleware = static app => app.UsePathBase("/api") };
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+
+        // when
+        using var created = await host.SendAsync(HttpMethod.Post, "/api/files", static request =>
+            request.Headers.Add("Upload-Length", "10")
+        );
+
+        // then
+        created.StatusCode.Should().Be(HttpStatusCode.Created);
+        created.Headers.Location!.ToString().Should().StartWith("/api/files/");
     }
 
     private static DateTimeOffset _ExpiresAt(HttpResponseMessage response)

@@ -74,10 +74,56 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         if (_timeJobs.TryGetValue(id, out var job))
         {
-            return Task.FromResult<JobRunSummary?>(_Summary(job));
+            return Task.FromResult<JobRunSummary?>(
+                JobContract.IsWorkflowCompletionFunction(job.Function) ? null : _Summary(job)
+            );
         }
 
         return Task.FromResult(_cronOccurrences.TryGetValue(id, out var occurrence) ? _Summary(occurrence) : null);
+    }
+
+    public Task<IReadOnlyDictionary<Guid, JobRunSummary>> GetJobRunsAsync(
+        JobRunKind kind,
+        IReadOnlyCollection<Guid> ids,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(ids);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (ids.Count == 0)
+        {
+            return Task.FromResult<IReadOnlyDictionary<Guid, JobRunSummary>>(new Dictionary<Guid, JobRunSummary>());
+        }
+
+        var result = new Dictionary<Guid, JobRunSummary>(ids.Count);
+
+        if (kind == JobRunKind.TimeJob)
+        {
+            foreach (var id in ids)
+            {
+                if (
+                    !result.ContainsKey(id)
+                    && _timeJobs.TryGetValue(id, out var job)
+                    && !JobContract.IsWorkflowCompletionFunction(job.Function)
+                )
+                {
+                    result[id] = _Summary(job);
+                }
+            }
+        }
+        else
+        {
+            foreach (var id in ids)
+            {
+                if (!result.ContainsKey(id) && _cronOccurrences.TryGetValue(id, out var occurrence))
+                {
+                    result[id] = _Summary(occurrence);
+                }
+            }
+        }
+
+        return Task.FromResult<IReadOnlyDictionary<Guid, JobRunSummary>>(result);
     }
 
     public Task<CronJobOccurrenceEntity<TCronJob>?> GetCronJobOccurrenceByIdAsync(
@@ -189,20 +235,47 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         cancellationToken.ThrowIfCancellationRequested();
 
         // The keyed-operations lock is the one every time-job delete and requeue holds, so the check below stays true
-        // until the delete, which takes the same reentrant lock, removes the row.
+        // until the delete removes the row; attempts are cleaned up outside _keyedOperations.
+        bool removed;
+        List<Guid>? removedIds;
+
         lock (_keyedOperations)
         {
-            if (
-                !_timeJobs.TryGetValue(jobId, out var job)
-                || job.ChangedAt != expectedChangedAt
-                || job.Status == JobStatus.InProgress
-            )
+            if (!_timeJobs.TryGetValue(jobId, out var job) || JobContract.IsWorkflowCompletionFunction(job.Function))
             {
                 return Task.FromResult(false);
             }
 
-            return Task.FromResult(_RemoveTimeJobs([jobId]) > 0);
+            if (job.WorkflowId is { } workflowId)
+            {
+                if (
+                    job.ParentId is not null
+                    || job.IsCompensationJob
+                    || !_workflowInstances.TryGetValue(workflowId, out var instance)
+                    || !instance.Status.IsFinal()
+                )
+                {
+                    return Task.FromResult(false);
+                }
+            }
+
+            if (job.ChangedAt != expectedChangedAt || job.Status == JobStatus.InProgress)
+            {
+                return Task.FromResult(false);
+            }
+
+            removed = _RemoveTimeJobsLocked([jobId], out removedIds) > 0;
         }
+
+        if (removedIds is not null)
+        {
+            for (var i = 0; i < removedIds.Count; i++)
+            {
+                _RemoveAttempts(_timeJobAttempts, removedIds[i]);
+            }
+        }
+
+        return Task.FromResult(removed);
     }
 
     public Task<bool> RemoveCronJobOccurrenceIfUnchangedAsync(
@@ -223,34 +296,26 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
 
         // Removes only the row the check read: a write since then swapped in another instance.
-        if (
-            !_TryRemoveSlotRow(
-                _cronOccurrences,
-                _cronOccurrenceSlotCandidates,
-                new KeyValuePair<Guid, CronJobOccurrenceEntity<TCronJob>>(occurrenceId, occurrence),
-                _IsSlotCandidate(occurrence)
-            )
-        )
-        {
-            return Task.FromResult(false);
-        }
-
-        _RemoveAttempts(_occurrenceAttempts, occurrenceId);
-
-        return Task.FromResult(true);
+        return Task.FromResult(
+            _TryRemoveOccurrence(new KeyValuePair<Guid, CronJobOccurrenceEntity<TCronJob>>(occurrenceId, occurrence))
+        );
     }
 
     public Task<bool> RemoveCancelRequestedTimeJobAsync(Guid jobId, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
+        List<Guid>? removedChildIds = null;
+
         lock (_keyedOperations)
         {
             if (
                 !_timeJobs.TryGetValue(jobId, out var job)
+                || JobContract.IsWorkflowCompletionFunction(job.Function)
                 || job.Status != JobStatus.InProgress
                 || !job.CancelRequested
                 || job.BusinessKey is not null
+                || job.WorkflowId is not null
                 || job.ParentId is not null
                 || _GetChildrenIds(jobId).Length != 0
             )
@@ -263,18 +328,28 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             // relational store's tree walk removes it.
             var children = _GetChildrenIds(jobId);
 
-            if (!_TryRemoveTimeJob(new KeyValuePair<Guid, TTimeJob>(jobId, job)))
+            if (!_TryRemoveTimeJobLocked(new KeyValuePair<Guid, TTimeJob>(jobId, job)))
             {
                 return Task.FromResult(false);
             }
 
             if (children.Length != 0)
             {
-                _RemoveTimeJobs(children);
+                _RemoveTimeJobsLocked(children, out removedChildIds);
             }
-
-            return Task.FromResult(true);
         }
+
+        // Release _keyedOperations before taking _attemptsLock so attempt cleanup stays off the keyed lock.
+        _RemoveAttempts(_timeJobAttempts, jobId);
+        if (removedChildIds is not null)
+        {
+            for (var i = 0; i < removedChildIds.Count; i++)
+            {
+                _RemoveAttempts(_timeJobAttempts, removedChildIds[i]);
+            }
+        }
+
+        return Task.FromResult(true);
     }
 
     public Task<int?> RemoveIdleCronJobAsync(Guid cronJobId, CancellationToken cancellationToken = default)
@@ -297,18 +372,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 return Task.FromResult<int?>(null);
             }
 
-            lock (_cronJobIdIndexLock)
+            if (!_TryRemoveCronJobLocked(cronJobId, out var removed))
             {
-                if (!_TryRemoveCronJob(cronJobId))
-                {
-                    return Task.FromResult<int?>(null);
-                }
-
-                _cronJobIds.Remove(cronJobId);
+                return Task.FromResult<int?>(null);
             }
-
-            // The relational store cascades occurrences and their attempts; this store removes them itself.
-            var removed = occurrences.Count(occurrence => _TryRemoveOccurrence(occurrence.Id));
 
             return Task.FromResult<int?>(removed);
         }
@@ -451,7 +518,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 run.ChangedAt <= scope.HighWaterMark
                 && JobRequeueRules.RefuseTimeJob(
                     run.Status,
-                    _IsChainMember(run.Id, run.ParentId),
+                    _IsChainOrWorkflowMember(run.Id, run.ParentId, run.WorkflowId),
                     run.BusinessKey,
                     _IsCurrent(run)
                 )
@@ -461,9 +528,20 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 run.CreatedAt <= scope.ConfirmedAt
                 && run.Status is JobStatus.Idle or JobStatus.Queued or JobStatus.InProgress
                 && !run.CancelRequested
+                && !(_timeJobs.TryGetValue(run.Id, out var rawCancel) && rawCancel.IsCompensationJob)
             ),
             (JobRunKind.TimeJob, JobOperationKind.Delete) => runs.Where(run =>
-                run.ChangedAt <= scope.HighWaterMark && run.Status != JobStatus.InProgress && run.BusinessKey is null
+                run.ChangedAt <= scope.HighWaterMark
+                && run.Status != JobStatus.InProgress
+                && run.BusinessKey is null
+                && !(_timeJobs.TryGetValue(run.Id, out var rawDelete) && rawDelete.IsCompensationJob)
+                && (
+                    run.WorkflowId is null
+                    || (
+                        run.ParentId is null
+                        && _IsFinishedWorkflowWithinHighWater(run.WorkflowId.Value, scope.HighWaterMark)
+                    )
+                )
             ),
             (JobRunKind.CronJobOccurrence, JobOperationKind.Requeue) => runs.Where(run =>
                 run.ChangedAt <= scope.HighWaterMark && JobRequeueRules.RefuseCronJobOccurrence(run.Status) is null
@@ -477,7 +555,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     private bool _MatchesTimeJob(TTimeJob job, JobRunQuery query)
     {
-        return query.IncludesTimeJobs
+        return !JobContract.IsWorkflowCompletionFunction(job.Function)
+            && query.IncludesTimeJobs
             && _MatchesCommon(
                 job.Function,
                 job.Status,
@@ -491,7 +570,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 !query.ActionableFailuresOnly
                 || JobRequeueRules.IsActionableTimeJobFailure(
                     job.Status,
-                    _IsChainMember(job.Id, job.ParentId),
+                    _IsChainOrWorkflowMember(job.Id, job.ParentId, job.WorkflowId),
                     job.BusinessKey,
                     job.IsCurrentGeneration
                 )
@@ -556,9 +635,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             || description?.Contains(text, StringComparison.OrdinalIgnoreCase) == true;
     }
 
-    private bool _IsChainMember(Guid id, Guid? parentId)
+    private bool _IsChainOrWorkflowMember(Guid id, Guid? parentId, Guid? workflowId)
     {
-        return parentId is not null || _GetChildrenIds(id).Length != 0;
+        return workflowId is not null || parentId is not null || _GetChildrenIds(id).Length != 0;
     }
 
     private bool? _IsCurrent(JobRunSummary run)
@@ -620,10 +699,24 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             CausationId = job.CausationId,
             TraceParent = job.TraceParent,
             TenantId = job.TenantId,
+            Culture = job.Culture,
+            UICulture = job.UICulture,
             Description = job.Description,
             ParentId = job.ParentId,
+            WorkflowId = job.WorkflowId,
+            JoinId = job.JoinId,
+            JoinPolicy = job.JoinPolicy,
+            DecisionPath = job.DecisionPath,
+            SelectedDecisionPath = job.SelectedDecisionPath,
+            SignalName = job.SignalName,
+            SignalOccurrence = job.SignalOccurrence,
+            WaitTimeoutTicks = job.WaitTimeoutTicks,
+            WaitArmedAt = job.WaitArmedAt,
             BusinessKey = job.BusinessKey,
             CancelRequested = job.CancelRequested,
+            CompensationForStepId = job.CompensationForStepId,
+            CompensationOrdinal = job.CompensationOrdinal,
+            CompensationRound = job.CompensationRound,
         };
     }
 
@@ -659,6 +752,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             CausationId = occurrence.CausationId,
             TraceParent = occurrence.TraceParent,
             TenantId = occurrence.TenantId,
+            Culture = occurrence.Culture,
+            UICulture = occurrence.UICulture,
             CronJobId = occurrence.CronJobId,
         };
     }

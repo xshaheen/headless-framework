@@ -7,11 +7,10 @@ internal sealed class RetryExecutionState
     public bool LeaseClearedByTransition { get; private set; }
 
     /// <summary>
-    /// Whether the attempt runs on the retry pickup's own task, which dispatches a claimed batch one row at a time. A
-    /// wait there holds every row behind it, so such an attempt puts its row back instead of waiting for a rate-limit
-    /// permit.
+    /// Whether the attempt puts its row back instead of waiting for a rate-limit permit. A persisted retry holds its row's
+    /// claim and its consumer's turn, so waiting would hold both; it takes a permit when it starts or is deferred.
     /// </summary>
-    public bool RunsOnPickupTask { get; init; }
+    public bool DefersWhenThrottled { get; init; }
 
     public void RecordLeaseTransition(bool affected, bool keepLease)
     {

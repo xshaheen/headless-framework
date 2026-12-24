@@ -8,6 +8,7 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="NJsonSchema" />
     <PackageReference Include="xunit.v3.mtp-v2" />
   </ItemGroup>
   <ItemGroup>
@@ -19,5 +20,9 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.Dashboard\Headless.Dashboard.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\..\src\Headless.Dashboard\ConfigurationSchema.json" Link="ConfigurationSchema.json" />
+    <None Include="..\..\eng\DashboardSpa.targets" Link="DashboardSpa.targets" />
   </ItemGroup>
 </Project>

@@ -100,7 +100,20 @@ public sealed class ErrorDescriptor
         _params = _CreateParams(parameter, additionalParameters);
     }
 
-    private Dictionary<string, object?>? _params;
+    private ErrorDescriptor(
+        string code,
+        string description,
+        ValidationSeverity severity,
+        Dictionary<string, object?>? paramsDictionary
+    )
+    {
+        Code = code;
+        Description = description;
+        Severity = severity;
+        _params = paramsDictionary;
+    }
+
+    private readonly Dictionary<string, object?>? _params;
 
     /// <summary>A distinct code indicating the cause of the error.</summary>
     public string Code { get; private init; }
@@ -119,31 +132,52 @@ public sealed class ErrorDescriptor
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyDictionary<string, object?>? Params => _params;
 
-    /// <summary>Adds (or overwrites) a parameter on this descriptor and returns the same instance for chaining.</summary>
+    /// <summary>
+    /// Returns a new <see cref="ErrorDescriptor"/> with the given parameter added or overwritten.
+    /// The current instance is not modified.
+    /// </summary>
     /// <param name="key">The parameter key. Keys are compared case-insensitively.</param>
     /// <param name="value">The parameter value.</param>
-    /// <returns>This same <see cref="ErrorDescriptor"/> instance.</returns>
+    /// <returns>A new <see cref="ErrorDescriptor"/> carrying the updated parameter bag.</returns>
+    [Pure]
     public ErrorDescriptor WithParam(string key, object? value)
     {
-        _params ??= [with(StringComparer.OrdinalIgnoreCase)];
-        _params[_Key(key)] = value;
+        var copy = _params is null
+            ? new Dictionary<string, object?>(1, StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, object?>(_params, StringComparer.OrdinalIgnoreCase);
 
-        return this;
+        copy[_Key(key)] = value;
+
+        return new ErrorDescriptor(Code, Description, Severity, copy);
     }
 
-    /// <summary>Adds (or overwrites) the given parameters on this descriptor and returns the same instance for chaining.</summary>
+    /// <summary>
+    /// Returns a new <see cref="ErrorDescriptor"/> with the given parameters merged in.
+    /// The current instance is not modified.
+    /// </summary>
     /// <param name="values">The parameters to merge. Existing keys (compared case-insensitively) are overwritten.</param>
-    /// <returns>This same <see cref="ErrorDescriptor"/> instance.</returns>
+    /// <returns>
+    /// A new <see cref="ErrorDescriptor"/> carrying the merged parameters, or this instance when
+    /// <paramref name="values"/> is empty.
+    /// </returns>
+    [Pure]
     public ErrorDescriptor WithParams(IReadOnlyDictionary<string, object?> values)
     {
-        _params ??= [with(StringComparer.OrdinalIgnoreCase)];
+        if (values.Count == 0)
+        {
+            return this;
+        }
+
+        var copy = _params is null
+            ? new Dictionary<string, object?>(values.Count, StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, object?>(_params, StringComparer.OrdinalIgnoreCase);
 
         foreach (var (key, value) in values)
         {
-            _params[_Key(key)] = value;
+            copy[_Key(key)] = value;
         }
 
-        return this;
+        return new ErrorDescriptor(Code, Description, Severity, copy);
     }
 
     // Params go out in HTTP error responses, whose member names are camelCase, and the web JSON options write dictionary

@@ -24,9 +24,13 @@ public sealed class EncryptionTestHost : IDisposable
         Action<LocalKeyEncryptionKeyOptions>? keys = null,
         Action<EncryptionOptions>? options = null,
         Action<HeadlessEncryptionSetupBuilder>? keyEncryptionKeys = null,
-        ILoggerProvider? logs = null
+        ILoggerProvider? logs = null,
+        Action<IServiceCollection>? configureServices = null,
+        FakeTimeProvider? clock = null
     )
     {
+        Clock = clock ?? new(DateTimeOffset.Parse("2026-10-30T00:00:00Z", CultureInfo.InvariantCulture));
+
         var services = new ServiceCollection();
         services.AddLogging(logging =>
         {
@@ -54,6 +58,8 @@ public sealed class EncryptionTestHost : IDisposable
             }
         });
 
+        configureServices?.Invoke(services);
+
         _services = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
     }
 
@@ -63,8 +69,7 @@ public sealed class EncryptionTestHost : IDisposable
         options.ActiveKeyId = KeyOne;
     }
 
-    public FakeTimeProvider Clock { get; } =
-        new(DateTimeOffset.Parse("2026-10-30T00:00:00Z", CultureInfo.InvariantCulture));
+    public FakeTimeProvider Clock { get; }
 
     public IServiceProvider Services => _services;
 

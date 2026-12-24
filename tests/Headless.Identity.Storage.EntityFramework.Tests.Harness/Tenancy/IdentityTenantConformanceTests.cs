@@ -116,10 +116,8 @@ public abstract class IdentityTenantConformanceTests<TFixture>(TFixture fixture)
     {
         var userId = await _CreateUserAsync("tenant-a");
         byte[] credential = [1, 3, 5, 7];
-        await _WithUserAsync(
-            "tenant-a",
-            userId,
-            async (users, user) => _Success(await users.AddOrUpdatePasskeyAsync(user, _Passkey(credential)))
+        await _WithUserAsync("tenant-a", userId, async (users, user) =>
+            _Success(await users.AddOrUpdatePasskeyAsync(user, _Passkey(credential)))
         );
         fixture.CurrentTenant.Id = "tenant-b";
         await using (var scope = fixture.Services.CreateAsyncScope())
@@ -133,39 +131,27 @@ public abstract class IdentityTenantConformanceTests<TFixture>(TFixture fixture)
                 .BeNull();
         }
 
-        await _WithUserAsync(
-            "tenant-a",
-            userId,
-            async (users, user) =>
-            {
-                (await users.GetPasskeysAsync(user)).Should().ContainSingle();
-                (await users.FindByPasskeyIdAsync(credential))!.Id.Should().Be(userId);
-                var key = (await users.GetPasskeyAsync(user, credential))!;
-                key.Name = "updated";
-                key.SignCount = 7;
-                _Success(await users.AddOrUpdatePasskeyAsync(user, key));
-            }
-        );
-        await _WithUserAsync(
-            "tenant-a",
-            userId,
-            async (users, user) =>
-            {
-                var key = (await users.GetPasskeyAsync(user, credential))!;
-                key.Name.Should().Be("updated");
-                key.SignCount.Should().Be(7);
-                _Success(await users.RemovePasskeyAsync(user, credential));
-            }
-        );
-        await _WithUserAsync(
-            "tenant-a",
-            userId,
-            async (users, user) =>
-            {
-                (await users.GetPasskeysAsync(user)).Should().BeEmpty();
-                (await users.FindByPasskeyIdAsync(credential)).Should().BeNull();
-            }
-        );
+        await _WithUserAsync("tenant-a", userId, async (users, user) =>
+        {
+            (await users.GetPasskeysAsync(user)).Should().ContainSingle();
+            (await users.FindByPasskeyIdAsync(credential))!.Id.Should().Be(userId);
+            var key = (await users.GetPasskeyAsync(user, credential))!;
+            key.Name = "updated";
+            key.SignCount = 7;
+            _Success(await users.AddOrUpdatePasskeyAsync(user, key));
+        });
+        await _WithUserAsync("tenant-a", userId, async (users, user) =>
+        {
+            var key = (await users.GetPasskeyAsync(user, credential))!;
+            key.Name.Should().Be("updated");
+            key.SignCount.Should().Be(7);
+            _Success(await users.RemovePasskeyAsync(user, credential));
+        });
+        await _WithUserAsync("tenant-a", userId, async (users, user) =>
+        {
+            (await users.GetPasskeysAsync(user)).Should().BeEmpty();
+            (await users.FindByPasskeyIdAsync(credential)).Should().BeNull();
+        });
     }
 
     [Theory]
@@ -458,29 +444,25 @@ public abstract class IdentityTenantConformanceTests<TFixture>(TFixture fixture)
     public async Task should_expose_actual_sql_server_passkey_key_limit_without_claiming_mapping_max_works()
     {
         var id = await _CreateUserAsync("tenant-a");
-        await _WithUserAsync(
-            "tenant-a",
-            id,
-            async (users, user) =>
+        await _WithUserAsync("tenant-a", id, async (users, user) =>
+        {
+            var credential = Enumerable.Repeat((byte)7, 1024).ToArray();
+            if (fixture.Provider == TenantDatabaseProvider.SqlServer)
             {
-                var credential = Enumerable.Repeat((byte)7, 1024).ToArray();
-                if (fixture.Provider == TenantDatabaseProvider.SqlServer)
-                {
-                    var failure = (
-                        await users
-                            .Invoking(x => x.AddOrUpdatePasskeyAsync(user, _Passkey(credential)))
-                            .Should()
-                            .ThrowAsync<DbUpdateException>()
-                    ).Which;
-                    var sqlError = failure.InnerException.Should().BeOfType<SqlException>().Subject;
-                    sqlError.Message.Should().Contain("900").And.Contain("maximum");
-                }
-                else
-                {
-                    _Success(await users.AddOrUpdatePasskeyAsync(user, _Passkey(credential)));
-                }
+                var failure = (
+                    await users
+                        .Invoking(x => x.AddOrUpdatePasskeyAsync(user, _Passkey(credential)))
+                        .Should()
+                        .ThrowAsync<DbUpdateException>()
+                ).Which;
+                var sqlError = failure.InnerException.Should().BeOfType<SqlException>().Subject;
+                sqlError.Message.Should().Contain("900").And.Contain("maximum");
             }
-        );
+            else
+            {
+                _Success(await users.AddOrUpdatePasskeyAsync(user, _Passkey(credential)));
+            }
+        });
     }
 
     private async Task<string> _CreateUserAsync(string tenant)
@@ -518,7 +500,18 @@ public abstract class IdentityTenantConformanceTests<TFixture>(TFixture fixture)
     }
 
     private static UserPasskeyInfo _Passkey(byte[] credential) =>
-        new(credential, [1, 2, 3], DateTimeOffset.UtcNow, 0, ["internal"], true, false, false, [4], [5]);
+        new(
+            credential,
+            [1, 2, 3],
+            new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero),
+            0,
+            ["internal"],
+            true,
+            false,
+            false,
+            [4],
+            [5]
+        );
 
     private static void _Success(IdentityResult result) =>
         result.Succeeded.Should().BeTrue(string.Join("; ", result.Errors.Select(x => $"{x.Code}: {x.Description}")));

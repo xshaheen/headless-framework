@@ -76,9 +76,7 @@ public sealed class SqlServerAuditLogFailureModesTests(SqlServerAuditLogFixture 
             // then — every host started, so each verified its schema; exactly one AuditLogEntries table exists, and the
             // full 6-index complement is present (regression guard: a CATCH that swallows a real
             // CREATE INDEX failure would otherwise pass the table-count assertion silently).
-            (await _CountTablesAsync("audit_log_sql_concurrent", "AuditLogEntries"))
-                .Should()
-                .Be(1);
+            (await _CountTablesAsync("audit_log_sql_concurrent", "AuditLogEntries")).Should().Be(1);
             (await _CountIndexesAsync("audit_log_sql_concurrent", "AuditLogEntries")).Should().Be(6);
         }
         finally
@@ -96,7 +94,9 @@ public sealed class SqlServerAuditLogFailureModesTests(SqlServerAuditLogFixture 
         bool setupResources = true
     )
     {
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Services.AddHeadlessAuditLog(setup =>
         {
             setup.ConfigureStorage(options => options.Schema = schema);

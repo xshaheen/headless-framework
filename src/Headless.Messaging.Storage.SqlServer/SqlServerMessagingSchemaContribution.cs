@@ -17,6 +17,7 @@ internal static class SqlServerMessagingSchemaContribution
     public const string TablesStepVersion = "1";
     public const string HistoryIndexesStepVersion = "2";
     public const string CorrelationStepVersion = "3";
+    public const string SequenceIndexStepVersion = "4";
 
     // The additional outbox's own history has one step before this, so its step is the second.
     public const string OutboxCorrelationStepVersion = "2";
@@ -38,7 +39,16 @@ internal static class SqlServerMessagingSchemaContribution
                     TablesStepVersion,
                     "Create the published, received, inbox receipt, and inbox audit tables with their constraints and indexes.",
                     _InboxTablesSql(schema, options.LeaseHolderMaxLength)
-                        + _PublishedTableSql(schema, options.LeaseHolderMaxLength)
+                        + _PublishedTableSql(schema, options.LeaseHolderMaxLength),
+                    // Every release from 0.65.0 until this step was restored shipped this step with the sequence index
+                    // led by [Version], an edit made in place, and databases they provisioned recorded that text. The
+                    // sequence-index step builds that index everywhere else.
+                    [
+                        SchemaRunnerChecksum.ForSql(
+                            _InboxTablesSql(schema, options.LeaseHolderMaxLength, versionLeadsSequenceIndex: true)
+                                + _PublishedTableSql(schema, options.LeaseHolderMaxLength)
+                        ),
+                    ]
                 ),
                 new SchemaStep(
                     HistoryIndexesStepVersion,
@@ -49,6 +59,11 @@ internal static class SqlServerMessagingSchemaContribution
                     CorrelationStepVersion,
                     "Add the correlation and causation id columns to the published and received tables, with an index on the correlation id of each.",
                     _CorrelationSql(schema, inbox: true)
+                ),
+                new SchemaStep(
+                    SequenceIndexStepVersion,
+                    "Lead the received sequence index with the version column.",
+                    _SequenceIndexSql(schema)
                 ),
             ],
             // Creation order: the audit table references the receipts table, so the reverse drops it first.
@@ -100,8 +115,16 @@ internal static class SqlServerMessagingSchemaContribution
         );
     }
 
-    private static string _InboxTablesSql(string schema, int leaseHolderMaxLength)
+    private static string _InboxTablesSql(
+        string schema,
+        int leaseHolderMaxLength,
+        bool versionLeadsSequenceIndex = false
+    )
     {
+        var sequenceColumns = versionLeadsSequenceIndex
+            ? "[Version] ASC,[ConsumerIdentity] ASC,[SequenceKey] ASC,[SequenceNo] ASC"
+            : "[ConsumerIdentity] ASC,[SequenceKey] ASC,[SequenceNo] ASC";
+
         // Constraint names are unique per schema, so the table name alone keeps them distinct; every
         // existence probe below is scoped to its table because the same name exists in every schema.
         const string receivedPrefix = "MessagingReceived";
@@ -270,7 +293,7 @@ internal static class SqlServerMessagingSchemaContribution
 
             -- A sequential consumer looks up the earliest unfinished row of its key before it runs a keyed row.
             IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_{receivedPrefix}_Sequence' AND object_id = OBJECT_ID(N'{received}'))
-                CREATE NONCLUSTERED INDEX [IX_{receivedPrefix}_Sequence] ON {received} ([ConsumerIdentity] ASC,[SequenceKey] ASC,[SequenceNo] ASC) INCLUDE ([StatusName],[NextRetryAt]) WHERE [SequenceKey] IS NOT NULL;
+                CREATE NONCLUSTERED INDEX [IX_{receivedPrefix}_Sequence] ON {received} ({sequenceColumns}) INCLUDE ([StatusName],[NextRetryAt]) WHERE [SequenceKey] IS NOT NULL;
 
             IF OBJECT_ID(N'{schema}.{_ReceiptsTable}',N'U') IS NULL
             BEGIN
@@ -455,6 +478,31 @@ internal static class SqlServerMessagingSchemaContribution
                 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_MessagingReceived_Correlation' AND object_id = OBJECT_ID(N'{received}'))
                     EXEC(N'CREATE NONCLUSTERED INDEX [IX_MessagingReceived_Correlation] ON {received} ([CorrelationId] ASC,[Added] ASC,[Id] ASC)');
                 """;
+    }
+
+    private static string _SequenceIndexSql(string schema)
+    {
+        var received = _Table(schema, "MessagingReceived");
+
+        // The sequence lookup filters on the consumer's version first. The catalog check keeps a database whose index
+        // already leads with it (one an edited table step built) from rebuilding the index on a large table.
+        // The new index is built before the old one is dropped: the build only blocks writes, while dropping first
+        // would hold the drop's schema-modification lock, which also blocks reads, for the whole build.
+        // An exported script run outside a transaction can stop after the build, so a rerun first drops that leftover.
+        return $"""
+            IF NOT EXISTS (
+                SELECT 1 FROM sys.indexes i
+                JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.key_ordinal = 1
+                JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+                WHERE i.name = N'IX_MessagingReceived_Sequence' AND i.object_id = OBJECT_ID(N'{received}') AND c.name = N'Version'
+            )
+            BEGIN
+                DROP INDEX IF EXISTS [IX_MessagingReceived_Sequence_Rebuilt] ON {received};
+                CREATE NONCLUSTERED INDEX [IX_MessagingReceived_Sequence_Rebuilt] ON {received} ([Version] ASC,[ConsumerIdentity] ASC,[SequenceKey] ASC,[SequenceNo] ASC) INCLUDE ([StatusName],[NextRetryAt]) WHERE [SequenceKey] IS NOT NULL;
+                DROP INDEX IF EXISTS [IX_MessagingReceived_Sequence] ON {received};
+                EXEC sp_rename N'{received}.[IX_MessagingReceived_Sequence_Rebuilt]', N'IX_MessagingReceived_Sequence', N'INDEX';
+            END
+            """;
     }
 
     private static string _HistoryIndexesSql(string schema)

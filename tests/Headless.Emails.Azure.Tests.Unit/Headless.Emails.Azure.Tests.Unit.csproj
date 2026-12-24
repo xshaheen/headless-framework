@@ -4,11 +4,15 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="NJsonSchema" />
     <PackageReference Include="xunit.v3.mtp-v2" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.Emails.Azure\Headless.Emails.Azure.csproj" />
     <ProjectReference Include="..\..\src\Headless.Emails.Dev\Headless.Emails.Dev.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\..\src\Headless.Emails.Azure\ConfigurationSchema.json" Link="ConfigurationSchema.json" />
   </ItemGroup>
 </Project>

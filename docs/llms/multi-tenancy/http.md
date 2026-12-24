@@ -141,7 +141,7 @@ The body never includes the exception's `Message`, `Data`, or `InnerException`. 
 - Call `app.UseExceptionHandler()` yourself.
 - The Headless handler wins over any catch-all registered after `AddHeadlessProblemDetails()`. To let your catch-all win, register it before `AddHeadlessProblemDetails()`, or before `AddHeadless()`.
 
-To return the same body without throwing, for example from a pre-check that returns `Results.Problem(...)`, call `IProblemDetailsCreator.Forbidden(detail: error.Description, error: error)` with `var error = GeneralMessageDescriber.TenantRequired();` (namespace `Headless.Api.Resources`). Create the descriptor per response, so the description follows the request culture.
+To return the same body without throwing, for example from a pre-check that returns `Results.Problem(...)`, call `IProblemDetailsCreator.Forbidden(detail: error.Description, error: error)` with `var error = TenancyErrors.TenantRequired();` (namespace `Headless.MultiTenancy`). Create the descriptor per response, so the description follows the request culture.
 
 **Verify:** in a Production-environment test host, a request whose handler throws `MissingTenantContextException` returns 403 with `error.code` `g:tenant_required`.
 

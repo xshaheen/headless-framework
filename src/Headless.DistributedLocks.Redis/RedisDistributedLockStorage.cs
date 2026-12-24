@@ -21,9 +21,9 @@ namespace Headless.DistributedLocks.Redis;
 /// Physical key layout: <c>{hflock:&lt;hex-encoded-key&gt;}:value</c> — the braces form a Redis
 /// hash-tag so the lock key and its fence counter share the same cluster hash slot and can be
 /// updated atomically within a single Lua script. Lock keys are enumerated via
-/// <see cref="IServer.KeysAsync"/> on connected, non-replica endpoints using the pattern
-/// <c>{hflock:*}:value</c>; value retrieval is issued as concurrent per-key GET commands so the
-/// connection multiplexer can route them across cluster nodes correctly.
+/// <see cref="IServer.KeysAsync"/> on connected, non-replica endpoints using the hex-prefixed pattern
+/// <c>{hflock:&lt;hex-prefix&gt;*}:value</c>; value retrieval is issued as concurrent per-key GET
+/// commands so the connection multiplexer can route them across cluster nodes correctly.
 /// <para>
 /// Underlying StackExchange.Redis errors (e.g. <see cref="StackExchange.Redis.RedisException"/>) propagate
 /// to the caller unless explicitly caught by this class.
@@ -209,8 +209,8 @@ internal sealed class RedisDistributedLockStorage(
     }
 
     /// <summary>
-    /// Scans all connected, non-replica Redis endpoints for lock keys matching the physical pattern
-    /// <c>{hflock:*}:value</c> and returns those whose decoded logical key starts with
+    /// Scans all connected, non-replica Redis endpoints for lock keys matching the hex-prefixed physical pattern
+    /// <c>{hflock:&lt;hex-prefix&gt;*}:value</c> and returns those whose decoded logical key starts with
     /// <paramref name="prefix"/>, along with their current lease id values.
     /// </summary>
     /// <remarks>
@@ -231,6 +231,7 @@ internal sealed class RedisDistributedLockStorage(
         prefix ??= "";
         cancellationToken.ThrowIfCancellationRequested();
 
+        var pattern = _GetPrefixPattern(prefix);
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
 
         foreach (var endpoint in multiplexer.GetEndPoints())
@@ -244,7 +245,7 @@ internal sealed class RedisDistributedLockStorage(
             var batch = new List<RedisKey>(1000);
             await foreach (
                 var key in server
-                    .KeysAsync(pattern: _PhysicalLockKeyPattern, pageSize: 1000)
+                    .KeysAsync(pattern: pattern, pageSize: 1000)
                     .WithCancellation(cancellationToken)
                     .ConfigureAwait(false)
             )
@@ -267,8 +268,8 @@ internal sealed class RedisDistributedLockStorage(
     }
 
     /// <summary>
-    /// Scans all connected, non-replica Redis endpoints for lock keys matching the physical pattern
-    /// <c>{hflock:*}:value</c> and returns those whose decoded logical key starts with
+    /// Scans all connected, non-replica Redis endpoints for lock keys matching the hex-prefixed physical pattern
+    /// <c>{hflock:&lt;hex-prefix&gt;*}:value</c> and returns those whose decoded logical key starts with
     /// <paramref name="prefix"/>, along with their current lease id and remaining TTL.
     /// </summary>
     /// <remarks>
@@ -288,6 +289,7 @@ internal sealed class RedisDistributedLockStorage(
         prefix ??= "";
         cancellationToken.ThrowIfCancellationRequested();
 
+        var pattern = _GetPrefixPattern(prefix);
         var result = new Dictionary<string, (string, TimeSpan?)>(StringComparer.Ordinal);
 
         foreach (var endpoint in multiplexer.GetEndPoints())
@@ -301,7 +303,7 @@ internal sealed class RedisDistributedLockStorage(
             var batch = new List<RedisKey>(1000);
             await foreach (
                 var key in server
-                    .KeysAsync(pattern: _PhysicalLockKeyPattern, pageSize: 1000)
+                    .KeysAsync(pattern: pattern, pageSize: 1000)
                     .WithCancellation(cancellationToken)
                     .ConfigureAwait(false)
             )
@@ -367,10 +369,11 @@ internal sealed class RedisDistributedLockStorage(
     )
     {
         long count = 0;
+        var pattern = _GetPrefixPattern(prefix);
 
         await foreach (
             var key in server
-                .KeysAsync(pattern: _PhysicalLockKeyPattern, pageSize: 1000)
+                .KeysAsync(pattern: pattern, pageSize: 1000)
                 .WithCancellation(cancellationToken)
                 .ConfigureAwait(false)
         )
@@ -468,6 +471,18 @@ internal sealed class RedisDistributedLockStorage(
         return "fence:{hflock:" + encodedKey + "}";
     }
 
+    private static string _GetPrefixPattern(string prefix)
+    {
+        // UTF-8 hex encoding is prefix-preserving and emits only [0-9A-F], so it never contains Redis glob
+        // metacharacters (*, ?, [, ], \) and can be pushed directly into SCAN MATCH without escaping.
+        return string.IsNullOrEmpty(prefix)
+            ? _PhysicalLockKeyPattern
+            : _PhysicalLockKeyPrefix
+                + Convert.ToHexString(Encoding.UTF8.GetBytes(prefix))
+                + "*"
+                + _PhysicalLockKeySuffix;
+    }
+
     private static string _GetEncodedKey(string key)
     {
         if (_EncodedKeyCache.TryGetValue(key, out var encoded))
@@ -515,26 +530,37 @@ internal sealed class RedisDistributedLockStorage(
         // for absolute cluster safety across any sharding topology.
         // StackExchange.Redis automatically pipelines these concurrent requests
         // while correctly routing them to the appropriate nodes based on hash slots.
-        var tasks = new List<(RedisKey Key, Task<RedisValue> ValueTask)>(batch.Count);
+        List<(string LogicalKey, Task<RedisValue> ValueTask)>? tasks = null;
 
         foreach (var key in batch)
         {
-            tasks.Add((key, Db.StringGetAsync(key)));
+            var logicalKey = _TryGetLogicalKey(key);
+            if (logicalKey?.StartsWith(prefix, StringComparison.Ordinal) != true)
+            {
+                continue;
+            }
+
+            tasks ??= [with(batch.Count)];
+            tasks.Add((logicalKey, Db.StringGetAsync(key)));
         }
 
-        var allTasks = new List<Task>(batch.Count);
-        foreach (var tuple in tasks)
+        if (tasks is null)
         {
-            allTasks.Add(tuple.ValueTask);
+            return;
+        }
+
+        var allTasks = new Task[tasks.Count];
+        for (var i = 0; i < tasks.Count; i++)
+        {
+            allTasks[i] = tasks[i].ValueTask;
         }
 
         await Task.WhenAll(allTasks).ConfigureAwait(false);
 
-        foreach (var (key, valueTask) in tasks)
+        foreach (var (logicalKey, valueTask) in tasks)
         {
             var value = await valueTask.ConfigureAwait(false);
-            var logicalKey = _TryGetLogicalKey(key);
-            if (value.HasValue && logicalKey?.StartsWith(prefix, StringComparison.Ordinal) == true)
+            if (value.HasValue)
             {
                 result[logicalKey] = value.ToString();
             }
@@ -550,28 +576,38 @@ internal sealed class RedisDistributedLockStorage(
         // NOTE: We avoid IDatabase.CreateBatch() because IBatch is bound to a single node.
         // Using individual tasks allows the multiplexer to handle routing naturally
         // while still benefiting from network-level pipelining.
-        var tasks = new List<(RedisKey Key, Task<RedisValue> ValueTask, Task<TimeSpan?> TtlTask)>(batch.Count);
+        List<(string LogicalKey, Task<RedisValue> ValueTask, Task<TimeSpan?> TtlTask)>? tasks = null;
 
         foreach (var key in batch)
         {
-            tasks.Add((key, Db.StringGetAsync(key), Db.KeyTimeToLiveAsync(key)));
+            var logicalKey = _TryGetLogicalKey(key);
+            if (logicalKey?.StartsWith(prefix, StringComparison.Ordinal) != true)
+            {
+                continue;
+            }
+
+            tasks ??= [with(batch.Count)];
+            tasks.Add((logicalKey, Db.StringGetAsync(key), Db.KeyTimeToLiveAsync(key)));
         }
 
-        var allTasks = new List<Task>(batch.Count * 2);
-        foreach (var tuple in tasks)
+        if (tasks is null)
         {
-            allTasks.Add(tuple.ValueTask);
-            allTasks.Add(tuple.TtlTask);
+            return;
+        }
+
+        var allTasks = new Task[tasks.Count * 2];
+        for (var i = 0; i < tasks.Count; i++)
+        {
+            allTasks[i * 2] = tasks[i].ValueTask;
+            allTasks[(i * 2) + 1] = tasks[i].TtlTask;
         }
 
         await Task.WhenAll(allTasks).ConfigureAwait(false);
 
-        foreach (var (key, valueTask, ttlTask) in tasks)
+        foreach (var (logicalKey, valueTask, ttlTask) in tasks)
         {
             var value = await valueTask.ConfigureAwait(false);
-            var logicalKey = _TryGetLogicalKey(key);
-
-            if (value.HasValue && logicalKey?.StartsWith(prefix, StringComparison.Ordinal) == true)
+            if (value.HasValue)
             {
                 var ttl = await ttlTask.ConfigureAwait(false);
                 result[logicalKey] = (value.ToString(), ttl);

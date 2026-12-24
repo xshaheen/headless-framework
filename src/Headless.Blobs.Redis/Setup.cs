@@ -17,6 +17,29 @@ public static class SetupRedisBlob
 {
     extension(HeadlessBlobsSetupBuilder setup)
     {
+        /// <summary>
+        /// Uses Redis as the default (unkeyed) <see cref="IBlobStorage"/>, binding
+        /// <see cref="RedisBlobStorageOptions"/> from the <see cref="RedisBlobStorageOptions.SectionPath"/>
+        /// (<c>Headless:Blobs:Redis</c>) configuration section.
+        /// </summary>
+        /// <remarks>
+        /// Configuration binding cannot set <see cref="RedisBlobStorageOptions.ConnectionMultiplexer"/> (an interface
+        /// instance), so it comes from the registered <see cref="IConnectionMultiplexer"/>. Without one, options
+        /// validation fails at startup.
+        /// </remarks>
+        public HeadlessBlobsSetupBuilder UseRedis()
+        {
+            setup.RegisterDefaultProvider(services =>
+            {
+                services.Configure<RedisBlobStorageOptions, RedisBlobStorageOptionsValidator>(
+                    RedisBlobStorageOptions.SectionPath
+                );
+                _AddBlobsDefaultCore(services);
+            });
+
+            return setup;
+        }
+
         /// <summary>Uses Redis as the default (unkeyed) <see cref="IBlobStorage"/>.</summary>
         public HeadlessBlobsSetupBuilder UseRedis(Action<RedisBlobStorageOptions> setupAction)
         {
@@ -70,10 +93,13 @@ public static class SetupRedisBlob
         _AddBlobsCoreShared(services);
         services.AddOptions<RedisBlobStorageOptions>().PostConfigure<IServiceProvider>(_UseRegisteredMultiplexer);
 
+        var normalizer = new CrossOsNamingNormalizer();
+        services.AddSingleton(new BlobNamingNormalizerRegistration(normalizer));
+
         services.AddSingleton<IBlobStorage>(serviceProvider => new RedisBlobStorage(
             serviceProvider.GetRequiredService<IOptions<RedisBlobStorageOptions>>(),
             serviceProvider.GetRequiredService<IJsonSerializer>(),
-            new CrossOsNamingNormalizer(),
+            normalizer,
             serviceProvider.GetRequiredService<TimeProvider>()
         ));
 
@@ -84,7 +110,7 @@ public static class SetupRedisBlob
         {
             var options = serviceProvider.GetRequiredService<IOptions<RedisBlobStorageOptions>>().Value;
 
-            return new RedisBlobContainerManager(options.ConnectionMultiplexer, new CrossOsNamingNormalizer());
+            return new RedisBlobContainerManager(options.ConnectionMultiplexer, normalizer);
         });
 
         return services;
@@ -95,31 +121,29 @@ public static class SetupRedisBlob
         _AddBlobsCoreShared(services);
         services.AddOptions<RedisBlobStorageOptions>(name).PostConfigure<IServiceProvider>(_UseRegisteredMultiplexer);
 
-        services.AddKeyedSingleton<IBlobStorage>(
-            name,
-            (serviceProvider, _) =>
-                new RedisBlobStorage(
-                    Options.Create(
-                        serviceProvider.GetRequiredService<IOptionsMonitor<RedisBlobStorageOptions>>().Get(name)
-                    ),
-                    serviceProvider.GetRequiredService<IJsonSerializer>(),
-                    new CrossOsNamingNormalizer(),
-                    serviceProvider.GetRequiredService<TimeProvider>()
-                )
+        var normalizer = new CrossOsNamingNormalizer();
+        services.AddKeyedSingleton(name, new BlobNamingNormalizerRegistration(normalizer));
+
+        services.AddKeyedSingleton<IBlobStorage>(name, (serviceProvider, _) =>
+            new RedisBlobStorage(
+                Options.Create(
+                    serviceProvider.GetRequiredService<IOptionsMonitor<RedisBlobStorageOptions>>().Get(name)
+                ),
+                serviceProvider.GetRequiredService<IJsonSerializer>(),
+                normalizer,
+                serviceProvider.GetRequiredService<TimeProvider>()
+            )
         );
 
         // Keyed container-management capability for this named instance, sharing the same per-instance multiplexer
         // and normalizer as the keyed storage so the manager targets the same backing hashes. Separate registration
         // (resolve via DI), not a cast from the keyed storage.
-        services.AddKeyedSingleton<IBlobContainerManager>(
-            name,
-            (serviceProvider, _) =>
-            {
-                var options = serviceProvider.GetRequiredService<IOptionsMonitor<RedisBlobStorageOptions>>().Get(name);
+        services.AddKeyedSingleton<IBlobContainerManager>(name, (serviceProvider, _) =>
+        {
+            var options = serviceProvider.GetRequiredService<IOptionsMonitor<RedisBlobStorageOptions>>().Get(name);
 
-                return new RedisBlobContainerManager(options.ConnectionMultiplexer, new CrossOsNamingNormalizer());
-            }
-        );
+            return new RedisBlobContainerManager(options.ConnectionMultiplexer, normalizer);
+        });
 
         return services;
     }
@@ -150,6 +174,30 @@ public static class SetupRedisBlobNamed
 {
     extension(HeadlessBlobInstanceBuilder instance)
     {
+        /// <summary>
+        /// Uses Redis for this named instance, binding <see cref="RedisBlobStorageOptions"/> from the
+        /// <c>Headless:Blobs:Redis:{name}</c> configuration section. Named instances read only their own sub-section
+        /// and never inherit values from the default section.
+        /// </summary>
+        /// <remarks>
+        /// Configuration binding cannot set <see cref="RedisBlobStorageOptions.ConnectionMultiplexer"/> (an interface
+        /// instance), so it comes from the registered <see cref="IConnectionMultiplexer"/>. Without one, options
+        /// validation fails at startup.
+        /// </remarks>
+        public HeadlessBlobInstanceBuilder UseRedis()
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(RedisBlobStorageOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+            {
+                services.Configure<RedisBlobStorageOptions, RedisBlobStorageOptionsValidator>(sectionPath, name);
+                SetupRedisBlob.AddBlobsNamedCore(services, name);
+            });
+
+            return instance;
+        }
+
         /// <summary>Uses Redis for this named instance, resolvable as a keyed <see cref="IBlobStorage"/> or through <see cref="IBlobStorageProvider"/>.</summary>
         public HeadlessBlobInstanceBuilder UseRedis(Action<RedisBlobStorageOptions> setupAction)
         {

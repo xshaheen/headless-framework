@@ -85,11 +85,11 @@ public sealed class CronControlProviderTests : TestBase
                 )
         );
 
-        attempts.Count(x => x is not null).Should().Be(1);
-        attempts.Single(x => x is not null)!.ScheduleRevision.Should().Be(8);
-        attempts.Single(x => x is not null)!.IsPaused.Should().BeFalse();
-        attempts.Single(x => x is not null)!.FingerprintFailureCount.Should().Be(0);
-        attempts.Single(x => x is not null)!.FingerprintRetryAfterUtc.Should().BeNull();
+        var winner = attempts.Should().ContainSingle(x => x != null).Subject!;
+        winner.ScheduleRevision.Should().Be(8);
+        winner.IsPaused.Should().BeFalse();
+        winner.FingerprintFailureCount.Should().Be(0);
+        winner.FingerprintRetryAfterUtc.Should().BeNull();
         var occurrences = await provider.GetAllCronJobOccurrencesAsync(x => x.CronJobId == definition.Id, AbortToken);
         occurrences.Should().ContainSingle(x => x.ExecutionTime == executionTime && x.Status == JobStatus.Idle);
     }
@@ -144,19 +144,10 @@ public sealed class CronControlProviderTests : TestBase
             .ContainSingle(x => x.ExecutionTime == executionTime && x.Status == JobStatus.Queued);
     }
 
-    /// <summary>
-    /// On the attribute-driven path: a stored projection derived under the OLD expression must not survive a
-    /// code-defined expression change — a yearly→minutes edit would otherwise stay dormant until the stale
-    /// projection came due. Migrate resets the position to the uninitialized sentinel so the next wake re-derives
-    /// it by the creation rule under the new expression.
-    /// </summary>
     [Fact]
     public async Task should_reset_the_schedule_position_when_code_defined_expression_changes()
     {
         var provider = _Create();
-
-        // A seeded definition whose position was already initialized under a yearly expression: the projection
-        // points at next January.
         var seeded = _Definition(isPaused: false, revision: 0, expression: "0 0 3 1 1 *");
         seeded.Id = JobsSeedId.ForCronSeed(JobsSeedId.DefaultOwner, "seeded");
         seeded.Function = "seeded";
@@ -167,28 +158,13 @@ public sealed class CronControlProviderTests : TestBase
         seeded.FingerprintRetryAfterUtc = _Now.UtcDateTime.AddHours(1);
         await provider.InsertCronJobsAsync([seeded], AbortToken);
 
-        await provider.MigrateDefinedCronJobsAsync(
-            JobsSeedId.DefaultOwner,
-            [
-                CronSeedDefinition.ForCronFunction(
-                    JobsSeedId.DefaultOwner,
-                    "seeded",
-                    "0 */5 * * * *",
-                    MissedRunPolicy.Coalesce,
-                    JobsRecoveryDefaults.MissedRunGraceSeconds,
-                    CronOverlapPolicy.Allow
-                ),
-            ],
-            AbortToken
-        );
+        await _MigrateSeedAsync(provider, "0 */5 * * * *");
 
         var updated = (await provider.GetCronJobByIdAsync(seeded.Id, AbortToken))!;
         updated.Expression.Should().Be("0 */5 * * * *");
         updated.ScheduleRevision.Should().Be(1);
-        updated
-            .ReconciledThroughUtc.Should()
-            .Be(default, "the stale position must be re-derived under the new expression, not kept");
-        updated.NextDueUtc.Should().Be(default, "the projection was derived under the old expression");
+        updated.ReconciledThroughUtc.Should().Be(default);
+        updated.NextDueUtc.Should().Be(default);
         updated.FingerprintFailureCount.Should().Be(0);
         updated.FingerprintRetryAfterUtc.Should().BeNull();
     }
@@ -197,38 +173,12 @@ public sealed class CronControlProviderTests : TestBase
     public async Task should_retire_pending_seed_work_when_code_defined_expression_changes()
     {
         var provider = _Create();
-        await provider.MigrateDefinedCronJobsAsync(
-            JobsSeedId.DefaultOwner,
-            [
-                CronSeedDefinition.ForCronFunction(
-                    JobsSeedId.DefaultOwner,
-                    "seeded",
-                    "0 */5 * * * *",
-                    MissedRunPolicy.Coalesce,
-                    JobsRecoveryDefaults.MissedRunGraceSeconds,
-                    CronOverlapPolicy.Allow
-                ),
-            ],
-            AbortToken
-        );
+        await _MigrateSeedAsync(provider, "0 */5 * * * *");
         var definition = (await provider.GetAllCronJobExpressionsAsync(AbortToken)).Single();
         var pending = _Occurrence(definition.Id, JobStatus.Queued, _Owner, _Now.UtcDateTime.AddMinutes(5));
         await provider.InsertCronJobOccurrencesAsync([pending], AbortToken);
 
-        await provider.MigrateDefinedCronJobsAsync(
-            JobsSeedId.DefaultOwner,
-            [
-                CronSeedDefinition.ForCronFunction(
-                    JobsSeedId.DefaultOwner,
-                    "seeded",
-                    "0 */10 * * * *",
-                    MissedRunPolicy.Coalesce,
-                    JobsRecoveryDefaults.MissedRunGraceSeconds,
-                    CronOverlapPolicy.Allow
-                ),
-            ],
-            AbortToken
-        );
+        await _MigrateSeedAsync(provider, "0 */10 * * * *");
 
         var updated = (await provider.GetAllCronJobExpressionsAsync(AbortToken)).Single();
         updated.Expression.Should().Be("0 */10 * * * *");
@@ -357,6 +307,25 @@ public sealed class CronControlProviderTests : TestBase
         (await provider.GetCronJobsAsync(null, AbortToken)).Should().BeEquivalentTo(definitionsBefore);
         (await provider.GetAllCronJobOccurrencesAsync(null, AbortToken)).Should().BeEquivalentTo(occurrencesBefore);
     }
+
+    private static Task _MigrateSeedAsync(
+        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
+        string expression
+    ) =>
+        provider.MigrateDefinedCronJobsAsync(
+            JobsSeedId.DefaultOwner,
+            [
+                CronSeedDefinition.ForCronFunction(
+                    JobsSeedId.DefaultOwner,
+                    "seeded",
+                    expression,
+                    MissedRunPolicy.Coalesce,
+                    JobsRecoveryDefaults.MissedRunGraceSeconds,
+                    CronOverlapPolicy.Allow
+                ),
+            ],
+            AbortToken
+        );
 
     private static JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> _Create()
     {

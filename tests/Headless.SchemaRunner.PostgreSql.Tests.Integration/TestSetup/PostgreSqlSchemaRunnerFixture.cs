@@ -28,11 +28,11 @@ public sealed class PostgreSqlSchemaRunnerFixture
 {
     public ISchemaDialect Dialect => PostgreSqlSchemaDialect.Instance;
 
-    // Sequences 1, Idempotency 1, Coordination 1.
-    public int ExpectedStepCount => 3;
+    // Sequences 1, Idempotency 2, Coordination 2.
+    public int ExpectedStepCount => 5;
 
-    // sequences, idempotency_records, three coordination tables, and the history table.
-    public int ExpectedTableCount => 6;
+    // sequences, idempotency_records, idempotency_record_tags, three coordination tables, and the history table.
+    public int ExpectedTableCount => 7;
 
     public bool ForeignCreatorForcesRerun => true;
 
@@ -95,9 +95,7 @@ public sealed class PostgreSqlSchemaRunnerFixture
 
     public async Task<IForeignCreator> BeginForeignCreatorAsync(string schema, CancellationToken cancellationToken)
     {
-#pragma warning disable CA2000 // False positive: the returned ForeignCreator owns and disposes the connection.
         var connection = new NpgsqlConnection(PooledConnectionString);
-#pragma warning restore CA2000
         await connection.OpenAsync(cancellationToken);
 
         await using var pidCommand = new NpgsqlCommand("SELECT pg_backend_pid();", connection);

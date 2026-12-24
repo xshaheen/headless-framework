@@ -114,9 +114,7 @@ public sealed class HybridCacheSlidingTests : TestBase
 
         // Simulate L2 physical expiry while L1 stays fresh: drop the L2 copy. A subsequent read is a fresh
         // sliding L1 hit that must fall through to the (now-empty) L2 and still serve the L1 value.
-        (await l2.RemoveAsync(key, AbortToken))
-            .Should()
-            .BeTrue();
+        (await l2.RemoveAsync(key, AbortToken)).Should().BeTrue();
 
         var factoryCalls = 0;
 

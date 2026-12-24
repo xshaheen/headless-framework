@@ -130,7 +130,7 @@ internal static class RecordingTransportRecorder
 
         if (message.Body.Length > 0 && messageTypeName != null)
         {
-            var resolvedType = _ResolveType(messageTypeName);
+            var resolvedType = ResolveType(messageTypeName);
 
             if (resolvedType != null)
             {
@@ -159,47 +159,44 @@ internal static class RecordingTransportRecorder
         store.Record(recorded, MessageObservationType.Published);
     }
 
-    private static Type? _ResolveType(string typeName)
+    internal static Type? ResolveType(string typeName)
     {
-        return _TypeCache.GetOrAdd(
-            typeName,
-            static name =>
+        return _TypeCache.GetOrAdd(typeName, static name =>
+        {
+            var type = Type.GetType(name);
+            if (type != null)
             {
-                var type = Type.GetType(name);
-                if (type != null)
+                return type;
+            }
+
+            foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                if (assembly.IsDynamic)
                 {
-                    return type;
+                    continue;
                 }
 
-                foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+                try
                 {
-                    if (assembly.IsDynamic)
+                    foreach (var candidate in assembly.GetExportedTypes())
                     {
-                        continue;
-                    }
-
-                    try
-                    {
-                        foreach (var candidate in assembly.GetExportedTypes())
+                        if (
+                            string.Equals(candidate.FullName, name, StringComparison.Ordinal)
+                            || string.Equals(candidate.Name, name, StringComparison.Ordinal)
+                        )
                         {
-                            if (
-                                string.Equals(candidate.FullName, name, StringComparison.Ordinal)
-                                || string.Equals(candidate.Name, name, StringComparison.Ordinal)
-                            )
-                            {
-                                return candidate;
-                            }
+                            return candidate;
                         }
                     }
-                    catch (ReflectionTypeLoadException)
-                    {
-                        // Some assemblies may fail to load types — skip them
-                    }
                 }
-
-                return null;
+                catch (ReflectionTypeLoadException)
+                {
+                    // Some assemblies may fail to load types — skip them
+                }
             }
-        );
+
+            return null;
+        });
     }
 
     private sealed class SuppressionScope : IDisposable

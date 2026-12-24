@@ -65,25 +65,53 @@ public sealed partial class JobsManagerCoordinatedRoutingTests
         {
             await sut
                 .Writer.Received(1)
-                .WriteTimeJobsAsync(
-                    Arg.Is<TimeJobEntity[]>(jobs => _IsWholeChain(jobs)),
+                .WriteWorkflowAsync(
+                    Arg.Is<JobWorkflowInstanceEntity>(instance => instance.Id == id),
+                    Arg.Is<TimeJobEntity>(root => _IsWholeChain(root)),
+                    Arg.Is<TimeJobEntity>(completion =>
+                        completion.WorkflowId == id && JobContract.IsWorkflowCompletionFunction(completion.Function)
+                    ),
+                    Arg.Any<IReadOnlyList<JobCompensationDescriptorEntity>>(),
+                    Arg.Any<TimeSpan?>(),
                     Arg.Any<TimeJobDueTimeSeeder?>(),
                     Arg.Any<IRelationalUnitOfWorkResource>(),
                     Arg.Any<CancellationToken>()
                 );
             await sut
                 .Persistence.DidNotReceive()
-                .AddTimeJobsAsync(Arg.Any<TimeJobEntity[]>(), Arg.Any<CancellationToken>());
+                .AddWorkflowAsync(
+                    Arg.Any<JobWorkflowInstanceEntity>(),
+                    Arg.Any<TimeJobEntity>(),
+                    Arg.Any<TimeJobEntity>(),
+                    Arg.Any<IReadOnlyList<JobCompensationDescriptorEntity>>(),
+                    Arg.Any<TimeSpan?>(),
+                    Arg.Any<TimeJobDueTimeSeeder?>(),
+                    Arg.Any<CancellationToken>()
+                );
         }
         else
         {
             await sut
                 .Persistence.Received(1)
-                .AddTimeJobsAsync(Arg.Is<TimeJobEntity[]>(jobs => _IsWholeChain(jobs)), Arg.Any<CancellationToken>());
+                .AddWorkflowAsync(
+                    Arg.Is<JobWorkflowInstanceEntity>(instance => instance.Id == id),
+                    Arg.Is<TimeJobEntity>(root => _IsWholeChain(root)),
+                    Arg.Is<TimeJobEntity>(completion =>
+                        completion.WorkflowId == id && JobContract.IsWorkflowCompletionFunction(completion.Function)
+                    ),
+                    Arg.Any<IReadOnlyList<JobCompensationDescriptorEntity>>(),
+                    Arg.Any<TimeSpan?>(),
+                    Arg.Any<TimeJobDueTimeSeeder?>(),
+                    Arg.Any<CancellationToken>()
+                );
             await sut
                 .Writer.DidNotReceive()
-                .WriteTimeJobsAsync(
-                    Arg.Any<TimeJobEntity[]>(),
+                .WriteWorkflowAsync(
+                    Arg.Any<JobWorkflowInstanceEntity>(),
+                    Arg.Any<TimeJobEntity>(),
+                    Arg.Any<TimeJobEntity>(),
+                    Arg.Any<IReadOnlyList<JobCompensationDescriptorEntity>>(),
+                    Arg.Any<TimeSpan?>(),
                     Arg.Any<TimeJobDueTimeSeeder?>(),
                     Arg.Any<IRelationalUnitOfWorkResource>(),
                     Arg.Any<CancellationToken>()
@@ -91,15 +119,15 @@ public sealed partial class JobsManagerCoordinatedRoutingTests
         }
     }
 
-    // One root carrying both conditional children: the tree reaches storage in a single call, so its atomicity is
-    // that call's (the unit's transaction when enlisted, the provider's own transaction when autonomous).
-    private static bool _IsWholeChain(TimeJobEntity[] jobs) =>
-        jobs is [{ Children.Count: 2 } root] && root.Children.All(child => child.ParentId == root.Id);
+    // One root carrying both conditional children: the instance, tree, and completion row reach storage in a single
+    // call, so their atomicity is that call's (the unit's transaction when enlisted, the provider's when autonomous).
+    private static bool _IsWholeChain(TimeJobEntity root) =>
+        root.Children.Count == 2 && root.Children.All(child => child.ParentId == root.Id);
 
-    private static (IJobScheduler Facade, JobChain Chain) _ChainFacade(Sut sut)
+    private static (IJobScheduler Facade, JobWorkflow Chain) _ChainFacade(Sut sut)
     {
         var registry = _BuildRegistry();
-        var builder = JobChain.Start<RoutingJob>(DateTimeOffset.UtcNow.AddHours(1));
+        var builder = JobWorkflow.Start<RoutingJob>(_NodeNow.AddHours(1));
         builder.Root.Then<RoutingJob>();
         builder.Root.Catch<RoutingJob>();
         var facade = new JobScheduler<TimeJobEntity, CronJobEntity>(

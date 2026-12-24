@@ -184,7 +184,7 @@ public sealed class SettingsSnapshotChangeConsumerTests : TestBase
                 services.AddSingleton(settingManager);
                 services.AddSingleton(definitionManager);
                 services.ConfigureMessaging(static messaging =>
-                    messaging.Message<SettingChangedMessage>(SettingChangedMessage.MessageName, "1")
+                    messaging.Message<SettingChangedMessage>(SettingChangedMessage.MessageName, MessageLanes.Bus, "1")
                 );
 
                 if (registerSnapshot)
@@ -224,7 +224,7 @@ public sealed class SettingsSnapshotChangeConsumerTests : TestBase
             MessageId = Guid.NewGuid().ToString(),
             CorrelationId = null,
             Headers = new MessageHeader(new Dictionary<string, string?>(StringComparer.Ordinal)),
-            Timestamp = DateTimeOffset.UtcNow,
+            Timestamp = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
             MessageName = SettingChangedMessage.MessageName,
         };
     }

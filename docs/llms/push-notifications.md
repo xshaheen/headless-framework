@@ -1,11 +1,11 @@
 ---
 domain: Push Notifications
-packages: PushNotifications.Abstractions, PushNotifications, PushNotifications.Dev, PushNotifications.Firebase, PushNotifications.Apns
+packages: PushNotifications.Abstractions, PushNotifications, PushNotifications.Dev, PushNotifications.Firebase, PushNotifications.Apns, PushNotifications.WebPush
 ---
 
 # Push Notifications
 
-> One `IPushNotificationService` over Firebase Cloud Messaging and Apple Push Notification service (APNs), plus a no-op provider for development, with an optional default service and any number of named services.
+> One `IPushNotificationService` over Firebase Cloud Messaging, Apple Push Notification service (APNs), and standard Web Push (VAPID), plus a dev provider, with an optional default service and any number of named services.
 
 ## Orientation
 
@@ -15,14 +15,15 @@ Install one provider package. Each brings `Headless.PushNotifications` (registra
 | --- | --- | --- | --- |
 | Firebase Cloud Messaging | `Headless.PushNotifications.Firebase` | `UseFirebase` | Android, Web, and iOS through Firebase's APNs bridge |
 | APNs, direct | `Headless.PushNotifications.Apns` | `UseApns` | iOS without a Firebase project, and APNs-only pushes: VoIP, Live Activities, widgets, and more |
+| Web Push (VAPID) | `Headless.PushNotifications.WebPush` | `UseWebPush` | Browser push subscriptions (`PushSubscription.toJSON()`) over RFC 8030 / RFC 8291 / RFC 8292 without a Firebase project |
 | Development | `Headless.PushNotifications.Dev` | `UseDevelopment` captures to an in-memory inbox; `UseNoop` discards | Development, tests, and CI |
 
 ```csharp
 // Firebase as the default, APNs direct for iOS as a named service:
 builder.Services.AddHeadlessPushNotifications(setup =>
 {
-    setup.UseFirebase(builder.Configuration.GetSection("Firebase"));
-    setup.AddNamed("ios", i => i.UseApns(builder.Configuration.GetSection("Apns")));
+    setup.UseFirebase(); // binds Headless:PushNotifications:Firebase
+    setup.AddNamed("ios", i => i.UseApns()); // binds Headless:PushNotifications:Apns:ios
 });
 ```
 
@@ -44,7 +45,8 @@ Each resolves wherever its provider's `IPushNotificationService` resolves.
 - Never call the Firebase Admin SDK (`FirebaseAdmin`, `FirebaseMessaging`) directly. Route every send through these interfaces.
 - Use `UseDevelopment()` (captures, validates like the real providers) or `UseNoop()` (discards, validates nothing) in development and tests, switched on `builder.Environment.IsDevelopment()`, so no real notification goes out. Read captured notifications through `IPushNotificationCaptureStore`.
 - Never rely on a data-only message arriving. It is a background push, and iOS throttles and may drop background pushes.
-- Load `FirebaseOptions.Json`, `ApnsOptions.PrivateKey`, `Certificate`, and `CertificatePassword` from a secret store or an environment variable, never from committed configuration. `ToString()` redacts them and they are excluded from JSON serialization, but do not log them.
+- Load `FirebaseOptions.Json`, `ApnsOptions.PrivateKey`, `Certificate`, `CertificatePassword`, and `WebPushOptions.PrivateKey` from a secret store or an environment variable, never from committed configuration. `ToString()` redacts them and they are excluded from JSON serialization, but do not log them.
+- Never log a Web Push subscription JSON, endpoint URL, `p256dh`, or `auth` secret. A push endpoint is a capability URL.
 - Retry a failure from `IsRetryable` and `RetryAfter` on `FcmSendResult` or `ApnsSendResult`, not from the error text. A Firebase failure that needs a later retry, and every APNs 5xx, belong in your own queue or job.
 - Never retry an APNs HTTP 429 `TooManyRequests` at once. It throttles that one device token.
 - Point each APNs instance at the environment its tokens came from. `BadDeviceToken` stays a `Failure`, not `Unregistered`, unless you set `TreatBadDeviceTokenAsUnregistered`, because a wrong `Environment` would otherwise discard every valid token.
@@ -57,11 +59,13 @@ Each resolves wherever its provider's `IPushNotificationService` resolves.
 ```csharp
 builder.Services.AddHeadlessPushNotifications(setup =>
 {
-    setup.UseFirebase(builder.Configuration.GetSection("Push:Primary"));                         // default, optional
-    setup.AddNamed("driver-app", i => i.UseFirebase(builder.Configuration.GetSection("Push:Driver"))); // keyed "driver-app"
-    setup.AddNamed("test-sink", i => i.UseNoop());                                                // keyed "test-sink"
+    setup.UseFirebase();                                   // default, optional; binds Headless:PushNotifications:Firebase
+    setup.AddNamed("driver-app", i => i.UseFirebase());    // keyed "driver-app"; binds Headless:PushNotifications:Firebase:driver-app
+    setup.AddNamed("test-sink", i => i.UseNoop());         // keyed "test-sink"
 });
 ```
+
+Every push notification provider package ships a generated `ConfigurationSchema.json` for `appsettings.json` completion and typo checking under `Headless:PushNotifications:{Provider}` (`*Options.SectionPath`), with strict validation for named `Headless:PushNotifications:{Provider}:{name}` sub-sections; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion). Parameterless `Use*()` overloads bind those canonical sections on both default and named builders (named instances read only their own sub-section and never inherit default values), while `IConfiguration`, delegate, and pre-built options overloads remain available for custom sections or code configuration.
 
 - **Names.** Each name must be non-whitespace and unique (ordinal) within the call, and each named service must choose exactly one provider. A violation throws `ArgumentException` or `InvalidOperationException`, and the service collection is left unchanged.
 - **Resolution.** A named service resolves as keyed `IPushNotificationService`, or through `IPushNotificationServiceProvider`: `GetService(name)` throws `InvalidOperationException` when the name is not registered, and `GetServiceOrNull(name)` returns `null`. Both throw `ArgumentException` for a null or whitespace name. To check a name that came from outside, test `RegisteredNames` (`IReadOnlySet<string>`, named services only) instead of probing.
@@ -92,32 +96,35 @@ await pushService.SendToDeviceAsync(
 
 Every field is an optional `init` property, and `null` means "not set".
 
-| Field | APNs provider | Firebase: Android | Firebase: APNs bridge |
-| --- | --- | --- | --- |
-| `Badge` (`int?`, not negative) | `aps.badge`; `0` clears the badge | Notification count; `0` is not sent, because Android cannot clear a badge | `aps.badge` |
-| `Sound` (`string?`, a bundled sound name or `default`) | `aps.sound` | Notification sound | `aps.sound` |
-| `Priority` (`PushNotificationPriority?`: `High`, `Normal`) | `High` sends `apns-priority: 10`, `Normal` sends `5`. `null` uses `ApnsOptions.Priority` | `High` or `Normal`. `null` sends high | `High` sends `10`, `Normal` sends `5`. `null` sends no header |
-| `TimeToLive` (`TimeSpan?`, 0 to 28 days) | `apns-expiration` = now + TTL in epoch seconds. `TimeSpan.Zero` sends `0`: one attempt, no storage | Message TTL | `apns-expiration`, computed the same way |
-| `CollapseKey` (`string?`, at most 64 UTF-8 bytes) | `apns-collapse-id` | Collapse key | `apns-collapse-id` |
+| Field | APNs provider | Firebase: Android | Firebase: APNs bridge | Web Push provider |
+| --- | --- | --- | --- | --- |
+| `Badge` (`int?`, not negative) | `aps.badge`; `0` clears the badge | Notification count; `0` is not sent, because Android cannot clear a badge | `aps.badge` | `"badge"` in the encrypted JSON payload |
+| `Sound` (`string?`, a bundled sound name or `default`) | `aps.sound` | Notification sound | `aps.sound` | `"sound"` in the encrypted JSON payload |
+| `Priority` (`PushNotificationPriority?`: `High`, `Normal`) | `High` sends `apns-priority: 10`, `Normal` sends `5`. `null` uses `ApnsOptions.Priority` | `High` or `Normal`. `null` sends high | `High` sends `10`, `Normal` sends `5`. `null` sends no header | `Urgency` header: `High` sends `high`, `Normal` sends `normal`, `null` uses `WebPushOptions.DefaultUrgency` |
+| `TimeToLive` (`TimeSpan?`, 0 to 28 days) | `apns-expiration` = now + TTL in epoch seconds. `TimeSpan.Zero` sends `0`: one attempt, no storage | Message TTL | `apns-expiration`, computed the same way | `TTL` header in whole seconds; `null` uses `WebPushOptions.DefaultTimeToLive` |
+| `CollapseKey` (`string?`) | `apns-collapse-id` (at most 64 UTF-8 bytes) | Collapse key (at most 64 UTF-8 bytes) | `apns-collapse-id` (at most 64 UTF-8 bytes) | `Topic` header (1–32 URL-safe base64 characters per RFC 8030) |
 
-- `CollapseKey` makes a newer notification replace an older undelivered one with the same key. Both production providers throw `ArgumentException` for a key over 64 UTF-8 bytes, Apple's header limit.
-- A `null` `TimeToLive` sends no expiration, so the provider's storage policy applies. An APNs VoIP instance is the exception: it sends `apns-expiration: 0`, because Apple wants VoIP pushes delivered at once or not at all.
-- A `null` `Badge` sends no badge on either provider.
+- `CollapseKey` makes a newer notification replace an older undelivered one with the same key. APNs and Firebase throw `ArgumentException` for a key over 64 UTF-8 bytes; Web Push validates RFC 8030 `Topic` rules (1–32 URL-safe base64 characters).
+- A `null` `TimeToLive` sends no expiration on Firebase or APNs alert instances, so the provider's storage policy applies. An APNs VoIP instance sends `apns-expiration: 0`, because Apple wants VoIP pushes delivered at once or not at all. Web Push always sends a `TTL` header (required by RFC 8030) and falls back to `WebPushOptions.DefaultTimeToLive`.
+- A `null` `Badge` sends no badge on any provider.
 
 A data-only request maps as follows:
 
 - **APNs.** On an alert instance: a background push, `{"aps":{"content-available":1}}` plus `Data`, push type `background`, always priority 5, as Apple requires. On a VoIP instance: a VoIP push, `{"aps":{}}` plus `Data`, at the request's `Priority` or `ApnsOptions.Priority`.
 - **Firebase.** No notification block. Android priority follows `Priority` (high when `null`). The APNs bridge gets `aps.content-available: 1` and `apns-priority: 5`, whatever `Priority` says.
+- **Web Push.** An encrypted `{"data":{...}}` payload with no `title` or `body`. `Urgency` follows `Priority` or `WebPushOptions.DefaultUrgency`.
 
 ### Response Status Model
 
-Every send returns a `PushNotificationResponse` (`ClientIdentifier`, `Status`, `MessageId`, `FailureError`) in one of three states:
+Every send returns a `PushNotificationResponse` (`ClientIdentifier`, `Status`, `MessageId`, `FailureError`, `FailureKind`) in one of three states:
 
-| `Status` | `IsSucceeded()` | `IsFailed()` | `IsUnregistered()` | Meaning |
-| --- | --- | --- | --- | --- |
-| `Success` | `true` | `false` | `false` | Accepted by the provider. `MessageId` is set. |
-| `Failure` | `false` | `true` | `false` | Rejected or not delivered. `FailureError` is set. |
-| `Unregistered` | `false` | `false` | `true` | The token is no longer valid. Delete it. |
+| `Status` | `IsSucceeded()` | `IsFailed()` | `IsUnregistered()` | `FailureKind` | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| `Success` | `true` | `false` | `false` | `None` | Accepted by the provider. `MessageId` is set. |
+| `Failure` | `false` | `true` | `false` | `Transient`, `RateLimited`, `InvalidToken`, `AuthFailure`, `Configuration`, `InvalidPayload`, or `Unknown` | Rejected or not delivered. `FailureError` is set. |
+| `Unregistered` | `false` | `false` | `true` | `InvalidToken` | The token is no longer valid. Delete it. |
+
+`PushFailureKind` classifies failures across Firebase, APNs, Web Push, and Dev so callers and dispatch layers (such as `Headless.Notifications`) can distinguish safe retries (`Transient`, `RateLimited`) from permanent rejections (`InvalidToken`, `AuthFailure`, `Configuration`, `InvalidPayload`) and ambiguous outcomes (`Unknown`). Use `PushFailureKinds.FromException(exception)` in `Headless.PushNotifications` to classify pre-send transport and resilience exceptions consistently in custom providers.
 
 Firebase reports `Unregistered` for an FCM `Unregistered` error. APNs reports it for HTTP 410, and for `BadDeviceToken` when you opt in. `if (!response.IsSucceeded())` treats an unregistered token as a failure. In a `BatchPushNotificationResponse`, `FailureCount` counts every response that did not succeed, unregistered tokens included.
 
@@ -127,16 +134,17 @@ Firebase reports `Unregistered` for an FCM `Unregistered` error. APNs reports it
 
 - **Firebase** sends any number of tokens in batches of at most 500, the FCM limit. Batches run one after another, and each batch's messages go out at once, so one multicast can have up to 500 requests in flight. Split the token list yourself to bound concurrency more tightly. A batch that fails as a whole after all retries is a `Failure` for every token in it.
 - **APNs** has no batch endpoint. It sends one request per token, with at most `ApnsOptions.MaxConcurrency` (default 100) in flight. It validates every token before the first send, so one blank token cannot cause a partial delivery.
+- **Web Push** has no batch endpoint. It sends one encrypted request per subscription, with at most `WebPushOptions.MaxConcurrency` (default 100) in flight, and parses and validates every subscription before the first send so one invalid or non-`https` subscription cannot cause a partial delivery.
 
 ## Choosing a Provider
 
-| | Firebase | APNs | Dev (`UseDevelopment`, `UseNoop`) |
-| --- | --- | --- | --- |
-| **Use when** | Production apps on Android, iOS (through the APNs bridge), or Web | Production iOS apps that should not depend on a Firebase project, or need VoIP, Live Activity, or other APNs-only pushes | Local development, tests, CI |
-| **Avoid when** | Local development (real credentials, real sends) | Android or Web clients; local development | Any production environment |
-| **Credentials** | Firebase service account JSON (`FirebaseOptions.Json`) | A `.p8` signing key with key id and team id, or a `.p12` provider certificate; plus the bundle id | None |
-| **Retry** | The SDK retries 503 and network errors; the provider adds `Internal` and `QuotaExceeded` retries with Google's delays | At most 2 retries of connection failures before a request is sent; a 5xx is a `Failure` for you to retry after about 15 minutes | None |
-| **Trade-off** | Needs a Firebase project and a service account | iOS only; one request per token; key rotation needs a restart | `UseDevelopment` validates and captures; `UseNoop` always succeeds |
+| | Firebase | APNs | Web Push | Dev (`UseDevelopment`, `UseNoop`) |
+| --- | --- | --- | --- | --- |
+| **Use when** | Production apps on Android, iOS (through the APNs bridge), or Web | Production iOS apps that should not depend on a Firebase project, or need VoIP, Live Activity, or other APNs-only pushes | Browser apps with standard `PushSubscription` endpoints that do not use Firebase | Local development, tests, CI |
+| **Avoid when** | Local development (real credentials, real sends) | Android or Web clients; local development | Native mobile apps without a browser service worker; local development | Any production environment |
+| **Credentials** | Firebase service account JSON (`FirebaseOptions.Json`) | A `.p8` signing key with key id and team id, or a `.p12` provider certificate; plus the bundle id | A P-256 VAPID key pair (`PublicKey`, `PrivateKey`) and `Subject` (`mailto:` or `https:`) | None |
+| **Retry** | The SDK retries 503 and network errors; the provider adds `Internal` and `QuotaExceeded` retries with Google's delays | At most 2 retries of connection failures before a request is sent; a 5xx is a `Failure` for you to retry after about 15 minutes | Up to 2 retries with exponential backoff and jitter on HTTP 429, 5xx, transport errors, and attempt timeouts (`Retry-After` honored) | None |
+| **Trade-off** | Needs a Firebase project and a service account | iOS only; one request per token; key rotation needs a restart | Browsers only; one encrypted request per subscription | `UseDevelopment` validates and captures; `UseNoop` always succeeds |
 
 ---
 
@@ -251,11 +259,11 @@ if (builder.Environment.IsDevelopment())
 }
 else
 {
-    builder.Services.AddHeadlessPushNotifications(setup => setup.UseFirebase(builder.Configuration.GetSection("Firebase")));
+    builder.Services.AddHeadlessPushNotifications(setup => setup.UseFirebase());
 }
 ```
 
-`UseDevelopment` has the usual overloads: `()`, `(IConfiguration)`, `(Action<DevPushNotificationOptions>)`, and `(Action<DevPushNotificationOptions, IServiceProvider>)`. Each one is on the setup builder and on a named instance.
+`UseDevelopment` has the usual overloads: `()`, `(IConfiguration)`, `(Action<DevPushNotificationOptions>)`, and `(Action<DevPushNotificationOptions, IServiceProvider>)`. Each one is on the setup builder and on a named instance. Parameterless `UseDevelopment()` binds `Headless:PushNotifications:Dev` (`DevPushNotificationOptions.SectionPath`) for the default service and `Headless:PushNotifications:Dev:{name}` for named services (without inheriting default values) when `IConfiguration` is registered, and uses defaults otherwise. `Headless.PushNotifications.Dev` ships a generated `ConfigurationSchema.json` under `Headless:PushNotifications:Dev`.
 
 **Verify:** resolve `IPushNotificationCaptureStore`, call `SendToDeviceAsync`, and assert that it returns `IsSucceeded()` and `store.Query(new())` returns the notification. With `UseNoop`, `SendToDeviceAsync` returns `IsSucceeded()` with a GUID `MessageId`.
 
@@ -301,7 +309,7 @@ builder.Services.AddHeadlessPushNotifications(setup =>
     }
     else
     {
-        setup.UseFirebase(builder.Configuration.GetSection("Firebase"));
+        setup.UseFirebase();
     }
 });
 
@@ -332,7 +340,7 @@ The store is shared by every test that uses the same host, so run such tests in 
 - A multicast with no identifiers throws `ArgumentException`, as Firebase does, and is not captured.
 - Every identifier returns `Success` with the capture id as `MessageId`. A payload estimated over 4096 bytes still succeeds and sets `ExceedsPayloadLimit`, because the estimate is not a provider's own serialization. Treat the flag as a warning that a real provider may reject the notification.
 - Topic sends are not part of `IPushNotificationService`, so nothing captures them.
-- The store lives in memory for the life of the process. A restart empties it. Nothing gates it on the environment, so register `UseDevelopment` only in development.
+- The store lives in memory for the life of the process. A restart empties it. A `Production` host that registers `UseDevelopment` fails to start on the `PushNotifications.Dev` [production guard](utilities.md#production-guard) rule, so register it only in development.
 - `UseNoop()` makes no network call, never validates input, never throws, captures nothing, and always returns `Success` with a new GUID as the message id.
 
 ---
@@ -348,31 +356,35 @@ dotnet add package Headless.PushNotifications.Firebase
 ```
 
 ```csharp
-// Bind from configuration, so the options validator runs at startup.
-builder.Services.AddHeadlessPushNotifications(setup => setup.UseFirebase(builder.Configuration.GetSection("Firebase")));
+// Bind from Headless:PushNotifications:Firebase so the options validator runs at startup:
+builder.Services.AddHeadlessPushNotifications(setup => setup.UseFirebase());
 
-// One Firebase project per app:
+// One Firebase project per app (Headless:PushNotifications:Firebase and Headless:PushNotifications:Firebase:driver-app):
 builder.Services.AddHeadlessPushNotifications(setup =>
 {
-    setup.UseFirebase(builder.Configuration.GetSection("Firebase:Primary"));
-    setup.AddNamed("driver-app", i => i.UseFirebase(builder.Configuration.GetSection("Firebase:Driver")));
+    setup.UseFirebase();
+    setup.AddNamed("driver-app", i => i.UseFirebase());
 });
 ```
 
-`UseFirebase` also takes an `Action<FirebaseOptions>`, an `Action<FirebaseOptions, IServiceProvider>`, or a `FirebaseOptions` instance.
+`UseFirebase` has a parameterless overload that binds `Headless:PushNotifications:Firebase` (`FirebaseOptions.SectionPath`) for default services and `Headless:PushNotifications:Firebase:{name}` for named services (without inheriting default values), plus `IConfiguration`, `Action<FirebaseOptions>`, `Action<FirebaseOptions, IServiceProvider>`, and `FirebaseOptions` overloads. `Headless.PushNotifications.Firebase` ships a generated `ConfigurationSchema.json` under `Headless:PushNotifications:Firebase`.
 
-**Verify:** the host fails to start with `OptionsValidationException` when `Json` is missing. The Firebase app is created on the first send, so a malformed or wrong service-account JSON is not caught at startup: it makes every send a `Failure` with `FcmFailureKind.Authentication`. Send an `FcmMessage` with `DryRun = true` after deploy and assert `result.Response.IsSucceeded()`.
+**Verify:** the host fails to start with `OptionsValidationException` naming `Headless:PushNotifications:Firebase:Json` (or `Headless:PushNotifications:Firebase:{name}:Json` for a named service) when `Json` is missing. The Firebase app is created on the first send, so a malformed or wrong service-account JSON is not caught at startup: it makes every send a `Failure` with `FcmFailureKind.Authentication`. Send an `FcmMessage` with `DryRun = true` after deploy and assert `result.Response.IsSucceeded()`.
 
 ### Configuration
 
 ```json
 {
-  "Firebase": {
-    "Json": "{ ...service account JSON... }",
-    "TreatSenderIdMismatchAsUnregistered": false,
-    "Retry": {
-      "MaxAttempts": 2,
-      "MaxDelay": "00:05:00"
+  "Headless": {
+    "PushNotifications": {
+      "Firebase": {
+        "Json": "{ ...service account JSON... }",
+        "TreatSenderIdMismatchAsUnregistered": false,
+        "Retry": {
+          "MaxAttempts": 2,
+          "MaxDelay": "00:05:00"
+        }
+      }
     }
   }
 }
@@ -542,39 +554,33 @@ dotnet add package Headless.PushNotifications.Apns
 ```
 
 ```csharp
-// Bind from configuration so the options validator runs at startup.
-// Supply the key from a secret store, such as the Apns__PrivateKey environment variable.
-builder.Services.AddHeadlessPushNotifications(setup => setup.UseApns(builder.Configuration.GetSection("Apns")));
-
-// A VoIP service beside the alert service, sharing one key and so one provider token:
+// Bind from Headless:PushNotifications:Apns so the options validator runs at startup.
+// Supply the key from a secret store, such as the Headless__PushNotifications__Apns__PrivateKey environment variable.
 builder.Services.AddHeadlessPushNotifications(setup =>
 {
-    setup.UseApns(builder.Configuration.GetSection("Apns"));
-    setup.AddNamed(
-        "voip",
-        i => i.UseApns(options =>
-        {
-            builder.Configuration.GetSection("Apns").Bind(options);
-            options.PushType = ApnsPushType.Voip;
-        })
-    );
+    setup.UseApns(); // binds Headless:PushNotifications:Apns
+    setup.AddNamed("voip", i => i.UseApns()); // binds Headless:PushNotifications:Apns:voip
 });
 ```
 
-`UseApns` takes an `IConfiguration` section, an `Action<ApnsOptions>`, an `Action<ApnsOptions, IServiceProvider>`, or an `ApnsOptions` instance. Each also takes an optional `configureClient` (`Action<HttpClient>`, run after the environment's `BaseAddress` is set, so it can replace it) and an optional `configureResilience` (`Action<HttpStandardResilienceOptions>`).
+`UseApns` has a parameterless overload that binds `Headless:PushNotifications:Apns` (`ApnsOptions.SectionPath`) for default services and `Headless:PushNotifications:Apns:{name}` for named services (without inheriting default values), plus `IConfiguration`, `Action<ApnsOptions>`, `Action<ApnsOptions, IServiceProvider>`, and `ApnsOptions` overloads. Each parameterized overload also takes an optional `configureClient` (`Action<HttpClient>`, run after the environment's `BaseAddress` is set, so it can replace it) and an optional `configureResilience` (`Action<HttpStandardResilienceOptions>`). `Headless.PushNotifications.Apns` ships a generated `ConfigurationSchema.json` under `Headless:PushNotifications:Apns`.
 
 ```json
 {
-  "Apns": {
-    "KeyId": "ABC123DEFG",
-    "TeamId": "DEF123GHIJ",
-    "PrivateKey": "<set from a secret store, not committed configuration>",
-    "BundleId": "com.example.app",
-    "Environment": "Production",
-    "PushType": "Alert",
-    "Priority": "Immediate",
-    "TreatBadDeviceTokenAsUnregistered": false,
-    "MaxConcurrency": 100
+  "Headless": {
+    "PushNotifications": {
+      "Apns": {
+        "KeyId": "ABC123DEFG",
+        "TeamId": "DEF123GHIJ",
+        "PrivateKey": "<set from a secret store, not committed configuration>",
+        "BundleId": "com.example.app",
+        "Environment": "Production",
+        "PushType": "Alert",
+        "Priority": "Immediate",
+        "TreatBadDeviceTokenAsUnregistered": false,
+        "MaxConcurrency": 100
+      }
+    }
   }
 }
 ```
@@ -981,3 +987,72 @@ public sealed class MatchBroadcaster(IApnsBroadcastChannelService channels, IApn
     public ValueTask CloseAsync(string channelId, CancellationToken ct) => channels.DeleteAsync(channelId, ct);
 }
 ```
+
+---
+
+## Headless.PushNotifications.WebPush
+
+Standard Web Push (RFC 8030, RFC 8291 `aes128gcm`, RFC 8292 VAPID) implementation of `IPushNotificationService` for browser push subscriptions.
+
+### Setup
+
+```bash
+dotnet add package Headless.PushNotifications.WebPush
+```
+
+```csharp
+builder.Services.AddHeadlessPushNotifications(setup =>
+{
+    setup.UseWebPush(); // binds Headless:PushNotifications:WebPush
+    // Or as a named instance alongside mobile push providers:
+    // setup.AddNamed("web", i => i.UseWebPush()); // binds Headless:PushNotifications:WebPush:web
+});
+```
+
+`UseWebPush` has a parameterless overload that binds `Headless:PushNotifications:WebPush` (`WebPushOptions.SectionPath`) for default services and `Headless:PushNotifications:WebPush:{name}` for named services (without inheriting default values), plus `IConfiguration`, `Action<WebPushOptions>`, `Action<WebPushOptions, IServiceProvider>`, and `WebPushOptions` overloads that accept optional `configureClient` and `configureResilience` delegates on both `HeadlessPushNotificationsSetupBuilder` and `HeadlessPushNotificationsInstanceBuilder`. `Headless.PushNotifications.WebPush` ships a generated `ConfigurationSchema.json` under `Headless:PushNotifications:WebPush`.
+
+```json
+{
+  "Headless": {
+    "PushNotifications": {
+      "WebPush": {
+        "Subject": "mailto:ops@example.com",
+        "PublicKey": "<base64url P-256 public key>",
+        "PrivateKey": "<set from a secret store, not committed configuration>",
+        "DefaultTimeToLive": "1.00:00:00",
+        "DefaultUrgency": "Normal"
+      }
+    }
+  }
+}
+```
+
+To provision a VAPID key pair once (never on every host start, because rotating the public key invalidates existing browser subscriptions):
+
+```csharp
+var keyPair = WebPushVapidKeyPair.Generate();
+// Store keyPair.PublicKey and keyPair.PrivateKey in configuration / secret storage.
+```
+
+**Verify:** invalid options (non-`mailto:`/`https:` `Subject`, malformed keys, or a `PrivateKey` that does not match `PublicKey`) fail host start with `OptionsValidationException` without echoing key text.
+
+### Configuration
+
+| Option | Required | Default | Rules |
+| --- | --- | --- | --- |
+| `Subject` | Yes | — | Valid `mailto:` or `https:` URI (`sub` claim in VAPID JWT) |
+| `PublicKey` | Yes | — | Base64url-encoded 65-byte uncompressed P-256 public key (`0x04 \|\| X \|\| Y`) |
+| `PrivateKey` | Yes | — | Base64url-encoded 32-byte P-256 private scalar matching `PublicKey` (`[JsonIgnore]`, redacted in `ToString()`) |
+| `DefaultTimeToLive` | No | 24 hours | `0` to 28 days; sent as the RFC 8030 `TTL` header when `PushNotificationRequest.TimeToLive` is `null` |
+| `DefaultUrgency` | No | `WebPushUrgency.Normal` | `VeryLow` (`very-low`), `Low` (`low`), `Normal` (`normal`), or `High` (`high`); used when `PushNotificationRequest.Priority` is `null` |
+| `TokenLifetime` | No | 12 hours | 1 minute to 24 hours (RFC 8292 caps VAPID token lifetimes at 24 hours) |
+| `MaxConcurrency` | No | 100 | 1–1000 concurrent sends during `SendMulticastAsync` |
+| `Proxy` | No | `null` | Optional `IWebProxy` applied to the primary `SocketsHttpHandler` |
+
+### Design and runtime behavior
+
+- **Client identifier.** Pass the JSON string returned by `PushSubscription.toJSON()` in the browser (`{"endpoint":"https://...","keys":{"p256dh":"<base64url>","auth":"<base64url>"}}`; extra fields such as `expirationTime` are ignored). Subscription `p256dh` and `auth` keys accept both base64url and standard base64 (`+`, `/`, optional `=` padding) while rejecting whitespace and invalid characters; `WebPushOptions.PublicKey` and `PrivateKey` require strict base64url. Malformed JSON, non-`https` endpoints, userinfo in endpoints, invalid `p256dh` keys, and invalid 16-byte `auth` secrets throw `ArgumentException` before any network call.
+- **Payload and headers.** `Title`, `Body`, `Badge`, `Sound`, and `Data` serialize to one camelCase UTF-8 JSON object (`title`, `body`, `badge`, `sound`, `data`) encrypted with RFC 8291 `aes128gcm` using a fresh ephemeral P-256 key and random 16-byte salt per send. Keep serialized payloads under ~3 KB for Firefox/Autopush compatibility and at or under 3,993 UTF-8 bytes to fit within RFC 8291's 4,096-byte minimum push-service body limit. Requests carry `Content-Type: application/octet-stream`, `Content-Encoding: aes128gcm`, `Authorization: vapid t=<jwt>, k=<publicKey>`, `TTL`, `Urgency`, and optional `Topic` (`CollapseKey`, validated against RFC 8030's 1–32 URL-safe base64 character rule).
+- **Browser push-service quirks.** Apple (`web.push.apple.com`) rejects `https://localhost` VAPID subjects with HTTP `403 BadJwtToken` (use a `mailto:` or public `https:` subject) and requires an `Urgency` header (always sent by this provider). WNS (Microsoft Edge) rejects `TTL: 0` with HTTP `400`; keep a positive `DefaultTimeToLive` (default 24 hours) and pass `TimeSpan.Zero` only when the target push service accepts unbuffered sends.
+- **Outcomes and retries.** HTTP `2xx` returns `Success`. HTTP `404` and `410` return `Unregistered` without retrying so you can delete the subscription. Transient faults (`429`, `5xx`, `HttpRequestException`, and attempt timeouts) are retried up to twice inside the provider with exponential backoff, jitter, and `Retry-After` handling, then reported as `Failure`. Because RFC 8030 has no request deduplication key, retrying an ambiguous transport fault can deliver a notification twice; override `configureResilience` to disable retries when your own queue owns retry semantics. The shared circuit breaker is disabled by default so one unhealthy push-service origin cannot trip unrelated healthy origins. Per-device outcomes never throw; only invalid input and caller cancellation throw.
+- **Safety and telemetry.** Default `HttpClient` loggers, HTTP redirects, cookies, system-proxy fallback, and `System.Net.Http` request activity/metric export are disabled on the Web Push handler, transport and cancellation exceptions are sanitized before Polly logs retry attempts, and neither logs nor `WebPushDiagnostics` traces/metrics (`Headless.PushNotifications.WebPush`) ever record an endpoint URL, host, path, or key.

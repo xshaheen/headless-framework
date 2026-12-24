@@ -15,8 +15,11 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Emails.Aws" />
+    <InternalsVisibleTo Include="Headless.Emails.Azure" />
     <InternalsVisibleTo Include="Headless.Emails.Dev" />
     <InternalsVisibleTo Include="Headless.Emails.Mailkit" />
+    <InternalsVisibleTo Include="Headless.Emails.Resend" />
     <InternalsVisibleTo Include="Headless.Emails.Providers.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Emails.Resend.Tests.Unit" />
   </ItemGroup>
 </Project>

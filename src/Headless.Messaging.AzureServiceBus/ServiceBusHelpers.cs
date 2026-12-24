@@ -28,15 +28,27 @@ internal static class ServiceBusHelpers
     }
 
     /// <summary>
-    /// Creates a <see cref="ServiceBusAdministrationClient"/> from the configured authentication
-    /// mode, mirroring the credential selection of <see cref="CreateClient"/>.
+    /// Creates a <see cref="ServiceBusAdministrationClient"/> from
+    /// <see cref="AzureServiceBusMessagingOptions.AdministrationConnectionString"/> when it is set, otherwise from the
+    /// authentication mode <see cref="CreateClient"/> uses.
     /// </summary>
     /// <param name="options">The messaging options carrying the authentication configuration.</param>
-    public static ServiceBusAdministrationClient CreateAdministrationClient(AzureServiceBusMessagingOptions options)
+    /// <param name="clientOptions">The administration client's options, or <see langword="null"/> for the SDK defaults.</param>
+    public static ServiceBusAdministrationClient CreateAdministrationClient(
+        AzureServiceBusMessagingOptions options,
+        ServiceBusAdministrationClientOptions? clientOptions = null
+    )
     {
+        clientOptions ??= new ServiceBusAdministrationClientOptions();
+
+        if (!string.IsNullOrWhiteSpace(options.AdministrationConnectionString))
+        {
+            return new ServiceBusAdministrationClient(options.AdministrationConnectionString, clientOptions);
+        }
+
         return options.TokenCredential is null
-            ? new ServiceBusAdministrationClient(options.ConnectionString)
-            : new ServiceBusAdministrationClient(options.Namespace, options.TokenCredential);
+            ? new ServiceBusAdministrationClient(options.ConnectionString, clientOptions)
+            : new ServiceBusAdministrationClient(options.Namespace, options.TokenCredential, clientOptions);
     }
 
     /// <summary>

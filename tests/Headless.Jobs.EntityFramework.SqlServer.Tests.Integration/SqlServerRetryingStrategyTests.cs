@@ -5,12 +5,12 @@ using Microsoft.EntityFrameworkCore;
 namespace Tests;
 
 /// <summary>
-/// The default fixture with the store's retrying execution strategy enabled. EF refuses a transaction begun outside a
-/// retrying strategy, so every Jobs store write that opens one must run inside it; rerunning the conformance suites on
-/// this fixture proves each write still behaves the same when it does.
+/// The default fixture with the store's retrying execution strategy enabled, for the suites that inject a transient
+/// fault and so replay under it. Every other suite runs once, on the default fixture, whose
+/// <see cref="StrategyOwnedTransactions" /> refuses what a retrying strategy would refuse.
 /// </summary>
 [UsedImplicitly]
-[CollectionDefinition(DisableParallelization = true)]
+[CollectionDefinition]
 public sealed class SqlServerRetryingStrategyFixture
     : SqlServerJobsCoordinationFixture,
         ICollectionFixture<SqlServerRetryingStrategyFixture>
@@ -19,37 +19,9 @@ public sealed class SqlServerRetryingStrategyFixture
 }
 
 [Collection<SqlServerRetryingStrategyFixture>]
-public sealed class SqlServerRetryingConformanceTests(SqlServerRetryingStrategyFixture fixture)
-    : SqlServerConformanceTestsBase<SqlServerRetryingStrategyFixture>(fixture);
-
-[Collection<SqlServerRetryingStrategyFixture>]
-public sealed class SqlServerRetryingClaimConformanceTests(SqlServerRetryingStrategyFixture fixture)
-    : SqlServerClaimConformanceTestsBase<SqlServerRetryingStrategyFixture>(fixture);
-
-[Collection<SqlServerRetryingStrategyFixture>]
-public sealed class SqlServerRetryingChainConformanceTests(SqlServerRetryingStrategyFixture fixture)
-    : SqlServerChainConformanceTestsBase<SqlServerRetryingStrategyFixture>(fixture);
-
-[Collection<SqlServerRetryingStrategyFixture>]
 public sealed class SqlServerRetryingClaimRetryConformanceTests(SqlServerRetryingStrategyFixture fixture)
     : SqlServerClaimRetryConformanceTestsBase<SqlServerRetryingStrategyFixture>(fixture);
 
-[Collection<SqlServerRetryingStrategyFixture>]
-public sealed class SqlServerRetryingDatabaseClockConformanceTests(SqlServerRetryingStrategyFixture fixture)
-    : SqlServerDatabaseClockConformanceTestsBase<SqlServerRetryingStrategyFixture>(fixture);
-
-[Collection<SqlServerRetryingStrategyFixture>]
-public sealed class SqlServerRetryingRecoveryTests(SqlServerRetryingStrategyFixture fixture)
-    : SqlServerRecoveryTestsBase<SqlServerRetryingStrategyFixture>(fixture);
-
-[Collection<SqlServerRetryingStrategyFixture>]
-public sealed class SqlServerRetryingRequeueTests(SqlServerRetryingStrategyFixture fixture)
-    : SqlServerRequeueTestsBase<SqlServerRetryingStrategyFixture>(fixture);
-
-[Collection<SqlServerRetryingStrategyFixture>]
-public sealed class SqlServerRetryingGenericCronClaimTests(SqlServerRetryingStrategyFixture fixture)
-    : SqlServerGenericCronClaimTestsBase<SqlServerRetryingStrategyFixture>(fixture);
-
-[Collection<SqlServerRetryingStrategyFixture>]
-public sealed class SqlServerRetryingSchedulePositionTests(SqlServerRetryingStrategyFixture fixture)
-    : SqlServerSchedulePositionTestsBase<SqlServerRetryingStrategyFixture>(fixture);
+[Collection<SqlServerJobsClaimsCollection>]
+public sealed class SqlServerStrategyOwnedTransactionTests(SqlServerJobsCoordinationFixture fixture)
+    : JobsStrategyOwnedTransactionTests<SqlServerJobsCoordinationFixture>(fixture);

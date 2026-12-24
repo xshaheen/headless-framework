@@ -16,10 +16,14 @@ using Testcontainers.RabbitMq;
 namespace Tests;
 
 /// <summary>
-/// Collection fixture providing a RabbitMQ container for integration tests.
+/// A virtual host of its own on the RabbitMQ broker the test run shares, and the collection of the consumer, publish,
+/// and payload suites. Every collection gets its own instance of this fixture, and so its own virtual host: exchanges,
+/// queues, and the operator commands here are all scoped to it, which lets the collections below run beside each
+/// other. The tests of one collection share its virtual host, so they run one at a time. No suite stops, restarts, or
+/// cuts the shared broker: a test that needs to do so starts a broker or a proxy of its own.
 /// </summary>
 [UsedImplicitly]
-[CollectionDefinition(DisableParallelization = true)]
+[CollectionDefinition]
 public sealed class RabbitMqFixture : HeadlessRabbitMqFixture, ICollectionFixture<RabbitMqFixture>
 {
     // A rabbitmqctl process occasionally stalls at startup and never reaches the node, and a container exec waits for
@@ -349,14 +353,12 @@ public sealed class RabbitMqFixture : HeadlessRabbitMqFixture, ICollectionFixtur
 
         _Apply(options, rabbitOptions.Value);
 
-#pragma warning disable CA2000 // Ownership transfers to the returned conformance session or the catch cleanup path.
         var pool = new ConnectionChannelPool(
             NullLogger<ConnectionChannelPool>.Instance,
             messagingOptions,
             rabbitOptions
         );
         var producer = new RabbitMqTransport(NullLogger<RabbitMqTransport>.Instance, pool, lane);
-#pragma warning restore CA2000
         IConsumerClient? consumer = null;
 
         try
@@ -367,7 +369,6 @@ public sealed class RabbitMqFixture : HeadlessRabbitMqFixture, ICollectionFixtur
                 cancellationToken
             );
 
-#pragma warning disable CA2000 // False positive: consumer transfers to the returned session or the catch disposes it.
             consumer = request is null
                 ? new RabbitMqConsumerClient(
                     group,
@@ -386,7 +387,6 @@ public sealed class RabbitMqFixture : HeadlessRabbitMqFixture, ICollectionFixtur
                     },
                     cancellationToken
                 );
-#pragma warning restore CA2000
             await consumer.SubscribeAsync([destination], cancellationToken);
 
             return new TransportConsumerConformanceSession(
@@ -510,3 +510,18 @@ public sealed class RabbitMqFixture : HeadlessRabbitMqFixture, ICollectionFixtur
 
 /// <summary>A queue as <c>rabbitmqctl list_queues</c> reports it.</summary>
 public sealed record RabbitMqBrokerQueue(string Name, bool Durable, bool Exclusive);
+
+/// <summary>The network-fault suite, on a virtual host of its own.</summary>
+[CollectionDefinition]
+public sealed class RabbitMqConformanceCollection : ICollectionFixture<RabbitMqFixture>;
+
+/// <summary>
+/// The consumer cancel-recovery suite, on a virtual host of its own: each of its scenarios waits out a transport-check
+/// interval, which no other suite needs to wait behind.
+/// </summary>
+[CollectionDefinition]
+public sealed class RabbitMqCancelRecoveryCollection : ICollectionFixture<RabbitMqFixture>;
+
+/// <summary>The topology, broker-fault, and request/reply suites, on a virtual host of their own.</summary>
+[CollectionDefinition]
+public sealed class RabbitMqTopologyCollection : ICollectionFixture<RabbitMqFixture>;

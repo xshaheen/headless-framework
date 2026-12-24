@@ -35,27 +35,23 @@ internal sealed class BaggageFilteringDistributedContextPropagator(
             return;
         }
 
-        Inner.Inject(
-            activity,
-            carrier,
-            (target, field, value) =>
+        Inner.Inject(activity, carrier, (target, field, value) =>
+        {
+            if (
+                !string.Equals(field, "baggage", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(field, "Correlation-Context", StringComparison.OrdinalIgnoreCase)
+            )
             {
-                if (
-                    !string.Equals(field, "baggage", StringComparison.OrdinalIgnoreCase)
-                    && !string.Equals(field, "Correlation-Context", StringComparison.OrdinalIgnoreCase)
-                )
-                {
-                    setter(target, field, value);
+                setter(target, field, value);
 
-                    return;
-                }
-
-                if (ClassifiedBaggageKeys.FilterHeader(value, classified) is { } filtered)
-                {
-                    setter(target, field, filtered);
-                }
+                return;
             }
-        );
+
+            if (ClassifiedBaggageKeys.FilterHeader(value, classified) is { } filtered)
+            {
+                setter(target, field, filtered);
+            }
+        });
     }
 
     public override void ExtractTraceIdAndState(

@@ -28,6 +28,8 @@ internal readonly record struct PrimitiveTypeInfo(
     SupportedOperationsAttributeData? SupportedOperations,
     string? SerializationFormat,
     StringLengthInfo? StringLengthValidation,
+    string? IdPrefix,
+    bool DeclaresValidate,
     bool ImplementsIParsable,
     bool ImplementsIAdditionOperators,
     bool ImplementsISubtractionOperators,
@@ -46,16 +48,24 @@ internal readonly record struct PrimitiveTypeInfo(
 /// and the diagnostics
 /// found while reading it. Diagnostics travel beside the model so reporting them never forces source to be re-emitted.
 /// </summary>
-internal sealed record PrimitiveParseResult(PrimitiveTypeInfo? Info, EquatableArray<DiagnosticInfo> Diagnostics);
-
-/// <summary>Info about a parent primitive type in the inheritance chain.</summary>
-[StructLayout(LayoutKind.Auto)]
-internal readonly record struct ParentPrimitiveInfo(
-    string Name,
-    string Namespace,
-    string FriendlyName,
-    bool IsValueType
+internal sealed record PrimitiveParseResult(
+    PrimitiveTypeInfo? Info,
+    EquatableArray<DiagnosticInfo> Diagnostics,
+    IdPrefixDeclaration? IdPrefix = null
 );
+
+/// <summary>
+/// A declared ID prefix and where it is declared, kept beside the model because comparing the prefixes of an assembly
+/// needs locations that must not force source to be re-emitted.
+/// </summary>
+internal sealed record IdPrefixDeclaration(string TypeName, string Prefix, LocationInfo? Location);
+
+/// <summary>
+/// Info about a parent primitive type in the inheritance chain. The name and namespace are escaped, so both can be
+/// written into source.
+/// </summary>
+[StructLayout(LayoutKind.Auto)]
+internal readonly record struct ParentPrimitiveInfo(string Name, string Namespace, bool IsValueType);
 
 /// <summary>String length validation info.</summary>
 [StructLayout(LayoutKind.Auto)]

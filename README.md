@@ -14,7 +14,7 @@
 
 [اللغة: العربية](README.ar.md)
 
-224 packages &bull; One setup grammar &bull; Swap any provider in one line
+268 packages &bull; One setup grammar &bull; Swap any provider in one line
 
 [Why Headless](#why-headless) &bull; [60-second start](#60-second-start) &bull; [One grammar, every domain](#one-grammar-every-domain) &bull; [What is in the box](#what-is-in-the-box) &bull; [Package catalog](#package-catalog)
 
@@ -44,13 +44,13 @@ builder.Services.AddHeadlessCaching(setup => setup.UseRedis(...)); // production
 
 Every service, repository, and handler that injects `ICache` is untouched by that edit. The same holds for `IBlobStorage` across S3, Azure, Cloudflare R2, the file system, Redis, and SFTP; for `IEmailSender` across SES, Azure Communication Services, and SMTP; and for messaging across seven transports.
 
-**You install three packages, not 224.** The catalog is large because the provider matrix is large. A service that needs caching installs `Headless.Caching.Abstractions`, `Headless.Caching`, and one provider. Domain and application libraries reference the abstraction package alone. `Headless.Caching.Abstractions` pulls in two packages with no third-party dependencies: `Headless.Checks` and `Headless.Primitives`.
+**You install three packages, not 268.** The catalog is large because the provider matrix is large. A service that needs caching installs `Headless.Caching.Abstractions`, `Headless.Caching`, and one provider. Domain and application libraries reference the abstraction package alone. `Headless.Caching.Abstractions` pulls in two packages with no third-party dependencies: `Headless.Checks` and `Headless.Primitives`.
 
-**Tests do not need Docker to be fast.** Caching, distributed locks, and messaging ship in-memory providers; email, SMS, and push notifications ship dev providers that send nothing; blob storage runs against the local file system. Unit tests exercise the real contract with no containers. When you want the real backend, `Headless.Testing.Testcontainers` supplies the fixtures. The repository itself runs 122 unit-test projects and 63 integration-test projects on that split.
+**Tests do not need Docker to be fast.** Caching, distributed locks, and messaging ship in-memory providers; email, SMS, and push notifications ship dev providers that send nothing; blob storage runs against the local file system. Unit tests exercise the real contract with no containers. When you want the real backend, `Headless.Testing.Testcontainers` supplies the fixtures. The repository itself runs 123 unit-test projects and 63 integration-test projects on that split.
 
 **The hard parts are already written.** Background jobs claim work atomically with `FOR UPDATE SKIP LOCKED` on PostgreSQL and `UPDLOCK, READPAST, ROWLOCK` on SQL Server. Messaging writes to a transactional outbox inside your EF Core save. Distributed locks use PostgreSQL advisory locks and SQL Server application locks rather than an improvised `SET NX`. Node membership reads liveness from the server clock, not the node's clock. Each of these is a place where a plausible-looking implementation loses messages or runs a job twice.
 
-**Dashboards come with it.** `Headless.Dashboard` serves feature modules under one base path, with one sign-in and live updates that reach every node. `Headless.Jobs.Dashboard` adds the Jobs module to it, for inspecting runs, failures grouped by cause, and cron schedules, and `Headless.Messaging.Dashboard` adds the Messaging module, for messages of every outbox, failures grouped by cause, and nodes found through Kubernetes or Consul. `Headless.Cluster.Dashboard` adds the Cluster module, for node liveness, metadata that differs across nodes, and the host's health checks with probes on demand.
+**Dashboards come with it.** `Headless.Dashboard` serves feature modules under one base path, with one sign-in and live updates that reach every node. `Headless.Jobs.Dashboard` adds the Jobs module to it, for inspecting runs, failures grouped by cause, and cron schedules, and `Headless.Messaging.Dashboard` adds the Messaging module, for messages of every outbox, failures grouped by cause, and nodes found through Kubernetes or Consul. `Headless.Cluster.Dashboard` adds the Cluster module, for node liveness, metadata that differs across nodes, and the host's health checks with probes on demand, and `Headless.Leases.Dashboard` adds the Leases module, for fenced leases in every state and the distributed locks held right now, read-only.
 
 **AI coding agents get first-class docs.** [`docs/llms/`](docs/llms/) is a per-domain documentation set written for agents to fetch on demand. See [using Headless with AI agents](#using-headless-with-ai-agents).
 
@@ -78,7 +78,7 @@ builder.AddHeadless();
 var app = builder.Build();
 
 // Applies the Headless middleware order: forwarded headers, compression,
-// status-code/problem-details handling, exceptions, HTTPS/HSTS, and no-cache defaults.
+// status-code/problem-details handling, exceptions, HTTPS/HSTS, no-cache defaults, and security headers.
 app.UseHeadless();
 
 // Maps Headless operational endpoints such as health, liveness, OpenAPI JSON,
@@ -156,25 +156,28 @@ services.AddHeadless<Feature>(setup => setup.Use<Provider>(options => { ... }));
 | Domain | Entry point | Providers you pick from |
 |--------|-------------|-------------------------|
 | Caching | `AddHeadlessCaching` | `UseInMemory`, `UseRedis`, `UseHybrid` (L1+L2, with `UseRedisBackplane`, `UseMessagingBackplane`, or `UseSingleInstanceBackplane`) |
-| Blob storage | `AddHeadlessBlobs` | `UseAws`, `UseAzure`, `UseCloudflareR2`, `UseFileSystem`, `UseRedis`, `UseSsh` |
-| Resumable uploads (TUS) | `AddHeadlessTus` | `UseAzure`, `UseS3`, `UseStore` (any other `ITusStore`) |
-| Email | `AddHeadlessEmails` | `UseAwsSes`, `UseAzure`, `UseMailkit`, `UseDevelopment`, `UseNoop` |
+| Blob storage | `AddHeadlessBlobs` | `UseS3`, `UseS3Compatible`, `UseAzure`, `UseCloudflareR2`, `UseFileSystem`, `UseRedis`, `UseSsh` (optional `AddS3BucketProvisioner` for S3 and R2) |
+| Resumable uploads (TUS) | `AddHeadlessTus` | `UseAzure`, `UseCloudflareR2`, `UseS3`, `UseFileSystem`, `UseStore` (any other `ITusStore`) |
+| Email | `AddHeadlessEmails` | `UseAwsSes`, `UseAzure`, `UseMailkit`, `UseResend`, `UseDevelopment`, `UseNoop` |
 | SMS | `AddHeadlessSms` | `UseTwilio`, `UseAwsSns`, `UseInfobip`, `UseCequens`, `UseConnekio`, `UseVictoryLink`, `UseVodafone`, `UseDevelopment` |
-| Push notifications | `AddHeadlessPushNotifications` | `UseFirebase`, `UseApns`, `UseDevelopment`, `UseNoop` |
-| Distributed locks | `AddHeadlessDistributedLocks` | `UseInMemory`, `UseRedis`, `UsePostgreSql`, `UseSqlServer` |
+| Push notifications | `AddHeadlessPushNotifications` | `UseFirebase`, `UseApns`, `UseWebPush`, `UseDevelopment`, `UseNoop` |
+| Notifications | `AddHeadlessNotifications` | `UsePostgreSql`, `UseSqlServer`, `UseInMemory` |
+| Distributed locks | `AddHeadlessDistributedLocks` | `UseInMemory`, `UseRedis`, `UsePostgreSql`, `UseSqlServer` (standalone `unit.TransactionLocks`: `AddHeadlessPostgreSqlTransactionLocks`, `AddHeadlessSqlServerTransactionLocks`) |
 | Node membership | `AddHeadlessCoordination` | `UseRedis`, `UsePostgreSql`, `UseSqlServer` |
 | Sequences | `AddHeadlessSequences` | `UsePostgreSql`, `UseSqlServer` |
 | Arabic search | `AddHeadlessSearch` | `UsePostgreSql` |
 | Fencing (durable leases) | `AddHeadlessFencing` | `UsePostgreSql`, `UseSqlServer`, `UseInMemory` |
 | Idempotency | `AddHeadlessIdempotency` | `UsePostgreSql`, `UseSqlServer`, `UseInMemory`, `UseCache` |
+| Tabular formats & workbooks | `AddHeadlessTabular` | Zero-DB CSV + `.xlsx` readers/writers, multi-sheet workbooks, templates |
+| Tabular import pipeline | `AddHeadlessTabularImports` | `UsePostgreSql`, `UseSqlServer`, `UseInMemory` (+ `UseJobsConfirm`, `UseOutboxConfirm`) |
 | Feature flags | `AddHeadlessFeatures` | `UseEntityFramework<TContext>`, `UsePostgreSql`, `UseSqlServer` |
-| Field encryption | `AddHeadlessEncryption` | Key store: `UsePostgreSql`, `UseSqlServer`. Key-encryption key: `UseLocalKey`, `UseAzureKeyVault` |
+| Field encryption | `AddHeadlessEncryption` | Key store: `UsePostgreSql`, `UseSqlServer`. Key-encryption key: `UseLocalKey`, `UseAzureKeyVault`, `UseAzureKeyVaultAesKey` |
 | Dynamic settings | `AddHeadlessSettings` | `UseEntityFramework<TContext>`, `UsePostgreSql`, `UseSqlServer` |
 | Permissions | `AddHeadlessPermissions` | `UseEntityFramework<TContext>`, `UsePostgreSql`, `UseSqlServer` |
 | Audit log | `AddHeadlessAuditLog` | `UsePostgreSqlEntityFramework<TContext>`, `UseSqlServerEntityFramework<TContext>`, `UseEntityFramework<TContext>`, `UsePostgreSql`, `UseSqlServer` |
 | CAPTCHA | `AddHeadlessCaptcha` | `UseReCaptchaV2`, `UseReCaptchaV3`, `UseTurnstile` |
-| Messaging | `AddHeadlessMessaging` | Transport: `UseRabbitMq`, `UseKafka`, `UseAws`, `UseAzureServiceBus`, `UseNats`, `UseRedis`, `UseInMemory`. Named transport: `AddTransport(name)` with `UseRabbitMq` or `UseInMemory`. Storage: `UsePostgreSql`, `UseSqlServer`, `UseInMemoryStorage` |
-| Background jobs | `AddHeadlessJobs` | EF Core persistence with PostgreSQL or SQL Server atomic claims |
+| Messaging | `AddHeadlessMessaging` | Transport: `UseRabbitMq`, `UseKafka`, `UseAws`, `UseAzureServiceBus`, `UseNats`, `UseRedis`, `UseInMemory`. Named transport: `AddTransport(name)` with `UseRabbitMq` or `UseInMemory`. Storage: `UsePostgreSql`, `UseSqlServer`, `UseInMemoryStorage`. Claim check: `UseClaimCheck` |
+| Background jobs | `AddHeadlessJobs` | `UsePostgreSql<TContext>`, `UseSqlServer<TContext>`, or `UseEntityFramework` with `UsePortableClaims(dialect)` |
 
 Two rules follow from that shape:
 
@@ -232,21 +235,21 @@ Pay particular attention to release notes covering configuration APIs, provider 
 Add this to the root `AGENTS.md` or `CLAUDE.md` that your coding agent loads:
 
 ```markdown
-## Headless Framework
+## Headless
 
-This project uses [Headless .NET Framework](https://github.com/xshaheen/headless-framework).
+This project uses [Headless](https://github.com/xshaheen/headless-framework).
 
-For any task touching a `Headless.*` package or `Headless.NET.Sdk*` SDK:
+For any task touching a `Headless.*` package, a `Headless.NET.Sdk*` SDK, or an `@xshaheen/headless-*` npm package:
 
 1. Resolve the exact package IDs and versions used by this project.
-2. Before planning, editing, or reviewing, read the [Headless agent-docs index](https://raw.githubusercontent.com/xshaheen/headless-framework/main/docs/llms/index.md).
-3. Use the index as a router: load every affected domain guide, resolve its links relative to the index URL, and follow its `Agent Rules`.
-4. Match the docs to the installed version by replacing `main` in their URLs with the corresponding Git tag. If no matching docs ref exists, inspect the installed package and report the mismatch.
+2. Before planning, editing, or reviewing, read the [Headless agent-docs index](https://raw.githubusercontent.com/xshaheen/headless-framework/main/docs/llms/index.md). It is the one index for every Headless repository.
+3. Use the index as a router: load every affected guide, resolve links relative to the file that contains them, and follow its agent rules.
+4. Match the docs to the installed version. For NuGet packages, replace `main` in the URL with that repository's Git tag; the framework and the SDK have separate versions. npm packages carry their own docs in `node_modules`. If no matching docs exist, inspect the installed package and report the mismatch.
 
 Package READMEs are discovery pages. Verify APIs against installed packages; do not guess them from memory.
 ```
 
-The copied block stays small because it only routes the agent. The index owns framework-wide rules and links to the canonical domain guides under [`docs/llms/`](docs/llms/).
+The copied block stays small because it only routes the agent. One block covers the whole Headless family: the index links to the domain guides under [`docs/llms/`](docs/llms/), to the [build SDK guide](https://github.com/xshaheen/headless-sdk/blob/main/docs/llms/index.md), and to the docs that the web packages carry.
 
 ## Extending Headless
 
@@ -255,7 +258,7 @@ Provider packages are ordinary NuGet packages. To add a custom backend, implemen
 ## Package catalog
 
 <details>
-<summary><strong>All 224 packages, grouped by domain</strong> — expand to browse</summary>
+<summary><strong>All 268 packages, grouped by domain</strong> — expand to browse</summary>
 
 ### API & Web
 
@@ -307,6 +310,20 @@ Property-level audit logging for entity mutations and explicit business events. 
 | [Headless.AuditLog.Storage.SqlServer](src/Headless.AuditLog.Storage.SqlServer/README.md) | SQL Server raw audit log storage |
 | [Headless.AuditLog.Storage.SqlServer.EntityFramework](src/Headless.AuditLog.Storage.SqlServer.EntityFramework/README.md) | EF Core audit log persistence on SQL Server: append-only migration helper |
 
+### Authentication
+
+Sign-in infrastructure: hashed purpose-bound challenges, credential verifiers, single-row rotating sessions with HMAC counter refresh tokens, RFC 8693 impersonation, JWT/JWKS issuance, flow policy, and MVC and Minimal API step-up gates.
+
+| Package | Description |
+|---------|-------------|
+| [Headless.Authentication.Abstractions](src/Headless.Authentication.Abstractions/README.md) | Contracts for challenges, credential verifiers, sessions, impersonation, JWT/JWKS, and step-up flow policy |
+| [Headless.Authentication](src/Headless.Authentication/README.md) | Core engine, OTP/magic-link verifiers, session rotation, JWT/JWKS issuer, flow evaluator, and shared SQL store |
+| [Headless.Authentication.InMemory](src/Headless.Authentication.InMemory/README.md) | In-memory challenge and session stores for development and tests |
+| [Headless.Authentication.PostgreSql](src/Headless.Authentication.PostgreSql/README.md) | PostgreSQL challenge and session storage with schema provisioning |
+| [Headless.Authentication.SqlServer](src/Headless.Authentication.SqlServer/README.md) | SQL Server challenge and session storage with schema provisioning |
+| [Headless.Authentication.Identity](src/Headless.Authentication.Identity/README.md) | ASP.NET Core Identity verifiers: password, replay-guarded TOTP, and passkeys |
+| [Headless.Authentication.AspNetCore](src/Headless.Authentication.AspNetCore/README.md) | JWT bearer setup with automatic impersonation liveness checks, JWKS endpoint, and MVC/Minimal API step-up gates |
+
 ### Blob Storage
 
 One blob storage interface with providers for every major cloud and protocol.
@@ -315,7 +332,7 @@ One blob storage interface with providers for every major cloud and protocol.
 |---------|-------------|
 | [Headless.Blobs.Abstractions](src/Headless.Blobs.Abstractions/README.md) | Blob storage interfaces |
 | [Headless.Blobs](src/Headless.Blobs/README.md) | Unified setup builder for composing named blob stores |
-| [Headless.Blobs.Aws](src/Headless.Blobs.Aws/README.md) | AWS S3 blob storage |
+| [Headless.Blobs.S3](src/Headless.Blobs.S3/README.md) | Amazon S3 and S3-compatible blob storage |
 | [Headless.Blobs.Azure](src/Headless.Blobs.Azure/README.md) | Azure Blob storage |
 | [Headless.Blobs.CloudflareR2](src/Headless.Blobs.CloudflareR2/README.md) | Cloudflare R2 (S3-compatible) blob storage |
 | [Headless.Blobs.FileSystem](src/Headless.Blobs.FileSystem/README.md) | Local filesystem storage |
@@ -342,7 +359,7 @@ Multi-tier caching behind one abstraction: in-memory, Redis, and hybrid L1/L2.
 
 ### Captcha
 
-Verify CAPTCHA tokens behind one pass/fail abstraction. Compose Google reCAPTCHA v2/v3 and Cloudflare Turnstile through a single builder.
+Verify CAPTCHA tokens behind one pass/fail abstraction. Compose Google reCAPTCHA v2/v3 and Cloudflare Turnstile through a single builder, and guard endpoints with Minimal API and MVC filters.
 
 | Package | Description |
 |---------|-------------|
@@ -350,6 +367,16 @@ Verify CAPTCHA tokens behind one pass/fail abstraction. Compose Google reCAPTCHA
 | [Headless.Captcha](src/Headless.Captcha/README.md) | CAPTCHA setup and validation pipeline |
 | [Headless.Captcha.ReCaptcha](src/Headless.Captcha.ReCaptcha/README.md) | Google reCAPTCHA v2/v3 provider |
 | [Headless.Captcha.Turnstile](src/Headless.Captcha.Turnstile/README.md) | Cloudflare Turnstile provider |
+| [Headless.Captcha.AspNetCore](src/Headless.Captcha.AspNetCore/README.md) | Minimal API and MVC filters that verify a CAPTCHA token before model binding |
+
+### Cloudflare
+
+Cloudflare header names, edge IP ranges to trust its forwarded headers, zone cache purge, and the ASP.NET Core side: the verified visitor address and location, Origin Lock, Cloudflare cache headers, and Cloudflare Access sign-in.
+
+| Package | Description |
+|---------|-------------|
+| [Headless.Cloudflare](src/Headless.Cloudflare/README.md) | Cloudflare headers, edge IP range checks with opt-in refresh, and zone cache purge |
+| [Headless.Cloudflare.AspNetCore](src/Headless.Cloudflare.AspNetCore/README.md) | Visitor address, scheme, Ray ID, and location from verified Cloudflare requests, Origin Lock, trace and log tags, `Cloudflare-CDN-Cache-Control` and `Cache-Tag` helpers, the Cloudflare Access authentication scheme, and the request's location as `ICloudflareIpLocation` |
 
 ### Email
 
@@ -363,6 +390,8 @@ Transactional and marketing email through one interface.
 | [Headless.Emails.Azure](src/Headless.Emails.Azure/README.md) | Azure Communication Services email provider |
 | [Headless.Emails.Dev](src/Headless.Emails.Dev/README.md) | Development email provider |
 | [Headless.Emails.Mailkit](src/Headless.Emails.Mailkit/README.md) | MailKit SMTP provider |
+| [Headless.Emails.Resend](src/Headless.Emails.Resend/README.md) | Resend REST API email provider |
+| [Headless.Emails.Testing](src/Headless.Emails.Testing/README.md) | Record email attempts and script responses per address in tests |
 
 ### Encryption
 
@@ -372,7 +401,7 @@ Field-level envelope encryption for personal data: per-tenant data keys wrapped 
 |---------|-------------|
 | [Headless.Encryption.Abstractions](src/Headless.Encryption.Abstractions/README.md) | `IFieldEncryptor`, the `EncryptedValue` frame, `IDataKeyManager`, and the provider interfaces |
 | [Headless.Encryption](src/Headless.Encryption/README.md) | Registration, AES-256-GCM under HKDF subkeys, the key cache, and the local key-encryption key |
-| [Headless.Encryption.AzureKeyVault](src/Headless.Encryption.AzureKeyVault/README.md) | Azure Key Vault key-encryption key with RSA-OAEP-256 |
+| [Headless.Encryption.AzureKeyVault](src/Headless.Encryption.AzureKeyVault/README.md) | Azure Key Vault key-encryption key: RSA-OAEP-256, or AES key wrap in a Premium vault or Managed HSM |
 | [Headless.Encryption.EntityFramework](src/Headless.Encryption.EntityFramework/README.md) | Maps `EncryptedValue` properties to binary columns in EF Core |
 | [Headless.Encryption.PostgreSql](src/Headless.Encryption.PostgreSql/README.md) | PostgreSQL store for the wrapped data keys |
 | [Headless.Encryption.SqlServer](src/Headless.Encryption.SqlServer/README.md) | SQL Server store for the wrapped data keys |
@@ -388,6 +417,16 @@ Runtime feature flags backed by persistent storage. Toggle features without a re
 | [Headless.Features.Storage.EntityFramework](src/Headless.Features.Storage.EntityFramework/README.md) | EF Core feature storage |
 | [Headless.Features.Storage.PostgreSql](src/Headless.Features.Storage.PostgreSql/README.md) | PostgreSQL raw-DDL feature storage |
 | [Headless.Features.Storage.SqlServer](src/Headless.Features.Storage.SqlServer/README.md) | SQL Server raw-DDL feature storage |
+
+### HTML Rendering
+
+Typed, HTML-encoded, culture-aware HTML rendering for printable documents and RTL/LTR email layouts using Razor components with no web host required.
+
+| Package | Description |
+|---------|-------------|
+| [Headless.HtmlRendering.Abstractions](src/Headless.HtmlRendering.Abstractions/README.md) | `IHtmlRenderer`, `IHtmlTemplate<TModel>`, `HtmlTemplateBase<TModel>`, `HtmlRenderOptions`, and `HtmlRenderContext` |
+| [Headless.HtmlRendering](src/Headless.HtmlRendering/README.md) | ASP.NET Core Razor `HtmlRenderer`, `AddHeadlessHtmlRendering`, RTL-aware print and email layouts, and bidi/email components |
+| [Headless.HtmlRendering.Testing](src/Headless.HtmlRendering.Testing/README.md) | Standalone `HtmlTestRenderer` and snapshot normalizer for unit and snapshot tests |
 
 ### Identity
 
@@ -447,9 +486,11 @@ Distributed message bus with a transactional outbox, retries, delayed delivery, 
 | [Headless.Messaging.Queue.Abstractions](src/Headless.Messaging.Queue.Abstractions/README.md) | Point-to-point queue publisher and request client contracts |
 | [Headless.Messaging](src/Headless.Messaging/README.md) | Runtime engine: outbox, retries, delayed delivery, consumer orchestration |
 | [Headless.Messaging.SourceGenerator](src/Headless.Messaging.SourceGenerator/README.md) | Compile-time registration and typed dispatch for `[BusConsumer]` and `[QueueConsumer]` classes |
+| [Headless.Messaging.ClaimCheck](src/Headless.Messaging.ClaimCheck/README.md) | Stores message bodies over a lane's threshold in blob storage and sends only a reference |
 | [Headless.Messaging.Dashboard](src/Headless.Messaging.Dashboard/README.md) | The Messaging module of the dashboard: messages of every outbox, failures, and commands |
-| [Headless.Messaging.Dashboard.Consul](src/Headless.Messaging.Dashboard.Consul/README.md) | Consul node discovery and self-registration for the Messaging module |
-| [Headless.Messaging.Dashboard.K8s](src/Headless.Messaging.Dashboard.K8s/README.md) | Kubernetes node auto-discovery for the Messaging module |
+| [Headless.Dashboard.Consul](src/Headless.Dashboard.Consul/README.md) | Consul node discovery and self-registration for the dashboard |
+| [Headless.Dashboard.Coordination](src/Headless.Dashboard.Coordination/README.md) | Coordination membership node discovery for the dashboard |
+| [Headless.Dashboard.K8s](src/Headless.Dashboard.K8s/README.md) | Kubernetes node auto-discovery for the dashboard |
 | [Headless.Messaging.Testing](src/Headless.Messaging.Testing/README.md) | In-process test harness for asserting on published/consumed/faulted messages |
 
 **Transports:**
@@ -487,6 +528,7 @@ Distributed background job scheduling with cron expressions, delayed execution, 
 | [Headless.Jobs.EntityFramework](src/Headless.Jobs.EntityFramework/README.md) | EF Core job state persistence; uses optional `Headless.Caching.ICache` for cron-expression caching |
 | [Headless.Jobs.EntityFramework.PostgreSql](src/Headless.Jobs.EntityFramework.PostgreSql/README.md) | PostgreSQL atomic claims with `FOR UPDATE SKIP LOCKED` |
 | [Headless.Jobs.EntityFramework.SqlServer](src/Headless.Jobs.EntityFramework.SqlServer/README.md) | SQL Server atomic claims with `UPDLOCK`, `READPAST`, and `ROWLOCK` |
+| [Headless.Jobs.Testing](src/Headless.Jobs.Testing/README.md) | In-process workflow test harness with controllable clock, step stubs, and invocation counts |
 
 ### Reliability
 
@@ -513,6 +555,8 @@ Database access for Entity Framework Core and Couchbase — conventions, seed da
 |---------|-------------|
 | [Headless.EntityFramework](src/Headless.EntityFramework/README.md) | Entity Framework Core utilities |
 | [Headless.EntityFramework.Primitives](src/Headless.EntityFramework.Primitives/README.md) | Provider-neutral EF converters, primitive mappings, and query helpers without `HeadlessDbContext` |
+| [Headless.EntityFramework.PostgreSql](src/Headless.EntityFramework.PostgreSql/README.md) | PostgreSQL row-lock queries (`FOR UPDATE`, `FOR SHARE`, skip locked, no wait) for any EF Core context |
+| [Headless.EntityFramework.SqlServer](src/Headless.EntityFramework.SqlServer/README.md) | SQL Server row-lock queries (`UPDLOCK`, skip locked, no wait) for any EF Core context |
 | [Headless.EntityFramework.Messaging](src/Headless.EntityFramework.Messaging/README.md) | EF Core outbox dispatcher — atomic integration-event writes on save |
 | [Headless.Couchbase](src/Headless.Couchbase/README.md) | Couchbase data-access utilities |
 
@@ -534,14 +578,14 @@ Database-backed permission system. Define permissions as code, store assignments
 |---------|-------------|
 | [Headless.Permissions.Abstractions](src/Headless.Permissions.Abstractions/README.md) | Permission system interfaces |
 | [Headless.Permissions](src/Headless.Permissions/README.md) | Permission system implementation |
-| [Headless.Permissions.Testing](src/Headless.Permissions.Testing/README.md) | Test-only always-allow permission and authorization doubles |
+| [Headless.Permissions.Testing](src/Headless.Permissions.Testing/README.md) | Test-only always-allow permission and authorization doubles, an assertion that every endpoint declares a permission, and bulk grant seeding |
 | [Headless.Permissions.Storage.EntityFramework](src/Headless.Permissions.Storage.EntityFramework/README.md) | EF Core permission storage |
 | [Headless.Permissions.Storage.PostgreSql](src/Headless.Permissions.Storage.PostgreSql/README.md) | PostgreSQL raw-DDL permission storage |
 | [Headless.Permissions.Storage.SqlServer](src/Headless.Permissions.Storage.SqlServer/README.md) | SQL Server raw-DDL permission storage |
 
 ### Push Notifications
 
-Firebase Cloud Messaging and Apple Push Notification service behind a clean abstraction, with a dev provider that captures notifications instead of sending them.
+Firebase Cloud Messaging, Apple Push Notification service, and standard Web Push (VAPID) behind a clean abstraction, with a dev provider that captures notifications instead of sending them.
 
 | Package | Description |
 |---------|-------------|
@@ -550,6 +594,22 @@ Firebase Cloud Messaging and Apple Push Notification service behind a clean abst
 | [Headless.PushNotifications](src/Headless.PushNotifications/README.md) | Unified setup builder for composing named push-notification services |
 | [Headless.PushNotifications.Dev](src/Headless.PushNotifications.Dev/README.md) | Development push provider |
 | [Headless.PushNotifications.Firebase](src/Headless.PushNotifications.Firebase/README.md) | Firebase Cloud Messaging |
+| [Headless.PushNotifications.WebPush](src/Headless.PushNotifications.WebPush/README.md) | Standard Web Push (VAPID / RFC 8291) |
+
+### Notifications
+
+At-most-once notification dispatch layer over Email, SMS, and Push with a fenced send ledger, outbox fan-out, channel preferences, abandonment sweep, delivery-status webhooks, and ledger inspection.
+
+| Package | Description |
+|---------|-------------|
+| [Headless.Notifications.Abstractions](src/Headless.Notifications.Abstractions/README.md) | Notification dispatch, policy, rendering, callback, and inspection contracts |
+| [Headless.Notifications](src/Headless.Notifications/README.md) | Core runtime, Messaging consumer, Jobs sweep, built-in channel senders, and relational store |
+| [Headless.Notifications.InMemory](src/Headless.Notifications.InMemory/README.md) | In-memory send-ledger provider for development and tests |
+| [Headless.Notifications.PostgreSql](src/Headless.Notifications.PostgreSql/README.md) | PostgreSQL send-ledger provider |
+| [Headless.Notifications.SqlServer](src/Headless.Notifications.SqlServer/README.md) | SQL Server send-ledger provider |
+| [Headless.Notifications.AspNetCore](src/Headless.Notifications.AspNetCore/README.md) | Minimal API and MVC delivery-status webhook helpers |
+| [Headless.Notifications.Dashboard](src/Headless.Notifications.Dashboard/README.md) | Notifications module of the Headless dashboard: a read-only view of the notification send ledger and per-status counts |
+| [Headless.Notifications.Testing](src/Headless.Notifications.Testing/README.md) | Notification dispatch test harness and ledger assertions |
 
 ### Distributed Locking
 
@@ -572,7 +632,7 @@ Exact attempt quotas per phone number, email address, IP address, or card, share
 
 | Package | Description |
 |---------|-------------|
-| [Headless.RateLimiting](src/Headless.RateLimiting/README.md) | Fixed-window attempt limiter over `ICache` with pseudonymised subject keys |
+| [Headless.RateLimiting](src/Headless.RateLimiting/README.md) | Fixed windows and rolling lockouts over `ICache` with pseudonymised subject keys |
 | [Headless.RateLimiting.Dashboard](src/Headless.RateLimiting.Dashboard/README.md) | Rate limits module of the Headless dashboard: look up a subject's attempts and reset a lockout |
 
 ### Coordination
@@ -598,6 +658,7 @@ Per-tenant consecutive numbers for receipts, invoices, and case numbers. The fas
 |---------|-------------|
 | [Headless.Sequences.Abstractions](src/Headless.Sequences.Abstractions/README.md) | `ISequenceGenerator`, `SequenceRange`, and the `unit.Sequences` accessor |
 | [Headless.Sequences](src/Headless.Sequences/README.md) | Registration, numbering policies, and tenant key resolution |
+| [Headless.Sequences.Dashboard](src/Headless.Sequences.Dashboard/README.md) | Sequences module of the Headless dashboard: a read-only view of every stored counter and its partitions |
 | [Headless.Sequences.Sql](src/Headless.Sequences.Sql/README.md) | Shared relational counter store for SQL sequences providers |
 | [Headless.Sequences.PostgreSql](src/Headless.Sequences.PostgreSql/README.md) | PostgreSQL counters with a single upsert-increment |
 | [Headless.Sequences.SqlServer](src/Headless.Sequences.SqlServer/README.md) | SQL Server counters with a range-locked upsert |
@@ -617,6 +678,7 @@ Durable, cross-process leases that fence a stale or zombie attempt's writes at t
 | [Headless.Fencing.SqlServer](src/Headless.Fencing.SqlServer/README.md) | SQL Server leases with a `READPAST` sweep |
 | [Headless.Fencing.Sqlite](src/Headless.Fencing.Sqlite/README.md) | SQLite leases; grants commit on their own |
 | [Headless.Fencing.EntityFramework](src/Headless.Fencing.EntityFramework/README.md) | EF Core mapping for a lease on an entity's own row, its descriptor, and database-clock lease queries |
+| [Headless.Leases.Dashboard](src/Headless.Leases.Dashboard/README.md) | Leases module of the Headless dashboard: fenced leases by state and held distributed locks, read-only |
 
 ### Idempotency
 
@@ -633,6 +695,21 @@ Durable, tenant-scoped idempotent admission: admit a key once across processes a
 | [Headless.Idempotency.ResponseReplay](src/Headless.Idempotency.ResponseReplay/README.md) | Stripe-style HTTP idempotency middleware — cache and replay responses on retries |
 | [Headless.Idempotency.SqlServer](src/Headless.Idempotency.SqlServer/README.md) | SQL Server idempotency records |
 | [Headless.Idempotency.Sqlite](src/Headless.Idempotency.Sqlite/README.md) | SQLite idempotency records; admission commits on its own |
+
+### Tabular Import and Export
+
+Guarded CSV and `.xlsx` streaming readers and writers, multi-part blob exports, and a preview-then-confirm import pipeline with fenced chunked resume over Blobs, explicit `IUnitOfWork`, Jobs, and the Messaging outbox.
+
+| Package | Description |
+|---------|-------------|
+| [Headless.Tabular.Abstractions](src/Headless.Tabular.Abstractions/README.md) | Zero-DB format and workbook contracts (`ITabularReader`, `ITabularWriter`, `ITabularWorkbookReader`, `IXlsxWorkbookWriter`, `ITabularExportService`, `TabularErrors`) |
+| [Headless.Tabular](src/Headless.Tabular/README.md) | Zero-DB guarded CsvHelper and Sylvan `.xlsx` readers, multi-sheet workbook reader, inflated-byte zip guard, and streaming `.xlsx` table & template writers |
+| [Headless.Tabular.Imports.Abstractions](src/Headless.Tabular.Imports.Abstractions/README.md) | Preview-then-confirm pipeline contracts (`ITabularImportPipeline`, `ITabularImportInspector`, `ITabularBlobExportService`, `unit.Tabular`, `TabularImportsErrors`) |
+| [Headless.Tabular.Imports](src/Headless.Tabular.Imports/README.md) | Stateful preview-then-confirm import pipeline, multi-part blob export, expiry sweep, and Jobs/Outbox confirm adapters |
+| [Headless.Tabular.Imports.Sql](src/Headless.Tabular.Imports.Sql/README.md) | Shared relational fenced ledger store used by PostgreSQL and SQL Server tabular import providers |
+| [Headless.Tabular.Imports.InMemory](src/Headless.Tabular.Imports.InMemory/README.md) | In-process import-run ledger for tests and single-instance hosts (no SQL dependencies) |
+| [Headless.Tabular.Imports.PostgreSql](src/Headless.Tabular.Imports.PostgreSql/README.md) | PostgreSQL import-run ledger with fenced row leases and atomic `unit.Tabular` checkpoints |
+| [Headless.Tabular.Imports.SqlServer](src/Headless.Tabular.Imports.SqlServer/README.md) | SQL Server import-run ledger with fenced row leases and atomic `unit.Tabular` checkpoints |
 
 ### Unit of Work
 
@@ -683,6 +760,7 @@ One interface with providers for major regional and global carriers.
 | [Headless.Sms.Connekio](src/Headless.Sms.Connekio/README.md) | Connekio SMS provider |
 | [Headless.Sms.Dev](src/Headless.Sms.Dev/README.md) | Development SMS provider |
 | [Headless.Sms.Infobip](src/Headless.Sms.Infobip/README.md) | Infobip SMS provider |
+| [Headless.Sms.Testing](src/Headless.Sms.Testing/README.md) | Record SMS attempts and script responses per number in tests |
 | [Headless.Sms.Twilio](src/Headless.Sms.Twilio/README.md) | Twilio SMS provider |
 | [Headless.Sms.VictoryLink](src/Headless.Sms.VictoryLink/README.md) | VictoryLink SMS provider |
 | [Headless.Sms.Vodafone](src/Headless.Sms.Vodafone/README.md) | Vodafone SMS provider |
@@ -716,6 +794,7 @@ Base classes, builders, fixtures, and Testcontainers integration for real-databa
 | Package | Description |
 |---------|-------------|
 | [Headless.Testing](src/Headless.Testing/README.md) | Testing utilities and base classes |
+| [Headless.Testing.Database](src/Headless.Testing.Database/README.md) | Fast first-party database resetter for PostgreSQL, SQL Server, and SQLite |
 | [Headless.Testing.AspNetCore](src/Headless.Testing.AspNetCore/README.md) | ASP.NET Core integration-test server with time control and DB reset |
 | [Headless.Testing.Testcontainers](src/Headless.Testing.Testcontainers/README.md) | Testcontainers fixtures |
 | [Headless.EntityFramework.Testing](src/Headless.EntityFramework.Testing/README.md) | Tenant-isolation assertions for EF Core: cross-tenant reads empty, cross-tenant writes refused |
@@ -728,7 +807,9 @@ Base classes, builders, fixtures, and Testcontainers integration for real-databa
 |---------|-------------|
 | [Headless.Tus](src/Headless.Tus/README.md) | TUS registration and upload endpoints: isolation, validation, finished-upload lookup, CORS defaults, expired-upload cleanup |
 | [Headless.Tus.Azure](src/Headless.Tus.Azure/README.md) | Azure Blob TUS store |
+| [Headless.Tus.CloudflareR2](src/Headless.Tus.CloudflareR2/README.md) | Cloudflare R2 TUS store (self-contained R2 client over `Headless.Tus.S3`) |
 | [Headless.Tus.S3](src/Headless.Tus.S3/README.md) | Cloudflare R2, Amazon S3, and S3-compatible TUS store |
+| [Headless.Tus.FileSystem](src/Headless.Tus.FileSystem/README.md) | Local or mounted folder TUS store |
 | [Headless.Tus.DistributedLocks](src/Headless.Tus.DistributedLocks/README.md) | TUS file locking |
 
 ### Utilities
@@ -742,6 +823,7 @@ Cross-cutting utilities that belong to no single domain.
 | [Headless.FluentValidation](src/Headless.FluentValidation/README.md) | FluentValidation extensions |
 | [Headless.Generator.Primitives](src/Headless.Generator.Primitives/README.md) | Primitive types source generator |
 | [Headless.Generator.Primitives.Abstractions](src/Headless.Generator.Primitives.Abstractions/README.md) | Generator abstractions |
+| [Headless.Generator.Resources](src/Headless.Generator.Resources/README.md) | JSON-first localized errors, messages, and text catalog source generator |
 | [Headless.Hosting](src/Headless.Hosting/README.md) | .NET hosting utilities |
 | [Headless.Http.Resilience](src/Headless.Http.Resilience/README.md) | Declared side-effect classes for outbound HTTP calls |
 | [Headless.NetTopologySuite](src/Headless.NetTopologySuite/README.md) | Geospatial utilities |

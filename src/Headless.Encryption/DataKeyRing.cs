@@ -26,6 +26,65 @@ internal sealed class DataKeyRing(
     // Concurrent misses for one key share one unwrap, so a burst of requests for a cold tenant costs one KMS call.
     private readonly ConcurrentDictionary<Guid, Lazy<Task<StoredDataKey>>> _loading = new();
 
+    public async ValueTask<int?> GetActiveVersionAsync(
+        string scope,
+        DataKeyKind kind,
+        CancellationToken cancellationToken
+    )
+    {
+        var stored = await store.GetActiveAsync(scope, kind, cancellationToken).ConfigureAwait(false);
+
+        return stored?.Version;
+    }
+
+    public int? TryGetCachedActiveVersion(string scope, DataKeyKind kind) => cache.GetActiveVersion(scope, kind);
+
+    public async ValueTask<DataKeyLease?> TryGetVersionAsync(
+        string scope,
+        DataKeyKind kind,
+        int version,
+        CancellationToken cancellationToken
+    )
+    {
+        for (var round = 0; round < _MaxAcquireRounds; round++)
+        {
+            // Check membership on every call. Another host can retire a version while its key is still cached here.
+            var generation = cache.Generation;
+            var stored = await store.GetVersionAsync(scope, kind, version, cancellationToken).ConfigureAwait(false);
+
+            if (stored is null)
+            {
+                return null;
+            }
+
+            var lease = cache.TryAcquire(stored.KeyId)
+                ?? await _LoadAsync(stored, generation, cancellationToken).ConfigureAwait(false);
+
+            if (lease is null)
+            {
+                continue;
+            }
+
+            // A cached key id must not authenticate a row moved or renumbered since it was unwrapped.
+            if (
+                lease.Version != version
+                || lease.Kind != kind
+                || !string.Equals(lease.Scope, scope, StringComparison.Ordinal)
+            )
+            {
+                lease.Dispose();
+
+                throw new CryptographicException(
+                    "The cached key does not match the requested scope, kind and version."
+                );
+            }
+
+            return lease;
+        }
+
+        throw new InvalidOperationException("The requested key was repeatedly evicted while it was being read.");
+    }
+
     /// <summary>
     /// Leases the active key of a scope and kind, creating version 1 when the scope has none. A shredded scope is
     /// reopened only when <paramref name="reopenShreddedScope" /> is set; otherwise it throws
@@ -65,7 +124,7 @@ internal sealed class DataKeyRing(
 
             if (await _LoadAsync(stored, generation, cancellationToken).ConfigureAwait(false) is { } loaded)
             {
-                cache.SetActive(scope, kind, stored.KeyId, generation);
+                cache.SetActive(scope, kind, stored.KeyId, stored.Version, generation);
 
                 return loaded;
             }
@@ -102,7 +161,7 @@ internal sealed class DataKeyRing(
             // Null here means the entry was evicted between caching and leasing, not that the key is missing.
             if (await _LoadAsync(stored, generation, cancellationToken).ConfigureAwait(false) is { } loaded)
             {
-                cache.SetActive(scope, kind, stored.KeyId, generation);
+                cache.SetActive(scope, kind, stored.KeyId, stored.Version, generation);
 
                 return loaded;
             }
@@ -124,18 +183,18 @@ internal sealed class DataKeyRing(
     {
         var generation = cache.Generation;
         var stored = await store.ListScopeAsync(scope, cancellationToken).ConfigureAwait(false);
-        var leases = new List<DataKeyLease>();
+        var ordered = stored.Where(k => k.Kind == kind).OrderByDescending(static k => k.Version).ToList();
+        var leases = new List<DataKeyLease>(ordered.Count);
 
         try
         {
-            foreach (var key in stored.Where(k => k.Kind == kind).OrderByDescending(static k => k.Version))
+            foreach (var key in ordered)
             {
                 for (var round = 0; round < _MaxAcquireRounds; round++)
                 {
                     // Null means the key was evicted between caching and leasing, or shredded on this host since the
                     // store read; a shredded key is skipped once the rounds run out.
-                    var lease =
-                        cache.TryAcquire(key.KeyId)
+                    var lease = cache.TryAcquire(key.KeyId)
                         ?? await _LoadAsync(key, generation, cancellationToken).ConfigureAwait(false);
 
                     if (lease is not null)
@@ -157,6 +216,12 @@ internal sealed class DataKeyRing(
             throw;
         }
 
+        // Warm the active key only when every version was leased, none skipped as shredded or evicted mid-load.
+        if (leases.Count > 0 && leases.Count == ordered.Count)
+        {
+            cache.SetActive(scope, kind, leases[0].KeyId, leases[0].Version, generation);
+        }
+
         return leases;
     }
 
@@ -176,7 +241,7 @@ internal sealed class DataKeyRing(
             return null;
         }
 
-        cache.SetActive(scope, kind, stored.KeyId, generation);
+        cache.SetActive(scope, kind, stored.KeyId, stored.Version, generation);
 
         return stored.KeyId;
     }
@@ -214,8 +279,7 @@ internal sealed class DataKeyRing(
     /// </summary>
     public async ValueTask<byte[]> UnwrapAsync(StoredDataKey stored, CancellationToken cancellationToken)
     {
-        var kek =
-            providers.Find(stored.KekProvider)
+        var kek = providers.Find(stored.KekProvider)
             ?? throw new InvalidOperationException(
                 $"Data key {stored.KeyId} was wrapped by the '{stored.KekProvider}' key-encryption-key provider, which "
                     + $"is not configured (the active provider is '{providers.Active.Name}'). Register it with "
@@ -264,6 +328,7 @@ internal sealed class DataKeyRing(
                 Scope = scope,
                 KeyId = keyId,
                 Kind = kind,
+                Version = version,
             };
             var kek = providers.Active;
             var wrapped = await kek.WrapAsync(key, context, cancellationToken).ConfigureAwait(false);
@@ -297,7 +362,7 @@ internal sealed class DataKeyRing(
 
             if (lease is not null)
             {
-                cache.SetActive(scope, kind, keyId, generation);
+                cache.SetActive(scope, kind, keyId, version, generation);
             }
 
             return lease;
@@ -354,6 +419,7 @@ internal sealed class DataKeyRing(
             Scope = stored.Scope,
             KeyId = stored.KeyId,
             Kind = stored.Kind,
+            Version = stored.Version,
         };
 }
 #pragma warning restore CA2000

@@ -28,6 +28,7 @@ internal sealed class PublishMiddlewarePipeline(
     // zero-middleware publish path. A null probe (non-conforming container) always takes the slow path.
     private readonly IServiceProviderIsService? _serviceProbe = serviceProvider.GetService<IServiceProviderIsService>();
     private readonly ConcurrentDictionary<Type, bool> _hasDirectMiddleware = new();
+    private readonly ConcurrentDictionary<Type, bool> _hasUntrackedDirectMiddleware = new();
 
     public async Task ExecuteAsync<T>(
         T? content,
@@ -44,9 +45,34 @@ internal sealed class PublishMiddlewarePipeline(
             .ConfigureAwait(false);
     }
 
-    public bool HasMiddleware<T>(T? content, MessageLane lane, MessageOptions? options, DeliveryDecision decision)
+    public async ValueTask<bool> HasBatchUnsafeMiddlewareAsync<T>(
+        T? content,
+        MessageLane lane,
+        MessageOptions? options,
+        DeliveryDecision decision
+    )
     {
-        return !_HasNoMiddleware(_CreateContext(content, lane, options, decision, CancellationToken.None));
+        if (_serviceProbe is null)
+        {
+            return true;
+        }
+
+        var context = _CreateContext(content, lane, options, decision, CancellationToken.None);
+
+        if (
+            descriptorRegistry?.TryGetPublishDescriptors(context.MessageType, context.Lane, out var descriptors) == true
+        )
+        {
+            foreach (var descriptor in descriptors)
+            {
+                if (!descriptor.IsBatchSafe)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return _HasDirectMiddleware(context) && await _HasUntrackedDirectMiddlewareAsync(context).ConfigureAwait(false);
     }
 
     private static PublishContext _CreateContext<T>(
@@ -221,6 +247,25 @@ internal sealed class PublishMiddlewarePipeline(
             || _serviceProbe.IsService(typedServiceType);
     }
 
+    // The builder registers its middleware straight into DI too, so the probe cannot tell it from middleware an app
+    // added there, which never carries the batch-safe marker. Only resolving the services tells them apart; the
+    // registrations are fixed once the container is built, so this resolves once per closed context type.
+    private async ValueTask<bool> _HasUntrackedDirectMiddlewareAsync(PublishContext context)
+    {
+        if (_hasUntrackedDirectMiddleware.TryGetValue(context.TypedMiddlewareServiceType, out var cached))
+        {
+            return cached;
+        }
+
+        await using var scope = _serviceProvider.CreateAsyncScope();
+        var directMiddleware = _ResolveDirectMiddleware(scope.ServiceProvider, context);
+        var hasUntracked = descriptorRegistry is null
+            ? directMiddleware.Length > 0
+            : _GetUntrackedDirectMiddleware(directMiddleware, MiddlewareDirection.Publish).Any();
+
+        return _hasUntrackedDirectMiddleware.GetOrAdd(context.TypedMiddlewareServiceType, hasUntracked);
+    }
+
     private IEnumerable<object> _GetUntrackedDirectMiddleware(
         IEnumerable<object> middleware,
         MiddlewareDirection direction
@@ -305,8 +350,15 @@ internal interface IPublishMiddlewarePipeline
     );
 
     /// <summary>
-    /// Whether <see cref="ExecuteAsync{T}" /> with these arguments would run any publish middleware around the publish.
-    /// An implementation that cannot tell answers <see langword="true" />.
+    /// Whether <see cref="ExecuteAsync{T}" /> with these arguments would run publish middleware that may need the
+    /// publish's own row stored by the time its next step returns, so an outbox store batch must not hold that row.
+    /// Middleware marked <see cref="IBatchSafePublishMiddleware" /> does not count. An implementation that cannot tell
+    /// answers <see langword="true" />.
     /// </summary>
-    bool HasMiddleware<T>(T? content, MessageLane lane, MessageOptions? options, DeliveryDecision decision);
+    ValueTask<bool> HasBatchUnsafeMiddlewareAsync<T>(
+        T? content,
+        MessageLane lane,
+        MessageOptions? options,
+        DeliveryDecision decision
+    );
 }

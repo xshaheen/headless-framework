@@ -62,6 +62,7 @@ internal sealed record ReceiverRule(
                 "ScheduleKeyedAsync",
                 "ReplaceKeyedAsync",
                 "CancelKeyedAsync",
+                "SignalAsync",
             ],
             "Jobs",
             AccessorShape.Property,
@@ -84,11 +85,31 @@ internal sealed record ReceiverRule(
             "Headless.Jobs.ICronJobManager`1"
         ),
         // The transaction lock takes an acquire timeout and returns a different handle, so no fix is offered. The
-        // multi-key members are extension members of IDistributedLock; unit.TransactionLocks has the same pair.
+        // multi-key members are extension members of IDistributedLock and IDistributedReadWriteLock;
+        // unit.TransactionLocks has matching exclusive, shared, and mixed forms.
         new(
             DiagnosticDescriptors.TransactionLocksReceiver,
             "Headless.DistributedLocks.IDistributedLock",
             ["AcquireAsync", "TryAcquireAsync", "AcquireAllAsync", "TryAcquireAllAsync"],
+            "TransactionLocks",
+            AccessorShape.Property,
+            EnlistedMetadataName: null
+        ),
+        new(
+            DiagnosticDescriptors.TransactionLocksReceiver,
+            "Headless.DistributedLocks.IDistributedReadWriteLock",
+            [
+                "AcquireReadLockAsync",
+                "TryAcquireReadLockAsync",
+                "AcquireWriteLockAsync",
+                "TryAcquireWriteLockAsync",
+                "AcquireAllAsync",
+                "TryAcquireAllAsync",
+                "AcquireAllReadAsync",
+                "TryAcquireAllReadAsync",
+                "AcquireAllWriteAsync",
+                "TryAcquireAllWriteAsync",
+            ],
             "TransactionLocks",
             AccessorShape.Property,
             EnlistedMetadataName: null
@@ -104,7 +125,18 @@ internal sealed record ReceiverRule(
         new(
             DiagnosticDescriptors.IdempotencyReceiver,
             "Headless.Idempotency.IIdempotentOperations",
-            ["AdmitAsync", "CompleteAsync", "SetRecoveryPointAsync", "ReleaseAsync"],
+            [
+                "AdmitAsync",
+                "CompleteAsync",
+                "SetRecoveryPointAsync",
+                "ReleaseAsync",
+                "AddTagAsync",
+                "AddTagsAsync",
+                "ReplaceResultAsync",
+                "ReplaceResultsByTagAsync",
+                "ReplaceHttpResponseAsync",
+                "ReplaceHttpResponsesByTagAsync",
+            ],
             "Idempotency",
             AccessorShape.Property,
             "Headless.Idempotency.UnitOfWorkIdempotency"

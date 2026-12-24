@@ -29,7 +29,9 @@ public sealed class SetupJobsTenancyTests : TestBase
     public void propagate_tenant_records_propagating_posture_and_enables_the_option()
     {
         // given
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
 
         // when
         builder.AddHeadlessTenancy(tenancy => tenancy.Jobs(jobs => jobs.PropagateTenant()));
@@ -48,7 +50,9 @@ public sealed class SetupJobsTenancyTests : TestBase
     public void require_tenant_on_enqueue_records_enforcing_posture_and_enables_strict()
     {
         // given
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
 
         // when
         builder.AddHeadlessTenancy(tenancy => tenancy.Jobs(jobs => jobs.PropagateTenant().RequireTenantOnEnqueue()));
@@ -71,7 +75,9 @@ public sealed class SetupJobsTenancyTests : TestBase
     public void calling_the_root_twice_does_not_duplicate_validators_or_sentinels_or_throw()
     {
         // given
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
 
         // when — repeated root configuration must not double-register any validator, sentinel, or PostConfigure.
         var act = () =>
@@ -104,7 +110,9 @@ public sealed class SetupJobsTenancyTests : TestBase
     public void emits_isolated_warning_when_strict_without_propagation_and_no_other_tenant_source()
     {
         // given — strict enqueue with no propagation, no other seam, no consumer ICurrentTenant override.
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.AddHeadlessTenancy(tenancy => tenancy.Jobs(jobs => jobs.RequireTenantOnEnqueue()));
 
         using var provider = builder.Services.BuildServiceProvider();
@@ -124,7 +132,9 @@ public sealed class SetupJobsTenancyTests : TestBase
     public void emits_no_isolated_warning_when_propagation_is_enabled()
     {
         // given — strict-with-propagation is a supported posture: schedule-side capture populates the tenant.
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.AddHeadlessTenancy(tenancy => tenancy.Jobs(jobs => jobs.PropagateTenant().RequireTenantOnEnqueue()));
 
         using var provider = builder.Services.BuildServiceProvider();
@@ -139,7 +149,9 @@ public sealed class SetupJobsTenancyTests : TestBase
     {
         // given — a real Jobs host registers the accessor-backed CurrentTenant fallback whose Id stays
         // null. With propagation on but no other seam or consumer override, propagation would be a silent no-op.
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Services.AddLogging();
         builder.Services.AddHeadlessJobs(options => options.DisableBackgroundServices());
         builder.AddHeadlessTenancy(tenancy => tenancy.Jobs(jobs => jobs.PropagateTenant()));
@@ -163,7 +175,9 @@ public sealed class SetupJobsTenancyTests : TestBase
     {
         // given — a Messaging-style consumer seam records posture but does not populate ICurrentTenant, so it
         // must not count as a tenant source (fail-open regression guard).
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.AddHeadlessTenancy(tenancy =>
         {
             tenancy.RecordSeam("Messaging", TenantPostureStatus.Propagating, "propagate-tenant");
@@ -185,7 +199,9 @@ public sealed class SetupJobsTenancyTests : TestBase
     public void emits_no_propagation_error_when_the_http_claims_seam_is_recorded()
     {
         // given — the HTTP claim-resolution seam is the seam that actually populates ICurrentTenant.
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.AddHeadlessTenancy(tenancy =>
         {
             tenancy.RecordSeam("Http", TenantPostureStatus.Configured, "resolve-from-claims");
@@ -203,7 +219,9 @@ public sealed class SetupJobsTenancyTests : TestBase
     public void emits_no_propagation_error_when_a_consumer_supplied_current_tenant_is_registered()
     {
         // given — a consumer-supplied (non-CurrentTenant, non-NullCurrentTenant) ICurrentTenant is a real source.
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Services.AddSingleton(Substitute.For<ICurrentTenant>());
         builder.AddHeadlessTenancy(tenancy => tenancy.Jobs(jobs => jobs.PropagateTenant()));
 
@@ -218,7 +236,9 @@ public sealed class SetupJobsTenancyTests : TestBase
     public void emits_clobber_error_when_a_later_post_configure_disables_strict()
     {
         // given — a later PostConfigure runs after the seam's PostConfigure and clobbers TenantContextRequired.
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.AddHeadlessTenancy(tenancy => tenancy.Jobs(jobs => jobs.RequireTenantOnEnqueue()));
         builder.Services.PostConfigure<JobsTenancyOptions>(options => options.TenantContextRequired = false);
 
@@ -240,7 +260,9 @@ public sealed class SetupJobsTenancyTests : TestBase
     public void reject_cross_tenant_enqueue_records_enforcing_posture_and_enables_the_option()
     {
         // given — repeated calls exercise the sentinel idempotency too.
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.AddHeadlessTenancy(tenancy =>
             tenancy.Jobs(jobs => jobs.RejectCrossTenantEnqueue().RejectCrossTenantEnqueue())
         );
@@ -259,7 +281,9 @@ public sealed class SetupJobsTenancyTests : TestBase
     public void emits_clobber_error_when_a_later_post_configure_disables_cross_tenant_rejection()
     {
         // given — a later PostConfigure clobbers the seam's contribution.
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.AddHeadlessTenancy(tenancy => tenancy.Jobs(jobs => jobs.RejectCrossTenantEnqueue()));
         builder.Services.PostConfigure<JobsTenancyOptions>(options => options.RejectCrossTenantEnqueue = false);
 

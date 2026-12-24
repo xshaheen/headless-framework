@@ -1,0 +1,276 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using Headless.Authentication;
+using Headless.Testing.Tests;
+using Headless.UnitOfWork;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+
+namespace Tests;
+
+/// <summary>What the shared conformance suite cannot reach: custom stores, missing registrations, in-memory merges.</summary>
+public sealed class UnitOfWorkAuthenticationTests : TestBase
+{
+    private const string _Pepper = "unit-of-work-pepper-at-least-32-chars-long-0001";
+
+    [Fact]
+    public async Task should_refuse_a_store_that_cannot_join_a_unit()
+    {
+        await using var provider = _CreateProvider(services =>
+        {
+            services.Replace(ServiceDescriptor.Singleton(Substitute.For<IChallengeStore>()));
+            services.Replace(ServiceDescriptor.Singleton(Substitute.For<ISessionStore>()));
+        });
+        await using var unit = await _BeginAsync(provider);
+
+        var issueChallenge = () =>
+            unit.Challenges.IssueAsync(
+                new ChallengeIssueRequest { Purpose = ChallengePurpose.SignInOtp, Target = "a@example.com" },
+                AbortToken
+            );
+        var revokeSession = () => unit.Sessions.RevokeAsync(Guid.NewGuid(), cancellationToken: AbortToken);
+
+        await issueChallenge
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*does not implement IEnlistableChallengeStore*");
+        await revokeSession
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*does not implement IEnlistableSessionStore*");
+    }
+
+    [Fact]
+    public async Task should_name_the_missing_registration()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddUnitOfWork();
+        await using var provider = services.BuildServiceProvider();
+        await using var unit = await _BeginAsync(provider);
+
+        var challenges = () => unit.Challenges;
+        var sessions = () => unit.Sessions;
+
+        challenges.Should().Throw<InvalidOperationException>().WithMessage("*AddChallenges*");
+        sessions.Should().Throw<InvalidOperationException>().WithMessage("*AddSessions*");
+    }
+
+    [Fact]
+    public async Task should_offer_challenges_on_a_host_without_sessions()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessAuthentication(auth =>
+        {
+            auth.UseInMemory();
+            auth.AddChallenges(options =>
+            {
+                options.ActiveKeyId = "v1";
+                options.Pepper = _Pepper;
+            });
+        });
+        await using var provider = services.BuildServiceProvider(
+            new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true }
+        );
+        await using var unit = await _BeginAsync(provider);
+
+        var issued = await unit.Challenges.IssueAsync(
+            new ChallengeIssueRequest { Purpose = ChallengePurpose.SignInOtp, Target = "a@example.com" },
+            AbortToken
+        );
+        var sessions = () => unit.Sessions;
+
+        issued.Secret.Should().NotBeNullOrEmpty();
+        sessions.Should().Throw<InvalidOperationException>().WithMessage("*AddSessions*");
+    }
+
+    [Theory]
+    [InlineData(ServiceLifetime.Scoped)]
+    [InlineData(ServiceLifetime.Transient)]
+    public async Task should_refuse_a_session_store_that_is_not_a_singleton(ServiceLifetime lifetime)
+    {
+        // Scope validation is off here, as in production, so only the framework's own check can refuse the store.
+        await using var provider = _CreateProvider(services =>
+            services.Replace(
+                ServiceDescriptor.Describe(typeof(ISessionStore), _ => Substitute.For<ISessionStore>(), lifetime)
+            )
+        );
+        await using var scope = provider.CreateAsyncScope();
+        await using var unit = await _BeginAsync(provider);
+
+        var sessions = () => unit.Sessions;
+
+        sessions.Should().Throw<InvalidOperationException>().WithMessage($"ISessionStore is registered as {lifetime}*");
+        scope.ServiceProvider.GetRequiredService<ISessionManager>().Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_apply_the_scope_update_as_it_was_when_called()
+    {
+        await using var provider = _CreateProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var sessionId = (await sessions.IssueAsync(_MakeSession("copy-user"), AbortToken)).Session.SessionId;
+        var updates = new Dictionary<string, string>(StringComparer.Ordinal) { ["store"] = "7" };
+
+        await using var unit = await _BeginAsync(provider);
+        await unit.Sessions.UpdateScopeAsync(
+            new SessionScopeUpdateRequest { SessionId = sessionId, MetadataUpdates = updates },
+            AbortToken
+        );
+        updates["store"] = "8";
+        await unit.CompleteAsync(AbortToken);
+
+        (await sessions.GetAsync(sessionId, AbortToken))!.Metadata!["store"].Should().Be("7");
+    }
+
+    [Fact]
+    public async Task should_keep_what_others_committed_when_an_in_memory_unit_commits()
+    {
+        await using var provider = _CreateProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var issued = await sessions.IssueAsync(_MakeSession("merge-user"), AbortToken);
+        var sessionId = issued.Session.SessionId;
+
+        await using var unit = await _BeginAsync(provider);
+        await unit.Sessions.UpdateScopeAsync(
+            new SessionScopeUpdateRequest
+            {
+                SessionId = sessionId,
+                UpdateAccountId = true,
+                AccountId = "account-2",
+            },
+            AbortToken
+        );
+        (await sessions.GetAsync(sessionId, AbortToken))!.AccountId.Should().BeNull();
+        var refreshed = await sessions.RefreshAsync(
+            new SessionRefreshRequest { RefreshToken = issued.RefreshToken },
+            AbortToken
+        );
+        await unit.CompleteAsync(AbortToken);
+
+        var stored = await sessions.GetAsync(sessionId, AbortToken);
+        stored!.AccountId.Should().Be("account-2");
+        stored.Generation.Should().Be(refreshed.Session!.Generation).And.Be(2);
+    }
+
+    [Fact]
+    public async Task should_not_revive_a_session_revoked_while_an_in_memory_unit_was_open()
+    {
+        await using var provider = _CreateProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var sessionId = (await sessions.IssueAsync(_MakeSession("revoked-user"), AbortToken)).Session.SessionId;
+
+        await using var unit = await _BeginAsync(provider);
+        await unit.Sessions.UpdateScopeAsync(
+            new SessionScopeUpdateRequest
+            {
+                SessionId = sessionId,
+                UpdateAccountId = true,
+                AccountId = "account-2",
+            },
+            AbortToken
+        );
+        await sessions.RevokeAsync(sessionId, cancellationToken: AbortToken);
+        await unit.CompleteAsync(AbortToken);
+
+        (await sessions.IsActiveAsync(sessionId, AbortToken)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_update_the_account_type_and_ignore_an_unknown_session()
+    {
+        await using var provider = _CreateProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var sessionId = (await sessions.IssueAsync(_MakeSession("type-user"), AbortToken)).Session.SessionId;
+        var update = new SessionScopeUpdateRequest
+        {
+            SessionId = sessionId,
+            UpdateAccountType = true,
+            AccountType = "staff",
+        };
+
+        await using var unit = await _BeginAsync(provider);
+        (await unit.Sessions.UpdateScopeAsync(update, AbortToken))!.AccountType.Should().Be("staff");
+        (await unit.Sessions.UpdateScopeAsync(update with { SessionId = Guid.NewGuid() }, AbortToken))
+            .Should()
+            .BeNull();
+        await unit.CompleteAsync(AbortToken);
+
+        (await sessions.GetAsync(sessionId, AbortToken))!.AccountType.Should().Be("staff");
+    }
+
+    [Fact]
+    public async Task should_refuse_a_challenge_lifetime_too_short_to_store()
+    {
+        await using var provider = _CreateProvider();
+        await using var unit = await _BeginAsync(provider);
+
+        var issue = () =>
+            unit.Challenges.IssueAsync(
+                new ChallengeIssueRequest
+                {
+                    Purpose = ChallengePurpose.SignInOtp,
+                    Target = "a@example.com",
+                    TimeToLive = TimeSpan.FromTicks(1),
+                },
+                AbortToken
+            );
+
+        await issue.Should().ThrowAsync<ArgumentOutOfRangeException>().WithMessage("*at least 1 microsecond*");
+    }
+
+    private ValueTask<IUnitOfWork> _BeginAsync(IServiceProvider provider) =>
+        provider.GetRequiredService<IUnitOfWorkFactory>().BeginAsync(cancellationToken: AbortToken);
+
+    private static SessionIssueRequest _MakeSession(string subjectId) =>
+        new()
+        {
+            Subject = new VerifiedSubject
+            {
+                SubjectId = subjectId,
+                Proofs =
+                [
+                    new AuthenticationMethodProof
+                    {
+                        Method = AuthenticationMethodNames.Password,
+                        AssuranceLevel = AssuranceLevel.Aal1,
+                        ProvedAt = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
+                    },
+                ],
+            },
+        };
+
+    private static ServiceProvider _CreateProvider(Action<IServiceCollection>? configure = null)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessAuthentication(auth =>
+        {
+            auth.UseInMemory();
+            auth.AddChallenges(options =>
+            {
+                options.ActiveKeyId = "v1";
+                options.Pepper = _Pepper;
+            });
+            auth.AddSessions(options =>
+            {
+                options.ActiveKeyId = "v1";
+                options.Pepper = _Pepper;
+            });
+            auth.AddJwtTokens(options =>
+            {
+                options.Issuer = "https://auth.example.test";
+                options.Audiences = ["api"];
+                options.AddSymmetricKey("k1", _Pepper);
+            });
+        });
+        configure?.Invoke(services);
+
+        return services.BuildServiceProvider();
+    }
+}

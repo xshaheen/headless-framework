@@ -4,6 +4,7 @@ using Headless.Coordination;
 using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Jobs.Internal;
+using Headless.Sql.Sqlite;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -177,7 +178,10 @@ public sealed class JobsHealthCheckTests : TestBase
         services.AddSingleton(Substitute.For<INodeMembership>());
         services.RemoveHealthChecks(registration => registration.Tags.Contains(HeadlessHealthCheckTags.Jobs));
         services.AddHeadlessJobs(jobs =>
-            jobs.UseEntityFramework(ef => ef.UseJobsDbContext<ProbeJobsDbContext>(db => db.UseSqlite(_InMemory)))
+            jobs.UseEntityFramework(ef =>
+                ef.UsePortableClaims(SqliteDialect.Instance)
+                    .UseJobsDbContext<ProbeJobsDbContext>(db => db.UseSqlite(_InMemory))
+            )
         );
         await using var provider = services.BuildServiceProvider();
 
@@ -234,7 +238,10 @@ public sealed class JobsHealthCheckTests : TestBase
         services.AddSingleton(Substitute.For<INodeMembership>());
         services.AddHeadlessJobs(jobs =>
             jobs.DisableBackgroundServices()
-                .UseEntityFramework(ef => ef.UseJobsDbContext<ProbeJobsDbContext>(db => db.UseSqlite(connectionString)))
+                .UseEntityFramework(ef =>
+                    ef.UsePortableClaims(SqliteDialect.Instance)
+                        .UseJobsDbContext<ProbeJobsDbContext>(db => db.UseSqlite(connectionString))
+                )
         );
 
         return services.BuildServiceProvider();
@@ -246,6 +253,7 @@ public sealed class JobsHealthCheckTests : TestBase
     )
     {
         return new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 // Keeps the test from installing the process-wide Ctrl+C / ProcessExit handlers ConsoleLifetime adds.

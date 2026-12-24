@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using Headless;
 using Headless.Caching;
 using Headless.Features;
@@ -37,13 +38,12 @@ public sealed class FeatureValueStoreTests : TestBase
                 )
             );
         _cache
-            .TryInsertAsync(
-                Arg.Any<string>(),
-                Arg.Any<FeatureValueCacheItem?>(),
+            .TryInsertAllAsync(
+                Arg.Any<IDictionary<string, FeatureValueCacheItem>>(),
                 Arg.Any<TimeSpan?>(),
                 Arg.Any<CancellationToken>()
             )
-            .Returns(ValueTask.FromResult(true));
+            .Returns(call => ValueTask.FromResult(call.ArgAt<IDictionary<string, FeatureValueCacheItem>>(0).Count));
 
         _sut = new FeatureValueStore(
             _definitionManager,
@@ -93,6 +93,96 @@ public sealed class FeatureValueStoreTests : TestBase
                 Arg.Is<IReadOnlyCollection<FeatureValueRecord>>(rows => rows.Count == 0),
                 Arg.Is<IReadOnlyCollection<FeatureValueRecord>>(rows => rows.Count == 0),
                 AbortToken
+            );
+    }
+
+    [Fact]
+    public async Task should_return_the_version_and_drop_the_entry_when_the_cache_fails_after_a_versioned_save()
+    {
+        // given a save that commits and a cache that then rejects the refresh
+        var version = FeatureValueVersion.Compute("Tenant", "t1", ["Theme"], []);
+        _repository
+            .SaveIfVersionAsync(
+                Arg.Any<HashSet<string>>(),
+                "Tenant",
+                "t1",
+                version,
+                Arg.Any<IReadOnlyCollection<FeatureValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<FeatureValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<FeatureValueRecord>>(),
+                AbortToken
+            )
+            .Returns("committed");
+        _cache
+            .TryInsertAllAsync(
+                Arg.Any<IDictionary<string, FeatureValueCacheItem>>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .ThrowsAsync(new InvalidOperationException("cache down"));
+
+        // when
+        var result = await _sut.SetAllVersionedAsync(
+            new Dictionary<string, string?>(StringComparer.Ordinal) { ["Theme"] = "Dark" },
+            "Tenant",
+            "t1",
+            version,
+            AbortToken
+        );
+
+        // then the save reports its commit and the stale entry goes
+        result.Should().Be("committed");
+        await _cache
+            .Received(1)
+            .RemoveAllAsync(
+                Arg.Is<IEnumerable<string>>(keys =>
+                    keys.SequenceEqual(new[] { FeatureValueCacheItem.CalculateCacheKey("Theme", "Tenant", "t1") })
+                ),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Theory]
+    [InlineData("set")]
+    [InlineData("set-all")]
+    [InlineData("delete")]
+    public async Task should_drop_the_entry_and_rethrow_when_the_cache_fails_after_an_unversioned_write(string call)
+    {
+        // given a write that lands and a cache that then rejects the refresh
+        _repository
+            .FindAllAsync("Theme", "Tenant", "t1", AbortToken)
+            .Returns([new FeatureValueRecord(Guid.NewGuid(), "Theme", "Dark", "Tenant", "t1")]);
+        _cache
+            .TryInsertAllAsync(
+                Arg.Any<IDictionary<string, FeatureValueCacheItem>>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .ThrowsAsync(new InvalidOperationException("cache down"));
+
+        // when
+        Func<Task> act = call switch
+        {
+            "set" => () => _sut.SetAsync("Theme", "Dark", "Tenant", "t1", AbortToken),
+            "set-all" => () =>
+                _sut.SetAllAsync(
+                    new Dictionary<string, string?>(StringComparer.Ordinal) { ["Theme"] = "Dark" },
+                    "Tenant",
+                    "t1",
+                    AbortToken
+                ),
+            _ => () => _sut.DeleteAsync("Theme", "Tenant", "t1", AbortToken),
+        };
+
+        // then the caller sees the fault, and the stale entry goes so the next read loads the stored value
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("cache down");
+        await _cache
+            .Received(1)
+            .RemoveAllAsync(
+                Arg.Is<IEnumerable<string>>(keys =>
+                    keys.SequenceEqual(new[] { FeatureValueCacheItem.CalculateCacheKey("Theme", "Tenant", "t1") })
+                ),
+                Arg.Any<CancellationToken>()
             );
     }
 
@@ -153,17 +243,10 @@ public sealed class FeatureValueStoreTests : TestBase
         result.Should().Be("value-a");
         await _cache
             .Received(1)
-            .TryInsertAsync(
-                requestedKey,
-                Arg.Is<FeatureValueCacheItem>(x => x.Value == "value-a"),
-                Arg.Any<TimeSpan?>(),
-                AbortToken
-            );
-        await _cache
-            .Received(1)
-            .TryInsertAsync(
-                otherKey,
-                Arg.Is<FeatureValueCacheItem>(x => x.Value == "value-b"),
+            .TryInsertAllAsync(
+                Arg.Is<IDictionary<string, FeatureValueCacheItem>>(items =>
+                    items.Count == 2 && items[requestedKey].Value == "value-a" && items[otherKey].Value == "value-b"
+                ),
                 Arg.Any<TimeSpan?>(),
                 AbortToken
             );
@@ -191,9 +274,10 @@ public sealed class FeatureValueStoreTests : TestBase
         result.Should().BeNull();
         await _cache
             .Received(1)
-            .TryInsertAsync(
-                cacheKey,
-                Arg.Is<FeatureValueCacheItem>(x => x.Value == null),
+            .TryInsertAllAsync(
+                Arg.Is<IDictionary<string, FeatureValueCacheItem>>(items =>
+                    items.ContainsKey(cacheKey) && items[cacheKey].Value == null
+                ),
                 Arg.Any<TimeSpan?>(),
                 AbortToken
             );
@@ -279,21 +363,15 @@ public sealed class FeatureValueStoreTests : TestBase
         result.Should().Contain(static v => v.Name == "FeatureB" && v.Value == "db-b");
 
         // and — the miss was cached together with the load
+        var keyB = FeatureValueCacheItem.CalculateCacheKey("FeatureB", providerName, providerKey);
         await _cache
             .Received(1)
-            .TryInsertAsync(
-                FeatureValueCacheItem.CalculateCacheKey("FeatureB", providerName, providerKey),
-                Arg.Is<FeatureValueCacheItem>(static x => x.Value == "db-b"),
+            .TryInsertAllAsync(
+                Arg.Is<IDictionary<string, FeatureValueCacheItem>>(items =>
+                    items.Count == 1 && items[keyB].Value == "db-b" && !items.ContainsKey(keyA)
+                ),
                 Arg.Any<TimeSpan?>(),
                 AbortToken
-            );
-        await _cache
-            .DidNotReceive()
-            .TryInsertAsync(
-                FeatureValueCacheItem.CalculateCacheKey("FeatureA", providerName, providerKey),
-                Arg.Any<FeatureValueCacheItem>(),
-                Arg.Any<TimeSpan?>(),
-                Arg.Any<CancellationToken>()
             );
     }
 
@@ -529,11 +607,40 @@ public sealed class FeatureValueStoreTests : TestBase
     }
 
     [Fact]
-    public async Task should_rethrow_a_save_failure_when_no_other_writer_changed_the_rows()
+    public async Task should_plan_again_after_a_deadlock_whose_winner_has_not_committed_yet()
+    {
+        // given the first save is the deadlock victim, and every read still shows the rows it planned over
+        const string providerName = "TestProvider";
+        _repository.GetListAsync(Arg.Any<HashSet<string>>(), providerName, null, AbortToken).Returns([]);
+        _guidGenerator.Create().Returns(Guid.NewGuid());
+        _repository
+            .SaveAsync(
+                Arg.Any<IReadOnlyCollection<FeatureValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<FeatureValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<FeatureValueRecord>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(Task.FromException(new FakeDbException("40P01")), Task.CompletedTask);
+        var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["A"] = "a" };
+
+        // when
+        await _sut.SetAllAsync(values, providerName, null, AbortToken);
+
+        // then
+        await _repository.ReceivedWithAnyArgs(2).SaveAsync(default!, default!, default!, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_surface_the_save_failure_when_the_check_for_another_writer_fails_too()
     {
         // given
         const string providerName = "TestProvider";
-        _repository.GetListAsync(Arg.Any<HashSet<string>>(), providerName, null, AbortToken).Returns([]);
+        _repository
+            .GetListAsync(Arg.Any<HashSet<string>>(), providerName, null, AbortToken)
+            .Returns(
+                Task.FromResult(new List<FeatureValueRecord>()),
+                Task.FromException<List<FeatureValueRecord>>(new TimeoutException("read failed"))
+            );
         _guidGenerator.Create().Returns(Guid.NewGuid());
         _repository
             .SaveAsync(
@@ -546,10 +653,74 @@ public sealed class FeatureValueStoreTests : TestBase
         var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["A"] = "a" };
 
         // when
-        var act = async () => await _sut.SetAllAsync(values, providerName, null, AbortToken);
+        var act = () => _sut.SetAllAsync(values, providerName, null, AbortToken);
 
         // then
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("value too long");
+    }
+
+    [Fact]
+    public async Task should_surface_the_cancellation_when_the_caller_cancels_the_check_for_another_writer()
+    {
+        // given
+        const string providerName = "TestProvider";
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        _repository
+            .GetListAsync(Arg.Any<HashSet<string>>(), providerName, null, cancellation.Token)
+            .Returns(
+                static _ => Task.FromResult(new List<FeatureValueRecord>()),
+                _ =>
+                {
+                    cancellation.Cancel();
+
+                    return Task.FromCanceled<List<FeatureValueRecord>>(cancellation.Token);
+                }
+            );
+        _guidGenerator.Create().Returns(Guid.NewGuid());
+        _repository
+            .SaveAsync(
+                Arg.Any<IReadOnlyCollection<FeatureValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<FeatureValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<FeatureValueRecord>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .ThrowsAsync(new InvalidOperationException("duplicate key"));
+        var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["A"] = "a" };
+
+        // when
+        var act = () => _sut.SetAllAsync(values, providerName, null, cancellation.Token);
+
+        // then
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("23505")]
+    public async Task should_rethrow_a_save_failure_when_no_other_writer_changed_the_rows(string? sqlState)
+    {
+        // given a failure that names no competing writer, which a unique violation on another row does not either
+        Exception failure = sqlState is null
+            ? new InvalidOperationException("value too long")
+            : new FakeDbException(sqlState);
+        const string providerName = "TestProvider";
+        _repository.GetListAsync(Arg.Any<HashSet<string>>(), providerName, null, AbortToken).Returns([]);
+        _guidGenerator.Create().Returns(Guid.NewGuid());
+        _repository
+            .SaveAsync(
+                Arg.Any<IReadOnlyCollection<FeatureValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<FeatureValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<FeatureValueRecord>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .ThrowsAsync(failure);
+        var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["A"] = "a" };
+
+        // when
+        var act = async () => await _sut.SetAllAsync(values, providerName, null, AbortToken);
+
+        // then
+        (await act.Should().ThrowAsync<Exception>()).Which.Should().BeSameAs(failure);
         await _repository
             .Received(1)
             .SaveAsync(
@@ -563,6 +734,43 @@ public sealed class FeatureValueStoreTests : TestBase
     #endregion SetAllAsync
 
     #region DeleteAsync
+
+    [Fact]
+    public async Task should_drop_another_scope_entry_whose_refresh_fails_and_still_refresh_the_requested_scope()
+    {
+        // given a delete without a key that removes rows from its own scope and another one, and a cache that rejects
+        // only the other scope's refresh
+        const string name = "Theme";
+        var otherKey = FeatureValueCacheItem.CalculateCacheKey(name, "Tenant", "t1");
+        var requestedKey = FeatureValueCacheItem.CalculateCacheKey(name, "Tenant", null);
+        List<FeatureValueRecord> records =
+        [
+            new(Guid.NewGuid(), name, "value", "Tenant", "t1"),
+            new(Guid.NewGuid(), name, "value", "Tenant", null),
+        ];
+        _repository.FindAllAsync(name, "Tenant", null, AbortToken).Returns(records);
+        _cache
+            .GetAllAsync<FeatureValueCacheItem>(
+                Arg.Is<IEnumerable<string>>(keys => keys.Contains(otherKey)),
+                Arg.Any<CancellationToken>()
+            )
+            .ThrowsAsync(new InvalidOperationException("cache down"));
+
+        // when
+        var act = () => _sut.DeleteAsync(name, "Tenant", null, AbortToken);
+
+        // then
+        await act.Should().NotThrowAsync();
+        await _cache
+            .Received(1)
+            .RemoveAllAsync(
+                Arg.Is<IEnumerable<string>>(keys => keys.SequenceEqual(new[] { otherKey })),
+                Arg.Any<CancellationToken>()
+            );
+        _InsertedValues()
+            .Should()
+            .Equal(new Dictionary<string, string?>(StringComparer.Ordinal) { [requestedKey] = null });
+    }
 
     [Fact]
     public async Task should_delete_records()
@@ -623,6 +831,53 @@ public sealed class FeatureValueStoreTests : TestBase
         _cache.ReceivedCalls().Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task should_delete_all_records_in_a_scope_in_one_batch_and_sync_cache()
+    {
+        // given
+        const string providerName = "Tenant";
+        const string providerKey = "tenant-123";
+        List<FeatureValueRecord> records =
+        [
+            new(Guid.NewGuid(), "Feature1", "true", providerName, providerKey),
+            new(Guid.NewGuid(), "Feature2", "false", providerName, providerKey),
+            new(Guid.NewGuid(), "Feature3", "10", providerName, providerKey),
+        ];
+
+        _repository.GetListAsync(providerName, providerKey, AbortToken).Returns(records);
+        _repository
+            .GetListAsync(Arg.Any<HashSet<string>>(), providerName, providerKey, Arg.Any<CancellationToken>())
+            .Returns([]);
+
+        // when
+        var removed = await _sut.DeleteAsync(providerName, providerKey, AbortToken);
+
+        // then
+        removed.Should().BeEquivalentTo(["Feature1", "Feature2", "Feature3"]);
+        await _repository.Received(1).GetListAsync(providerName, providerKey, AbortToken);
+        await _repository.Received(1).DeleteAsync(records, AbortToken);
+        await _repository
+            .DidNotReceive()
+            .FindAllAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_return_empty_and_skip_delete_when_scope_has_no_records()
+    {
+        // given
+        _repository.GetListAsync("Tenant", "empty-tenant", AbortToken).Returns([]);
+
+        // when
+        var removed = await _sut.DeleteAsync("Tenant", "empty-tenant", AbortToken);
+
+        // then
+        removed.Should().BeEmpty();
+        await _repository
+            .DidNotReceive()
+            .DeleteAsync(Arg.Any<IReadOnlyCollection<FeatureValueRecord>>(), Arg.Any<CancellationToken>());
+        _cache.ReceivedCalls().Should().BeEmpty();
+    }
+
     #endregion DeleteAsync
 
     #region Surrounding white space
@@ -642,6 +897,7 @@ public sealed class FeatureValueStoreTests : TestBase
         "set-all-names",
         "set-all-provider-key",
         "delete-provider-key",
+        "delete-scope-provider-key",
     ];
 
     [Theory]
@@ -673,6 +929,7 @@ public sealed class FeatureValueStoreTests : TestBase
                     AbortToken
                 ),
             "delete-provider-key" => async () => await _sut.DeleteAsync("Reports", "Tenant", "acme ", AbortToken),
+            "delete-scope-provider-key" => async () => await _sut.DeleteAsync("Tenant", "acme ", AbortToken),
             _ => throw new ArgumentOutOfRangeException(nameof(call), call, null),
         };
 
@@ -712,12 +969,14 @@ public sealed class FeatureValueStoreTests : TestBase
         return _cache
             .ReceivedCalls()
             .Where(call =>
-                string.Equals(call.GetMethodInfo().Name, nameof(ICache.TryInsertAsync), StringComparison.Ordinal)
+                string.Equals(call.GetMethodInfo().Name, nameof(ICache.TryInsertAllAsync), StringComparison.Ordinal)
             )
-            .ToDictionary(
-                call => (string)call.GetArguments()[0]!,
-                call => ((FeatureValueCacheItem)call.GetArguments()[1]!).Value,
-                StringComparer.Ordinal
-            );
+            .SelectMany(call => (IDictionary<string, FeatureValueCacheItem>)call.GetArguments()[0]!)
+            .ToDictionary(pair => pair.Key, pair => pair.Value.Value, StringComparer.Ordinal);
+    }
+
+    private sealed class FakeDbException(string sqlState) : DbException("fake database failure")
+    {
+        public override string SqlState => sqlState;
     }
 }

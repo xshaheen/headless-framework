@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Tests;
 
-[Collection<SqlServerTestFixture>]
+[Collection<SqlServerInboxCollection>]
 public sealed class SqlServerTransactionalInboxRetryTests(SqlServerTestFixture fixture)
     : TransactionalInboxRetryConformanceTests
 {

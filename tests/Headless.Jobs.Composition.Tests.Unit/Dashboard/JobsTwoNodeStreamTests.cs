@@ -3,6 +3,7 @@
 using System.Threading.Channels;
 using Headless.Dashboard;
 using Headless.Jobs;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -24,7 +25,9 @@ public sealed class JobsTwoNodeStreamTests : TestBase
     // The publisher holds a change this long to coalesce edits to one object before the stream sees it.
     private static readonly TimeSpan _CoalesceWindow = TimeSpan.FromMilliseconds(250);
 
-    private readonly TimerSignalingTimeProvider _time = new(new DateTimeOffset(2026, 11, 5, 9, 0, 0, TimeSpan.Zero));
+    private readonly TimerSignalingFakeTimeProvider _time = new(
+        new DateTimeOffset(2026, 11, 5, 9, 0, 0, TimeSpan.Zero)
+    );
 
     [Fact]
     public async Task should_show_a_run_failed_on_node_b_in_a_stream_on_node_a_within_the_poll_interval_plus_one_second()
@@ -84,7 +87,7 @@ public sealed class JobsTwoNodeStreamTests : TestBase
         }
 
         // The publisher flushes the read change to the stream once its coalescing timer fires.
-        await _time.WaitForTimerAsync(_CoalesceWindow, AbortToken).Bounded();
+        await _time.WaitForTimerAsync(_CoalesceWindow, AbortToken);
         _time.Advance(_CoalesceWindow);
 
         // then
@@ -99,7 +102,9 @@ public sealed class JobsTwoNodeStreamTests : TestBase
         Func<JobsDashboardBackend<TimeJobEntity, CronJobEntity>, IJobsDashboardReaderWriter>? backend = null
     )
     {
-        var builder = WebApplication.CreateSlimBuilder();
+        var builder = WebApplication.CreateSlimBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton<TimeProvider>(_time);
@@ -188,19 +193,15 @@ public sealed class JobsTwoNodeStreamTests : TestBase
 
         public IJobsDashboardReaderWriter Wrap(JobsDashboardBackend<TimeJobEntity, CronJobEntity> inner)
         {
-            return InterceptedJobsDashboardBackend.Wrap(
-                inner,
-                (method, _, proceed) =>
-                    method switch
-                    {
-                        nameof(IJobsDashboardReader.GetChangeStartCursorAsync) => _ObserveStartAsync(
-                            (Task<JobChangeCursor>)proceed()!
-                        ),
-                        nameof(IJobsDashboardReader.ReadChangesAsync) => _ObservePageAsync(
-                            (Task<JobChangePage>)proceed()!
-                        ),
-                        _ => proceed(),
-                    }
+            return InterceptedJobsDashboardBackend.Wrap(inner, (method, _, proceed) =>
+                method switch
+                {
+                    nameof(IJobsDashboardReader.GetChangeStartCursorAsync) => _ObserveStartAsync(
+                        (Task<JobChangeCursor>)proceed()!
+                    ),
+                    nameof(IJobsDashboardReader.ReadChangesAsync) => _ObservePageAsync((Task<JobChangePage>)proceed()!),
+                    _ => proceed(),
+                }
             );
         }
 

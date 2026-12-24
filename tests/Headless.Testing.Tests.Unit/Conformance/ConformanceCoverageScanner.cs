@@ -35,11 +35,11 @@ internal static class ConformanceCoverageScanner
     private const string _TestRootType = "TestBase";
 
     public static async Task<ConformanceScanResult> ScanAsync(
-        string testsDirectory,
+        IEnumerable<(string Project, string Path)> sources,
         CancellationToken cancellationToken
     )
     {
-        var classes = await _ParseClassesAsync(testsDirectory, cancellationToken);
+        var classes = await _ParseClassesAsync(sources, cancellationToken);
         var byProjectAndName = classes.ToDictionary(c => (c.Project, c.Name));
         var byName = classes.ToLookup(c => c.Name, StringComparer.Ordinal);
 
@@ -143,24 +143,15 @@ internal static class ConformanceCoverageScanner
     }
 
     private static async Task<List<ClassModel>> _ParseClassesAsync(
-        string testsDirectory,
+        IEnumerable<(string Project, string Path)> sources,
         CancellationToken cancellationToken
     )
     {
         var models = new Dictionary<(string Project, string Name), ClassModel>();
 
-        foreach (var file in Directory.EnumerateFiles(testsDirectory, "*.cs", SearchOption.AllDirectories))
+        foreach (var (project, path) in sources)
         {
-            var relative = Path.GetRelativePath(testsDirectory, file);
-            var segments = relative.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-
-            if (segments.Length < 2 || segments.Any(s => s is "bin" or "obj"))
-            {
-                continue;
-            }
-
-            var project = segments[0];
-            var source = await File.ReadAllTextAsync(file, cancellationToken);
+            var source = await File.ReadAllTextAsync(path, cancellationToken);
             var root = CSharpSyntaxTree
                 .ParseText(source, cancellationToken: cancellationToken)
                 .GetCompilationUnitRoot(cancellationToken);

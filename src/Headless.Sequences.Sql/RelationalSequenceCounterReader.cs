@@ -362,18 +362,14 @@ internal sealed class RelationalSequenceCounterReader : ISequenceCounterReader
 
     private static string _FoldAscii(string value)
     {
-        return string.Create(
-            value.Length,
-            value,
-            static (span, source) =>
+        return string.Create(value.Length, value, static (span, source) =>
+        {
+            for (var i = 0; i < source.Length; i++)
             {
-                for (var i = 0; i < source.Length; i++)
-                {
-                    var c = source[i];
-                    span[i] = c is >= 'A' and <= 'Z' ? (char)(c | 0x20) : c;
-                }
+                var c = source[i];
+                span[i] = c is >= 'A' and <= 'Z' ? (char)(c | 0x20) : c;
             }
-        );
+        });
     }
 }
 #pragma warning restore CA2100

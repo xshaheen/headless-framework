@@ -16,6 +16,25 @@ public static class SetupLocalKeyEncryptionKey
     extension(HeadlessEncryptionSetupBuilder setup)
     {
         /// <summary>
+        /// Wraps data keys with a local key, binding <see cref="LocalKeyEncryptionKeyOptions" /> from the canonical
+        /// <see cref="LocalKeyEncryptionKeyOptions.SectionPath" /> (<c>Headless:Encryption:LocalKey</c>) configuration
+        /// section.
+        /// </summary>
+        /// <returns>The builder, to allow chaining.</returns>
+        /// <remarks>
+        /// Whoever reads the configured keys can read every encrypted value, and a database backup is protected only
+        /// while the keys stay out of it. Prefer a key service in production when one is available.
+        /// </remarks>
+        public HeadlessEncryptionSetupBuilder UseLocalKey()
+        {
+            setup.RegisterKeyEncryptionKeyProvider(
+                new LocalKeyOptionsExtension(LocalKeyEncryptionKeyOptions.SectionPath)
+            );
+
+            return setup;
+        }
+
+        /// <summary>
         /// Wraps data keys with a local key, binding <see cref="LocalKeyEncryptionKeyOptions" /> from
         /// <paramref name="configuration" />.
         /// </summary>
@@ -71,9 +90,15 @@ public static class SetupLocalKeyEncryptionKey
 
     private sealed class LocalKeyOptionsExtension : IEncryptionProviderOptionsExtension
     {
+        private readonly string? _sectionPath;
         private readonly IConfiguration? _configuration;
         private readonly Action<LocalKeyEncryptionKeyOptions>? _configure;
         private readonly Action<LocalKeyEncryptionKeyOptions, IServiceProvider>? _configureWithServices;
+
+        public LocalKeyOptionsExtension(string sectionPath)
+        {
+            _sectionPath = sectionPath;
+        }
 
         public LocalKeyOptionsExtension(IConfiguration configuration)
         {
@@ -92,7 +117,11 @@ public static class SetupLocalKeyEncryptionKey
 
         public void AddServices(IServiceCollection services)
         {
-            if (_configuration is not null)
+            if (_sectionPath is not null)
+            {
+                services.Configure<LocalKeyEncryptionKeyOptions, LocalKeyEncryptionKeyOptionsValidator>(_sectionPath);
+            }
+            else if (_configuration is not null)
             {
                 services.Configure<LocalKeyEncryptionKeyOptions, LocalKeyEncryptionKeyOptionsValidator>(_configuration);
             }

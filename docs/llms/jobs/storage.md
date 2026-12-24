@@ -9,20 +9,20 @@ packages: Jobs.EntityFramework, Jobs.EntityFramework.PostgreSql, Jobs.EntityFram
 
 ## Choose a store
 
-Without a store package, `AddHeadlessJobs` keeps jobs in memory: one process, lost on restart, and cron rows reseeded only by `AddDeployStepsOnStartup`. Use the EF store for anything durable or multi-node.
+Without a store package, `AddHeadlessJobs` keeps jobs in memory: one process, lost on restart, and cron rows reseeded only by `AddDeployStepsOnStartup`. Use the EF store for anything durable or multi-node. A `Production` host that keeps the in-memory store fails to start on the `Jobs.InMemoryPersistence` [production guard](../utilities.md#production-guard) rule until you configure a store or acknowledge the rule.
 
 | Store | Use when | Avoid when | Trade-off |
 | --- | --- | --- | --- |
 | In-memory (default) | Tests, local development, one process that may lose jobs | Jobs must survive a restart or run on several nodes | No setup, nothing durable |
 | `UsePostgreSql<TContext>` | The application database is PostgreSQL 14 or later | The database is not PostgreSQL | `FOR UPDATE SKIP LOCKED` claims let nodes take disjoint due rows in one round trip |
 | `UseSqlServer<TContext>` | The application database is SQL Server 2022 or later, or Azure SQL | Page-lock contention or escalation dominates and you cannot address it operationally | `READPAST` skips row locks, but page locks can still block |
-| EF optimistic CAS (`UseEntityFramework` with no claim package) | PostgreSQL, SQL Server, or SQLite with low contention, or claim SQL must stay portable | Many workers race for the same due rows, or any job sets `ClusterMaxConcurrency` | No extra package, but losing claimers waste a compare-and-swap round trip |
+| EF optimistic CAS (`UsePortableClaims(dialect)`) | PostgreSQL, SQL Server, or SQLite with low contention, or claim SQL must stay portable | Many workers race for the same due rows, or any job sets `ClusterMaxConcurrency` | Losing claimers waste a compare-and-swap round trip |
 
 The PostgreSQL and SQL Server packages extend the EF store. They replace how rows are claimed and fix the row-id ordering for their database. They do not change the scheduler, leases, retries, or the persistence contract.
 
 ### Backend support
 
-- **Generic EF claims** support PostgreSQL, SQL Server, and SQLite. Any other EF provider fails at startup with `NotSupportedException`.
+- **Generic EF claims** support PostgreSQL, SQL Server, and SQLite. Any other EF provider fails during model creation with `NotSupportedException`.
 - **Runtime cron creation** (`ICronJobManager.AddAsync`, `AddBatchAsync`, and `ScheduleRecurringAsync`) needs the database's current-statement clock, which only PostgreSQL (`clock_timestamp()`) and SQL Server (`SYSUTCDATETIME()`) provide. On any other backend it throws `NotSupportedException`. Time jobs, attribute-seeded cron definitions, and `IJobPersistenceProvider.InsertCronJobsAsync(jobs, ct)` still work there.
 - **Run-now and delayed due times** on another backend come from the host's `TimeProvider` instead of the database. On an embedded database such as SQLite that is the store's clock anyway. On a server database the stamp carries the node's skew.
 - **Native AOT.** The EF store is not AOT-compatible.
@@ -39,7 +39,9 @@ The durable, multi-node Jobs store on Entity Framework Core. It persists time jo
 dotnet add package Headless.Jobs.EntityFramework
 ```
 
-Prefer the application-context path in [Headless.Jobs.EntityFramework.PostgreSql](#headlessjobsentityframeworkpostgresql) or [Headless.Jobs.EntityFramework.SqlServer](#headlessjobsentityframeworksqlserver). Use `UseEntityFramework` directly for a dedicated Jobs context, a separately configured coordination store, custom entities, or custom pool and model settings. On this path, register coordination first:
+The base store installs no database driver. Each native claim package supplies its own EF Core provider and SQL dialect. PostgreSQL hosts do not need `Microsoft.Data.SqlClient`.
+
+Prefer the application-context path in [Headless.Jobs.EntityFramework.PostgreSql](#headlessjobsentityframeworkpostgresql) or [Headless.Jobs.EntityFramework.SqlServer](#headlessjobsentityframeworksqlserver). Use `UseEntityFramework` directly for a dedicated Jobs context, a separately configured coordination store, custom entities, or custom pool and model settings. Register coordination first, then choose one claim strategy for the context.
 
 ```csharp
 using Headless.Jobs;
@@ -57,11 +59,21 @@ builder.Services.AddHeadlessJobs(options =>
     options.UseEntityFramework(ef =>
     {
         ef.UseJobsDbContext<JobsDbContext>(db => db.UseSqlServer(conn));
-        ef.UseSqlServerClaims(); // or UsePostgreSqlClaims(); omit both for the portable CAS path
+        ef.UseSqlServerClaims();
         ef.SetDbContextPoolSize(512); // default: 1024
     });
 });
 ```
+
+For portable compare-and-swap claims, install the matching EF Core provider and dialect package. Replace the native claim call with the one for your database. Each dialect type lives in the namespace of its package.
+
+| Database | Dialect package | Call |
+| --- | --- | --- |
+| PostgreSQL | `Headless.Sql.PostgreSql` | `ef.UsePortableClaims(PostgreSqlDialect.Instance)` |
+| SQL Server | `Headless.Sql.SqlServer` | `ef.UsePortableClaims(SqlServerDialect.Instance)` |
+| SQLite | `Headless.Sql.Sqlite` | `ef.UsePortableClaims(SqliteDialect.Instance)` |
+
+If you previously omitted the claim call, add the portable call to keep the same behavior. Registering a context with zero or multiple strategies throws `InvalidOperationException`. Building a model with a mismatched dialect also throws `InvalidOperationException`.
 
 Create the Jobs tables from the EF model before you start workers or schedule anything. Jobs never creates or alters the schema at run time.
 
@@ -88,10 +100,21 @@ Register one with AddHeadlessCoordination(...) before AddHeadlessJobs(... UseEnt
 | `ef.SetDbContextPoolSize(n)` | 1024 | The Jobs context pool size |
 | `scheduler.DeadNodeReconcileInterval` | `null` (half the coordination `DeadRetentionWindow`) | See [execution.md](execution.md#node-identity-and-recovery) |
 
-- **Object names follow the database.** On PostgreSQL every Jobs object is snake_case: tables `time_jobs`, `cron_jobs`, `cron_job_occurrences`, and `time_job_idempotency_reservations`, with columns, keys, and indexes to match. SQL Server and other providers use PascalCase (`TimeJobs`, `ExecutionTime`). Your own `ToTable` and `HasColumnName` mappings still apply, including in the claim SQL.
+- **Object names follow the database.** On PostgreSQL every Jobs object is snake_case: tables `time_jobs`, `cron_jobs`, `cron_job_occurrences`, `time_job_idempotency_reservations`, `workflow_instances`, and `job_values`, with columns, keys, and indexes to match. SQL Server and other providers use PascalCase (`TimeJobs`, `WorkflowInstances`, `JobValues`, `ExecutionTime`). Your own `ToTable` and `HasColumnName` mappings still apply, including in the claim SQL.
 - **Cron last-run index.** The `(CronJobId, ExecutionTime DESC, Id DESC)` occurrence index (`ix_cron_job_occurrences_cron_job_id_execution_time_id` on PostgreSQL), which also carries `Status` and `ExecutedAt`, hands the dashboard's last-run-per-cron-job read its rows already in order on PostgreSQL and SQL Server, so that read scans the occurrence history once and never sorts it.
+- **Retention indexes.** `TimeJobs` and `CronJobOccurrences` each carry a filtered `(Status, ExecutedAt, Id)` index (`ix_time_jobs_retention` and `ix_cron_job_occurrences_retention` on PostgreSQL), so the [finished-run purge](operations.md#finished-run-retention) reads the oldest expired runs without scanning the history.
+- **Workflow instances and membership.** `WorkflowInstances` (`workflow_instances` on PostgreSQL) stores one row per `JobWorkflow` enqueue (`Id` equal to the root job's id, `Name`, `RootFunction`, `Status`, `TenantId`, `CorrelationId`, `CancelRequested`, `RetentionSeconds`, `PurgeAfter`, `CreatedAt`, `CompletedAt`, `ChangedAt`), with indexes on `(Status, CreatedAt)`, `(ChangedAt, Id)`, and a filtered `(PurgeAfter, Id)` index (`ix_workflow_instances_purge_after` / `IX_WorkflowInstances_PurgeAfter`) limited to `PurgeAfter IS NOT NULL` and the five final statuses (`Succeeded`, `Failed`, `Cancelled`, `Compensated`, `Resolved`). `TimeJobs` carries `WorkflowId`, `StepName`, `ResultName`, `ResultVersion`, `DecisionPath`, `SelectedDecisionPath` (nullable, `JobContract.NameMaxLength`, ordinal collation), and `DeclaredDecisionPaths`, with filtered indexes on `WorkflowId` (`ix_time_jobs_workflow_id` / `IX_TimeJobs_WorkflowId`), `(WorkflowId, ResultName)` where both are non-null (`ix_time_jobs_workflow_id_result_name` / `IX_TimeJobs_WorkflowId_ResultName`), and `ParentId` where `Status = 'Idle'` and `ParentId IS NOT NULL` (`ix_time_jobs_parent_id_idle` / `IX_TimeJobs_ParentId_Idle`).
+- **Durable step results and checkpoints (`JobValues`).** `JobValues` (`job_values` on PostgreSQL) stores both immutable workflow step results (`ValueKind = StepResult`) and replaceable per-job checkpoints (`ValueKind = Checkpoint`) keyed by `(OwnerKind, OwnerId, ValueKind, Name)` with ordinal collation on `Name` and `Version`, `Payload` bytes, and store-clock `SavedAt`. Claims never join or load `JobValues`. Because `JobValues` has polymorphic owners without a foreign key, every owner-deletion path (time job delete, bulk delete, cron definition delete, occurrence delete, workflow delete, and retired seed delete) deletes matching `JobValues` rows in the same transaction. Fresh `Succeeded`/`DueDone` settlements clear checkpoints and persist any buffered step result atomically; replayed settlements write nothing. In-place edits changing `Function`, `ContractVersion`, or `Request` and keyed supersedes clear the affected row's checkpoints in the same transaction.
+- **Fan-out columns.** `TimeJobs` carries `JoinId` (the join's id, on each branch) and `JoinPolicy` (stored as text, on the join), with a filtered index on `JoinId` where it is not null (`ix_time_jobs_join_id` on PostgreSQL). The claim reads that index to hold a join until its whole group has ended.
+- **Culture columns.** `TimeJobs`, `CronJobs`, and `CronJobOccurrences` each carry nullable `Culture` and `UICulture` columns (max 128 characters; `culture` and `ui_culture` on PostgreSQL). Custom `IJobPersistenceProvider` implementations must persist and project both columns on time jobs, cron definitions, cron occurrences, claim reads, and `JobRun` summaries, preserving stored culture on ordinary time-job updates.
 - **Attempt history tables** are `TimeJobAttempts` and `CronJobOccurrenceAttempts` (snake_case on PostgreSQL). A model without them keeps working with no attempt history.
 - **Cron-expression cache.** The store reuses the host's `ICache` (`Headless.Caching.InMemory`, `.Redis`, or `.Hybrid`) when one is registered. Do not install a Jobs-specific cache package. Without an `ICache`, cron expressions are read from the database. Cache failures fall back to the database.
+
+### Design-time contexts
+
+If your design-time factory runs outside the Jobs host, register `JobsStorageOptions` with the runtime schema and `new JobsSqlDialect(PostgreSqlDialect.Instance)` as singletons in the service provider passed to `UseApplicationServiceProvider`. Substitute the dialect from the table above for SQL Server or SQLite. A factory that uses the host's Jobs registration already has both services.
+
+**Verify:** Build the model and call `context.Set<TimeJobEntity>().WhereLeaseLive(job => job.Lease).ToQueryString()`. The predicate uses `clock_timestamp()` on PostgreSQL, `SYSUTCDATETIME()` on SQL Server, or `strftime` on SQLite.
 
 ### Model you manage yourself
 
@@ -127,16 +150,19 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
 - Configure the PostgreSQL `C` or SQL Server `Latin1_General_100_BIN2` collation on time-job `Function`, `TenantId`, and `BusinessKey` for keyed scheduling, through the configurations' `contractCollation` argument or a matching model default.
 - `FinalizeJobsModel` also maps the attempt tables, reading the cron occurrence type from the model.
 - Keyed operations reject a model without finalization, or with a different collation, before touching a key. Ordinary operations keep working.
+- **Workflow signal keys (`JobSignalKeys` / `job_signal_keys`) and quota buckets (`JobSignalQuotaBuckets` / `job_signal_quota_buckets`).** `JobsModelCustomizer` and `FinalizeJobsModel` map `JobSignalKeyEntity` with a narrow surrogate primary key `Id` (`Guid`) and a nonclustered unique index on `(ScopeKey, SignalName, Occurrence)` under the required ordinal collation (`C` on PostgreSQL, `Latin1_General_100_BIN2` on SQL Server) so maximum-width Unicode keys fit SQL Server's 900-byte clustered key ceiling, alongside filtered indexes on `OwnerJobId`, `WorkflowId`, `(ScopeKey, SignalName, EarlyReplyExpiresAt)` for unmatched quota counts, `(ReceivedAt, ScopeKey, SignalName, Occurrence)` for cursor-paged unmatched listings, `EarlyReplyExpiresAt`, and `TombstoneExpiresAt`. `JobSignalQuotaBuckets` holds a per-`(ScopeKey, SignalName)` revision row touched on unmatched admission to fence stale snapshots under PostgreSQL `REPEATABLE READ` and SQL Server `SNAPSHOT`. On SQLite, signal-key `DateTimeOffset?` columns store UTC ticks so comparisons and ordering translate natively. `TimeJobs` also maps `SignalName`, `SignalVersion`, `SignalOccurrence` (ordinal collation), `WaitTimeoutTicks`, `WaitArmedAt`, and `HasDirectWaitChild`. A bounded background sweep deletes expired unmatched early replies and expired detached tombstones without touching keys owned by live waits.
 
 ### Runtime behavior
 
 - **Database-clock leases.** Lease expiry is judged and stamped with the database's statement clock (`clock_timestamp()` on PostgreSQL, `SYSUTCDATETIME()` on SQL Server), inside the statement that uses it. Cross-node clock skew cannot reclaim a healthy job.
+- **Integration tests.** Use the [PostgreSQL test clock](../testing.md#postgresql-test-clock) to advance the scheduler, due times and leases together. Key lock contention still times out in real time.
 - **Execution strategy.** Every store write that opens its own transaction runs inside the context's execution strategy, so a context configured with `EnableRetryOnFailure` works. Under a retrying strategy, a transient fault before the commit replays the whole transaction on a fresh context. A fault once the commit started surfaces unchanged and is never replayed. A write enlisted in your unit of work never retries on its own: your unit owns replay. The due-work peek also runs under the strategy, so a SQL Server deadlock victim on that read is retried when you configured retries.
+- **Deadlock retries on renewals and reads.** `RenewTimeJobLeaseAsync` (including its waiting-descendant lease slide) and `RenewCronJobOccurrenceLeaseAsync` retry database deadlocks (SQL Server error `1205` and PostgreSQL `40P01`) within `LeaseRenewalInterval`, re-evaluating ownership, the generation fence, the store clock, cancellation grace, and compensation attempt timeouts on each attempt. Read-only EF store queries and standalone pre-write probes retry database deadlocks and serialization conflicts on fresh contexts, except the due-work peek (which honors a configured execution strategy) and periodic retention sweeps (`PurgeFinishedJobsAsync`, `PurgeExpiredWorkflowsAsync`, which re-run on the next sweep). Neither renewals nor reads retry when a caller transaction is active or after a configured execution strategy exhausts its own retry limit.
 - **Key locks.** Keyed and idempotency locks take one database command per acquisition, in sorted order for a batch, with one 30-second contention budget and a 60-second command timeout. Contention throws `TimeoutException` without aborting your transaction. Locks already taken stay owned by that transaction until it ends.
 - **Cancellation.** A cancelled store call throws `OperationCanceledException` on every database, including when the cancel interrupts a statement running on SQL Server, such as a wait on a key or run lock. Catch `OperationCanceledException`, not `SqlException`, to detect a cancel.
 - **Chain deletes.** Deleting a time job deletes its whole descendant subtree in one read-committed transaction, deepest first. A foreign-key violation, deadlock, serialization failure, or transient error retries the whole delete up to three times with jittered backoff. Exhausting those retries leaves the tree intact and returns a failed `JobResult`. A commit failure is never retried. Reissuing the delete is safe and returns zero rows if the first commit succeeded.
 - **Cron materialization.** One transaction locks the definition, inserts or recognizes the one `Idle` occurrence for the instant, and advances the schedule, so a crash leaves exactly one claimable occurrence and never a skipped tick.
-- **CAS fallback.** Without a claim package, overdue roots are processed at most 100 per sweep, in execution-time and id order.
+- **CAS fallback.** With portable claims, overdue roots are processed at most 100 per sweep, in execution-time and id order.
 
 ### Contract storage
 
@@ -207,7 +233,7 @@ builder.Services.AddHeadlessJobs(jobs =>
 - **Coordination.** The call selects PostgreSQL coordination with its default storage options, including coordination-table initialization at startup. Do not also call `AddHeadlessCoordination`: duplicate provider configuration fails. The callback receives `HeadlessCoordinationSetupBuilder` for `Configure`, `ConfigureStorage`, and `DisableMembershipHeartbeat`. Do not call a `Use*` provider method on it.
 - **Connection.** When the context holds an Npgsql data source (one passed to `UseNpgsql`, or one EF builds for a plugin such as NetTopologySuite or `ConfigureDataSource`), membership shares that data source, with its authentication callbacks. Otherwise membership uses the context's connection string.
 - **One fixed database.** The call targets the standard `TimeJobEntity` and `CronJobEntity` store and one database. Per-request or per-tenant database selection is not supported.
-- **Advanced composition.** For a separate coordination store, custom provider options, custom Jobs entities, a dedicated Jobs context, schema or pool settings, or a custom model customizer, use `UseEntityFramework(ef => ...)` with `ef.UsePostgreSqlClaims()`. `UsePostgreSqlClaims()` has no options. Configure only one claim package. Omitting it keeps the portable CAS path.
+- **Advanced composition.** For a separate coordination store, custom provider options, custom Jobs entities, a dedicated Jobs context, schema or pool settings, or a custom model customizer, use `UseEntityFramework(ef => ...)` with `ef.UsePostgreSqlClaims()`. `UsePostgreSqlClaims()` has no options. For portable claims use `ef.UsePortableClaims(PostgreSqlDialect.Instance)` instead.
 - `modelConfiguration: ConfigurationType.IgnoreModelCustomizer` keeps an application-owned model customizer. You then add the Jobs mappings yourself ([model you manage yourself](#model-you-manage-yourself)).
 
 ### Runtime behavior
@@ -215,7 +241,7 @@ builder.Services.AddHeadlessJobs(jobs =>
 - Claims time jobs and cron occurrences with `UPDATE ... RETURNING` over a `FOR UPDATE SKIP LOCKED` candidate query, at most 100 winners per transaction. Skipped or excess work stays eligible for the next pass.
 - Claims a root and its descendants in one transaction, and returns work only after commit.
 - Enforces `ClusterMaxConcurrency` inside each claim with `pg_try_advisory_xact_lock` per limited job.
-- Retries a claim that failed with a transient fault before its commit (deadlock `40P01`, serialization failure `40001`, or anything Npgsql reports as transient), in a fresh transaction, up to three attempts, and logs event `JobsClaimTransientRetry` (20102) per retry. A commit fault is never retried.
+- Retries a claim that failed with a transient fault before its commit (deadlock `40P01`, serialization failure `40001`, or anything Npgsql reports as transient), in a fresh transaction, up to three attempts, and logs event `JobsClaimTransientRetry` (20102) per retry. A commit fault is never retried. The read that loads the claimed rows after the commit is retried the same way.
 - Keys every Jobs row with UUIDv7.
 - Inside `factory.RunAsync(db, ...)`, application writes, `unit.Outbox` publishes on the same database, and `unit.Jobs` schedules share one transaction ([atomic-enqueue.md](atomic-enqueue.md)). Job execution after the commit stays at-least-once.
 
@@ -254,7 +280,7 @@ builder.Services.AddHeadlessJobs(jobs =>
 - **Coordination.** The call selects SQL Server coordination with its default storage options, including coordination-table initialization at startup. Do not also call `AddHeadlessCoordination`: duplicate provider configuration fails. The callback receives `HeadlessCoordinationSetupBuilder` for `Configure`, `ConfigureStorage`, and `DisableMembershipHeartbeat`. Do not call a `Use*` provider method on it.
 - **Connection.** Membership uses the context's connection string, checked by `GetReusableConnectionString` ([sql.md](../sql.md#headlesssqlsqlserver)). A connection that authenticates with credentials no connection string carries (an access token, an access-token callback, a `SqlCredential`, or a password SqlClient removed from an opened connection) fails at startup. A token an interceptor attaches while the connection opens is invisible to that check. For such a host, configure coordination explicitly through `UseEntityFramework(ef => ...)`.
 - **One fixed database.** The call targets the standard `TimeJobEntity` and `CronJobEntity` store and one database. Per-request or per-tenant database selection is not supported.
-- **Advanced composition.** Use `UseEntityFramework(ef => ...)` with `ef.UseSqlServerClaims()` for the same cases as PostgreSQL. `UseSqlServerClaims()` has no options. Configure only one claim package.
+- **Advanced composition.** Use `UseEntityFramework(ef => ...)` with `ef.UseSqlServerClaims()` for the same cases as PostgreSQL. `UseSqlServerClaims()` has no options. For portable claims use `ef.UsePortableClaims(SqlServerDialect.Instance)` instead.
 - `modelConfiguration: ConfigurationType.IgnoreModelCustomizer` keeps an application-owned model customizer. You then add the Jobs mappings yourself.
 
 ### Runtime behavior
@@ -263,6 +289,6 @@ builder.Services.AddHeadlessJobs(jobs =>
 - `READPAST` skips row locks, not page locks, so page locking or lock escalation can still block claimers. The package does not change `LOCK_ESCALATION`. Measure contention and lock memory before changing database settings.
 - Claims a root and its descendants in one transaction, and returns work only after commit.
 - Enforces `ClusterMaxConcurrency` inside each claim with a transaction-owned `sp_getapplock` per limited job.
-- Retries a claim that failed with a transient fault before its commit (deadlock victim 1205, lock timeout 1222, or a connection fault in EF Core's SQL Server retry set), in a fresh transaction, up to three attempts, and logs event `JobsClaimTransientRetry` (20102) per retry. A commit fault is never retried.
+- Retries a claim that failed with a transient fault before its commit (deadlock victim 1205, lock timeout 1222, or a connection fault in EF Core's SQL Server retry set), in a fresh transaction, up to three attempts, and logs event `JobsClaimTransientRetry` (20102) per retry. A commit fault is never retried. The read that loads the claimed rows after the commit is retried the same way.
 - Keys every Jobs row with a sequential SQL Server comb GUID, so clustered primary keys do not fragment.
 - Inside `factory.RunAsync(db, ...)`, application writes, `unit.Outbox` publishes on the same database, and `unit.Jobs` schedules share one transaction. On SQL Server without `READ_COMMITTED_SNAPSHOT`, a non-enlisting call on a row the same unit inserted blocks until it times out ([atomic-enqueue.md](atomic-enqueue.md#what-enlists-and-what-does-not)).

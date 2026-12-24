@@ -1,10 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections;
 using System.Data;
 using System.Data.Common;
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.PostgreSql;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Npgsql;
 
@@ -14,9 +14,12 @@ namespace Tests;
 public sealed class PostgresTransactionLockTests(PostgreSqlDistributedLockFixture fixture) : TestBase
 {
     private const int _MonitoringCommandTimeoutSeconds = 30;
+    private static readonly PostgresAdvisoryLock _ExclusiveStrategy = new(isShared: false, TimeProvider.System);
 
-    [Fact]
-    public async Task should_release_transaction_lock_when_transaction_commits()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_release_transaction_lock_when_transaction_ends(bool commit)
     {
         var key = new PostgreSqlAdvisoryLockKey(Faker.Random.Long());
 
@@ -26,34 +29,17 @@ public sealed class PostgresTransactionLockTests(PostgreSqlDistributedLockFixtur
 
         (await _CountAdvisoryLocksAsync(key)).Should().BePositive();
 
-        await transaction.CommitAsync(AbortToken);
+        if (commit)
+        {
+            await transaction.CommitAsync(AbortToken);
+        }
+        else
+        {
+            await transaction.RollbackAsync(AbortToken);
+        }
 
-        // then release while the holding connection is still open. If we counted after the
-        // `using` block disposed the connection, connection-close would release the lock
-        // regardless of commit/rollback — this proves the xact-lock drops at COMMIT itself.
-        (await _CountAdvisoryLocksAsync(key))
-            .Should()
-            .Be(0);
-    }
-
-    [Fact]
-    public async Task should_release_transaction_lock_when_transaction_rolls_back()
-    {
-        var key = new PostgreSqlAdvisoryLockKey(Faker.Random.Long());
-
-        await using var connection = await _OpenAsync();
-        await using var transaction = await connection.BeginTransactionAsync(AbortToken);
-        await PostgreSqlDistributedLock.AcquireWithTransactionAsync(key, transaction, AbortToken);
-
-        (await _CountAdvisoryLocksAsync(key)).Should().BePositive();
-
-        await transaction.RollbackAsync(AbortToken);
-
-        // then release while the holding connection is still open so connection-close cannot be
-        // the thing that drops the lock — this proves the xact-lock is released at ROLLBACK itself.
-        (await _CountAdvisoryLocksAsync(key))
-            .Should()
-            .Be(0);
+        // Assert while the holding connection is still open so connection-close cannot be what drops the lock.
+        (await _CountAdvisoryLocksAsync(key)).Should().Be(0);
     }
 
     [Fact]
@@ -284,18 +270,18 @@ public sealed class PostgresTransactionLockTests(PostgreSqlDistributedLockFixtur
 
         await using var connection = await _OpenAsync();
         await using var transaction = await connection.BeginTransactionAsync(AbortToken);
-        await using var databaseConnection = new PostgresDatabaseConnection(
-            connection,
-            TimeProvider.System,
-            _MonitoringCommandTimeoutSeconds
-        );
+        await using var databaseConnection = _WrapConnection(connection);
 
         // PostgreSQL reports these back in their largest whole unit ('30s', '1d'), not in milliseconds.
         await _ExecuteAsync(connection, "SET LOCAL statement_timeout = 30000", AbortToken);
         await _ExecuteAsync(connection, "SET LOCAL lock_timeout = '1d'", AbortToken);
 
-        var strategy = new PostgresAdvisoryLock(isShared: false, TimeProvider.System);
-        var cookie = await strategy.TryAcquireAsync(databaseConnection, resourceName, TimeSpan.Zero, AbortToken);
+        var cookie = await _ExclusiveStrategy.TryAcquireAsync(
+            databaseConnection,
+            resourceName,
+            TimeSpan.Zero,
+            AbortToken
+        );
 
         try
         {
@@ -307,7 +293,7 @@ public sealed class PostgresTransactionLockTests(PostgreSqlDistributedLockFixtur
         {
             if (cookie is not null)
             {
-                await strategy.ReleaseAsync(databaseConnection, resourceName, cookie);
+                await _ExclusiveStrategy.ReleaseAsync(databaseConnection, resourceName, cookie);
             }
 
             await transaction.RollbackAsync(AbortToken);
@@ -320,14 +306,14 @@ public sealed class PostgresTransactionLockTests(PostgreSqlDistributedLockFixtur
         var resourceName = _CreateResourceName();
 
         await using var connection = await _OpenAsync();
-        await using var databaseConnection = new PostgresDatabaseConnection(
-            connection,
-            TimeProvider.System,
-            _MonitoringCommandTimeoutSeconds
-        );
+        await using var databaseConnection = _WrapConnection(connection);
 
-        var strategy = new PostgresAdvisoryLock(isShared: false, TimeProvider.System);
-        var cookie = await strategy.TryAcquireAsync(databaseConnection, resourceName, TimeSpan.Zero, AbortToken);
+        var cookie = await _ExclusiveStrategy.TryAcquireAsync(
+            databaseConnection,
+            resourceName,
+            TimeSpan.Zero,
+            AbortToken
+        );
 
         try
         {
@@ -337,7 +323,7 @@ public sealed class PostgresTransactionLockTests(PostgreSqlDistributedLockFixtur
         {
             if (cookie is not null)
             {
-                await strategy.ReleaseAsync(databaseConnection, resourceName, cookie);
+                await _ExclusiveStrategy.ReleaseAsync(databaseConnection, resourceName, cookie);
             }
         }
     }
@@ -348,19 +334,17 @@ public sealed class PostgresTransactionLockTests(PostgreSqlDistributedLockFixtur
         var resourceName = _CreateResourceName();
         var key = PostgreSqlAdvisoryLockKey.FromString(resourceName, allowHashing: true);
 
-        await using (
-            var databaseConnection = new PostgresDatabaseConnection(
-                fixture.ConnectionString,
-                TimeProvider.System,
-                _MonitoringCommandTimeoutSeconds
-            )
-        )
+        await using (var databaseConnection = _CreateOwnedConnection())
         {
             await databaseConnection.OpenAsync(AbortToken);
             await databaseConnection.BeginTransactionAsync(AbortToken);
 
-            var strategy = new PostgresAdvisoryLock(isShared: false, TimeProvider.System);
-            var cookie = await strategy.TryAcquireAsync(databaseConnection, resourceName, TimeSpan.Zero, AbortToken);
+            var cookie = await _ExclusiveStrategy.TryAcquireAsync(
+                databaseConnection,
+                resourceName,
+                TimeSpan.Zero,
+                AbortToken
+            );
 
             cookie.Should().NotBeNull();
             (await _CountAdvisoryLocksAsync(key)).Should().BePositive();
@@ -369,30 +353,41 @@ public sealed class PostgresTransactionLockTests(PostgreSqlDistributedLockFixtur
         (await _CountAdvisoryLocksAsync(key)).Should().Be(0);
     }
 
-    [Fact]
-    public async Task should_propagate_failed_transaction_when_strategy_uses_invisible_external_transaction()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_propagate_failed_transaction_on_strategy_acquire(bool externallyOwnedTransaction)
     {
         var resourceName = _CreateResourceName();
 
-        await using var connection = await _OpenAsync();
-        await using var transaction = await connection.BeginTransactionAsync(AbortToken);
-        await using var databaseConnection = new PostgresDatabaseConnection(
-            connection,
-            TimeProvider.System,
-            _MonitoringCommandTimeoutSeconds
-        );
+        if (externallyOwnedTransaction)
+        {
+            await using var connection = await _OpenAsync();
+            await using var transaction = await connection.BeginTransactionAsync(AbortToken);
+            await using var databaseConnection = _WrapConnection(connection);
+            await _CauseTransactionFailureAsync(connection);
 
-        await _CauseTransactionFailureAsync(connection);
+            var act = async () =>
+                await _ExclusiveStrategy.TryAcquireAsync(databaseConnection, resourceName, TimeSpan.Zero, AbortToken);
 
-        var strategy = new PostgresAdvisoryLock(isShared: false, TimeProvider.System);
-        var act = async () =>
-            await strategy.TryAcquireAsync(databaseConnection, resourceName, TimeSpan.Zero, AbortToken);
+            await act.Should()
+                .ThrowAsync<PostgresException>()
+                .Where(x => x.SqlState == PostgresErrorCodes.InFailedSqlTransaction);
+            return;
+        }
 
-        await act.Should()
+        await using var ownedConnection = _CreateOwnedConnection();
+        await ownedConnection.OpenAsync(AbortToken);
+        await ownedConnection.BeginTransactionAsync(AbortToken);
+        await _CauseTransactionFailureAsync(ownedConnection);
+
+        var ownedAct = async () =>
+            await _ExclusiveStrategy.TryAcquireAsync(ownedConnection, resourceName, TimeSpan.Zero, AbortToken);
+
+        await ownedAct
+            .Should()
             .ThrowAsync<PostgresException>()
             .Where(x => x.SqlState == PostgresErrorCodes.InFailedSqlTransaction);
-
-        await transaction.DisposeAsync();
     }
 
     [Fact]
@@ -400,32 +395,13 @@ public sealed class PostgresTransactionLockTests(PostgreSqlDistributedLockFixtur
     {
         await using var databaseConnection = new ThrowingSavePointDatabaseConnection();
 
-        var strategy = new PostgresAdvisoryLock(isShared: false, TimeProvider.System);
         var act = async () =>
-            await strategy.TryAcquireAsync(databaseConnection, _CreateResourceName(), TimeSpan.Zero, AbortToken);
-
-        await act.Should()
-            .ThrowAsync<PostgresException>()
-            .Where(x => x.SqlState == PostgresErrorCodes.InFailedSqlTransaction);
-    }
-
-    [Fact]
-    public async Task should_propagate_failed_transaction_when_savepoint_definition_fails()
-    {
-        var resourceName = _CreateResourceName();
-
-        await using var databaseConnection = new PostgresDatabaseConnection(
-            fixture.ConnectionString,
-            TimeProvider.System,
-            _MonitoringCommandTimeoutSeconds
-        );
-        await databaseConnection.OpenAsync(AbortToken);
-        await databaseConnection.BeginTransactionAsync(AbortToken);
-        await _CauseTransactionFailureAsync(databaseConnection);
-
-        var strategy = new PostgresAdvisoryLock(isShared: false, TimeProvider.System);
-        var act = async () =>
-            await strategy.TryAcquireAsync(databaseConnection, resourceName, TimeSpan.Zero, AbortToken);
+            await _ExclusiveStrategy.TryAcquireAsync(
+                databaseConnection,
+                _CreateResourceName(),
+                TimeSpan.Zero,
+                AbortToken
+            );
 
         await act.Should()
             .ThrowAsync<PostgresException>()
@@ -454,20 +430,16 @@ public sealed class PostgresTransactionLockTests(PostgreSqlDistributedLockFixtur
     {
         await using var connection = await _OpenAsync();
 
-        while (true)
-        {
-            await using var command = connection.CreateCommand();
-            command.CommandText =
-                "SELECT COUNT(*) FROM pg_catalog.pg_locks WHERE pid = @pid AND locktype = 'advisory' AND NOT granted";
-            command.Parameters.AddWithValue("pid", backendId);
+        await using var command = connection.CreateCommand();
+        command.CommandText =
+            "SELECT COUNT(*) FROM pg_catalog.pg_locks WHERE pid = @pid AND locktype = 'advisory' AND NOT granted";
+        command.Parameters.AddWithValue("pid", backendId);
 
-            if ((long)(await command.ExecuteScalarAsync(AbortToken))! > 0)
-            {
-                return;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(50), AbortToken);
-        }
+        await Eventually.UntilAsync(
+            async cancellationToken => (long)(await command.ExecuteScalarAsync(cancellationToken))!,
+            ungrantedAdvisoryLocks => ungrantedAdvisoryLocks > 0,
+            interval: TimeSpan.FromMilliseconds(50)
+        );
     }
 
     private string _CreateResourceName()
@@ -509,28 +481,23 @@ public sealed class PostgresTransactionLockTests(PostgreSqlDistributedLockFixtur
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    private async Task _CauseTransactionFailureAsync(NpgsqlConnection connection)
-    {
-        await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT 1 / 0";
+    private static PostgresDatabaseConnection _WrapConnection(NpgsqlConnection connection) =>
+        new(connection, TimeProvider.System, _MonitoringCommandTimeoutSeconds);
 
-        try
-        {
-            await command.ExecuteNonQueryAsync(AbortToken);
-        }
-        catch (PostgresException)
-        {
-            return;
-        }
+    private PostgresDatabaseConnection _CreateOwnedConnection() =>
+        new(fixture.ConnectionString, TimeProvider.System, _MonitoringCommandTimeoutSeconds);
 
-        throw new InvalidOperationException("The test setup query should have failed the active transaction.");
-    }
+    private Task _CauseTransactionFailureAsync(NpgsqlConnection connection) =>
+        _ExpectTransactionFailureAsync(() => _ExecuteAsync(connection, "SELECT 1 / 0", AbortToken));
 
-    private async Task _CauseTransactionFailureAsync(DatabaseConnection connection)
+    private Task _CauseTransactionFailureAsync(DatabaseConnection connection) =>
+        _ExpectTransactionFailureAsync(() => _ExecuteAsync(connection, "SELECT 1 / 0", AbortToken));
+
+    private static async Task _ExpectTransactionFailureAsync(Func<Task> execute)
     {
         try
         {
-            await _ExecuteAsync(connection, "SELECT 1 / 0", AbortToken);
+            await execute();
         }
         catch (PostgresException)
         {
@@ -564,7 +531,6 @@ public sealed class PostgresTransactionLockTests(PostgreSqlDistributedLockFixtur
         return (long)(await command.ExecuteScalarAsync(AbortToken) ?? 0L);
     }
 
-#pragma warning disable CA2000 // Test fake with no resources; it must stay externally owned, so nothing disposes it.
     // isExternallyOwned MUST stay true: the savepoint-failure path under test only runs when the connection is
     // externally owned; flipping it to false skips the SAVEPOINT entirely and the wrong exception surfaces.
     private sealed class ThrowingSavePointDatabaseConnection()
@@ -572,27 +538,13 @@ public sealed class PostgresTransactionLockTests(PostgreSqlDistributedLockFixtur
     {
         public override bool ShouldPrepareCommands => false;
 
-        // Externally owned, so the engine never destroys it.
-        protected override void ClearPool()
-        {
-            throw new NotSupportedException();
-        }
+        protected override void ClearPool() => throw new NotSupportedException();
 
-        public override bool IsCommandCancellationException(Exception exception)
-        {
-            return false;
-        }
+        public override bool IsCommandCancellationException(Exception exception) => false;
 
-        public override Task SleepAsync(
-            TimeSpan sleepTime,
-            Func<DatabaseCommand, CancellationToken, ValueTask<int>> executor,
-            CancellationToken cancellationToken
-        )
-        {
+        public override Task WaitWhileIdleAsync(TimeSpan timeout, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
-        }
     }
-#pragma warning restore CA2000
 
     private sealed class ThrowingSavePointDbConnection : DbConnection
     {
@@ -600,11 +552,8 @@ public sealed class PostgresTransactionLockTests(PostgreSqlDistributedLockFixtur
         public override string ConnectionString { get; set; } = string.Empty;
 
         public override string Database => "fake";
-
         public override string DataSource => "fake";
-
         public override string ServerVersion => "fake";
-
         public override ConnectionState State => ConnectionState.Open;
 
         public override void ChangeDatabase(string databaseName) { }
@@ -613,217 +562,59 @@ public sealed class PostgresTransactionLockTests(PostgreSqlDistributedLockFixtur
 
         public override void Open() { }
 
-        protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel)
-        {
+        protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel) =>
             throw new NotSupportedException();
-        }
 
-        protected override DbCommand CreateDbCommand()
-        {
-            return new ThrowingSavePointDbCommand(this);
-        }
+        protected override DbCommand CreateDbCommand() => new ThrowingSavePointDbCommand(this);
     }
 
     private sealed class ThrowingSavePointDbCommand(DbConnection connection) : DbCommand
     {
-        private readonly FakeDbParameterCollection _parameters = new();
+        private readonly NpgsqlCommand _backingCommand = new();
 
         [AllowNull]
         public override string CommandText { get; set; } = string.Empty;
 
         public override int CommandTimeout { get; set; }
-
         public override CommandType CommandType { get; set; }
-
         public override bool DesignTimeVisible { get; set; }
-
         public override UpdateRowSource UpdatedRowSource { get; set; }
-
         protected override DbConnection? DbConnection { get; set; } = connection;
-
-        protected override DbParameterCollection DbParameterCollection => _parameters;
-
+        protected override DbParameterCollection DbParameterCollection => _backingCommand.Parameters;
         protected override DbTransaction? DbTransaction { get; set; }
 
         public override void Cancel() { }
 
-        public override int ExecuteNonQuery()
-        {
-            throw _CreateSavePointException();
-        }
+        public override int ExecuteNonQuery() => throw _CreateSavePointException();
 
-        public override object ExecuteScalar()
-        {
-            return 0L;
-        }
+        public override object ExecuteScalar() => 0L;
 
-        public override Task<int> ExecuteNonQueryAsync(CancellationToken cancellationToken)
-        {
-            return CommandText?.StartsWith("SAVEPOINT ", StringComparison.Ordinal) == true
+        public override Task<int> ExecuteNonQueryAsync(CancellationToken cancellationToken) =>
+            CommandText?.StartsWith("SAVEPOINT ", StringComparison.Ordinal) == true
                 ? Task.FromException<int>(_CreateSavePointException())
                 : Task.FromResult(0);
-        }
 
-        public override Task<object?> ExecuteScalarAsync(CancellationToken cancellationToken)
-        {
-            return Task.FromResult<object?>(0L);
-        }
+        public override Task<object?> ExecuteScalarAsync(CancellationToken cancellationToken) =>
+            Task.FromResult<object?>(0L);
 
         public override void Prepare() { }
 
-        protected override DbParameter CreateDbParameter()
-        {
-            return new FakeDbParameter();
-        }
+        protected override DbParameter CreateDbParameter() => new NpgsqlParameter();
 
-        protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior)
-        {
+        protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior) =>
             throw new NotSupportedException();
-        }
 
-        private static PostgresException _CreateSavePointException()
+        protected override void Dispose(bool disposing)
         {
-            return new("current transaction is aborted", "ERROR", "ERROR", PostgresErrorCodes.InFailedSqlTransaction);
-        }
-    }
-
-    private sealed class FakeDbParameter : DbParameter
-    {
-        public override DbType DbType { get; set; }
-
-        public override ParameterDirection Direction { get; set; } = ParameterDirection.Input;
-
-        public override bool IsNullable { get; set; }
-
-        [AllowNull]
-        public override string ParameterName { get; set; } = string.Empty;
-
-        [AllowNull]
-        public override string SourceColumn { get; set; } = string.Empty;
-
-        public override object? Value { get; set; }
-
-        public override bool SourceColumnNullMapping { get; set; }
-
-        public override int Size { get; set; }
-
-        public override void ResetDbType() { }
-    }
-
-    private sealed class FakeDbParameterCollection : DbParameterCollection
-    {
-        private readonly List<DbParameter> _parameters = [];
-
-        public override int Count => _parameters.Count;
-
-        public override object SyncRoot => ((ICollection)_parameters).SyncRoot;
-
-        public override int Add(object value)
-        {
-            _parameters.Add((DbParameter)value);
-
-            return _parameters.Count - 1;
-        }
-
-        public override void AddRange(Array values)
-        {
-            foreach (var value in values)
+            if (disposing)
             {
-                Add(value);
+                _backingCommand.Dispose();
             }
+
+            base.Dispose(disposing);
         }
 
-        public override void Clear()
-        {
-            _parameters.Clear();
-        }
-
-        public override bool Contains(object value)
-        {
-            return _parameters.Contains((DbParameter)value);
-        }
-
-        public override bool Contains(string value)
-        {
-            return _parameters.Exists(parameter =>
-                string.Equals(parameter.ParameterName, value, StringComparison.Ordinal)
-            );
-        }
-
-        public override void CopyTo(Array array, int index)
-        {
-            ((ICollection)_parameters).CopyTo(array, index);
-        }
-
-        public override IEnumerator GetEnumerator()
-        {
-            return _parameters.GetEnumerator();
-        }
-
-        public override int IndexOf(object value)
-        {
-            return _parameters.IndexOf((DbParameter)value);
-        }
-
-        public override int IndexOf(string parameterName)
-        {
-            return _parameters.FindIndex(parameter =>
-                string.Equals(parameter.ParameterName, parameterName, StringComparison.Ordinal)
-            );
-        }
-
-        public override void Insert(int index, object value)
-        {
-            _parameters.Insert(index, (DbParameter)value);
-        }
-
-        public override void Remove(object value)
-        {
-            _parameters.Remove((DbParameter)value);
-        }
-
-        public override void RemoveAt(int index)
-        {
-            _parameters.RemoveAt(index);
-        }
-
-        public override void RemoveAt(string parameterName)
-        {
-            var index = IndexOf(parameterName);
-
-            if (index >= 0)
-            {
-                RemoveAt(index);
-            }
-        }
-
-        protected override DbParameter GetParameter(int index)
-        {
-            return _parameters[index];
-        }
-
-        protected override DbParameter GetParameter(string parameterName)
-        {
-            return _parameters[IndexOf(parameterName)];
-        }
-
-        protected override void SetParameter(int index, DbParameter value)
-        {
-            _parameters[index] = value;
-        }
-
-        protected override void SetParameter(string parameterName, DbParameter value)
-        {
-            var index = IndexOf(parameterName);
-
-            if (index >= 0)
-            {
-                _parameters[index] = value;
-            }
-            else
-            {
-                _parameters.Add(value);
-            }
-        }
+        private static PostgresException _CreateSavePointException() =>
+            new("current transaction is aborted", "ERROR", "ERROR", PostgresErrorCodes.InFailedSqlTransaction);
     }
 }

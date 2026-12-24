@@ -30,13 +30,15 @@ public sealed class AmazonSqsConsumerClientHarnessTests(LocalStackTestFixture fi
                 Options.Create(
                     new AmazonSqsMessagingOptions
                     {
-                        Region = Amazon.RegionEndpoint.USEast1,
+                        Region = "us-east-1",
                         SnsServiceUrl = fixture.ConnectionString,
                         SqsServiceUrl = fixture.ConnectionString,
                         Credentials = new BasicAWSCredentials("test", "test"),
                     }
                 ),
-                NullLogger<AmazonSqsConsumerClient>.Instance
+                NullLogger<AmazonSqsConsumerClient>.Instance,
+                // Each test owns its topology, so the client creates it in place of 'resources provision'.
+                provisionsTopology: true
             )
         );
     }
@@ -48,53 +50,5 @@ public sealed class AmazonSqsConsumerClientHarnessTests(LocalStackTestFixture fi
     {
         var resolved = await consumer.FetchMessageNamesAsync(messageNames);
         return resolved.ToList();
-    }
-
-    [Fact]
-    public override Task should_subscribe_to_topic()
-    {
-        return base.should_subscribe_to_topic();
-    }
-
-    [Fact]
-    public override Task should_receive_messages_via_listen_callback()
-    {
-        return base.should_receive_messages_via_listen_callback();
-    }
-
-    [Fact]
-    public override Task should_fetch_topics()
-    {
-        return base.should_fetch_topics();
-    }
-
-    [Fact]
-    public override Task should_shutdown_gracefully()
-    {
-        return base.should_shutdown_gracefully();
-    }
-
-    [Fact]
-    public override Task should_end_parallel_listening_calls_when_each_is_cancelled()
-    {
-        return base.should_end_parallel_listening_calls_when_each_is_cancelled();
-    }
-
-    [Fact]
-    public override Task should_dispose_without_exception()
-    {
-        return base.should_dispose_without_exception();
-    }
-
-    [Fact]
-    public override Task should_have_valid_broker_address()
-    {
-        return base.should_have_valid_broker_address();
-    }
-
-    [Fact]
-    public override Task should_invoke_log_callback_on_events()
-    {
-        return base.should_invoke_log_callback_on_events();
     }
 }

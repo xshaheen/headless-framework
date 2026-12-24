@@ -2,6 +2,7 @@
 
 using Azure.Storage.Blobs.Models;
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Tus;
 
@@ -12,8 +13,15 @@ namespace Headless.Tus;
 /// Options are validated at startup via FluentValidation. The store does not create its container:
 /// <c>resources provision -k AzureBlob</c> does, as a deploy step.
 /// </remarks>
+[ConfigurationSchema(SectionPath)]
 public sealed class TusAzureStoreOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for TUS Azure Blob Storage store options
+    /// (<c>Headless:Tus:Azure</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Tus:Azure";
+
     /// <summary>The name of the Azure Blob Storage container to use for storing uploads.</summary>
     public string ContainerName { get; set; } = "tus-uploads";
 

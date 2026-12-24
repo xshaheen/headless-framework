@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Hosting;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Storage.InMemory;
@@ -33,6 +34,10 @@ public static class SetupMessagingInMemoryStorage
     {
         public void AddServices(IServiceCollection services)
         {
+            services.AddProductionGuardRule(
+                ProductionGuardRules.MessagingInMemoryStorage,
+                "The in-memory outbox and inbox lose every pending message when the process stops, and each replica deduplicates only its own messages. Use a database storage provider in Production."
+            );
             services.AddSingleton(new MessageStorageMarkerService("InMemory"));
             services.AddMessagingProviderCapabilities(
                 MessagingProviderCapabilities.Storage(

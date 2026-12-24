@@ -11,21 +11,46 @@ namespace Headless.OpenApi;
 
 /// <summary>
 /// Reads the XML documentation file an assembly ships beside itself (<c>GenerateDocumentationFile</c>) and answers the
-/// summary of a type, member, or parameter as plain text.
+/// summary or example of a type or member, and the comment of a parameter, as Markdown text.
 /// </summary>
 /// <remarks>
 /// The native XML-comment source generator only sees <c>AddOpenApi</c> calls compiled in the application's own project,
 /// so a document Headless registers (<c>AddHeadless()</c>, <c>AddHeadlessApiSurfaceDocuments</c>) would carry no
 /// comments of the application's types. Reading the file at run time covers every assembly that ships one, Headless's
-/// own included. An assembly without a file, or with one that does not parse, contributes nothing.
+/// own included, so this package compiles without that generator (<c>eng/OpenApiXmlComments.targets</c>). Inline code
+/// renders in backticks, as the generator writes it. An assembly without a file, or with one that does not parse,
+/// contributes nothing.
 /// </remarks>
 internal static class XmlDocumentation
 {
     private static readonly ConcurrentDictionary<Assembly, IReadOnlyDictionary<string, XElement>?> _Files = new();
 
-    public static string? Summary(Type type) => _Text(_Find(type.Assembly, _TypeId(type)), "summary");
+    public static string? Summary(Type type) => _Text(_FindType(type), "summary");
 
     public static string? Summary(MemberInfo member)
+    {
+        // A positional record documents its properties as primary-constructor parameters on the type.
+        return _Text(_FindMember(member), "summary")
+            ?? (member.DeclaringType is { } declaringType ? _TypeParameter(declaringType, member.Name) : null);
+    }
+
+    public static string? Example(Type type) => _Value(_FindType(type));
+
+    public static string? Example(MemberInfo member) => _Value(_FindMember(member));
+
+    // A nullable value type is documented by the type it wraps.
+    private static XElement? _FindType(Type type)
+    {
+        type = Nullable.GetUnderlyingType(type) ?? type;
+
+        return _Find(type.Assembly, _TypeId(type));
+    }
+
+    // An example is a wire value, so its spacing stays and its inline code gets no backticks.
+    private static string? _Value(XElement? member) =>
+        member?.Element("example")?.Value.Trim() is { Length: > 0 } text ? text : null;
+
+    private static XElement? _FindMember(MemberInfo member)
     {
         if (member.DeclaringType is not { } declaringType)
         {
@@ -44,10 +69,7 @@ internal static class XmlDocumentation
             return null;
         }
 
-        var id = prefix + _TypeName(_Definition(declaringType)) + "." + member.Name;
-
-        // A positional record documents its properties as primary-constructor parameters on the type.
-        return _Text(_Find(declaringType.Assembly, id), "summary") ?? _TypeParameter(declaringType, member.Name);
+        return _Find(declaringType.Assembly, prefix + _TypeName(_Definition(declaringType)) + "." + member.Name);
     }
 
     public static string? Summary(MethodInfo method) => _Text(_FindMethod(method), "summary");
@@ -68,16 +90,19 @@ internal static class XmlDocumentation
     [UnconditionalSuppressMessage(
         "SingleFile",
         "IL3000:Avoid accessing Assembly file path when publishing as a single file",
-        Justification = "A single-file host has no documentation file beside the assembly, so it reads no comments."
+        Justification = "The empty location of a bundled assembly is handled: its file is beside the application."
     )]
     private static IReadOnlyDictionary<string, XElement>? _Load(Assembly assembly)
     {
-        if (assembly.IsDynamic || string.IsNullOrEmpty(assembly.Location))
+        if (assembly.IsDynamic)
         {
             return null;
         }
 
-        var path = Path.ChangeExtension(assembly.Location, ".xml");
+        // An assembly bundled into a single file has no location; publish leaves its .xml file beside the executable.
+        var path = string.IsNullOrEmpty(assembly.Location)
+            ? Path.Combine(AppContext.BaseDirectory, assembly.GetName().Name + ".xml")
+            : Path.ChangeExtension(assembly.Location, ".xml");
 
         if (!File.Exists(path))
         {
@@ -151,13 +176,18 @@ internal static class XmlDocumentation
         node switch
         {
             XText text => text.Value,
-            XElement { Name.LocalName: "see" or "seealso" } see => see.Attribute("langword")?.Value
-                ?? (see.Attribute("cref")?.Value is { } cref ? _ShortName(cref) : see.Value),
+            XElement { Name.LocalName: "see" or "seealso" } see => see.Attribute("langword")?.Value is { } langword
+                ? _Code(langword)
+            : see.Attribute("cref")?.Value is { } cref ? _ShortName(cref)
+            : see.Value,
             XElement { Name.LocalName: "paramref" or "typeparamref" } reference => reference.Attribute("name")?.Value
                 ?? "",
+            XElement { Name.LocalName: "c" } code => _Code(code.Value),
             XElement other => string.Concat(other.Nodes().Select(_Inline)),
             _ => "",
         };
+
+    private static string _Code(string text) => string.IsNullOrWhiteSpace(text) ? text : $"`{text.Trim()}`";
 
     // "T:Orders.OrderView" reads as "OrderView", "P:Orders.OrderView.Total" as "Total".
     private static string _ShortName(string cref)

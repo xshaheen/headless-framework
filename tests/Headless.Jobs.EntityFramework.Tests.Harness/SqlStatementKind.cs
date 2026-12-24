@@ -10,12 +10,15 @@ internal static class SqlStatementKind
     private const string _SqlServerNoCountOff = "SET NOCOUNT OFF;";
 
     /// <summary>Whether <paramref name="commandText"/> is an <c>UPDATE</c> statement.</summary>
-    public static bool IsUpdate(string commandText)
+    public static bool IsUpdate(string commandText) => Is(commandText, "UPDATE");
+
+    /// <summary>Whether <paramref name="commandText"/> is a <paramref name="verb"/> statement.</summary>
+    public static bool Is(string commandText, string verb)
     {
         var statement = commandText.StartsWith(_SqlServerNoCountOff, StringComparison.Ordinal)
             ? commandText.AsSpan(_SqlServerNoCountOff.Length).TrimStart()
             : commandText.AsSpan();
 
-        return statement.StartsWith("UPDATE", StringComparison.Ordinal);
+        return statement.StartsWith(verb, StringComparison.Ordinal);
     }
 }

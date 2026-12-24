@@ -1,0 +1,13 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>Coordination membership node discovery integration for the Headless dashboard.</Description>
+    <PackageTags>headless;dashboard;coordination;discovery;dotnet</PackageTags>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Dashboard.Coordination.Tests.Unit" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Coordination.Abstractions\Headless.Coordination.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Dashboard\Headless.Dashboard.csproj" />
+  </ItemGroup>
+</Project>

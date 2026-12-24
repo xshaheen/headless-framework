@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Dashboard;
 
@@ -13,8 +14,16 @@ namespace Headless.Dashboard;
 /// <c>AddDashboardAuthentication</c> overload.
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true, ExclusionPaths = ["Host:Revalidate"])]
 public sealed class AuthConfig
 {
+    /// <summary>
+    /// The canonical configuration section path for dashboard authentication options
+    /// (<c>Headless:Dashboard:Authentication</c>). Named registrations bind
+    /// <c>Headless:Dashboard:Authentication:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Dashboard:Authentication";
+
     /// <summary>
     /// Gets or sets the authentication mode.
     /// </summary>
@@ -44,9 +53,10 @@ public sealed class AuthConfig
     /// <summary>
     /// Gets a value indicating whether the dashboard can send a signed-out user to the host's sign-in: only host mode
     /// signs in through the host, and only when <see cref="DashboardHostAuthenticationOptions.ChallengeScheme"/> names
-    /// the scheme to challenge.
+    /// the scheme to challenge or <see cref="DashboardHostAuthenticationOptions.SignInUrl"/> names the host page.
     /// </summary>
-    public bool SignInAvailable => Mode == AuthMode.Host && !string.IsNullOrEmpty(Host.ChallengeScheme);
+    public bool SignInAvailable =>
+        Mode == AuthMode.Host && (!string.IsNullOrEmpty(Host.ChallengeScheme) || !string.IsNullOrEmpty(Host.SignInUrl));
 }
 
 /// <summary>

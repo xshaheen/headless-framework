@@ -25,8 +25,8 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
 
     private readonly ICurrentTenant _currentTenant = Substitute.For<ICurrentTenant>();
     private readonly IBus _bus = Substitute.For<IBus>();
-    private readonly ISettingValueProvider _writer = Substitute.For<ISettingValueProvider>();
-    private readonly ISettingValueProvider _fallback = Substitute.For<ISettingValueProvider>();
+    private readonly IEnlistableSettingValueProvider _writer = Substitute.For<IEnlistableSettingValueProvider>();
+    private readonly IEnlistableSettingValueProvider _fallback = Substitute.For<IEnlistableSettingValueProvider>();
     private readonly IUnitOfWork _unit = Substitute.For<IUnitOfWork>();
     private readonly List<Func<ValueTask>> _afterCommit = [];
     private readonly SettingManager _sut;
@@ -37,6 +37,14 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
         hostIdentity.HostName.Returns("prod/orders-7d");
         _writer.Name.Returns(_Writer);
         _fallback.Name.Returns(_Fallback);
+        _fallback
+            .GetAllEnlistedAsync(
+                Arg.Any<IUnitOfWork>(),
+                Arg.Any<SettingDefinition[]>(),
+                Arg.Any<string?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns([]);
         _valueProviderManager.Providers.Returns([_writer, _fallback]);
         _unit.OnCompleted(Arg.Do<Func<ValueTask>>(_afterCommit.Add)).Returns(Substitute.For<IDisposable>());
 
@@ -93,20 +101,36 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
     [Fact]
     public async Task should_read_the_fallback_inside_the_unit_and_store_nothing_when_it_matches()
     {
-        // given a fallback the unit already wrote, which only a read inside the unit can see
-        var definition = _Define("App.Theme");
-        _fallback.GetOrDefaultEnlistedAsync(_unit, definition, null, AbortToken).Returns("dark");
+        // given fallbacks the unit already wrote, which only a read inside the unit can see
+        var theme = _Define("App.Theme");
+        var locale = _Define("App.Locale");
+        _fallback
+            .GetAllEnlistedAsync(_unit, Arg.Any<SettingDefinition[]>(), null, AbortToken)
+            .Returns([new SettingValue("App.Theme", "dark"), new SettingValue("App.Locale", "en")]);
+
+        var values = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["App.Theme"] = "dark",
+            ["App.Locale"] = "ar",
+        };
 
         // when
-        await _sut.SetAsync(_unit, _Values("App.Theme", "dark"), _Writer, "tenant-a", cancellationToken: AbortToken);
+        await _sut.SetAsync(_unit, values, _Writer, "tenant-a", cancellationToken: AbortToken);
 
-        // then
+        // then one batched enlisted fallback read resolved both settings
+        await _fallback
+            .Received(1)
+            .GetAllEnlistedAsync(_unit, Arg.Is<SettingDefinition[]>(a => a.Length == 2), null, AbortToken);
+        await _fallback.DidNotReceiveWithAnyArgs().GetAllAsync(default!, default, AbortToken);
         await _fallback.DidNotReceiveWithAnyArgs().GetOrDefaultAsync(default!, default, AbortToken);
+        await _fallback.DidNotReceiveWithAnyArgs().GetOrDefaultEnlistedAsync(default!, default!, default, AbortToken);
         await _writer
             .Received(1)
             .SetAllEnlistedAsync(
                 _unit,
-                Arg.Is<IReadOnlyList<KeyValuePair<SettingDefinition, string?>>>(x => x.Single().Value == null),
+                Arg.Is<IReadOnlyList<KeyValuePair<SettingDefinition, string?>>>(x =>
+                    x.Count == 2 && x[0].Value == null && x[1].Value == "ar"
+                ),
                 "tenant-a",
                 AbortToken
             );
@@ -152,6 +176,25 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
     }
 
     [Fact]
+    public async Task should_refuse_every_provider_of_a_name_when_one_cannot_enlist()
+    {
+        // given two writers under one name, of which only the first can join the unit
+        _Define("App.Theme");
+        _valueProviderManager.Providers.Returns([_writer, new FakeSettingValueProvider { Name = _Writer }]);
+
+        // when
+        var set = () =>
+            _sut.SetAsync(_unit, _Values("App.Theme", "dark"), _Writer, "tenant-a", cancellationToken: AbortToken);
+        var delete = () => _sut.DeleteAsync(_unit, _Writer, "tenant-a", AbortToken);
+
+        // then the unit holds no half of the write or the delete
+        await set.Should().ThrowAsync<NotSupportedException>();
+        await delete.Should().ThrowAsync<NotSupportedException>();
+        await _writer.DidNotReceiveWithAnyArgs().SetAllEnlistedAsync(default!, default!, default, AbortToken);
+        await _writer.DidNotReceiveWithAnyArgs().DeleteAllEnlistedAsync(default!, default, AbortToken);
+    }
+
+    [Fact]
     public async Task should_refuse_an_undefined_setting_before_writing_or_registering_work()
     {
         // given
@@ -168,16 +211,17 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
     }
 
     [Fact]
-    public async Task should_delete_through_the_store_enlisted_path_and_announce_after_commit()
+    public async Task should_delete_through_the_provider_enlisted_path_and_announce_after_commit()
     {
         // given
-        _valueStore.DeleteEnlistedAsync(_unit, _Writer, "tenant-a", AbortToken).Returns(["App.Theme", "App.Locale"]);
+        _writer.DeleteAllEnlistedAsync(_unit, "tenant-a", AbortToken).Returns(["App.Theme", "App.Locale"]);
 
         // when
         await _sut.DeleteAsync(_unit, _Writer, "tenant-a", AbortToken);
 
         // then
-        await _valueStore.DidNotReceiveWithAnyArgs().DeleteAsync(default!, default!, default, AbortToken);
+        await _writer.DidNotReceiveWithAnyArgs().DeleteAllAsync(default, AbortToken);
+        _valueStore.ReceivedCalls().Should().BeEmpty();
         await _bus.DidNotReceiveWithAnyArgs().PublishAsync(default(SettingChangedMessage), null, AbortToken);
         await _CommitAsync();
         await _bus.Received(1)
@@ -192,12 +236,39 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
     public async Task should_register_no_announcement_when_an_enlisted_delete_removed_nothing()
     {
         // given
-        _valueStore.DeleteEnlistedAsync(_unit, _Writer, "tenant-a", AbortToken).Returns([]);
+        _writer.DeleteAllEnlistedAsync(_unit, "tenant-a", AbortToken).Returns([]);
 
         // when
         await _sut.DeleteAsync(_unit, _Writer, "tenant-a", AbortToken);
 
         // then
+        _afterCommit.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_delete_what_an_unregistered_provider_left_in_the_store()
+    {
+        // given
+        _valueStore.DeleteEnlistedAsync(_unit, "Retired", "tenant-a", AbortToken).Returns(["App.Theme"]);
+
+        // when
+        await _sut.DeleteAsync(_unit, "Retired", "tenant-a", AbortToken);
+
+        // then
+        _afterCommit.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task should_refuse_an_enlisted_delete_when_the_provider_cannot_enlist()
+    {
+        // given
+        _valueProviderManager.Providers.Returns([new FakeSettingValueProvider { Name = "Vault" }]);
+
+        // when
+        var act = () => _sut.DeleteAsync(_unit, "Vault", "tenant-a", AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<NotSupportedException>().WithMessage("*'Vault'*");
         _afterCommit.Should().BeEmpty();
     }
 

@@ -249,9 +249,7 @@ public sealed class CacheAttemptLimiterTests : TestBase
         var act = async () => await limiter.ResetAsync(stub, AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<ArgumentException>())
-            .Which.ParamName.Should()
-            .Be("attempt");
+        (await act.Should().ThrowAsync<ArgumentException>()).Which.ParamName.Should().Be("attempt");
     }
 
     [Theory]
@@ -273,7 +271,7 @@ public sealed class CacheAttemptLimiterTests : TestBase
     public async Task should_report_the_limiter_unavailable_without_the_store_text_when_the_counter_store_fails()
     {
         // given - a store whose own message names the server, as a Redis connection failure does
-        var store = Substitute.For<ICache>();
+        var store = Substitute.For<IRemoteCache>();
         var failure = new InvalidOperationException("It was not possible to connect to redis-prod-01:6379");
         store
             .IncrementAsync(Arg.Any<string>(), Arg.Any<long>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
@@ -289,6 +287,16 @@ public sealed class CacheAttemptLimiterTests : TestBase
         thrown.InnerException.Should().BeSameAs(failure);
         thrown.Message.Should().NotContain("redis-prod-01");
         thrown.Should().BeAssignableTo<ServiceUnavailableException>();
+
+        var failures = new List<AttemptStoreFailureContext>();
+        var policy = new AttemptAcquireOptions
+        {
+            StoreFailureBehavior = AttemptStoreFailureBehavior.FailOpen,
+            OnStoreUnavailable = failures.Add,
+        };
+        var fallback = await limiter.AcquireAsync(_Purpose, _Subject, _FivePerMinute, policy, AbortToken);
+        fallback.IsFailOpen.Should().BeTrue();
+        failures.Should().ContainSingle(f => !f.IsTimeout && f.Purpose == _Purpose);
     }
 
     [Fact]
@@ -297,7 +305,7 @@ public sealed class CacheAttemptLimiterTests : TestBase
         // given
         var limiter = _CreateLimiter();
         var attempt = await limiter.AcquireAsync(_Purpose, _Subject, _FivePerMinute, AbortToken);
-        var store = Substitute.For<ICache>();
+        var store = Substitute.For<IRemoteCache>();
         store
             .RemoveAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns<ValueTask<bool>>(_ => throw new TimeoutException("redis timed out"));
@@ -307,9 +315,7 @@ public sealed class CacheAttemptLimiterTests : TestBase
         var act = async () => await failingLimiter.ResetAsync(attempt, AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<AttemptLimiterUnavailableException>())
-            .Which.Purpose.Should()
-            .Be(_Purpose);
+        (await act.Should().ThrowAsync<AttemptLimiterUnavailableException>()).Which.Purpose.Should().Be(_Purpose);
     }
 
     [Fact]
@@ -318,7 +324,7 @@ public sealed class CacheAttemptLimiterTests : TestBase
         // given
         using var cancellation = new CancellationTokenSource();
         await cancellation.CancelAsync();
-        var store = Substitute.For<ICache>();
+        var store = Substitute.For<IRemoteCache>();
         store
             .IncrementAsync(Arg.Any<string>(), Arg.Any<long>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
             .Returns<ValueTask<long>>(call => throw new OperationCanceledException(call.Arg<CancellationToken>()));
@@ -329,6 +335,212 @@ public sealed class CacheAttemptLimiterTests : TestBase
 
         // then - an aborted request is reported as aborted, not as a store outage
         await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task should_anchor_the_window_to_first_use_and_lock_from_the_final_permit()
+    {
+        var limiter = _CreateLimiter();
+        var quota = new AttemptQuota(3, TimeSpan.FromMinutes(1)) { Lockout = TimeSpan.FromMinutes(2) };
+        (await limiter.PeekAsync(_Purpose, _Subject, quota, AbortToken)).Count.Should().Be(0);
+        (await _cache.GetCountAsync(cancellationToken: AbortToken)).Should().Be(0);
+
+        _timeProvider.Advance(TimeSpan.FromSeconds(49));
+        var start = _timeProvider.GetUtcNow();
+        var first = await limiter.AcquireAsync(_Purpose, _Subject, quota, AbortToken);
+        first.RetryAfter.Should().Be(quota.Window);
+        _timeProvider.Advance(TimeSpan.FromSeconds(50));
+        var second = await limiter.AcquireAsync(_Purpose, _Subject, quota, AbortToken);
+        second.RetryAfter.Should().Be(TimeSpan.FromSeconds(10));
+        _timeProvider.Advance(TimeSpan.FromSeconds(9));
+        var last = await limiter.AcquireAsync(_Purpose, _Subject, quota, AbortToken);
+        last.IsAllowed.Should().BeTrue();
+        last.Remaining.Should().Be(0);
+        last.RetryAfter.Should().Be(TimeSpan.FromMinutes(2));
+
+        _timeProvider.Advance(TimeSpan.FromSeconds(119));
+        var raised = new AttemptQuota(10, quota.Window) { Lockout = TimeSpan.FromMinutes(10) };
+        var refused = await limiter.AcquireAsync(_Purpose, _Subject, raised, AbortToken);
+        refused.IsAllowed.Should().BeFalse();
+        refused.RetryAfter.Should().Be(TimeSpan.FromSeconds(1));
+        var snapshot = await limiter.PeekAsync(_Purpose, _Subject, raised, AbortToken);
+        snapshot.WindowStartsAt.Should().Be(start);
+        snapshot.WindowEndsAt.Should().Be(start.AddSeconds(179));
+        snapshot.Count.Should().Be(4);
+        snapshot.IsLockedOut.Should().BeTrue();
+        snapshot.RetryAfter.Should().Be(refused.RetryAfter);
+
+        _timeProvider.Advance(TimeSpan.FromSeconds(1));
+        (await limiter.AcquireAsync(_Purpose, _Subject, quota, AbortToken)).Count.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_expire_an_unspent_window_and_keep_fixed_budgets_separate()
+    {
+        var limiter = _CreateLimiter();
+        var quota = _FivePerMinute with { Lockout = TimeSpan.FromSeconds(10) };
+        await limiter.AcquireAsync(_Purpose, _Subject, quota, AbortToken);
+        (await limiter.PeekAsync(_Purpose, _Subject, _FivePerMinute, AbortToken)).Count.Should().Be(0);
+        _timeProvider.Advance(TimeSpan.FromSeconds(59));
+        (await limiter.AcquireAsync(_Purpose, _Subject, quota, AbortToken)).Count.Should().Be(2);
+        _timeProvider.Advance(TimeSpan.FromSeconds(1));
+        (await limiter.PeekAsync(_Purpose, _Subject, quota, AbortToken)).Count.Should().Be(0);
+        (await limiter.AcquireAsync(_Purpose, _Subject, quota, AbortToken)).Count.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_only_clear_the_exact_rolling_charge_even_after_recreation_at_the_same_instant()
+    {
+        var limiter = _CreateLimiter();
+        var quota = new AttemptQuota(1, TimeSpan.FromMinutes(1)) { Lockout = TimeSpan.FromSeconds(10) };
+        var original = await limiter.AcquireAsync(_Purpose, _Subject, quota, AbortToken);
+        original.RetryAfter.Should().Be(TimeSpan.FromSeconds(10));
+        await limiter.ResetAsync(original, AbortToken);
+        var fresh = await limiter.AcquireAsync(_Purpose, _Subject, quota, AbortToken);
+        fresh.IsAllowed.Should().BeTrue();
+        fresh.ResetToken.Should().NotBe(original.ResetToken);
+        await limiter.ResetAsync(original, AbortToken);
+        var refused = await limiter.AcquireAsync(_Purpose, _Subject, quota, AbortToken);
+        refused.IsAllowed.Should().BeFalse();
+        await limiter.ResetAsync(fresh, AbortToken);
+        (await limiter.PeekAsync(_Purpose, _Subject, quota, AbortToken)).Count.Should().Be(2);
+
+        _timeProvider.Advance(TimeSpan.FromSeconds(10));
+        (await limiter.AcquireAsync(_Purpose, _Subject, quota, AbortToken)).IsAllowed.Should().BeTrue();
+        (await limiter.ResetAsync(_Purpose, _Subject, quota, AbortToken)).Should().BeTrue();
+        (await limiter.ResetAsync(_Purpose, _Subject, quota, AbortToken)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_preserve_a_concurrent_rolling_charge_when_a_success_resets()
+    {
+        var limiter = _CreateLimiter();
+        var quota = new AttemptQuota(5, TimeSpan.FromMinutes(1)) { Lockout = TimeSpan.FromMinutes(1) };
+        var first = await limiter.AcquireAsync(_Purpose, _Subject, quota, AbortToken);
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var charges = Enumerable
+            .Range(0, 32)
+            .Select(async _ =>
+            {
+                await start.Task;
+                return await limiter.AcquireAsync(_Purpose, _Subject, quota, AbortToken);
+            })
+            .ToArray();
+        var reset = resetAsync();
+        start.SetResult();
+        var results = await Task.WhenAll(charges);
+        await reset;
+
+        var snapshot = await limiter.PeekAsync(_Purpose, _Subject, quota, AbortToken);
+        snapshot.Count.Should().BeOneOf(32L, 33L);
+        results.Select(r => r.Count).Should().BeEquivalentTo(Enumerable.Range(0, 32).Select(i => snapshot.Count - i));
+        results.Count(r => r.IsAllowed).Should().Be(snapshot.Count == 32 ? 5 : 4);
+
+        async Task resetAsync()
+        {
+            await start.Task;
+            await limiter.ResetAsync(first, AbortToken);
+        }
+    }
+
+    [Fact]
+    public async Task should_never_turn_a_refusal_or_invalid_input_into_a_fail_open_admission()
+    {
+        var limiter = _CreateLimiter();
+        var quota = new AttemptQuota(1, TimeSpan.FromMinutes(1));
+        var options = new AttemptAcquireOptions { StoreFailureBehavior = AttemptStoreFailureBehavior.FailOpen };
+        await limiter.AcquireAsync(_Purpose, _Subject, quota, options, AbortToken);
+        var denied = await limiter.AcquireAsync(_Purpose, _Subject, quota, options, AbortToken);
+        denied.IsAllowed.Should().BeFalse();
+        denied.IsFailOpen.Should().BeFalse();
+        var invalid = async () => await limiter.AcquireAsync(_Purpose, "", quota, options, AbortToken);
+        await invalid.Should().ThrowAsync<ArgumentException>();
+    }
+
+    [Fact]
+    public async Task should_bound_direct_store_waits_and_report_an_unknown_charge_without_resetting()
+    {
+        var cache = Substitute.For<IRemoteCache>();
+        var pending = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken storeToken = default;
+        cache
+            .IncrementAsync(Arg.Any<string>(), 1L, Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                storeToken = call.Arg<CancellationToken>();
+                return new ValueTask<long>(pending.Task);
+            });
+        var limiter = _CreateLimiter(cache: cache);
+        var failures = new List<AttemptStoreFailureContext>();
+        var policy = new AttemptAcquireOptions
+        {
+            StoreFailureBehavior = AttemptStoreFailureBehavior.FailOpen,
+            StoreTimeout = TimeSpan.FromMilliseconds(20),
+            OnStoreUnavailable = failures.Add,
+        };
+        var result = await limiter.AcquireAsync(_Purpose, _Subject, _FivePerMinute, policy, AbortToken);
+        storeToken.IsCancellationRequested.Should().BeTrue();
+        pending.SetException(new TimeoutException("late store failure"));
+        result.IsAllowed.Should().BeTrue();
+        result.IsFailOpen.Should().BeTrue();
+        result.Count.Should().Be(0);
+        result.Remaining.Should().Be(0);
+        result.RetryAfter.Should().Be(TimeSpan.Zero);
+        result.ResetToken.Should().BeNull();
+        await limiter.ResetAsync(result, AbortToken);
+        await cache.DidNotReceive().RemoveAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+        failures.Should().ContainSingle(f => f.IsTimeout && f.Purpose == _Purpose);
+    }
+
+    [Fact]
+    public async Task should_propagate_in_flight_caller_cancellation_even_when_direct_calls_fail_open()
+    {
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var cache = Substitute.For<IRemoteCache>();
+        var pending = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        cache
+            .IncrementAsync(Arg.Any<string>(), 1L, Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<long>(pending.Task));
+        var options = new AttemptAcquireOptions
+        {
+            StoreTimeout = TimeSpan.FromMinutes(1),
+            StoreFailureBehavior = AttemptStoreFailureBehavior.FailOpen,
+        };
+        var task = _CreateLimiter(cache: cache)
+            .AcquireAsync(_Purpose, _Subject, _FivePerMinute, options, cancellation.Token)
+            .AsTask();
+        await cancellation.CancelAsync();
+        var act = async () => await task;
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        pending.SetResult(1);
+    }
+
+    [Fact]
+    public async Task should_fail_closed_on_a_direct_timeout_and_cancel_the_store_operation()
+    {
+        var cache = Substitute.For<IRemoteCache>();
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        cache
+            .IncrementAsync(Arg.Any<string>(), 1L, Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
+            .Returns(call => blockUntilCancelledAsync(call.Arg<CancellationToken>()));
+        var limiter = _CreateLimiter(cache: cache);
+        var options = new AttemptAcquireOptions { StoreTimeout = TimeSpan.FromMilliseconds(20) };
+        var act = async () => await limiter.AcquireAsync(_Purpose, _Subject, _FivePerMinute, options, AbortToken);
+        (await act.Should().ThrowAsync<AttemptLimiterUnavailableException>())
+            .Which.InnerException.Should()
+            .BeOfType<TimeoutException>();
+        await stopped.Task.WaitAsync(AbortToken);
+
+        async ValueTask<long> blockUntilCancelledAsync(CancellationToken cancellationToken)
+        {
+            var pending = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using var registration = cancellationToken.Register(() =>
+            {
+                pending.TrySetCanceled(cancellationToken);
+                stopped.SetResult();
+            });
+            return await pending.Task;
+        }
     }
 
     private IAttemptLimiter _CreateLimiter(string? subjectKey = null, ICache? cache = null)

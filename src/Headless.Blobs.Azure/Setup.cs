@@ -52,6 +52,27 @@ public static class SetupAzureBlob
     extension(HeadlessBlobsSetupBuilder setup)
     {
         /// <summary>
+        /// Uses Azure Blob Storage as the default (unkeyed) <see cref="IBlobStorage"/>, binding
+        /// <see cref="AzureStorageOptions"/> from the <see cref="AzureStorageOptions.SectionPath"/>
+        /// (<c>Headless:Blobs:Azure</c>) configuration section.
+        /// </summary>
+        /// <param name="clientFactory">
+        /// Optional factory that supplies the <see cref="BlobServiceClient"/> for the default store. When
+        /// <see langword="null"/> (the default), the ambient <see cref="BlobServiceClient"/> registered in DI is
+        /// used. Provide a factory to point the default store at a specific storage account.
+        /// </param>
+        public HeadlessBlobsSetupBuilder UseAzure(Func<IServiceProvider, BlobServiceClient>? clientFactory = null)
+        {
+            setup.RegisterDefaultProvider(services =>
+            {
+                services.Configure<AzureStorageOptions, AzureStorageOptionsValidator>(AzureStorageOptions.SectionPath);
+                _AddBlobsDefaultCore(services, clientFactory);
+            });
+
+            return setup;
+        }
+
+        /// <summary>
         /// Uses Azure Blob Storage as the default (unkeyed) <see cref="IBlobStorage"/>.
         /// </summary>
         /// <param name="setupAction">Options configuration delegate.</param>
@@ -187,48 +208,41 @@ public static class SetupAzureBlob
         Func<IServiceProvider, BlobServiceClient>? clientFactory
     )
     {
-        services.AddKeyedSingleton<IBlobStorage>(
-            name,
-            (sp, _) =>
-            {
-                var mimeTypeProvider = sp.GetRequiredService<IMimeTypeProvider>();
-                var timeProvider = sp.GetRequiredService<TimeProvider>();
-                var options = Options.Create(sp.GetRequiredService<IOptionsMonitor<AzureStorageOptions>>().Get(name));
-                var logger = sp.GetService<ILogger<AzureBlobStorage>>() ?? NullLogger<AzureBlobStorage>.Instance;
-                var client = clientFactory is not null ? clientFactory(sp) : sp.GetRequiredService<BlobServiceClient>();
+        services.AddKeyedSingleton<IBlobStorage>(name, (sp, _) =>
+        {
+            var mimeTypeProvider = sp.GetRequiredService<IMimeTypeProvider>();
+            var timeProvider = sp.GetRequiredService<TimeProvider>();
+            var options = Options.Create(sp.GetRequiredService<IOptionsMonitor<AzureStorageOptions>>().Get(name));
+            var logger = sp.GetService<ILogger<AzureBlobStorage>>() ?? NullLogger<AzureBlobStorage>.Instance;
+            var client = clientFactory is not null ? clientFactory(sp) : sp.GetRequiredService<BlobServiceClient>();
 
-                return new AzureBlobStorage(
-                    client,
-                    mimeTypeProvider,
-                    timeProvider,
-                    options,
-                    new AzureBlobNamingNormalizer(),
-                    logger
-                );
-            }
-        );
+            return new AzureBlobStorage(
+                client,
+                mimeTypeProvider,
+                timeProvider,
+                options,
+                new AzureBlobNamingNormalizer(),
+                logger
+            );
+        });
 
-        services.AddKeyedSingleton<IPresignedUrlBlobStorage>(
-            name,
-            (sp, _) => (IPresignedUrlBlobStorage)sp.GetRequiredKeyedService<IBlobStorage>(name)
+        services.AddKeyedSingleton<IPresignedUrlBlobStorage>(name, (sp, _) =>
+            (IPresignedUrlBlobStorage)sp.GetRequiredKeyedService<IBlobStorage>(name)
         );
 
         // Keyed container-management capability for this named instance, registered as a separate service (not a
         // cast from the keyed storage) so it shares the per-instance BlobServiceClient and per-instance options.
-        services.AddKeyedSingleton<IBlobContainerManager>(
-            name,
-            (sp, _) =>
-            {
-                var options = sp.GetRequiredService<IOptionsMonitor<AzureStorageOptions>>().Get(name);
-                var client = clientFactory is not null ? clientFactory(sp) : sp.GetRequiredService<BlobServiceClient>();
+        services.AddKeyedSingleton<IBlobContainerManager>(name, (sp, _) =>
+        {
+            var options = sp.GetRequiredService<IOptionsMonitor<AzureStorageOptions>>().Get(name);
+            var client = clientFactory is not null ? clientFactory(sp) : sp.GetRequiredService<BlobServiceClient>();
 
-                return new AzureBlobContainerManager(
-                    client,
-                    new AzureBlobNamingNormalizer(),
-                    options.ContainerPublicAccessType
-                );
-            }
-        );
+            return new AzureBlobContainerManager(
+                client,
+                new AzureBlobNamingNormalizer(),
+                options.ContainerPublicAccessType
+            );
+        });
 
         services.AddHeadlessHealthCheck(
             "blobs-azure-" + name,
@@ -288,6 +302,30 @@ public static class SetupAzureBlobNamed
 {
     extension(HeadlessBlobInstanceBuilder instance)
     {
+        /// <summary>
+        /// Uses Azure Blob Storage for this named instance, binding <see cref="AzureStorageOptions"/> from the
+        /// <c>Headless:Blobs:Azure:{name}</c> configuration section. Named instances read only their own sub-section
+        /// and never inherit values from the default section.
+        /// </summary>
+        /// <param name="clientFactory">
+        /// Optional factory that supplies the <see cref="BlobServiceClient"/> for this specific store.
+        /// When <see langword="null"/> (the default), the ambient <see cref="BlobServiceClient"/> registered in
+        /// DI is used. Provide a factory when two named Azure stores target different storage accounts.
+        /// </param>
+        public HeadlessBlobInstanceBuilder UseAzure(Func<IServiceProvider, BlobServiceClient>? clientFactory = null)
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(AzureStorageOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+            {
+                services.Configure<AzureStorageOptions, AzureStorageOptionsValidator>(sectionPath, name);
+                SetupAzureBlob.AddBlobsNamedCore(services, name, clientFactory);
+            });
+
+            return instance;
+        }
+
         /// <summary>
         /// Uses Azure Blob Storage for this named instance, resolvable as a keyed <see cref="IBlobStorage"/>
         /// or through <see cref="IBlobStorageProvider"/>.

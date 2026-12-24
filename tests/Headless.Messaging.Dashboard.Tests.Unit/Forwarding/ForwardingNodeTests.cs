@@ -309,7 +309,7 @@ public sealed class ForwardingNodeTests : TestBase
         // given
         const int rowCount = 3;
         await using var nodeB = await _StartBAsync(options =>
-            options.ForwardedAccess = MessagingForwardedAccess.Operate
+            options.ForwardedAccess = DashboardForwardedAccess.Operate
         );
         await using var nodeA = await _StartAAsync();
         var storageA = nodeA.Services.GetRequiredService<IDataStorage>();
@@ -384,7 +384,7 @@ public sealed class ForwardingNodeTests : TestBase
         (await _ReceivedCountAsync(storageA)).Should().Be(1);
     }
 
-    private async Task<WebApplication> _StartBAsync(Action<MessagingDashboardOptions>? options = null)
+    private async Task<WebApplication> _StartBAsync(Action<DashboardForwardingOptions>? options = null)
     {
         var app = await ForwardingHost.StartAsync("node-b", _network, _discoveryB, _time, _logB, AbortToken, options);
         _network.Add("node-b", app);

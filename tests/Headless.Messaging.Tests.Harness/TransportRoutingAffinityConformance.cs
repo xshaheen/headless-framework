@@ -24,7 +24,7 @@ public static class TransportRoutingAffinityConformance
         MessageLane lane = MessageLane.Queue
     )
     {
-        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         var services = new ServiceCollection();
         services.AddSingleton<TimeProvider>(clock);
         services.AddLogging();
@@ -35,7 +35,10 @@ public static class TransportRoutingAffinityConformance
         });
         services.ConfigureMessaging(messaging =>
         {
-            var contract = messaging.Message<RoutingAffinityProbe>(destination);
+            var contract = messaging.Message<RoutingAffinityProbe>(
+                destination,
+                lane == MessageLane.Queue ? MessageLanes.Queue : MessageLanes.Bus
+            );
             if (lane == MessageLane.Queue)
             {
                 contract.OnQueue(queue => queue.RequireRoutingAffinity());

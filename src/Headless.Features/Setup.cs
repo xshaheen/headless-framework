@@ -170,8 +170,6 @@ public static class SetupFeatures
             static name => new FeaturesStorageProviderRegistration(name)
         );
 
-        serviceCollection.Configure<FeaturesStorageOptions>(options => setup.StorageOptions.CopyTo(options));
-
         foreach (var extension in setup.Extensions)
         {
             extension.AddServices(serviceCollection);
@@ -201,12 +199,13 @@ public static class SetupFeatures
         services.AddHeadlessHostIdentity();
 
         // The change announcement's wire name is declared rather than convention-derived, so services sharing a
-        // broker agree on it whatever naming conventions each configures. Inert when the host does not use messaging.
+        // broker agree on it whatever naming conventions each configures. Optional on the default transport: inert
+        // when messaging is absent, and skipped when the default transport carries no Bus.
         services.ConfigureMessaging(static messaging =>
-            messaging.Message<FeatureChangedMessage>(FeatureChangedMessage.MessageName, "1")
+            messaging.OptionalMessage<FeatureChangedMessage>(FeatureChangedMessage.MessageName, MessageLanes.Bus, "1")
         );
 
-        services.AddSingleton<IFeatureErrorsDescriptor, DefaultFeatureErrorsDescriptor>();
+        services.TryAddSingleton<IFeatureErrorsDescriptor, DefaultFeatureErrorsDescriptor>();
 
         // Definition Services
         /*
@@ -216,6 +215,7 @@ public static class SetupFeatures
          */
         services.TryAddSingleton<IFeatureDefinitionSerializer, FeatureDefinitionSerializer>();
         services.TryAddSingleton<IStaticFeatureDefinitionStore, StaticFeatureDefinitionStore>();
+        services.AddStartupValidator<FeatureDefinitionsStartupValidator>();
         services.TryAddSingleton<IDynamicFeatureDefinitionStore, DynamicFeatureDefinitionStore>();
         services.TryAddSingleton<IFeatureDefinitionManager, FeatureDefinitionManager>();
 
@@ -249,13 +249,13 @@ public static class SetupFeatures
         services.TryAddSingleton<IFeatureValueProviderManager, FeatureValueProviderManager>();
         // A singleton like the permission and setting managers: every dependency is one, and the authorization
         // handler below would otherwise build a new manager for every authorized request.
-        services.TryAddSingleton<IFeatureManager, FeatureManager>();
+        services.TryAddSingleton<IFeatureManager>(_CreateFeatureManager);
 
         // unit.Features: the enlisted writes, resolved by the unit of work from this container. A unit-of-work feature
         // must be a singleton; a separate registration, so a host that replaces IFeatureManager keeps the framework's
         // enlisted path.
         services.AddUnitOfWork();
-        services.TryAddSingleton<IUnitOfWorkFeatures, FeatureManager>();
+        services.TryAddSingleton<IUnitOfWorkFeatures>(_CreateFeatureManager);
 
         // The manager stamps an enlisted write's change announcement with the writing tenant. Same fallback as
         // Permissions, Settings, Messaging, and Jobs: an AsyncLocal-backed tenant, replaced by any real tenancy
@@ -278,4 +278,15 @@ public static class SetupFeatures
 
         return services;
     }
+
+    private static FeatureManager _CreateFeatureManager(IServiceProvider sp) =>
+        new(
+            sp.GetRequiredService<IFeatureDefinitionManager>(),
+            sp.GetRequiredService<IFeatureValueProviderManager>(),
+            sp.GetRequiredService<IFeatureErrorsDescriptor>(),
+            sp.GetRequiredService<IHostIdentityAccessor>(),
+            sp.GetRequiredService<ICurrentTenant>(),
+            OptionalAnnouncementBus.Resolve(sp),
+            sp.GetService<ILogger<FeatureManager>>()
+        );
 }

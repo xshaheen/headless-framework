@@ -1,12 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections.Concurrent;
 using Headless.PushNotifications;
 using Headless.PushNotifications.Apns;
 using Headless.PushNotifications.Apns.Internal;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 
@@ -607,7 +606,7 @@ public sealed class ApnsPushNotificationServiceTests : TestBase
         // given - inside the 20-minute limit no new token can be minted, and a byte-identical resend would be
         // rejected the same way.
         _server.Responder = _ => new FakeApnsReply(403, ApnsResponseMapper.ExpiredProviderTokenReason);
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         await using var provider = _server.CreateProvider(loggerProvider: logs);
         var service = provider.GetRequiredService<IPushNotificationService>();
 
@@ -618,7 +617,7 @@ public sealed class ApnsPushNotificationServiceTests : TestBase
         response.IsFailed().Should().BeTrue();
         response.FailureError.Should().Contain(ApnsResponseMapper.ExpiredProviderTokenReason).And.Contain("403");
         _server.Requests.Should().ContainSingle();
-        logs.Entries.Should().NotContain(e => e.Contains("rejected as expired", StringComparison.Ordinal));
+        _Texts(logs).Should().NotContain(e => e.Contains("rejected as expired", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -657,7 +656,7 @@ public sealed class ApnsPushNotificationServiceTests : TestBase
         using var otherCaller = new AfterFirstResponseHandler(async cancellationToken =>
             newer = (await tokenSource!.InvalidateAsync(options!, rejected!.Generation, cancellationToken)).Value
         );
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         await using var provider = _server.CreateProvider(
             configureServices: s => s.AddSingleton<TimeProvider>(time),
             loggerProvider: logs,
@@ -683,7 +682,7 @@ public sealed class ApnsPushNotificationServiceTests : TestBase
         requests.Should().HaveCount(2);
         requests[0].Bearer.Should().Be(rejected.Value);
         requests[1].Bearer.Should().Be(newer).And.NotBe(rejected.Value);
-        logs.Entries.Should().ContainSingle(e => e.Contains("rejected as expired", StringComparison.Ordinal));
+        _Texts(logs).Should().ContainSingle(e => e.Contains("rejected as expired", StringComparison.Ordinal));
     }
 
     #endregion
@@ -935,7 +934,7 @@ public sealed class ApnsPushNotificationServiceTests : TestBase
     public async Task should_never_log_the_raw_device_token()
     {
         // given
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         _server.Responder = r =>
             r.Attempt == 1 && r.Body.Contains("fail", StringComparison.Ordinal)
                 ? new FakeApnsReply(400, "BadDeviceToken")
@@ -951,9 +950,9 @@ public sealed class ApnsPushNotificationServiceTests : TestBase
         // then
         succeeded.IsSucceeded().Should().BeTrue();
         failed.IsFailed().Should().BeTrue();
-        logs.Entries.Should().NotBeEmpty();
-        logs.Entries.Should().NotContain(e => e.Contains(_DeviceToken, StringComparison.Ordinal));
-        logs.Entries.Should().NotContain(e => e.Contains(otherToken, StringComparison.Ordinal));
+        _Texts(logs).Should().NotBeEmpty();
+        _Texts(logs).Should().NotContain(e => e.Contains(_DeviceToken, StringComparison.Ordinal));
+        _Texts(logs).Should().NotContain(e => e.Contains(otherToken, StringComparison.Ordinal));
     }
 
     #endregion
@@ -1022,47 +1021,13 @@ public sealed class ApnsPushNotificationServiceTests : TestBase
         }
     }
 
-    private sealed class CapturingLoggerProvider : ILoggerProvider
+    /// <summary>
+    /// The rendered message, every structured value, and the exception as one string per entry, because all of them
+    /// count as logged text.
+    /// </summary>
+    private static IEnumerable<string> _Texts(RecordingLoggerProvider logs)
     {
-        private readonly ConcurrentQueue<string> _entries = new();
-
-        public IReadOnlyList<string> Entries => [.. _entries];
-
-        public ILogger CreateLogger(string categoryName)
-        {
-            return new CapturingLogger(_entries);
-        }
-
-        public void Dispose() { }
-
-        private sealed class CapturingLogger(ConcurrentQueue<string> entries) : ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state)
-                where TState : notnull
-            {
-                return null;
-            }
-
-            public bool IsEnabled(LogLevel logLevel)
-            {
-                return true;
-            }
-
-            public void Log<TState>(
-                LogLevel logLevel,
-                EventId eventId,
-                TState state,
-                Exception? exception,
-                Func<TState, Exception?, string> formatter
-            )
-            {
-                // The rendered message, every structured value, and the exception all count as logged text.
-                var values = state is IEnumerable<KeyValuePair<string, object?>> pairs
-                    ? string.Join(' ', pairs.Select(p => $"{p.Key}={p.Value}"))
-                    : "";
-                entries.Enqueue($"{formatter(state, exception)} {values} {exception}");
-            }
-        }
+        return logs.Entries.Select(static e => e.Rendered);
     }
 
     #endregion

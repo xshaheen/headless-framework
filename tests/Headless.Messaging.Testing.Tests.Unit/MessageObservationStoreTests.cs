@@ -3,6 +3,7 @@
 using System.Reflection;
 using Headless.Messaging;
 using Headless.Messaging.Testing;
+using Headless.Testing;
 using Headless.Testing.Tests;
 
 namespace Tests;
@@ -24,7 +25,7 @@ public sealed class MessageObservationStoreTests : TestBase
             CorrelationId = null,
             Headers = new Dictionary<string, string?>(StringComparer.Ordinal),
             MessageName = "test-messageName",
-            Timestamp = DateTimeOffset.UtcNow,
+            Timestamp = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
             Lane = lane,
         };
     }
@@ -448,6 +449,63 @@ public sealed class MessageObservationStoreTests : TestBase
 
         // then: each wait reclaimed its own entry in the finally, so timed-out waits left nothing behind
         _PublishedArrivalCount(store).Should().Be(5);
+    }
+
+    [Fact]
+    public async Task wait_for_published_record_completes_immediately_for_repeated_and_concurrent_waiters()
+    {
+        // given: a Published record already recorded before any consumer waits
+        var store = new MessageObservationStore();
+        store.Record(_MakeMessage(typeof(SimpleMessage), "msg-1"), MessageObservationType.Published);
+
+        // when: two fan-out consumers (or a consumer retry) wait sequentially for the same id
+        await store.WaitForPublishedRecordAsync("msg-1", TimeSpan.FromSeconds(5), AbortToken);
+        var secondWait = store.WaitForPublishedRecordAsync("msg-1", TimeSpan.FromSeconds(5), AbortToken);
+
+        // then: the completed arrival stays signaled for the round, so the second wait completes immediately
+        secondWait.IsCompleted.Should().BeTrue();
+        await secondWait;
+
+        // when: two consumers start waiting concurrently before Published is recorded, then a third arrives after
+        var concurrentA = store.WaitForPublishedRecordAsync("msg-2", TimeSpan.FromSeconds(30), AbortToken);
+        var concurrentB = store.WaitForPublishedRecordAsync("msg-2", TimeSpan.FromSeconds(30), AbortToken);
+        concurrentA.IsCompleted.Should().BeFalse();
+        concurrentB.IsCompleted.Should().BeFalse();
+
+        store.Record(_MakeMessage(typeof(SimpleMessage), "msg-2"), MessageObservationType.Published);
+
+        await Task.WhenAll(concurrentA, concurrentB).WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+
+        var laterWait = store.WaitForPublishedRecordAsync("msg-2", TimeSpan.FromSeconds(30), AbortToken);
+        laterWait.IsCompleted.Should().BeTrue();
+        await laterWait;
+
+        // Clear() drops completed arrivals so a subsequent round starts clean
+        store.Clear();
+        _PublishedArrivalCount(store).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task wait_for_published_record_does_not_strand_concurrent_waiter_when_earlier_waiter_times_out()
+    {
+        // given: two consumers wait on the same unpublished id with different timeouts
+        var timeProvider = new TimerSignalingFakeTimeProvider();
+        var store = new MessageObservationStore(timeProvider);
+
+        var shortWait = store.WaitForPublishedRecordAsync("msg-3", TimeSpan.FromMilliseconds(50), AbortToken);
+        var longWait = store.WaitForPublishedRecordAsync("msg-3", TimeSpan.FromSeconds(30), AbortToken);
+
+        await timeProvider.WhenTimersCreated(2).WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        // when: the shorter wait times out and exits while the longer wait is still pending
+        timeProvider.Advance(TimeSpan.FromMilliseconds(50));
+        await shortWait.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+
+        longWait.IsCompleted.Should().BeFalse();
+
+        // then: recording Published still wakes the remaining waiter instead of leaving it stranded
+        store.Record(_MakeMessage(typeof(SimpleMessage), "msg-3"), MessageObservationType.Published);
+        await longWait.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
     }
 
     // --- Helpers ---

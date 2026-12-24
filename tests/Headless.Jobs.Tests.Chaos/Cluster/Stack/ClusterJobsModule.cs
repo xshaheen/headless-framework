@@ -95,8 +95,9 @@ public sealed class ClusterJobsModule : IJobsModule
     )
     {
         var incarnation = services.GetRequiredService<ClusterIncarnation>();
-        var work =
-            await JobsRequestProvider.GetRequestAsync<ClusterWork>(context, cancellationToken).ConfigureAwait(false)
+        var work = await JobsRequestProvider
+            .GetRequestAsync<ClusterWork>(context, cancellationToken)
+            .ConfigureAwait(false)
             ?? throw new InvalidOperationException($"Job {context.Id} carries no request.");
         var owner = incarnation.Membership.GetOwnerTag();
         var attempt = incarnation.Ledger.Start(

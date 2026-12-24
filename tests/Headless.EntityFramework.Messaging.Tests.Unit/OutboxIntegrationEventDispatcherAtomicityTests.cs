@@ -55,7 +55,9 @@ public sealed class OutboxIntegrationEventDispatcherAtomicityTests : TestBase
                 setup.UseInMemory();
                 setup.UseInMemoryStorage();
             });
-            services.ConfigureMessaging(messaging => messaging.Message<OutboxOrderPlaced>("order-placed"));
+            services.ConfigureMessaging(messaging =>
+                messaging.Message<OutboxOrderPlaced>("order-placed", MessageLanes.Bus)
+            );
 
             services.AddHeadlessDbContextServices().AddIntegrationEventOutbox();
         });
@@ -101,17 +103,13 @@ public sealed class OutboxIntegrationEventDispatcherAtomicityTests : TestBase
                 );
 
             // Still nothing durable: the row waits on the unit until it commits.
-            (await _DurableRowCountAsync(harness))
-                .Should()
-                .Be(0);
+            (await _DurableRowCountAsync(harness)).Should().Be(0);
 
             await unitOfWork.RollbackAsync();
         }
 
         // then — the rollback discarded the event; an autonomous publish would have left the row behind
-        (await _DurableRowCountAsync(harness))
-            .Should()
-            .Be(0);
+        (await _DurableRowCountAsync(harness)).Should().Be(0);
         harness.Published.Should().BeEmpty();
     }
 
@@ -140,9 +138,7 @@ public sealed class OutboxIntegrationEventDispatcherAtomicityTests : TestBase
                 );
 
             // Nothing is dispatched before the commit — the rows are held on the unit.
-            (await _DurableRowCountAsync(harness))
-                .Should()
-                .Be(0);
+            (await _DurableRowCountAsync(harness)).Should().Be(0);
             harness.Published.Should().BeEmpty();
 
             await unitOfWork.CompleteAsync(AbortToken);

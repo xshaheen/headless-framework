@@ -80,7 +80,7 @@ public sealed class ArabicSearchProvisioningTests(PostgreSqlSearchFixture fixtur
             _AddPeopleContext(builder.Services, connectionString);
         }
 
-        builder.Services.AddHeadlessSearch(setup => setup.UsePostgreSql(connectionString));
+        builder.Services.AddHeadlessSearch(setup => setup.UsePostgreSql(connectionString).AddArabicSearch());
 
         if (!migrationsFirst)
         {
@@ -107,9 +107,7 @@ public sealed class ArabicSearchProvisioningTests(PostgreSqlSearchFixture fixtur
         (await _SearchAsync(db, "مندر")).Should().BeEmpty("thal and dal stay distinct");
 
         // A term with no searchable character has an empty key; LIKE '%%' alone would return every row.
-        (await _SearchAsync(db, "!!!"))
-            .Should()
-            .BeEmpty();
+        (await _SearchAsync(db, "!!!")).Should().BeEmpty();
         (await _SearchAsync(db, "\u064E\u0651")).Should().BeEmpty("a term of only tashkeel has an empty key");
         (await _SearchAsync(db, "")).Should().BeEmpty();
         (await _SearchAsync(db, null)).Should().BeEmpty();
@@ -123,9 +121,8 @@ public sealed class ArabicSearchProvisioningTests(PostgreSqlSearchFixture fixtur
     public async Task should_rebuild_stored_keys_and_keep_the_index_when_set_expression_runs()
     {
         var connectionString = await fixture.CreateDatabaseAsync(AbortToken);
-        using var host = PostgreSqlSearchFixture.CreateHost(
-            connectionString,
-            services => _AddPeopleContext(services, connectionString)
+        using var host = PostgreSqlSearchFixture.CreateHost(connectionString, services =>
+            _AddPeopleContext(services, connectionString)
         );
         await host.Services.ProvisionResourcesAsync(AbortToken);
         await using var connection = new NpgsqlConnection(connectionString);
@@ -159,9 +156,8 @@ public sealed class ArabicSearchProvisioningTests(PostgreSqlSearchFixture fixtur
     public async Task should_serve_the_like_query_from_the_trigram_index()
     {
         var connectionString = await fixture.CreateDatabaseAsync(AbortToken);
-        using var host = PostgreSqlSearchFixture.CreateHost(
-            connectionString,
-            services => _AddPeopleContext(services, connectionString)
+        using var host = PostgreSqlSearchFixture.CreateHost(connectionString, services =>
+            _AddPeopleContext(services, connectionString)
         );
         await host.Services.ProvisionResourcesAsync(AbortToken);
 

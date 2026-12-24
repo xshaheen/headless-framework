@@ -20,4 +20,15 @@ public enum MembershipLostBehavior
     /// coordination-dependent workload and remain running for unrelated purposes.
     /// </summary>
     StopMembershipOnly = 1,
+
+    /// <summary>
+    /// Cancels <see cref="INodeMembership.LocalMembershipLostToken"/> and emits the <see cref="LocalMembershipLost"/>
+    /// event, keeps the host running, then registers a higher incarnation once the store answers. The lost incarnation
+    /// stays dead, so peers still reclaim its work. Use this setting when the host must survive a store outage longer
+    /// than <see cref="CoordinationOptions.DeadThreshold"/> and every ownership-sensitive worker stops on
+    /// <see cref="INodeMembership.LocalMembershipLostToken"/> and starts again after
+    /// <see cref="INodeMembership.WaitForRegistrationAsync"/>. Only a host that runs the membership heartbeat rejoins on
+    /// its own; without it, call <see cref="INodeMembership.RegisterAsync"/>.
+    /// </summary>
+    Rejoin = 2,
 }

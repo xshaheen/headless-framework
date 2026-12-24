@@ -37,6 +37,7 @@ public sealed class DevPushNotificationServiceTests : TestBase
         // then
         var captured = _store.Query(new()).Should().ContainSingle().Subject;
         response.IsSucceeded().Should().BeTrue();
+        response.FailureKind.Should().Be(PushFailureKind.None);
         response.ClientIdentifier.Should().Be("device-1");
         response.MessageId.Should().Be(captured.Id.ToString());
         captured

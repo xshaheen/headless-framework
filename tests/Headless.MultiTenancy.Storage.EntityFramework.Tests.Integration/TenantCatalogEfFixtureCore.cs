@@ -95,7 +95,9 @@ internal sealed class TenantCatalogEfFixtureCore(
         }
 
         var connection = connectionString();
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Logging.ClearProviders();
         builder.Services.AddDbContextFactory<TenantCatalogDbContext>(options => configureProvider(options, connection));
         // The catalog resolves its read-through caches as ICache<T>; without a caching provider the shared

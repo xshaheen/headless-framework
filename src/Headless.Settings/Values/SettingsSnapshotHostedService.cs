@@ -19,7 +19,8 @@ namespace Headless.Settings;
 /// </para>
 /// <para>
 /// Each snapshot keeps its own jittered due time, so different intervals stay independent and replicas started together
-/// do not read in lockstep.
+/// do not read in lockstep. Due times follow elapsed time, so a wall-clock correction neither delays a read nor ends the
+/// loop.
 /// </para>
 /// </remarks>
 internal sealed partial class SettingsSnapshotHostedService(
@@ -40,21 +41,23 @@ internal sealed partial class SettingsSnapshotHostedService(
             return;
         }
 
-        var due = new DateTimeOffset[_snapshots.Length];
+        // Each snapshot is due once its interval has elapsed since its timestamp; a zero interval is due at once.
+        var intervalStartedAt = new long[_snapshots.Length];
+        var interval = new TimeSpan[_snapshots.Length];
         var retryDelay = new TimeSpan[_snapshots.Length];
-        var now = timeProvider.GetUtcNow();
-
-        for (var i = 0; i < _snapshots.Length; i++)
-        {
-            due[i] = now;
-            retryDelay[i] = InitialRetryDelay;
-        }
+        Array.Fill(intervalStartedAt, timeProvider.GetTimestamp());
+        Array.Fill(retryDelay, InitialRetryDelay);
 
         try
         {
             while (!stoppingToken.IsCancellationRequested)
             {
-                var wait = due.Min() - timeProvider.GetUtcNow();
+                var wait = TimeSpan.MaxValue;
+
+                for (var i = 0; i < _snapshots.Length; i++)
+                {
+                    wait = wait.Min(_GetRemaining(intervalStartedAt[i], interval[i]));
+                }
 
                 if (wait > TimeSpan.Zero)
                 {
@@ -63,11 +66,9 @@ internal sealed partial class SettingsSnapshotHostedService(
                         .ConfigureAwait(false);
                 }
 
-                now = timeProvider.GetUtcNow();
-
                 for (var i = 0; i < _snapshots.Length; i++)
                 {
-                    if (due[i] > now)
+                    if (_GetRemaining(intervalStartedAt[i], interval[i]) > TimeSpan.Zero)
                     {
                         continue;
                     }
@@ -77,7 +78,8 @@ internal sealed partial class SettingsSnapshotHostedService(
                     if (snapshot.IsLoaded)
                     {
                         await _ReloadAsync(snapshot, stoppingToken).ConfigureAwait(false);
-                        due[i] = timeProvider.GetUtcNow() + _Jittered(snapshot.Backstop);
+                        interval[i] = _Jittered(snapshot.Backstop);
+                        intervalStartedAt[i] = timeProvider.GetTimestamp();
 
                         continue;
                     }
@@ -86,13 +88,15 @@ internal sealed partial class SettingsSnapshotHostedService(
 
                     if (await _TryLoadAsync(snapshot, retryIn, stoppingToken).ConfigureAwait(false))
                     {
-                        due[i] = timeProvider.GetUtcNow() + _Jittered(snapshot.Backstop);
+                        interval[i] = _Jittered(snapshot.Backstop);
                     }
                     else
                     {
-                        due[i] = timeProvider.GetUtcNow() + retryIn;
+                        interval[i] = retryIn;
                         retryDelay[i] = _NextRetryDelay(retryDelay[i], snapshot.Backstop);
                     }
+
+                    intervalStartedAt[i] = timeProvider.GetTimestamp();
                 }
             }
         }
@@ -100,6 +104,15 @@ internal sealed partial class SettingsSnapshotHostedService(
         {
             // The host is stopping.
         }
+    }
+
+    private TimeSpan _GetRemaining(long startedAt, TimeSpan interval)
+    {
+        var elapsed = timeProvider.GetElapsedTime(startedAt);
+
+        // A provider that derives its timestamp from the wall clock, as FakeTimeProvider does, can move it back. The time
+        // already waited is then unknown, so the snapshot is due now instead of after the whole correction.
+        return elapsed < TimeSpan.Zero ? TimeSpan.Zero : interval - elapsed;
     }
 
     private async Task<bool> _TryLoadAsync(

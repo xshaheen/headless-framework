@@ -56,10 +56,13 @@ public sealed class JobOptionsBuilderTests : TestBase
             .WithCausationId("cause")
             .WithDescription("description")
             .WithTenantId("tenant")
+            .WithCulture("fr-FR", "ar-EG")
             .AsSystemJob();
         var explicitOptions = builder.Build();
         explicitOptions.Retries.Should().Be(0);
         explicitOptions.RetryIntervals.Should().NotBeNull().And.BeEmpty();
+        explicitOptions.Culture.Should().Be("fr-FR");
+        explicitOptions.UICulture.Should().Be("ar-EG");
         builder
             .WithRetries(null)
             .WithRetryIntervals(null)
@@ -67,7 +70,8 @@ public sealed class JobOptionsBuilderTests : TestBase
             .WithCorrelationId(null)
             .WithCausationId(null)
             .WithDescription(null)
-            .WithTenantId(null);
+            .WithTenantId(null)
+            .WithCulture(null);
         builder.Build().Should().Be(new JobOptions { IsSystemJob = true });
         explicitOptions.OnNodeDeath.Should().Be(NodeDeathPolicy.MarkFailed);
         explicitOptions.TenantId.Should().Be("tenant");

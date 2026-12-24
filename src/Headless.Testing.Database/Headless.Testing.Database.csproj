@@ -1,0 +1,19 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>Fast first-party database resetter for PostgreSQL, SQL Server, and SQLite integration tests.</Description>
+    <PackageTags>headless;testing;database;postgresql;sqlserver;sqlite;dotnet</PackageTags>
+    <IsTestProject>false</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Testing.AspNetCore" />
+    <InternalsVisibleTo Include="Headless.Testing.Database.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Testing.Database.Tests.Integration" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit.v3.extensibility.core" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
+    <ProjectReference Include="..\Headless.Hosting\Headless.Hosting.csproj" />
+  </ItemGroup>
+</Project>

@@ -91,10 +91,8 @@ public sealed partial class SchemaRunner(
     /// </exception>
     public Task<SchemaRunnerResult> ApplyAsync(CancellationToken cancellationToken = default)
     {
-        return SchemaRunnerTelemetry.ObserveAsync(
-            SchemaRunnerMode.Apply,
-            _timeProvider,
-            pass => _ApplyAsync(pass, cancellationToken)
+        return SchemaRunnerTelemetry.ObserveAsync(SchemaRunnerMode.Apply, _timeProvider, pass =>
+            _ApplyAsync(pass, cancellationToken)
         );
     }
 
@@ -136,10 +134,8 @@ public sealed partial class SchemaRunner(
     )
     {
         // One pass span covers the fatal-mismatch check too, so a startup that fails on history reads as a failed pass.
-        return SchemaRunnerTelemetry.ObserveAsync(
-            mode,
-            _timeProvider,
-            pass => _RunAsync(mode, pass, cancellationToken)
+        return SchemaRunnerTelemetry.ObserveAsync(mode, _timeProvider, pass =>
+            _RunAsync(mode, pass, cancellationToken)
         );
     }
 
@@ -190,10 +186,8 @@ public sealed partial class SchemaRunner(
     /// <exception cref="SchemaRunnerException">A connection could not be opened or the history could not be read.</exception>
     public Task<IReadOnlyList<SchemaMismatch>> VerifyAsync(CancellationToken cancellationToken = default)
     {
-        return SchemaRunnerTelemetry.ObserveAsync(
-            SchemaRunnerMode.Verify,
-            _timeProvider,
-            pass => _VerifyAsync(pass, cancellationToken)
+        return SchemaRunnerTelemetry.ObserveAsync(SchemaRunnerMode.Verify, _timeProvider, pass =>
+            _VerifyAsync(pass, cancellationToken)
         );
     }
 
@@ -644,12 +638,14 @@ public sealed partial class SchemaRunner(
     )
     {
         var registered = new Dictionary<(string Feature, string Version), string>();
+        var superseded = new Dictionary<(string Feature, string Version), IReadOnlyList<string>>();
 
         foreach (var contribution in contributions)
         {
             foreach (var step in contribution.Steps)
             {
                 registered[(contribution.Feature, step.Version)] = SchemaRunnerChecksum.ForStep(step);
+                superseded[(contribution.Feature, step.Version)] = step.SupersededChecksums;
             }
         }
 
@@ -672,7 +668,11 @@ public sealed partial class SchemaRunner(
                     )
                 );
             }
-            else if (!string.Equals(expected, row.Checksum, StringComparison.Ordinal))
+            else if (
+                !string.Equals(expected, row.Checksum, StringComparison.Ordinal)
+                // A database that ran a text a release shipped by mistake holds a released step, not drift.
+                && !superseded[(row.Feature, row.Version)].Contains(row.Checksum, StringComparer.Ordinal)
+            )
             {
                 mismatches.Add(
                     new(schema, row.Feature, row.Version, SchemaMismatchKind.Checksum, expected, row.Checksum)

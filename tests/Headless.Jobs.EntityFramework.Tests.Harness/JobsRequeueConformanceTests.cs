@@ -3,9 +3,6 @@
 using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Testing.Tests;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
@@ -17,93 +14,78 @@ namespace Tests;
 public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : class, IJobsCoordinationFixture
 {
-    private static readonly TimeSpan _ClockTolerance = TimeSpan.FromMinutes(1);
+    // SQL Server stamps a requeue with a coarser clock than the one the fixture reads. The scheduler's peek reaches back one
+    // second, so a due time this far off is still one the peek claims.
+    private static readonly TimeSpan _ClockTolerance = TimeSpan.FromMilliseconds(500);
 
-    /// <summary>A failed standalone time job returns to Idle due now and the main peek claims it.</summary>
-    public virtual async Task failed_time_job_returns_to_idle_due_now_and_is_claimed_by_the_main_peek()
+    /// <summary>A failed standalone time job returns to Idle due now and can be claimed.</summary>
+    [Fact]
+    public virtual async Task failed_time_job_returns_to_idle_due_now_and_is_claimed()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("requeue-time");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
+        await using var host = await fixture.StartHostAsync("requeue-time", ct);
+        var persistence = host.Persistence;
+        var job = _FailedJob();
+        await persistence.AddTimeJobsAsync([job], ct);
+        (await persistence.GetEarliestTimeJobsAsync(ct)).Jobs.Should().BeEmpty("a failed row is not claimable");
 
-        try
-        {
-            var persistence = _Persistence(host);
-            var job = _FailedJob();
-            await persistence.AddTimeJobsAsync([job], ct);
-            (await persistence.GetEarliestTimeJobsAsync(ct)).Jobs.Should().BeEmpty("a failed row is not claimable");
+        var requeued = await _RequeueDueNowAsync(persistence, job.Id, ct);
 
-            (await persistence.RequeueTimeJobAsync(job.Id, traceParent: null, ct))
-                .Should()
-                .Be(JobRequeueOutcome.Requeued);
+        requeued.Status.Should().Be(JobStatus.Idle);
+        requeued.RetryCount.Should().Be(0);
+        requeued.ExceptionMessage.Should().BeNull();
+        // The failed run's ended lease cannot write, and the requeue never hands it a live one.
+        requeued.Lease.State.Should().NotBe(RowLeaseState.Active);
+        requeued.ExecutedAt.Should().BeNull();
+        requeued.ElapsedTime.Should().Be(0);
+        requeued.Retries.Should().Be(3, "the stored retry budget is kept");
+        requeued.RetryIntervals.Should().Equal(5, 10, 20);
 
-            var requeued = await persistence.GetTimeJobByIdAsync(job.Id, ct);
-            requeued!.Status.Should().Be(JobStatus.Idle);
-            requeued.RetryCount.Should().Be(0);
-            requeued.ExceptionMessage.Should().BeNull();
-            // The failed run's ended lease cannot write, and the requeue never hands it a live one.
-            requeued.Lease.State.Should().NotBe(RowLeaseState.Active);
-            requeued.ExecutedAt.Should().BeNull();
-            requeued.ElapsedTime.Should().Be(0);
-            requeued.ExecutionTime.Should().BeCloseTo(DateTime.UtcNow, _ClockTolerance);
-            requeued.Retries.Should().Be(3, "the stored retry budget is kept");
-            requeued.RetryIntervals.Should().Equal(5, 10, 20);
-
-            var peek = await persistence.GetEarliestTimeJobsAsync(ct);
-            peek.Jobs.Select(x => x.Id).Should().Equal(job.Id);
-            var claimed = await persistence.QueueTimeJobsAsync(peek.Jobs, ct).ToArrayAsync(ct);
-            claimed.Select(x => x.Id).Should().Equal(job.Id);
-        }
-        finally
-        {
-            await host.StopAsync(CancellationToken.None);
-        }
+        await JobsScenarioClaims.ClaimDueAsync(persistence, x => x.Id == job.Id, ct);
     }
 
     /// <summary>The due time comes from the database clock, so a node whose clock runs ahead does not delay the run.</summary>
+    [Fact]
     public virtual async Task time_job_requeue_stamps_the_database_clock_not_the_node_clock()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        var skewed = new FakeTimeProvider(DateTimeOffset.UtcNow.AddHours(2));
-        using var host = fixture.BuildHost("requeue-skew", timeProvider: skewed);
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        var skewed = await fixture.CreateSkewedNodeClockAsync(TimeSpan.FromHours(2), ct);
+        await using var host = await fixture.StartHostAsync(
+            "requeue-skew",
+            start: false,
+            timeProvider: skewed,
+            cancellationToken: ct
+        );
+        var persistence = host.Persistence;
         var job = _FailedJob();
         await persistence.AddTimeJobsAsync([job], ct);
 
-        (await persistence.RequeueTimeJobAsync(job.Id, traceParent: null, ct)).Should().Be(JobRequeueOutcome.Requeued);
-
-        (await persistence.GetTimeJobByIdAsync(job.Id, ct))!
-            .ExecutionTime.Should()
-            .BeCloseTo(DateTime.UtcNow, _ClockTolerance, "the store's clock, not the skewed node clock");
+        await _RequeueDueNowAsync(persistence, job.Id, ct);
     }
 
     /// <summary>A row that is not Failed is refused and left unchanged; an unknown id is not found.</summary>
+    [Fact]
     public virtual async Task time_job_that_is_not_failed_is_refused_and_unchanged()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("requeue-not-failed");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await _PrepareAsync("requeue-not-failed", ct);
+        var persistence = host.Persistence;
 
-        foreach (var status in new[] { JobStatus.Succeeded, JobStatus.InProgress, JobStatus.Idle })
+        JobStatus[] statuses = [JobStatus.Succeeded, JobStatus.InProgress, JobStatus.Idle];
+        foreach (var status in statuses)
         {
             var job = _FailedJob();
             job.Status = status;
             await persistence.AddTimeJobsAsync([job], ct);
-            var before = await persistence.GetTimeJobByIdAsync(job.Id, ct);
+            var before = (await persistence.GetTimeJobByIdAsync(job.Id, ct))!;
 
             (await persistence.RequeueTimeJobAsync(job.Id, traceParent: null, ct))
                 .Should()
                 .Be(JobRequeueOutcome.NotFailed);
 
-            var after = await persistence.GetTimeJobByIdAsync(job.Id, ct);
-            after!.Status.Should().Be(status);
-            after.UpdatedAt.Should().Be(before!.UpdatedAt);
+            var after = (await persistence.GetTimeJobByIdAsync(job.Id, ct))!;
+            after.Status.Should().Be(status);
+            after.UpdatedAt.Should().Be(before.UpdatedAt);
             after.ExecutionTime.Should().Be(before.ExecutionTime);
         }
 
@@ -113,13 +95,12 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
     }
 
     /// <summary>A chain parent and a chain child are refused.</summary>
+    [Fact]
     public virtual async Task chain_parent_and_chain_child_are_refused()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("requeue-chain");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await _PrepareAsync("requeue-chain", ct);
+        var persistence = host.Persistence;
         var child = _FailedJob();
         child.ExecutionTime = null;
         var parent = _FailedJob();
@@ -138,13 +119,12 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
     }
 
     /// <summary>The current keyed generation is requeued; a superseded one is refused.</summary>
+    [Fact]
     public virtual async Task current_keyed_generation_is_requeued_and_a_superseded_one_is_refused()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("requeue-keyed");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await _PrepareAsync("requeue-keyed", ct);
+        var persistence = host.Persistence;
         var key = new JobKey("requeue-key");
 
         var first = await persistence.ScheduleKeyedTimeJobAsync(key, _KeyedCandidate(), cancellationToken: ct);
@@ -161,87 +141,64 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
         (await persistence.RequeueTimeJobAsync(second.RunId.Value, traceParent: null, ct))
             .Should()
             .Be(JobRequeueOutcome.Requeued);
-        var requeued = await persistence.GetTimeJobByIdAsync(second.RunId.Value, ct);
-        requeued!.Status.Should().Be(JobStatus.Idle);
+        var requeued = (await persistence.GetTimeJobByIdAsync(second.RunId.Value, ct))!;
+        requeued.Status.Should().Be(JobStatus.Idle);
         requeued.IsCurrentGeneration.Should().BeTrue();
     }
 
     /// <summary>Concurrent requeues of one time job move it exactly once.</summary>
+    [Fact]
     public virtual async Task concurrent_time_job_requeues_move_the_row_once()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("requeue-race");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await _PrepareAsync("requeue-race", ct);
         var job = _FailedJob();
-        await persistence.AddTimeJobsAsync([job], ct);
+        await host.Persistence.AddTimeJobsAsync([job], ct);
 
-        var outcomes = await Task.WhenAll(
-            Enumerable
-                .Range(0, 8)
-                .Select(_ => Task.Run(() => persistence.RequeueTimeJobAsync(job.Id, traceParent: null, ct), ct))
-        );
-
-        outcomes.Count(x => x == JobRequeueOutcome.Requeued).Should().Be(1);
-        outcomes
-            .Where(x => x != JobRequeueOutcome.Requeued)
-            .Should()
-            .OnlyContain(x => x == JobRequeueOutcome.NotFailed || x == JobRequeueOutcome.Conflict);
+        await _AssertSingleConcurrentRequeueAsync(() => host.Persistence.RequeueTimeJobAsync(job.Id, null, ct), ct);
     }
 
     /// <summary>A failed occurrence returns to Idle, keeps its instant, and the fallback claims it.</summary>
+    [Fact]
     public virtual async Task failed_occurrence_returns_to_idle_keeps_its_instant_and_is_claimed_by_the_fallback()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("requeue-occurrence");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
+        await using var host = await fixture.StartHostAsync("requeue-occurrence", ct);
+        var persistence = host.Persistence;
+        var cronId = await _SeedDefinitionAsync("requeue-occurrence", CronOverlapPolicy.Allow, ct);
+        var instant = _Instant(-2);
+        var failedId = await _SeedOccurrenceAsync(cronId, JobStatus.Failed, instant, ct);
+        (await persistence.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct))
+            .Should()
+            .BeEmpty("a failed occurrence is not claimable");
 
-        try
-        {
-            var persistence = _Persistence(host);
-            var cronId = await _SeedDefinitionAsync("requeue-occurrence", CronOverlapPolicy.Allow, ct);
-            var instant = _Instant(-2);
-            var failedId = await _SeedOccurrenceAsync(cronId, JobStatus.Failed, instant, ct);
-            (await persistence.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct))
-                .Should()
-                .BeEmpty("a failed occurrence is not claimable");
+        (await persistence.RequeueCronJobOccurrenceAsync(failedId, traceParent: null, ct))
+            .Should()
+            .Be(JobRequeueOutcome.Requeued);
 
-            (await persistence.RequeueCronJobOccurrenceAsync(failedId, traceParent: null, ct))
-                .Should()
-                .Be(JobRequeueOutcome.Requeued);
+        var requeued = (await persistence.GetAllCronJobOccurrencesAsync(x => x.Id == failedId, ct)).Single();
+        requeued.Status.Should().Be(JobStatus.Idle);
+        requeued.RetryCount.Should().Be(0);
+        requeued.ExceptionMessage.Should().BeNull();
+        // The failed run's ended lease cannot write, and the requeue never hands it a live one.
+        requeued.Lease.State.Should().NotBe(RowLeaseState.Active);
+        requeued.ExecutedAt.Should().BeNull();
+        requeued.ExecutionTime.Should().BeCloseTo(instant, TimeSpan.FromMilliseconds(1), "the instant is kept");
 
-            var requeued = (await persistence.GetAllCronJobOccurrencesAsync(x => x.Id == failedId, ct)).Single();
-            requeued.Status.Should().Be(JobStatus.Idle);
-            requeued.RetryCount.Should().Be(0);
-            requeued.ExceptionMessage.Should().BeNull();
-            // The failed run's ended lease cannot write, and the requeue never hands it a live one.
-            requeued.Lease.State.Should().NotBe(RowLeaseState.Active);
-            requeued.ExecutedAt.Should().BeNull();
-            requeued.ExecutionTime.Should().BeCloseTo(instant, TimeSpan.FromMilliseconds(1), "the instant is kept");
-
-            var claimed = await persistence.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct);
-            claimed.Select(x => x.Id).Should().Equal(failedId);
-        }
-        finally
-        {
-            await host.StopAsync(CancellationToken.None);
-        }
+        var claimed = await persistence.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct);
+        claimed.Select(x => x.Id).Should().Equal(failedId);
     }
 
     /// <summary>
     /// A cancelled or skipped time job and occurrence are requeued, through the plain write and the Operation's
     /// compare-and-set alike, and none of them is an actionable failure.
     /// </summary>
+    [Fact]
     public virtual async Task cancelled_and_skipped_runs_are_requeued_but_are_not_actionable_failures()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("requeue-cancelled-skipped");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await _PrepareAsync("requeue-cancelled-skipped", ct);
+        var persistence = host.Persistence;
         var cancelled = _FailedJob();
         cancelled.Status = JobStatus.Cancelled;
         var skipped = _FailedJob();
@@ -251,7 +208,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
         var cancelledOccurrence = await _SeedOccurrenceAsync(cronId, JobStatus.Cancelled, _Instant(-3), ct);
         var skippedOccurrence = await _SeedOccurrenceAsync(cronId, JobStatus.Skipped, _Instant(-2), ct);
 
-        (await persistence.GetJobFailureGroupsAsync(DateTimeOffset.UtcNow.AddHours(-1), cancellationToken: ct))
+        (await persistence.GetJobFailureGroupsAsync(FixedInstants.LongPast.AddHours(-1), cancellationToken: ct))
             .Should()
             .BeEmpty("a cancelled or skipped run asks nothing of an operator");
 
@@ -278,7 +235,8 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
             .Should()
             .Be(JobRequeueOutcome.Requeued);
 
-        foreach (var id in new[] { cancelled.Id, skipped.Id, cancelledOccurrence, skippedOccurrence })
+        Guid[] ids = [cancelled.Id, skipped.Id, cancelledOccurrence, skippedOccurrence];
+        foreach (var id in ids)
         {
             (await persistence.GetJobRunAsync(id, ct))!.Status.Should().Be(JobStatus.Idle);
         }
@@ -287,13 +245,12 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
     }
 
     /// <summary>An occurrence that is not Failed is refused; an unknown id is not found.</summary>
+    [Fact]
     public virtual async Task occurrence_that_is_not_failed_is_refused()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("requeue-occurrence-not-failed");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await _PrepareAsync("requeue-occurrence-not-failed", ct);
+        var persistence = host.Persistence;
         var cronId = await _SeedDefinitionAsync("requeue-occurrence-not-failed", CronOverlapPolicy.Allow, ct);
         var succeededId = await _SeedOccurrenceAsync(cronId, JobStatus.Succeeded, _Instant(-3), ct);
         var runningId = await _SeedOccurrenceAsync(cronId, JobStatus.InProgress, _Instant(-2), ct);
@@ -310,13 +267,12 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
     }
 
     /// <summary>Skip overlap refuses while another occurrence runs; Allow requeues beside it.</summary>
+    [Fact]
     public virtual async Task overlap_policy_decides_a_requeue_next_to_a_running_occurrence()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("requeue-overlap");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await _PrepareAsync("requeue-overlap", ct);
+        var persistence = host.Persistence;
 
         var skipId = await _SeedDefinitionAsync("requeue-overlap-skip", CronOverlapPolicy.Skip, ct);
         var skipFailed = await _SeedOccurrenceAsync(skipId, JobStatus.Failed, _Instant(-3), ct);
@@ -338,30 +294,27 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
     }
 
     /// <summary>Skip overlap accepts the requeue once no other occurrence is unfinished.</summary>
+    [Fact]
     public virtual async Task skip_overlap_requeues_when_no_other_occurrence_is_unfinished()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("requeue-overlap-finished");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await _PrepareAsync("requeue-overlap-finished", ct);
         var cronId = await _SeedDefinitionAsync("requeue-overlap-finished", CronOverlapPolicy.Skip, ct);
         var failed = await _SeedOccurrenceAsync(cronId, JobStatus.Failed, _Instant(-3), ct);
         await _SeedOccurrenceAsync(cronId, JobStatus.Succeeded, _Instant(-2), ct);
 
-        (await persistence.RequeueCronJobOccurrenceAsync(failed, traceParent: null, ct))
+        (await host.Persistence.RequeueCronJobOccurrenceAsync(failed, traceParent: null, ct))
             .Should()
             .Be(JobRequeueOutcome.Requeued);
     }
 
     /// <summary>A live row already holding the occurrence's instant refuses the requeue instead of violating the index.</summary>
+    [Fact]
     public virtual async Task occurrence_whose_instant_is_held_by_a_live_row_is_refused()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("requeue-instant");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await _PrepareAsync("requeue-instant", ct);
+        var persistence = host.Persistence;
         var cronId = await _SeedDefinitionAsync("requeue-instant", CronOverlapPolicy.Allow, ct);
         var instant = _Instant(-2);
         var failed = await _SeedOccurrenceAsync(cronId, JobStatus.Failed, instant, ct);
@@ -377,24 +330,51 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
     }
 
     /// <summary>Concurrent requeues of one occurrence move it exactly once.</summary>
+    [Fact]
     public virtual async Task concurrent_occurrence_requeues_move_the_row_once()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("requeue-occurrence-race");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await _PrepareAsync("requeue-occurrence-race", ct);
         var cronId = await _SeedDefinitionAsync("requeue-occurrence-race", CronOverlapPolicy.Skip, ct);
         var failed = await _SeedOccurrenceAsync(cronId, JobStatus.Failed, _Instant(-2), ct);
 
-        var outcomes = await Task.WhenAll(
-            Enumerable
-                .Range(0, 8)
-                .Select(_ =>
-                    Task.Run(() => persistence.RequeueCronJobOccurrenceAsync(failed, traceParent: null, ct), ct)
-                )
+        await _AssertSingleConcurrentRequeueAsync(
+            () => host.Persistence.RequeueCronJobOccurrenceAsync(failed, null, ct),
+            ct
         );
+    }
 
+    private Task<StartedJobsHost> _PrepareAsync(string nodeId, CancellationToken cancellationToken) =>
+        fixture.StartHostAsync(nodeId, start: false, cancellationToken: cancellationToken);
+
+    /// <summary>Requeues a failed time job and checks that its due time is the store's clock at the requeue.</summary>
+    private async Task<TimeJobEntity> _RequeueDueNowAsync(
+        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence,
+        Guid jobId,
+        CancellationToken cancellationToken
+    )
+    {
+        var before = await fixture.ReadStoreUtcNowAsync(cancellationToken);
+        (await persistence.RequeueTimeJobAsync(jobId, traceParent: null, cancellationToken))
+            .Should()
+            .Be(JobRequeueOutcome.Requeued);
+        var after = await fixture.ReadStoreUtcNowAsync(cancellationToken);
+
+        var requeued = (await persistence.GetTimeJobByIdAsync(jobId, cancellationToken))!;
+        requeued
+            .ExecutionTime.Should()
+            .BeOnOrAfter(before - _ClockTolerance, "the scheduler's peek leaves out a job due over a second ago")
+            .And.BeOnOrBefore(after + _ClockTolerance, "a requeued job is due at once, whatever the node's clock says");
+
+        return requeued;
+    }
+
+    private static async Task _AssertSingleConcurrentRequeueAsync(
+        Func<Task<JobRequeueOutcome>> requeue,
+        CancellationToken cancellationToken
+    )
+    {
+        var outcomes = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(requeue, cancellationToken)));
         outcomes.Count(x => x == JobRequeueOutcome.Requeued).Should().Be(1);
         outcomes
             .Where(x => x != JobRequeueOutcome.Requeued)
@@ -412,12 +392,12 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
             Lease = new RowLeaseSnapshot(
                 1,
                 RowLeaseState.Settled,
-                DateTimeOffset.UtcNow.AddMinutes(-30),
+                FixedInstants.LongPast.AddMinutes(-30),
                 "node-b@1",
                 0
             ),
-            ExecutionTime = DateTime.UtcNow.AddHours(-1),
-            ExecutedAt = DateTimeOffset.UtcNow.AddMinutes(-59),
+            ExecutionTime = FixedInstants.LongPastUtc.AddHours(-1),
+            ExecutedAt = FixedInstants.LongPast.AddMinutes(-59),
             ElapsedTime = 3000,
             ExceptionMessage = "boom",
             Retries = 3,
@@ -431,26 +411,28 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
             Id = Guid.NewGuid(),
             Function = "requeue-keyed",
             ContractVersion = "1",
-            ExecutionTime = DateTime.UtcNow.AddHours(1),
+            ExecutionTime = FixedInstants.FarFutureUtc,
             Request = [1, 2, 3],
         };
 
     // A keyed row reaches Failed only by executing, which a storage test does not drive; set it directly instead.
-    private async Task _MarkTimeJobFailedAsync(Guid id, CancellationToken ct)
-    {
-        await using var connection = fixture.CreateConnection();
-        await connection.OpenAsync(ct);
-        await using var command = connection.CreateCommand();
-        command.CommandText = fixture.Sql(
-            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"Status\" = @status, \"ExceptionMessage\" = 'boom' "
-                + "WHERE \"Id\" = @id;"
-        );
-        JobsCoordinationFixtureExtensions.AddParameter(command, "@status", nameof(JobStatus.Failed));
-        JobsCoordinationFixtureExtensions.AddParameter(command, "@id", id);
-        (await command.ExecuteNonQueryAsync(ct)).Should().Be(1);
-    }
+    private async Task _MarkTimeJobFailedAsync(Guid id, CancellationToken cancellationToken) =>
+        (
+            await fixture.ExecuteSqlAsync(
+                $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"Status\" = @status, \"ExceptionMessage\" = 'boom' WHERE \"Id\" = @id;",
+                cancellationToken,
+                ("@status", nameof(JobStatus.Failed)),
+                ("@id", id)
+            )
+        )
+            .Should()
+            .Be(1);
 
-    private async Task<Guid> _SeedDefinitionAsync(string function, CronOverlapPolicy policy, CancellationToken ct)
+    private async Task<Guid> _SeedDefinitionAsync(
+        string function,
+        CronOverlapPolicy policy,
+        CancellationToken cancellationToken
+    )
     {
         var id = Guid.NewGuid();
         await fixture.SeedCronJobAsync(
@@ -458,7 +440,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
             function,
             "0 0 * * * *",
             NodeDeathPolicy.Retry,
-            ct,
+            cancellationToken,
             reconciledThroughOffsetSeconds: -3600,
             nextDueOffsetSeconds: 3600,
             onOverlap: policy
@@ -466,7 +448,12 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
         return id;
     }
 
-    private async Task<Guid> _SeedOccurrenceAsync(Guid cronId, JobStatus status, DateTime instant, CancellationToken ct)
+    private async Task<Guid> _SeedOccurrenceAsync(
+        Guid cronId,
+        JobStatus status,
+        DateTime instant,
+        CancellationToken cancellationToken
+    )
     {
         var id = Guid.NewGuid();
         var claimed = status is JobStatus.Queued or JobStatus.InProgress or JobStatus.Failed;
@@ -476,42 +463,32 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
             (int)status,
             claimed ? "node-b@1" : null,
             NodeDeathPolicy.Retry,
-            claimed ? DateTime.UtcNow.AddMinutes(5) : null,
+            claimed ? FixedInstants.FarFutureUtc : null,
             instant,
-            ct
+            cancellationToken
         );
 
         if (status == JobStatus.Failed)
         {
-            await using var connection = fixture.CreateConnection();
-            await connection.OpenAsync(ct);
-            await using var command = connection.CreateCommand();
-            command.CommandText = fixture.Sql(
+            await fixture.ExecuteSqlAsync(
                 $"UPDATE {fixture.QualifiedCronJobOccurrencesTable} SET \"ExceptionMessage\" = 'boom', "
-                    + "\"RetryCount\" = 2, \"ElapsedTime\" = 3000 WHERE \"Id\" = @id;"
+                    + "\"RetryCount\" = 2, \"ElapsedTime\" = 3000 WHERE \"Id\" = @id;",
+                cancellationToken,
+                ("@id", id)
             );
-            JobsCoordinationFixtureExtensions.AddParameter(command, "@id", id);
-            await command.ExecuteNonQueryAsync(ct);
 
             // The failed run settled its lease; the holder stays on the ended lease.
             await fixture.OverwriteLeaseAsync(
                 fixture.QualifiedCronJobOccurrencesTable,
                 id,
-                new RowLeaseSnapshot(1, RowLeaseState.Settled, DateTimeOffset.UtcNow.AddMinutes(-30), "node-b@1", 0),
-                ct
+                new RowLeaseSnapshot(1, RowLeaseState.Settled, FixedInstants.LongPast.AddMinutes(-30), "node-b@1", 0),
+                cancellationToken
             );
         }
 
         return id;
     }
 
-    // Whole seconds, so the instant survives the round trip through both providers' timestamp precision.
-    private static DateTime _Instant(int hoursFromNow)
-    {
-        var now = DateTime.UtcNow;
-        return new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Utc).AddHours(hoursFromNow);
-    }
-
-    private static IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _Persistence(IHost host) =>
-        host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+    // Whole hours around one fixed instant, so a value survives both providers' timestamp precision.
+    private static DateTime _Instant(int hoursFromAnchor) => FixedInstants.LongPastUtc.AddHours(hoursFromAnchor);
 }

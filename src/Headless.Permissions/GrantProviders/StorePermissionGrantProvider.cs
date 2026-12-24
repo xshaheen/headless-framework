@@ -14,7 +14,8 @@ namespace Headless.Permissions;
 /// <see cref="IPermissionGrantStore.RevokeAsync(string, string, string, CancellationToken)"/> based on
 /// <c>isGranted</c>.
 /// </summary>
-public abstract class StorePermissionGrantProvider(IPermissionGrantStore grantStore) : IPermissionGrantProvider
+public abstract class StorePermissionGrantProvider(IPermissionGrantStore grantStore)
+    : IEnlistablePermissionGrantProvider
 {
     /// <inheritdoc/>
     public abstract string Name { get; }
@@ -61,6 +62,86 @@ public abstract class StorePermissionGrantProvider(IPermissionGrantStore grantSt
         return isGranted
             ? grantStore.GrantAsync(names, Name, providerKey, cancellationToken)
             : grantStore.RevokeAsync(names, Name, providerKey, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public Task<IReadOnlyList<string>> UnsetAsync(
+        IReadOnlyCollection<string> permissionNames,
+        string providerKey,
+        CancellationToken cancellationToken
+    )
+    {
+        return grantStore.UnsetAsync(permissionNames, Name, providerKey, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public Task<IReadOnlyList<string>> DeleteAllAsync(string providerKey, CancellationToken cancellationToken)
+    {
+        return grantStore.DeleteAsync(Name, providerKey, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteAllAsync(
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        return grantStore.DeleteAsync(Name, providerKeys, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixAsync(
+        string providerKeyPrefix,
+        CancellationToken cancellationToken
+    )
+    {
+        return grantStore.DeleteByProviderKeyPrefixAsync(Name, providerKeyPrefix, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public Task<IReadOnlyList<string>> UnsetEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyCollection<string> permissionNames,
+        string providerKey,
+        CancellationToken cancellationToken
+    )
+    {
+        return grantStore.UnsetEnlistedAsync(unitOfWork, permissionNames, Name, providerKey, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public Task<IReadOnlyList<string>> DeleteAllEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerKey,
+        CancellationToken cancellationToken
+    )
+    {
+        return grantStore.DeleteEnlistedAsync(unitOfWork, Name, providerKey, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteAllEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        return grantStore.DeleteEnlistedAsync(unitOfWork, Name, providerKeys, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken
+    )
+    {
+        return grantStore.DeleteByProviderKeyPrefixEnlistedAsync(
+            unitOfWork,
+            Name,
+            providerKeyPrefix,
+            cancellationToken
+        );
     }
 
     /// <inheritdoc/>

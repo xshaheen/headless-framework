@@ -35,6 +35,14 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
         hostIdentity.HostName.Returns("prod/orders-7d");
         _writer.Name.Returns(_Writer);
         _fallback.Name.Returns(_Fallback);
+        _fallback
+            .GetAllEnlistedAsync(
+                Arg.Any<IUnitOfWork>(),
+                Arg.Any<FeatureDefinition[]>(),
+                Arg.Any<string?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns([]);
         _writer
             .HandleContextAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
             .Returns(Substitute.For<IAsyncDisposable>());
@@ -92,20 +100,36 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
     [Fact]
     public async Task should_read_the_fallback_inside_the_unit_and_store_nothing_when_it_matches()
     {
-        // given a fallback the unit already wrote, which only a read inside the unit can see
-        var definition = _Define("Reports");
-        _fallback.GetOrDefaultEnlistedAsync(_unit, definition, null, AbortToken).Returns("true");
+        // given fallbacks the unit already wrote, which only a read inside the unit can see
+        var reports = _Define("Reports");
+        var exports = _Define("Exports");
+        _fallback
+            .GetAllEnlistedAsync(_unit, Arg.Any<FeatureDefinition[]>(), null, AbortToken)
+            .Returns([new FeatureValue("Reports", "true"), new FeatureValue("Exports", "false")]);
+
+        var values = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["Reports"] = "true",
+            ["Exports"] = "true",
+        };
 
         // when
-        await _sut.SetAsync(_unit, _Values("Reports", "true"), _Writer, "tenant-a", cancellationToken: AbortToken);
+        await _sut.SetAsync(_unit, values, _Writer, "tenant-a", cancellationToken: AbortToken);
 
-        // then
+        // then one batched enlisted fallback read resolved both features
+        await _fallback
+            .Received(1)
+            .GetAllEnlistedAsync(_unit, Arg.Is<FeatureDefinition[]>(a => a.Length == 2), null, AbortToken);
+        await _fallback.DidNotReceiveWithAnyArgs().GetAllAsync(default!, default, AbortToken);
         await _fallback.DidNotReceiveWithAnyArgs().GetOrDefaultAsync(default!, default, AbortToken);
+        await _fallback.DidNotReceiveWithAnyArgs().GetOrDefaultEnlistedAsync(default!, default!, default, AbortToken);
         await _writer
             .Received(1)
             .SetAllEnlistedAsync(
                 _unit,
-                Arg.Is<IReadOnlyList<KeyValuePair<FeatureDefinition, string?>>>(x => x.Single().Value == null),
+                Arg.Is<IReadOnlyList<KeyValuePair<FeatureDefinition, string?>>>(x =>
+                    x.Count == 2 && x[0].Value == null && x[1].Value == "true"
+                ),
                 "tenant-a",
                 AbortToken
             );
@@ -254,7 +278,7 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
             FeatureDefinition[] features,
             string? providerKey = null,
             CancellationToken cancellationToken = default
-        ) => throw new NotSupportedException();
+        ) => Task.FromResult(features.Select(f => new FeatureValue(f.Name, value)).ToList());
     }
 
     private sealed class AutonomousOnlyProvider(string name) : IFeatureValueProvider
@@ -291,5 +315,10 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
             string? providerKey,
             CancellationToken cancellationToken = default
         ) => Task.CompletedTask;
+
+        public Task<IReadOnlyList<string>> DeleteAllAsync(
+            string? providerKey,
+            CancellationToken cancellationToken = default
+        ) => Task.FromResult<IReadOnlyList<string>>([]);
     }
 }

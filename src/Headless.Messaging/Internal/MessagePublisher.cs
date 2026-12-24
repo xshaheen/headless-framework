@@ -22,9 +22,17 @@ internal sealed class MessagePublisher(
     DeliveryMode defaultDeliveryMode = DeliveryMode.Durable,
     IEnumerable<MessageRegistration>? registrations = null,
     ILogger? logger = null,
-    Func<string, PublishTarget?>? namedTargetResolver = null
+    Func<string, PublishTarget?>? namedTargetResolver = null,
+    TimeProvider? backoffClock = null,
+    IMessageClaimCheck? claimCheck = null
 )
 {
+    private const string _ReplayPreventedReason =
+        "A message published through unit.Outbox joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (BeginAsync or RunAsync) to keep the save replayable.";
+
+    // The publish timeout rides out an unresponsive broker, so it runs on the back-off clock, never the app clock a
+    // test may hold still; a publisher built outside the container has no back-off registration and keeps real time.
+    private readonly TimeProvider _backoffClock = backoffClock ?? TimeProvider.System;
     private readonly MessagingTelemetry _telemetry = telemetry ?? MessagingTelemetry.Default;
     private readonly ILogger _logger = logger ?? NullLogger.Instance;
     private readonly TimeSpan _transportPublishTimeout = transportPublishTimeout ?? TimeSpan.FromSeconds(10);
@@ -139,6 +147,10 @@ internal sealed class MessagePublisher(
         var transportResolver = target?.TransportResolver ?? defaultTransportResolver;
         var coordination = _ResolveCoordination(unitOfWork);
         var declaredMessageType = options?.MessageType?.Type ?? typeof(T);
+        // Guard the initial intent before delivery decision, batch flush, or publish middleware so a forbidden
+        // declared type or available destination name fails with no side effects. Final names rewritten during
+        // middleware are rechecked inside publishRequestFactory.Create before serialization, dispatch, or capture.
+        publishRequestFactory.EnsureLaneAllowed(declaredMessageType, lane, options);
         // An enlisted publish has no mode to resolve: durable capture is the mechanism it enlists through, so
         // the mode is Durable by construction and none of the three autonomous inputs may reach this path. A
         // type pinned Direct would otherwise turn every coordinated publish of that type into a refusal.
@@ -182,11 +194,12 @@ internal sealed class MessagePublisher(
             capabilities.EnsureOutboxSupported(lane, scheduled: decision.PublishAt is not null);
         }
 
-        // A batched run holds a row only for a publish no middleware wraps. Any other publish first writes the rows held
-        // so far, before its middleware runs, so its middleware sees only its own store, as without a batch, and the
-        // rows still land in publish order.
+        // A batched run holds a row only for a publish no middleware wraps, or only framework middleware that rewrites
+        // the options before the inner publish and still runs here, so the held row carries what it stamped. Any other
+        // publish first writes the rows held so far, before its middleware runs, so its middleware sees only its own
+        // store, as without a batch, and the rows still land in publish order.
         var holdIn = batch;
-        if (batch is not null && !_CanHold(content, lane, options, decision))
+        if (batch is not null && !await _CanHoldAsync(content, lane, options, decision).ConfigureAwait(false))
         {
             await batch.FlushAsync(cancellationToken).ConfigureAwait(false);
             holdIn = null;
@@ -242,6 +255,24 @@ internal sealed class MessagePublisher(
                                 _telemetry,
                                 _transportPublishTimeout,
                                 timeProvider,
+                                _backoffClock,
+                                prepared.ClaimCheckThreshold is null
+                                    ? null
+                                    : async (serialized, token) =>
+                                        (
+                                            await ClaimCheckEnvelope
+                                                .ClaimAsync(
+                                                    claimCheck,
+                                                    prepared.ClaimCheckThreshold,
+                                                    prepared.Message,
+                                                    prepared.MessageName,
+                                                    prepared.Lane,
+                                                    notBefore: null,
+                                                    serialized,
+                                                    token
+                                                )
+                                                .ConfigureAwait(false)
+                                        ).Transport,
                                 ct
                             )
                             .ConfigureAwait(false);
@@ -250,7 +281,7 @@ internal sealed class MessagePublisher(
                         // same way the relay's is.
                         if (!sent)
                         {
-                            MessagingMetrics.RecordSendExpired(lane);
+                            _telemetry.Metrics.RecordSendExpired(lane);
                             if (_logger.IsEnabled(LogLevel.Information))
                             {
                                 _logger.DirectSendDeliverByExceeded(
@@ -264,8 +295,7 @@ internal sealed class MessagePublisher(
                         return;
                     }
 
-                    var writer =
-                        outboxWriterResolver()
+                    var writer = outboxWriterResolver()
                         ?? throw new InvalidOperationException(
                             "Durable delivery requires a configured messaging storage provider."
                         );
@@ -284,7 +314,7 @@ internal sealed class MessagePublisher(
                         // exempt because it re-publishes them on a replayed attempt. The one owned-mode case a
                         // replay cannot re-run — a handler publishing during the block's own SaveChanges, whose
                         // success clears the events — is the pipeline's to mark, since only it sees that drain.
-                        decision.Coordination.UnitOfWork.PreventRetry();
+                        decision.Coordination.UnitOfWork.PreventRetry(_ReplayPreventedReason);
                     }
 
                     var storageId = await writer
@@ -315,10 +345,17 @@ internal sealed class MessagePublisher(
             );
     }
 
-    private bool _CanHold<T>(T? content, MessageLane lane, MessageOptions? options, DeliveryDecision decision)
+    private async ValueTask<bool> _CanHoldAsync<T>(
+        T? content,
+        MessageLane lane,
+        MessageOptions? options,
+        DeliveryDecision decision
+    )
     {
         return decision.Path is DeliveryPath.DurableEnlisted
-            && !publishPipeline.HasMiddleware(content, lane, options, decision);
+            && !await publishPipeline
+                .HasBatchUnsafeMiddlewareAsync(content, lane, options, decision)
+                .ConfigureAwait(false);
     }
 
     private DeliveryCoordination _ResolveCoordination(IUnitOfWork? unitOfWork)

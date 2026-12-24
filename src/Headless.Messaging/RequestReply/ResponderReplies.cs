@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Diagnostics;
+using Headless.Hosting;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Transport;
 using Microsoft.Extensions.DependencyInjection;
@@ -29,6 +30,10 @@ internal sealed class ResponderReplies(
     ILogger<ResponderReplies> logger
 )
 {
+    // The reply send is bounded by TransportPublishTimeout, which rides out a stalled broker, so it runs on the back-off
+    // clock like every other publish timeout; the app clock still stamps the reply's id.
+    private readonly TimeProvider _backoffClock = BackoffClock.Resolve(services);
+
     // A host whose transport cannot reply never resolves a responder, but a plain consumer on it can still be reached by
     // a request; such a host drops the fault it cannot send.
     private readonly Lazy<ReplySender?> _sender = new(() =>
@@ -75,7 +80,7 @@ internal sealed class ResponderReplies(
         try
         {
             var headers = _CreateHeaders(request, ReplyProtocol.StatusOk, responderSpan, responseHeaders);
-            var (name, version) = contracts.ResolveContract(responseType, MessageLane.Queue);
+            var (name, version) = contracts.ResolveReplyContract(responseType);
             headers[Headers.MessageName] = name;
             headers[Headers.ContractVersion] = version;
 
@@ -115,10 +120,13 @@ internal sealed class ResponderReplies(
                 var cause = exception is SubscriberExecutionFailedException { InnerException: { } inner }
                     ? inner
                     : exception;
+                // The fault leaves the process to another service, so its message is masked like a log entry's.
+                var detail = cause.Message;
+                detail = services.GetService<ILogTextMasker>()?.Mask(detail) ?? detail;
                 fault = fault with
                 {
                     ExceptionType = cause.GetType().FullName ?? cause.GetType().Name,
-                    Detail = LogSanitizer.Sanitize(cause.Message, ReplyProtocol.MaxFaultDetailLength),
+                    Detail = LogSanitizer.Sanitize(detail, ReplyProtocol.MaxFaultDetailLength),
                 };
             }
 
@@ -152,7 +160,7 @@ internal sealed class ResponderReplies(
 
         // The outcome the reply reports is already durable, so host shutdown must not abandon the send halfway. The
         // send is still bounded like any direct publish: a stalled broker must not hold the consumer that awaits it.
-        using var sendTimeout = new CancellationTokenSource(options.Value.TransportPublishTimeout, timeProvider);
+        using var sendTimeout = new CancellationTokenSource(options.Value.TransportPublishTimeout, _backoffClock);
         try
         {
             return await sender.SendAsync(address, reply, sendTimeout.Token).ConfigureAwait(false);

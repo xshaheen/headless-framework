@@ -14,7 +14,8 @@ namespace Headless.AuditLog;
 /// <c>modelBuilder.ConfigureHeadlessAuditLog(...)</c>, for example
 /// <c>modelBuilder.Entity&lt;AuditLogEntry&gt;().Property&lt;string&gt;("Category")</c>, and set it here with
 /// <c>entry.Property("Category").CurrentValue = ...</c>. The row's own fields are set already, so an enricher can
-/// derive a value from <see cref="AuditLogEntry.Action"/> or <see cref="AuditLogEntry.EntityType"/>; the
+/// read <see cref="AuditLogEntry.Properties"/> on explicit events or derive a value from
+/// <see cref="AuditLogEntry.Action"/> or <see cref="AuditLogEntry.EntityType"/>. The
 /// <see cref="AuditLogEntry.EntityId"/> of an entity whose key the database generates is not known yet.
 /// </para>
 /// <para>

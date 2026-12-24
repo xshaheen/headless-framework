@@ -21,6 +21,10 @@ public sealed class RabbitMqPostgreSqlMessagingIntegrationTests(RabbitMqPostgreS
         await EnsureTestSubscriberReadyAsync();
     }
 
+    private const uint _MaxBodySize = 1024 * 1024;
+
+    protected override int? OversizedPayloadLength => 2 * (int)_MaxBodySize;
+
     protected override void ConfigureTransport(MessagingSetupBuilder setup)
     {
         setup.UseRabbitMq(rabbitMq =>
@@ -31,6 +35,10 @@ public sealed class RabbitMqPostgreSqlMessagingIntegrationTests(RabbitMqPostgreS
             rabbitMq.Password = fixture.RabbitMqPassword;
             rabbitMq.VirtualHost = fixture.RabbitMqVirtualHost;
             rabbitMq.ExchangeName = _prefix;
+
+            // A 1 MiB limit, far under the 64 MiB default, lets the oversized-publish scenario stay small; every
+            // other scenario's messages are a few hundred bytes.
+            rabbitMq.ConnectionFactoryOptions = factory => factory.MaxInboundMessageBodySize = _MaxBodySize;
         });
     }
 
@@ -63,12 +71,6 @@ public sealed class RabbitMqPostgreSqlMessagingIntegrationTests(RabbitMqPostgreS
     public override Task should_publish_and_consume_message_end_to_end()
     {
         return base.should_publish_and_consume_message_end_to_end();
-    }
-
-    [Fact]
-    public override Task should_discover_consumers_from_di()
-    {
-        return base.should_discover_consumers_from_di();
     }
 
     [Fact]
@@ -117,12 +119,6 @@ public sealed class RabbitMqPostgreSqlMessagingIntegrationTests(RabbitMqPostgreS
     public override Task should_publish_delayed_message()
     {
         return base.should_publish_delayed_message();
-    }
-
-    [Fact]
-    public override Task should_bootstrap_messaging_system()
-    {
-        return base.should_bootstrap_messaging_system();
     }
 
     [Fact]

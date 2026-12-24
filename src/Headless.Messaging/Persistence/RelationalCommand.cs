@@ -62,41 +62,6 @@ internal static class RelationalCommand
         );
     }
 
-    /// <summary>
-    /// Runs <paramref name="sql"/> once per entry of <paramref name="binds"/>, in order, sending the statements together
-    /// as a <see cref="DbBatch"/> where the provider supports one, and reads each statement's result set with
-    /// <paramref name="read"/> and the entry's index.
-    /// </summary>
-    /// <remarks>
-    /// A batch never carries more than <paramref name="maxParameters"/> parameters, so a long run is split into as
-    /// many batches as that takes. A provider without batching (SQLite), or a run of one entry, runs one command per entry instead.
-    /// </remarks>
-    public static Task ExecuteBatchReaderAsync(
-        DbConnection connection,
-        DbTransaction? transaction,
-        string sql,
-        int timeoutSeconds,
-        IReadOnlyList<Action<DbCommand>> binds,
-        int maxParameters,
-        Func<DbDataReader, int, CancellationToken, Task> read,
-        CancellationToken cancellationToken
-    )
-    {
-        return SqlCancellation.ObserveAsync(
-            _ExecuteBatchReaderAsync(
-                connection,
-                transaction,
-                sql,
-                timeoutSeconds,
-                binds,
-                maxParameters,
-                read,
-                cancellationToken
-            ),
-            cancellationToken
-        );
-    }
-
     private static async Task<int> _ExecuteNonQueryAsync(
         DbConnection connection,
         DbTransaction? transaction,
@@ -180,7 +145,19 @@ internal static class RelationalCommand
         }
     }
 
-    private static async Task _ExecuteBatchReaderAsync(
+    /// <summary>One statement and its parameter binder in a batched execution.</summary>
+    internal readonly record struct BatchStatement(string Sql, Action<DbCommand> Bind);
+
+    /// <summary>
+    /// Runs <paramref name="sql"/> once per entry of <paramref name="binds"/>, in order, sending the statements together
+    /// as a <see cref="DbBatch"/> where the provider supports one, and reads each statement's result set with
+    /// <paramref name="read"/> and the entry's index.
+    /// </summary>
+    /// <remarks>
+    /// A batch never carries more than <paramref name="maxParameters"/> parameters, so a long run is split into as
+    /// many batches as that takes. A provider without batching (SQLite), or a run of one entry, runs one command per entry instead.
+    /// </remarks>
+    public static Task ExecuteBatchReaderAsync(
         DbConnection connection,
         DbTransaction? transaction,
         string sql,
@@ -191,18 +168,84 @@ internal static class RelationalCommand
         CancellationToken cancellationToken
     )
     {
-        // A single statement gains nothing from a batch, so it runs as the plain command a single store sends.
-        if (binds.Count == 1 || !connection.CanCreateBatch)
+        var statements = new BatchStatement[binds.Count];
+        for (var i = 0; i < binds.Count; i++)
         {
-            for (var i = 0; i < binds.Count; i++)
+            statements[i] = new BatchStatement(sql, binds[i]);
+        }
+
+        return ExecuteBatchReaderAsync(
+            connection,
+            transaction,
+            timeoutSeconds,
+            statements,
+            maxParameters,
+            groupSize: 1,
+            read,
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// Runs each statement of <paramref name="statements"/> in order, sending them together as a <see cref="DbBatch"/>
+    /// where the provider supports one, and reads each statement's result set with <paramref name="read"/> and its
+    /// index. Chunks split only on <paramref name="groupSize"/> boundaries so paired statements (such as a locking read
+    /// and its fenced transition) stay in the same batch.
+    /// </summary>
+    public static Task ExecuteBatchReaderAsync(
+        DbConnection connection,
+        DbTransaction? transaction,
+        int timeoutSeconds,
+        IReadOnlyList<BatchStatement> statements,
+        int maxParameters,
+        int groupSize,
+        Func<DbDataReader, int, CancellationToken, Task> read,
+        CancellationToken cancellationToken
+    )
+    {
+        return SqlCancellation.ObserveAsync(
+            _ExecuteBatchReaderAsync(
+                connection,
+                transaction,
+                timeoutSeconds,
+                statements,
+                maxParameters,
+                groupSize,
+                read,
+                cancellationToken
+            ),
+            cancellationToken
+        );
+    }
+
+    private static async Task _ExecuteBatchReaderAsync(
+        DbConnection connection,
+        DbTransaction? transaction,
+        int timeoutSeconds,
+        IReadOnlyList<BatchStatement> statements,
+        int maxParameters,
+        int groupSize,
+        Func<DbDataReader, int, CancellationToken, Task> read,
+        CancellationToken cancellationToken
+    )
+    {
+        if (statements.Count == 0)
+        {
+            return;
+        }
+
+        // A single statement gains nothing from a batch, so it runs as the plain command a single store sends.
+        if (statements.Count == 1 || !connection.CanCreateBatch)
+        {
+            for (var i = 0; i < statements.Count; i++)
             {
                 var index = i;
                 await _ExecuteReaderAsync(
                         connection,
                         transaction,
-                        sql,
+                        statements[i].Sql,
                         timeoutSeconds,
-                        binds[i],
+                        statements[i].Bind,
                         async (reader, ct) =>
                         {
                             await read(reader, index, ct).ConfigureAwait(false);
@@ -222,8 +265,9 @@ internal static class RelationalCommand
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         }
 
+        var step = Math.Max(1, groupSize);
         var next = 0;
-        while (next < binds.Count)
+        while (next < statements.Count)
         {
             var first = next;
             await using var batch = connection.CreateBatch();
@@ -235,25 +279,40 @@ internal static class RelationalCommand
             await using (var binder = connection.CreateCommand())
             {
                 var parameters = 0;
-                while (next < binds.Count)
+                while (next < statements.Count)
                 {
-                    binder.Parameters.Clear();
-                    binds[next](binder);
-                    if (next > first && parameters + binder.Parameters.Count > maxParameters)
+                    var groupEnd = Math.Min(next + step, statements.Count);
+                    var groupParams = 0;
+                    var groupCommands = new (string Sql, DbParameter[] Parameters)[groupEnd - next];
+
+                    for (var g = 0; g < groupCommands.Length; g++)
+                    {
+                        var statement = statements[next + g];
+                        binder.Parameters.Clear();
+                        statement.Bind(binder);
+                        var bound = new DbParameter[binder.Parameters.Count];
+                        binder.Parameters.CopyTo(bound, 0);
+                        binder.Parameters.Clear();
+                        groupCommands[g] = (statement.Sql, bound);
+                        groupParams += bound.Length;
+                    }
+
+                    if (next > first && parameters + groupParams > maxParameters)
                     {
                         break;
                     }
 
-                    var statement = batch.CreateBatchCommand();
-                    statement.CommandType = CommandType.Text;
-                    statement.CommandText = sql;
-                    var bound = new DbParameter[binder.Parameters.Count];
-                    binder.Parameters.CopyTo(bound, 0);
-                    binder.Parameters.Clear();
-                    statement.Parameters.AddRange(bound);
-                    batch.BatchCommands.Add(statement);
-                    parameters += bound.Length;
-                    next++;
+                    foreach (var (sql, bound) in groupCommands)
+                    {
+                        var batchCommand = batch.CreateBatchCommand();
+                        batchCommand.CommandType = CommandType.Text;
+                        batchCommand.CommandText = sql;
+                        batchCommand.Parameters.AddRange(bound);
+                        batch.BatchCommands.Add(batchCommand);
+                    }
+
+                    parameters += groupParams;
+                    next = groupEnd;
                 }
 
                 binder.Parameters.Clear();

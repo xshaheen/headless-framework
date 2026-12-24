@@ -26,7 +26,7 @@ public sealed class UShortPrimitiveJsonConverter : JsonConverter<UShortPrimitive
     {
         try
         {
-            return JsonInternalConverters.UInt16Converter.Read(ref reader, typeToConvert, options);
+            return (UShortPrimitive)JsonInternalConverters.UInt16Converter.Read(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {
@@ -45,7 +45,7 @@ public sealed class UShortPrimitiveJsonConverter : JsonConverter<UShortPrimitive
     {
         try
         {
-            return JsonInternalConverters.UInt16Converter.ReadAsPropertyName(ref reader, typeToConvert, options);
+            return (UShortPrimitive)JsonInternalConverters.UInt16Converter.ReadAsPropertyName(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {

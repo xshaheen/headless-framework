@@ -8,9 +8,15 @@ using Headless.Sql;
 
 namespace Headless.AuditLog;
 
-/// <summary>Writes audit rows with multi-row <c>INSERT</c> statements, on the caller's transaction or its own.</summary>
+/// <summary>
+/// Writes audit rows with multi-row <c>INSERT</c> statements, on the caller's transaction or its own, and counts them
+/// once that transaction commits.
+/// </summary>
+/// <param name="table">The table the rows go to.</param>
+/// <param name="metrics">The counter the committed rows go to.</param>
+/// <param name="storage">The storage kind the counter tags the rows with.</param>
 #pragma warning disable CA2100 // SQL text interpolates only validated schema and table identifiers; values are parameters.
-internal sealed class RelationalAuditLogWriter(RelationalAuditLogTable table)
+internal sealed class RelationalAuditLogWriter(RelationalAuditLogTable table, AuditLogMetrics metrics, string storage)
 {
     // SQL Server allows 2,100 parameters per statement: 100 rows use 1,600.
     private const int _MaxRowsPerCommand = 100;
@@ -44,8 +50,9 @@ internal sealed class RelationalAuditLogWriter(RelationalAuditLogTable table)
 
     /// <summary>
     /// Writes audit entries. When <paramref name="sharedConnection"/> and <paramref name="sharedTransaction"/> are
-    /// non-null, reuses them, so the rows commit or roll back with the caller's transaction. Otherwise opens its own
-    /// connection and transaction.
+    /// non-null, reuses them, so the rows commit or roll back with the caller's transaction, and counts them when the
+    /// unit of work that carries that transaction commits. Otherwise opens its own connection and transaction, and
+    /// counts the rows once it commits.
     /// </summary>
     public async Task WriteAsync(
         IReadOnlyList<AuditLogEntryData> entries,
@@ -63,6 +70,7 @@ internal sealed class RelationalAuditLogWriter(RelationalAuditLogTable table)
         {
             await _WriteBatchedAsync(entries, sharedConnection, sharedTransaction, cancellationToken)
                 .ConfigureAwait(false);
+            _CountWhenCommitted(entries.Count, sharedConnection, sharedTransaction);
             return;
         }
 
@@ -73,6 +81,7 @@ internal sealed class RelationalAuditLogWriter(RelationalAuditLogTable table)
         await _WriteBatchedAsync(entries, connection, transaction, cancellationToken).ConfigureAwait(false);
 
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        metrics.RowsCommitted(storage, entries.Count);
     }
 
     /// <summary>
@@ -93,6 +102,7 @@ internal sealed class RelationalAuditLogWriter(RelationalAuditLogTable table)
         if (sharedConnection is not null && sharedTransaction is not null)
         {
             _WriteBatchedSync(entries, sharedConnection, sharedTransaction);
+            _CountWhenCommitted(entries.Count, sharedConnection, sharedTransaction);
             return;
         }
 
@@ -103,6 +113,27 @@ internal sealed class RelationalAuditLogWriter(RelationalAuditLogTable table)
         _WriteBatchedSync(entries, connection, transaction);
 
         transaction.Commit();
+        metrics.RowsCommitted(storage, entries.Count);
+    }
+
+    // The caller owns the commit, so the rows count only through the unit of work bound to its connection; a
+    // transaction begun outside one reports its commit to nobody, and its rows stay uncounted.
+    private void _CountWhenCommitted(int count, DbConnection connection, DbTransaction transaction)
+    {
+        if (!metrics.Enabled)
+        {
+            return;
+        }
+
+        try
+        {
+            metrics.CountWhenCommitted(connection.UnitOfWork(), transaction, storage, count);
+        }
+        catch (InvalidOperationException)
+        {
+            // The connection's unit is completing or no longer accepts registrations. The rows are written, and a
+            // throw here would report the write as failed, so they stay uncounted instead.
+        }
     }
 
     private void _WriteBatchedSync(

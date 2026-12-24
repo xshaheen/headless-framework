@@ -12,7 +12,7 @@ using Npgsql;
 
 namespace Tests;
 
-[Collection<PostgreSqlJobsCoordinationFixture>]
+[Collection<PostgreSqlJobsClaimsCollection>]
 public sealed class PostgreSqlClaimStrategyTests(PostgreSqlJobsCoordinationFixture fixture) : TestBase
 {
     [Fact]
@@ -31,13 +31,13 @@ public sealed class PostgreSqlClaimStrategyTests(PostgreSqlJobsCoordinationFixtu
             {
                 Id = Guid.NewGuid(),
                 Function = "locked",
-                ExecutionTime = DateTime.UtcNow.AddMinutes(-2),
+                ExecutionTime = FixedInstants.LongPastUtc,
             };
             var available = new TimeJobEntity
             {
                 Id = Guid.NewGuid(),
                 Function = "available",
-                ExecutionTime = DateTime.UtcNow.AddMinutes(-1),
+                ExecutionTime = FixedInstants.LongPastUtc.AddMinutes(1),
             };
             await persistence.AddTimeJobsAsync([locked, available], ct);
 
@@ -81,7 +81,7 @@ public sealed class PostgreSqlClaimStrategyTests(PostgreSqlJobsCoordinationFixtu
             {
                 Id = Guid.NewGuid(),
                 Function = "mapped",
-                ExecutionTime = DateTime.UtcNow.AddMinutes(-1),
+                ExecutionTime = FixedInstants.LongPastUtc,
             };
             await persistence.AddTimeJobsAsync([job], ct);
 
@@ -115,7 +115,7 @@ public sealed class PostgreSqlClaimStrategyTests(PostgreSqlJobsCoordinationFixtu
                             Function = "previous-mapped-cron",
                             ContractVersion = "mapped-v1",
                             Request = [7, 8],
-                            ExecutionTime = DateTime.UtcNow.AddMinutes(-2),
+                            ExecutionTime = FixedInstants.LongPastUtc,
                         }
                     );
                 await db.SaveChangesAsync(ct);
@@ -127,7 +127,7 @@ public sealed class PostgreSqlClaimStrategyTests(PostgreSqlJobsCoordinationFixtu
                 Expression = "* * * * *",
             };
             var direct = await persistence
-                .QueueCronJobOccurrencesAsync((DateTime.UtcNow.AddMinutes(1), [directContext]), ct)
+                .QueueCronJobOccurrencesAsync((FixedInstants.FarFutureUtc, [directContext]), ct)
                 .ToArrayAsync(ct);
             direct.Should().ContainSingle();
             direct[0].Function.Should().Be("mapped-cron");
@@ -175,7 +175,7 @@ public sealed class PostgreSqlClaimStrategyTests(PostgreSqlJobsCoordinationFixtu
             {
                 Id = Guid.NewGuid(),
                 Function = "rollback-root",
-                ExecutionTime = DateTime.UtcNow.AddMinutes(-1),
+                ExecutionTime = FixedInstants.LongPastUtc,
                 Children = [child],
             };
             await persistence.AddTimeJobsAsync([root], ct);
@@ -300,7 +300,7 @@ internal sealed class PostgreSqlMappedJobsDbContext(DbContextOptions<PostgreSqlM
 }
 
 /// <summary>Runs the claim retry conformance suite on PostgreSQL, with the driver's deadlock-detected exception.</summary>
-[Collection<PostgreSqlJobsCoordinationFixture>]
+[Collection<PostgreSqlJobsClaimsCollection>]
 public sealed class PostgreSqlClaimRetryConformanceTests(PostgreSqlJobsCoordinationFixture fixture)
     : PostgreSqlClaimRetryConformanceTestsBase<PostgreSqlJobsCoordinationFixture>(fixture);
 
@@ -309,18 +309,6 @@ public abstract class PostgreSqlClaimRetryConformanceTestsBase<TFixture>(TFixtur
     : JobsClaimRetryConformanceTests<TFixture>(fixture)
     where TFixture : PostgreSqlJobsCoordinationFixture
 {
-    [Fact]
-    public override Task transient_fault_before_commit_is_retried_and_commits_correct_durable_state() =>
-        base.transient_fault_before_commit_is_retried_and_commits_correct_durable_state();
-
-    [Fact]
-    public override Task transient_retries_are_bounded_and_the_driver_exception_propagates() =>
-        base.transient_retries_are_bounded_and_the_driver_exception_propagates();
-
-    [Fact]
-    public override Task transient_fault_from_the_commit_is_not_retried_and_the_driver_exception_propagates() =>
-        base.transient_fault_from_the_commit_is_not_retried_and_the_driver_exception_propagates();
-
     protected override Exception CreateTransientClaimFailure() =>
         new PostgresException("deadlock detected", "ERROR", "ERROR", PostgresErrorCodes.DeadlockDetected);
 

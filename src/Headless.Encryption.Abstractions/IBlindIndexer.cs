@@ -16,13 +16,56 @@ namespace Headless.Encryption;
 /// value hash differently. The input value and key material never appear in a log record or an exception message.
 /// </para>
 /// <para>
-/// A context with no scope uses the current tenant; with no current tenant both methods throw
+/// A context with no scope uses the current tenant; with no current tenant index operations throw
 /// <c>MissingTenantContextException</c> (<c>Headless.MultiTenancy</c>) and never fall back to the host key.
 /// </para>
 /// </remarks>
 [PublicAPI]
 public interface IBlindIndexer
 {
+    /// <summary>Reads the active lookup version from the store without creating or unwrapping a key or computing a hash.</summary>
+    /// <remarks>
+    /// Unlike <see cref="TryGetCachedActiveKeyVersion" />, this always reads authoritative state from the store.
+    /// </remarks>
+    /// <param name="context">The scope to inspect.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <returns>The highest lookup version, or <see langword="null" /> if none exists.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="context" /> is <see langword="null" />.</exception>
+    ValueTask<int?> GetActiveKeyVersionAsync(BlindIndexContext context, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Returns the active lookup-key version currently cached in this process without reading the store, creating a
+    /// key, or computing a hash.
+    /// </summary>
+    /// <remarks>
+    /// Unlike <see cref="GetActiveKeyVersionAsync" />, this reads only process-local cache state so callers holding a
+    /// prepared batch can detect local rotations, cache expiry, clears, or shreds in O(1) memory reads.
+    /// </remarks>
+    /// <param name="context">The scope to inspect.</param>
+    /// <returns>
+    /// The cached active lookup version, or <see langword="null" /> when not cached, expired, cleared, or shredded.
+    /// </returns>
+    /// <exception cref="ArgumentNullException"><paramref name="context" /> is <see langword="null" />.</exception>
+    int? TryGetCachedActiveKeyVersion(BlindIndexContext context);
+
+    /// <summary>Hashes a value under just the requested lookup version, without creating a key.</summary>
+    /// <param name="context">The purpose, scope and hash length of the stored index.</param>
+    /// <param name="value">The normalized value to hash.</param>
+    /// <param name="version">The stored <see cref="BlindIndex.KeyVersion" />.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The index, or <see langword="null" /> if the version is missing, retired or shredded.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="context" /> or <paramref name="value" /> is <see langword="null" />.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="version" /> is less than one.</exception>
+    /// <exception cref="ArgumentException"><paramref name="value" /> contains a lone surrogate.</exception>
+    /// <exception cref="System.Security.Cryptography.CryptographicException">The key fails authentication or has a different identity.</exception>
+    /// <exception cref="InvalidOperationException">The key cannot be acquired after repeated eviction.</exception>
+    ValueTask<BlindIndex?> ComputeForVersionAsync(
+        BlindIndexContext context,
+        string value,
+        int version,
+        CancellationToken cancellationToken
+    );
+
     /// <summary>
     /// Hashes <paramref name="value" /> under the scope's active lookup key, for writing. Creates the scope's lookup key
     /// on first use.

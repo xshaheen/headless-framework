@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 using Headless.Dashboard;
 
 namespace Headless.Cluster;
@@ -10,8 +11,12 @@ namespace Headless.Cluster;
 /// many node changes one live read returns.
 /// </summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class ClusterDashboardOptions : DashboardModuleOptions
 {
+    /// <summary>The canonical configuration section path for Cluster dashboard module options (<c>Headless:Cluster:Dashboard</c>).</summary>
+    public const string SectionPath = "Headless:Cluster:Dashboard";
+
     /// <summary>The id the Cluster module serves under: its URL segment, API group, and stream topic prefix.</summary>
     public const string ModuleId = "cluster";
 

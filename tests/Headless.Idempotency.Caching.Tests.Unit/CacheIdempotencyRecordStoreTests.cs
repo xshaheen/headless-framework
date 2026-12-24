@@ -44,6 +44,16 @@ public sealed class CacheIdempotencyRecordStoreTests : TestBase
             async () =>
                 await unit.Idempotency.CompleteAsync(admitted, _Bytes("r"), _Contract, cancellationToken: AbortToken),
             async () => await unit.Idempotency.ReleaseAsync(admitted, AbortToken),
+            async () => await unit.Idempotency.AddTagsAsync(admitted, ["subject:1"], AbortToken),
+            async () =>
+                await unit.Idempotency.ReplaceResultAsync(key, _Bytes("r"), _Contract, cancellationToken: AbortToken),
+            async () =>
+                await unit.Idempotency.ReplaceResultsByTagAsync(
+                    "subject:1",
+                    _Bytes("r"),
+                    _Contract,
+                    cancellationToken: AbortToken
+                ),
         ];
 
         foreach (var call in enlisted)
@@ -195,6 +205,61 @@ public sealed class CacheIdempotencyRecordStoreTests : TestBase
     }
 
     [Fact]
+    public async Task should_refuse_expired_evicted_and_superseded_release_and_completion_with_matching_statuses()
+    {
+        var time = new FakeTimeProvider();
+        await using var services = _CreateServices(time);
+        var operations = services.GetRequiredService<IIdempotentOperations>();
+        var cache = services.GetRequiredService<ICache>();
+
+        // Expired without takeover: CompleteAsync throws Expired, ReleaseAsync returns Expired.
+        var expiredKey = _Key();
+        var expired = await operations.AdmitAsync(
+            expiredKey,
+            _Fingerprint,
+            leaseDuration: TimeSpan.FromSeconds(1),
+            retention: _Retention,
+            cancellationToken: AbortToken
+        );
+        time.Advance(TimeSpan.FromSeconds(1.2));
+
+        var completeExpired = async () =>
+            await operations.CompleteAsync(expired, _Bytes("late"), _Contract, cancellationToken: AbortToken);
+        (await completeExpired.Should().ThrowAsync<StaleAdmissionException>())
+            .Which.Reason.Should()
+            .Be(IdempotentLeaseStatus.Expired);
+        (await operations.ReleaseAsync(expired, AbortToken)).Should().Be(IdempotentLeaseStatus.Expired);
+
+        // Takeover then release: the superseded attempt sees Stale on CompleteAsync, SetRecoveryPointAsync, and ReleaseAsync.
+        var takeover = await _AdmitAsync(operations, expiredKey);
+        takeover.IsTakeover.Should().BeTrue();
+        (await operations.ReleaseAsync(takeover, AbortToken)).Should().Be(IdempotentLeaseStatus.Released);
+
+        var completeSuperseded = async () =>
+            await operations.CompleteAsync(expired, _Bytes("zombie"), _Contract, cancellationToken: AbortToken);
+        (await completeSuperseded.Should().ThrowAsync<StaleAdmissionException>())
+            .Which.Reason.Should()
+            .Be(IdempotentLeaseStatus.Stale);
+
+        var pointSuperseded = async () =>
+            await operations.SetRecoveryPointAsync(expired, "zombie", _Bytes("z"), _Contract, AbortToken);
+        (await pointSuperseded.Should().ThrowAsync<StaleAdmissionException>())
+            .Which.Reason.Should()
+            .Be(IdempotentLeaseStatus.Stale);
+
+        (await operations.ReleaseAsync(expired, AbortToken)).Should().Be(IdempotentLeaseStatus.Stale);
+
+        // Evicted: ReleaseAsync returns Stale.
+        var evictedKey = _Key();
+        var evicted = await _AdmitAsync(operations, evictedKey);
+        await cache.RemoveAsync(
+            CacheIdempotencyRecordStore.RecordKey(_Prefix, new IdempotencyRecordKey("", evictedKey)),
+            AbortToken
+        );
+        (await operations.ReleaseAsync(evicted, AbortToken)).Should().Be(IdempotentLeaseStatus.Stale);
+    }
+
+    [Fact]
     public async Task should_hand_a_takeover_the_last_point_and_clear_it_on_completion()
     {
         var time = new FakeTimeProvider();
@@ -311,6 +376,49 @@ public sealed class CacheIdempotencyRecordStoreTests : TestBase
             });
 
         both.Should().Throw<InvalidOperationException>().WithMessage("*exactly one storage provider*");
+    }
+
+    [Fact]
+    public async Task should_prune_stale_tag_set_members_after_record_eviction()
+    {
+        await using var services = _CreateServices();
+        var operations = services.GetRequiredService<IIdempotentOperations>();
+        var cache = services.GetRequiredService<ICache>();
+        var evictedKey = _Key();
+        var keptKey = _Key();
+        const string tag = "subject:prune-test";
+
+        var first = await _AdmitAsync(operations, evictedKey);
+        await operations.AddTagAsync(first, tag, AbortToken);
+        await operations.CompleteAsync(first, _Bytes("first"), _Contract, cancellationToken: AbortToken);
+
+        var second = await _AdmitAsync(operations, keptKey);
+        await operations.AddTagAsync(second, tag, AbortToken);
+        await operations.CompleteAsync(second, _Bytes("second"), _Contract, cancellationToken: AbortToken);
+
+        // Simulate cache eviction of the first record while the tag set still references both keys.
+        await cache.RemoveAsync(
+            CacheIdempotencyRecordStore.RecordKey(_Prefix, new IdempotencyRecordKey("", evictedKey)),
+            AbortToken
+        );
+
+        var replaced = await operations.ReplaceResultsByTagAsync(
+            tag,
+            _Bytes("scrubbed"),
+            _Contract,
+            cancellationToken: AbortToken
+        );
+        replaced.Should().Be(1);
+
+        var tagMembers = await cache.GetAllSetMembersAsync<string>(
+            CacheIdempotencyRecordStore.TagKey(_Prefix, "", tag),
+            AbortToken
+        );
+        tagMembers.Value.Should().Equal([keptKey], "evicted key was pruned from the tag set");
+        Encoding
+            .UTF8.GetString((await operations.GetResultAsync(keptKey, AbortToken))!.Payload.Span)
+            .Should()
+            .Be("scrubbed");
     }
 
     private static ServiceProvider _CreateServices(FakeTimeProvider? time = null)

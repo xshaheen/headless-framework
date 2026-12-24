@@ -60,9 +60,8 @@ public sealed class PostgreSqlClockAfterLockTests(PostgreSqlTestFixture fixture)
         var lease = TimeSpan.FromMinutes(1);
 
         // when
-        var (acquired, released) = await _RunWhileRowLockedAsync(
-            stored.StorageId,
-            () => _storage.LeasePublishAsync(stored, lease, AbortToken).AsTask()
+        var (acquired, released) = await _RunWhileRowLockedAsync(stored.StorageId, () =>
+            _storage.LeasePublishAsync(stored, lease, AbortToken).AsTask()
         );
 
         // then
@@ -79,17 +78,15 @@ public sealed class PostgreSqlClockAfterLockTests(PostgreSqlTestFixture fixture)
         var delay = TimeSpan.FromMinutes(5);
 
         // when
-        var (changed, released) = await _RunWhileRowLockedAsync(
-            stored.StorageId,
-            () =>
-                _storage
-                    .ChangePublishStateAsync(
-                        stored,
-                        StatusName.Failed,
-                        retryDelay: RetryDelay.Exactly(delay),
-                        cancellationToken: AbortToken
-                    )
-                    .AsTask()
+        var (changed, released) = await _RunWhileRowLockedAsync(stored.StorageId, () =>
+            _storage
+                .ChangePublishStateAsync(
+                    stored,
+                    StatusName.Failed,
+                    retryDelay: RetryDelay.Exactly(delay),
+                    cancellationToken: AbortToken
+                )
+                .AsTask()
         );
 
         // then

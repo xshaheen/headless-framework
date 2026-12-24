@@ -141,7 +141,7 @@ internal sealed partial class ConsumerRegister
                         requestOutcome is UnservableRequest.Expired
                             ? MessagingMetrics.ReceiveOutcomeExpired
                             : MessagingMetrics.ReceiveOutcomeNoResponder;
-                    MessagingMetrics.RecordReceiveOutcome(receiveOutcomeTag);
+                    _telemetry.Metrics.RecordReceiveOutcome(receiveOutcomeTag);
                     traceHandle.Activity?.SetTag(MessagingMetrics.TagReceiveOutcome, receiveOutcomeTag);
 
                     _TracingAfter(traceHandle, transportMessage, client.BrokerAddress);
@@ -184,7 +184,7 @@ internal sealed partial class ConsumerRegister
                         );
                     }
 
-                    MessagingMetrics.RecordReceiveOutcome(MessagingMetrics.ReceiveOutcomeExpired);
+                    _telemetry.Metrics.RecordReceiveOutcome(MessagingMetrics.ReceiveOutcomeExpired);
                     traceHandle.Activity?.SetTag(
                         MessagingMetrics.TagReceiveOutcome,
                         MessagingMetrics.ReceiveOutcomeExpired
@@ -249,7 +249,7 @@ internal sealed partial class ConsumerRegister
                         );
                     }
 
-                    MessagingMetrics.RecordReceiveOutcome(MessagingMetrics.ReceiveOutcomeSkipped);
+                    _telemetry.Metrics.RecordReceiveOutcome(MessagingMetrics.ReceiveOutcomeSkipped);
                     traceHandle.Activity?.SetTag(
                         MessagingMetrics.TagReceiveOutcome,
                         MessagingMetrics.ReceiveOutcomeSkipped
@@ -267,7 +267,7 @@ internal sealed partial class ConsumerRegister
                 if (receiveOutcome.Result == ReceiveRingResult.Cancelled)
                 {
                     receiveOutcomeCancelled = true;
-                    MessagingMetrics.RecordReceiveOutcome(MessagingMetrics.ReceiveOutcomeCancelled);
+                    _telemetry.Metrics.RecordReceiveOutcome(MessagingMetrics.ReceiveOutcomeCancelled);
                     traceHandle.Activity?.SetTag(
                         MessagingMetrics.TagReceiveOutcome,
                         MessagingMetrics.ReceiveOutcomeCancelled
@@ -288,10 +288,10 @@ internal sealed partial class ConsumerRegister
                 {
                     dispatchBypassException = receiveOutcome.Exception!;
                     receiveRejectIsPolicy = receiveOutcome.IsPolicyReject;
-                    exceptionInfo = dispatchBypassException.ExpandMessage();
+                    exceptionInfo = _telemetry.ExceptionInfoOf(dispatchBypassException);
                     message = _BuildPoisonMessage(transportMessage, receiveContext, dispatchBypassException);
 
-                    MessagingMetrics.RecordReceiveOutcome(MessagingMetrics.ReceiveOutcomeRejected);
+                    _telemetry.Metrics.RecordReceiveOutcome(MessagingMetrics.ReceiveOutcomeRejected);
                     traceHandle.Activity?.SetTag(
                         MessagingMetrics.TagReceiveOutcome,
                         MessagingMetrics.ReceiveOutcomeRejected
@@ -327,7 +327,7 @@ internal sealed partial class ConsumerRegister
 
                     // The delivery continued to admission; the ring's copy-on-write headers/body
                     // (already reflected in the deserialized message) are what storage persists.
-                    MessagingMetrics.RecordReceiveOutcome(MessagingMetrics.ReceiveOutcomeAccepted);
+                    _telemetry.Metrics.RecordReceiveOutcome(MessagingMetrics.ReceiveOutcomeAccepted);
                     traceHandle.Activity?.SetTag(
                         MessagingMetrics.TagReceiveOutcome,
                         MessagingMetrics.ReceiveOutcomeAccepted
@@ -338,13 +338,13 @@ internal sealed partial class ConsumerRegister
             {
                 dispatchBypassException = e;
                 receiveRejectIsPolicy = false;
-                exceptionInfo = e.ExpandMessage();
+                exceptionInfo = _telemetry.ExceptionInfoOf(e);
                 message = _BuildPoisonMessage(transportMessage, receiveContext, e);
 
                 // Every row built here is a poison-on-arrival outcome: subscriber-not-found,
                 // contract-version mismatch, a Stage A deserialization failure, or a receive
                 // middleware fault the ring converted into a reject.
-                MessagingMetrics.RecordReceiveOutcome(MessagingMetrics.ReceiveOutcomeRejected);
+                _telemetry.Metrics.RecordReceiveOutcome(MessagingMetrics.ReceiveOutcomeRejected);
                 traceHandle.Activity?.SetTag(
                     MessagingMetrics.TagReceiveOutcome,
                     MessagingMetrics.ReceiveOutcomeRejected
@@ -437,7 +437,7 @@ internal sealed partial class ConsumerRegister
                 // Only the delivery whose write stored the poison row counts it, so a redelivery is not counted again.
                 if (stored)
                 {
-                    MessagingMetrics.RecordConsumeTerminal(
+                    _telemetry.Metrics.RecordConsumeTerminal(
                         consumerIdentity,
                         lane,
                         dispatchBypassException is null
@@ -448,7 +448,7 @@ internal sealed partial class ConsumerRegister
 
                 if (stored && _capabilityModel.StorageProvider is { InboxGuarantee: { } poisonGuarantee } poisonStorage)
                 {
-                    MessagingMetrics.RecordInbox(
+                    _telemetry.Metrics.RecordInbox(
                         InboxMetricKind.Terminal,
                         consumerIdentity,
                         lane,
@@ -574,6 +574,13 @@ internal sealed partial class ConsumerRegister
                         .ConfigureAwait(false);
 
                     runtimeMessage.Origin = message;
+                    // Reported before the delivery counts as taken in, so no reader sees the stored row as nobody's.
+                    IMessageWorkObserver.Notify(
+                        _workObserver,
+                        _logger,
+                        MessageType.Subscribe,
+                        runtimeMessage.StorageId
+                    );
                     clientHandle.RecordDeliveryTakenIn();
                     _TracingAfter(traceHandle, transportMessage, client.BrokerAddress);
                     consumeOutcomeRecorded = true;
@@ -615,13 +622,25 @@ internal sealed partial class ConsumerRegister
                     )
                     .ConfigureAwait(false);
 
+                // Only a winner runs here; a duplicate's row belongs to whichever host admitted it first. Reported before
+                // the delivery counts as taken in, so no reader sees the stored row as nobody's.
+                if (admission.ShouldDispatch)
+                {
+                    IMessageWorkObserver.Notify(
+                        _workObserver,
+                        _logger,
+                        MessageType.Subscribe,
+                        admission.Message.StorageId
+                    );
+                }
+
                 clientHandle.RecordDeliveryTakenIn();
                 admission.Message.Origin = message;
 
                 var storageCapability = _capabilityModel.StorageProvider;
                 if (storageCapability?.InboxGuarantee is { } inboxGuarantee)
                 {
-                    MessagingMetrics.RecordInbox(
+                    _telemetry.Metrics.RecordInbox(
                         admission.Disposition is InboxAdmissionDisposition.Winner
                             ? InboxMetricKind.Capability
                             : InboxMetricKind.Duplicate,

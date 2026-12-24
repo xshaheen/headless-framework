@@ -51,10 +51,8 @@ internal sealed class EmailContentEndpoints(EmailChannel? channel)
         }
 
         return _Find(id) is { } email
-            ? new DownloadResult(
-                $"{email.Id:D}.eml",
-                "message/rfc822",
-                (stream, cancellationToken) => email.WriteEmlAsync(stream, cancellationToken)
+            ? new DownloadResult($"{email.Id:D}.eml", "message/rfc822", (stream, cancellationToken) =>
+                email.WriteEmlAsync(stream, cancellationToken)
             )
             : TypedResults.NotFound();
     }

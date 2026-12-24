@@ -23,8 +23,8 @@ container
 
 container.ConfigureMessaging(messaging =>
 {
-    messaging.Message<ShowTimeEvent>("sample.console.showtime");
-    messaging.Message<ShowTimeResponse>("sample.console.showtime.response");
+    messaging.Message<ShowTimeEvent>("sample.console.showtime", MessageLanes.Bus);
+    messaging.Message<ShowTimeResponse>("sample.console.showtime.response", MessageLanes.Bus);
 });
 
 var sp = container.BuildServiceProvider();

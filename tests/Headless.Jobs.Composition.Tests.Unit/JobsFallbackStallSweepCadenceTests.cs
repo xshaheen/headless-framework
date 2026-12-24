@@ -1,13 +1,19 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Threading.Channels;
+using Headless;
+using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Instrumentation;
 using Headless.Jobs.JobsThreadPool;
+using Headless.Jobs.Managers;
+using Headless.Jobs.Provider;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
@@ -26,13 +32,13 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
     public async Task should_sweep_stalled_work_before_the_first_timed_out_pass_and_once_per_period_when_idle()
     {
         var manager = _Manager(drainingPasses: 0);
-        var clock = new TimerSignalingTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
         await using var harness = _Service(manager, clock);
         await harness.Service.StartAsync(AbortToken);
 
         try
         {
-            await clock.WaitForTimerAsync(_period, AbortToken);
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
 
             Received.InOrder(() =>
             {
@@ -41,7 +47,7 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
             });
 
             clock.Advance(_period);
-            await clock.WaitForTimerAsync(_period, AbortToken);
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
 
             await manager.Received(2).ReclaimStalledResources(Arg.Any<CancellationToken>());
             await manager.Received(2).RunTimedOutTickers(Arg.Any<CancellationToken>());
@@ -58,7 +64,7 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
     {
         const int drainingPasses = 4;
         var manager = _Manager(drainingPasses);
-        var clock = new TimerSignalingTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
         await using var harness = _Service(manager, clock);
         await harness.Service.StartAsync(AbortToken);
 
@@ -66,12 +72,12 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
         {
             for (var pass = 0; pass < drainingPasses; pass++)
             {
-                await clock.WaitForTimerAsync(_drainSpin, AbortToken);
+                (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_drainSpin);
                 clock.Advance(_drainSpin);
             }
 
             // The pass that finds nothing left parks the loop for a full period.
-            await clock.WaitForTimerAsync(_period, AbortToken);
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
 
             await manager.Received(drainingPasses + 1).RunTimedOutTickers(Arg.Any<CancellationToken>());
             await manager.Received(1).ReclaimStalledResources(Arg.Any<CancellationToken>());
@@ -88,22 +94,22 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
     {
         const int drainingPasses = 3;
         var manager = _Manager(drainingPasses);
-        var clock = new TimerSignalingTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
         await using var harness = _Service(manager, clock);
         await harness.Service.StartAsync(AbortToken);
 
         try
         {
             // Pass 1 sweeps; pass 2, 10 ms later, does not.
-            await clock.WaitForTimerAsync(_drainSpin, AbortToken);
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_drainSpin);
             clock.Advance(_drainSpin);
-            await clock.WaitForTimerAsync(_drainSpin, AbortToken);
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_drainSpin);
 
             // Pass 3 starts a full period after the first sweep, so it sweeps again.
             clock.Advance(_period);
-            await clock.WaitForTimerAsync(_drainSpin, AbortToken);
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_drainSpin);
             clock.Advance(_drainSpin);
-            await clock.WaitForTimerAsync(_period, AbortToken);
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
 
             await manager.Received(drainingPasses + 1).RunTimedOutTickers(Arg.Any<CancellationToken>());
             await manager.Received(2).ReclaimStalledResources(Arg.Any<CancellationToken>());
@@ -114,6 +120,377 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
             await harness.Service.StopAsync(CancellationToken.None);
         }
     }
+
+    [Fact]
+    public async Task should_not_purge_finished_jobs_unless_a_retention_window_is_set()
+    {
+        var manager = _Manager(drainingPasses: 0);
+        var clock = new TimerSignalingFakeTimeProvider();
+        await using var harness = _Service(manager, clock);
+        await harness.Service.StartAsync(AbortToken);
+
+        try
+        {
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+
+            await manager
+                .DidNotReceiveWithAnyArgs()
+                .PurgeFinishedJobsAsync(
+                    succeededRetention: null,
+                    failedRetention: null,
+                    cronOccurrenceSucceededRetention: null,
+                    cronOccurrenceFailedRetention: null,
+                    AbortToken
+                );
+        }
+        finally
+        {
+            await harness.Service.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task should_purge_finished_jobs_once_per_period()
+    {
+        var manager = _Manager(drainingPasses: 1);
+        manager
+            .PurgeFinishedJobsAsync(
+                _retention.Succeeded,
+                _retention.Failed,
+                _retention.CronOccurrenceSucceeded,
+                _retention.CronOccurrenceFailed,
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(new FinishedJobPurgeResult { PurgedTimeJobs = 500, PurgedCronJobOccurrences = 3 });
+        var clock = new TimerSignalingFakeTimeProvider();
+        await using var harness = _Service(manager, clock, _retention);
+        await harness.Service.StartAsync(AbortToken);
+
+        try
+        {
+            // The first pass sweeps; the drain spin after it does not sweep again.
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_drainSpin);
+            clock.Advance(_drainSpin);
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+            await manager
+                .Received(1)
+                .PurgeFinishedJobsAsync(
+                    _retention.Succeeded,
+                    _retention.Failed,
+                    _retention.CronOccurrenceSucceeded,
+                    _retention.CronOccurrenceFailed,
+                    Arg.Any<CancellationToken>()
+                );
+
+            clock.Advance(_period);
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+            await manager
+                .Received(2)
+                .PurgeFinishedJobsAsync(
+                    _retention.Succeeded,
+                    _retention.Failed,
+                    _retention.CronOccurrenceSucceeded,
+                    _retention.CronOccurrenceFailed,
+                    Arg.Any<CancellationToken>()
+                );
+        }
+        finally
+        {
+            await harness.Service.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task should_still_run_timed_out_work_when_the_purge_fails()
+    {
+        var manager = _Manager(drainingPasses: 0);
+        manager
+            .PurgeFinishedJobsAsync(
+                _retention.Succeeded,
+                _retention.Failed,
+                _retention.CronOccurrenceSucceeded,
+                _retention.CronOccurrenceFailed,
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(Task.FromException<FinishedJobPurgeResult>(new TimeoutException("store is busy")));
+        var clock = new TimerSignalingFakeTimeProvider();
+        await using var harness = _Service(manager, clock, _retention);
+        await harness.Service.StartAsync(AbortToken);
+
+        try
+        {
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+
+            await manager
+                .Received(1)
+                .PurgeFinishedJobsAsync(
+                    _retention.Succeeded,
+                    _retention.Failed,
+                    _retention.CronOccurrenceSucceeded,
+                    _retention.CronOccurrenceFailed,
+                    Arg.Any<CancellationToken>()
+                );
+            await manager.Received(1).PurgeExpiredWorkflowsAsync(Arg.Any<CancellationToken>());
+            await manager.Received(1).RunTimedOutTickers(Arg.Any<CancellationToken>());
+        }
+        finally
+        {
+            await harness.Service.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task should_still_run_finished_job_purge_and_timed_out_work_when_workflow_purge_fails()
+    {
+        var manager = _Manager(drainingPasses: 0);
+        manager
+            .PurgeExpiredWorkflowsAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<WorkflowPurgeResult>(new TimeoutException("workflow store is busy")));
+        var clock = new TimerSignalingFakeTimeProvider();
+        await using var harness = _Service(manager, clock, _retention);
+        await harness.Service.StartAsync(AbortToken);
+
+        try
+        {
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+
+            await manager
+                .Received(1)
+                .PurgeFinishedJobsAsync(
+                    _retention.Succeeded,
+                    _retention.Failed,
+                    _retention.CronOccurrenceSucceeded,
+                    _retention.CronOccurrenceFailed,
+                    Arg.Any<CancellationToken>()
+                );
+            await manager.Received(1).PurgeExpiredWorkflowsAsync(Arg.Any<CancellationToken>());
+            await manager.Received(1).RunTimedOutTickers(Arg.Any<CancellationToken>());
+        }
+        finally
+        {
+            await harness.Service.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task should_stop_workflow_purge_pass_when_time_budget_elapses()
+    {
+        var manager = _Manager(drainingPasses: 0);
+        var clock = new TimerSignalingFakeTimeProvider();
+        manager
+            .PurgeExpiredWorkflowsAsync(Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                // Simulate a slow batch consuming the 5-second pass budget; a second batch must not run in this pass.
+                clock.Advance(TimeSpan.FromSeconds(6));
+                return Task.FromResult(new WorkflowPurgeResult { PurgedCount = 100 });
+            });
+        await using var harness = _Service(manager, clock);
+        await harness.Service.StartAsync(AbortToken);
+
+        try
+        {
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+
+            await manager.Received(1).PurgeExpiredWorkflowsAsync(Arg.Any<CancellationToken>());
+            await manager.Received(1).RunTimedOutTickers(Arg.Any<CancellationToken>());
+        }
+        finally
+        {
+            await harness.Service.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task should_purge_expired_workflows_once_per_period_on_fake_clock_and_drain_batches_across_passes()
+    {
+        // given a real in-memory store with 505 expired final workflows (> 500 per pass), one unexpired workflow, one
+        // workflow without retention configured, and one workflow in CompensationFailed
+        var start = new DateTimeOffset(2026, 12, 1, 12, 0, 0, TimeSpan.Zero);
+        var clock = new TimerSignalingFakeTimeProvider();
+        clock.Advance(start - clock.GetUtcNow());
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddHeadlessGuidGenerator();
+        var schedulerOptions = new SchedulerOptionsBuilder
+        {
+            NodeId = "node-a",
+            FallbackIntervalChecker = _period,
+            // Deliberately leave WorkflowRetentionSeconds null on this worker host to prove it still sweeps
+            // workflows stamped with PurgeAfter by another host.
+        };
+        services.AddSingleton(schedulerOptions);
+        var serviceProvider = services.BuildServiceProvider();
+        var store = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(serviceProvider);
+
+        var expiredIds = new Guid[505];
+        for (var i = 0; i < expiredIds.Length; i++)
+        {
+            expiredIds[i] = await _SeedCompletedWorkflowAsync(
+                store,
+                clock.GetUtcNow(),
+                retentionSeconds: 3600,
+                purgeAfter: clock.GetUtcNow().AddMinutes(10).AddSeconds(i),
+                AbortToken
+            );
+        }
+
+        var unexpiredId = await _SeedCompletedWorkflowAsync(
+            store,
+            clock.GetUtcNow(),
+            retentionSeconds: 86_400,
+            purgeAfter: clock.GetUtcNow().AddHours(24),
+            AbortToken
+        );
+        var noRetentionId = await _SeedCompletedWorkflowAsync(
+            store,
+            clock.GetUtcNow(),
+            retentionSeconds: null,
+            purgeAfter: null,
+            AbortToken
+        );
+
+        var manager = _RealInternalManager(store, clock, schedulerOptions, serviceProvider);
+        await using var harness = _Service(manager, clock);
+        await harness.Service.StartAsync(AbortToken);
+
+        try
+        {
+            // Pass 1 at t=0: nothing is expired yet, so every workflow stays.
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+            (await store.GetWorkflowAsync(expiredIds[0], AbortToken)).Should().NotBeNull();
+            (await store.GetWorkflowAsync(noRetentionId, AbortToken)).Should().NotBeNull();
+
+            // Advance fake clock past the 505 workflows' PurgeAfter (but still before unexpiredId's 24h window).
+            clock.Advance(TimeSpan.FromHours(1));
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+
+            // Pass 2 deletes the first bounded batch (500 oldest) and leaves the remaining 5 for pass 3.
+            (await store.GetWorkflowAsync(expiredIds[0], AbortToken)).Should().BeNull();
+            (await store.GetWorkflowAsync(expiredIds[499], AbortToken)).Should().BeNull();
+            (await store.GetWorkflowAsync(expiredIds[500], AbortToken)).Should().NotBeNull();
+            (await store.GetWorkflowAsync(unexpiredId, AbortToken)).Should().NotBeNull();
+            (await store.GetWorkflowAsync(noRetentionId, AbortToken)).Should().NotBeNull();
+
+            // Pass 3 (one FallbackIntervalChecker later) deletes the remaining 5 expired workflows.
+            clock.Advance(_period);
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+
+            (await store.GetWorkflowAsync(expiredIds[500], AbortToken)).Should().BeNull();
+            (await store.GetWorkflowAsync(expiredIds[504], AbortToken)).Should().BeNull();
+            (await store.GetWorkflowAsync(unexpiredId, AbortToken)).Should().NotBeNull();
+            (await store.GetWorkflowAsync(noRetentionId, AbortToken)).Should().NotBeNull();
+        }
+        finally
+        {
+            await harness.Service.StopAsync(CancellationToken.None);
+            await serviceProvider.DisposeAsync();
+        }
+    }
+
+    private static async Task<Guid> _SeedCompletedWorkflowAsync(
+        JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        DateTimeOffset now,
+        int? retentionSeconds,
+        DateTimeOffset? purgeAfter,
+        CancellationToken ct
+    )
+    {
+        var workflowId = Guid.NewGuid();
+        var completionId = Guid.NewGuid();
+        var instance = new JobWorkflowInstanceEntity
+        {
+            Id = workflowId,
+            Name = "wf-bg-sweep",
+            RootFunction = "orders.start",
+            Status = JobWorkflowStatus.Running,
+            RetentionSeconds = retentionSeconds,
+            CreatedAt = now,
+        };
+        var root = new TimeJobEntity
+        {
+            Id = workflowId,
+            WorkflowId = workflowId,
+            Function = "orders.start",
+            Status = JobStatus.Idle,
+            ExecutionTime = now.UtcDateTime,
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+        var completion = new TimeJobEntity
+        {
+            Id = completionId,
+            WorkflowId = workflowId,
+            Function = JobContract.WorkflowCompletionFunction,
+            Status = JobStatus.Idle,
+            ExecutionTime = now.UtcDateTime,
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+        await store.AddWorkflowAsync(instance, root, completion, [], deadlineDuration: null, seeder: null, ct);
+
+        var claimed = (await store.AcquireImmediateTimeJobsAsync([workflowId], ct)).Single();
+        var done = new JobExecutionState
+        {
+            JobId = claimed.Id,
+            FunctionName = claimed.Function,
+            ClaimOwner = claimed.Lease.Holder!,
+            ClaimGeneration = claimed.Lease.Generation,
+            Type = JobType.TimeJob,
+        }.SetProperty(x => x.Status, JobStatus.Succeeded);
+        await store.UpdateTimeJobAsync(done, ct);
+
+        var comp = (await store.AcquireImmediateTimeJobsAsync([completionId], ct)).Single();
+        await store.CompleteWorkflowAsync(JobsLeaseTables.TimeJob(comp.Id, comp.Lease.Generation), workflowId, ct);
+
+        if (purgeAfter is not null)
+        {
+            store.SetWorkflowPurgeAfterForTest(workflowId, purgeAfter);
+        }
+
+        return workflowId;
+    }
+
+    private static InternalJobsManager<TimeJobEntity, CronJobEntity> _RealInternalManager(
+        JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        TimeProvider clock,
+        SchedulerOptionsBuilder schedulerOptions,
+        IServiceProvider serviceProvider
+    )
+    {
+        var ownerIdentity = Substitute.For<IJobsOwnerIdentity>();
+        ownerIdentity.DisplayOwner.Returns("node-a");
+        ownerIdentity.MembershipLostToken.Returns(CancellationToken.None);
+        ownerIdentity
+            .TryGetStampOwner(out Arg.Any<string?>())
+            .Returns(call =>
+            {
+                call[0] = "node-a";
+                return true;
+            });
+
+        return new InternalJobsManager<TimeJobEntity, CronJobEntity>(
+            store,
+            clock,
+            Substitute.For<IJobsNotificationHubSender>(),
+            new CronScheduleCache(TimeZoneInfo.Utc),
+            NullLogger<InternalJobsManager<TimeJobEntity, CronJobEntity>>.Instance,
+            JobsRequestSerializationOptions.Default,
+            serviceProvider.GetRequiredService<IGuidGenerator>(),
+            serviceProvider,
+            schedulerOptions
+        );
+    }
+
+    private static readonly JobsRetentionOptions _retention = new()
+    {
+        Succeeded = TimeSpan.FromHours(24),
+        Failed = TimeSpan.FromDays(15),
+        CronOccurrenceSucceeded = TimeSpan.FromDays(20),
+        CronOccurrenceFailed = TimeSpan.FromDays(30),
+    };
 
     // Returns one timed-out job for the first drainingPasses passes, then nothing. The admission claim reports the
     // job as taken by another node, so the queued work item ends without executing anything.
@@ -140,7 +517,11 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
         return manager;
     }
 
-    private static FallbackServiceHarness _Service(IInternalJobManager manager, TimeProvider clock)
+    private static FallbackServiceHarness _Service(
+        IInternalJobManager manager,
+        TimeProvider clock,
+        JobsRetentionOptions? retention = null
+    )
     {
         var services = new ServiceCollection();
         services.AddSingleton(manager);
@@ -162,7 +543,6 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
         ownerIdentity.MembershipLostToken.Returns(CancellationToken.None);
 
         return new FallbackServiceHarness(
-#pragma warning disable CA2000 // FallbackServiceHarness takes ownership of the service and disposes it with the scheduler and provider.
             new JobsFallbackBackgroundService(
                 manager,
                 new SchedulerOptionsBuilder { FallbackIntervalChecker = _period },
@@ -173,9 +553,9 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
                 clock,
                 ownerIdentity,
                 TestActivationBarrier.Opened(),
-                NullLogger<JobsFallbackBackgroundService>.Instance
+                NullLogger<JobsFallbackBackgroundService>.Instance,
+                retentionOptions: retention is null ? null : Options.Create(retention)
             ),
-#pragma warning restore CA2000
             taskScheduler,
             serviceProvider
         );
@@ -194,32 +574,6 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
             Service.Dispose();
             await taskScheduler.DisposeAsync().ConfigureAwait(false);
             await serviceProvider.DisposeAsync().ConfigureAwait(false);
-        }
-    }
-
-    /// <summary>
-    /// Reports each timer the loop arms, so a test advances the clock only once the loop is parked on its delay.
-    /// Advancing first would fire nothing, because the delay would be created against the later time.
-    /// </summary>
-    private sealed class TimerSignalingTimeProvider : FakeTimeProvider
-    {
-        private readonly Channel<TimeSpan> _createdTimers = Channel.CreateUnbounded<TimeSpan>();
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            var timer = base.CreateTimer(callback, state, dueTime, period);
-            _createdTimers.Writer.TryWrite(dueTime);
-
-            return timer;
-        }
-
-        /// <summary>Waits for the next armed timer and fails when its due time is not the expected one.</summary>
-        public async Task WaitForTimerAsync(TimeSpan expected, CancellationToken cancellationToken)
-        {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(10));
-            var dueTime = await _createdTimers.Reader.ReadAsync(timeout.Token);
-            dueTime.Should().Be(expected);
         }
     }
 }

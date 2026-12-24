@@ -128,10 +128,7 @@ public sealed class ReleaseAcquiredResourcesProviderTests : TestBase
         var otherIdle = _TimeJob(JobStatus.Idle, _NodeB, _Now.UtcDateTime.AddMinutes(5));
         var terminalOwned = _TimeJob(JobStatus.Failed, "gone@1", lockedUntil: null);
         // A finished run settles its lease, which keeps the holder it ended under.
-        terminalOwned.Lease = terminalOwned.Lease with
-        {
-            State = RowLeaseState.Settled,
-        };
+        terminalOwned.Lease = terminalOwned.Lease with { State = RowLeaseState.Settled };
         var unowned = _TimeJob(JobStatus.Idle, owner: null, lockedUntil: null);
         await provider.AddTimeJobsAsync([mineQueued, mineInProgress, otherIdle, terminalOwned, unowned], AbortToken);
         var cronOwned = _Occurrence(JobStatus.InProgress, "cron-owner@9");

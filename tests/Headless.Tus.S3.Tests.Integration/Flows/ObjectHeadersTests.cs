@@ -40,6 +40,7 @@ public abstract class ObjectHeadersTestsBase(IS3TestBackend backend) : TestBase
         await base.DisposeAsyncCore();
     }
 
+    [Fact]
     public virtual async Task should_store_octet_stream_on_every_write_path_whatever_the_filetype()
     {
         // given - a filetype the client chose, which the default provider must not trust
@@ -60,6 +61,7 @@ public abstract class ObjectHeadersTestsBase(IS3TestBackend backend) : TestBase
         }
     }
 
+    [Fact]
     public virtual async Task should_apply_the_headers_a_custom_provider_returns()
     {
         // given - a provider that derives a download name from the metadata
@@ -100,7 +102,7 @@ public abstract class ObjectHeadersTestsBase(IS3TestBackend backend) : TestBase
 
     private sealed class CustomHeadersProvider : ITusS3ObjectHeadersProvider
     {
-        public ValueTask<TusS3ObjectHeaders> GetObjectHeadersAsync(Dictionary<string, string> metadata)
+        public ValueTask<TusS3ObjectHeaders> GetObjectHeadersAsync(IReadOnlyDictionary<string, string> metadata)
         {
             return ValueTask.FromResult(
                 new TusS3ObjectHeaders
@@ -114,26 +116,8 @@ public abstract class ObjectHeadersTestsBase(IS3TestBackend backend) : TestBase
     }
 }
 
-[Collection<TusS3MinioFixture>]
-public sealed class MinioObjectHeadersTests(TusS3MinioFixture fixture) : ObjectHeadersTestsBase(fixture)
-{
-    [Fact]
-    public override Task should_store_octet_stream_on_every_write_path_whatever_the_filetype() =>
-        base.should_store_octet_stream_on_every_write_path_whatever_the_filetype();
-
-    [Fact]
-    public override Task should_apply_the_headers_a_custom_provider_returns() =>
-        base.should_apply_the_headers_a_custom_provider_returns();
-}
+[Collection<TusS3RustFsFixture>]
+public sealed class RustFsObjectHeadersTests(TusS3RustFsFixture fixture) : ObjectHeadersTestsBase(fixture);
 
 [Collection<TusS3LocalStackFixture>]
-public sealed class LocalStackObjectHeadersTests(TusS3LocalStackFixture fixture) : ObjectHeadersTestsBase(fixture)
-{
-    [Fact]
-    public override Task should_store_octet_stream_on_every_write_path_whatever_the_filetype() =>
-        base.should_store_octet_stream_on_every_write_path_whatever_the_filetype();
-
-    [Fact]
-    public override Task should_apply_the_headers_a_custom_provider_returns() =>
-        base.should_apply_the_headers_a_custom_provider_returns();
-}
+public sealed class LocalStackObjectHeadersTests(TusS3LocalStackFixture fixture) : ObjectHeadersTestsBase(fixture);

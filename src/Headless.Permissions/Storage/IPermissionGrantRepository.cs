@@ -44,6 +44,41 @@ public interface IPermissionGrantRepository
     );
 
     /// <summary>
+    /// Returns all grant records for all specified <paramref name="providerKeys"/> of <paramref name="providerName"/>
+    /// in the current tenant, in a single query.
+    /// </summary>
+    /// <param name="providerName">The grant provider type name.</param>
+    /// <param name="providerKeys">The provider-specific subject keys.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <exception cref="NotSupportedException">This storage cannot query multiple provider keys in one batch.</exception>
+    Task<List<PermissionGrantRecord>> GetListAsync(
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken = default
+    )
+    {
+        throw _NotBulkQueryable();
+    }
+
+    /// <summary>
+    /// Returns all grant records whose provider key starts with <paramref name="providerKeyPrefix"/> for
+    /// <paramref name="providerName"/> in the current tenant. SQL <c>LIKE</c> wildcard characters in the prefix are
+    /// matched literally.
+    /// </summary>
+    /// <param name="providerName">The grant provider type name.</param>
+    /// <param name="providerKeyPrefix">The literal provider-key prefix to match.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <exception cref="NotSupportedException">This storage cannot query grants by provider key prefix.</exception>
+    Task<List<PermissionGrantRecord>> GetListByProviderKeyPrefixAsync(
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken = default
+    )
+    {
+        throw _NotBulkQueryable();
+    }
+
+    /// <summary>
     /// Returns grant records for the specified permission <paramref name="names"/> scoped to a single
     /// provider/subject. Prefer this overload for batch permission checks to avoid N+1 queries.
     /// </summary>
@@ -167,6 +202,46 @@ public interface IPermissionGrantRepository
     }
 
     /// <summary>
+    /// Returns all grant records for all specified <paramref name="providerKeys"/> of <paramref name="providerName"/>,
+    /// read inside <paramref name="unitOfWork" />'s transaction.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction runs the read.</param>
+    /// <param name="providerName">The grant provider type name.</param>
+    /// <param name="providerKeys">The provider-specific subject keys.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <exception cref="InvalidOperationException">The unit cannot host the read.</exception>
+    /// <exception cref="NotSupportedException">This storage cannot run inside a unit of work.</exception>
+    Task<List<PermissionGrantRecord>> GetListEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        throw _NotEnlistable();
+    }
+
+    /// <summary>
+    /// Returns all grant records whose provider key starts with <paramref name="providerKeyPrefix"/> for
+    /// <paramref name="providerName"/>, read inside <paramref name="unitOfWork" />'s transaction.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction runs the read.</param>
+    /// <param name="providerName">The grant provider type name.</param>
+    /// <param name="providerKeyPrefix">The literal provider-key prefix to match.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <exception cref="InvalidOperationException">The unit cannot host the read.</exception>
+    /// <exception cref="NotSupportedException">This storage cannot run inside a unit of work.</exception>
+    Task<List<PermissionGrantRecord>> GetListByProviderKeyPrefixEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken
+    )
+    {
+        throw _NotEnlistable();
+    }
+
+    /// <summary>
     /// Returns grant records for the specified permission <paramref name="names"/> scoped to a single
     /// provider/subject, read inside <paramref name="unitOfWork" />'s transaction.
     /// </summary>
@@ -223,6 +298,14 @@ public interface IPermissionGrantRepository
         return new NotSupportedException(
             "The configured permission grant repository cannot run inside a unit of work. Use the EF Core, PostgreSQL, "
                 + "or SQL Server permissions storage, or write through the injected IPermissionManager."
+        );
+    }
+
+    private static NotSupportedException _NotBulkQueryable()
+    {
+        return new NotSupportedException(
+            "The configured permission grant repository does not implement multi-key or prefix queries. Use the EF Core, "
+                + "PostgreSQL, or SQL Server permissions storage, or implement the bulk read members."
         );
     }
 }

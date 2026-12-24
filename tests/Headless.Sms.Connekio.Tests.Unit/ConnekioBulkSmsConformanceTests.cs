@@ -58,46 +58,4 @@ public sealed class ConnekioBulkSmsConformanceTests : SmsBulkSenderConformanceTe
             NullLogger<ConnekioSmsSender>.Instance
         );
     }
-
-    [Fact]
-    public override Task should_reject_a_null_request()
-    {
-        return base.should_reject_a_null_request();
-    }
-
-    [Fact]
-    public override Task should_reject_a_request_without_destinations()
-    {
-        return base.should_reject_a_request_without_destinations();
-    }
-
-    [Fact]
-    public override Task should_reject_null_destinations()
-    {
-        return base.should_reject_null_destinations();
-    }
-
-    [Fact]
-    public override Task should_reject_a_request_with_an_empty_body()
-    {
-        return base.should_reject_a_request_with_an_empty_body();
-    }
-
-    [Fact]
-    public override Task should_return_a_result_for_every_recipient()
-    {
-        return base.should_return_a_result_for_every_recipient();
-    }
-
-    [Fact]
-    public override Task should_report_a_transient_failure_on_a_transport_fault()
-    {
-        return base.should_report_a_transient_failure_on_a_transport_fault();
-    }
-
-    [Fact]
-    public override Task should_propagate_cancellation()
-    {
-        return base.should_propagate_cancellation();
-    }
 }

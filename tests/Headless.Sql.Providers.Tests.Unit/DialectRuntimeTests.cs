@@ -360,4 +360,36 @@ public sealed class DialectRuntimeTests : TestBase
         PostgreSqlDialect.Instance.TimestampPrecision.Should().Be(TimeSpan.FromMicroseconds(1));
         SqlServerDialect.Instance.TimestampPrecision.Should().Be(TimeSpan.FromTicks(1));
     }
+
+    [Fact]
+    public void should_render_json_text_and_localized_pick_expressions_for_each_dialect()
+    {
+        PostgreSqlDialect.Instance.JsonText("\"name\"", "k").Should().Be("jsonb_extract_path_text(\"name\", @k)");
+        SqlServerDialect
+            .Instance.JsonText("[Name]", "k")
+            .Should()
+            .Be("JSON_VALUE([Name], N'$.\"' + REPLACE(REPLACE(@k, N'\\', N'\\\\'), N'\"', N'\\\"') + N'\"')");
+        SqliteDialect
+            .Instance.JsonText("\"name\"", "k")
+            .Should()
+            .Be("json_extract(\"name\", '$.\"' || replace(replace(@k, '\\', '\\\\'), '\"', '\\\"') || '\"')");
+
+        PostgreSqlDialect
+            .Instance.LocalizedPick("\"name\"", "loc", "ar-EG", "en")
+            .Should()
+            .Be(
+                "COALESCE(jsonb_extract_path_text(\"name\", @loc_0), jsonb_extract_path_text(\"name\", @loc_1), jsonb_extract_path_text(\"name\", @loc_2))"
+            );
+        PostgreSqlDialect
+            .Instance.LocalizedPick("\"name\"", "loc", "en")
+            .Should()
+            .Be("jsonb_extract_path_text(\"name\", @loc_0)");
+
+        using var cmd = new NpgsqlCommand();
+        PostgreSqlDialect.Instance.AddLocalizedPickParameters(cmd, "loc", "ar-eg", "EN");
+        cmd.Parameters.Should().HaveCount(3);
+        cmd.Parameters[0].Value.Should().Be("ar-EG");
+        cmd.Parameters[1].Value.Should().Be("ar");
+        cmd.Parameters[2].Value.Should().Be("en");
+    }
 }

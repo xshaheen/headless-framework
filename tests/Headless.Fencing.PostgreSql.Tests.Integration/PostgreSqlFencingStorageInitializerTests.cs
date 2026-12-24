@@ -153,7 +153,9 @@ public sealed class PostgreSqlFencingStorageInitializerTests(PostgreSqlFencingFi
         bool setupResources = true
     )
     {
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
 
         if (setupResources)
         {

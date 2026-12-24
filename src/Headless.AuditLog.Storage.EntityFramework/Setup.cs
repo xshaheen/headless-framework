@@ -48,6 +48,83 @@ public static class SetupAuditLogEntityFramework
 
             return setup;
         }
+
+        /// <summary>
+        /// Registers an additional EF Core <typeparamref name="TContext"/> that participates in the shared audit log
+        /// table owned by the primary <c>Use*EntityFramework&lt;TPrimary&gt;()</c> context.
+        /// </summary>
+        /// <typeparam name="TContext">
+        /// A participating <c>DbContext</c> subclass that calls <c>modelBuilder.ConfigureHeadlessAuditLog(this)</c>
+        /// inside <c>OnModelCreating</c> (typically with <c>ExcludeFromMigrations()</c> so only the primary context
+        /// manages the table's migrations).
+        /// </typeparam>
+        /// <returns>The setup builder for chaining.</returns>
+        /// <remarks>
+        /// <para>
+        /// Registers <see cref="IAuditLog{TContext}"/>, <see cref="IAuditLogWriter{TContext}"/>, and
+        /// <see cref="IReadAuditLog{TContext}"/> for <typeparamref name="TContext"/>, requires a singleton
+        /// <c>IDbContextFactory&lt;TContext&gt;</c>, and validates its model and database provider at startup.
+        /// Retention (<see cref="IAuditLogRetention{TContext}"/>) and PostgreSQL partitions
+        /// (<c>IAuditLogPartitions&lt;TContext&gt;</c>) remain owned by the primary context.
+        /// </para>
+        /// <para>
+        /// May be called before or after <c>UseEntityFramework</c>, <c>UsePostgreSqlEntityFramework</c>, or
+        /// <c>UseSqlServerEntityFramework</c>. Calling it more than once for the same context, or for the primary
+        /// context, is idempotent.
+        /// </para>
+        /// </remarks>
+        /// <exception cref="InvalidOperationException">
+        /// Thrown during <c>AddHeadlessAuditLog</c> when the configured storage provider is not Entity Framework.
+        /// </exception>
+        public HeadlessAuditLogSetupBuilder AddAuditContext<TContext>()
+            where TContext : DbContext
+        {
+            setup.PostStorageActions.Add(
+                static (services, storageExtension) =>
+                {
+                    if (storageExtension is not EntityFrameworkAuditLogOptionsExtension efExtension)
+                    {
+                        throw new InvalidOperationException(
+                            $"Headless.AuditLog: {nameof(AddAuditContext)}<{typeof(TContext).Name}>() requires Entity Framework audit log storage "
+                                + "(UseEntityFramework<TContext>(), UsePostgreSqlEntityFramework<TContext>(), or UseSqlServerEntityFramework<TContext>()). "
+                                + "Raw PostgreSQL and SQL Server storage already support every context through open-generic registrations."
+                        );
+                    }
+
+                    if (efExtension.TryRegisterContext(typeof(TContext)))
+                    {
+                        _AddContextServices(services, typeof(TContext));
+                    }
+                }
+            );
+
+            return setup;
+        }
+    }
+
+    private const string _DbContextFactoryRemedy =
+        "Register it at the default singleton lifetime: AddDbContextFactory<TContext>() or AddPooledDbContextFactory<TContext>() for a plain DbContext, or AddHeadlessDbContext<TContext>() or AddHeadlessDbContextPool<TContext>() for a HeadlessDbContext. The store is a singleton and would keep one scoped or transient factory for the life of the host.";
+
+    private static void _AddContextServices(IServiceCollection services, Type dbContextType)
+    {
+        services.TryAddScoped(
+            typeof(IAuditLog<>).MakeGenericType(dbContextType),
+            typeof(EfAuditLog<>).MakeGenericType(dbContextType)
+        );
+        services.TryAddScoped(
+            typeof(IAuditLogWriter<>).MakeGenericType(dbContextType),
+            typeof(EfAuditLogWriter<>).MakeGenericType(dbContextType)
+        );
+        services.TryAddSingleton(
+            typeof(IReadAuditLog<>).MakeGenericType(dbContextType),
+            typeof(EfReadAuditLog<>).MakeGenericType(dbContextType)
+        );
+        services.RequireSingletonService(
+            typeof(IDbContextFactory<>).MakeGenericType(dbContextType),
+            requiredBy: "Headless audit log EF storage",
+            remedy: _DbContextFactoryRemedy
+        );
+        services.AddStartupValidator(typeof(AuditLogEntityStartupValidator<>).MakeGenericType(dbContextType));
     }
 
     /// <summary>
@@ -65,34 +142,22 @@ public static class SetupAuditLogEntityFramework
         Action<IServiceCollection, Type>? addDatabaseServices = null
     ) : IAuditLogStorageOptionsExtension
     {
+        private readonly HashSet<Type> _registeredContexts = [dbContextType];
+
+        public bool TryRegisterContext(Type contextType) => _registeredContexts.Add(contextType);
+
         public void AddServices(IServiceCollection services)
         {
             addDatabaseServices?.Invoke(services, dbContextType);
             services.TryAddSingleton(new EfAuditLogDatabase(database));
+            services.TryAddSingleton<EfAuditLogCommittedRows>();
             services.AddOptions<AuditLogStorageOptions, EntityFrameworkAuditLogStorageOptionsValidator>();
             services.TryAddScoped<IAuditLogStore, EfAuditLogStore>();
-            services.TryAddScoped(
-                typeof(IAuditLog<>).MakeGenericType(dbContextType),
-                typeof(EfAuditLog<>).MakeGenericType(dbContextType)
-            );
-            services.TryAddScoped(
-                typeof(IAuditLogWriter<>).MakeGenericType(dbContextType),
-                typeof(EfAuditLogWriter<>).MakeGenericType(dbContextType)
-            );
-            services.TryAddSingleton(
-                typeof(IReadAuditLog<>).MakeGenericType(dbContextType),
-                typeof(EfReadAuditLog<>).MakeGenericType(dbContextType)
-            );
+            _AddContextServices(services, dbContextType);
             services.TryAddSingleton(
                 typeof(IAuditLogRetention<>).MakeGenericType(dbContextType),
                 typeof(EfAuditLogRetention<>).MakeGenericType(dbContextType)
             );
-            services.RequireSingletonService(
-                typeof(IDbContextFactory<>).MakeGenericType(dbContextType),
-                requiredBy: "Headless audit log EF storage",
-                remedy: "Register it at the default singleton lifetime: AddDbContextFactory<TContext>() or AddPooledDbContextFactory<TContext>() for a plain DbContext, or AddHeadlessDbContext<TContext>() or AddHeadlessDbContextPool<TContext>() for a HeadlessDbContext. The store is a singleton and would keep one scoped or transient factory for the life of the host."
-            );
-            services.AddStartupValidator(typeof(AuditLogEntityStartupValidator<>).MakeGenericType(dbContextType));
         }
     }
 

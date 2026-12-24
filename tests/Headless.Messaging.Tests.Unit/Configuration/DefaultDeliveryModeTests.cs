@@ -92,12 +92,8 @@ public sealed class DefaultDeliveryModeTests : TestBase
         DeliveryMode typeMode
     )
     {
-        await using var provider = _CreateProvider(
-            globalMode,
-            contract =>
-                contract
-                    .OnBus(route => route.WithDeliveryMode(typeMode))
-                    .OnQueue(route => route.WithDeliveryMode(typeMode))
+        await using var provider = _CreateProvider(globalMode, contract =>
+            contract.OnBus(route => route.WithDeliveryMode(typeMode)).OnQueue(route => route.WithDeliveryMode(typeMode))
         );
 
         await _PublishAsync(provider, lane, new TestMessage("type-policy"), explicitMode: null);
@@ -117,12 +113,8 @@ public sealed class DefaultDeliveryModeTests : TestBase
     )
     {
         // The host default agrees with the type policy so only the per-call override can produce the outcome.
-        await using var provider = _CreateProvider(
-            typeMode,
-            contract =>
-                contract
-                    .OnBus(route => route.WithDeliveryMode(typeMode))
-                    .OnQueue(route => route.WithDeliveryMode(typeMode))
+        await using var provider = _CreateProvider(typeMode, contract =>
+            contract.OnBus(route => route.WithDeliveryMode(typeMode)).OnQueue(route => route.WithDeliveryMode(typeMode))
         );
 
         await _PublishAsync(provider, lane, new TestMessage("explicit"), explicitMode);
@@ -133,12 +125,10 @@ public sealed class DefaultDeliveryModeTests : TestBase
     [Fact]
     public async Task should_resolve_type_policy_per_lane()
     {
-        await using var provider = _CreateProvider(
-            DeliveryMode.Durable,
-            contract =>
-                contract
-                    .OnBus(route => route.WithDeliveryMode(DeliveryMode.Direct))
-                    .OnQueue(route => route.WithDeliveryMode(DeliveryMode.Durable))
+        await using var provider = _CreateProvider(DeliveryMode.Durable, contract =>
+            contract
+                .OnBus(route => route.WithDeliveryMode(DeliveryMode.Direct))
+                .OnQueue(route => route.WithDeliveryMode(DeliveryMode.Durable))
         );
 
         await _PublishAsync(provider, MessageLane.Bus, new TestMessage("bus"), explicitMode: null);
@@ -153,12 +143,10 @@ public sealed class DefaultDeliveryModeTests : TestBase
     [InlineData(MessageLane.Queue)]
     public async Task should_reject_a_delay_on_a_type_registered_direct_before_any_effect(MessageLane lane)
     {
-        await using var provider = _CreateProvider(
-            DeliveryMode.Durable,
-            contract =>
-                contract
-                    .OnBus(route => route.WithDeliveryMode(DeliveryMode.Direct))
-                    .OnQueue(route => route.WithDeliveryMode(DeliveryMode.Direct))
+        await using var provider = _CreateProvider(DeliveryMode.Durable, contract =>
+            contract
+                .OnBus(route => route.WithDeliveryMode(DeliveryMode.Direct))
+                .OnQueue(route => route.WithDeliveryMode(DeliveryMode.Direct))
         );
         var message = new TestMessage("delayed");
         var delay = TimeSpan.FromMinutes(1);
@@ -187,7 +175,7 @@ public sealed class DefaultDeliveryModeTests : TestBase
         var act = () =>
             new ServiceCollection().ConfigureMessaging(messaging =>
                 messaging
-                    .Message<TestMessage>("test.default-mode")
+                    .Message<TestMessage>("test.default-mode", MessageLanes.Bus)
                     .OnBus(route => route.WithDeliveryMode((DeliveryMode)mode))
             );
 
@@ -225,7 +213,7 @@ public sealed class DefaultDeliveryModeTests : TestBase
         var services = new ServiceCollection();
         services.ConfigureMessaging(messaging =>
         {
-            var declared = messaging.Message<TestMessage>("test.default-mode");
+            var declared = messaging.Message<TestMessage>("test.default-mode", MessageLanes.Both);
             contract?.Invoke(declared);
         });
 

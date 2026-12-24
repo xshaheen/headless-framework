@@ -212,7 +212,7 @@ public sealed class SetupTusAzureStoreTests : TestBase
 
     private sealed class FakeHeadersProvider : ITusAzureBlobHttpHeadersProvider
     {
-        public ValueTask<BlobHttpHeaders> GetBlobHttpHeadersAsync(Dictionary<string, string> metadata)
+        public ValueTask<BlobHttpHeaders> GetBlobHttpHeadersAsync(IReadOnlyDictionary<string, string> metadata)
         {
             return ValueTask.FromResult(new BlobHttpHeaders { ContentType = "test/fake" });
         }

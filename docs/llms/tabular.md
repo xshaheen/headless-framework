@@ -1,0 +1,208 @@
+---
+domain: Tabular Import and Export
+packages: Tabular.Abstractions, Tabular, Tabular.Imports.Abstractions, Tabular.Imports, Tabular.Imports.Sql, Tabular.Imports.InMemory, Tabular.Imports.PostgreSql, Tabular.Imports.SqlServer
+---
+
+# Tabular Import and Export
+
+> Zero-database CSV and `.xlsx` streaming readers, multi-sheet workbook reader, template/styled `.xlsx` workbook writer, inflated-byte zip-bomb protection, plus an optional stateful preview-then-confirm import pipeline (`Headless.Tabular.Imports`) with fenced chunked resume over Blobs, explicit `IUnitOfWork`, Jobs, and the Messaging outbox.
+
+## Orientation
+
+The tabular packages split cleanly into two independent layers:
+
+- **Zero-database format & workbook layer (`Headless.Tabular` + `Headless.Tabular.Abstractions`):** Install `Headless.Tabular` and call `services.AddHeadlessTabular()`. Zero dependencies on SQL, Fencing, Blobs, UnitOfWork, Jobs, or Messaging. Covers guarded CSV and `.xlsx` streaming (`ITabularReader`, `ITabularWriter`, `ITabularExportService`), multi-sheet `.xlsx` workbook reading (`ITabularWorkbookReader`), and multi-sheet `.xlsx` templates / error-annotated report workbooks (`IXlsxWorkbookWriter`).
+- **Stateful preview-then-confirm import pipeline (`Headless.Tabular.Imports` + one provider):** Install `Headless.Tabular.Imports.PostgreSql`, `Headless.Tabular.Imports.SqlServer`, or `Headless.Tabular.Imports.InMemory` (for tests) and call `services.AddHeadlessTabularImports(tabular => ...)`. Adds `IBlobStorage` upload staging, validate-only previews, multi-part blob exports (`ITabularBlobExportService`), atomic chunk checkpointing (`unit.Tabular`), crash resume, expiry sweeps, and Jobs/Outbox confirm adapters.
+- Domain libraries that only read/write spreadsheets reference `Headless.Tabular.Abstractions`; domain libraries that declare `ITabularImportHandler<TRow>` or call `ITabularImportPipeline`, `ITabularImportInspector`, `ITabularBlobExportService`, or `unit.Tabular` reference `Headless.Tabular.Imports.Abstractions`.
+
+## Agent Rules
+
+- Pass an explicit `CultureInfo` in `TabularReadOptions.Culture` and `TabularImportStageRequest.Culture`. Never depend on `CultureInfo.CurrentCulture`, because request and background job culture can change how decimals like `1,5` parse. Both options default to `CultureInfo.InvariantCulture`.
+- Never guess legacy CSV code pages. Default CSV reading accepts UTF-8 (with or without BOM) and UTF-16 with BOM using strict decoding, refusing invalid bytes with `TabularErrors.Codes.TabularInvalidEncoding` (`g:tabular_invalid_encoding`). Only decode a legacy code page such as Windows-1256 when the caller selects `Encoding` or `CodePage` explicitly (register `CodePagesEncodingProvider` in the host for legacy code pages).
+- Reject legacy binary `.xls` uploads. Both readers refuse OLE2 `.xls` files with `g:tabular_unsupported_format`.
+- Keep `TabularWriteOptions.FormulaInjection` at its default (`TabularFormulaInjectionPolicy.Escape`) for CSV exports meant for spreadsheets. Do not prefix `'` in `.xlsx` cells: plain `TabularCellValue.FromText(...)` cells are emitted as `inlineStr` and never write `<f>` elements; only explicit opt-in `TabularCellValue.Formula(...)` emits `<f>` for calculated template columns.
+- Use `ITabularWorkbookReader` when reading multiple worksheets from the same `.xlsx` (for example, a hidden `_meta` sheet followed by a main data sheet) so the zip archive is validated and opened once. Set `TabularReadOptions.HeaderRowIndex` and `StartRow` for templates with grouped banner rows; `.xlsx` `TabularRow.RowNumber` always reports the actual 1-based Excel row number (matching what users see in Excel even when blank rows are skipped).
+- Enlist chunk checkpoints in the same transaction as your domain writes by calling `await chunk.CommitCheckpointAsync(unit, ct)` (or `await unit.Tabular.RecordChunkCheckpointAsync(checkpoint, ct)`) inside `IUnitOfWorkFactory.RunAsync(...)`. A crash after chunk N then resumes at chunk N + 1 with zero duplicate rows.
+- Provision the staging blob container before the first `StageAsync` call (`IBlobContainerManager.EnsureContainerAsync` or IaC), and run `resources provision` before starting the host when using `UsePostgreSql` or `UseSqlServer`.
+- Opt into `tabular.UseJobsConfirm()` or `tabular.UseOutboxConfirm()` only for the confirm transport your host wires (`AddHeadlessJobs` or `AddHeadlessMessaging` with a Queue transport).
+- Keep `UseInMemory()` out of multi-instance production hosts: its ledger lives in process memory and cannot enlist in a relational `IUnitOfWork`.
+
+## Core Concepts
+
+### Zero-DB format and workbook layer (`Headless.Tabular`)
+
+- **Per-open limits (`TabularLimitsOptions`).** Every read enforces `MaxBytes` (default 50 MiB), `MaxRows` (default 250,000), `MaxColumns` (default 256), and `MaxRecordLength` (default 1 MiB). For `.xlsx`, `TabularZipGuard` validates `MaxEntries` (default 1,000), declared uncompressed size, and compression ratio, then streams every entry through an actual inflated-byte budget stream so forged zip headers cannot bypass decompression caps.
+- **CSV (`ITabularReader` / `ITabularWriter`).** Wraps CsvHelper with delimiter sniffing (`,;\t|`), Excel `sep=` directive support, strict encoding checks, malformed-row collection, and `CsvInjection.Escape` on write.
+- **Single-sheet & multi-sheet `.xlsx` reading (`ITabularReader` / `ITabularWorkbookReader`).** Reads forward-only through Sylvan.Data.Excel behind `TabularZipGuard`. `ITabularWorkbookReader.OpenAsync` opens the archive once, exposes `WorksheetNames`, supports `HeaderRowIndex`, `StartRow`, and `SkipEmptyRows`, and reports actual 1-based Excel row numbers (`RowNumber`).
+- **Flat streaming `.xlsx` writing (`ITabularWriter` / `ITabularExportService`).** Zero-dependency streaming writer (`ZipArchive` + `XmlWriter`) emitting `inlineStr` cells with flat memory at 100k+ rows, non-seekable HTTP stream support, RTL (`rightToLeft="1"`), frozen headers, custom number formats, and XML 1.0 control-character stripping.
+- **Multi-sheet `.xlsx` workbook and template writing (`IXlsxWorkbookWriter`).** Zero-dependency streaming writer supporting multiple worksheets (`Visible`, `Hidden`, `VeryHidden`), workbook `definedNames`, `<dataValidations type="list">` dropdowns, `<mergeCells>` banners, deduplicated declarative `XlsxCellStyle` styles (bold/colored fonts, solid fills for header bands and error/valid row highlighting, text wrapping, thin borders), auto-estimated column widths (ignoring Unicode combining marks such as Arabic harakat), auto-estimated wrapped row heights, and explicit opt-in `TabularCellValue.Formula(...)` cells.
+
+### Preview-then-confirm import pipeline (`Headless.Tabular.Imports`)
+
+1. **Stage (`StageAsync`).** Streams the upload through `SizeLimitedReadStream`, computes its SHA-256 digest, uploads it to `IBlobStorage`, and records a `Staged` run with its owner, explicit parse culture, and preview expiry (`ExpiresAt`).
+2. **Preview (`PreviewAsync`).** Runs a validate-only pass through your `ITabularImportHandler<TRow>` (`ParseAndValidateAsync` + `ClassifyBatchAsync`), classifying every row into `New`, `Update`, `Skip`, or `Invalid` and collecting errors with `RowNumber`, `Column`, `Code`, `Message`, and `RawValue`. Writes no domain data.
+3. **Confirm (`ConfirmAsync`).** Verifies `ExpectedContentSha256` (`g:tabular_import_hash_mismatch`), rejects expired previews (`g:tabular_import_expired`) and previews with invalid rows unless `AllowInvalidRows = true` (`g:tabular_import_has_invalid_rows`), and atomically transitions `Previewed -> Confirming`. Repeating `ConfirmAsync` with the same SHA-256 is idempotent (`NewlyConfirmed = false`). Dispatches inline (`Inline`), as a Headless Job (`Job`), or through the Messaging outbox queue (`Outbox`).
+4. **Chunked execution & crash resume (`ExecuteConfirmAsync`).** Acquires a fenced row lease (`FencedRows`, `LeaseTakeover.Allowed`), streams the staged blob skipping rows `<= LastCommittedRow`, commits chunks through `CommitChunkAsync`, updates `LastCommittedRow` and outcome counts while renewing the lease atomically in the same statement, and settles the run as `Completed` (or `Failed` on coded `TabularException`).
+5. **Multi-part blob exports (`ITabularBlobExportService`), expiry sweep (`ITabularImportSweeper`), and inspection (`ITabularImportInspector`).** Splits large exports into numbered parts with repeated headers and optional presigned download URLs, cleans up expired staged uploads with retry safety, and exposes lock-free tenant-scoped run queries.
+
+## Choosing a Provider (Imports Pipeline)
+
+| Provider | Use when | Avoid when | Trade-off |
+| --- | --- | --- | --- |
+| `Headless.Tabular.Imports.PostgreSql` | Application data lives in PostgreSQL | Not on PostgreSQL | Requires `resources provision` before start |
+| `Headless.Tabular.Imports.SqlServer` | Application data lives in SQL Server | Not on SQL Server | Requires `resources provision` before start |
+| `Headless.Tabular.Imports.InMemory` | Unit tests or single-node local development | Multiple instances or relational `unit.Tabular` | Ledger resets on restart; cannot join relational transactions |
+
+---
+
+## Headless.Tabular.Abstractions & Headless.Tabular
+
+Zero-database format and workbook layer.
+
+### Setup
+
+```bash
+dotnet add package Headless.Tabular
+```
+
+```csharp
+using Headless.Tabular;
+
+builder.Services.AddHeadlessTabular(options =>
+{
+    options.Limits.MaxBytes = 25 * 1024 * 1024;
+    options.Limits.MaxRows = 100_000;
+});
+```
+
+**Verify:** invalid `TabularOptions.Limits` fail host startup with `OptionsValidationException`. `ITabularReader`, `ITabularWriter`, `ITabularWorkbookReader`, `IXlsxWorkbookWriter`, and `ITabularExportService` resolve with zero database, blob, Jobs, or Messaging registrations.
+
+---
+
+## Headless.Tabular.Imports.Abstractions & Headless.Tabular.Imports
+
+Stateful preview-then-confirm import pipeline, multi-part blob exports, and Jobs/Outbox confirm adapters.
+
+### Setup
+
+```bash
+dotnet add package Headless.Tabular.Imports.PostgreSql
+```
+
+```csharp
+using Headless.Tabular;
+
+builder.Services.AddPostgreSqlSql(connectionString);
+builder.Services.AddHeadlessTabularImports(tabular =>
+{
+    tabular.UsePostgreSql();
+    tabular.UseJobsConfirm();
+    tabular.Configure(options =>
+    {
+        options.StagingContainer = "tabular-imports";
+        options.ChunkSize = 500;
+        options.DefaultConfirmMode = TabularConfirmMode.Job;
+    });
+    tabular.ConfigureFormats(formats => formats.Limits.MaxRows = 100_000);
+    tabular.AddImportHandler<ProductImportHandler, ProductImportRow>("catalog.products");
+});
+```
+
+`AddHeadlessTabularImports` automatically registers `AddHeadlessTabular`. Calling it without a storage provider or with two storage providers throws `InvalidOperationException`.
+
+### Configuration
+
+`TabularOptions` defaults (format guards):
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `Limits.MaxBytes` | 50 MiB | Maximum upload / open stream size in bytes |
+| `Limits.MaxRows` | 250,000 | Maximum data rows per open |
+| `Limits.MaxColumns` | 256 | Maximum columns per open |
+| `Limits.MaxRecordLength` | 1,048,576 | Maximum character length per record/row |
+| `Limits.Zip.MaxEntries` | 1,000 | Maximum zip entries in `.xlsx` |
+| `Limits.Zip.MaxUncompressedBytes` | 250 MiB | Maximum declared and actual inflated bytes in `.xlsx` |
+| `Limits.Zip.MaxCompressionRatio` | 100.0 | Maximum uncompressed/compressed ratio above `RatioThresholdBytes` (64 KiB) |
+
+`TabularImportsOptions` defaults (pipeline):
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `StagingContainer` | `"tabular-imports"` | Blob container holding staged uploads |
+| `StagingPrefix` | `"staged"` | Key prefix inside `StagingContainer` |
+| `DefaultPreviewTtl` | 24 hours | Lifetime before an unconfirmed preview expires |
+| `MaxPreviewTtl` | 7 days | Upper bound for per-request `PreviewTtl` |
+| `ChunkSize` | 500 | Rows classified and committed per chunk |
+| `DefaultMaxPreviewErrors` | 1,000 | Maximum errors returned by `PreviewAsync` |
+| `ConfirmLeaseDuration` | 5 minutes | Fenced lease duration renewed on every chunk checkpoint |
+| `DefaultConfirmMode` | `Inline` | Default mode when `ConfirmAsync` omits `Mode` |
+| `SweepInterval` | 15 minutes | In-process sweep cadence (suppressed when `UseJobsConfirm()` is enabled; set `null` to disable) |
+| `SweepBatchSize` | 100 | Maximum expired runs processed per sweep pass |
+| `BlobStoreName` | `null` | Optional named `IBlobStorage` key |
+| `DeleteStagedBlobOnComplete` | `false` | Deletes the staged blob once confirmation completes |
+
+### Error catalogs
+
+- Format errors live in `TabularErrors.Codes` (`Headless.Tabular.Abstractions`, `g:tabular_*`) with `en`, `ar`, and `ar-EG` localizations.
+- Pipeline errors live in `TabularImportsErrors.Codes` (`Headless.Tabular.Imports.Abstractions`, `g:tabular_import_*`) with `en`, `ar`, and `ar-EG` localizations.
+- A dedicated dashboard SPA is not shipped in this package family; confirm jobs and outbox messages appear in the Jobs and Messaging dashboards, and `ITabularImportInspector` exposes run status and progress counts for custom UIs or a future dashboard module.
+
+---
+
+## Headless.Tabular.Imports.InMemory
+
+In-process import-run ledger provider using `RowLeaseRules` (zero SQL dependencies).
+
+```bash
+dotnet add package Headless.Tabular.Imports.InMemory
+```
+
+```csharp
+builder.Services.AddHeadlessTabularImports(tabular =>
+{
+    tabular.UseInMemory();
+    tabular.AddImportHandler<ProductImportHandler, ProductImportRow>("catalog.products");
+});
+```
+
+---
+
+## Headless.Tabular.Imports.PostgreSql
+
+PostgreSQL import-run ledger provider backed by `tabular_import_runs` and `tabular_import_run_generations` (via shared `Headless.Tabular.Imports.Sql`).
+
+```bash
+dotnet add package Headless.Tabular.Imports.PostgreSql
+```
+
+```csharp
+builder.Services.AddPostgreSqlSql(connectionString);
+builder.Services.AddHeadlessTabularImports(tabular =>
+{
+    tabular.UsePostgreSql();
+    tabular.AddImportHandler<ProductImportHandler, ProductImportRow>("catalog.products");
+});
+```
+
+`UsePostgreSql` also accepts a connection string, `IConfiguration`, `Action<PostgreSqlTabularOptions>`, or `Action<PostgreSqlTabularOptions, IServiceProvider>`. Override the schema with `tabular.ConfigureStorage(s => s.Schema = "custom")`.
+
+---
+
+## Headless.Tabular.Imports.SqlServer
+
+SQL Server import-run ledger provider backed by `TabularImportRuns` and `TabularImportRunGenerations` (via shared `Headless.Tabular.Imports.Sql`).
+
+```bash
+dotnet add package Headless.Tabular.Imports.SqlServer
+```
+
+```csharp
+builder.Services.AddSqlServerSql(connectionString);
+builder.Services.AddHeadlessTabularImports(tabular =>
+{
+    tabular.UseSqlServer();
+    tabular.AddImportHandler<ProductImportHandler, ProductImportRow>("catalog.products");
+});
+```
+
+`UseSqlServer` also accepts a connection string, `IConfiguration`, `Action<SqlServerTabularOptions>`, or `Action<SqlServerTabularOptions, IServiceProvider>`.

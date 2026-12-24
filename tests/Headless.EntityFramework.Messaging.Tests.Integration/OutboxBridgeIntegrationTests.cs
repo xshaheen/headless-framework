@@ -1,8 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using System.Diagnostics;
 using Headless.Domain;
 using Headless.EntityFramework;
+using Headless.Hosting;
 using Headless.Hosting.Schema;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
@@ -39,6 +41,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
                 TRUNCATE TABLE headless."messaging_published" CASCADE;
                 TRUNCATE TABLE headless."messaging_received" CASCADE;
                 TRUNCATE TABLE "Orders" CASCADE;
+                TRUNCATE TABLE "TenantOrders" CASCADE;
                 TRUNCATE TABLE "DeadlineReceipts" CASCADE;
                 """;
             await command.ExecuteNonQueryAsync(AbortToken);
@@ -72,9 +75,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         await db.SaveChangesAsync(AbortToken);
 
         // then
-        (await _CountPublishedContainingAsync(marker))
-            .Should()
-            .Be(1);
+        (await _CountPublishedContainingAsync(marker)).Should().Be(1);
         var row = (await _ReadPublishedAsync(provider, marker)).Single();
         row.Id.Should().Be(occurrence.EventId);
         var message = row.Message;
@@ -102,9 +103,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         await db.SaveChangesAsync(AbortToken);
 
         // then — both concrete types persisted (compiled invoker resolved each closed generic correctly)
-        (await _CountPublishedContainingAsync($"{marker}-shipped"))
-            .Should()
-            .Be(1);
+        (await _CountPublishedContainingAsync($"{marker}-shipped")).Should().Be(1);
         (await _CountPublishedContainingAsync($"{marker}-invoiced")).Should().Be(1);
     }
 
@@ -132,6 +131,46 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         var rows = await _ReadPublishedAsync(provider, marker);
         rows.Select(row => row.Id).Should().BeEquivalentTo(occurrences);
         (await _CountOrdersAsync()).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_roll_back_the_order_and_batch_when_an_after_store_interceptor_throws()
+    {
+        var interceptor = new BatchFault();
+        await using var provider = await _BuildProviderAsync(
+            services => services.AddSingleton<IOutboxStoreInterceptor>(interceptor),
+            tenantPropagation: false
+        );
+        await using var scope = provider.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<BridgeTestDbContext>();
+        var order = new OrderEntity { Name = "abort-batch" };
+        order.EmitIntegrationEvent(new OrderShipped("abort-batch-1"));
+        order.EmitIntegrationEvent(new OrderShipped("abort-batch-2"));
+        db.Orders.Add(order);
+
+        var save = () => db.SaveChangesAsync(AbortToken);
+        await save.Should().ThrowAsync<IOException>().WithMessage("abort batch");
+
+        interceptor.Calls.Should().Equal("before", "before", "after", "after");
+        (await _CountPublishedContainingAsync("abort-batch")).Should().Be(0);
+        (await _CountOrdersAsync()).Should().Be(0);
+    }
+
+    private sealed class BatchFault : IOutboxStoreInterceptor
+    {
+        public List<string> Calls { get; } = [];
+
+        public void BeforeStore(string name, MediumMessage message, DbTransaction? transaction) => Calls.Add("before");
+
+        public void AfterStore(string name, MediumMessage message, DbTransaction? transaction)
+        {
+            (transaction?.Connection).Should().NotBeNull();
+            Calls.Add("after");
+            if (Calls.Count == 4)
+            {
+                throw new IOException("abort batch");
+            }
+        }
     }
 
     [Theory]
@@ -178,9 +217,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         db.SaveChanges();
 
         // then
-        (await _CountPublishedContainingAsync(marker))
-            .Should()
-            .Be(1);
+        (await _CountPublishedContainingAsync(marker)).Should().Be(1);
     }
 
     [Fact]
@@ -237,9 +274,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         );
 
         // then — the event dispatched atomically with the business row (guard did not mis-fire).
-        (await _CountPublishedContainingAsync(marker))
-            .Should()
-            .Be(1);
+        (await _CountPublishedContainingAsync(marker)).Should().Be(1);
         (await _CountOrdersAsync()).Should().Be(1);
     }
 
@@ -262,9 +297,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         await db.SaveChangesAsync(AbortToken);
 
         // then — the outbox row is durable post-commit, alongside the committed business row.
-        (await _CountPublishedContainingAsync(marker))
-            .Should()
-            .Be(1);
+        (await _CountPublishedContainingAsync(marker)).Should().Be(1);
         (await _CountOrdersAsync()).Should().Be(1);
     }
 
@@ -291,9 +324,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         await unitOfWork.RollbackAsync();
 
         // then — the enlisted row rolled back with the transaction.
-        (await _CountPublishedContainingAsync(marker))
-            .Should()
-            .Be(0);
+        (await _CountPublishedContainingAsync(marker)).Should().Be(0);
     }
 
     [Fact]
@@ -318,9 +349,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         await unitOfWork.CompleteAsync(AbortToken);
 
         // then — the enlisted row committed atomically with the transaction.
-        (await _CountPublishedContainingAsync(marker))
-            .Should()
-            .Be(1);
+        (await _CountPublishedContainingAsync(marker)).Should().Be(1);
     }
 
     [Theory]
@@ -566,6 +595,176 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         (await _CountOrdersAsync()).Should().Be(1);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_propagate_tenant_from_add_integration_event_to_outbox_and_consumer(bool requireTenant)
+    {
+        // given — standard PropagateTenant() + EF GuardTenantWrites() (and optionally RequireTenantOnPublish()) with
+        // no EventEmissionScope; covers both an IMultiTenant aggregate and an ambient-only non-IMultiTenant aggregate.
+        var marker = $"evt-tenant-prop-{requireTenant}";
+        var ambientMarker = $"evt-ambient-only-{requireTenant}";
+        await using var provider = await _BuildProviderAsync(
+            requireTenant: requireTenant,
+            useTenancySeamPropagation: true
+        );
+        var currentTenant = provider.GetRequiredService<ICurrentTenant>();
+        var orderId = Guid.NewGuid();
+
+        using (currentTenant.Change("tenant-a"))
+        {
+            await using var scope = provider.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<BridgeTestDbContext>();
+            var tenantOrder = new TenantOrderEntity
+            {
+                Id = orderId,
+                TenantId = "tenant-a",
+                Name = "tenant-a-order",
+            };
+            tenantOrder.Complete(marker);
+            db.TenantOrders.Add(tenantOrder);
+
+            var ambientOnlyOrder = new OrderEntity { Name = "ambient-only-order" };
+            ambientOnlyOrder.EmitIntegrationEvent(new OrderShipped(ambientMarker));
+            db.Orders.Add(ambientOnlyOrder);
+
+            // when
+            await db.SaveChangesAsync(AbortToken);
+        }
+
+        // then — persisted business row and both outbox rows carry "tenant-a"
+        (await _ReadTenantOrderTenantIdAsync(orderId)).Should().Be("tenant-a");
+
+        var row = (await _ReadPublishedAsync(provider, marker)).Single();
+        row.Message.Headers.Should().ContainKey(Headers.TenantId).WhoseValue.Should().Be("tenant-a");
+
+        var ambientRow = (await _ReadPublishedAsync(provider, ambientMarker)).Single();
+        ambientRow.Message.Headers.Should().ContainKey(Headers.TenantId).WhoseValue.Should().Be("tenant-a");
+
+        // and — consuming that persisted outbox message restores ICurrentTenant.Id == "tenant-a"
+        currentTenant.Id.Should().BeNull();
+        var medium = new MediumMessage
+        {
+            StorageId = Guid.NewGuid(),
+            Origin = row.Message,
+            Lane = MessageLane.Bus,
+            Content = provider.GetRequiredService<IMessageSerializer>().Serialize(row.Message),
+        };
+        var descriptor = _GetDescriptor<TenantOrderCompletedConsumer>(provider);
+        await provider
+            .GetRequiredService<ISubscribeInvoker>()
+            .InvokeAsync(new ConsumerContext(descriptor, medium), AbortToken);
+
+        var consumeEvidence = provider.GetRequiredService<TenantConsumeEvidence>();
+        consumeEvidence.Observed.Should().ContainSingle();
+        consumeEvidence.Observed[0].UniqueId.Should().Be(marker);
+        consumeEvidence.Observed[0].EnvelopeTenantId.Should().Be("tenant-a");
+        consumeEvidence.Observed[0].AmbientTenantId.Should().Be("tenant-a");
+    }
+
+    [Fact]
+    public async Task should_preserve_explicit_system_scope_occurrences_as_tenantless_when_ambient_tenant_is_active()
+    {
+        // given — forwarded pre-captured occurrence, explicit TenantId: null EventContext, and explicit
+        // EventEmissionScope(TenantId: null) saved inside an active tenant scope
+        const string marker = "evt-explicit-system";
+        await using var provider = await _BuildProviderAsync(useTenancySeamPropagation: true);
+        var currentTenant = provider.GetRequiredService<ICurrentTenant>();
+        var orderId = Guid.NewGuid();
+        var preCaptured = EventContext.Capture(new TenantOrderCompleted(orderId, $"{marker}-precaptured"));
+        var explicitNull = new EventContext<TenantOrderCompleted>(
+            new TenantOrderCompleted(orderId, $"{marker}-explicit-null"),
+            Guid.CreateVersion7().ToString(),
+            "explicit-root",
+            TenantId: null
+        );
+
+        using (currentTenant.Change("tenant-a"))
+        {
+            await using var scope = provider.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<BridgeTestDbContext>();
+            var order = new TenantOrderEntity
+            {
+                Id = orderId,
+                TenantId = "tenant-a",
+                Name = "system-events",
+            };
+            using (EventEmissionScope.Begin(new EventEmissionContext("scope-root", "scope-cause", TenantId: null)))
+            {
+                order.Complete($"{marker}-scope-null");
+            }
+
+            order.ForwardEvent(preCaptured);
+            order.ForwardEvent(explicitNull);
+            db.TenantOrders.Add(order);
+
+            // when
+            await db.SaveChangesAsync(AbortToken);
+        }
+
+        // then — every explicitly tenantless occurrence stayed tenantless on the outbox
+        var rows = await _ReadPublishedAsync(provider, marker);
+        rows.Should().HaveCount(3);
+        rows.Should().OnlyContain(row => !row.Message.Headers.ContainsKey(Headers.TenantId));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_reject_explicit_system_scope_occurrence_under_ambient_tenant_when_tenancy_is_required(
+        bool viaEmissionScope
+    )
+    {
+        // given — TenantContextRequired = true and an active ambient tenant; an occurrence explicitly captured
+        // with TenantId = null must still be rejected rather than stamped with the ambient tenant.
+        var marker = $"evt-explicit-system-required-{viaEmissionScope}";
+        await using var provider = await _BuildProviderAsync(requireTenant: true, useTenancySeamPropagation: true);
+        var currentTenant = provider.GetRequiredService<ICurrentTenant>();
+        var orderId = Guid.NewGuid();
+
+        using (currentTenant.Change("tenant-a"))
+        {
+            await using var scope = provider.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<BridgeTestDbContext>();
+            var order = new TenantOrderEntity
+            {
+                Id = orderId,
+                TenantId = "tenant-a",
+                Name = "system-required",
+            };
+
+            if (viaEmissionScope)
+            {
+                using (EventEmissionScope.Begin(new EventEmissionContext("scope-root", "scope-cause", TenantId: null)))
+                {
+                    order.Complete(marker);
+                }
+            }
+            else
+            {
+                order.ForwardEvent(
+                    new EventContext<TenantOrderCompleted>(
+                        new TenantOrderCompleted(orderId, marker),
+                        Guid.CreateVersion7().ToString(),
+                        "explicit-root",
+                        TenantId: null
+                    )
+                );
+            }
+
+            db.TenantOrders.Add(order);
+
+            // when
+            var act = async () => await db.SaveChangesAsync(AbortToken);
+
+            // then
+            await act.Should().ThrowAsync<MissingTenantContextException>();
+        }
+
+        (await _ReadPublishedAsync(provider, marker)).Should().BeEmpty();
+        (await _CountTenantOrdersAsync()).Should().Be(0);
+    }
+
     #region Setup
 
     // The project's generated MessagingModule declares the consumers, so a test drives one through the same descriptor
@@ -582,13 +781,31 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         Action<DbContextOptionsBuilder>? configureDbContext = null,
         bool requireTenant = false,
         bool includeJobs = false,
-        bool tenantPropagation = true
+        bool tenantPropagation = true,
+        bool useTenancySeamPropagation = false
     )
     {
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         var services = builder.Services;
         services.AddLogging();
-        if (requireTenant)
+        if (useTenancySeamPropagation)
+        {
+            builder.AddHeadlessTenancy(tenancy =>
+                tenancy
+                    .EntityFramework(ef => ef.GuardTenantWrites())
+                    .Messaging(messaging =>
+                    {
+                        messaging.PropagateTenant();
+                        if (requireTenant)
+                        {
+                            messaging.RequireTenantOnPublish();
+                        }
+                    })
+            );
+        }
+        else if (requireTenant)
         {
             builder.AddHeadlessTenancy(tenancy => tenancy.Messaging(messaging => messaging.RequireTenantOnPublish()));
         }
@@ -603,16 +820,18 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<OrderShipped>("orders.shipped", "2");
-            messaging.Message<OrderInvoiced>("orders.invoiced", "3");
-            messaging.Message<ShipOrder>("orders.ship", "2");
+            messaging.Message<OrderShipped>("orders.shipped", MessageLanes.Bus, "2");
+            messaging.Message<OrderInvoiced>("orders.invoiced", MessageLanes.Bus, "3");
+            messaging.Message<ShipOrder>("orders.ship", MessageLanes.Bus, "2");
+            messaging.Message<TenantOrderCompleted>("orders.tenant-completed", MessageLanes.Bus, "1");
             // Longer than the published table's name column, so its row fails at the insert.
-            messaging.Message<OverlongNamedEvent>(new string('n', 250), "1");
+            messaging.Message<OverlongNamedEvent>(new string('n', 250), MessageLanes.Bus, "1");
             messaging.AddModule<global::Headless.EntityFramework.Messaging.Tests.Integration.MessagingModule>();
         });
 
         services.AddSingleton<EmissionEvidence>();
-        if (tenantPropagation)
+        services.AddSingleton<TenantConsumeEvidence>();
+        if (tenantPropagation && !useTenancySeamPropagation)
         {
             // Registers publish middleware on both lanes, so every integration event is stored on its own.
             new MessagingBuilder(services).AddTenantPropagationServices();
@@ -633,9 +852,18 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
 
         var provider = services.BuildServiceProvider();
 
-        // Initialize messaging outbox tables and EF business tables in the shared database. The messaging host
-        // is intentionally not started, so the relay never drains rows — outbox-row assertions stay deterministic.
+        // Initialize messaging outbox tables and EF business tables in the shared database BEFORE running startup
+        // validators (which verify that the Messaging schema steps have been applied). The messaging host is
+        // intentionally not started, so the relay never drains rows — outbox-row assertions stay deterministic.
         await provider.GetRequiredService<SchemaRunner>().ApplyAsync(AbortToken);
+
+        if (useTenancySeamPropagation)
+        {
+            foreach (var validator in provider.GetServices<IHeadlessStartupValidator>())
+            {
+                await validator.ValidateAsync(AbortToken);
+            }
+        }
 
         await using var scope = provider.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<BridgeTestDbContext>();
@@ -645,6 +873,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         await db.Database.ExecuteSqlRawAsync(
             """
             DROP TABLE IF EXISTS "DeadlineReceipts";
+            DROP TABLE IF EXISTS "TenantOrders";
             DROP TABLE IF EXISTS "Orders";
             TRUNCATE TABLE headless."messaging_published" CASCADE;
             TRUNCATE TABLE headless."messaging_received" CASCADE;
@@ -737,6 +966,30 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
 
         var result = await command.ExecuteScalarAsync(AbortToken);
         return Convert.ToInt32(result, CultureInfo.InvariantCulture);
+    }
+
+    private async Task<int> _CountTenantOrdersAsync()
+    {
+        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+
+        await using var command = connection.CreateCommand();
+        command.CommandText = """SELECT COUNT(*) FROM "TenantOrders" """;
+
+        var result = await command.ExecuteScalarAsync(AbortToken);
+        return Convert.ToInt32(result, CultureInfo.InvariantCulture);
+    }
+
+    private async Task<string?> _ReadTenantOrderTenantIdAsync(Guid id)
+    {
+        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+
+        await using var command = connection.CreateCommand();
+        command.CommandText = """SELECT "TenantId" FROM "TenantOrders" WHERE "Id" = @id""";
+        command.Parameters.AddWithValue(nameof(id), id);
+
+        return (string?)await command.ExecuteScalarAsync(AbortToken);
     }
 
     #endregion
@@ -855,6 +1108,35 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
 
     private sealed record OrderInvoiced(string UniqueId);
 
+    internal sealed record TenantOrderCompleted(Guid OrderId, string UniqueId);
+
+    internal sealed class TenantConsumeEvidence
+    {
+        public List<(string UniqueId, string? EnvelopeTenantId, string? AmbientTenantId)> Observed { get; } = [];
+    }
+
+    [BusConsumer("tests.bridge.tenant-order-completed")]
+    internal sealed class TenantOrderCompletedConsumer(ICurrentTenant currentTenant, TenantConsumeEvidence evidence)
+        : IConsume<TenantOrderCompleted>
+    {
+        public ValueTask ConsumeAsync(ConsumeContext<TenantOrderCompleted> context, CancellationToken cancellationToken)
+        {
+            evidence.Observed.Add((context.Message.UniqueId, context.TenantId, currentTenant.Id));
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    internal sealed class TenantOrderEntity : AggregateRoot<Guid>, IMultiTenant
+    {
+        public required string TenantId { get; init; }
+
+        public required string Name { get; init; }
+
+        public void Complete(string uniqueId) => AddIntegrationEvent(new TenantOrderCompleted(Id, uniqueId));
+
+        public void ForwardEvent(EventContext<TenantOrderCompleted> occurrence) => AddIntegrationEvent(occurrence);
+    }
+
     internal sealed class OrderEntity : AggregateRoot, IEntity<Guid>
     {
         public Guid Id { get; private init; } = Guid.NewGuid();
@@ -880,6 +1162,8 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
     {
         public DbSet<OrderEntity> Orders => Set<OrderEntity>();
 
+        public DbSet<TenantOrderEntity> TenantOrders => Set<TenantOrderEntity>();
+
         public DbSet<DeadlineReceipt> DeadlineReceipts => Set<DeadlineReceipt>();
 
         public override string DefaultSchema => "";
@@ -888,6 +1172,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         {
             base.OnModelCreating(modelBuilder);
             modelBuilder.Entity<OrderEntity>().Property(e => e.Id).ValueGeneratedNever();
+            modelBuilder.Entity<TenantOrderEntity>().Property(e => e.Id).ValueGeneratedNever();
             modelBuilder.Entity<DeadlineReceipt>().Property(e => e.Id).ValueGeneratedNever();
         }
     }

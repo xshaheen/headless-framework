@@ -150,7 +150,7 @@ internal sealed class RelationalSequenceStore(
             .ConfigureAwait(false);
     }
 
-    private async ValueTask<long> _AdvanceAsync(
+    private async Task<long> _AdvanceAsync(
         DbConnection connection,
         DbTransaction transaction,
         SequenceKey key,

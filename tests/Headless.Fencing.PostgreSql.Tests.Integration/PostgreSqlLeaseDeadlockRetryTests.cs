@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Fencing;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
@@ -37,7 +38,7 @@ public sealed class PostgreSqlLeaseDeadlockRetryTests(PostgreSqlFencingFixture f
             .AsTask();
 
         // then: the failed attempt armed its retry delay on the clock, and with the clock frozen the retry cannot start
-        await clock.WhenTimersArmed(1).Bounded();
+        await clock.WhenTimersCreated(1).Bounded();
         grant.IsCompleted.Should().BeFalse();
         (await injector.CountAsync(AbortToken)).Should().Be(1);
 
@@ -70,7 +71,7 @@ public sealed class PostgreSqlLeaseDeadlockRetryTests(PostgreSqlFencingFixture f
         // second delay has been armed and fired.
         for (var retry = 1; retry <= 2; retry++)
         {
-            await clock.WhenTimersArmed(retry).Bounded();
+            await clock.WhenTimersCreated(retry).Bounded();
             clock.Advance(TimeSpan.FromMinutes(1));
         }
 

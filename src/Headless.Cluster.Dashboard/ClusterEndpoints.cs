@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Globalization;
 using Headless.Checks;
 using Headless.Coordination;
 using Headless.Dashboard;
@@ -12,8 +11,8 @@ namespace Headless.Cluster;
 
 /// <summary>
 /// The Cluster module's membership reads at <c>{base}/api/cluster</c>: the summary of both halves, the incarnations of
-/// the liveness snapshot, one node with its agreement and events, this node's event log, and metadata agreement. Each
-/// request makes at most one snapshot read.
+/// the liveness snapshot, one node with its agreement and events, the cluster's duties, this node's event log, and
+/// metadata agreement. Each request makes at most one snapshot read.
 /// </summary>
 internal sealed class ClusterEndpoints(ClusterServices services)
 {
@@ -30,6 +29,7 @@ internal sealed class ClusterEndpoints(ClusterServices services)
         routes.MapGet("/summary", _Summary);
         routes.MapGet("/nodes", _ListNodesAsync);
         routes.MapGet("/nodes/{id}", _GetNodeAsync);
+        routes.MapGet("/duties", _ListDutiesAsync);
         routes.MapGet("/events", _Events);
         routes.MapGet("/metadata-agreement", _AgreementAsync);
     }
@@ -63,7 +63,7 @@ internal sealed class ClusterEndpoints(ClusterServices services)
 
         if (!string.IsNullOrEmpty(state))
         {
-            if (!TryParseName<NodeLivenessState>(state, out var parsed))
+            if (!DashboardValidation.TryParseEnumName<NodeLivenessState>(state, out var parsed))
             {
                 return DashboardValidation.Problem(
                     "state",
@@ -124,6 +124,29 @@ internal sealed class ClusterEndpoints(ClusterServices services)
                 events
             ),
             ClusterDashboardJsonContext.Default.ClusterNodeDetail
+        );
+    }
+
+    private async Task<Results<JsonHttpResult<ClusterDutyList>, ProblemHttpResult>> _ListDutiesAsync(
+        CancellationToken cancellationToken
+    )
+    {
+        if (!_services.HasCoordination)
+        {
+            return _NotRegistered();
+        }
+
+        var snapshot = await _services.Membership.GetLivenessSnapshotAsync(cancellationToken).ConfigureAwait(false);
+
+        return TypedResults.Json(
+            new ClusterDutyList([
+                .. snapshot
+                    .SelectMany(static node => node.DutyAges.Keys)
+                    .Distinct(StringComparer.Ordinal)
+                    .Order(StringComparer.Ordinal)
+                    .Select(name => ClusterDutyView.From(name, snapshot)),
+            ]),
+            ClusterDashboardJsonContext.Default.ClusterDutyList
         );
     }
 
@@ -214,13 +237,6 @@ internal sealed class ClusterEndpoints(ClusterServices services)
 
         return agreement;
     }
-
-    /// <summary>Parses a declared member name of <typeparamref name="TEnum"/>, ignoring case and refusing numbers.</summary>
-    internal static bool TryParseName<TEnum>(string value, out TEnum result)
-        where TEnum : struct, Enum =>
-        Enum.TryParse(value, ignoreCase: true, out result)
-        && Enum.IsDefined(result)
-        && !int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out _);
 
     private static ProblemHttpResult _NotRegistered() =>
         TypedResults.Problem(

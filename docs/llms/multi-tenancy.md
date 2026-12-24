@@ -20,7 +20,7 @@ Headless tenancy keeps one canonical tenant id ambient for the current async flo
 | `Headless.EntityFramework` | Tenant query filters, `.EntityFramework(ef => ef.GuardTenantWrites().GuardTenantReads())`. |
 | `Headless.Messaging`, `Headless.Jobs` | `.Messaging(...)` and `.Jobs(...)`: capture the tenant when a message is published or a job is scheduled, restore it around the handler, and optionally require one. |
 | `Headless.Blobs.MultiTenancy` | `.Blobs(blobs => blobs.ScopeByTenant())`: tenant-scoped blob paths. |
-| `Headless.Tus` | `.Tus(tus => tus.ScopeByTenant())`: every resumable upload needs a tenant, and the `UseS3` and `UseAzure` stores keep each tenant's uploads under their own path. See [TUS tenant scoping](tus.md#tenant-scoping). |
+| `Headless.Tus` | `.Tus(tus => tus.ScopeByTenant())`: every resumable upload needs a tenant, and the `UseCloudflareR2`, `UseS3`, `UseAzure`, and `UseFileSystem` stores keep each tenant's uploads under their own path. See [TUS tenant scoping](tus.md#tenant-scoping). |
 | `Headless.Permissions` | Scopes permission grant cache keys by tenant with no setup. |
 
 Pick how HTTP requests get their tenant:
@@ -66,7 +66,7 @@ app.UseAuthorization();
 
 Call `UseHeadlessTenancy()` after your own `UseAuthentication()` and before your own `UseAuthorization()`. Headless calls neither. `AddHeadless()` alone turns on no tenancy. Remove the seams the host does not use: each one you call is validated at startup.
 
-**Verify:** run the host's [`check` verb](utilities.md#health-check-command) (`app.RunHeadlessAsync(args)`). It runs the tenancy startup validation without starting the host, and a misconfigured posture prints `Host check failed: Headless tenancy validation failed: <CODE>: <message>` and exits 1. Then send an authenticated request with no tenant claim to an endpoint without `[AllowMissingTenant]`: it returns 403 with `error.code` `g:tenant_required`.
+**Verify:** run the host's [`check` verb](utilities.md#health-check-command) (`app.RunHeadlessAsync(args)`). It runs the tenancy startup validation without starting the host, and a misconfigured posture prints `check failed: Headless tenancy validation failed: <CODE>: <message>` and exits 1. Then send an authenticated request with no tenant claim to an endpoint without `[AllowMissingTenant]`: it returns 403 with `error.code` `g:tenant_required`.
 
 ## Agent Rules
 
@@ -107,6 +107,8 @@ Headless implements logical isolation: tenants share a database, a schema, and a
 
 When a request has no tenant claim, the HTTP middleware does not call `Change(null)`. The request stays in state 1, so "never set" and "explicitly host" stay distinct.
 
+Disposing a `Change` scope restores the enclosing tenant and also ends the scope in every task it started, so a background task that outlives the scope sees the enclosing tenant, not the one it inherited. Scopes may be disposed in any order. The same holds for `ITenantWriteGuardBypass.BeginBypass()`.
+
 ## Topics
 
 | Read when | Topic |
@@ -134,7 +136,7 @@ A test that builds the host, such as one using `WebApplicationFactory`, runs the
 - `UseHeadlessTenancy()` before `UseAuthentication()` sees no authenticated principal, so no request gets a tenant.
 - The host-level permission cache scope `t:` is shared, not tenant-isolated.
 - `ScopeByTenant()` does not wrap a store registered directly as `IBlobStorage`, and never wraps `IBlobContainerManager`.
-- `.Tus(tus => tus.ScopeByTenant())` gives a per-tenant path only to the `UseS3` and `UseAzure` stores. A store passed to `UseStore` keeps its own layout, and an endpoint mapped with tusdotnet's `MapTus` checks no tenant at all.
+- `.Tus(tus => tus.ScopeByTenant())` gives a per-tenant path only to the `UseS3`, `UseAzure`, and `UseFileSystem` stores. A store passed to `UseStore` keeps its own layout, and an endpoint mapped with tusdotnet's `MapTus` checks no tenant at all.
 - `RemoveByTagAsync`, `ClearAsync`, and `FlushAsync` on a tenant-scoped `ICache<T>` act on the whole underlying cache.
 - `IgnoreMultiTenancyFilter()` bypasses reads only. Guarded writes still fail.
 
@@ -148,7 +150,7 @@ The tenant context and catalog contracts, with their default implementations.
 
 - **Tenant context:**
     - `ICurrentTenant`: the ambient tenant `Id`, `Name`, and `IsAvailable` for the current async flow. `Change(id, name)` scopes an override and restores the previous tenant on dispose. `EnterOrVerify(tenantId)` enters or checks a named tenant.
-    - `ICurrentTenantAccessor`: the low-level slot that holds the ambient `TenantInformation`. Middleware and framework infrastructure write it. Application code reads `ICurrentTenant`.
+    - `ICurrentTenantAccessor`: the low-level slot that holds the ambient `TenantInformation`. Middleware and framework infrastructure open a scope on it with `Change(tenantInformation)`; it has no setter. Application code reads `ICurrentTenant` and scopes the tenant with `ICurrentTenant.Change(id)`.
     - `ITenantWriteGuardBypass`: an operation-local bypass of the EF write guard for intentional host or admin writes.
     - `MissingTenantContextException`: an operation needs a tenant and none is ambient. Over HTTP it maps to 403 `g:tenant_required`.
     - `CrossTenantWriteException`: a guarded write targets another tenant's row. Over HTTP it maps to 409 `g:cross_tenant_write`.
@@ -214,7 +216,7 @@ The root tenancy registration, its startup validation, tenant-scoped caches, ten
 - `AddTenantScopedCache<T>()`: registers `ICache<T>` keyed by the ambient tenant. See [Application caches](multi-tenancy/blobs-and-caches.md#application-caches).
 - `.Telemetry(Action<TenantTelemetryOptions>)` and `TenantTelemetry.TagActivity(activity, options, tenantId)`: see [Observability](multi-tenancy/observability.md).
 - `.Catalog(Action<HeadlessTenancyCatalogSetupBuilder>)`, `ICurrentTenantInfo`, `ITenantCatalogCacheInvalidator`, `TenantCatalogOptions`, and the in-memory and configuration stores: see [Tenant catalog](multi-tenancy/catalog.md).
-- `TenancyErrorCodes` and `TenancyMessageDescriber`: the catalog rejection codes `g:tenant_resolution_failed`, `g:tenant_unknown`, `g:tenant_disabled`, `g:tenant_identifier_mismatch`, and `g:tenant_identifier_invalid`.
+- `TenancyErrors` (namespace `Headless.MultiTenancy`, package `Headless.MultiTenancy.Abstractions`): the localized tenancy errors, with their codes on `TenancyErrors.Codes`: `g:tenant_resolution_failed`, `g:tenant_unknown`, `g:tenant_disabled`, `g:tenant_identifier_mismatch`, `g:tenant_identifier_invalid`, `g:tenant_required`, `g:cross_tenant_write`, and `g:tenant_mismatch`.
 
 ### Install
 

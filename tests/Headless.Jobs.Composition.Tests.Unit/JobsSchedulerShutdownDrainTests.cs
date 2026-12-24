@@ -13,6 +13,7 @@ namespace Tests;
 
 public sealed class JobsSchedulerShutdownDrainTests : TestBase
 {
+    private static readonly DateTime _ScheduledAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
     private static readonly TimeSpan _waitBudget = TimeSpan.FromSeconds(10);
 
     // Fixed store anchor for the stubbed wake schedules below; only the distance to the wake matters here.
@@ -94,7 +95,9 @@ public sealed class JobsSchedulerShutdownDrainTests : TestBase
         manager
             .ReclaimStalledResources(Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(default(JobReclaimCounts)));
-        manager.RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(1));
+        manager
+            .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(JobLeaseRenewalResult.Active));
         manager
             .IsTimeJobCancellationRequestedAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<bool?>(false));
@@ -130,6 +133,7 @@ public sealed class JobsSchedulerShutdownDrainTests : TestBase
             });
 
         using var host = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(5));
@@ -148,7 +152,7 @@ public sealed class JobsSchedulerShutdownDrainTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = "immediate-drain",
             Type = JobType.TimeJob,
-            ExecutionTime = DateTime.UtcNow,
+            ExecutionTime = _ScheduledAt,
             RetryIntervals = [0],
             Status = JobStatus.Queued,
             RunCondition = RunCondition.OnSuccess,
@@ -223,6 +227,7 @@ public sealed class JobsSchedulerShutdownDrainTests : TestBase
         {
             // Hold the drain open long enough for the pre-fix loop to hit the frozen throw and enter its fault
             // path. The one-second delay happens only after that path has already released the owner's rows.
+            // real-wait: a negative check; nothing signals that the drain reached its wait
             await Task.Delay(700, AbortToken);
             stop.IsCompleted.Should().BeFalse("the drain must still be waiting on the in-flight job");
 

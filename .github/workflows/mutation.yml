@@ -26,14 +26,13 @@ defaults:
 
 env:
   DOTNET_NOLOGO: true
-  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
   CONFIGURATION: Release
 
 jobs:
   mutation:
     name: ".NET · Mutation (${{ matrix.project }})"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     permissions:
       contents: read
@@ -48,8 +47,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: false
-          # MinVer derives the version from tags and commit height.
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
 
       - name: "Set up .NET SDK"
@@ -59,12 +57,33 @@ jobs:
 
       # CI's primary build leg owns the cache writes; this workflow only reads.
       - name: "Restore NuGet cache"
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.nuget/packages
-          key: ${{ runner.os }}-nuget-${{ hashFiles('**/packages.lock.json', 'global.json', 'dotnet-tools.json') }}
+          key: ${{ runner.os }}-nuget-v2-${{ hashFiles('**/packages.lock.json', 'global.json') }}
           restore-keys: |
-            ${{ runner.os }}-nuget-
+            ${{ runner.os }}-nuget-v2-
+
+      - name: "Restore Stryker tool cache"
+        id: tool-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.nuget/packages/dotnet-stryker
+            ~/.nuget/packages/.tools
+          key: ${{ runner.os }}-${{ runner.arch }}-stryker-v1-${{ hashFiles('dotnet-tools.json') }}
+
+      - name: "Restore .NET tools"
+        run: make tools
+
+      - name: "Save Stryker tool cache"
+        if: strategy.job-index == 0 && steps.tool-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.nuget/packages/dotnet-stryker
+            ~/.nuget/packages/.tools
+          key: ${{ steps.tool-cache.outputs.cache-primary-key }}
 
       - name: "Restore the unit-test project"
         env:
@@ -77,6 +96,11 @@ jobs:
       - name: "Run Stryker.NET"
         env:
           PROJECT: ${{ matrix.project }}
+          RunAnalyzers: "false"
+          MinVerSkip: "true"
+          GenerateSBOM: "false"
+          EnableSourceLink: "false"
+          PublishRepositoryUrl: "false"
         run: |
           set -euo pipefail
           make mutation PROJECT="$PROJECT" | tee mutation.log

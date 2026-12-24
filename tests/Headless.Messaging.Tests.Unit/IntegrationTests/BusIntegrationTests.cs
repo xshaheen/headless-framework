@@ -34,7 +34,9 @@ public sealed class IBusIntegrationTests : TestBase
         // given
         var services = new ServiceCollection();
         services.AddLogging(x => x.AddProvider(LoggerProvider));
-        services.ConfigureMessaging(messaging => messaging.Message<DirectTestMessage>("direct-test-messageName"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<DirectTestMessage>("direct-test-messageName", MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<DirectTestConsumer>();
@@ -67,7 +69,9 @@ public sealed class IBusIntegrationTests : TestBase
         // given
         var services = new ServiceCollection();
         services.AddLogging(x => x.AddProvider(LoggerProvider));
-        services.ConfigureMessaging(messaging => messaging.Message<DirectTestMessage>("custom-messageName-name"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<DirectTestMessage>("custom-messageName-name", MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<DirectTestConsumer>();
@@ -99,7 +103,9 @@ public sealed class IBusIntegrationTests : TestBase
         // given
         var services = new ServiceCollection();
         services.AddLogging(x => x.AddProvider(LoggerProvider));
-        services.ConfigureMessaging(messaging => messaging.Message<DirectTestMessage>("multi-group-test"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<DirectTestMessage>("multi-group-test", MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<DirectTestConsumer>();
@@ -134,7 +140,9 @@ public sealed class IBusIntegrationTests : TestBase
         // given
         var services = new ServiceCollection();
         services.AddLogging(x => x.AddProvider(LoggerProvider));
-        services.ConfigureMessaging(messaging => messaging.Message<DirectTestMessage>("prefixed-test"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<DirectTestMessage>("prefixed-test", MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<DirectTestConsumer>();
@@ -166,7 +174,9 @@ public sealed class IBusIntegrationTests : TestBase
         // given
         var services = new ServiceCollection();
         services.AddLogging(x => x.AddProvider(LoggerProvider));
-        services.ConfigureMessaging(messaging => messaging.Message<DirectTestMessage>("header-test-messageName"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<DirectTestMessage>("header-test-messageName", MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<DirectTestConsumerWithHeaders>();
@@ -211,7 +221,9 @@ public sealed class IBusIntegrationTests : TestBase
         // given
         var services = new ServiceCollection();
         services.AddLogging(x => x.AddProvider(LoggerProvider));
-        services.ConfigureMessaging(messaging => messaging.Message<DirectTestMessage>("tenant-test-messageName"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<DirectTestMessage>("tenant-test-messageName", MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<DirectTestConsumerWithHeaders>();
@@ -250,7 +262,9 @@ public sealed class IBusIntegrationTests : TestBase
         // given
         var services = new ServiceCollection();
         services.AddLogging(x => x.AddProvider(LoggerProvider));
-        services.ConfigureMessaging(messaging => messaging.Message<DirectTestMessage>("tenant-unset-messageName"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<DirectTestMessage>("tenant-unset-messageName", MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<DirectTestConsumerWithHeaders>();
@@ -287,7 +301,9 @@ public sealed class IBusIntegrationTests : TestBase
 
         var services = new ServiceCollection();
         services.AddLogging(x => x.AddProvider(LoggerProvider));
-        services.ConfigureMessaging(messaging => messaging.Message<DirectTestMessage>("sequential-test"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<DirectTestMessage>("sequential-test", MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<DirectTestConsumer>();
@@ -333,7 +349,7 @@ public sealed class DirectTestConsumer : IConsume<DirectTestMessage>
 {
     private static readonly ConcurrentQueue<DirectTestMessage> _ReceivedMessages = new();
     private static readonly Lock _Lock = new();
-    private static TaskCompletionSource<bool> _messageReceivedTcs = new();
+    private static TaskCompletionSource<bool> _messageReceivedTcs = _NewSignal();
     private static int _expectedCount = 1;
     private static int _currentCount;
 
@@ -343,10 +359,10 @@ public sealed class DirectTestConsumer : IConsume<DirectTestMessage>
     {
         while (_ReceivedMessages.TryDequeue(out _)) { }
 
-        _messageReceivedTcs = new TaskCompletionSource<bool>();
-        _expectedCount = 1;
         lock (_Lock)
         {
+            _messageReceivedTcs = _NewSignal();
+            _expectedCount = 1;
             _currentCount = 0;
         }
     }
@@ -354,10 +370,16 @@ public sealed class DirectTestConsumer : IConsume<DirectTestMessage>
     public ValueTask ConsumeAsync(ConsumeContext<DirectTestMessage> context, CancellationToken cancellationToken)
     {
         _ReceivedMessages.Enqueue(context.Message);
-        var count = Interlocked.Increment(ref _currentCount);
-        if (count >= _expectedCount)
+
+        // Counted and signalled under the lock WaitForCountAsync reads the count under: outside it, the message that
+        // reaches the count can signal the waiter's previous completion source just before the waiter replaces it, and
+        // the wait then times out with every message received.
+        lock (_Lock)
         {
-            _messageReceivedTcs.TrySetResult(true);
+            if (++_currentCount >= _expectedCount)
+            {
+                _messageReceivedTcs.TrySetResult(true);
+            }
         }
 
         return ValueTask.CompletedTask;
@@ -365,12 +387,18 @@ public sealed class DirectTestConsumer : IConsume<DirectTestMessage>
 
     public static async Task<bool> WaitForMessageAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
     {
+        Task signal;
+        lock (_Lock)
+        {
+            signal = _messageReceivedTcs.Task;
+        }
+
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         cts.CancelAfter(timeout);
 
         try
         {
-            await _messageReceivedTcs.Task.WaitAsync(cts.Token).ConfigureAwait(false);
+            await signal.WaitAsync(cts.Token).ConfigureAwait(false);
             return true;
         }
         catch (OperationCanceledException)
@@ -385,6 +413,7 @@ public sealed class DirectTestConsumer : IConsume<DirectTestMessage>
         CancellationToken cancellationToken = default
     )
     {
+        Task signal;
         lock (_Lock)
         {
             _expectedCount = count;
@@ -393,7 +422,8 @@ public sealed class DirectTestConsumer : IConsume<DirectTestMessage>
                 return true;
             }
 
-            _messageReceivedTcs = new TaskCompletionSource<bool>();
+            _messageReceivedTcs = _NewSignal();
+            signal = _messageReceivedTcs.Task;
         }
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -401,7 +431,7 @@ public sealed class DirectTestConsumer : IConsume<DirectTestMessage>
 
         try
         {
-            await _messageReceivedTcs.Task.WaitAsync(cts.Token).ConfigureAwait(false);
+            await signal.WaitAsync(cts.Token).ConfigureAwait(false);
             return true;
         }
         catch (OperationCanceledException)
@@ -409,6 +439,9 @@ public sealed class DirectTestConsumer : IConsume<DirectTestMessage>
             return false;
         }
     }
+
+    // Continues asynchronously, so a waiter never resumes on the consuming thread while it holds the lock.
+    private static TaskCompletionSource<bool> _NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 }
 
 [BusConsumer("tests.bus-integration.analytics")]

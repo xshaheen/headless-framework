@@ -68,13 +68,11 @@ public static class SetupMessagingSqlServerEntityFramework
         public MessagingSetupBuilder UseSqlServerEntityFramework<TContext>()
             where TContext : DbContext
         {
-            var setup = SetupMessagingSqlServer.AddSqlServerOutboxCore(
-                outbox,
-                options =>
-                    options.Configure<IServiceScopeFactory>(
-                        (storageOptions, scopeFactory) =>
-                            new ConfigureSqlServerOptions<TContext>(scopeFactory).Configure(storageOptions)
-                    )
+            var setup = SetupMessagingSqlServer.AddSqlServerOutboxCore(outbox, options =>
+                options.Configure<IServiceScopeFactory>(
+                    (storageOptions, scopeFactory) =>
+                        new ConfigureSqlServerOptions<TContext>(scopeFactory).Configure(storageOptions)
+                )
             );
 
             // The outbox exists to be joined by units begun on this context.

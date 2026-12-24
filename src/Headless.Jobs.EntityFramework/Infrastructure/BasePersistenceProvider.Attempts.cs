@@ -33,7 +33,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         Argument.IsNotNull(row);
         Argument.IsNotNullOrEmpty(claimOwner);
 
-        if (!_AttemptsMapped<TimeJobAttemptEntity>())
+        if (!AttemptsMapped<TimeJobAttemptEntity>())
         {
             return false;
         }
@@ -68,7 +68,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         Argument.IsNotNull(row);
         Argument.IsNotNullOrEmpty(claimOwner);
 
-        if (!_AttemptsMapped<CronJobOccurrenceAttemptEntity>())
+        if (!AttemptsMapped<CronJobOccurrenceAttemptEntity>())
         {
             return false;
         }
@@ -104,22 +104,18 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         return _GetAttemptsAsync<CronJobOccurrenceAttemptEntity>(occurrenceId, cancellationToken);
     }
 
-    private async Task<IReadOnlyList<TAttempt>> _GetAttemptsAsync<TAttempt>(
-        Guid runId,
-        CancellationToken cancellationToken
-    )
+    private Task<IReadOnlyList<TAttempt>> _GetAttemptsAsync<TAttempt>(Guid runId, CancellationToken cancellationToken)
         where TAttempt : JobAttemptEntity
     {
-        if (!_AttemptsMapped<TAttempt>())
+        if (!AttemptsMapped<TAttempt>())
         {
-            return [];
+            return Task.FromResult<IReadOnlyList<TAttempt>>([]);
         }
 
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
-
-        return await JobsAttemptLedger.ReadAsync<TAttempt>(dbContext, runId, cancellationToken).ConfigureAwait(false);
+        return ExecuteReadWithDeadlockRetryAsync(
+            (dbContext, ct) => JobsAttemptLedger.ReadAsync<TAttempt>(dbContext, runId, ct),
+            cancellationToken
+        );
     }
 
     private async Task<bool> _OpenAttemptAsync<TAttempt>(
@@ -159,36 +155,48 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     /// Runs a write that ends one run's execution, and when it applied, closes the run's attempt in the same
     /// transaction.
     /// </summary>
-    private async Task<int> _WriteEndingAttemptAsync<TAttempt>(
+    private Task<int> _WriteEndingAttemptAsync<TAttempt>(
         Func<TDbContext, CancellationToken, Task<int>> write,
         Func<TDbContext, CancellationToken, Task> closeAttempt,
         CancellationToken cancellationToken
     )
         where TAttempt : JobAttemptEntity
     {
-        if (!_AttemptsMapped<TAttempt>())
-        {
-            await using var dbContext = await DbContextFactory
-                .CreateDbContextAsync(cancellationToken)
-                .ConfigureAwait(false);
+        return _WriteEndingAttemptAsync<TAttempt, int>(
+            write,
+            static affected => affected > 0,
+            (dbContext, _, ct) => closeAttempt(dbContext, ct),
+            cancellationToken
+        );
+    }
 
-            return await write(dbContext, cancellationToken).ConfigureAwait(false);
-        }
+    /// <summary>
+    /// Runs a write that ends one run's execution, and when <paramref name="wrote"/> reports that the write applied,
+    /// closes the run's attempt in the same transaction.
+    /// </summary>
+    private async Task<TResult> _WriteEndingAttemptAsync<TAttempt, TResult>(
+        Func<TDbContext, CancellationToken, Task<TResult>> write,
+        Func<TResult, bool> wrote,
+        Func<TDbContext, TResult, CancellationToken, Task> closeAttempt,
+        CancellationToken cancellationToken
+    )
+        where TAttempt : JobAttemptEntity
+    {
+        var closeAttempts = AttemptsMapped<TAttempt>();
 
-        return await JobsStoreTransaction
-            .ExecuteAsync<TDbContext, int>(
-                DbContextFactory,
-                async (attempt, ct) =>
+        return await ExecuteTransactionWithDeadlockRetryAsync(
+                async (attempt, markCommitStarted, ct) =>
                 {
-                    var affected = await write(attempt.DbContext, ct).ConfigureAwait(false);
-                    if (affected > 0)
+                    var result = await write(attempt.DbContext, ct).ConfigureAwait(false);
+                    if (closeAttempts && wrote(result))
                     {
-                        await closeAttempt(attempt.DbContext, ct).ConfigureAwait(false);
+                        await closeAttempt(attempt.DbContext, result, ct).ConfigureAwait(false);
                     }
 
+                    markCommitStarted();
                     await attempt.CommitAsync(ct).ConfigureAwait(false);
 
-                    return affected;
+                    return result;
                 },
                 cancellationToken
             )
@@ -212,13 +220,19 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     /// charge and with no attempt to close (see <see cref="_MoveRunsBetweenAttemptsAsync{TRun, TAttempt}"/>). A model
     /// without attempt history cannot tell the two apart, so it charges every run, as before.
     /// </para>
+    /// <para>
+    /// <paramref name="movedIds"/> collects the ids of the rows no longer running after the arm, so a terminal arm can
+    /// settle what the executor would have settled after them. A run moved between attempts is not collected, so pass
+    /// it only to an arm without <paramref name="chargeAttemptInFlight"/>.
+    /// </para>
     /// </remarks>
     private async Task<int> _MoveRunningRowsAsync<TRun, TAttempt>(
         TDbContext dbContext,
         IQueryable<TRun> rows,
         Action<UpdateSettersBuilder<TRun>> setters,
         JobAttemptEnd end,
-        bool chargeAttemptInFlight = false
+        bool chargeAttemptInFlight = false,
+        List<Guid>? movedIds = null
     )
         where TRun : class
         where TAttempt : JobAttemptEntity, new()
@@ -236,7 +250,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 );
             };
 
-            if (_AttemptsMapped<TAttempt>())
+            if (AttemptsMapped<TAttempt>())
             {
                 movedBetweenAttempts = await _MoveRunsBetweenAttemptsAsync<TRun, TAttempt>(
                         dbContext,
@@ -248,7 +262,9 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             }
         }
 
-        if (!_AttemptsMapped<TAttempt>())
+        var attemptsMapped = AttemptsMapped<TAttempt>();
+
+        if (!attemptsMapped && movedIds is null)
         {
             return await rows.ExecuteUpdateAsync(setters, CancellationToken.None).ConfigureAwait(false);
         }
@@ -267,9 +283,14 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         if (affected == candidates.Count)
         {
-            await JobsAttemptLedger
-                .CloseAsync<TAttempt>(dbContext, candidates, end, insertWhenMissing: true, CancellationToken.None)
-                .ConfigureAwait(false);
+            movedIds?.AddRange(ids);
+
+            if (attemptsMapped)
+            {
+                await JobsAttemptLedger
+                    .CloseAsync<TAttempt>(dbContext, candidates, end, insertWhenMissing: true, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
         }
         else if (affected > 0)
         {
@@ -284,15 +305,22 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 .ToListAsync(CancellationToken.None)
                 .ConfigureAwait(false);
 
-            await JobsAttemptLedger
-                .CloseAsync<TAttempt>(
-                    dbContext,
-                    moved.ConvertAll(static id => (id, (string?)null)),
-                    end,
-                    insertWhenMissing: false,
-                    CancellationToken.None
-                )
-                .ConfigureAwait(false);
+            // A row another writer moved first is reported too. Settling what follows from its move is idempotent, so
+            // the arm that reports it twice changes nothing the other did not.
+            movedIds?.AddRange(moved);
+
+            if (attemptsMapped)
+            {
+                await JobsAttemptLedger
+                    .CloseAsync<TAttempt>(
+                        dbContext,
+                        moved.ConvertAll(static id => (id, (string?)null)),
+                        end,
+                        insertWhenMissing: false,
+                        CancellationToken.None
+                    )
+                    .ConfigureAwait(false);
+            }
         }
 
         return affected + movedBetweenAttempts;
@@ -425,7 +453,11 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     }
 
     /// <summary>The end of an attempt the store ends itself, stamped now on the store's injected clock.</summary>
-    private JobAttemptEnd _StoreAttemptEnd(JobAttemptOutcome outcome, string? reason, string? failureFingerprint = null)
+    protected JobAttemptEnd StoreAttemptEnd(
+        JobAttemptOutcome outcome,
+        string? reason,
+        string? failureFingerprint = null
+    )
     {
         return new JobAttemptEnd
         {
@@ -444,17 +476,18 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     {
         return settledStatus switch
         {
-            JobStatus.Failed => _StoreAttemptEnd(
+            JobStatus.Failed => StoreAttemptEnd(
                 JobAttemptOutcome.Failed,
                 reason,
                 JobFailureFingerprints.InterruptedByShutdown
             ),
-            JobStatus.Skipped => _StoreAttemptEnd(JobAttemptOutcome.Skipped, reason),
-            _ => _StoreAttemptEnd(JobAttemptOutcome.Released, reason),
+            JobStatus.Skipped => StoreAttemptEnd(JobAttemptOutcome.Skipped, reason),
+            JobStatus.Cancelled => StoreAttemptEnd(JobAttemptOutcome.Cancelled, reason),
+            _ => StoreAttemptEnd(JobAttemptOutcome.Released, reason),
         };
     }
 
-    private bool _AttemptsMapped<TAttempt>()
+    protected bool AttemptsMapped<TAttempt>()
         where TAttempt : JobAttemptEntity
     {
         ref var mapping = ref typeof(TAttempt) == typeof(TimeJobAttemptEntity)

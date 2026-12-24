@@ -17,7 +17,9 @@ public static class SetupDevInboxDashboard
     extension(HeadlessDashboardSetupBuilder dashboard)
     {
         /// <summary>
-        /// Adds the Dev inbox module to the unified dashboard under <see cref="DevInboxDashboardOptions.ModuleId"/>:
+        /// Adds the Dev inbox module to the unified dashboard under <see cref="DevInboxDashboardOptions.ModuleId"/>,
+        /// binding <see cref="DevInboxDashboardOptions"/> from <see cref="DevInboxDashboardOptions.SectionPath"/>
+        /// (<c>Headless:DevInbox:Dashboard</c>) when <see cref="IConfiguration"/> is registered:
         /// the emails, SMS, and push notifications the host captured with <c>UseDevelopment()</c>, with search, live
         /// updates, previews, downloads, and Delete and Clear commands.
         /// </summary>
@@ -30,7 +32,11 @@ public static class SetupDevInboxDashboard
         /// <exception cref="InvalidOperationException">A module with the id <c>dev-inbox</c> is already added.</exception>
         public HeadlessDashboardSetupBuilder AddDevInbox()
         {
-            return dashboard.AddDevInbox(static _ => { });
+            dashboard.Services.ConfigureOptionalSection<DevInboxDashboardOptions, DevInboxDashboardOptionsValidator>(
+                DevInboxDashboardOptions.SectionPath
+            );
+
+            return _AddDevInboxModule(dashboard);
         }
 
         /// <summary>Adds the Dev inbox module configured by <paramref name="setupAction"/>.</summary>
@@ -94,5 +100,38 @@ public static class SetupDevInboxDashboard
         ));
 
         return dashboard.AddModule<DevInboxModule, DevInboxDashboardOptions>(DevInboxDashboardOptions.ModuleId);
+    }
+}
+
+/// <summary>Registers developer-defined Razor template previews for the Dev inbox dashboard.</summary>
+[PublicAPI]
+public static class SetupDevInboxTemplates
+{
+    extension(IServiceCollection services)
+    {
+        /// <summary>
+        /// Registers developer-defined Razor templates, sample models, and culture presets for previewing in the Dev
+        /// inbox dashboard. May be called multiple times across feature modules and in any order relative to
+        /// <see cref="SetupDevInboxDashboard.AddDevInbox(HeadlessDashboardSetupBuilder)"/>.
+        /// </summary>
+        /// <remarks>
+        /// Only templates registered through this method can be rendered by the preview endpoints. When templates are
+        /// registered and <see cref="SetupDevInboxDashboard.AddDevInbox(HeadlessDashboardSetupBuilder)"/> is active,
+        /// the host must also register <c>IHtmlRenderer</c> (via <c>AddHeadlessHtmlRendering()</c>).
+        /// </remarks>
+        /// <param name="configure">Configures the templates, sample models, and default preview cultures to add.</param>
+        /// <returns>The same service collection for chaining.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
+        public IServiceCollection AddDevInboxTemplates(Action<DevInboxTemplatePreviewBuilder> configure)
+        {
+            Argument.IsNotNull(services);
+            Argument.IsNotNull(configure);
+
+            var builder = new DevInboxTemplatePreviewBuilder();
+            configure(builder);
+            services.AddSingleton(builder.BuildRegistration());
+
+            return services;
+        }
     }
 }

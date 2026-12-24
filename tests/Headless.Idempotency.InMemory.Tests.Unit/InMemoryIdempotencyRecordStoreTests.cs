@@ -60,12 +60,17 @@ public sealed class InMemoryIdempotencyRecordStoreTests : TestBase
     [Fact]
     public async Task should_stamp_one_admission_from_one_clock_reading_when_the_wall_clock_steps_back()
     {
-        // given — the clock steps back 27 µs after its first reading, as a wall clock can between the record's insert
-        // and its admission, which are two store calls
+        // given — the clock steps back 27 µs between the locked read and the grant of a re-admission on a released
+        // record, which are two store calls in one unit
         var start = new DateTimeOffset(2026, 9, 26, 12, 0, 0, TimeSpan.Zero);
         var clock = new SteppingBackTimeProvider(start, TimeSpan.FromMicroseconds(27));
         await using var services = _CreateServices(clock);
         var operations = services.GetRequiredService<IIdempotentOperations>();
+        var first = await _AdmitAsync(operations, _Fingerprint);
+        await operations.ReleaseAsync(first, AbortToken);
+
+        // Advance past retention and arm the step-back so the re-admission's first reading is the high water mark.
+        clock.Arm(start + _Retention + TimeSpan.FromMinutes(1));
 
         // when
         var admitted = await _AdmitAsync(operations, _Fingerprint);
@@ -74,7 +79,7 @@ public sealed class InMemoryIdempotencyRecordStoreTests : TestBase
         var record = services
             .GetRequiredService<InMemoryIdempotencyStorage>()
             .Table.Read(new IdempotencyRecordKey("", "key-1"));
-        clock.Readings.Should().BeGreaterThan(1, "the scenario needs the clock read more than once");
+        clock.ArmedReadings.Should().BeGreaterThan(1, "the scenario needs the clock read more than once");
         record!.Lease.ExpiresAt.Should().Be(admitted.LeaseExpiresAt);
         (record.RetentionUntil - record.Lease.ExpiresAt!.Value).Should().Be(_Retention - _Lease);
     }
@@ -134,7 +139,7 @@ public sealed class InMemoryIdempotencyRecordStoreTests : TestBase
 
         // then — records in this process cannot commit or roll back with a database transaction
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*database transaction*InMemory*");
-        unit.DidNotReceive().PreventRetry();
+        unit.DidNotReceive().PreventRetry(Arg.Any<string>());
         (await services.GetRequiredService<IIdempotentOperations>().PeekAsync("key-1", AbortToken))
             .Should()
             .Be(IdempotencyPeekStatus.Absent, "the refused call wrote nothing");
@@ -280,6 +285,79 @@ public sealed class InMemoryIdempotencyRecordStoreTests : TestBase
         two.Should().Throw<InvalidOperationException>().WithMessage("*Multiple storage providers*");
     }
 
+    [Fact]
+    public async Task should_replace_record_tagged_and_settled_earlier_in_the_same_unit_and_wait_for_in_flight_completion()
+    {
+        await using var services = _CreateServices();
+        var operations = services.GetRequiredService<IIdempotentOperations>();
+        var factory = services.GetRequiredService<IUnitOfWorkFactory>();
+
+        // 1. Same-unit tag + complete + ReplaceResultsByTagAsync observes staged rows.
+        await using (var sameUnit = await factory.BeginAsync(cancellationToken: AbortToken))
+        {
+            var admitted = await sameUnit.Idempotency.AdmitAsync(
+                "same-unit-key",
+                _Fingerprint,
+                leaseDuration: _Lease,
+                retention: _Retention,
+                cancellationToken: AbortToken
+            );
+            await sameUnit.Idempotency.AddTagAsync(admitted, "subject:same-unit", AbortToken);
+            await sameUnit.Idempotency.CompleteAsync(
+                admitted,
+                Encoding.UTF8.GetBytes("pii"),
+                _Contract,
+                cancellationToken: AbortToken
+            );
+            (
+                await sameUnit.Idempotency.ReplaceResultsByTagAsync(
+                    "subject:same-unit",
+                    Encoding.UTF8.GetBytes("scrubbed"),
+                    _Contract,
+                    cancellationToken: AbortToken
+                )
+            )
+                .Should()
+                .Be(1);
+            await sameUnit.CompleteAsync(AbortToken);
+        }
+
+        Encoding
+            .UTF8.GetString((await operations.GetResultAsync("same-unit-key", AbortToken))!.Payload.Span)
+            .Should()
+            .Be("scrubbed");
+
+        // 2. Concurrent completion holds the row lock on a tagged Active row: scrub waits for commit and scrubs it.
+        var concurrent = await _AdmitAsync(operations, _Fingerprint);
+        await operations.AddTagAsync(concurrent, "subject:race", AbortToken);
+
+        await using var completingUnit = await factory.BeginAsync(cancellationToken: AbortToken);
+        await completingUnit.Idempotency.CompleteAsync(
+            concurrent,
+            Encoding.UTF8.GetBytes("race-pii"),
+            _Contract,
+            cancellationToken: AbortToken
+        );
+
+        var scrubTask = operations
+            .ReplaceResultsByTagAsync(
+                "subject:race",
+                Encoding.UTF8.GetBytes("race-scrubbed"),
+                _Contract,
+                cancellationToken: AbortToken
+            )
+            .AsTask();
+
+        // Commit the completing unit so the blocked scrub acquires the row lock and observes the Settled state.
+        await completingUnit.CompleteAsync(AbortToken);
+        (await scrubTask.WaitAsync(_Returns, AbortToken)).Should().Be(1);
+
+        Encoding
+            .UTF8.GetString((await operations.GetResultAsync("key-1", AbortToken))!.Payload.Span)
+            .Should()
+            .Be("race-scrubbed");
+    }
+
     private Task<IdempotentAdmission> _AdmitAsync(IIdempotentOperations operations, IdempotencyFingerprint fingerprint)
     {
         return operations
@@ -293,16 +371,28 @@ public sealed class InMemoryIdempotencyRecordStoreTests : TestBase
             .AsTask();
     }
 
-    /// <summary>Returns <c>start</c> on the first reading and <c>start - stepBack</c> on every later one.</summary>
+    /// <summary>Returns a fixed instant until armed, then <c>armedAt</c> on the first reading and <c>armedAt - stepBack</c> thereafter.</summary>
     private sealed class SteppingBackTimeProvider(DateTimeOffset start, TimeSpan stepBack) : TimeProvider
     {
-        private int _readings;
+        private DateTimeOffset? _armedAt;
+        private int _armedReadings;
 
-        public int Readings => Volatile.Read(ref _readings);
+        public int ArmedReadings => Volatile.Read(ref _armedReadings);
+
+        public void Arm(DateTimeOffset at)
+        {
+            _armedAt = at;
+            Volatile.Write(ref _armedReadings, 0);
+        }
 
         public override DateTimeOffset GetUtcNow()
         {
-            return Interlocked.Increment(ref _readings) == 1 ? start : start - stepBack;
+            if (_armedAt is not { } at)
+            {
+                return start;
+            }
+
+            return Interlocked.Increment(ref _armedReadings) == 1 ? at : at - stepBack;
         }
     }
 

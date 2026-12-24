@@ -29,6 +29,7 @@ namespace Headless.Sql.SqlServer;
 public sealed class SqlServerDialect : ISqlDialect
 {
     private const string _Clock = "DECLARE @now datetimeoffset(7) = TODATETIMEOFFSET(SYSUTCDATETIME(), 0);";
+    private const string _KeyCollation = "Latin1_General_100_BIN2";
     private const string _SkipLocked = "UPDLOCK, READPAST, ROWLOCK, READCOMMITTEDLOCK";
 
     private SqlServerDialect() { }
@@ -107,6 +108,14 @@ public sealed class SqlServerDialect : ISqlDialect
     public string LikeIgnoringCase(string expression, string patternParameter)
     {
         return $"{expression} LIKE @{patternParameter} ESCAPE '\\'";
+    }
+
+    public string JsonText(string jsonExpression, string keyParameter)
+    {
+        Argument.IsNotNullOrWhiteSpace(jsonExpression);
+        Argument.IsNotNullOrWhiteSpace(keyParameter);
+
+        return $"JSON_VALUE({jsonExpression}, N'$.\"' + REPLACE(REPLACE(@{keyParameter}, N'\\', N'\\\\'), N'\"', N'\\\"') + N'\"')";
     }
 
     public string ReadWithoutWaiting(string table)
@@ -302,6 +311,39 @@ public sealed class SqlServerDialect : ISqlDialect
             """;
     }
 
+    public string Render(SqlInsertListIfAbsent statement)
+    {
+        var columns = string.Join(
+            ", ",
+            statement.SharedKey.Select(static k => k.Column).Append(statement.ListKey.Column)
+        );
+        var shared = string.Concat(statement.SharedKey.Select(static k => $"@{k.Parameter}, "));
+        var sharedKey = string.Concat(statement.SharedKey.Select(static k => $"t.{k.Column} = @{k.Parameter} AND "));
+
+        // OPENJSON text takes the database's default collation, under which DISTINCT would drop a key that differs from
+        // another only by case.
+        var collation = statement.ListType.Kind is SqlColumnKind.KeyText ? $" COLLATE {_KeyCollation}" : "";
+
+        var keyIndex = $"{statement.KeyIndex.Name}({string.Join(", ", statement.KeyIndex.Columns)})";
+
+        // The existence check locks each key's range as the single-row insert does. The hints make it seek the whole key
+        // once per element: another index, or a hash or merge join, would read, and so lock, keys outside the list, and
+        // inserts of unrelated keys would wait for each other.
+        return $"""
+            INSERT INTO {statement.Table} ({columns})
+            SELECT {shared}item.[value]
+            FROM (
+                SELECT DISTINCT [value]{collation} AS [value]
+                FROM OPENJSON(@{statement.ListKey.Parameter}) WITH ([value] {_ListElementType(statement.ListType)} '$')
+            ) AS item
+            WHERE NOT EXISTS (
+                SELECT 1 FROM {statement.Table} AS t WITH (UPDLOCK, HOLDLOCK, ROWLOCK, FORCESEEK({keyIndex}))
+                WHERE {sharedKey}t.{statement.ListKey.Column} = item.[value]
+            )
+            OPTION (LOOP JOIN);
+            """;
+    }
+
     public string Render(SqlClaimNext statement)
     {
         // Nothing waits, so the clock can be read first.
@@ -408,11 +450,10 @@ public sealed class SqlServerDialect : ISqlDialect
         // A transaction-owned application lock ends with the transaction. The wait is left to the command timeout; a
         // refusal (a deadlock, or a cancelled wait) is raised so it cannot pass for an acquired lock, and THROW ends the
         // batch, so no later name is locked after a refused one. The result variable is declared once per batch.
-        var locks = statement.ResourceParameters.Select(static parameter =>
-            $"""
-                EXEC @lockResult = sp_getapplock @Resource = @{parameter}, @LockMode = N'Exclusive', @LockOwner = N'Transaction', @LockTimeout = -1;
-                IF @lockResult < 0 THROW 51000, N'The application lock was not granted.', 1;
-                """
+        var locks = statement.ResourceParameters.Select(static parameter => $"""
+            EXEC @lockResult = sp_getapplock @Resource = @{parameter}, @LockMode = N'Exclusive', @LockOwner = N'Transaction', @LockTimeout = -1;
+            IF @lockResult < 0 THROW 51000, N'The application lock was not granted.', 1;
+            """
         );
 
         return "DECLARE @lockResult int;\n" + string.Join('\n', locks);

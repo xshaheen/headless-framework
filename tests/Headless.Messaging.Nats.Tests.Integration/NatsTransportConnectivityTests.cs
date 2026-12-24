@@ -13,11 +13,11 @@ public sealed class NatsTransportConnectivityTests : TransportConnectivityTestsB
 {
     private readonly FixedPortNatsFixture _broker = new();
 
-    [Fact]
-    public override Task should_report_the_broker_unreachable_while_it_is_down_and_reachable_once_it_is_back()
-    {
-        return base.should_report_the_broker_unreachable_while_it_is_down_and_reachable_once_it_is_back();
-    }
+    // The NATS client reconnects on its own without ever failing the consume, so the host learns of the outage only
+    // when the listener gives up on a pull that stays silent: after ten missed-heartbeat reports, about 100 seconds,
+    // which this suite waits out on the default settings. Only the rebuild that follows is checked every second: the
+    // Kafka, Amazon, and Redis suites hold the shared check to its 30-second cadence.
+    protected override TimeSpan? TransportCheckInterval => TimeSpan.FromSeconds(1);
 
     protected override ValueTask StartBrokerAsync(CancellationToken cancellationToken)
     {
@@ -45,7 +45,11 @@ public sealed class NatsTransportConnectivityTests : TransportConnectivityTestsB
     }
 }
 
-[CollectionDefinition("NatsConnectivity", DisableParallelization = true)]
+/// <summary>
+/// The outage suites. Each test stops and starts a NATS server it started for itself, so nothing it does reaches the
+/// server of <see cref="NatsCollection"/> and the two collections run beside each other.
+/// </summary>
+[CollectionDefinition("NatsConnectivity")]
 public sealed class NatsConnectivityCollection;
 
 /// <summary>

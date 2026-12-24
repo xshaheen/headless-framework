@@ -56,8 +56,9 @@ internal static class ConsumerParser
         ConsumerValidator.ValidateClass(classSymbol, classIdentifier, diagnostics);
 
         var messageTypes = _ResolveMessageTypes(compilation, classSymbol);
+        var batchMessageTypes = _ResolveBatchMessageTypes(compilation, classSymbol);
         var responders = _ResolveResponders(compilation, classSymbol);
-        if (messageTypes.Count == 0 && responders.Count == 0)
+        if (messageTypes.Count == 0 && batchMessageTypes.Count == 0 && responders.Count == 0)
         {
             diagnostics.Add(
                 DiagnosticInfo.Create(
@@ -68,9 +69,17 @@ internal static class ConsumerParser
             );
         }
 
+        ConsumerValidator.ValidateConsumeShape(
+            consumesMessages: messageTypes.Count > 0,
+            consumesBatches: batchMessageTypes.Count > 0,
+            classSymbol.Name,
+            attributeLocation,
+            diagnostics
+        );
         _ValidateResponders(lane, classSymbol, messageTypes, responders, attributeLocation, diagnostics);
 
         var handledTypes = messageTypes
+            .Concat(batchMessageTypes)
             .Concat(responders.SelectMany(responder => new[] { responder.Request, responder.Response }))
             .Distinct<ITypeSymbol>(SymbolEqualityComparer.Default);
         foreach (var messageType in handledTypes.Where(type => !GeneratedCodeAccessibility.IsAccessible(type)))
@@ -148,6 +157,7 @@ internal static class ConsumerParser
                 values.Identity!,
                 everyInstance,
                 messageTypeNames,
+                _SortedNames(batchMessageTypes),
                 responderModels,
                 HandlerSymbols.GetDisposal(compilation, classSymbol),
                 HandlerSymbols.Implements(
@@ -155,7 +165,9 @@ internal static class ConsumerParser
                     classSymbol,
                     SourceGeneratorConstants.ConsumerLifecycleMetadataName
                 ),
-                everyInstance && implementsSubscriptionHook,
+                // A batch registration takes no subscription hook, and an every-instance batch consumer is refused at
+                // startup, so only a single-message class gets the generated call.
+                everyInstance && implementsSubscriptionHook && messageTypes.Count > 0,
                 values.FailurePolicy?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                 _HasSingleActivationConstructor(compilation, classSymbol)
             );
@@ -165,13 +177,14 @@ internal static class ConsumerParser
             lane,
             typeName,
             values.Identity,
-            _SortedNames(messageTypes.Concat(responders.Select(responder => responder.Request))),
+            _SortedNames(
+                messageTypes.Concat(batchMessageTypes).Concat(responders.Select(responder => responder.Request))
+            ),
             LocationInfo.From(attributeLocation),
             diagnostics.ToEquatableArray()
         );
     }
 
-    /// <summary>The <c>T</c> of every <c>IConsume&lt;T&gt;</c> the class implements, directly or through a base type.</summary>
     // ActivatorUtilities only considers public instance constructors; an implicit default constructor counts as one.
     private static bool _HasSingleActivationConstructor(Compilation compilation, INamedTypeSymbol classSymbol)
     {
@@ -201,11 +214,28 @@ internal static class ConsumerParser
                 .Count() == 1;
     }
 
+    /// <summary>The <c>T</c> of every <c>IConsume&lt;T&gt;</c> the class implements, directly or through a base type.</summary>
     private static List<ITypeSymbol> _ResolveMessageTypes(Compilation compilation, INamedTypeSymbol classSymbol)
     {
         return
         [
             .. _ImplementedInterfaces(compilation, classSymbol, SourceGeneratorConstants.ConsumeInterfaceMetadataName)
+                .Select(type => type.TypeArguments[0]),
+        ];
+    }
+
+    /// <summary>
+    /// The <c>T</c> of every <c>IConsumeBatch&lt;T&gt;</c> the class implements, directly or through a base type.
+    /// </summary>
+    private static List<ITypeSymbol> _ResolveBatchMessageTypes(Compilation compilation, INamedTypeSymbol classSymbol)
+    {
+        return
+        [
+            .. _ImplementedInterfaces(
+                    compilation,
+                    classSymbol,
+                    SourceGeneratorConstants.ConsumeBatchInterfaceMetadataName
+                )
                 .Select(type => type.TypeArguments[0]),
         ];
     }

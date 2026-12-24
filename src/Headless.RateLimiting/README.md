@@ -1,6 +1,6 @@
 # Headless.RateLimiting
 
-Exact attempt quotas, such as five codes per phone number per 15 minutes, shared by every replica through `ICache`.
+Share fixed-window attempt quotas and rolling lockouts across replicas through `ICache`.
 
 ## Why use this package
 

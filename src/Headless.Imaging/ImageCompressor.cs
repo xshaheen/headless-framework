@@ -2,6 +2,7 @@
 
 using Headless.Checks;
 using Headless.Imaging.Internal;
+using Microsoft.Extensions.Options;
 
 namespace Headless.Imaging;
 
@@ -15,9 +16,13 @@ namespace Headless.Imaging;
 /// after every attempt. If all contributors return <see cref="ImageProcessState.Unsupported"/>,
 /// the result is <c>ImageStreamCompressResult.NotSupported()</c>.
 /// </remarks>
-internal sealed class ImageCompressor(IEnumerable<IImageCompressorContributor> contributors) : IImageCompressor
+internal sealed class ImageCompressor(
+    IEnumerable<IImageCompressorContributor> contributors,
+    IOptions<ImagingOptions> optionsAccessor
+) : IImageCompressor
 {
     private readonly IEnumerable<IImageCompressorContributor> _contributors = contributors.Reverse();
+    private readonly ImagingOptions _imagingOptions = optionsAccessor.Value;
 
     /// <inheritdoc />
     public async Task<ImageStreamCompressResult> CompressAsync(
@@ -33,10 +38,16 @@ internal sealed class ImageCompressor(IEnumerable<IImageCompressorContributor> c
             return ImageStreamCompressResult.CannotRead();
         }
 
-        if (!stream.CanSeek)
+        var input = await InputLimit
+            .PrepareAsync(stream, _imagingOptions.MaxInputBytes, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (input is null)
         {
-            stream = await SeekableBuffer.ReadAsync(stream, cancellationToken).ConfigureAwait(false);
+            return ImageStreamCompressResult.Failed(InputLimit.TooLargeError(_imagingOptions.MaxInputBytes));
         }
+
+        stream = input;
 
         foreach (var compressorContributor in _contributors)
         {

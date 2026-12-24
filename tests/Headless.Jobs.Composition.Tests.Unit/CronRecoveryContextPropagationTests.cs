@@ -107,21 +107,17 @@ public sealed class CronRecoveryContextPropagationTests : TestBase
         var now = new DateTimeOffset(_EarliestMissed.AddHours(2).AddMinutes(30), TimeSpan.Zero);
         var observed = new List<(DateTime? RecoveredFromUtc, TimeSpan Lateness, bool IsRecoveryRun, int RetryCount)>();
         var attempts = 0;
-        var state = _ExecutionState(
-            _EarliestMissed,
-            retries: 1,
-            (_, context, _) =>
+        var state = _ExecutionState(_EarliestMissed, retries: 1, (_, context, _) =>
+        {
+            observed.Add((context.RecoveredFromUtc, context.Lateness, context.IsRecoveryRun, context.RetryCount));
+
+            if (attempts++ == 0)
             {
-                observed.Add((context.RecoveredFromUtc, context.Lateness, context.IsRecoveryRun, context.RetryCount));
-
-                if (attempts++ == 0)
-                {
-                    throw new TimeoutException("transient");
-                }
-
-                return Task.CompletedTask;
+                throw new TimeoutException("transient");
             }
-        );
+
+            return Task.CompletedTask;
+        });
 
         await _ExecuteAsync(state, new FakeTimeProvider(now));
 
@@ -137,15 +133,11 @@ public sealed class CronRecoveryContextPropagationTests : TestBase
     {
         var now = new DateTimeOffset(_EarliestMissed, TimeSpan.Zero);
         JobContext? observed = null;
-        var state = _ExecutionState(
-            recoveredFrom: null,
-            retries: 0,
-            (_, context, _) =>
-            {
-                observed = context;
-                return Task.CompletedTask;
-            }
-        );
+        var state = _ExecutionState(recoveredFrom: null, retries: 0, (_, context, _) =>
+        {
+            observed = context;
+            return Task.CompletedTask;
+        });
         state.ExecutionTime = now.UtcDateTime.AddMilliseconds(1);
 
         await _ExecuteAsync(state, new FakeTimeProvider(now));
@@ -160,7 +152,9 @@ public sealed class CronRecoveryContextPropagationTests : TestBase
     private static async Task _ExecuteAsync(JobExecutionState state, TimeProvider timeProvider)
     {
         var manager = Substitute.For<IInternalJobManager>();
-        manager.RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(1));
+        manager
+            .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(JobLeaseRenewalResult.Active));
         manager
             .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(1));

@@ -193,6 +193,18 @@ internal static class DiagnosticDescriptors
         customTags: _CustomTags
     );
 
+    public static readonly DiagnosticDescriptor MixedConsumeAndConsumeBatch = new(
+        "HM015",
+        _Resource("MixedConsumeAndConsumeBatchTitle"),
+        _Resource("MixedConsumeAndConsumeBatchMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("MixedConsumeAndConsumeBatchMessage"),
+        helpLinkUri: _HelpLinkBase + "hm015",
+        customTags: _CustomTags
+    );
+
     private static LocalizableResourceString _Resource(string resourceName) =>
         new(resourceName, _Resources, typeof(DiagnosticDescriptors));
 }

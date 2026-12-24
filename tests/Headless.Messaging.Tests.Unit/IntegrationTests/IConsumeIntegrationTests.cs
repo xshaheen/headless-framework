@@ -14,7 +14,7 @@ public sealed class IConsumeIntegrationTests
         // given
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<OrderPlaced>("orders.placed"));
+        services.ConfigureMessaging(messaging => messaging.Message<OrderPlaced>("orders.placed", MessageLanes.Bus));
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<OrderPlacedConsumer>();
@@ -45,7 +45,7 @@ public sealed class IConsumeIntegrationTests
         // given
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<OrderPlaced>("orders.placed"));
+        services.ConfigureMessaging(messaging => messaging.Message<OrderPlaced>("orders.placed", MessageLanes.Bus));
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<OrderPlacedConsumer>();

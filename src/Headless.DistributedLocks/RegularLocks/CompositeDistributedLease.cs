@@ -10,8 +10,8 @@ internal sealed class CompositeDistributedLease : IDistributedLease, ICompositeD
     private readonly IDistributedLease[] _children;
     private readonly bool _releaseOnDispose;
     private readonly ILogger _logger;
-    private readonly CancellationTokenSource? _lostSource;
-#pragma warning disable CA2213 // Renew and release may run after DisposeAsync when release-on-dispose is false; disposing would race.
+#pragma warning disable CA2213 // DisposeAsync ends the signal through StopAsync, which the rule does not follow. Renew and release may use the gate after DisposeAsync when release-on-dispose is false; disposing it would race.
+    private readonly LossSignal? _lossSignal;
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
 #pragma warning restore CA2213
     private readonly Lock _disposeLock = new();
@@ -55,25 +55,24 @@ internal sealed class CompositeDistributedLease : IDistributedLease, ICompositeD
                 );
             }
 
-            _lostSource = CancellationTokenSource.CreateLinkedTokenSource(lostTokens);
+            _lossSignal = new LossSignal(lostTokens, logger, resource, LeaseId);
 
-            if (_lostSource.IsCancellationRequested)
+            if (_lossSignal.Token.IsCancellationRequested)
             {
                 var lostChild = _children.First(static child => child.IsLost);
-                _lostSource.Dispose();
+                _lossSignal.Dispose();
                 throw new LockHandleLostException(lostChild.Resource, lostChild.LeaseId);
             }
         }
 
-        LeaseId = Guid.NewGuid().ToString("N");
         Resource = resource;
         AcquiredAt = acquiredAt;
         TimeWaitedForLock = timeWaitedForLock;
         _canObserveLoss = canObserveLoss ? 1 : 0;
-        LostTokenSignal = _lostSource?.Token ?? CancellationToken.None;
+        LostTokenSignal = _lossSignal?.Token ?? CancellationToken.None;
     }
 
-    public string LeaseId { get; }
+    public string LeaseId { get; } = Guid.NewGuid().ToString("N");
 
     public LockFencingToken? FencingToken => null;
 
@@ -147,11 +146,26 @@ internal sealed class CompositeDistributedLease : IDistributedLease, ICompositeD
     /// from disposal inside <c>await using</c> would replace whatever the caller's body was already throwing. Call
     /// <see cref="ReleaseAsync"/> explicitly when the cleanup outcome must be observed.
     /// </summary>
+    /// <remarks>
+    /// Safe to call, and to block on, from a <see cref="LostToken"/> callback. Called from anywhere else, it completes
+    /// only after the running callbacks have returned.
+    /// </remarks>
     public ValueTask DisposeAsync()
     {
+        // Decided here, on the caller's thread: after the first await, nothing tells a callback from other code.
+        var isCalledFromLossCallback = _lossSignal?.IsRunningCaller == true;
+
         lock (_disposeLock)
         {
-            _disposeTask ??= _DisposeCoreAsync();
+            if (_disposeTask is null)
+            {
+                _disposeTask = _DisposeCoreAsync(isCalledFromLossCallback);
+            }
+            else if (isCalledFromLossCallback)
+            {
+                // The dispose already running waits for this callback, so waiting for it here would never end.
+                return ValueTask.CompletedTask;
+            }
 
             return new ValueTask(_disposeTask);
         }
@@ -171,7 +185,7 @@ internal sealed class CompositeDistributedLease : IDistributedLease, ICompositeD
         _isReleased = true;
     }
 
-    private async Task _DisposeCoreAsync()
+    private async Task _DisposeCoreAsync(bool isCalledFromLossCallback)
     {
         await _lifecycleGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
 
@@ -214,8 +228,123 @@ internal sealed class CompositeDistributedLease : IDistributedLease, ICompositeD
         {
             // Child disposal stops their monitors, so the composite must stop advertising a live loss signal.
             Volatile.Write(ref _canObserveLoss, 0);
-            _lostSource?.Dispose();
             _lifecycleGate.Release();
+
+            // After the gate, so a callback that calls ReleaseAsync can finish while this waits for it.
+            if (_lossSignal is not null)
+            {
+                await _lossSignal.StopAsync(isCalledFromLossCallback).ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Cancels the composite's token when a child is lost, and runs the token's callbacks on a task of its own. A child
+    /// waits for its own loss callbacks when it is released, so a composite callback that ran inside one of those could
+    /// never release the set it belongs to.
+    /// </summary>
+    /// <remarks>
+    /// Each child's token holds this signal, so it holds no reference to the composite or its children: monitoring of an
+    /// abandoned lease stops only once the lease is collected.
+    /// </remarks>
+    private sealed class LossSignal : IDisposable
+    {
+        private readonly CancellationTokenSource _source = new();
+        private readonly CancellationTokenRegistration[] _registrations;
+        private readonly Lock _callbacksLock = new();
+        private readonly ILogger _logger;
+        private readonly string _resource;
+        private readonly string _leaseId;
+
+        private Task? _callbacks;
+
+        public LossSignal(CancellationToken[] childTokens, ILogger logger, string resource, string leaseId)
+        {
+            _logger = logger;
+            _resource = resource;
+            _leaseId = leaseId;
+            Token = _source.Token;
+            _registrations = Array.ConvertAll(childTokens, token =>
+                token.UnsafeRegister(static state => ((LossSignal)state!)._OnChildLost(), this)
+            );
+        }
+
+        public CancellationToken Token { get; }
+
+        /// <summary>Whether the calling code runs inside one of the token's callbacks.</summary>
+        public bool IsRunningCaller => _ReadCallbacks() is { } callbacks && Task.CurrentId == callbacks.Id;
+
+        /// <summary>
+        /// Stops observing the children, then waits for the running callbacks unless the caller is one of them.
+        /// </summary>
+        public async ValueTask StopAsync(bool isCalledFromLossCallback)
+        {
+            foreach (var registration in _registrations)
+            {
+                await registration.DisposeAsync().ConfigureAwait(false);
+            }
+
+            if (isCalledFromLossCallback)
+            {
+                // The source is still running its callbacks. It has no timer and no link, so leaving it to the garbage
+                // collector leaks nothing.
+                return;
+            }
+
+            if (_ReadCallbacks() is { } callbacks)
+            {
+                await callbacks.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+
+            _source.Dispose();
+        }
+
+        /// <summary>Discards a signal whose token was never handed out, so no callback can be running.</summary>
+        public void Dispose()
+        {
+            foreach (var registration in _registrations)
+            {
+                registration.Dispose();
+            }
+
+            _source.Dispose();
+        }
+
+        private void _OnChildLost()
+        {
+            Task callbacks;
+
+            // Held until the task is stored: CancelAsync starts the callbacks before it returns, and a callback that
+            // disposes the composite looks itself up here.
+            lock (_callbacksLock)
+            {
+                if (_callbacks is not null)
+                {
+                    return;
+                }
+
+                _callbacks = callbacks = _source.CancelAsync();
+            }
+
+            _ = callbacks.ContinueWith(
+                static (task, state) =>
+                {
+                    var signal = (LossSignal)state!;
+                    signal._logger.LogLeaseMonitorFaulted(task.Exception!, signal._resource, signal._leaseId);
+                },
+                this,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted,
+                TaskScheduler.Default
+            );
+        }
+
+        private Task? _ReadCallbacks()
+        {
+            lock (_callbacksLock)
+            {
+                return _callbacks;
+            }
         }
     }
 }

@@ -108,7 +108,7 @@ services.AddHeadlessMessaging(setup =>
 
 - **Default** `headless`, shared by every Headless feature; see [sql.md § Shared connection and schema](../sql.md#shared-connection-and-schema-for-storage-features).
 - **Validation.** The registered storage checks the value at startup against its dialect's identifier rules (63 characters on PostgreSQL, 128 on SQL Server). An invalid schema fails startup with `OptionsValidationException`.
-- **Configuration binding.** `setup.ConfigureStorage(builder.Configuration.GetSection("Headless:Messaging:Storage"))` binds it. Pass the section, not the root. Provider `Use...(IConfiguration)` overloads never bind the schema. Both `ConfigureStorage` overloads apply in call order, so the last wins.
+- **Configuration binding.** `setup.ConfigureStorage()` binds `Headless:Messaging:Storage` (`MessagingStorageOptions.SectionPath`), and `setup.ConfigureStorage(builder.Configuration.GetSection("Headless:Messaging:Storage"))` binds an explicit section. Pass the section, not the root. Provider `Use...(IConfiguration)` overloads never bind the schema. All `ConfigureStorage` overloads apply in call order, so the last wins. `Headless.Messaging` ships a generated `ConfigurationSchema.json` for `Headless:Messaging:Storage`; see [Configuration schemas and IDE completion](../utilities.md#configuration-schemas-and-ide-completion).
 - **EF storages** take no schema of their own; pair them with `ConfigureStorage` when the tables are not in `headless`.
 - **Upgrade before the new build starts.** A build that adds a schema step fails its host start, naming the step, until `resources provision` (or `deploy`) applies it. Run it before the new build starts. The correlation step adds `correlation_id` and `causation_id` columns, and an index on the correlation id, to the published and received tables. A row stored before the step has null columns, so the correlation id search and `IMonitoringApi.GetCorrelatedMessagesAsync` do not find it.
 - **Create the tables at deploy time** with `resources provision` (or `deploy`), or with the script from `SchemaRunner.ExportScript`. A host start only verifies them and fails when a step is missing. A development or test host calls `AddDeployStepsOnStartup()`. See [sql.md § Schema runner](../sql.md#schema-runner-apply-verify-and-deploy-time-scripts). A process that never starts the host (a console tool calling `IBootstrapper.BootstrapAsync`) applies the steps itself: `await provider.GetRequiredService<SchemaRunner>().ApplyAsync()`.
@@ -142,7 +142,7 @@ services.AddHeadlessMessaging(setup =>
 ```
 
 - **Name.** Letters, digits, `-`, and `_`, unique in the host ignoring case. The primary is always `primary` (`MessagingSetupBuilder.PrimaryOutboxName`), so `AddOutbox("primary")`, a duplicate, or another character throws `ArgumentException`. The name appears in logs, health checks, the host manifest, and dashboard ids. Choose it once and keep it.
-- **Registration.** `AddOutbox(name)` returns an `OutboxStorageBuilder` that accepts one storage: `UsePostgreSqlEntityFramework<TContext>()`, `UseSqlServerEntityFramework<TContext>()`, `UsePostgreSql(...)`, or `UseSqlServer(...)`, with the same overloads as the primary. `AddOutbox(name)` without a storage, or with two, throws during `AddHeadlessMessaging`.
+- **Registration.** `AddOutbox(name)` returns an `OutboxStorageBuilder` that accepts one storage: `UsePostgreSqlEntityFramework<TContext>()`, `UseSqlServerEntityFramework<TContext>()`, `UsePostgreSql(...)`, or `UseSqlServer(...)`, with the same overloads as the primary. Parameterless `UsePostgreSql()` and `UseSqlServer()` on the primary bind `Headless:Messaging:Storage:PostgreSql` (`PostgreSqlOptions.SectionPath`) and `Headless:Messaging:Storage:SqlServer` (`SqlServerOptions.SectionPath`) when `IConfiguration` is registered (falling back to the shared `AddPostgreSqlSql` / `AddSqlServerSql` connection when no connection string is configured); on `AddOutbox(name)`, they bind `Headless:Messaging:Storage:PostgreSql:{name}` and `Headless:Messaging:Storage:SqlServer:{name}` in isolation without inheriting default section settings. Both packages ship a generated `ConfigurationSchema.json` for `appsettings.json` completion. `AddOutbox(name)` without a storage, or with two, throws during `AddHeadlessMessaging`.
 - **Selection.** `unit.Outbox` writes to the primary when the unit's database is the primary's, otherwise to the outbox whose database matches. A unit that matches none is refused with the `Database` mismatch. `IBus` and `IQueue` always write to the primary.
 - **Startup validation.** The primary must be relational, because an in-memory primary joins every unit. Two outboxes, the primary included, on one database fail startup with `MessagingConfigurationException` naming both. Mixing providers is allowed.
 - **Schema.** Each additional outbox has only the published table, in the same schema, recorded as its own `MessagingOutbox` feature in that database's `headless_schema_history`. `resources provision` creates it; a database that is down fails that one resource and the run goes on. `SchemaRunner.ExportScript` emits one script per dialect and schema: run it against the primary and every outbox database of that dialect.
@@ -154,6 +154,8 @@ services.AddHeadlessMessaging(setup =>
 **Verify:** the host manifest's `messaging.outboxes` lists `primary` and each name (see [operations.md § Host manifest](operations.md#host-manifest)), and `messaging-storage-postgresql-outbox-{name}` or `messaging-storage-sqlserver-outbox-{name}` reports `Healthy`.
 
 ## Storage clock and leases
+
+In integration tests, the [PostgreSQL test clock](../testing.md#postgresql-test-clock) lets you advance scheduled delivery, `InitialDispatchGrace`, retry deadlines and row leases with the host's fake clock.
 
 On PostgreSQL and SQL Server the database clock decides due times and lease ownership. Retry pickup compares `NextRetryAt`, and the delayed claim compares each scheduled time, against the database clock, and the store stamps added times, retry due times, and lease expiry from it. A retry delay is added to the database clock in the statement that writes it, so application clock skew never moves a retry. A scheduled publish time is the instant you chose, compared against the database clock. Retention stays on the application clock. In-memory storage uses the registered `TimeProvider` for all of these.
 
@@ -174,7 +176,7 @@ Every published and received row carries a change marker (`changed_at` / `Change
 
 ## Failure text and fingerprint
 
-Every row stores the failure that last ended or delayed it: `exception_info` / `ExceptionInfo` (the exception text) and `failure_fingerprint` / `FailureFingerprint`, a versioned value that groups failures by cause. `MediumMessage.ExceptionInfo`, `MediumMessage.FailureFingerprint`, and the monitoring API return both.
+Every row stores the failure that last ended or delayed it: `exception_info` / `ExceptionInfo` (the exception text) and `failure_fingerprint` / `FailureFingerprint`, a versioned value that groups failures by cause. `MediumMessage.ExceptionInfo`, `MediumMessage.FailureFingerprint`, and the monitoring API return both. When `AddHeadlessRedaction()` registers a text redactor, `ExceptionInfo` is stored masked, the same way the exception is masked in logs ([logging.md](../logging.md#headlessloggingredaction)).
 
 The fingerprint comes from `Headless.FailureFingerprint.Compute`: the innermost exception type and the top three non-framework stack frames, never the message, so failures that differ only by an id group together. Failures caused by the delivery rather than the code store a fixed value from `MessagingFailureFingerprints`:
 
@@ -183,8 +185,31 @@ The fingerprint comes from `Headless.FailureFingerprint.Compute`: the innermost 
 | `v1:expired` | A publish or consume whose `DeliverWithin` deadline, or a request's deadline, passed before it ran |
 | `v1:deserialization` | A received payload that could not be deserialized |
 | `v1:poison` | A message rejected on arrival (no subscriber, contract version mismatch, receive-middleware reject), or a stored row a retry cannot deserialize |
+| `v1:claim-check-missing` | A [claimed](claim-check.md#consume-behavior) body that is gone, or does not match its reference |
 
 Group by the fingerprint plus a hash of the consumer identity, never by the raw identity or text: SQL Server ignores trailing spaces when it compares strings.
+
+## Personal data
+
+Messaging stores each message as you publish it, so a body that carries a name, an email, or an address puts that personal data in the database. Messaging does not encrypt or mask it. Your app decides how the stored copy is protected.
+
+| Where (PostgreSQL / SQL Server) | Holds | Kept until |
+| --- | --- | --- |
+| `content` / `Content` in the published and received tables | The whole serialized envelope: headers and body | `SucceedMessageExpiredAfter` (1 day) after success, `FailedMessageExpiredAfter` (15 days) after a terminal failure, and `InboxRetention` (30 days) for a terminal inbox generation |
+| `exception_info` / `ExceptionInfo` in the same tables | The failure text, which can quote a value from the body | The row's own retention |
+| The broker | Its own copy of each message | The broker's retention and acknowledgement rules, which Messaging does not control |
+
+Protect the stored copy in this order:
+
+1. **Keep personal data out of the payload.** Publish an id and let the consumer read the details it needs, so the stored envelope holds no personal fields. This also covers the broker copy, which nothing else on this list reaches.
+2. **Encrypt the database at rest.** Use Transparent Data Encryption on SQL Server, and the managed service's storage encryption or an encrypted volume on PostgreSQL. This protects disks and backups, not a user who can query the tables.
+3. **Shorten retention** to the shortest window your operators need: `SucceedMessageExpiredAfter` and `FailedMessageExpiredAfter` in [Host options](../messaging.md#host-options), and `InboxRetention` in [Host controls](consumers.md#host-controls). A shorter inbox retention also shortens duplicate suppression.
+4. **Mask failure text.** Call `AddHeadlessRedaction()` so `ExceptionInfo` is stored masked; see [Failure text and fingerprint](#failure-text-and-fingerprint). Without a redactor the text is stored as thrown, and the dashboard shows it to every user who may view the module.
+5. **Limit who reads payloads in the dashboard.** Set `MessagingDashboardOptions.PayloadPolicy` to a host policy narrower than the view policy. A user who passes only the view policy sees each message without its headers and body and cannot search content; see [Payload permission](dashboard.md#payload-permission).
+
+Messaging has no erasure by data subject. To remove a person's data before retention ends, purge or delete the rows that hold it with the dashboard's commands or the [operator APIs](operations.md#operator-apis). Both remove only terminal rows, so a row still waiting for a send or a retry keeps its copy until it ends.
+
+**Verify:** query the published table for a recent row and confirm its `content` holds no personal field; sign in to the dashboard as a user who passes the view policy but not `PayloadPolicy` and confirm a message's Headers and Body tabs read `Needs payload permission`.
 
 ---
 

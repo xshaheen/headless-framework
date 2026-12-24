@@ -277,12 +277,10 @@ internal abstract class DatabaseConnection : IAsyncDisposable
     public abstract bool IsCommandCancellationException(Exception exception);
 
     /// <summary>
-    /// Executes a server-side sleep of <paramref name="sleepTime"/> using the provider's sleep mechanism (for example
-    /// <c>pg_sleep</c>). The monitor uses this as a long-running, cancellable probe of the connection's liveness.
+    /// Waits up to <paramref name="timeout"/> while watching the open, idle connection for its death, which surfaces
+    /// through <see cref="DbConnection.StateChange"/>. The wait must not occupy the session with a command:
+    /// <paramref name="cancellationToken"/> has to end it at once, without a server round trip, and leave the connection
+    /// usable, because every acquire and release on the connection interrupts it.
     /// </summary>
-    public abstract Task SleepAsync(
-        TimeSpan sleepTime,
-        Func<DatabaseCommand, CancellationToken, ValueTask<int>> executor,
-        CancellationToken cancellationToken
-    );
+    public abstract Task WaitWhileIdleAsync(TimeSpan timeout, CancellationToken cancellationToken);
 }

@@ -3,7 +3,7 @@
 using System.Text.Json.Nodes;
 using Headless.Api;
 using Headless.Http;
-using Headless.MultiTenancy.Resources;
+using Headless.MultiTenancy;
 using Microsoft.AspNetCore.Mvc.ApiExplorer;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.Extensions.DependencyInjection;
@@ -74,7 +74,7 @@ internal sealed class TenantResolutionTransformer : IOpenApiOperationTransformer
             operation,
             new HttpContractMetadata
             {
-                RequestHeaders = _GetRequestHeaders(resolution, description, context.ApplicationServices),
+                RequestHeaders = _GetRequestHeaders(resolution, description, operation),
                 ResponseHeaders =
                 [
                     .. rejections.Select(rejection => new HttpResponseHeaderDescription(
@@ -90,7 +90,7 @@ internal sealed class TenantResolutionTransformer : IOpenApiOperationTransformer
     private static List<HttpRequestHeaderDescription> _GetRequestHeaders(
         TenantCatalogResolutionDescription resolution,
         ApiDescription description,
-        IServiceProvider services
+        OpenApiOperation operation
     )
     {
         var names = resolution.HeaderNames;
@@ -104,7 +104,7 @@ internal sealed class TenantResolutionTransformer : IOpenApiOperationTransformer
         var required =
             names.Count == 1
             && !resolution.HasNonHeaderSource
-            && EndpointAuthorization.RequiresTenant(description, services);
+            && EndpointAuthorization.RequiresTenant(description, operation);
 
         var text =
             names.Count == 1
@@ -132,7 +132,7 @@ internal sealed class TenantResolutionTransformer : IOpenApiOperationTransformer
                             "tenantIdentifierInvalid",
                             "Tenant identifier invalid",
                             _IdentifierInvalid,
-                            TenancyErrorCodes.IdentifierInvalid,
+                            TenancyErrors.Codes.TenantIdentifierInvalid,
                             _IdentifierInvalid
                         ),
                     ]
@@ -155,7 +155,7 @@ internal sealed class TenantResolutionTransformer : IOpenApiOperationTransformer
                                 "tenantResolutionFailed",
                                 "Tenant not resolved",
                                 Detail: null,
-                                TenancyErrorCodes.ResolutionFailed,
+                                TenancyErrors.Codes.TenantResolutionFailed,
                                 _ResolutionFailed
                             ),
                         ]
@@ -178,7 +178,7 @@ internal sealed class TenantResolutionTransformer : IOpenApiOperationTransformer
                             "tenantUnknown",
                             "Tenant unknown",
                             Detail: null,
-                            TenancyErrorCodes.Unknown,
+                            TenancyErrors.Codes.TenantUnknown,
                             _Unknown
                         ),
                     ]
@@ -197,14 +197,14 @@ internal sealed class TenantResolutionTransformer : IOpenApiOperationTransformer
                             "tenantDisabled",
                             "Tenant disabled",
                             Detail: null,
-                            TenancyErrorCodes.Disabled,
+                            TenancyErrors.Codes.TenantDisabled,
                             _Disabled
                         ),
                         new RejectionExample(
                             "tenantIdentifierMismatch",
                             "Tenant identifier mismatch",
                             Detail: null,
-                            TenancyErrorCodes.IdentifierMismatch,
+                            TenancyErrors.Codes.TenantIdentifierMismatch,
                             _IdentifierMismatch
                         ),
                     ]

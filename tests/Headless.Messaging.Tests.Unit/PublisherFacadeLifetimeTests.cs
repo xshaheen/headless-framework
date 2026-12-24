@@ -80,7 +80,9 @@ public sealed class PublisherFacadeLifetimeTests : TestBase
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<Placed>("tests.facade-lifetime.placed"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<Placed>("tests.facade-lifetime.placed", MessageLanes.Both)
+        );
         services.AddHeadlessMessaging(setup =>
         {
             setup.UseInMemory();

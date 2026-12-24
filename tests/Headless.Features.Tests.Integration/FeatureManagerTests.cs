@@ -35,7 +35,7 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         // then
         await act.Should()
             .ThrowAsync<ConflictException>()
-            .WithMessage("Conflict: features:undefined: The feature 'NotDefined' is undefined.");
+            .WithMessage("Conflict: g:feature_not_defined: The feature 'NotDefined' is undefined.");
     }
 
     [Fact]
@@ -210,9 +210,7 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         );
 
         // then
-        (await featureManager.GetForEditionAsync("Feature1", editionId))
-            .Value.Should()
-            .Be("true");
+        (await featureManager.GetForEditionAsync("Feature1", editionId)).Value.Should().Be("true");
         var feature2 = await featureManager.GetForEditionAsync("Feature2", editionId);
         feature2.Value.Should().Be("false");
         feature2.Provider!.Name.Should().Be(DefaultValueFeatureValueProvider.ProviderName);
@@ -336,18 +334,14 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         await featureManager1.GrantToEditionAsync(host2Feature, editionId);
 
         // then: dynamic feature value should be available in both hosts
-        (await featureManager1.GetForEditionAsync(host2Feature, editionId))
-            .Value.Should()
-            .Be("true");
+        (await featureManager1.GetForEditionAsync(host2Feature, editionId)).Value.Should().Be("true");
         (await featureManager2.GetForEditionAsync(host2Feature, editionId)).Value.Should().Be("true");
 
         // when: change dynamic feature value in host2
         await featureManager2.RevokeFromEditionAsync(host2Feature, editionId);
 
         // then: dynamic feature value should be changed
-        (await featureManager1.GetForEditionAsync(host2Feature, editionId))
-            .Value.Should()
-            .Be("false");
+        (await featureManager1.GetForEditionAsync(host2Feature, editionId)).Value.Should().Be("false");
         (await featureManager2.GetForEditionAsync(host2Feature, editionId)).Value.Should().Be("false");
     }
 
@@ -430,7 +424,7 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         // then the read showed only what the edition stores (nothing yet), and only the first save landed
         read.Values.Should()
             .BeEquivalentTo([new FeatureValue("Feature1", Value: null), new FeatureValue("Feature2", Value: null)]);
-        var exception = (await act.Should().ThrowAsync<ConflictException>()).Which;
+        var exception = (await act.Should().ThrowExactlyAsync<VersionMismatchException>()).Which;
         exception
             .Errors.Should()
             .ContainSingle()

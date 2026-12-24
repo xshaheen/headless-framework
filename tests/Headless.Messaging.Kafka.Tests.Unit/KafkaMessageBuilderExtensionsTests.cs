@@ -12,7 +12,7 @@ public sealed class KafkaMessageBuilderExtensionsTests
     [Fact]
     public void should_store_partition_key_header_contribution()
     {
-        var builder = new MessageContractBuilder<TestMessage>("tests.kafka.message", "v1");
+        var builder = new MessageContractBuilder<TestMessage>("tests.kafka.message", MessageLanes.Queue, "v1");
 
         builder.OnQueue(queue => queue.UseKafka(kafka => kafka.PartitionBy(static message => message.TenantId)));
         var contribution = (

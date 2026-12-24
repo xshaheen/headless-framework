@@ -95,6 +95,30 @@ public static class Headers
     public const string TenantId = "headless-tenant-id";
 
     /// <summary>
+    /// Formatting culture tag (<see cref="System.Globalization.CultureInfo.CurrentCulture"/>) carried with the message,
+    /// populated from <see cref="MessageOptions.Culture"/> or captured from the ambient culture at publish time, and
+    /// restored around consumers and exposed on <c>ConsumeContext.Culture</c>.
+    /// </summary>
+    /// <remarks>
+    /// This header is framework-owned and cannot be set through raw custom headers; use
+    /// <see cref="MessageOptions.Culture"/> or <c>WithCulture(...)</c>.
+    /// <para>Value: "headless-culture".</para>
+    /// </remarks>
+    public const string Culture = "headless-culture";
+
+    /// <summary>
+    /// UI culture tag (<see cref="System.Globalization.CultureInfo.CurrentUICulture"/>) carried with the message,
+    /// populated from <see cref="MessageOptions.UICulture"/> or captured from the ambient UI culture at publish time,
+    /// and restored around consumers and exposed on <c>ConsumeContext.UICulture</c>.
+    /// </summary>
+    /// <remarks>
+    /// This header is framework-owned and cannot be set through raw custom headers; use
+    /// <see cref="MessageOptions.UICulture"/> or <c>WithCulture(...)</c>.
+    /// <para>Value: "headless-ui-culture".</para>
+    /// </remarks>
+    public const string UICulture = "headless-ui-culture";
+
+    /// <summary>
     /// The native address the delivery arrived on, such as the NATS subject or the Kafka topic. The consumer client
     /// sets it on receipt and overwrites any value that came over the wire, so a producer cannot choose it.
     /// </summary>
@@ -217,6 +241,15 @@ public static class Headers
     /// Value: "headless-reply-status"
     /// </summary>
     public const string ReplyStatus = "headless-reply-status";
+
+    /// <summary>
+    /// The claim-check reference of a message whose body was moved to blob storage because it exceeded its contract's
+    /// threshold: the body's location, byte length, and SHA-256. A message carrying it has a placeholder body, and the
+    /// consumer reads the real body from the location before deserializing it. This header is framework-owned: a
+    /// publisher cannot set it and receive middleware cannot change or remove it.
+    /// Value: "headless-claim-check"
+    /// </summary>
+    public const string ClaimCheck = "headless-claim-check";
 
     private const string _FrameworkPrefix = "headless-";
 

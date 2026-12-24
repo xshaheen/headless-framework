@@ -158,8 +158,10 @@ public static class SqlServerDistributedLock
                 // Mirror the session provider's encoding (KeyPrefix + resource) so both APIs derive an identical
                 // @Resource and therefore mutually exclude on the same logical resource name.
                 SqlServerResourceName.Encode(keyPrefix + resource),
+                isShared: false,
                 acquireTimeout ?? _DefaultAcquireTimeout,
                 commandTimeout: commandTimeout ?? _DefaultCommandTimeout,
+                logicalResource: resource,
                 cancellationToken
             )
             .ConfigureAwait(false);

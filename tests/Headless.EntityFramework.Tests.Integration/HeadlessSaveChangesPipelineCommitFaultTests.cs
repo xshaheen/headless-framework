@@ -1,13 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Data.Common;
 using Headless.Domain;
 using Headless.EntityFramework;
+using Headless.EntityFramework.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
@@ -76,7 +75,13 @@ public sealed class HeadlessSaveChangesPipelineCommitFaultTests : TestBase
         await connection.OpenAsync(AbortToken);
 
         var evidence = new CommitFaultEvidence();
-        var interceptor = new CommitFaultInterceptor(commitFault);
+        var interceptor = new DbTransactionFailureInterceptor(
+            commitFault,
+            DbTransactionOperation.Commit,
+            DbFaultPoint.BeforeExecution,
+            maxFailures: int.MaxValue,
+            armed: false
+        );
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(evidence);
@@ -94,7 +99,7 @@ public sealed class HeadlessSaveChangesPipelineCommitFaultTests : TestBase
             .ServiceProvider.GetRequiredService<CommitFaultDbContext>()
             .GetService<IRelationalDatabaseCreator>()
             .CreateTablesAsync(AbortToken);
-        interceptor.Armed = true;
+        interceptor.Arm();
 
         return (provider, connection);
     }
@@ -121,31 +126,6 @@ public sealed class HeadlessSaveChangesPipelineCommitFaultTests : TestBase
     private sealed class CommitFaultEvidence
     {
         public List<UnitOfWorkFailureReason> FailureReasons { get; } = [];
-    }
-
-    /// <summary>Faults every commit once armed, before it reaches the database.</summary>
-    private sealed class CommitFaultInterceptor(Func<Exception> commitFault) : DbTransactionInterceptor
-    {
-        public bool Armed { get; set; }
-
-        public override InterceptionResult TransactionCommitting(
-            DbTransaction transaction,
-            TransactionEventData eventData,
-            InterceptionResult result
-        )
-        {
-            return Armed ? throw commitFault() : result;
-        }
-
-        public override ValueTask<InterceptionResult> TransactionCommittingAsync(
-            DbTransaction transaction,
-            TransactionEventData eventData,
-            InterceptionResult result,
-            CancellationToken cancellationToken = default
-        )
-        {
-            return Armed ? throw commitFault() : ValueTask.FromResult(result);
-        }
     }
 
     private sealed class RowSavedHandler(CommitFaultDbContext db, CommitFaultEvidence evidence)

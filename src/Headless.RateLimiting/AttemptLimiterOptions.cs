@@ -1,13 +1,22 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.RateLimiting;
 
 /// <summary>Options for <see cref="IAttemptLimiter"/>.</summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class AttemptLimiterOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for attempt limiter options (<c>Headless:RateLimiting</c>).
+    /// <c>AddAttemptLimiter</c> binds this section; <c>AddKeyedAttemptLimiter</c> binds
+    /// <c>Headless:RateLimiting:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:RateLimiting";
+
     /// <summary>The smallest accepted <see cref="SubjectKey"/>, in bytes, matching the HMAC-SHA256 output size.</summary>
     public const int MinSubjectKeyBytes = 32;
 
@@ -27,7 +36,9 @@ public sealed class AttemptLimiterOptions
     /// <summary>
     /// The named cache instance (<c>setup.AddNamed(name, ...)</c>) that holds the counters, or <see langword="null"/>
     /// for the default <c>ICache</c>. Use a store that does not evict and survives restarts: a lost counter reopens
-    /// its budget. The host refuses to start when no cache is registered under this name.
+    /// its budget. The host refuses to start when no cache is registered under this name, or when the selected cache
+    /// is neither an <c>IRemoteCache</c> nor an <c>IInMemoryCache</c> (a hybrid). On a hybrid host whose remote tier is
+    /// a named instance, set this to that instance.
     /// </summary>
     public string? CacheName { get; set; }
 
@@ -38,8 +49,9 @@ public sealed class AttemptLimiterOptions
     /// </summary>
     /// <remarks>
     /// Read the quota for <see cref="IAttemptLimiter.AcquireAsync"/> from here too, so the declared value and the
-    /// enforced value cannot drift. A configuration section binds each entry's <c>Limit</c> and <c>Window</c>. A purpose
-    /// containing <c>:</c> cannot be a configuration key, so declare it in code.
+    /// enforced value cannot drift. A configuration section binds each entry's <c>Limit</c>, <c>Window</c> and optional
+    /// <c>Lockout</c>. Declare purposes containing <c>:</c> in code. Options bind once, so register an
+    /// <see cref="IAttemptPurposeCatalog"/> for quotas that change at runtime.
     /// </remarks>
     public IDictionary<string, AttemptQuota> Purposes { get; } =
         new Dictionary<string, AttemptQuota>(StringComparer.Ordinal);

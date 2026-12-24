@@ -37,8 +37,7 @@ internal static class RedisMessage
     /// <exception cref="JsonException">The payload is not a reply payload.</exception>
     public static TransportMessage CreateReply(ReadOnlySpan<byte> payload)
     {
-        var decoded =
-            JsonSerializer.Deserialize<RedisReplyPayload>(payload, _JsonOptions)
+        var decoded = JsonSerializer.Deserialize<RedisReplyPayload>(payload, _JsonOptions)
             ?? throw new JsonException("The Redis reply payload is null.");
 
         if (decoded.Headers is null)
@@ -103,11 +102,10 @@ internal static class RedisMessage
             try
             {
                 // Parsed from the UTF-8 bytes Redis returned, not a decoded string: this runs once per consumed entry.
-                headers =
-                    JsonSerializer.Deserialize<Dictionary<string, string?>>(
-                        ((ReadOnlyMemory<byte>)headersRaw).Span,
-                        _JsonOptions
-                    ) ?? throw new JsonException("The Redis headers field is JSON null.");
+                headers = JsonSerializer.Deserialize<Dictionary<string, string?>>(
+                    ((ReadOnlyMemory<byte>)headersRaw).Span,
+                    _JsonOptions
+                ) ?? throw new JsonException("The Redis headers field is JSON null.");
             }
             catch (Exception ex)
             {

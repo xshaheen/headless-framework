@@ -28,9 +28,7 @@ public sealed class KeyEncryptionKeyMigrationTests : TestBase
         using (var migrating = new EncryptionTestHost(_store, keyEncryptionKeys: _ServiceWithPreviousLocal))
         {
             // Old keys still unwrap through the previous provider; new keys go to the active one.
-            (await migrating.Encryptor.DecryptStringAsync(before, context, AbortToken))
-                .Should()
-                .Be(_NationalId);
+            (await migrating.Encryptor.DecryptStringAsync(before, context, AbortToken)).Should().Be(_NationalId);
             await migrating.Manager.EnsureAsync("charity-c", AbortToken);
             _store
                 .Snapshot()
@@ -44,10 +42,8 @@ public sealed class KeyEncryptionKeyMigrationTests : TestBase
 
         _store.Snapshot().Should().OnlyContain(k => k.KekProvider == TestKeyEncryptionKeyProvider.ProviderName);
 
-        using var after = new EncryptionTestHost(
-            _store,
-            keyEncryptionKeys: static setup =>
-                setup.RegisterKeyEncryptionKeyProvider(TestKeyEncryptionKeyProvider.AsExtension())
+        using var after = new EncryptionTestHost(_store, keyEncryptionKeys: static setup =>
+            setup.RegisterKeyEncryptionKeyProvider(TestKeyEncryptionKeyProvider.AsExtension())
         );
         (await after.Encryptor.DecryptStringAsync(before, context, AbortToken)).Should().Be(_NationalId);
     }
@@ -63,10 +59,8 @@ public sealed class KeyEncryptionKeyMigrationTests : TestBase
             before = await local.Encryptor.EncryptAsync(_NationalId, context, AbortToken);
         }
 
-        using var service = new EncryptionTestHost(
-            _store,
-            keyEncryptionKeys: static setup =>
-                setup.RegisterKeyEncryptionKeyProvider(TestKeyEncryptionKeyProvider.AsExtension())
+        using var service = new EncryptionTestHost(_store, keyEncryptionKeys: static setup =>
+            setup.RegisterKeyEncryptionKeyProvider(TestKeyEncryptionKeyProvider.AsExtension())
         );
         var act = () => service.Encryptor.DecryptAsync(before, context, AbortToken).AsTask();
 
@@ -78,12 +72,10 @@ public sealed class KeyEncryptionKeyMigrationTests : TestBase
     [Fact]
     public void should_refuse_a_previous_provider_named_like_the_active_one()
     {
-        using var host = new EncryptionTestHost(
-            _store,
-            keyEncryptionKeys: static setup =>
-                setup
-                    .UseLocalKey(EncryptionTestHost.UseKeyOne)
-                    .KeepPreviousKeyEncryptionKey(previous => previous.UseLocalKey(EncryptionTestHost.UseKeyOne))
+        using var host = new EncryptionTestHost(_store, keyEncryptionKeys: static setup =>
+            setup
+                .UseLocalKey(EncryptionTestHost.UseKeyOne)
+                .KeepPreviousKeyEncryptionKey(previous => previous.UseLocalKey(EncryptionTestHost.UseKeyOne))
         );
 
         var act = () => host.Services.GetRequiredService<IFieldEncryptor>();

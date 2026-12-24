@@ -553,7 +553,7 @@ internal sealed class TusS3PartWriter : IAsyncDisposable
             AutoCloseStream = false,
         };
 
-        TusS3RequestPresets.Apply(request, _services.Options.Provider);
+        TusS3RequestPresets.Apply(request, _services.Options.Provider, _services.S3.Config?.ServiceURL);
 
         await _services.S3.PutObjectAsync(request, StorageToken).ConfigureAwait(false);
 

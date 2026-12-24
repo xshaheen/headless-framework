@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
 using System.Text;
+using System.Text.Json.Serialization;
 using System.Threading.Channels;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
@@ -16,6 +17,28 @@ public sealed record PriceQuoteRequest(string Sku);
 public sealed record PriceQuote(decimal Price);
 
 /// <summary>
+/// A polymorphic response contract: the responder declares the abstract base, and each outcome is a subtype the
+/// serializer tells apart by its <c>$type</c> discriminator.
+/// </summary>
+[JsonDerivedType(typeof(PriceFound), "found")]
+[JsonDerivedType(typeof(PriceNotFound), "not-found")]
+public abstract record PriceLookup;
+
+public sealed record PriceFound(decimal Price) : PriceLookup;
+
+public sealed record PriceNotFound(string Sku) : PriceLookup;
+
+/// <summary>A subtype the base's <c>[JsonDerivedType]</c> list leaves out, so no reader of the base could name it.</summary>
+public sealed record PriceUnlisted(string Reason) : PriceLookup;
+
+/// <summary>The contract a request/reply test host declares for <see cref="PriceLookup"/>.</summary>
+internal static class PriceLookupContract
+{
+    public const string Name = "tests.price-lookup";
+    public const string Version = "1";
+}
+
+/// <summary>
 /// The contract every request/reply test host declares for <see cref="PriceQuote"/>, so a reply's contract headers are
 /// compared against known literals rather than against whatever the registry resolves.
 /// </summary>
@@ -26,9 +49,8 @@ internal static class PriceQuoteContract
 }
 
 /// <summary>
-/// The request/reply tests share process-wide meters, so they run one class at a time to keep each class's measurements
-/// its own. Every class that sends a request or a reply belongs here, the conformance suites included: one running
-/// beside <c>RequestClientTests</c> adds its outcomes to that class's counts.
+/// Tests that emit caller-side request/reply measurements share this collection because the caller's listeners
+/// capture process-wide outcomes. Responder-only tests can capture their drops in the test's execution context.
 /// </summary>
 [CollectionDefinition(Name)]
 public sealed class RequestReplyCollection
@@ -187,9 +209,6 @@ internal sealed class RequestReplyMeasurements : IDisposable
     /// <summary>The caller-side drop reasons: every dropped reply except one refused for its reply address.</summary>
     public ConcurrentQueue<string> Drops { get; } = new();
 
-    /// <summary>The replies a responder refused to send because the request named an invalid reply address.</summary>
-    public ConcurrentQueue<string> InvalidAddressDrops { get; } = new();
-
     public IEnumerable<string?> OutcomeValues =>
         Outcomes.Select(static tags =>
             tags.Single(static tag =>
@@ -228,11 +247,7 @@ internal sealed class RequestReplyMeasurements : IDisposable
                     ).Value!;
 
                 // A refused reply address is the responder's drop, never the caller's, so it is kept apart.
-                if (string.Equals(reason, "invalid_reply_address", StringComparison.Ordinal))
-                {
-                    InvalidAddressDrops.Enqueue(reason);
-                }
-                else
+                if (!string.Equals(reason, MessagingMetrics.DropReasonInvalidReplyAddress, StringComparison.Ordinal))
                 {
                     Drops.Enqueue(reason);
                     _drops.Writer.TryWrite(reason);

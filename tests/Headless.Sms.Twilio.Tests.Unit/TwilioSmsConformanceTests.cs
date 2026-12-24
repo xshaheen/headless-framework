@@ -45,46 +45,16 @@ public sealed class TwilioSmsConformanceTests : SmsSenderConformanceTests
             {
                 Sid = "AC0000000000000000000000000000000",
                 AuthToken = "token",
-                PhoneNumber = "+15551234567",
+                From = "+15551234567",
             }
         );
 
-        return new TwilioSmsSender(client, options, optionsName: null, NullLogger<TwilioSmsSender>.Instance);
-    }
-
-    [Fact]
-    public override Task should_reject_a_null_request()
-    {
-        return base.should_reject_a_null_request();
-    }
-
-    [Fact]
-    public override Task should_reject_a_null_destination()
-    {
-        return base.should_reject_a_null_destination();
-    }
-
-    [Fact]
-    public override Task should_reject_a_request_with_an_empty_body()
-    {
-        return base.should_reject_a_request_with_an_empty_body();
-    }
-
-    [Fact]
-    public override Task should_succeed_for_a_single_destination()
-    {
-        return base.should_succeed_for_a_single_destination();
-    }
-
-    [Fact]
-    public override Task should_report_a_transient_failure_on_a_transport_fault()
-    {
-        return base.should_report_a_transient_failure_on_a_transport_fault();
-    }
-
-    [Fact]
-    public override Task should_propagate_cancellation()
-    {
-        return base.should_propagate_cancellation();
+        return new TwilioSmsSender(
+            client,
+            new TwilioResponseStatusCapture(),
+            options,
+            optionsName: null,
+            NullLogger<TwilioSmsSender>.Instance
+        );
     }
 }

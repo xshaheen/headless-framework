@@ -10,6 +10,7 @@ namespace Tests;
 public abstract partial class DataStorageTestsBase
 {
     [Guarantee("MSG-DASH-03")]
+    [Fact]
     public virtual async Task should_requeue_only_a_published_row_that_failed_for_good_with_a_fresh_retry_budget()
     {
         // given: a row that failed for good, a row that succeeded, and a row still waiting for a retry
@@ -79,9 +80,7 @@ public abstract partial class DataStorageTestsBase
         claimed.Select(message => message.StorageId).Should().Equal(failed.StorageId);
 
         // and: requeuing it again while it waits for its pickup changes nothing
-        (await storage.RequeuePublishedMessagesAsync([failed.StorageId], AbortToken))
-            .Should()
-            .BeEmpty();
+        (await storage.RequeuePublishedMessagesAsync([failed.StorageId], AbortToken)).Should().BeEmpty();
     }
 
     private static async Task<MediumMessage> _StorePublishedAsync(IDataStorage storage, string name)

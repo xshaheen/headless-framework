@@ -78,9 +78,7 @@ public sealed class LockFencingTokenTests : TestBase
         var later = new LockFencingToken(34);
 
         // then
-        (earlier < later)
-            .Should()
-            .BeTrue();
+        (earlier < later).Should().BeTrue();
         (later > earlier).Should().BeTrue();
         (earlier <= new LockFencingToken(33)).Should().BeTrue();
         (later >= earlier).Should().BeTrue();
@@ -97,9 +95,7 @@ public sealed class LockFencingTokenTests : TestBase
         var same = new LockFencingToken(value);
 
         // then
-        (token == same)
-            .Should()
-            .BeTrue();
+        (token == same).Should().BeTrue();
         (token != same).Should().BeFalse();
         token.Equals((object)same).Should().BeTrue();
         token.GetHashCode().Should().Be(same.GetHashCode());

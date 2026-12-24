@@ -39,7 +39,7 @@ internal static class EntityFrameworkValueConverterSourceFilesGeneratorEmitter
 
         builder.AppendNamespace(data.ConvertersNamespace);
 
-        var converterName = _CreateConverterClassName(data.ClassName);
+        var converterName = _CreateConverterClassName(data.UnescapedClassName);
 
         builder.AppendSummary($"ValueConverter for <see cref = \"{data.ClassName}\"/>");
         builder.AppendClass(
@@ -49,11 +49,13 @@ internal static class EntityFrameworkValueConverterSourceFilesGeneratorEmitter
             $"{TypeNames.ValueConverter}<{data.ClassName}, {data.PrimitiveTypeFriendlyName}>"
         );
 
-        builder.AppendLine($"public {converterName}() : base(v => v, v => v)" + " { }");
+        var conversions = $"v => ({data.PrimitiveTypeFriendlyName})v, v => ({data.ClassName})v";
+
+        builder.AppendLine($"public {converterName}() : base({conversions})" + " { }");
         builder.NewLine();
 
         builder.AppendLine(
-            $"public {converterName}({TypeNames.ConverterMappingHints}? mappingHints = null) : base(v => v, v => v, mappingHints) {{ }}"
+            $"public {converterName}({TypeNames.ConverterMappingHints}? mappingHints = null) : base({conversions}, mappingHints) {{ }}"
         );
 
         builder.CloseBracket();
@@ -108,7 +110,7 @@ internal static class EntityFrameworkValueConverterSourceFilesGeneratorEmitter
         foreach (var data in types)
         {
             builder.AppendLine(
-                $"configurationBuilder.Properties<global::{data.FullyQualifiedName}>().HaveConversion<global::{data.ConvertersNamespace}.{_CreateConverterClassName(data.ClassName)}>();"
+                $"configurationBuilder.Properties<global::{data.FullyQualifiedName}>().HaveConversion<global::{data.ConvertersNamespace}.{_CreateConverterClassName(data.UnescapedClassName)}>();"
             );
         }
 

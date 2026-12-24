@@ -2,6 +2,7 @@
 
 using System.Linq.Expressions;
 using Headless.Fencing;
+using Headless.Jobs.Internal;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Query;
 
@@ -38,6 +39,8 @@ internal static class MappingExtensions
             ContractVersion = e.ContractVersion,
             CorrelationId = e.CorrelationId,
             CausationId = e.CausationId,
+            Culture = e.Culture,
+            UICulture = e.UICulture,
             TimeZoneId = e.TimeZoneId,
             IsPaused = e.IsPaused,
             ScheduleRevision = e.ScheduleRevision,
@@ -66,12 +69,39 @@ internal static class MappingExtensions
             Retries = e.Retries,
             RetryCount = e.RetryCount,
             TenantId = e.TenantId,
+            Culture = e.Culture,
+            UICulture = e.UICulture,
             RetryIntervals = e.RetryIntervals,
             CreatedAt = e.CreatedAt,
             UpdatedAt = e.UpdatedAt,
             ParentId = e.ParentId,
+            WorkflowId = e.WorkflowId,
             ExecutionTime = e.ExecutionTime,
             RunCondition = e.RunCondition,
+            JoinId = e.JoinId,
+            JoinPolicy = e.JoinPolicy,
+            StepName = e.StepName,
+            ResultName = e.ResultName,
+            ResultVersion = e.ResultVersion,
+            DecisionPath = e.DecisionPath,
+            DeclaredDecisionPaths = e.DeclaredDecisionPaths,
+            SelectedDecisionPath = e.SelectedDecisionPath,
+            SignalName = e.SignalName,
+            SignalVersion = e.SignalVersion,
+            SignalOccurrence = e.SignalOccurrence,
+            WaitTimeoutTicks = e.WaitTimeoutTicks,
+            WaitArmedAt = e.WaitArmedAt,
+            AuthoredExecutionTime = e.AuthoredExecutionTime,
+            HasDirectWaitChild = e.HasDirectWaitChild,
+            HasStaticCompensation = e.HasStaticCompensation,
+            CompensationForStepId = e.CompensationForStepId,
+            CompensationOrdinal = e.CompensationOrdinal,
+            CompensationRound = e.CompensationRound,
+            CompensationAttemptTimeoutTicks = e.CompensationAttemptTimeoutTicks,
+            CancelRequestedAt = e.CancelRequestedAt,
+            EligibleAt = e.EligibleAt,
+            IncompatibleBackoffUntil = e.IncompatibleBackoffUntil,
+            AttemptStartedAt = e.AttemptStartedAt,
             OnNodeDeath = e.OnNodeDeath,
             // The run fences its settling writes on the generation its claim granted each node, so the lease must
             // survive the reload, children included.
@@ -100,7 +130,10 @@ internal static class MappingExtensions
         }
 
         var childrenByParent = new Dictionary<Guid, List<TimeJobEntity>>();
-        var frontier = roots.Select(x => x.Id).ToArray();
+        var frontier = roots
+            .Where(static x => !JobContract.IsWorkflowWaitFunction(x.Function))
+            .Select(static x => x.Id)
+            .ToArray();
 
         for (var depth = 1; frontier.Length != 0 && depth < maxChainDepth; depth++)
         {
@@ -111,6 +144,7 @@ internal static class MappingExtensions
                     x.ParentId != null
                     && ((IEnumerable<Guid>)parentIds).Contains(x.ParentId.Value)
                     && x.ExecutionTime == null
+                    && x.Function != JobContract.WorkflowWaitFunction
                 )
                 .Select(ForFlatTimeJob<TTimeJob>())
                 .ToArrayAsync(cancellationToken)
@@ -180,6 +214,8 @@ internal static class MappingExtensions
             CausationId = e.CausationId,
             TraceParent = e.TraceParent,
             TenantId = e.TenantId,
+            Culture = e.Culture,
+            UICulture = e.UICulture,
             Request = e.Request,
             RetryCount = e.RetryCount,
             // The recovery stamp rides every pickup/claim projection, so a coalesced run reclaimed after a
@@ -195,6 +231,8 @@ internal static class MappingExtensions
             {
                 Id = e.CronJob.Id,
                 Function = e.CronJob.Function,
+                Culture = e.CronJob.Culture,
+                UICulture = e.CronJob.UICulture,
                 CreatedAt = e.CronJob.CreatedAt,
                 UpdatedAt = e.CronJob.UpdatedAt,
                 RetryIntervals = e.CronJob.RetryIntervals,
@@ -222,6 +260,8 @@ internal static class MappingExtensions
             CausationId = e.CausationId,
             TraceParent = e.TraceParent,
             TenantId = e.TenantId,
+            Culture = e.Culture,
+            UICulture = e.UICulture,
             // No payload: the scheduler builds a dispatch context from this row, and the run reads its request itself.
             ExecutionTime = e.ExecutionTime,
             // Carry the stored death policy through the executor-pick projection (mirrors ForQueueCronJobOccurrence,
@@ -237,6 +277,8 @@ internal static class MappingExtensions
             {
                 Id = e.CronJob.Id,
                 Function = e.CronJob.Function,
+                Culture = e.CronJob.Culture,
+                UICulture = e.CronJob.UICulture,
                 CreatedAt = e.CronJob.CreatedAt,
                 UpdatedAt = e.CronJob.UpdatedAt,
                 Expression = e.CronJob.Expression,
@@ -312,6 +354,52 @@ internal static class MappingExtensions
             );
     }
 
+    /// <summary>
+    /// Revokes ownership and clears the lease holder and expiry during a forward workflow retry without rewinding
+    /// <see cref="RowLeaseSnapshot.Generation"/>, so late writes from prior attempts are still fenced out.
+    /// </summary>
+    internal static UpdateSettersBuilder<TTimeJob> ResetLeaseForWorkflowRetry<TTimeJob>(
+        this UpdateSettersBuilder<TTimeJob> setters
+    )
+        where TTimeJob : TimeJobEntity<TTimeJob>
+    {
+        return setters
+            .SetProperty(x => x.Lease.State, x => x.Lease.Generation > 0 ? RowLeaseState.Revoked : RowLeaseState.Idle)
+            .SetProperty(x => x.Lease.Holder, (string?)null)
+            .SetProperty(x => x.Lease.ExpiresAt, (DateTimeOffset?)null)
+            .SetProperty(x => x.Lease.TakeoverCount, 0);
+    }
+
+    /// <summary>
+    /// Stamps the database clock's now as the execution time of an untimed chain descendant a reclaim hands back to
+    /// <c>Idle</c>. Such a row ran in-tree under its root's claim, so after the reclaim no claim selects it again. As a
+    /// timed descendant it waits behind the parent-terminal claim gate and is skipped by the timed-child reconcile
+    /// when its parent ends in the other terminal state. A root, a timed row, and a descendant whose run condition the
+    /// gate does not hold keep their execution time, because the gate would not stop them running before the parent.
+    /// </summary>
+    internal static UpdateSettersBuilder<TTimeJob> StampUntimedChainDescendant<TTimeJob>(
+        this UpdateSettersBuilder<TTimeJob> setters
+    )
+        where TTimeJob : TimeJobEntity<TTimeJob>
+    {
+        return setters.SetProperty(
+            x => x.ExecutionTime,
+            x =>
+                x.ExecutionTime == null
+                && x.ParentId != null
+                && (
+                    x.RunCondition == RunCondition.OnSuccess
+                    || x.RunCondition == RunCondition.OnFailure
+                    || x.RunCondition == RunCondition.OnCancelled
+                    || x.RunCondition == RunCondition.OnFailureOrCancelled
+                    || x.RunCondition == RunCondition.OnAnyCompletedStatus
+                    || x.RunCondition == RunCondition.OnDecision
+                )
+                    ? (DateTime?)DateTime.UtcNow
+                    : x.ExecutionTime
+        );
+    }
+
     /// <inheritdoc cref="EndLease{TTimeJob}(UpdateSettersBuilder{TTimeJob},RowLeaseState)"/>
     internal static UpdateSettersBuilder<CronJobOccurrenceEntity<TCronJob>> EndLease<TCronJob>(
         this UpdateSettersBuilder<CronJobOccurrenceEntity<TCronJob>> setters,
@@ -368,38 +456,97 @@ internal static class MappingExtensions
     /// Renders the columns <paramref name="functionContext"/> updates on a time job, for the lease transition that
     /// writes them. Releasing the lock is the transition's job, not an assignment.
     /// </summary>
-    internal static JobsRowSet TimeJobWrite<TTimeJob>(DbContext context, JobExecutionState functionContext)
+    internal static JobsRowSet TimeJobWrite<TTimeJob>(
+        DbContext context,
+        JobExecutionState functionContext,
+        DateTimeOffset? sqliteStoreNow = null
+    )
         where TTimeJob : TimeJobEntity<TTimeJob>
     {
         var set = JobsRowSet.For<TTimeJob>(context);
+        var boundSqliteNow =
+            sqliteStoreNow is { } now
+            && string.Equals(context.Database.ProviderName, JobsSqlDialects.Sqlite, StringComparison.Ordinal)
+                ? now
+                : (DateTimeOffset?)null;
 
         if (functionContext.PropertiesToUpdate.Contains(nameof(JobExecutionState.Status)))
         {
             set.Value(nameof(TimeJobEntity.Status), functionContext.Status);
 
+            if (functionContext.Status == JobStatus.InProgress)
+            {
+                set.DatabaseNow(nameof(TimeJobEntity.AttemptStartedAt));
+            }
+            else if (
+                ChainRunConditionRules.IsTerminal(functionContext.Status)
+                || functionContext.Status == JobStatus.Idle
+            )
+            {
+                set.Value(nameof(TimeJobEntity.AttemptStartedAt), value: null);
+            }
+
             if (functionContext.Status == JobStatus.Skipped)
             {
                 set.Value(nameof(TimeJobEntity.SkippedReason), functionContext.ExceptionDetails);
             }
+
+            if (
+                functionContext.PropertiesToUpdate.Contains(nameof(JobExecutionState.SelectedDecisionPath))
+                && functionContext.Status is JobStatus.Succeeded or JobStatus.DueDone
+            )
+            {
+                set.Value(nameof(TimeJobEntity.SelectedDecisionPath), functionContext.SelectedDecisionPath);
+            }
+        }
+        else if (functionContext.ResetAttemptStartedAt)
+        {
+            set.DatabaseNow(nameof(TimeJobEntity.AttemptStartedAt));
         }
 
-        _RenderCommon(set, functionContext);
+        _RenderCommon(set, functionContext, boundSqliteNow);
 
         // UpdatedAt comes from the database clock, not a bound app-clock value, so the column stays monotonic per row
-        // whichever node writes it.
-        set.DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
+        // whichever node writes it. On SQLite, stay on TimeProvider so all workflow timestamps share one clock domain.
+        if (boundSqliteNow is { } sqliteUpdatedAt)
+        {
+            set.Value(nameof(TimeJobEntity.UpdatedAt), sqliteUpdatedAt);
+        }
+        else
+        {
+            set.DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
+        }
 
         return set;
     }
 
     // The columns a time job and a cron occurrence share, under the same property names on both entities.
-    private static void _RenderCommon(JobsRowSet set, JobExecutionState functionContext)
+    private static void _RenderCommon(
+        JobsRowSet set,
+        JobExecutionState functionContext,
+        DateTimeOffset? boundSqliteNow = null
+    )
     {
         var propsToUpdate = functionContext.PropertiesToUpdate;
 
-        if (propsToUpdate.Contains(nameof(JobExecutionState.ExecutedAt)))
+        if (
+            propsToUpdate.Contains(nameof(JobExecutionState.ExecutedAt))
+            || (
+                propsToUpdate.Contains(nameof(JobExecutionState.Status))
+                && ChainRunConditionRules.IsTerminal(functionContext.Status)
+            )
+        )
         {
-            set.Value(nameof(TimeJobEntity.ExecutedAt), functionContext.ExecutedAt);
+            // Always stamp terminal completion with the store clock so worker clock skew cannot shift workflow
+            // wait deadlines (WaitArmedAt + WaitTimeoutTicks) or terminal timestamps.
+            if (boundSqliteNow is { } sqliteExecutedAt)
+            {
+                set.Value(nameof(TimeJobEntity.ExecutedAt), sqliteExecutedAt);
+            }
+            else
+            {
+                set.DatabaseNow(nameof(TimeJobEntity.ExecutedAt));
+            }
         }
 
         if (

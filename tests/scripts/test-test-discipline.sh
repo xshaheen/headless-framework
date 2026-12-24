@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Copyright (c) Mahmoud Shaheen. All rights reserved.
 # Exercises `scripts/test-discipline.py` in a scratch repository: a frozen file passes, a new real wait, wall-clock
-# read, per-test retry, or unreasoned skip fails naming the file and the fix, a reason comment opts a line out except
-# in the messaging fast tier, a fall fails until the baseline is rewritten, the rewrite never raises a line, and
-# a renamed file fails until the rewrite moves its line, and a line raised by hand fails.
+# read, per-test retry, unreasoned skip, local clock that overrides CreateTimer, or search for the repository root
+# fails naming the file and the fix,
+# a reason comment opts a line out except in the messaging fast tier, a fall fails until the baseline is rewritten,
+# the rewrite never raises a line, a renamed file fails until the rewrite moves its line, a line raised by hand
+# fails, and a rule the merge base's script lacks is seeded by the rewrite instead.
 set -euo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -141,6 +143,64 @@ expect "dashboard tests follow the same rules" 3 "view.test.tsx: 1 skip"
 grep -qF 'view.test.tsx: 1 real-wait' "$scratch/out" || fail "setTimeout as a sleep was not counted"
 rm -r "$repo/src"
 
+# A clock class counts once on its declaration line; another member's override, another base, and the shared clock
+# under src/ do not count.
+new Foo.Tests.Unit/ClockTests.cs <<'CS'
+public sealed class ClockTests
+{
+    private sealed class ArmedClock : FakeTimeProvider
+    {
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            return base.CreateTimer(callback, state, dueTime, period);
+        }
+    }
+
+    [UsedImplicitly]
+    internal sealed class LateClock(TimeSpan lag)
+        : Microsoft.Extensions.Time.Testing.FakeTimeProvider(Start)
+    {
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            base.CreateTimer(callback, state, dueTime + lag, period);
+    }
+
+    // create-timer: models a timer that never fires, which the shared clock cannot
+    private sealed class DeadClock : TimeProvider
+    {
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            new DeadTimer();
+    }
+
+    private sealed class FrozenClock : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => Start;
+    }
+
+    private sealed class Scheduler : TimerFactory
+    {
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            new DeadTimer();
+    }
+}
+CS
+mkdir -p "$repo/src/Headless.Testing"
+sed -n '3,10p' "$repo/tests/Foo.Tests.Unit/ClockTests.cs" >"$repo/src/Headless.Testing/TimerSignalingFakeTimeProvider.cs"
+expect "a local CreateTimer clock fails" 3 "ClockTests.cs: 2 create-timer (lines 3, 12)"
+grep -qF 'TimerSignalingFakeTimeProvider from Headless.Testing' "$scratch/out" || fail "the create-timer failure does not name the shared clock"
+! grep -qF 'src/Headless.Testing' "$scratch/out" || fail "the shared clock's own file was scanned"
+rm -r "$repo/src" "$repo/tests/Foo.Tests.Unit/ClockTests.cs"
+
+new Foo.Tests.Unit/RootTests.cs <<'CS'
+public sealed class RootTests
+{
+    // Walks up to headless-framework.slnx.
+    public bool finds() => File.Exists(Path.Combine(AppContext.BaseDirectory, "headless-framework.slnx"));
+}
+CS
+expect "a test that looks for the repository root fails" 3 "RootTests.cs: 1 repository-root (lines 4)"
+grep -qF 'link tests/RepositoryFiles.cs' "$scratch/out" || fail "the repository-root failure does not name the shared helper"
+rm "$repo/tests/Foo.Tests.Unit/RootTests.cs"
+
 # A removed wait fails until the baseline is rewritten, and the rewrite keeps the clock read it did not remove.
 rm "$repo/tests/Foo.Tests.Unit/NewTests.cs" "$repo/tests/Foo.Tests.Unit/IgnoredTests.cs"
 printf 'public sealed class OldTests { public void now() { var now = DateTime.UtcNow; } }\n' >"$repo/tests/Foo.Tests.Unit/OldTests.cs"
@@ -186,5 +246,57 @@ args=(check --base origin/main)
 expect "a hand-raised line fails the affected check" 3 "real-wait 1, was 0 on the merge base"
 args=(check)
 expect "a hand-raised line fails the full check" 3 "the baseline only falls"
+
+# The change that adds a rule freezes its findings: when the merge base's script lacks the rule, the rewrite records
+# the current count and the check does not read the new line as raised. Once merged, the rule ratchets as the others.
+git -C "$repo" checkout -q -- tests eng
+sed 's/, "create-timer", "repository-root")$/)/' "$repo_root/scripts/test-discipline.py" >"$repo/scripts/test-discipline.py"
+grep -qxF 'RULES = ("real-wait", "wall-clock", "test-timeout", "skip")' "$repo/scripts/test-discipline.py" || fail "could not drop the rules from the base script"
+git -C "$repo" add -A
+git -C "$repo" -c core.hooksPath=/dev/null commit -q -m "older rules"
+git -C "$repo" update-ref refs/remotes/origin/main HEAD
+cp "$repo_root/scripts/test-discipline.py" "$repo/scripts/"
+new Foo.Tests.Unit/ClockTests.cs <<'CS'
+public sealed class ClockTests
+{
+    private sealed class ArmedClock : FakeTimeProvider
+    {
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            base.CreateTimer(callback, state, dueTime, period);
+    }
+}
+CS
+args=(check)
+expect "a new rule's finding fails before the seed" 3 "ClockTests.cs: 1 create-timer (lines 3), and the file has no baseline line"
+args=(baseline)
+expect "the rewrite seeds the new rule" 0 "baseline holds 2 findings (was 1)"
+grep -qxF 'create-timer 1 tests/Foo.Tests.Unit/ClockTests.cs' "$repo/eng/test-discipline-baseline.txt" || fail "the rewrite did not seed the new rule"
+args=(check)
+expect "a seeded line is not a raise" 0 "hold the baseline"
+args=(check --base origin/main)
+expect "a seeded line is not a raise in the affected check" 0 "hold the baseline"
+git -C "$repo" add -A
+git -C "$repo" -c core.hooksPath=/dev/null commit -q -m "seed create-timer"
+git -C "$repo" update-ref refs/remotes/origin/main HEAD
+new Foo.Tests.Unit/ClockTests.cs <<'CS'
+public sealed class ClockTests
+{
+    private sealed class ArmedClock : FakeTimeProvider
+    {
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            base.CreateTimer(callback, state, dueTime, period);
+    }
+
+    private sealed class OtherClock : TimeProvider
+    {
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            new DeadTimer();
+    }
+}
+CS
+args=(baseline)
+expect "after the merge the rewrite no longer seeds" 0 "1 findings above the baseline stay failing"
+args=(check)
+expect "a second clock fails after the merge" 3 "ClockTests.cs: 2 create-timer (lines 3, 9), above its baseline of 1"
 
 echo "test-test-discipline: all cases passed"

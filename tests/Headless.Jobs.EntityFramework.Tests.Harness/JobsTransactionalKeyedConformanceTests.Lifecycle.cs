@@ -14,6 +14,10 @@ namespace Tests;
 
 public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
 {
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
     public virtual Task preflight_rejects_owned_or_different_configured_connections_without_touching_caller(
         bool onConfiguring,
         bool owned
@@ -30,42 +34,25 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
                         "jobs_different_database";
                     different.ConnectionString = parsed.ConnectionString;
                     var configured = owned ? connection : different;
-                    OverrideJobsDbContext.ConnectionOverride = onConfiguring ? configured : null;
-                    OverrideJobsDbContext.OwnsConnection = owned;
-                    try
-                    {
-                        using (
-                            var incompatible = fixture.BuildCoordinatedEnqueueHost<OverrideJobsDbContext>(
-                                "preflight-reject",
-                                options =>
-                                {
-                                    if (!onConfiguring)
-                                    {
-                                        var relational = RelationalOptionsExtension
-                                            .Extract(options.Options)
-                                            .WithConnection(configured, owned);
-                                        ((IDbContextOptionsBuilderInfrastructure)options).AddOrUpdateExtension(
-                                            relational
-                                        );
-                                    }
-                                }
-                            )
-                        )
+                    await _RunWithOverrideHostAsync(
+                        "preflight-reject",
+                        onConfiguring ? configured : null,
+                        owned,
+                        options =>
                         {
-                            // "incompatible" is an ENTIRELY SEPARATE DI container: enlist the outer caller's
-                            // connection/transaction in observed mode through ITS factory and write through that
-                            // unit's receiver, so the preflight check inside AddAsync actually runs (and rejects)
-                            // against the incompatible host's job store.
-                            await using var incompatibleUnit = incompatible
-                                .Services.GetRequiredService<IUnitOfWorkFactory>()
-                                .Enlist(new FixedRelationalResource(connection, transaction));
-                            var manager = incompatibleUnit.TimeJobs<TimeJobEntity>();
-                            var candidate = new TimeJobEntity
+                            if (!onConfiguring)
                             {
-                                Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
-                                ExecutionTime = _Due.UtcDateTime,
-                            };
-                            var write = () => manager.AddAsync(candidate, ct);
+                                var relational = RelationalOptionsExtension
+                                    .Extract(options.Options)
+                                    .WithConnection(configured, owned);
+                                ((IDbContextOptionsBuilderInfrastructure)options).AddOrUpdateExtension(relational);
+                            }
+                        },
+                        connection,
+                        transaction,
+                        async (unit, innerCt) =>
+                        {
+                            var write = () => unit.TimeJobs<TimeJobEntity>().AddAsync(_NewTimeJob(), innerCt);
                             await write
                                 .Should()
                                 .ThrowAsync<InvalidOperationException>()
@@ -76,24 +63,18 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
                                     ConnectionState.Open,
                                     "preflight disposal must preserve the caller before host disposal"
                                 );
-                        }
-
-                        // Assert after the rejected context AND its host are disposed: neither may close the caller's handle.
-                        connection.State.Should().Be(ConnectionState.Open);
-                        transaction.Connection.Should().BeSameAs(connection);
-                        await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, ct);
-                    }
-                    finally
-                    {
-                        OverrideJobsDbContext.ConnectionOverride = null;
-                    }
+                        },
+                        ct: ct
+                    );
                 },
                 AbortToken
             );
-            (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(1);
-            (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(0);
+            await _AssertRowCountsAsync(probeRows: 1, timeJobs: 0);
         });
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public virtual Task same_database_on_configuring_override_borrows_exact_caller_handles(bool keyed) =>
         _WithHostAsync(async host =>
         {
@@ -103,71 +84,41 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
                 {
                     await using var configured = fixture.CreateConnection();
                     var observer = new BorrowedHandleObserver(connection, transaction);
-                    OverrideJobsDbContext.ConnectionOverride = configured;
-                    OverrideJobsDbContext.OwnsConnection = false;
-                    try
-                    {
-                        using (
-                            var compatible = fixture.BuildCoordinatedEnqueueHost<OverrideJobsDbContext>(
-                                "preflight-compatible",
-                                options => options.AddInterceptors(observer)
-                            )
-                        )
+                    await _RunWithOverrideHostAsync(
+                        "preflight-compatible",
+                        configured,
+                        ownsConnection: false,
+                        options => options.AddInterceptors(observer),
+                        connection,
+                        transaction,
+                        async (unit, innerCt) =>
                         {
-                            // "compatible" is an ENTIRELY SEPARATE DI container from the outer coordinated scope:
-                            // enlist the SAME connection/transaction the outer unit owns, in observed mode, through
-                            // ITS factory, and write through that unit's receivers.
-                            var compatibleUnit = compatible
-                                .Services.GetRequiredService<IUnitOfWorkFactory>()
-                                .Enlist(new FixedRelationalResource(connection, transaction));
                             if (keyed)
                             {
-                                (
-                                    await _ScheduleAsync(
-                                        compatibleUnit.Jobs,
-                                        new JobKey("configured-override"),
-                                        "first",
-                                        ct
-                                    )
-                                )
+                                (await _ScheduleAsync(unit.Jobs, new JobKey("configured-override"), "first", innerCt))
                                     .IsProvisional.Should()
                                     .BeTrue();
                             }
                             else
                             {
-                                var manager = compatibleUnit.TimeJobs<TimeJobEntity>();
-                                await manager.AddAsync(
-                                    new TimeJobEntity
-                                    {
-                                        Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
-                                        ExecutionTime = _Due.UtcDateTime,
-                                    },
-                                    ct
-                                );
+                                await unit.TimeJobs<TimeJobEntity>().AddAsync(_NewTimeJob(), innerCt);
                             }
 
                             // Observed mode: CompleteAsync only drains the registered OnCompleted callbacks here — the
                             // real commit belongs to the outer coordinated block's own unit.
-                            await compatibleUnit.CompleteAsync(ct);
+                            await unit.CompleteAsync(innerCt);
                             observer.Writes.Should().Be(1);
-                        }
-
-                        connection.State.Should().Be(ConnectionState.Open);
-                        transaction.Connection.Should().BeSameAs(connection);
-                        configured.State.Should().Be(ConnectionState.Closed);
-                        await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, ct);
-                    }
-                    finally
-                    {
-                        OverrideJobsDbContext.ConnectionOverride = null;
-                    }
+                        },
+                        afterDispose: () => configured.State.Should().Be(ConnectionState.Closed),
+                        ct: ct
+                    );
                 },
                 AbortToken
             );
-            (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(1);
-            (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(1);
+            await _AssertRowCountsAsync(probeRows: 1, timeJobs: 1);
         });
 
+    [Fact]
     public virtual Task post_commit_restart_failure_keeps_deadline_recoverable_by_polling()
     {
         var scheduler = new ThrowingRestartScheduler();
@@ -186,7 +137,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
                             new JobKey("restart-failure"),
                             "first",
                             ct,
-                            due: DateTimeOffset.UtcNow.AddMinutes(-2)
+                            due: FixedInstants.LongPast
                         );
                         scheduler.Failures.Should().Be(0);
                     },
@@ -197,9 +148,8 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
                 // Wait for that restart instead of asserting immediately after the commit returns.
                 await scheduler.FailureObserved.Bounded(TimeSpan.FromSeconds(5));
                 scheduler.Failures.Should().Be(1);
-                (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(1);
-                (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(1);
-                var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+                await _AssertRowCountsAsync(probeRows: 1, timeJobs: 1);
+                var store = host.Persistence;
                 var claimed = await store.QueueTimedOutTimeJobsAsync(AbortToken).ToArrayAsync(AbortToken);
                 var claimedId = claimed.Should().ContainSingle().Which.Id;
                 claimedId.Should().Be(deadline!.RunId!.Value);
@@ -209,13 +159,14 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
         );
     }
 
+    [Fact]
     public virtual Task keyed_due_eligibility_and_claim_lease_use_store_time_under_node_skew() =>
         _WithHostAsync(
             async host =>
             {
                 JobScheduleResult? future = null;
                 JobScheduleResult? eligible = null;
-                var before = await _ReadStoreUtcNowAsync();
+                var before = new DateTimeOffset(await fixture.ReadStoreUtcNowAsync(AbortToken));
                 ((FastNodeClock)host.Services.GetRequiredService<TimeProvider>()).UtcNow = before.AddHours(1);
                 await fixture.RunCoordinatedTransactionAsync(
                     host.Services,
@@ -238,14 +189,14 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
                     },
                     AbortToken
                 );
-                var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+                var store = host.Persistence;
                 var stored = await store.GetTimeJobByIdAsync(future!.RunId!.Value, AbortToken);
-                var beforeClaim = await _ReadStoreUtcNowAsync();
+                var beforeClaim = new DateTimeOffset(await fixture.ReadStoreUtcNowAsync(AbortToken));
                 // SQL Server's EF-translated GETUTCDATE rounds to milliseconds; allow precision, not node/store skew.
                 var precision = TimeSpan.FromMilliseconds(10);
                 stored!.CreatedAt.Should().BeOnOrAfter(before - precision).And.BeOnOrBefore(beforeClaim + precision);
                 var claimed = await store.QueueTimedOutTimeJobsAsync(AbortToken).ToArrayAsync(AbortToken);
-                var afterClaim = await _ReadStoreUtcNowAsync();
+                var afterClaim = new DateTimeOffset(await fixture.ReadStoreUtcNowAsync(AbortToken));
                 var due = claimed.Should().ContainSingle().Which;
                 due.Id.Should().Be(eligible!.RunId!.Value);
                 // Pickup projections contain execution inputs; the persisted row owns claim and key metadata.
@@ -261,19 +212,50 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
             clock: new FastNodeClock()
         );
 
-    private async Task<DateTimeOffset> _ReadStoreUtcNowAsync()
-    {
-        await using var connection = fixture.CreateConnection();
-        await connection.OpenAsync(AbortToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = $"SELECT {fixture.UtcNowSqlExpression};";
-        var value = await command.ExecuteScalarAsync(AbortToken);
-        return value switch
+    private static TimeJobEntity _NewTimeJob() =>
+        new()
         {
-            DateTimeOffset instant => instant,
-            DateTime instant => new DateTimeOffset(DateTime.SpecifyKind(instant, DateTimeKind.Utc)),
-            _ => throw new InvalidOperationException("The fixture's server UTC expression did not return an instant."),
+            Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
+            ExecutionTime = _Due.UtcDateTime,
         };
+
+    // Builds an ENTIRELY SEPARATE DI container (with OverrideJobsDbContext), enlists the caller's outer
+    // connection/transaction in observed mode through ITS factory, runs the body, and asserts the caller's handle
+    // survived both context and host disposal before inserting a probe row on the still-live transaction.
+    private async Task _RunWithOverrideHostAsync(
+        string nodeId,
+        DbConnection? connectionOverride,
+        bool ownsConnection,
+        Action<DbContextOptionsBuilder> configureOptions,
+        DbConnection connection,
+        DbTransaction transaction,
+        Func<IUnitOfWork, CancellationToken, Task> body,
+        Action? afterDispose = null,
+        CancellationToken ct = default
+    )
+    {
+        OverrideJobsDbContext.ConnectionOverride = connectionOverride;
+        OverrideJobsDbContext.OwnsConnection = ownsConnection;
+        try
+        {
+            using (var separate = fixture.BuildCoordinatedEnqueueHost<OverrideJobsDbContext>(nodeId, configureOptions))
+            {
+                await using var unit = separate
+                    .Services.GetRequiredService<IUnitOfWorkFactory>()
+                    .Enlist(new FixedRelationalResource(connection, transaction));
+                await body(unit, ct);
+            }
+
+            // Assert after the context AND its host are disposed: neither may close the caller's handle.
+            connection.State.Should().Be(ConnectionState.Open);
+            transaction.Connection.Should().BeSameAs(connection);
+            afterDispose?.Invoke();
+            await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, ct);
+        }
+        finally
+        {
+            OverrideJobsDbContext.ConnectionOverride = null;
+        }
     }
 
     private sealed class OverrideJobsDbContext(DbContextOptions<OverrideJobsDbContext> options)
@@ -314,7 +296,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
 
     private sealed class FastNodeClock : TimeProvider
     {
-        public DateTimeOffset UtcNow { get; set; } = DateTimeOffset.UtcNow.AddHours(1);
+        public DateTimeOffset UtcNow { get; set; } = FixedInstants.FarFuture;
 
         public override DateTimeOffset GetUtcNow() => UtcNow;
     }

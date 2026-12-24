@@ -25,6 +25,9 @@ public sealed class KafkaPostgreSqlMessagingIntegrationTests(KafkaPostgreSqlFixt
     // end-to-end scenarios run on the Queue lane instead.
     protected override MessageLane Lane => MessageLane.Queue;
 
+    // The producer refuses a message over its message.max.bytes, 1,000,000 bytes by default, before it reaches the broker.
+    protected override int? OversizedPayloadLength => 2_000_000;
+
     protected override void ConfigureTransport(MessagingSetupBuilder setup)
     {
         setup.UseKafka(kafka =>
@@ -32,7 +35,6 @@ public sealed class KafkaPostgreSqlMessagingIntegrationTests(KafkaPostgreSqlFixt
             kafka.Servers = fixture.KafkaConnectionString;
             kafka.TopicOptions.NumPartitions = 1;
             kafka.TopicOptions.ReplicationFactor = 1;
-            kafka.MainConfig["allow.auto.create.topics"] = "true";
             kafka.MainConfig["auto.commit.interval.ms"] = "100";
         });
     }
@@ -61,16 +63,4 @@ public sealed class KafkaPostgreSqlMessagingIntegrationTests(KafkaPostgreSqlFixt
 
     protected override Task RestoreBrokerAsync(CancellationToken cancellationToken) =>
         fixture.UnpauseBrokerAsync(cancellationToken);
-
-    [Fact]
-    public override Task should_discover_consumers_from_di()
-    {
-        return base.should_discover_consumers_from_di();
-    }
-
-    [Fact]
-    public override Task should_bootstrap_messaging_system()
-    {
-        return base.should_bootstrap_messaging_system();
-    }
 }

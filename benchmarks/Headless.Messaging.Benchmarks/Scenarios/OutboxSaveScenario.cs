@@ -26,7 +26,7 @@ namespace Headless.Messaging.Benchmarks.Scenarios;
 /// </summary>
 internal static class OutboxSaveScenario
 {
-    private const string _PostgreSqlImage = "postgres:18.1-alpine3.23";
+    private const string _PostgreSqlImage = "postgres:18.7";
 
     // SQL Server ships no ARM image, so an ARM host runs it under emulation: compare its rows with each other, not
     // with PostgreSQL's.
@@ -86,7 +86,9 @@ internal static class OutboxSaveScenario
                 setup.UseSqlServer(connectionString);
             }
         });
-        services.ConfigureMessaging(messaging => messaging.Message<OrderPlaced>("orders.placed", "1"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<OrderPlaced>("orders.placed", MessageLanes.Bus, "1")
+        );
         services.AddDbContext<SaveBenchmarkDbContext>(options =>
         {
             if (provider is Provider.PostgreSql)

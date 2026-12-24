@@ -15,7 +15,13 @@ public static class HeadlessJobsQueryExtensions
     internal static IQueryable<TTimeJob> WhereRunnable<TTimeJob>(this IQueryable<TTimeJob> q, JobsRunFilter filter)
         where TTimeJob : TimeJobEntity<TTimeJob>
     {
-        return filter.RunnableFunctions is { } runnable ? q.Where(e => runnable.Contains(e.Function)) : q;
+        return filter.RunnableFunctions is { } runnable
+            ? q.Where(e =>
+                e.Function == JobContract.WorkflowCompletionFunction
+                || e.Function == JobContract.WorkflowWaitFunction
+                || runnable.Contains(e.Function)
+            )
+            : q;
     }
 
     /// <inheritdoc cref="WhereRunnable{TTimeJob}(IQueryable{TTimeJob},JobsRunFilter)"/>
@@ -64,6 +70,19 @@ public static class HeadlessJobsQueryExtensions
     }
 
     /// <summary>
+    /// Excludes workflow members currently inside an incompatibility backoff window so an incompatible host does not
+    /// spin on rows another host can run, while keeping non-backed-off and standalone rows eligible.
+    /// </summary>
+    internal static IQueryable<TTimeJob> WhereNotIncompatibleBackedOff<TTimeJob>(
+        this IQueryable<TTimeJob> q,
+        DateTimeOffset storeNow
+    )
+        where TTimeJob : TimeJobEntity<TTimeJob>
+    {
+        return q.Where(e => e.IncompatibleBackoffUntil == null || e.IncompatibleBackoffUntil <= storeNow);
+    }
+
+    /// <summary>
     /// Selects the rows a claim by <paramref name="ownerId"/> may take: non-terminal, not yet running, and either
     /// already leased to that owner (a crashed node re-picking its own rows) or with no live lease, judged by the
     /// database clock inside the statement.
@@ -82,6 +101,7 @@ public static class HeadlessJobsQueryExtensions
         return q.Where(
             JobsLeaseExpressions.Expand<TTimeJob>(e =>
                 (e.Status == JobStatus.Idle || e.Status == JobStatus.Queued)
+                && !(e.WorkflowId != null && e.CancelRequested)
                 && (
                     (e.Lease.State == RowLeaseState.Active && e.Lease.Holder == ownerId)
                     || !JobsLeaseExpressions.IsLive(e.Lease)
@@ -119,7 +139,9 @@ public static class HeadlessJobsQueryExtensions
     {
         return q.Where(
             JobsLeaseExpressions.Expand<TTimeJob>(e =>
-                (e.Status == JobStatus.Idle || e.Status == JobStatus.Queued) && !JobsLeaseExpressions.IsLive(e.Lease)
+                (e.Status == JobStatus.Idle || e.Status == JobStatus.Queued)
+                && !JobsLeaseExpressions.IsLive(e.Lease)
+                && !(e.WorkflowId != null && e.CancelRequested)
             )
         );
     }
@@ -150,7 +172,8 @@ public static class HeadlessJobsQueryExtensions
     {
         return q.Where(
             JobsLeaseExpressions.Expand<TTimeJob>(e =>
-                e.Status == JobStatus.Idle || (e.Status == JobStatus.Queued && !JobsLeaseExpressions.IsLive(e.Lease))
+                (e.Status == JobStatus.Idle || (e.Status == JobStatus.Queued && !JobsLeaseExpressions.IsLive(e.Lease)))
+                && !(e.WorkflowId != null && e.CancelRequested)
             )
         );
     }
@@ -232,13 +255,14 @@ public static class HeadlessJobsQueryExtensions
     {
         return q.Where(e =>
             e.ParentId == null
-            || e.ExecutionTime == null
+            || (e.ExecutionTime == null && e.RunCondition != RunCondition.OnDecision)
             || (
                 e.RunCondition != RunCondition.OnSuccess
                 && e.RunCondition != RunCondition.OnFailure
                 && e.RunCondition != RunCondition.OnCancelled
                 && e.RunCondition != RunCondition.OnFailureOrCancelled
                 && e.RunCondition != RunCondition.OnAnyCompletedStatus
+                && e.RunCondition != RunCondition.OnDecision
             )
             || allJobs.Any(parent =>
                 parent.Id == e.ParentId
@@ -262,34 +286,102 @@ public static class HeadlessJobsQueryExtensions
                             || parent.Status == JobStatus.Cancelled
                         )
                     )
+                    || (
+                        e.RunCondition == RunCondition.OnDecision
+                        && e.DecisionPath != null
+                        && parent.SelectedDecisionPath != null
+                        && (parent.Status == JobStatus.Succeeded || parent.Status == JobStatus.DueDone)
+                        && parent.SelectedDecisionPath == e.DecisionPath
+                    )
                 )
             )
         );
     }
 
     /// <summary>
-    /// Reconcile helper: keeps only the rows whose parent has reached any terminal state (correlated subquery
-    /// over <paramref name="allJobs"/>). Combined with a base filter to idle timed gated children, this yields the
-    /// children whose parent has settled and therefore need release-or-skip reconciliation.
+    /// Fan-out join gate: keeps a join (<c>JoinPolicy != null</c>) out of the claim while any branch of its group
+    /// (<c>JoinId == join.Id</c>) is not terminal. Every other row passes untouched. Claim-only: the reconcile's
+    /// match and skip split never uses it, so a join whose fan-out node matched is released later, never skipped.
+    /// Mirrors the in-memory <c>_JoinGroupComplete</c> and the native-SQL <c>JoinGroupGateSql</c>.
     /// </summary>
-    internal static IQueryable<TTimeJob> WhereParentIsTerminal<TTimeJob>(
+    internal static IQueryable<TTimeJob> WhereJoinGroupComplete<TTimeJob>(
         this IQueryable<TTimeJob> q,
         IQueryable<TTimeJob> allJobs
     )
         where TTimeJob : TimeJobEntity<TTimeJob>
     {
         return q.Where(e =>
-            allJobs.Any(parent =>
-                parent.Id == e.ParentId
-                && (
-                    parent.Status == JobStatus.Succeeded
-                    || parent.Status == JobStatus.DueDone
-                    || parent.Status == JobStatus.Failed
-                    || parent.Status == JobStatus.Cancelled
-                    || parent.Status == JobStatus.Skipped
+            e.JoinPolicy == null
+            || !allJobs.Any(branch =>
+                branch.JoinId == e.Id
+                && branch.Status != JobStatus.Succeeded
+                && branch.Status != JobStatus.DueDone
+                && branch.Status != JobStatus.Failed
+                && branch.Status != JobStatus.Cancelled
+                && branch.Status != JobStatus.Skipped
+            )
+        );
+    }
+
+    /// <summary>
+    /// Workflow completion gate: keeps a hidden completion row out of every claim while any sibling member with the
+    /// same <c>WorkflowId</c> is still <c>Idle</c>, <c>Queued</c>, or <c>InProgress</c>. Every other row passes
+    /// untouched. Mirrors in-memory <c>_WorkflowCompletionAllowsClaim</c> and native <c>WorkflowCompletionGateSql</c>.
+    /// </summary>
+    internal static IQueryable<TTimeJob> WhereWorkflowCompletionReady<TTimeJob>(
+        this IQueryable<TTimeJob> q,
+        IQueryable<TTimeJob> allJobs
+    )
+        where TTimeJob : TimeJobEntity<TTimeJob>
+    {
+        return q.Where(e =>
+            e.Function != JobContract.WorkflowCompletionFunction
+            || (
+                e.WorkflowId != null
+                && !allJobs.Any(member =>
+                    member.WorkflowId == e.WorkflowId
+                    && member.Id != e.Id
+                    && member.Status != JobStatus.Succeeded
+                    && member.Status != JobStatus.DueDone
+                    && member.Status != JobStatus.Failed
+                    && member.Status != JobStatus.Cancelled
+                    && member.Status != JobStatus.Skipped
                 )
             )
         );
+    }
+
+    /// <summary>
+    /// Workflow deadline gate: excludes forward workflow members (excluding undo jobs and the internal completion row)
+    /// once their owning workflow's <c>DeadlineAt</c> has elapsed at or before <paramref name="storeNow"/>.
+    /// Translates on PostgreSQL, SQL Server, and SQLite.
+    /// </summary>
+    internal static IQueryable<TTimeJob> WhereWorkflowDeadlineNotExpired<TTimeJob>(
+        this IQueryable<TTimeJob> q,
+        DbContext dbContext,
+        DateTimeOffset storeNow
+    )
+        where TTimeJob : TimeJobEntity<TTimeJob>
+    {
+        if (dbContext.Model.FindEntityType(typeof(JobWorkflowInstanceEntity)) is null)
+        {
+            return q;
+        }
+
+        var instances = dbContext.Set<JobWorkflowInstanceEntity>();
+        return q.Where(e =>
+            e.WorkflowId == null
+            || e.CompensationForStepId != null
+            || e.Function == JobContract.WorkflowCompletionFunction
+            || !instances.Any(wi => wi.Id == e.WorkflowId && wi.DeadlineAt != null && wi.DeadlineAt <= storeNow)
+        );
+    }
+
+    /// <summary>Excludes internal workflow completion rows from public, dashboard, and change-feed reads.</summary>
+    internal static IQueryable<TTimeJob> WhereVisibleTimeJob<TTimeJob>(this IQueryable<TTimeJob> q)
+        where TTimeJob : TimeJobEntity<TTimeJob>
+    {
+        return q.Where(e => e.Function != JobContract.WorkflowCompletionFunction);
     }
 
     /// <summary>
@@ -299,7 +391,7 @@ public static class HeadlessJobsQueryExtensions
     /// with "parent is terminal", so the poll-time sweep can bound its selection to the mismatched set — a page full
     /// of matching (release-side) children, which this skip path never touches, can never starve it. Assumes the
     /// caller already filtered to gated timed idle candidates (the escape arms — null parent / null time / non-gated
-    /// condition — are excluded upstream), matching the <see cref="WhereParentIsTerminal{TTimeJob}"/> precondition.
+    /// condition — are excluded upstream).
     /// A <c>Skipped</c> parent is terminal and matches no run condition, so its children fall here and are skipped.
     /// </summary>
     internal static IQueryable<TTimeJob> WhereParentTerminalRunConditionMismatched<TTimeJob>(
@@ -337,6 +429,13 @@ public static class HeadlessJobsQueryExtensions
                             || parent.Status == JobStatus.Failed
                             || parent.Status == JobStatus.Cancelled
                         )
+                    )
+                    || (
+                        e.RunCondition == RunCondition.OnDecision
+                        && e.DecisionPath != null
+                        && parent.SelectedDecisionPath != null
+                        && (parent.Status == JobStatus.Succeeded || parent.Status == JobStatus.DueDone)
+                        && parent.SelectedDecisionPath == e.DecisionPath
                     )
                 )
             )
@@ -409,6 +508,26 @@ public static class HeadlessJobsQueryExtensions
                 e.Lease.State == RowLeaseState.Active && !JobsLeaseExpressions.IsLive(e.Lease)
             )
         );
+    }
+
+    /// <summary>
+    /// Selects workflow or fan-out group rows that carry a cancellation request, which a reclaim ends
+    /// <c>Cancelled</c> instead of applying their node-death policy.
+    /// </summary>
+    internal static IQueryable<TTimeJob> WhereCancelledWorkflowOrGroupMember<TTimeJob>(this IQueryable<TTimeJob> q)
+        where TTimeJob : TimeJobEntity<TTimeJob>
+    {
+        return q.Where(e => e.CancelRequested && (e.WorkflowId != null || e.JoinPolicy != null || e.JoinId != null));
+    }
+
+    /// <summary>
+    /// Excludes workflow or fan-out group rows that carry a cancellation request so competing reclaim/release arms
+    /// never overwrite a mid-sweep cancellation with <c>Idle</c>, <c>Failed</c>, or <c>Skipped</c>.
+    /// </summary>
+    internal static IQueryable<TTimeJob> WhereNotCancelledWorkflowOrGroupMember<TTimeJob>(this IQueryable<TTimeJob> q)
+        where TTimeJob : TimeJobEntity<TTimeJob>
+    {
+        return q.Where(e => !(e.CancelRequested && (e.WorkflowId != null || e.JoinPolicy != null || e.JoinId != null)));
     }
 
     /// <inheritdoc cref="WhereLeaseExpiredUsingDatabaseClock{TTimeJob}(IQueryable{TTimeJob})"/>

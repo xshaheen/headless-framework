@@ -58,6 +58,9 @@ internal sealed class EfPermissionGrantRepository<TContext>(
 ) : IPermissionGrantRepository, IPermissionGrantRepositoryForStore
     where TContext : DbContext
 {
+    private const string _ReplayPreventedReason =
+        "A permission grant write joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (BeginAsync or RunAsync) to keep the save replayable.";
+
     private const string _VersionConflictMessage = "The permission grants changed after the version was read.";
 
     private const string _Owner = "the EF Core permissions storage";
@@ -117,6 +120,61 @@ internal sealed class EfPermissionGrantRepository<TContext>(
 
         return await _Grants(db)
             .Where(s => s.ProviderName == providerName && s.ProviderKey == providerKey)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>Returns all grant records for the given provider keys in the current tenant, untracked.</summary>
+    public async Task<List<PermissionGrantRecord>> GetListAsync(
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsPortableKey(providerName);
+        Argument.IsNotNull(providerKeys);
+
+        foreach (var providerKey in providerKeys)
+        {
+            Argument.IsNotNullOrEmpty(providerKey, paramName: nameof(providerKeys));
+            Argument.IsPortableKey(providerKey, paramName: nameof(providerKeys));
+        }
+
+        if (providerKeys.Count == 0)
+        {
+            return [];
+        }
+
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+
+        return await _Grants(db)
+            .Where(s => s.ProviderName == providerName && providerKeys.Contains(s.ProviderKey))
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Returns all grant records whose provider key starts with <paramref name="providerKeyPrefix"/> in the current
+    /// tenant, untracked.
+    /// </summary>
+    public async Task<List<PermissionGrantRecord>> GetListByProviderKeyPrefixAsync(
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsPortableKey(providerName);
+        Argument.IsNotNullOrWhiteSpace(providerKeyPrefix);
+        Argument.IsPortableKey(providerKeyPrefix);
+
+        var pattern = SqlLikePattern.StartsWith(providerKeyPrefix);
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+
+        return await _Grants(db)
+            .Where(s =>
+                s.ProviderName == providerName
+                && EF.Functions.Like(s.ProviderKey, pattern, SqlLikePattern.EscapeCharacter)
+            )
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
     }
@@ -346,16 +404,8 @@ internal sealed class EfPermissionGrantRepository<TContext>(
             )
             .ConfigureAwait(false);
 
-        try
-        {
-            await _WriteCacheAsync(inserted, owned).ConfigureAwait(false);
-        }
-#pragma warning disable CA1031 // The write committed; a cache fault is logged and repaired by expiry, never replayed.
-        catch (Exception exception)
-#pragma warning restore CA1031
-        {
-            logger.LogFailedToInvalidateGrantCache(exception, names.Count);
-        }
+        // The write committed, so a cache fault is logged and its entries removed, never reported as a failed save.
+        await _WriteCacheAsync(inserted, owned).ConfigureAwait(false);
 
         return committedVersion;
     }
@@ -374,6 +424,66 @@ internal sealed class EfPermissionGrantRepository<TContext>(
             _Operation,
             (db, ct) =>
                 _Grants(db).Where(s => s.ProviderName == providerName && s.ProviderKey == providerKey).ToListAsync(ct),
+            cancellationToken
+        );
+    }
+
+    public Task<List<PermissionGrantRecord>> GetListEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsPortableKey(providerName);
+        Argument.IsNotNull(providerKeys);
+
+        foreach (var providerKey in providerKeys)
+        {
+            Argument.IsNotNullOrEmpty(providerKey, paramName: nameof(providerKeys));
+            Argument.IsPortableKey(providerKey, paramName: nameof(providerKeys));
+        }
+
+        return EntityFrameworkEnlistment.RunAsync(
+            dbFactory,
+            unitOfWork,
+            _Owner,
+            _Operation,
+            (db, ct) =>
+                providerKeys.Count == 0
+                    ? Task.FromResult(new List<PermissionGrantRecord>())
+                    : _Grants(db)
+                        .Where(s => s.ProviderName == providerName && providerKeys.Contains(s.ProviderKey))
+                        .ToListAsync(ct),
+            cancellationToken
+        );
+    }
+
+    public Task<List<PermissionGrantRecord>> GetListByProviderKeyPrefixEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsPortableKey(providerName);
+        Argument.IsNotNullOrWhiteSpace(providerKeyPrefix);
+        Argument.IsPortableKey(providerKeyPrefix);
+
+        var pattern = SqlLikePattern.StartsWith(providerKeyPrefix);
+
+        return EntityFrameworkEnlistment.RunAsync(
+            dbFactory,
+            unitOfWork,
+            _Owner,
+            _Operation,
+            (db, ct) =>
+                _Grants(db)
+                    .Where(s =>
+                        s.ProviderName == providerName
+                        && EF.Functions.Like(s.ProviderKey, pattern, SqlLikePattern.EscapeCharacter)
+                    )
+                    .ToListAsync(ct),
             cancellationToken
         );
     }
@@ -466,7 +576,7 @@ internal sealed class EfPermissionGrantRepository<TContext>(
     {
         if (unitOfWork.Resource is { IsOwned: false })
         {
-            unitOfWork.PreventRetry();
+            unitOfWork.PreventRetry(_ReplayPreventedReason);
         }
     }
 
@@ -503,8 +613,9 @@ internal sealed class EfPermissionGrantRepository<TContext>(
     }
 
     /// <summary>
-    /// Writes the committed rows to the cache. It ignores the caller's token: the write is already durable, and a caller
-    /// that stops waiting must not leave the cache serving the value it replaced.
+    /// Writes the committed rows to the cache under each row's tenant, removing a scope's entries when that fails, and
+    /// never throws: cache maintenance cannot reverse the repository's durable write. It ignores the caller's token,
+    /// because a caller that stops waiting must not leave the cache serving the value it replaced.
     /// </summary>
     private async Task _WriteCacheAsync(
         IReadOnlyCollection<PermissionGrantRecord> written,
@@ -522,30 +633,19 @@ internal sealed class EfPermissionGrantRepository<TContext>(
                 .GroupBy(record => (record.TenantId, record.ProviderName, record.ProviderKey))
         )
         {
-            var names = scope.Select(record => record.Name).Distinct(StringComparer.Ordinal).ToArray();
+            using var tenant = _EnterCacheTenant(scope.Key.TenantId);
 
-            try
-            {
-                using var tenant = _EnterCacheTenant(scope.Key.TenantId);
-
-                await PermissionGrantCacheInvalidation
-                    .SyncAsync(
-                        cache,
-                        this,
-                        names,
-                        scope.Key.ProviderName,
-                        scope.Key.ProviderKey,
-                        _cacheExpiration,
-                        CancellationToken.None
-                    )
-                    .ConfigureAwait(false);
-            }
-#pragma warning disable CA1031 // Cache maintenance cannot reverse the repository's durable write.
-            catch (Exception exception)
-#pragma warning restore CA1031
-            {
-                logger.LogFailedToInvalidateGrantCache(exception, names.Length);
-            }
+            await PermissionGrantCacheInvalidation
+                .SyncOrRemoveAsync(
+                    cache,
+                    this,
+                    scope.Select(record => record.Name).Distinct(StringComparer.Ordinal).ToArray(),
+                    scope.Key.ProviderName,
+                    scope.Key.ProviderKey,
+                    _cacheExpiration,
+                    logger
+                )
+                .ConfigureAwait(false);
         }
     }
 

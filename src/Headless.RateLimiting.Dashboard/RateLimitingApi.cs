@@ -15,16 +15,16 @@ namespace Headless.RateLimiting;
 internal sealed class RateLimitingApi(
     IAttemptLimiter limiter,
     AttemptSubjectFingerprinter fingerprinter,
-    AttemptLimiterOptions limiterOptions,
-    RateLimitingCatalogue catalogue
+    IAttemptPurposeCatalog catalog,
+    RateLimitingCatalogueReader catalogue
 )
 {
     private static readonly RateLimitingLookupBodyValidator _LookupValidator = new();
 
     private readonly IAttemptLimiter _limiter = Argument.IsNotNull(limiter);
     private readonly AttemptSubjectFingerprinter _fingerprinter = Argument.IsNotNull(fingerprinter);
-    private readonly AttemptLimiterOptions _limiterOptions = Argument.IsNotNull(limiterOptions);
-    private readonly RateLimitingCatalogue _catalogue = Argument.IsNotNull(catalogue);
+    private readonly IAttemptPurposeCatalog _catalog = Argument.IsNotNull(catalog);
+    private readonly RateLimitingCatalogueReader _catalogue = Argument.IsNotNull(catalogue);
 
     public void Map(DashboardModuleEndpoints endpoints)
     {
@@ -37,7 +37,7 @@ internal sealed class RateLimitingApi(
     }
 
     private JsonHttpResult<RateLimitingCatalogue> _GetCatalogue() =>
-        TypedResults.Json(_catalogue, RateLimitingDashboardJsonContext.Default.RateLimitingCatalogue);
+        TypedResults.Json(_catalogue.Read(), RateLimitingDashboardJsonContext.Default.RateLimitingCatalogue);
 
     private async Task<
         Results<JsonHttpResult<RateLimitingLookupView>, ValidationProblem, ProblemHttpResult>
@@ -80,12 +80,7 @@ internal sealed class RateLimitingApi(
 
         var purpose = body.Purpose!;
         var subject = body.Subject!;
-        var resolution = RateLimitingQuotas.Resolve(
-            _limiterOptions,
-            purpose,
-            body.Quota?.Limit,
-            body.Quota?.WindowSeconds
-        );
+        var resolution = RateLimitingQuotas.Resolve(_catalog, purpose, body.Quota?.Limit, body.Quota?.WindowSeconds);
 
         if (resolution.Quota is not { } quota)
         {

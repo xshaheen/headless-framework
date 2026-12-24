@@ -108,7 +108,7 @@ public sealed class PublishedPortProbesTests : TestBase
     [Fact]
     public async Task should_name_another_listener_when_another_object_store_refuses_every_request()
     {
-        // given - a server that refuses everything, as MinIO does an unsigned request
+        // given - a server that refuses everything, as RustFS does an unsigned request
         var reply = await _ProbeAsync(
             PublishedPortProbes.AzuriteAccount("probeaccount", tablePort: 10002),
             _Http("403 Forbidden", "<Error><Code>AccessDenied</Code></Error>")
@@ -265,7 +265,7 @@ public sealed class PublishedPortProbesTests : TestBase
 
     /// <summary>
     /// Runs <paramref name="probe"/> against a one-connection server that reads the probe's request, then sends
-    /// <paramref name="reply"/> and closes, or closes at once when it is null.
+    /// <paramref name="reply"/> if supplied and closes.
     /// </summary>
     private static async Task<PublishedPortReply> _ProbeAsync(
         PublishedPortProbe probe,
@@ -283,9 +283,6 @@ public sealed class PublishedPortProbesTests : TestBase
             using var client = new TcpClient();
             await client.ConnectAsync(IPAddress.Loopback, ((IPEndPoint)listener.LocalEndpoint).Port, AbortToken);
             var answer = await probe(container ?? _Container(), _ContainerPort, client.GetStream(), AbortToken);
-
-            // Hang up before waiting on the server, which drains until the probe's side closes.
-            client.Close();
             await server;
 
             return answer;
@@ -299,21 +296,18 @@ public sealed class PublishedPortProbesTests : TestBase
     private static async Task _ServeOnceAsync(TcpListener listener, byte[]? reply)
     {
         using var client = await listener.AcceptTcpClientAsync(AbortToken);
+        var stream = client.GetStream();
 
         if (reply is null)
         {
-            // Close gracefully: send FIN, then drain until the probe hangs up. Closing with the probe's request still
-            // unread makes the OS send a reset, so the probe would read IOException instead of end-of-stream.
-            var unanswered = client.GetStream();
-            client.Client.Shutdown(SocketShutdown.Send);
-            var drain = new byte[256];
-
-            while (await unanswered.ReadAsync(drain, AbortToken) > 0) { }
-
+            // Drain the Kafka request so a normal close delivers EOF instead of resetting an unread connection.
+            var length = new byte[4];
+            await stream.ReadExactlyAsync(length, AbortToken);
+            var request = new byte[BinaryPrimitives.ReadInt32BigEndian(length)];
+            await stream.ReadExactlyAsync(request, AbortToken);
             return;
         }
 
-        var stream = client.GetStream();
         _ = await stream.ReadAsync(new byte[256], AbortToken);
         await stream.WriteAsync(reply, AbortToken);
     }

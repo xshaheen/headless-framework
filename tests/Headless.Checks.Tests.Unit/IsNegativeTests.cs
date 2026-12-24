@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Numerics;
 using Headless.Checks;
 using Tests.Helpers;
 
@@ -36,114 +37,75 @@ public sealed class IsNegativeTests
         TimeSpan,
     }
 
-    // Serializable enum discriminator (xUnit1045) instead of a mixed-type TheoryData<object>; each
-    // kind is mapped to the typed guard call inside the test so Test Explorer can enumerate the rows.
-    public static readonly TheoryData<NumericKind> Data =
-    [
-        NumericKind.Short,
-        NumericKind.Int,
-        NumericKind.Long,
-        NumericKind.Float,
-        NumericKind.Double,
-        NumericKind.TimeSpan,
-    ];
-
     [Theory]
-    [MemberData(nameof(Data))]
-    public void should_throw_argument_out_of_range_exception_when_is_negative_negative(NumericKind kind)
+    [InlineData(NumericKind.Short)]
+    [InlineData(NumericKind.Int)]
+    [InlineData(NumericKind.Long)]
+    [InlineData(NumericKind.Float)]
+    [InlineData(NumericKind.Double)]
+    [InlineData(NumericKind.TimeSpan)]
+    public void should_throw_argument_out_of_range_exception_when_is_negative_receives_positive(NumericKind kind)
     {
-        Action act = kind switch
+        switch (kind)
         {
-            NumericKind.Short => () => Argument.IsNegative((short)5),
-            NumericKind.Int => () => Argument.IsNegative(5),
-            NumericKind.Long => () => Argument.IsNegative(5L),
-            NumericKind.Float => () => Argument.IsNegative(5.5f),
-            NumericKind.Double => () => Argument.IsNegative(7.5),
-            NumericKind.TimeSpan => () => Argument.IsNegative(TimeSpan.Parse("00:00:10", CultureInfo.InvariantCulture)),
-            _ => throw new ArgumentOutOfRangeException(nameof(kind)),
-        };
-
-        act.Should().Throw<ArgumentOutOfRangeException>();
-    }
-
-    public static readonly TheoryData<NumericKind> PositiveDataWithCustomMessage =
-    [
-        NumericKind.Short,
-        NumericKind.Int,
-        NumericKind.Long,
-        NumericKind.Float,
-        NumericKind.Double,
-        NumericKind.TimeSpan,
-    ];
-
-    [Theory]
-    [MemberData(nameof(PositiveDataWithCustomMessage))]
-    public void should_throw_argument_out_of_range_exception_when_is_negative_negative_with_custom_message(
-        NumericKind kind
-    )
-    {
-        const string message = "Error argument must be negative.";
-
-        // The guard captures the parameter name via [CallerArgumentExpression]; call through a local
-        // named `value` so the thrown message stays "(Parameter 'value')" regardless of the numeric type.
-        Action action = kind switch
-        {
-            NumericKind.Short => () =>
-            {
-                const short value = 3;
-                Argument.IsNegative(value, message);
-            },
-            NumericKind.Int => () =>
-            {
-                const int value = 3;
-                Argument.IsNegative(value, message);
-            },
-            NumericKind.Long => () =>
-            {
-                const long value = 5L;
-                Argument.IsNegative(value, message);
-            },
-            NumericKind.Float => () =>
-            {
-                const float value = 5.5f;
-                Argument.IsNegative(value, message);
-            },
-            NumericKind.Double => () =>
-            {
-                const double value = 7.5;
-                Argument.IsNegative(value, message);
-            },
-            NumericKind.TimeSpan => () =>
-            {
-                var value = TimeSpan.Parse("00:00:10", CultureInfo.InvariantCulture);
-                Argument.IsNegative(value, message);
-            },
-            _ => throw new ArgumentOutOfRangeException(nameof(kind)),
-        };
-
-        action.Should().Throw<ArgumentOutOfRangeException>().WithMessage($"{message} (Parameter 'value')");
+            case NumericKind.Short:
+                _AssertNegativeThrows((short)5);
+                break;
+            case NumericKind.Int:
+                _AssertNegativeThrows(5);
+                break;
+            case NumericKind.Long:
+                _AssertNegativeThrows(5L);
+                break;
+            case NumericKind.Float:
+                _AssertNegativeThrows(5.5f);
+                break;
+            case NumericKind.Double:
+                _AssertNegativeThrows(7.5);
+                break;
+            case NumericKind.TimeSpan:
+                _AssertNegativeThrows(TimeSpan.FromSeconds(10));
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(kind));
+        }
     }
 
     [Fact]
     public void should_throw_argument_exception_when_is_not_of_type_argument_is_of_type()
     {
-        // given
         object argument = "test";
-        var customMessage = $"Error {nameof(argument)} is string";
+        const string customMessage = $"Error {nameof(argument)} is string";
 
-        // when
-        var action = () => Argument.IsNotOfType<string>(argument);
-        var actionWithCustomMessage = () => Argument.IsNotOfType<string>(argument, customMessage);
-
-        // then
-        action
+        ((Action)(() => Argument.IsNotOfType<string>(argument)))
             .Should()
             .ThrowExactly<ArgumentException>()
             .WithMessage("The argument \"argument\" must NOT be of type <System.String>. (Parameter 'argument')");
 
-        actionWithCustomMessage
+        ((Action)(() => Argument.IsNotOfType<string>(argument, customMessage)))
             .Should()
             .ThrowExactly<ArgumentException>()
             .WithMessage($"{customMessage} (Parameter 'argument')");
+    }
+
+    private static void _AssertNegativeThrows<T>(T value)
+        where T : INumber<T>
+    {
+        const string message = "Error argument must be negative.";
+        ((Action)(() => Argument.IsNegative(value))).Should().Throw<ArgumentOutOfRangeException>();
+        ((Action)(() => Argument.IsNegative(value, message)))
+            .Should()
+            .Throw<ArgumentOutOfRangeException>()
+            .WithMessage($"{message} (Parameter 'value')");
+    }
+
+    private static void _AssertNegativeThrows(TimeSpan value)
+    {
+        const string message = "Error argument must be negative.";
+        ((Action)(() => Argument.IsNegative(value))).Should().Throw<ArgumentOutOfRangeException>();
+        ((Action)(() => Argument.IsNegative(value, message)))
+            .Should()
+            .Throw<ArgumentOutOfRangeException>()
+            .WithMessage($"{message} (Parameter 'value')");
     }
 }

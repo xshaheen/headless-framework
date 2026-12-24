@@ -1,0 +1,36 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Caching": {
+          "type": "object",
+          "properties": {
+            "DistributedLocks": {
+              "type": "object",
+              "description": "Options for the distributed factory-lock adapter bridging caching to IDistributedLock.",
+              "properties": {
+                "ResourcePrefix": {
+                  "type": "string",
+                  "description": "The prefix prepended to the cache key to form the distributed lock resource name. Defaults to \"cache:factory:\"; override it to namespace the cache locks away from other lock consumers sharing the same lock backend. The resource is {ResourcePrefix}{cacheName}:{key}; when that exceeds 255 characters it becomes {ResourcePrefix}sha256:{digest}, the SHA-256 of {cacheName}:{key}, so a long cache key never exceeds a lock provider's resource name limit. At most 184 characters, so the digest form fits the 255-character bound.",
+                  "default": "cache:factory:"
+                },
+                "TimeUntilExpires": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "The lease TTL applied to each acquired factory lock. null (the default) uses the distributed lock provider's own default lease duration. The TTL is the backstop that frees the key when a node dies mid-factory, so keep it comfortably above the slowest expected factory run."
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

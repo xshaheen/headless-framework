@@ -108,6 +108,30 @@ public sealed class NatsSubjectResolverTests : TestBase
         act.Should().Throw<InvalidOperationException>().WithMessage("*not declared on the Bus lane*");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_reject_the_excluded_lane_for_a_restricted_contract(bool useInlineSingleLane)
+    {
+        // given
+        await using var provider = _Provider(
+            "",
+            configureMessaging: useInlineSingleLane
+                ? null
+                : messaging => messaging.RestrictTo<OrderPlaced>(MessageLane.Queue),
+            lanes: useInlineSingleLane ? MessageLanes.Queue : MessageLanes.Both
+        );
+        var resolver = provider.GetRequiredService<NatsSubjectResolver>();
+
+        // when
+        var queueSubject = resolver.Subject<OrderPlaced>(MessageLane.Queue);
+        var busAct = () => resolver.Subject<OrderPlaced>(MessageLane.Bus);
+
+        // then
+        queueSubject.Should().Be("headless.queue.orders.placed");
+        busAct.Should().Throw<InvalidOperationException>().WithMessage("*not declared on the Bus lane*");
+    }
+
     [Fact]
     public async Task should_throw_for_a_message_bound_to_an_external_subject()
     {
@@ -149,7 +173,9 @@ public sealed class NatsSubjectResolverTests : TestBase
         string prefix,
         string? messageNamePrefix = null,
         Action<NatsMessagingOptions>? configureNats = null,
-        Action<IMessageContractBuilder<OrderPlaced>>? configureContract = null
+        Action<IMessageContractBuilder<OrderPlaced>>? configureContract = null,
+        Action<MessagingContributionBuilder>? configureMessaging = null,
+        MessageLanes lanes = MessageLanes.Both
     )
     {
         var services = new ServiceCollection();
@@ -162,8 +188,9 @@ public sealed class NatsSubjectResolverTests : TestBase
 
         services.ConfigureMessaging(messaging =>
         {
-            var contract = messaging.Message<OrderPlaced>(_Name);
+            var contract = messaging.Message<OrderPlaced>(_Name, lanes);
             configureContract?.Invoke(contract);
+            configureMessaging?.Invoke(messaging);
         });
         services.AddHeadlessMessaging(setup =>
         {

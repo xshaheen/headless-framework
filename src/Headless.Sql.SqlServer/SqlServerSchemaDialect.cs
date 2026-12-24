@@ -26,24 +26,22 @@ public sealed class SqlServerSchemaDialect : ISchemaDialect
     public string? ScriptBatchSeparator => "GO";
 
     /// <inheritdoc />
-    public string TryAcquireLockSql =>
-        """
-            DECLARE @lockResult int;
-            EXEC @lockResult = sys.sp_getapplock
-                @Resource = @LockResource,
-                @LockMode = N'Exclusive',
-                @LockOwner = N'Session',
-                @LockTimeout = 0,
-                @DbPrincipal = N'public';
-            SELECT CASE WHEN @lockResult >= 0 THEN 1 ELSE 0 END;
-            """;
+    public string TryAcquireLockSql => """
+        DECLARE @lockResult int;
+        EXEC @lockResult = sys.sp_getapplock
+            @Resource = @LockResource,
+            @LockMode = N'Exclusive',
+            @LockOwner = N'Session',
+            @LockTimeout = 0,
+            @DbPrincipal = N'public';
+        SELECT CASE WHEN @lockResult >= 0 THEN 1 ELSE 0 END;
+        """;
 
     /// <inheritdoc />
-    public string ReleaseLockSql =>
-        """
-            IF APPLOCK_MODE(N'public', @LockResource, N'Session') <> N'NoLock'
-                EXEC sys.sp_releaseapplock @Resource = @LockResource, @LockOwner = N'Session', @DbPrincipal = N'public';
-            """;
+    public string ReleaseLockSql => """
+        IF APPLOCK_MODE(N'public', @LockResource, N'Session') <> N'NoLock'
+            EXEC sys.sp_releaseapplock @Resource = @LockResource, @LockOwner = N'Session', @DbPrincipal = N'public';
+        """;
 
     /// <inheritdoc />
     public string DatabaseIdentity(DbConnection connection)

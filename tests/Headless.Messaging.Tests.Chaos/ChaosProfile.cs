@@ -53,7 +53,8 @@ public sealed record ChaosProfile(
             ),
             new BrownOutSize(Messages: 40, Outage: TimeSpan.FromSeconds(15)),
             new StorageFlapSize(
-                MessagesPerSecond: 40,
+                PostgreSqlMessagesPerSecond: 40,
+                SqlServerMessagesPerSecond: 40,
                 Duration: TimeSpan.FromSeconds(40),
                 Down: TimeSpan.FromSeconds(2),
                 Every: TimeSpan.FromSeconds(10),
@@ -93,8 +94,14 @@ public sealed record ChaosProfile(
                 PollInterval: TimeSpan.FromSeconds(10)
             ),
             new BrownOutSize(Messages: 300, Outage: TimeSpan.FromSeconds(60)),
+            // Two hosts must drain everything accepted within the scenario's recovery window, so each rate sits well
+            // below what two hosts drain on one machine while storage flaps: about 300 messages a second on
+            // PostgreSQL and 65 on SQL Server (Azure SQL Edge, the arm64 default), measured on a 10-core arm64 machine.
+            // At 1,000 a second the backlog only grew. SQL Server's rate is lower because its storage runs the message lifecycle several times slower
+            // than PostgreSQL's (#2009), not because the scenario expects less of it: raise it when that gap closes.
             new StorageFlapSize(
-                MessagesPerSecond: 1_000,
+                PostgreSqlMessagesPerSecond: 200,
+                SqlServerMessagesPerSecond: 50,
                 Duration: TimeSpan.FromMinutes(5),
                 Down: TimeSpan.FromSeconds(2),
                 Every: TimeSpan.FromSeconds(20),
@@ -147,9 +154,10 @@ public sealed record RollingRestartSize(
 /// <summary>Broker brown-out: how many messages are published while the broker stops answering, and for how long.</summary>
 public sealed record BrownOutSize(int Messages, TimeSpan Outage);
 
-/// <summary>Storage flap under load.</summary>
+/// <summary>Storage flap under load: a publish rate per database, since each drains at its own rate.</summary>
 public sealed record StorageFlapSize(
-    int MessagesPerSecond,
+    int PostgreSqlMessagesPerSecond,
+    int SqlServerMessagesPerSecond,
     TimeSpan Duration,
     TimeSpan Down,
     TimeSpan Every,

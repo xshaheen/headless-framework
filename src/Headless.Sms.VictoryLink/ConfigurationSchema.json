@@ -1,0 +1,68 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Headless.Sms.VictoryLink.VictoryLinkSmsOptions": {
+      "type": "object",
+      "description": "Options for the VictoryLink SMS provider.",
+      "properties": {
+        "Endpoint": {
+          "type": "string",
+          "description": "The VictoryLink API endpoint for sending SMS messages. Defaults to the VictoryLink production URL.",
+          "default": "https://smsvas.vlserv.com/VLSMSPlatformResellerAPI/NewSendingAPI/api/SMSSender/SendSMS"
+        },
+        "Password": {
+          "type": "string",
+          "description": "The VictoryLink account password sent with every request for authentication."
+        },
+        "Sender": {
+          "type": "string",
+          "description": "The registered sender name displayed to recipients (the SMSSender field)."
+        },
+        "UserName": {
+          "type": "string",
+          "description": "The VictoryLink account username sent with every request for authentication."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Sms": {
+          "type": "object",
+          "properties": {
+            "VictoryLink": {
+              "type": "object",
+              "description": "Options for the VictoryLink SMS provider.",
+              "properties": {
+                "Endpoint": {
+                  "type": "string",
+                  "description": "The VictoryLink API endpoint for sending SMS messages. Defaults to the VictoryLink production URL.",
+                  "default": "https://smsvas.vlserv.com/VLSMSPlatformResellerAPI/NewSendingAPI/api/SMSSender/SendSMS"
+                },
+                "Password": {
+                  "type": "string",
+                  "description": "The VictoryLink account password sent with every request for authentication."
+                },
+                "Sender": {
+                  "type": "string",
+                  "description": "The registered sender name displayed to recipients (the SMSSender field)."
+                },
+                "UserName": {
+                  "type": "string",
+                  "description": "The VictoryLink account username sent with every request for authentication."
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/Headless.Sms.VictoryLink.VictoryLinkSmsOptions"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

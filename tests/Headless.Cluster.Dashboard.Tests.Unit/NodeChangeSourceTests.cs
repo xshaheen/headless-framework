@@ -73,6 +73,31 @@ public sealed class NodeChangeSourceTests : TestBase
     }
 
     [Fact]
+    public async Task should_emit_nothing_and_keep_the_cursor_when_only_the_duty_ages_moved()
+    {
+        // given
+        const string duty = "jobs.stall-reclaim";
+        var node = FakeMembership.Node("a@1");
+        _membership.SetSnapshot(FakeMembership.WithDuties(node, (duty, TimeSpan.FromSeconds(5))));
+        var source = _Source();
+        var start = await source.GetStartCursorAsync(AbortToken);
+
+        // when the age grows, and when the node declares another duty
+        _membership.SetSnapshot(FakeMembership.WithDuties(node, (duty, TimeSpan.FromSeconds(10))));
+        var aged = await source.ReadChangesAsync(start, AbortToken);
+        _membership.SetSnapshot(
+            FakeMembership.WithDuties(node, (duty, TimeSpan.Zero), ("messaging.collector", TimeSpan.Zero))
+        );
+        var declared = await source.ReadChangesAsync(start, AbortToken);
+
+        // then
+        aged.Changes.Should().BeEmpty();
+        aged.Cursor.Should().Be(start);
+        declared.Changes.Should().BeEmpty();
+        declared.Cursor.Should().Be(start);
+    }
+
+    [Fact]
     public async Task should_emit_a_change_for_a_new_node_a_role_change_and_a_metadata_change()
     {
         // given
@@ -159,9 +184,7 @@ public sealed class NodeChangeSourceTests : TestBase
         var other = await second.ReadChangesAsync(start, AbortToken);
 
         // then
-        (await second.GetStartCursorAsync(AbortToken))
-            .Should()
-            .Be(one.Cursor);
+        (await second.GetStartCursorAsync(AbortToken)).Should().Be(one.Cursor);
         other.Cursor.Should().Be(one.Cursor);
         other
             .Changes.Select(static change => change.Target.Id)

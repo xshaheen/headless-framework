@@ -29,8 +29,16 @@ internal sealed class InMemoryS3
             .Returns(call => _PutObject(call.Arg<PutObjectRequest>()));
 
         Client
+            .CopyObjectAsync(Arg.Any<CopyObjectRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call => _CopyObject(call.Arg<CopyObjectRequest>()));
+
+        Client
             .GetObjectAsync(Arg.Any<GetObjectRequest>(), Arg.Any<CancellationToken>())
             .Returns(call => _GetObject(call.Arg<GetObjectRequest>()));
+
+        Client
+            .GetObjectMetadataAsync(Arg.Any<GetObjectMetadataRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call => _GetObjectMetadata(call.Arg<GetObjectMetadataRequest>()));
 
         Client
             .UploadPartAsync(Arg.Any<UploadPartRequest>(), Arg.Any<CancellationToken>())
@@ -52,6 +60,39 @@ internal sealed class InMemoryS3
                 _requests.Enqueue("AbortMultipartUpload");
 
                 return new AbortMultipartUploadResponse();
+            });
+
+        Client
+            .ListObjectsV2Async(Arg.Any<ListObjectsV2Request>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                _requests.Enqueue("ListObjectsV2");
+                var prefix = call.Arg<ListObjectsV2Request>().Prefix ?? string.Empty;
+                var matching = _objects
+                    .Keys.Where(key => key.StartsWith(prefix, StringComparison.Ordinal))
+                    .Select(static key => new S3Object { Key = key })
+                    .ToList();
+
+                return new ListObjectsV2Response { S3Objects = matching, IsTruncated = false };
+            });
+
+        Client
+            .ListMultipartUploadsAsync(Arg.Any<ListMultipartUploadsRequest>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                _requests.Enqueue("ListMultipartUploads");
+
+                return new ListMultipartUploadsResponse { MultipartUploads = [], IsTruncated = false };
+            });
+
+        Client
+            .DeleteObjectAsync(Arg.Any<DeleteObjectRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                _requests.Enqueue("DeleteObject");
+                _objects.TryRemove(call.Arg<DeleteObjectRequest>().Key, out _);
+
+                return new DeleteObjectResponse();
             });
 
         Client
@@ -142,6 +183,49 @@ internal sealed class InMemoryS3
 
             return new PutObjectResponse { ETag = etag };
         }
+    }
+
+    private CopyObjectResponse _CopyObject(CopyObjectRequest request)
+    {
+        _requests.Enqueue("CopyObject");
+
+        if (FailPut(request.DestinationKey) is { } refusal)
+        {
+            throw refusal;
+        }
+
+        lock (_objects)
+        {
+            if (!_objects.TryGetValue(request.SourceKey, out var source))
+            {
+                throw _Error(HttpStatusCode.NotFound, "NoSuchKey");
+            }
+
+            if (
+                request.ETagToMatch is { } etagToMatch
+                && !string.Equals(source.ETag, etagToMatch, StringComparison.Ordinal)
+            )
+            {
+                throw _Error(HttpStatusCode.PreconditionFailed, "PreconditionFailed");
+            }
+
+            var etag = _NextETag();
+            _objects[request.DestinationKey] = ([.. source.Content], etag);
+
+            return new CopyObjectResponse { ETag = etag };
+        }
+    }
+
+    private GetObjectMetadataResponse _GetObjectMetadata(GetObjectMetadataRequest request)
+    {
+        _requests.Enqueue("HeadObject");
+
+        if (!_objects.TryGetValue(request.Key, out var stored))
+        {
+            throw _Error(HttpStatusCode.NotFound, "NoSuchKey");
+        }
+
+        return new GetObjectMetadataResponse { ETag = stored.ETag, ContentLength = stored.Content.Length };
     }
 
     private GetObjectResponse _GetObject(GetObjectRequest request)

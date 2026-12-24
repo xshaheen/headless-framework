@@ -2,6 +2,7 @@
 
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.Redis;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
@@ -160,12 +161,12 @@ public sealed class RedisReleaseSignalTests(RedisTestFixture fixture) : TestBase
     private async Task _WaitForSubscribersAsync(RedisChannel channel, long expected)
     {
         var server = fixture.ConnectionMultiplexer.GetServer(fixture.ConnectionMultiplexer.GetEndPoints()[0]);
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(10));
 
-        while (await server.SubscriptionSubscriberCountAsync(channel) < expected)
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(20), timeout.Token);
-        }
+        await Eventually.UntilAsync(
+            _ => server.SubscriptionSubscriberCountAsync(channel),
+            subscribers => subscribers >= expected,
+            TimeSpan.FromSeconds(10),
+            TimeSpan.FromMilliseconds(20)
+        );
     }
 }

@@ -5,7 +5,6 @@ using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
-using Polly.Retry;
 
 namespace Tests;
 
@@ -30,14 +29,14 @@ public sealed class PostgreSqlDataSourceReplayTests(PostgreSqlUnitOfWorkFixture 
         await using var provider = _BuildProvider(configureReplay: true);
         var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
         await using var dataSource = NpgsqlDataSource.Create(fixture.ConnectionString);
-        var connections = new List<NpgsqlConnection>();
+        List<NpgsqlConnection> connections = [];
 
         var result = await factory.RunAsync(
             dataSource,
             async (unitOfWork, connection, ct) =>
             {
                 connections.Add(connection);
-                await _InsertProbeRowAsync(unitOfWork, connection, $"attempt-{connections.Count}", ct);
+                await fixture.InsertProbeRowAsync(unitOfWork, $"attempt-{connections.Count}", ct);
 
                 if (connections.Count == 1)
                 {
@@ -56,105 +55,48 @@ public sealed class PostgreSqlDataSourceReplayTests(PostgreSqlUnitOfWorkFixture 
         (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(1);
     }
 
-    [Fact]
-    public async Task should_not_replay_a_permanent_fault_with_the_default_classification()
+    [Theory]
+    [InlineData(true, true, "23505")]
+    [InlineData(false, false, "40001")]
+    public async Task should_not_replay_permanent_faults_or_when_replay_is_disabled(
+        bool configureReplay,
+        bool raiseUniqueViolation,
+        string expectedSqlState
+    )
     {
         await fixture.ResetAsync(AbortToken);
-        await using var provider = _BuildProvider(configureReplay: true);
+        await using var provider = _BuildProvider(configureReplay);
         var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
         await using var dataSource = NpgsqlDataSource.Create(fixture.ConnectionString);
         var attempts = 0;
 
-        PostgresException? thrown = null;
-
-        try
-        {
+        var act = async () =>
             await factory.RunAsync(
                 dataSource,
                 async (unitOfWork, connection, ct) =>
                 {
                     attempts++;
-                    await _ExecuteAsync(unitOfWork, connection, _RaiseUniqueViolation, ct);
+                    await _ExecuteAsync(
+                        unitOfWork,
+                        connection,
+                        raiseUniqueViolation ? _RaiseUniqueViolation : _RaiseSerializationFailure,
+                        ct
+                    );
                 },
                 cancellationToken: AbortToken
             );
-        }
-        catch (PostgresException ex)
-        {
-            thrown = ex;
-        }
 
-        thrown.Should().NotBeNull();
-        thrown!.SqlState.Should().Be("23505");
+        var thrown = (await act.Should().ThrowAsync<PostgresException>()).Which;
+        thrown.SqlState.Should().Be(expectedSqlState);
         attempts.Should().Be(1);
-    }
-
-    [Fact]
-    public async Task should_not_replay_when_neither_the_host_nor_the_call_turns_replay_on()
-    {
-        await fixture.ResetAsync(AbortToken);
-        await using var provider = _BuildProvider(configureReplay: false);
-        var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
-        await using var dataSource = NpgsqlDataSource.Create(fixture.ConnectionString);
-        var attempts = 0;
-
-        PostgresException? thrown = null;
-
-        try
-        {
-            await factory.RunAsync(
-                dataSource,
-                async (unitOfWork, connection, ct) =>
-                {
-                    attempts++;
-                    await _ExecuteAsync(unitOfWork, connection, _RaiseSerializationFailure, ct);
-                },
-                cancellationToken: AbortToken
-            );
-        }
-        catch (PostgresException ex)
-        {
-            thrown = ex;
-        }
-
-        thrown.Should().NotBeNull();
-        thrown!.SqlState.Should().Be("40001");
-        attempts.Should().Be(1, "replay is off by default");
     }
 
     private static ServiceProvider _BuildProvider(bool configureReplay)
     {
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddUnitOfWork();
-
-        if (configureReplay)
-        {
-            services.Configure<UnitOfWorkRetryOptions>(options =>
-                options.RetryStrategy = new RetryStrategyOptions
-                {
-                    MaxRetryAttempts = 2,
-                    Delay = TimeSpan.Zero,
-                    ShouldHandle = UnitOfWorkRetryOptions.DefaultShouldHandle,
-                }
-            );
-        }
-
-        return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-    }
-
-    private static Task _InsertProbeRowAsync(
-        IUnitOfWork unitOfWork,
-        NpgsqlConnection connection,
-        string name,
-        CancellationToken cancellationToken
-    )
-    {
-        return PostgreSqlUnitOfWorkFixture.InsertProbeRowAsync(
-            connection,
-            (NpgsqlTransaction)((IRelationalUnitOfWorkResource)unitOfWork.Resource!).Transaction,
-            name,
-            cancellationToken
+        return RelationalUnitOfWorkFixtureSupport.BuildProvider(
+            configure: configureReplay
+                ? static services => RelationalUnitOfWorkFixtureSupport.ConfigureDefaultReplay(services)
+                : null
         );
     }
 

@@ -53,36 +53,32 @@ internal sealed partial class RelationalDataStorage
             .Where(static message => message.Lease.State != RowLeaseState.Active)
             .OrderBy(static message => message.StorageId)
             .ToArray();
-        var leaseTable = _t.PublishedLease;
 
         await _RunAsync(
                 "messaging.change_publish_state_to_delayed",
                 transaction: null,
                 async (connection, transaction, ct) =>
                 {
-                    foreach (var message in leased)
+                    if (leased.Length > 0)
                     {
-                        var lane = MessageLaneCompatibility.ToPersistedValue(message.Lane);
-                        await FencedRows
-                            .ReleaseAsync(
-                                leaseTable,
+                        var rows = new FencedBatchRow[leased.Length];
+                        for (var i = 0; i < leased.Length; i++)
+                        {
+                            var message = leased[i];
+                            var lane = MessageLaneCompatibility.ToPersistedValue(message.Lane);
+                            rows[i] = new FencedBatchRow(
+                                message.StorageId,
+                                message.Lease.Generation,
+                                _batchReceiveSql.DelayLeasedPublished,
+                                command => _dialect.AddParameter(command, "IntentType", SqlColumnType.Int16, lane)
+                            );
+                        }
+
+                        _ = await _ExecuteFencedBatchAsync(
                                 connection,
                                 transaction,
-                                _LeaseRow(leaseTable, message),
-                                _Write(
-                                    set: $"{_t.StatusName}=@StatusName, {_t.StampChange}",
-                                    condition: _releaseLeaseCondition[0],
-                                    bind: command =>
-                                    {
-                                        _dialect.AddParameter(
-                                            command,
-                                            "StatusName",
-                                            _StatusType,
-                                            nameof(StatusName.Delayed)
-                                        );
-                                        _dialect.AddParameter(command, "IntentType", SqlColumnType.Int16, lane);
-                                    }
-                                ),
+                                _batchReceiveSql.PublishedLockedRead,
+                                rows,
                                 _ReadNothing,
                                 ct
                             )
@@ -388,8 +384,12 @@ internal sealed partial class RelationalDataStorage
         {
             // The received table also ends the inbox attempt with the lease, and stamps an inbox generation's terminal
             // time and the retention it starts. It also carries the count of attempts that failed before the handler
-            // ran, which bounds the reschedules that spend no retry budget.
-            set.Add($"{_t.AttemptId}=CASE WHEN @KeepLease = {_t.True} THEN {_t.AttemptId} ELSE NULL END");
+            // ran, which bounds the reschedules that spend no retry budget. A write that carries a settle witness
+            // records it as the inbox row's attempt instead, so a probe outside the write's transaction can tell
+            // whether that transaction committed even when nothing else on the row changed.
+            set.Add(
+                $"{_t.AttemptId}=CASE WHEN @SettleWitness IS NOT NULL AND {_t.IsInboxRecord} = {_t.True} THEN @SettleWitness WHEN @KeepLease = {_t.True} THEN {_t.AttemptId} ELSE NULL END"
+            );
             set.Add($"{_t.PreEntryFailures}=@PreEntryFailures");
             set.Add(
                 $"{_t.TerminalAt}=CASE WHEN {_t.IsInboxRecord} = {_t.True} AND @IsTerminal = {_t.True} THEN {SqlDialectTokens.Now} ELSE {_t.TerminalAt} END"
@@ -432,48 +432,30 @@ internal sealed partial class RelationalDataStorage
         CancellationToken cancellationToken
     )
     {
-        var received = _IsReceived(table);
         var refreshContent = contentWrite is MessageContentWrite.Refresh;
         var content = refreshContent ? _RefreshContent(message) : null;
-        var isTerminal = state is StatusName.Succeeded or StatusName.Failed && retryDelay is null;
-        var sql = _changeStateSql[(received ? 2 : 0) | (refreshContent ? 1 : 0)];
-
-        void bind(DbCommand command)
-        {
-            if (refreshContent)
-            {
-                _dialect.AddParameter(command, "Content", _ContentType, content);
-            }
-
-            _dialect.AddParameter(command, "Retries", SqlColumnType.Int32, message.Retries);
-            _dialect.AddParameter(command, "InlineAttempts", SqlColumnType.Int32, message.InlineAttempts);
-            _dialect.AddParameter(command, "ExpiresAt", SqlColumnType.Timestamp, message.ExpiresAt);
-            _BindRetryDelay(command, retryDelay);
-            _dialect.AddParameter(command, "KeepLease", SqlColumnType.Boolean, keepLease);
-            _dialect.AddParameter(command, "OriginalRetries", SqlColumnType.Int32, originalRetries);
-            _dialect.AddParameter(command, "OriginalInlineAttempts", SqlColumnType.Int32, originalInlineAttempts);
-            _dialect.AddParameter(command, "StatusName", _StatusType, state.ToString("G"));
-            _dialect.AddParameter(command, "ExceptionInfo", _ContentType, message.ExceptionInfo);
-            _dialect.AddParameter(command, "FailureFingerprint", _FingerprintType, message.FailureFingerprint);
-
-            if (received)
-            {
-                _dialect.AddParameter(command, "IsTerminal", SqlColumnType.Boolean, isTerminal);
-                _dialect.AddParameter(command, "PreEntryFailures", SqlColumnType.Int32, message.PreEntryFailures);
-                _BindInboxAttempt(command, message.InboxAttemptFence, matchStorageId: false);
-            }
-        }
+        var change = new ChangeStateWrite(
+            table,
+            message,
+            state,
+            content,
+            retryDelay,
+            keepLease,
+            originalRetries,
+            originalInlineAttempts,
+            SettleWitness: null
+        );
 
         if (originalInlineAttempts is null)
         {
             return await _RunTransitionAsync(
                     operation,
                     transaction,
-                    sql.Unfenced,
+                    _ChangeStateSqlFor(change).Unfenced,
                     command =>
                     {
                         _dialect.AddParameter(command, "Id", SqlColumnType.Guid, message.StorageId);
-                        bind(command);
+                        _BindChangeState(command, change);
                     },
                     _ReadAppliedAsync,
                     cancellationToken
@@ -481,34 +463,10 @@ internal sealed partial class RelationalDataStorage
                 .ConfigureAwait(false);
         }
 
-        // An inline retry passes the attempt counter it read, and with it the lease generation it holds: its transition
-        // applies only while that generation is still current by the database clock, so an attempt whose lease another
-        // node took over writes nothing. A terminal outcome settles the lease, a retry schedule releases it so pickup can
-        // take the row again, and an in-flight inline retry keeps it.
-        var leaseTable = _LeaseTable(table);
-        var row = _LeaseRow(leaseTable, message);
-        var write = _Write(sql.Set, sql.Condition, _t.LeaseColumnNames, bind);
-
         var written = await _RunAsync(
                 operation,
                 transaction,
-                async (connection, tx, ct) =>
-                {
-                    if (keepLease)
-                    {
-                        return await FencedRows
-                            .WriteAsync(leaseTable, connection, tx, row, write, _ReadReturnedLease, ct)
-                            .ConfigureAwait(false);
-                    }
-
-                    return isTerminal
-                        ? await FencedRows
-                            .SettleAsync(leaseTable, connection, tx, row, write, _ReadReturnedLease, ct)
-                            .ConfigureAwait(false)
-                        : await FencedRows
-                            .ReleaseAsync(leaseTable, connection, tx, row, write, _ReadReturnedLease, ct)
-                            .ConfigureAwait(false);
-                },
+                (connection, tx, ct) => _WriteChangeStateAsync(connection, tx, change, ct),
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -520,6 +478,95 @@ internal sealed partial class RelationalDataStorage
 
         message.Lease = written.Match(static (lease, _) => lease, static _ => default);
         return true;
+    }
+
+    /// <summary>
+    /// One row's state change: the row's message, what it moves to, and the fence it writes under. A null
+    /// <see cref="Content"/> preserves the stored envelope; a null <see cref="OriginalInlineAttempts"/> writes without the
+    /// caller's lease generation.
+    /// </summary>
+    private sealed record ChangeStateWrite(
+        string Table,
+        MediumMessage Message,
+        StatusName State,
+        string? Content,
+        RetryDelay? RetryDelay,
+        bool KeepLease,
+        int? OriginalRetries,
+        int? OriginalInlineAttempts,
+        Guid? SettleWitness
+    )
+    {
+        public bool IsTerminal => State is StatusName.Succeeded or StatusName.Failed && RetryDelay is null;
+    }
+
+    private ChangeStateSql _ChangeStateSqlFor(ChangeStateWrite change)
+    {
+        return _changeStateSql[(_IsReceived(change.Table) ? 2 : 0) | (change.Content is null ? 0 : 1)];
+    }
+
+    private void _BindChangeState(DbCommand command, ChangeStateWrite change)
+    {
+        var message = change.Message;
+        if (change.Content is not null)
+        {
+            _dialect.AddParameter(command, "Content", _ContentType, change.Content);
+        }
+
+        _dialect.AddParameter(command, "Retries", SqlColumnType.Int32, message.Retries);
+        _dialect.AddParameter(command, "InlineAttempts", SqlColumnType.Int32, message.InlineAttempts);
+        _dialect.AddParameter(command, "ExpiresAt", SqlColumnType.Timestamp, message.ExpiresAt);
+        _BindRetryDelay(command, change.RetryDelay);
+        _dialect.AddParameter(command, "KeepLease", SqlColumnType.Boolean, change.KeepLease);
+        _dialect.AddParameter(command, "OriginalRetries", SqlColumnType.Int32, change.OriginalRetries);
+        _dialect.AddParameter(command, "OriginalInlineAttempts", SqlColumnType.Int32, change.OriginalInlineAttempts);
+        _dialect.AddParameter(command, "StatusName", _StatusType, change.State.ToString("G"));
+        _dialect.AddParameter(command, "ExceptionInfo", _ContentType, message.ExceptionInfo);
+        _dialect.AddParameter(command, "FailureFingerprint", _FingerprintType, message.FailureFingerprint);
+
+        if (_IsReceived(change.Table))
+        {
+            _dialect.AddParameter(command, "IsTerminal", SqlColumnType.Boolean, change.IsTerminal);
+            _dialect.AddParameter(command, "PreEntryFailures", SqlColumnType.Int32, message.PreEntryFailures);
+            _dialect.AddParameter(command, "SettleWitness", SqlColumnType.Guid, change.SettleWitness);
+            _BindInboxAttempt(command, message.InboxAttemptFence, matchStorageId: false);
+        }
+    }
+
+    /// <summary>
+    /// Writes one row's state change under the lease generation its message holds, on the caller's connection and
+    /// transaction, and reports the lease the write left.
+    /// </summary>
+    private async Task<SqlFenced<LockedRowLease, RowLeaseSnapshot>> _WriteChangeStateAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        ChangeStateWrite change,
+        CancellationToken cancellationToken
+    )
+    {
+        // An inline retry passes the attempt counter it read, and with it the lease generation it holds: its transition
+        // applies only while that generation is still current by the database clock, so an attempt whose lease another
+        // node took over writes nothing. A terminal outcome settles the lease, a retry schedule releases it so pickup can
+        // take the row again, and an in-flight inline retry keeps it.
+        var sql = _ChangeStateSqlFor(change);
+        var leaseTable = _LeaseTable(change.Table);
+        var row = _LeaseRow(leaseTable, change.Message);
+        var write = _Write(sql.Set, sql.Condition, _t.LeaseColumnNames, command => _BindChangeState(command, change));
+
+        if (change.KeepLease)
+        {
+            return await FencedRows
+                .WriteAsync(leaseTable, connection, transaction, row, write, _ReadReturnedLease, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        return change.IsTerminal
+            ? await FencedRows
+                .SettleAsync(leaseTable, connection, transaction, row, write, _ReadReturnedLease, cancellationToken)
+                .ConfigureAwait(false)
+            : await FencedRows
+                .ReleaseAsync(leaseTable, connection, transaction, row, write, _ReadReturnedLease, cancellationToken)
+                .ConfigureAwait(false);
     }
 
     public ValueTask<bool> ReservePublishAttemptAsync(
@@ -681,29 +728,114 @@ internal sealed partial class RelationalDataStorage
 
     public ValueTask<SequenceBlock?> GetSequenceBlockAsync(MediumMessage message, CancellationToken cancellationToken)
     {
-        return new(
-            _RunAsync(
-                "messaging.get_sequence_block",
-                transaction: null,
-                (connection, tx, ct) =>
-                    RelationalCommand.ExecuteReaderAsync(
+        return SqlAutonomousTransaction.RunAsync(
+            "messaging.get_sequence_block",
+            _CreateConnection,
+            async (connection, tx, ct) =>
+            {
+                var row = await RelationalCommand
+                    .ExecuteReaderAsync(
+                        connection,
+                        tx,
+                        _sequenceRowSql,
+                        CommandTimeoutSeconds,
+                        command => _dialect.AddParameter(command, "Id", SqlColumnType.Guid, message.StorageId),
+                        static async (reader, token) =>
+                        {
+                            if (
+                                !await reader.ReadAsync(token).ConfigureAwait(false)
+                                || await reader.IsDBNullAsync(2, token).ConfigureAwait(false)
+                            )
+                            {
+                                return ((string Version, string ConsumerIdentity, string SequenceKey, long SequenceNo)?)
+                                    null;
+                            }
+
+                            return (reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetInt64(3));
+                        },
+                        ct
+                    )
+                    .ConfigureAwait(false);
+
+                if (row is not var (version, consumerIdentity, sequenceKey, sequenceNo))
+                {
+                    return (SequenceBlock?)null;
+                }
+
+                // Wait out any in-flight keyed admission for the same (version, consumer, key) so an earlier
+                // uncommitted identity value cannot be skipped under READ COMMITTED.
+                await _LockSequenceKeyAsync(connection, tx, version, consumerIdentity, sequenceKey, ct)
+                    .ConfigureAwait(false);
+
+                return await RelationalCommand
+                    .ExecuteReaderAsync(
                         connection,
                         tx,
                         _sequenceBlockSql,
                         CommandTimeoutSeconds,
                         command =>
                         {
-                            _dialect.AddParameter(command, "Id", SqlColumnType.Guid, message.StorageId);
+                            _dialect.AddParameter(command, "Version", SqlColumnType.Text(_VersionMaxLength), version);
+                            _dialect.AddParameter(command, "ConsumerIdentity", _IdentityType, consumerIdentity);
+                            _dialect.AddParameter(command, "SequenceKey", _SequenceKeyType, sequenceKey);
+                            _dialect.AddParameter(command, "SequenceNo", SqlColumnType.Int64, sequenceNo);
                             _dialect.AddParameter(command, "Limit", SqlColumnType.Int32, 1);
                         },
                         static async (reader, token) =>
-                            await reader.ReadAsync(token).ConfigureAwait(false)
-                                ? new SequenceBlock(await _ReadInstantAsync(reader, 1, token).ConfigureAwait(false))
-                                : (SequenceBlock?)null,
+                        {
+                            if (!await reader.ReadAsync(token).ConfigureAwait(false))
+                            {
+                                return (SequenceBlock?)null;
+                            }
+
+                            var dueAt = await _ReadInstantAsync(reader, 0, token).ConfigureAwait(false);
+                            var storeNow = await reader
+                                .GetFieldValueAsync<DateTimeOffset>(1, token)
+                                .ConfigureAwait(false);
+                            var wait = dueAt is { } due && due > storeNow ? due - storeNow : TimeSpan.Zero;
+                            return new SequenceBlock(wait);
+                        },
                         ct
-                    ),
-                cancellationToken
-            )
+                    )
+                    .ConfigureAwait(false);
+            },
+            _timeProvider,
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// Acquires the transaction-scoped lock shared by keyed received-row admission and
+    /// <see cref="GetSequenceBlockAsync"/> for one <c>(table, version, consumer, sequenceKey)</c>, keeping
+    /// <c>sequence_no</c> allocation order identical to commit visibility order.
+    /// </summary>
+    private Task<int> _LockSequenceKeyAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        string version,
+        string consumerIdentity,
+        string sequenceKey,
+        CancellationToken cancellationToken
+    )
+    {
+        var canonical = string.Create(
+            CultureInfo.InvariantCulture,
+            $"{_receivedTable.Length}:{_receivedTable}{version.Length}:{version}{consumerIdentity.Length}:{consumerIdentity}{sequenceKey.Length}:{sequenceKey}"
+        );
+        var resource =
+            "headless.messaging.sequence."
+            + Convert.ToHexStringLower(
+                System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(canonical))
+            );
+
+        return RelationalCommand.ExecuteNonQueryAsync(
+            connection,
+            transaction,
+            _sequenceLockSql,
+            CommandTimeoutSeconds,
+            command =>
+                _dialect.AddParameter(command, "SequenceLockKey", SqlColumnType.Text(_ResourceMaxLength), resource),
+            cancellationToken
         );
     }
 
@@ -1063,17 +1195,14 @@ internal sealed partial class RelationalDataStorage
                     var released = 0;
                     foreach (var identity in ordered)
                     {
-                        var write = _Write(
-                            condition: condition,
-                            bind: command =>
+                        var write = _Write(condition: condition, bind: command =>
+                        {
+                            _BindLane(command, identity.Lane);
+                            if (received)
                             {
-                                _BindLane(command, identity.Lane);
-                                if (received)
-                                {
-                                    _BindInboxAttempt(command, identity.InboxAttemptFence, matchStorageId: true);
-                                }
+                                _BindInboxAttempt(command, identity.InboxAttemptFence, matchStorageId: true);
                             }
-                        );
+                        });
                         var result = await FencedRows
                             .ReleaseAsync(
                                 leaseTable,
@@ -1116,16 +1245,12 @@ internal sealed partial class RelationalDataStorage
     {
         var identity = deferral.Identity;
         var leaseTable = _t.ReceivedLease;
-        var write = _Write(
-            set: _deferReceivedRetrySet,
-            condition: _releaseLeaseCondition[1],
-            bind: command =>
-            {
-                _BindLane(command, identity.Lane);
-                _dialect.AddDuration(command, "RetryDelay", deferral.Delay);
-                _BindInboxAttempt(command, identity.InboxAttemptFence, matchStorageId: true);
-            }
-        );
+        var write = _Write(set: _deferReceivedRetrySet, condition: _releaseLeaseCondition[1], bind: command =>
+        {
+            _BindLane(command, identity.Lane);
+            _dialect.AddDuration(command, "RetryDelay", deferral.Delay);
+            _BindInboxAttempt(command, identity.InboxAttemptFence, matchStorageId: true);
+        });
 
         // The deferral releases the held generation with the new due time, so the row waits out the circuit instead of
         // its lease.

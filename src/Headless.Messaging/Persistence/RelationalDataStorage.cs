@@ -92,6 +92,7 @@ internal sealed partial class RelationalDataStorage
     private readonly bool _holdsReceived;
     private readonly string _terminalGuard;
     private readonly string _terminalGuardWithRetries;
+    private readonly MessagingMetrics _metrics;
     private readonly string _nextRetryAtAssignment;
 
     // The hot-path statements depend only on the dialect and table names, so they are rendered once here instead of
@@ -106,12 +107,19 @@ internal sealed partial class RelationalDataStorage
     private readonly string[] _leaseSql;
     private readonly string _deferReceivedRetrySet;
     private readonly string _deferReceivedDispatchSql;
+    private readonly string _sequenceRowSql;
     private readonly string _sequenceBlockSql;
+    private readonly string _sequenceLockSql;
     private readonly string[] _inboxRoutabilitySet;
     private readonly string _inboxRoutabilityCondition;
     private readonly string[] _inboxRoutabilityReturning;
     private readonly string _admitInboxSql;
     private readonly string _readInboxGenerationSql;
+    private readonly BatchReceiveSql _batchReceiveSql;
+
+    internal string ClaimDelayedSqlForTest { get; }
+
+    internal string ClaimStaleQueuedSqlForTest { get; }
 
     public RelationalDataStorage(
         RelationalMessagingStorage storage,
@@ -123,9 +131,11 @@ internal sealed partial class RelationalDataStorage
         TimeProvider timeProvider,
         INodeMembership nodeMembership,
         ILogger<RelationalDataStorage> logger,
-        bool holdsReceived = true
+        bool holdsReceived = true,
+        MessagingMetrics? metrics = null
     )
     {
+        _metrics = metrics ?? MessagingMetrics.Default;
         _storage = Argument.IsNotNull(storage);
         _dialect = storage.Dialect;
         _t = MessagingTables.For(_dialect, Argument.IsNotNull(storageOptions), storage.LeaseHolderMaxLength);
@@ -199,24 +209,31 @@ internal sealed partial class RelationalDataStorage
                 $"UPDATE {_receivedTable} SET {_deferReceivedRetrySet} WHERE {_t.Id}=@Id AND NOT ({_t.LeaseState} = {_t.ActiveLease} AND {_t.LeaseExpiresAt} > {SqlDialectTokens.Now}) AND {_terminalGuard} AND {_t.Retries}=@Retries AND {_t.InlineAttempts}=@InlineAttempts;"
             )
         );
-        // The earliest row of the same consumer and key admitted before this one that has not finished. The explicit
-        // IS NOT NULL lets the planner use the filtered sequence index, which holds only keyed rows.
-        _sequenceBlockSql = $"""
-            SELECT 1, b.{_t.NextRetryAt}
-            FROM {_receivedTable} m
-            JOIN {_receivedTable} b
-              ON b.{_t.ConsumerIdentity} = m.{_t.ConsumerIdentity}
-             AND b.{_t.SequenceKey} = m.{_t.SequenceKey}
-             AND b.{_t.SequenceNo} < m.{_t.SequenceNo}
-            WHERE m.{_t.Id} = @Id
-              AND m.{_t.SequenceKey} IS NOT NULL
-              AND b.{_t.SequenceKey} IS NOT NULL
-              AND NOT (b.{_t.StatusName} IN ('{nameof(StatusName.Succeeded)}','{nameof(
-                StatusName.Failed
-            )}') AND b.{_t.NextRetryAt} IS NULL)
-            ORDER BY b.{_t.SequenceNo}
-            {_dialect.Limit("Limit")};
-            """;
+        // Keyed admission and sequence-block reads share a transaction-scoped lock per (version, consumer, key), so
+        // admission order matches commit order and no reader can skip an uncommitted earlier row. The block query
+        // returns the blocker's due time beside the same database-clock reading, so the hold wait is computed purely
+        // on the store's clock.
+        _sequenceRowSql =
+            $"SELECT {_t.Version}, {_t.ConsumerIdentity}, {_t.SequenceKey}, {_t.SequenceNo} FROM {_receivedTable} WHERE {_t.Id} = @Id;";
+        _sequenceLockSql = _dialect.Render(new SqlTransactionLock(["SequenceLockKey"]));
+        _sequenceBlockSql = _dialect.Render(
+            new SqlClockedStatement(
+                $"""
+                SELECT b.{_t.NextRetryAt}, {SqlDialectTokens.Now}
+                FROM {_receivedTable} b
+                WHERE b.{_t.Version} = @Version
+                  AND b.{_t.ConsumerIdentity} = @ConsumerIdentity
+                  AND b.{_t.SequenceKey} = @SequenceKey
+                  AND b.{_t.SequenceKey} IS NOT NULL
+                  AND b.{_t.SequenceNo} < @SequenceNo
+                  AND NOT (b.{_t.StatusName} IN ('{nameof(StatusName.Succeeded)}','{nameof(
+                    StatusName.Failed
+                )}') AND b.{_t.NextRetryAt} IS NULL)
+                ORDER BY b.{_t.SequenceNo}
+                {_dialect.Limit("Limit")};
+                """
+            )
+        );
         _inboxRoutabilitySet =
         [
             _RenderInboxRoutabilitySet(orphaned: false),
@@ -227,6 +244,9 @@ internal sealed partial class RelationalDataStorage
         _inboxRoutabilityReturning = [.. _t.LeaseColumnNames, _dialect.Name("NextRetryAt")];
         _admitInboxSql = _RenderAdmitInbox();
         _readInboxGenerationSql = _RenderReadInboxGeneration();
+        ClaimDelayedSqlForTest = _RenderClaimDelayed();
+        ClaimStaleQueuedSqlForTest = _RenderClaimStaleQueued();
+        _batchReceiveSql = _RenderBatchReceive();
     }
 
     /// <summary>
@@ -253,9 +273,24 @@ internal sealed partial class RelationalDataStorage
             services.GetRequiredService<TimeProvider>(),
             services.GetRequiredService<INodeMembership>(),
             services.GetRequiredService<ILogger<RelationalDataStorage>>(),
-            holdsReceived
-        );
+            holdsReceived,
+            services.GetService<MessagingMetrics>()
+        )
+        {
+            StoreInterceptor = services.GetService<IOutboxStoreInterceptor>(),
+        };
     }
+
+    private IOutboxStoreInterceptor? StoreInterceptor { get; init; }
+
+    /// <summary>
+    /// Test hook invoked inside <see cref="AdmitReceivedMessageAsync"/> right after a keyed insert succeeds and before
+    /// its transaction commits, so concurrency tests can hold an uncommitted admission deterministically without sleeps.
+    /// </summary>
+    internal Func<CancellationToken, Task>? OnAfterKeyedAdmissionInsertForTest { get; set; }
+
+    internal (RelationalMessagingStorage Database, MessagingTables Tables, int Timeout) GetRelationalContext() =>
+        (_storage, _t, CommandTimeoutSeconds);
 
     private MessagingOptions Options => _messagingOptions.Value;
 
@@ -399,16 +434,11 @@ internal sealed partial class RelationalDataStorage
     {
         var timeout = CommandTimeoutSeconds;
 
-        return new FencedRowWrite(
-            set,
-            condition,
-            returning,
-            command =>
-            {
-                command.CommandTimeout = timeout;
-                bind?.Invoke(command);
-            }
-        );
+        return new FencedRowWrite(set, condition, returning, command =>
+        {
+            command.CommandTimeout = timeout;
+            bind?.Invoke(command);
+        });
     }
 
     /// <summary>
@@ -475,8 +505,7 @@ internal sealed partial class RelationalDataStorage
                 .AsTask();
         }
 
-        var connection =
-            transaction.Connection
+        var connection = transaction.Connection
             ?? throw new InvalidOperationException(
                 "The supplied DbTransaction has no active Connection — it may have already been committed or rolled back."
             );

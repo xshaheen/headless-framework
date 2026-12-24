@@ -233,7 +233,7 @@ public sealed class EfUnitOfWorkConflictReplayTests : TestBase
     }
 
     [Fact]
-    public async Task should_hand_the_conflict_to_the_owner_when_the_block_joined_a_live_unit()
+    public async Task should_refuse_a_conflict_policy_on_a_block_that_joined_a_live_unit()
     {
         await using var host = await EfUnitOfWorkHost.CreateAsync();
         var id = await _SeedCounterAsync(host, counter: 5);
@@ -255,9 +255,14 @@ public sealed class EfUnitOfWorkConflictReplayTests : TestBase
                 AbortToken
             );
 
-        await act.Should().ThrowAsync<DbUpdateConcurrencyException>();
-        blockRuns.Should().Be(1, "replaying a joined block would run it again inside the owner's open transaction");
-        owner.State.Should().Be(UnitOfWorkState.Active, "the owner decides what the conflict means for its unit");
+        // A joined block cannot replay inside the owner's open transaction, so the policy it passed could never
+        // apply; the call says so instead of running once and leaving the caller to believe it would retry.
+        await act.Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*passed a retry policy*joins a live unit*");
+        blockRuns.Should().Be(0, "the refusal comes before the joined block runs");
+        owner.State.Should().Be(UnitOfWorkState.Active, "the owner still decides its unit's outcome");
+        owner.IsRetryPrevented.Should().BeTrue("a replay of the owner's block would reach the same refusal");
     }
 
     [Fact]
@@ -419,7 +424,7 @@ public sealed class EfUnitOfWorkConflictReplayTests : TestBase
     }
 
     [Fact]
-    public async Task should_replay_and_save_both_attempts_rows_when_a_sibling_context_tracked_them_before_it_joined()
+    public async Task should_replay_and_save_both_attempts_rows_when_a_plain_sibling_context_tracked_them_before_it_joined()
     {
         await using var host = await EfUnitOfWorkHost.CreateAsync();
         var id = await _SeedCounterAsync(host, counter: 5);
@@ -433,8 +438,8 @@ public sealed class EfUnitOfWorkConflictReplayTests : TestBase
             {
                 blockRuns++;
 
-                // Tracked before the sibling's first lookup of the unit: the unit learns of a second context only
-                // when that context joins it, so nothing tells the replay decision about this row.
+                // Tracked before the sibling's first lookup of the unit. A plain DbContext reports nothing when it
+                // tracks (a HeadlessDbContext does), so the unit learns of it only when it joins, after the fault.
                 sibling.Db.Probes.Add(new ProbeRow { Name = "audit" });
 
                 if (blockRuns == 1)
@@ -453,10 +458,13 @@ public sealed class EfUnitOfWorkConflictReplayTests : TestBase
             AbortToken
         );
 
-        // The block meant one row. The failed attempt's row is still in the sibling's tracker when the replay adds
-        // its own, and the sibling's save writes both. A block avoids this by tracking through a sibling only
-        // after the sibling joined the unit, or by keeping sibling changes out of a replayable block.
-        blockRuns.Should().Be(2, "the unit cannot see a context that has not joined it, so it does not refuse");
+        // The documented limit of a plain DbContext sibling. The block meant one row. The failed attempt's row is
+        // still in the sibling's tracker when the replay adds its own, and the sibling's save writes both. A block
+        // avoids this by tracking through a plain sibling only after it joined the unit, by using a
+        // HeadlessDbContext sibling, or by keeping sibling changes out of a replayable block.
+        blockRuns
+            .Should()
+            .Be(2, "the unit cannot see a plain context that has not joined it, so it does not refuse");
         (await host.CountProbeRowsAsync()).Should().Be(2, "the sibling still tracked the failed attempt's row");
     }
 
@@ -685,9 +693,7 @@ public sealed class EfUnitOfWorkConflictReplayTests : TestBase
         public static async Task<ContendedDatabase> CreateAsync(CancellationToken cancellationToken)
         {
             var connectionString = $"Data Source=conflict-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
-#pragma warning disable CA2000 // False positive: the returned database owns the connection and disposes it.
             var keepAlive = new SqliteConnection(connectionString);
-#pragma warning restore CA2000
             await keepAlive.OpenAsync(cancellationToken);
 
             var services = new ServiceCollection();

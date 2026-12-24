@@ -55,6 +55,7 @@ internal sealed class ConsumeMiddlewarePipeline(
         var descriptor = context.ConsumerDescriptor;
         var originHeaders = context.MediumMessage.Origin.Headers;
         var tenantId = TenantContextScope.ResolveTenantId(originHeaders, logger);
+        var resolvedCulture = context.ResolvedCulture ?? CultureContextScope.Resolve(originHeaders, logger);
 
         // The descriptor remains authoritative. Validate the compatibility header before any middleware or
         // handler side effect, and warn when a recognized value disagrees with the registered lane.
@@ -62,8 +63,7 @@ internal sealed class ConsumeMiddlewarePipeline(
 
         // The binding was captured where the consumer's message type was a generic argument, so the typed context and
         // typed middleware calls below are ordinary compiled generic code.
-        var binding =
-            descriptor.MessageBinding
+        var binding = descriptor.MessageBinding
             ?? throw new InvalidOperationException(
                 $"Consumer {descriptor.ConsumerType.FullName ?? descriptor.ConsumerType.Name} of message "
                     + $"'{descriptor.MessageName}' declares no message type."
@@ -75,7 +75,8 @@ internal sealed class ConsumeMiddlewarePipeline(
             context.MediumMessage,
             consumeHeaders,
             tenantId,
-            descriptor.Lane
+            descriptor.Lane,
+            resolvedCulture
         );
         consumeContext.SetCancellationToken(cancellationToken);
         consumeContext.UnitOfWork = context.UnitOfWork;
@@ -91,6 +92,8 @@ internal sealed class ConsumeMiddlewarePipeline(
             storageId == Guid.Empty ? consumeContext.MessageId : storageId.ToString("D"),
             PublisherTraceId(originHeaders)
         );
+
+        using var cultureScope = context.ResolvedCulture is null ? CultureContextScope.Enter(resolvedCulture) : null;
 
         try
         {
@@ -141,8 +144,7 @@ internal sealed class ConsumeMiddlewarePipeline(
         // ignored for it rather than answering the caller twice.
         if (!consumeContext.IsResponseSuppressed && !descriptor.IsResponder)
         {
-            callbackName =
-                consumeContext.ResponseDestination
+            callbackName = consumeContext.ResponseDestination
                 ?? (
                     consumeHeaders.TryGetValue(Headers.CallbackName, out var wireCallback)
                     && !string.IsNullOrWhiteSpace(wireCallback)

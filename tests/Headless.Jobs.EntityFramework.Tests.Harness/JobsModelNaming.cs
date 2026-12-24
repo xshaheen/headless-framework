@@ -2,6 +2,7 @@
 
 using Headless.Hosting;
 using Headless.Jobs;
+using Headless.Sql;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -16,16 +17,19 @@ namespace Tests;
 public static class JobsModelNaming
 {
     /// <summary>Builds the design-time model, which keeps the check constraints the runtime model drops.</summary>
+    /// <param name="dialect">The dialect matching the EF provider.</param>
     /// <param name="useProvider">Selects the EF provider the model targets.</param>
     /// <param name="consumerMappings">
     /// Mappings the consumer's <c>OnModelCreating</c> applies after the Jobs configurations, such as a renamed column.
     /// </param>
     public static IModel BuildDesignTimeModel(
+        ISqlDialect dialect,
         Action<DbContextOptionsBuilder> useProvider,
         Action<ModelBuilder>? consumerMappings = null
     )
     {
         var services = new ServiceCollection();
+        services.AddSingleton(new JobsSqlDialect(dialect));
         services.AddSingleton(new JobsStorageOptions { Schema = HeadlessStorageDefaults.Schema });
         var provider = services.BuildServiceProvider();
 

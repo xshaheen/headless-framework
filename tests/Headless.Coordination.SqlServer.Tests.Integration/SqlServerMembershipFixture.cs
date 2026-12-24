@@ -8,7 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Tests;
 
 [UsedImplicitly]
-[CollectionDefinition(DisableParallelization = true)]
+[CollectionDefinition]
 public sealed class SqlServerMembershipFixture
     : HeadlessSqlServerFixture,
         ICollectionFixture<SqlServerMembershipFixture>,
@@ -17,6 +17,17 @@ public sealed class SqlServerMembershipFixture
     public void ConfigureProvider(IServiceCollection services, HeadlessCoordinationSetupBuilder setup)
     {
         setup.UseSqlServer(options => options.ConnectionString = ConnectionString);
+    }
+
+    public async Task<DateTimeOffset> ReadStoreClockAsync(CancellationToken cancellationToken)
+    {
+        await using var connection = new SqlConnection(ConnectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand("SELECT TODATETIMEOFFSET(SYSUTCDATETIME(), 0)", connection);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+
+        return await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken);
     }
 
     public async Task ShiftAsync(string clusterName, string nodeId, TimeSpan delta, CancellationToken cancellationToken)
@@ -87,3 +98,7 @@ public sealed class SqlServerMembershipFixture
         return new StoredMembership(generations, liveness, descriptors);
     }
 }
+
+/// <summary>The differential oracle, the longest test here, on a database of its own.</summary>
+[CollectionDefinition]
+public sealed class SqlServerMembershipOracleCollection : ICollectionFixture<SqlServerMembershipFixture>;

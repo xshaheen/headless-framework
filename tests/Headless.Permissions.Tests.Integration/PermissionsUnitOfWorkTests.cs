@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data;
+using Headless;
 using Headless.Hosting;
 using Headless.Permissions;
 using Headless.UnitOfWork;
@@ -69,9 +70,7 @@ public sealed class PermissionsUnitOfWorkTests(PermissionsTestFixture fixture) :
         }
 
         // then
-        (await repository.GetListAsync("Role", "admin", AbortToken))
-            .Should()
-            .BeEmpty();
+        (await repository.GetListAsync("Role", "admin", AbortToken)).Should().BeEmpty();
     }
 
     [Fact]
@@ -96,9 +95,129 @@ public sealed class PermissionsUnitOfWorkTests(PermissionsTestFixture fixture) :
         }
 
         // then
+        (await repository.GetListAsync("Role", "admin", AbortToken)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_unset_the_grants_of_a_retired_permission_on_the_ef_store_while_setting_it_still_throws()
+    {
+        // given grants stored while "Users.Retired" was still defined, and a grant of a defined permission
+        await Fixture.ResetAsync();
+        using var host = _CreateHost();
+        var manager = host.Services.GetRequiredService<IPermissionManager>();
+        var repository = host.Services.GetRequiredService<IPermissionGrantRepository>();
+        await repository.InsertManyAsync(
+            [
+                new PermissionGrantRecord(Guid.NewGuid(), "Users.Retired", "Role", "admin", isGranted: true),
+                new PermissionGrantRecord(Guid.NewGuid(), "Users.Retired", "Role", "editor", isGranted: false),
+            ],
+            AbortToken
+        );
+        await manager.GrantToRoleAsync("Users.Create", "admin", AbortToken);
+        var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
+        var dbFactory = host.Services.GetRequiredService<IDbContextFactory<PermissionsTestDbContext>>();
+        await using var db = await dbFactory.CreateDbContextAsync(AbortToken);
+
+        // when one grant is unset autonomously and the other inside an EF unit
+        await manager.UnsetForRoleAsync("Users.Retired", "admin", AbortToken);
+
+        await using (var unit = await factory.BeginAsync(db, AbortToken))
+        {
+            await unit.Permissions.UnsetForRoleAsync("Users.Retired", "editor", AbortToken);
+            await unit.CompleteAsync(AbortToken);
+        }
+
+        // and unsetting the now absent grant again does nothing
+        await manager.UnsetForRoleAsync("Users.Retired", "admin", AbortToken);
+
+        // then only the defined permission's grant remains
         (await repository.GetListAsync("Role", "admin", AbortToken))
             .Should()
-            .BeEmpty();
+            .ContainSingle(x => x.Name == "Users.Create");
+        (await repository.GetListAsync("Role", "editor", AbortToken)).Should().BeEmpty();
+
+        // and setting the retired name still throws
+        var set = () => manager.GrantToRoleAsync("Users.Retired", "admin", AbortToken);
+        await set.Should().ThrowAsync<ConflictException>();
+    }
+
+    [Fact]
+    public async Task should_delete_multiple_provider_keys_and_prefix_on_ef_store_with_wildcard_escaping_and_unit_of_work()
+    {
+        // given — composite keys including SQL LIKE wildcards and a sibling prefix lookalike
+        await Fixture.ResetAsync();
+        using var host = _CreateHost();
+        var manager = host.Services.GetRequiredService<IPermissionManager>();
+        var store = host.Services.GetRequiredService<IPermissionGrantStore>();
+        var repository = host.Services.GetRequiredService<IPermissionGrantRepository>();
+
+        await manager.GrantToRoleAsync("Users.Create", "ws_a:u1", AbortToken);
+        await manager.GrantToRoleAsync("Users.Delete", "ws_a:u2", AbortToken);
+        await manager.GrantToRoleAsync("Users.Create", "ws_ab:u1", AbortToken);
+        await manager.GrantToRoleAsync("Users.Create", "ws_%_a[1]\\:u1", AbortToken);
+        await manager.GrantToRoleAsync("Users.Create", "ws_XX_a1\\:u1", AbortToken);
+        await manager.GrantToRoleAsync("Users.Create", "bulk-1", AbortToken);
+        await manager.GrantToRoleAsync("Users.Delete", "bulk-2", AbortToken);
+
+        // Warm caches
+        (await store.IsGrantedAsync("Users.Create", "Role", "ws_a:u1", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Granted);
+        (await store.IsGrantedAsync("Users.Create", "Role", "ws_%_a[1]\\:u1", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Granted);
+        (await store.IsGrantedAsync("Users.Create", "Role", "bulk-1", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Granted);
+
+        // when — autonomous multi-key delete and wildcard-bearing prefix delete
+        await manager.DeleteAsync("Role", ["bulk-1", "bulk-2"], AbortToken);
+        await manager.DeleteByProviderKeyPrefixAsync("Role", "ws_%_a[1]\\:", AbortToken);
+
+        // then
+        (await store.IsGrantedAsync("Users.Create", "Role", "bulk-1", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Undefined);
+        (await store.IsGrantedAsync("Users.Delete", "Role", "bulk-2", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Undefined);
+        (await store.IsGrantedAsync("Users.Create", "Role", "ws_%_a[1]\\:u1", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Undefined);
+        (await store.IsGrantedAsync("Users.Create", "Role", "ws_XX_a1\\:u1", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Granted);
+
+        // when — enlisted prefix delete rolls back, then commits inside an EF unit
+        var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
+        var dbFactory = host.Services.GetRequiredService<IDbContextFactory<PermissionsTestDbContext>>();
+        await using var db = await dbFactory.CreateDbContextAsync(AbortToken);
+
+        await using (var rolledBack = await factory.BeginAsync(db, AbortToken))
+        {
+            await rolledBack.Permissions.DeleteByProviderKeyPrefixAsync("Role", "ws_a:", AbortToken);
+            await rolledBack.RollbackAsync();
+        }
+
+        (await store.IsGrantedAsync("Users.Create", "Role", "ws_a:u1", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Granted);
+
+        await using (var committed = await factory.BeginAsync(db, AbortToken))
+        {
+            await committed.Permissions.DeleteByProviderKeyPrefixAsync("Role", "ws_a:", AbortToken);
+            await committed.CompleteAsync(AbortToken);
+        }
+
+        // then
+        (await store.IsGrantedAsync("Users.Create", "Role", "ws_a:u1", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Undefined);
+        (await store.IsGrantedAsync("Users.Delete", "Role", "ws_a:u2", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Undefined);
+        (await repository.GetListAsync("Role", "ws_ab:u1", AbortToken)).Should().ContainSingle();
+        (await repository.GetListAsync("Role", "ws_XX_a1\\:u1", AbortToken)).Should().ContainSingle();
     }
 
     private IHost _CreateHost()

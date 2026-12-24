@@ -1,0 +1,17 @@
+@inherits HtmlComponentBase
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" dir="@ResolvedDirection" style="@TableStyle">
+<tbody>
+<tr>
+<td dir="@ResolvedDirection" align="@ResolvedAlign" style="@CellStyle">
+@if (ChildDirectionScope is not null)
+{
+<CascadingValue Value="ChildDirectionScope" IsFixed="true">@ChildContent</CascadingValue>
+}
+else
+{
+@ChildContent
+}
+</td>
+</tr>
+</tbody>
+</table>

@@ -1,6 +1,6 @@
 ---
 domain: Blob Storage
-packages: Blobs.Abstractions, Blobs, Blobs.MultiTenancy, Blobs.Aws, Blobs.Azure, Blobs.CloudflareR2, Blobs.FileSystem, Blobs.Redis, Blobs.SshNet, Blobs.SignedUrlEndpoint
+packages: Blobs.Abstractions, Blobs, Blobs.MultiTenancy, Blobs.S3, Blobs.Azure, Blobs.CloudflareR2, Blobs.FileSystem, Blobs.Redis, Blobs.SshNet, Blobs.SignedUrlEndpoint
 ---
 
 # Blob Storage
@@ -14,8 +14,8 @@ Install `Headless.Blobs` and one or more provider packages. `Headless.Blobs` bri
 | Need | Package and call |
 | --- | --- |
 | Local development and tests, or single-node on-premises | `Headless.Blobs.FileSystem`, `UseFileSystem` |
-| Amazon S3 | `Headless.Blobs.Aws`, `UseAws` |
-| MinIO, Ceph RGW, Garage, or another self-hosted S3-compatible server | `Headless.Blobs.Aws`, `UseS3Compatible` |
+| Amazon S3 | `Headless.Blobs.S3`, `UseS3` |
+| MinIO, Ceph RGW, Garage, or another self-hosted S3-compatible server | `Headless.Blobs.S3`, `UseS3Compatible` |
 | Azure Blob Storage | `Headless.Blobs.Azure`, `UseAzure` |
 | Cloudflare R2 | `Headless.Blobs.CloudflareR2`, `UseCloudflareR2` |
 | An SFTP server or a legacy system | `Headless.Blobs.SshNet`, `UseSsh` |
@@ -45,6 +45,7 @@ The default store resolves as plain `IBlobStorage`. A named store resolves as ke
 - Detect presigned support with a cast on the store: `storage is IPresignedUrlBlobStorage presigned`. For a named store you can also inject keyed `IPresignedUrlBlobStorage`. There is no unkeyed `IPresignedUrlBlobStorage` registration, so never inject it without a key.
 - Check `IPresignedUrlBlobStorage.SupportedUploadConstraints` before you rely on an upload URL's `MaxLength` or `ContentType`. A backend silently ignores a constraint it cannot enforce. Validate the uploaded blob yourself for any constraint not in the flags.
 - Pass the cancellation token by name to the presign methods: `GetPresignedDownloadUrlAsync(location, expiry, cancellationToken: ct)`. The third positional parameter is the options object.
+- Call `GetPresignedDownloadUrlWithExpiryAsync` or `GetPresignedUploadUrlWithExpiryAsync` when a client needs to know when the URL expires. Never add the lifetime to your own clock, and never parse the URL's query: the backend may sign with another clock, and each one encodes the expiry differently.
 - Pass the content type in the `contentType` argument of `UploadAsync` or `BlobUploadRequest.ContentType`. Never put a `content-type` key in metadata: S3 stores it as the user header `x-amz-meta-content-type` and still serves the type it derives from the key.
 - Dispose every `BlobDownloadResult` from `OpenReadStreamAsync` with `await using`, promptly. An undisposed result holds a connection, and on SFTP it blocks later downloads once the read-stream pool is used up.
 - Treat a continuation token as opaque. Never parse, compare, or store it across a provider change. A malformed or forged token throws `ArgumentException`.
@@ -90,7 +91,7 @@ A token from a different provider or store is not detected. The result is backen
 
 Glob patterns (`*`, `?`) run in the client: `GetBlobsAsync(query, globPattern)` narrows the listing with the literal prefix of the pattern when it can, then filters each result. `DeleteAllAsync(BlobQuery)` deletes by prefix and returns the count. To delete by glob, list with the glob, then call `BulkDeleteAsync`.
 
-### Capabilities: container management and presigned URLs
+### Capabilities: container management, presigned URLs, and public URLs
 
 **Container management.** `IBlobContainerManager` has `EnsureContainerAsync` (idempotent create), `ContainerExistsAsync`, and `DeleteContainerAsync`. Each provider that supports it registers it as a separate service: unkeyed for the default store, keyed by name for a named store. Cloudflare R2 registers none, because R2 tokens are object-scoped and cannot create buckets, so resolution returns `null` for an R2 store. FileSystem and SFTP still create the intermediate directories a blob path needs; only the top-level container must exist.
 
@@ -130,6 +131,44 @@ var url = await presigned.GetPresignedDownloadUrlAsync(
     ct
 );
 ```
+
+To tell a client when a URL expires, call `GetPresignedDownloadUrlWithExpiryAsync` or `GetPresignedUploadUrlWithExpiryAsync`. They take the same arguments, mint the same URL, and return a `PresignedBlobUrl` with `Url` and `ExpiresAt`, the deadline the backend signed. Its `ToString()` redacts the URL. Structured logging that destructures the value, such as `{@Link}`, still writes the URL, so log `ExpiresAt` alone.
+
+```csharp
+var download = await presigned.GetPresignedDownloadUrlWithExpiryAsync(
+    location,
+    TimeSpan.FromMinutes(15),
+    cancellationToken: ct
+);
+
+return new DownloadLink(download.Url, download.ExpiresAt);
+
+// Wrong: this clock is not the one S3 signs with, and it ignores the backend's rounding.
+// return new DownloadLink(url, timeProvider.GetUtcNow().AddMinutes(15));
+```
+
+| Backend | Signing clock | `ExpiresAt` precision |
+| --- | --- | --- |
+| AWS S3, S3-compatible, Cloudflare R2 | The AWS SDK's clock | Whole seconds |
+| Azure | The registered `TimeProvider` | Whole seconds, rounded down |
+| `Headless.Blobs.SignedUrlEndpoint` | The registered `TimeProvider` | Whole milliseconds, rounded down |
+
+`ExpiresAt` is the latest moment the URL can work, not a guarantee that it works until then. A URL stops working earlier when the credentials that signed it expire or are revoked. For example, a URL signed with temporary AWS credentials, such as an assumed role's, ends with that session, and an Azure SAS ends when its account key is rotated or its user-delegation key is revoked. Keep the client able to request a new URL when a request is refused before `ExpiresAt`.
+
+**Public URLs.** `IPublicUrlBlobStorage` builds direct, unauthenticated read URLs synchronously (`Uri? GetPublicUrl(BlobLocation location)`) for containers mapped to a custom domain or CDN base URL. A store implements `IPublicUrlBlobStorage` only when at least one container is mapped in `PublicContainerBaseUrls`, so `storage is IPublicUrlBlobStorage` stays honest and unmapped containers return `null`:
+
+```csharp
+if (storage is IPublicUrlBlobStorage publicStorage && publicStorage.GetPublicUrl(location) is { } publicUrl)
+{
+    // Serve directly from the mapped public base URL.
+}
+```
+
+| Provider | `IPublicUrlBlobStorage` |
+| --- | --- |
+| `Headless.Blobs.CloudflareR2` | Supported when `PublicContainerBaseUrls` is non-empty |
+| `Headless.Blobs.S3` (`UseS3` and `UseS3Compatible`) | Supported when `PublicContainerBaseUrls` is non-empty |
+| `Headless.Blobs.Azure`, `FileSystem`, `Redis`, `SshNet` | Not supported |
 
 ### Metadata and sidecar companions
 
@@ -176,7 +215,7 @@ A non-seekable upload stream is handled per provider: AWS and R2 stream it as a 
 
 ### Tenant scoping
 
-Blob paths carry no tenant, so two tenants that each have a user `1` collide on `avatars/1.png`. `ScopeByTenant()` (`Headless.Blobs.MultiTenancy`) rewrites every location, query, bulk path, and presign request with the ambient tenant, and strips the tenant from every returned key. Application code keeps using logical locations.
+Blob paths carry no tenant, so two tenants that each have a user `1` collide on `avatars/1.png`. `ScopeByTenant()` (`Headless.Blobs.MultiTenancy`) rewrites every location, query, bulk path, presign request, and `IPublicUrlBlobStorage.GetPublicUrl` call with the ambient tenant, and strips the tenant from every returned key. Application code keeps using logical locations. Under `ContainerPerTenant`, each tenant bucket must be mapped in `PublicContainerBaseUrls` or `GetPublicUrl` returns `null`.
 
 - `TenantBlobScopingStrategy.PathPrefix` (default) makes the tenant id the first key segment inside your container.
 - `ContainerPerTenant` gives each tenant a container named `{ContainerPrefix}{tenantId}` and makes your container the first key segment. FileSystem, Redis, and SFTP reject a logical container name if their blob path normalizer changes it.
@@ -190,8 +229,8 @@ Pick one provider per store, default or named. The same provider can back severa
 | Provider | Use when | Avoid when | Trade-off |
 | --- | --- | --- | --- |
 | `Headless.Blobs.FileSystem` | Local development, tests, or single-node on-premises | More than one node serves the app | No shared storage; sidecar metadata; emulated paging |
-| `Headless.Blobs.Aws` | Amazon S3 | Egress cost matters | Tied to S3 pricing and the AWS SDK |
-| `Headless.Blobs.Aws` via `UseS3Compatible` | MinIO, Ceph RGW, Garage, or another self-hosted S3-compatible server | The server is R2 (use `Headless.Blobs.CloudflareR2`), or it needs SDK settings the helper fixes | Path-style addressing, no ACL, and a buffered signed upload body are fixed; use `UseAws` with `AWSOptions` for anything else |
+| `Headless.Blobs.S3` | Amazon S3 | Egress cost matters | Tied to S3 pricing and the AWS SDK |
+| `Headless.Blobs.S3` via `UseS3Compatible` | MinIO, Ceph RGW, Garage, or another self-hosted S3-compatible server | The server is R2 (use `Headless.Blobs.CloudflareR2`), or it needs SDK settings the helper fixes | Path-style addressing, no ACL, and a buffered signed upload body are fixed; use `UseS3` with `AWSOptions` for anything else |
 | `Headless.Blobs.CloudflareR2` | S3-compatible storage with low egress cost and private buckets | You need public ACLs, or bucket creation from the app | No ACLs; no `IBlobContainerManager`, so create buckets outside the app |
 | `Headless.Blobs.Azure` | Azure, with Entra ID auth and SAS URLs | Not on Azure | Needs a `BlobServiceClient`; SAS from an Entra ID client needs an extra role |
 | `Headless.Blobs.SshNet` | Files must land on an SFTP server | High throughput, or native presigned URLs | Slower; sidecar metadata costs a second round trip; holds live SSH connections |
@@ -248,7 +287,7 @@ A backend with no native metadata stores it in a sidecar beside each blob, as Fi
 ### Add capabilities
 
 - **Container management.** Implement `IBlobContainerManager` (`EnsureContainerAsync`, `ContainerExistsAsync`, `DeleteContainerAsync`) as a separate type and register it beside the store. Leave it unregistered when your credentials cannot manage containers; callers then get `null`.
-- **Presigned URLs.** Implement `IPresignedUrlBlobStorage` on the storage type itself, so `storage is IPresignedUrlBlobStorage` holds. Report only the constraints your backend enforces in `SupportedUploadConstraints`. Honor both `PresignedDownloadOptions` members; build the `Content-Disposition` value with `BlobStorageHelpers.BuildAttachmentContentDisposition(fileName)`. Without native presigning, implement nothing: `UseSignedUrlEndpoint` wraps your store.
+- **Presigned URLs.** Implement `IPresignedUrlBlobStorage` on the storage type itself, so `storage is IPresignedUrlBlobStorage` holds. Report only the constraints your backend enforces in `SupportedUploadConstraints`. Honor both `PresignedDownloadOptions` members; build the `Content-Disposition` value with `BlobStorageHelpers.BuildAttachmentContentDisposition(fileName)`. From the `WithExpiry` methods, return the deadline your backend enforces, after its clock and rounding, not the value you asked it for. When the signed URL carries a deadline you cannot compute in advance, read it back from the URL, and never put the URL in an exception message. Without native presigning, implement nothing: `UseSignedUrlEndpoint` wraps your store.
 
 ### Register the provider
 
@@ -317,7 +356,7 @@ public async ValueTask<bool> ExistsAsync(BlobLocation location, CancellationToke
 
 ## Headless.Blobs.Abstractions
 
-The contracts: `IBlobStorage`, `BlobLocation`, `BlobQuery`, `BlobPage`, `BlobBulkResult`, `IBlobContainerManager`, `IPresignedUrlBlobStorage`, `IScopedBlobStorage`, `IBlobStorageProvider`, and the `BlobStorageExtensions` helpers (`GetBlobsAsync`, `GetBlobsListAsync`, `UploadContentAsync`, `GetBlobContentAsync`). Reference it alone from a library that leaves registration to the host. It has no registration and no options.
+The contracts: `IBlobStorage`, `BlobLocation`, `BlobQuery`, `BlobPage`, `BlobBulkResult`, `IBlobContainerManager`, `IPresignedUrlBlobStorage`, `IPublicUrlBlobStorage`, `IScopedBlobStorage`, `IBlobStorageProvider`, and the `BlobStorageExtensions` helpers (`GetBlobsAsync`, `GetBlobsListAsync`, `UploadContentAsync`, `GetBlobContentAsync`). Reference it alone from a library that leaves registration to the host. It has no registration and no options.
 
 ```csharp
 public sealed class FileService(IBlobStorage storage)
@@ -406,7 +445,7 @@ builder.Services.AddHeadlessBlobs(blobs =>
     blobs.AddNamed("scratch", instance => instance.UseFileSystem(options => options.BaseDirectoryPath = "/tmp/blobs"));
     blobs.AddNamed(
         "archive",
-        instance => instance.UseAws(options => { }, awsOptions: builder.Configuration.GetAWSOptions("AWS:Archive"))
+        instance => instance.UseS3(options => { }, awsOptions: builder.Configuration.GetAWSOptions("AWS:Archive"))
     );
 });
 ```
@@ -449,7 +488,7 @@ public sealed class PresignedService([FromKeyedServices("docs")] IPresignedUrlBl
 
 ### Configuration
 
-No options of its own. Each provider's `Use{Provider}` takes an `IConfiguration` section, an `Action<TOptions>`, or an `Action<TOptions, IServiceProvider>`.
+No options of its own. Each provider's `Use{Provider}` has a parameterless overload that binds its canonical `Headless:Blobs:{Provider}` section (and `Headless:Blobs:{Provider}:{name}` for named stores, without inheriting default values), plus `IConfiguration`, `Action<TOptions>`, and `Action<TOptions, IServiceProvider>` overloads. Every provider package ships a generated `ConfigurationSchema.json` for IDE completion and typo checking; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
 
 ### Design and runtime behavior
 
@@ -474,8 +513,8 @@ dotnet add package Headless.Blobs.MultiTenancy
 ```csharp
 builder.Services.AddHeadlessBlobs(blobs =>
 {
-    blobs.UseAws(options => { /* ... */ });
-    blobs.AddNamed("shared", instance => instance.UseAws(options => { /* ... */ }));
+    blobs.UseS3(options => { /* ... */ });
+    blobs.AddNamed("shared", instance => instance.UseS3(options => { /* ... */ }));
 });
 
 builder.AddHeadlessTenancy(tenancy =>
@@ -515,20 +554,20 @@ public sealed class AvatarService(IBlobStorage storage)
 
 ---
 
-## Headless.Blobs.Aws
+## Headless.Blobs.S3
 
 Amazon S3, and S3-compatible servers through `UseS3Compatible`.
 
 ### Setup
 
 ```bash
-dotnet add package Headless.Blobs.Aws
+dotnet add package Headless.Blobs.S3
 ```
 
 ```csharp
 // Default store; the AWS SDK credential and region chain applies unless awsOptions overrides it.
 builder.Services.AddHeadlessBlobs(blobs =>
-    blobs.UseAws(options => { }, awsOptions: builder.Configuration.GetAWSOptions())
+    blobs.UseS3(options => { }, awsOptions: builder.Configuration.GetAWSOptions())
 );
 ```
 
@@ -536,7 +575,7 @@ Explicit credentials instead (one shape per app, since `AddHeadlessBlobs` runs o
 
 ```csharp
 builder.Services.AddHeadlessBlobs(blobs =>
-    blobs.UseAws(
+    blobs.UseS3(
         options => { },
         new AWSOptions
         {
@@ -560,7 +599,7 @@ if (manager is not null)
 await storage.UploadAsync(new BlobLocation("my-bucket", "reports/q1.pdf"), stream);
 ```
 
-**Verify:** invalid options fail the host start with `OptionsValidationException`. In an integration test against LocalStack or MinIO, assert `ContainerExistsAsync("my-bucket")` returns `true` after `EnsureContainerAsync`, and `ExistsAsync` returns `true` after an upload.
+**Verify:** the readiness health check `blobs-s3` (default store) or `blobs-s3-{name}` (named store), tagged `ready`, `headless`, and `blobs`, reports `Healthy`; `dotnet MyApp.dll check` runs it before a rollout ([Health checks](utilities.md#health-checks)). Invalid options fail the host start with `OptionsValidationException`. In an integration test against LocalStack or MinIO, assert `ContainerExistsAsync("my-bucket")` returns `true` after `EnsureContainerAsync`, and `ExistsAsync` returns `true` after an upload.
 
 ### MinIO and other S3-compatible servers
 
@@ -572,7 +611,7 @@ await storage.UploadAsync(new BlobLocation("my-bucket", "reports/q1.pdf"), strea
 - No canned ACL, and a buffered, signed upload body without `aws-chunked` streaming. Payloads stay signed because the SDK refuses unsigned payloads over `http://`.
 - A plain `http://` endpoint fails options validation at startup unless `AllowInsecureHttp = true`. Set it only for local development.
 
-The container manager is registered as for `UseAws`, so `EnsureContainerAsync` creates buckets. Presigned URLs keep the endpoint's scheme, so a local `http://` MinIO returns `http://` URLs.
+The container manager is registered as for `UseS3`, so `EnsureContainerAsync` creates buckets. Presigned URLs keep the endpoint's scheme, so a local `http://` MinIO returns `http://` URLs.
 
 ```csharp
 // Local MinIO with its default root credentials.
@@ -609,13 +648,13 @@ builder.Services.AddHeadlessBlobs(blobs =>
 }
 ```
 
-`ServiceUrl`, `AccessKeyId`, and `SecretAccessKey` are required, and `ServiceUrl` must be an absolute `http` or `https` URL. When a server needs a setting the helper fixes, use `UseAws(options => { ... }, awsOptions)` and configure the SDK yourself.
+`ServiceUrl`, `AccessKeyId`, and `SecretAccessKey` are required, and `ServiceUrl` must be an absolute `http` or `https` URL. When a server needs a setting the helper fixes, use `UseS3(options => { ... }, awsOptions)` and configure the SDK yourself.
 
-**Verify:** a missing required value, or a plain `http://` endpoint without `AllowInsecureHttp`, fails the host start with `OptionsValidationException`. Against the server, `EnsureContainerAsync("my-bucket")` followed by `ContainerExistsAsync("my-bucket")` returns `true`.
+**Verify:** a missing required value, or a plain `http://` endpoint without `AllowInsecureHttp`, fails the host start with `OptionsValidationException`. The readiness health check `blobs-s3` (or `blobs-s3-{name}`) reports `Healthy` with the configured credentials. Against the server, `EnsureContainerAsync("my-bucket")` followed by `ContainerExistsAsync("my-bucket")` returns `true`.
 
 ### Configuration
 
-`AwsBlobStorageOptions` (`UseAws`):
+`S3BlobStorageOptions` (`UseS3`, canonical section `Headless:Blobs:S3` / `Headless:Blobs:S3:{name}`, parameterless `UseS3()`):
 
 | Option | Default | Notes |
 | --- | --- | --- |
@@ -623,10 +662,25 @@ builder.Services.AddHeadlessBlobs(blobs =>
 | `UseChunkEncoding` | `true` | `aws-chunked` upload bodies. |
 | `DisablePayloadSigning` | `false` | Skips payload signing. |
 | `MaxBulkParallelism` | `10` | Parallel requests in bulk operations and metadata listings. |
+| `CacheControl` | `must-revalidate, max-age=7776000` | `Cache-Control` set on uploaded objects (90 days). Set to `null` or empty to omit the header. |
+| `PublicContainerBaseUrls` | `{}` | Maps container names to absolute HTTPS public base URLs. When non-empty, the store implements `IPublicUrlBlobStorage`. |
+| `HealthCheckContainerName` | `null` | When set, the health check lists one key of this bucket instead of listing buckets. |
 
-`S3CompatibleBlobStorageOptions` (`UseS3Compatible`): `ServiceUrl`, `AccessKeyId`, `SecretAccessKey`, `AuthenticationRegion` (default `us-east-1`), `AllowInsecureHttp` (default `false`), and `MaxBulkParallelism` (default `10`).
+`S3CompatibleBlobStorageOptions` (`UseS3Compatible`, canonical section `Headless:Blobs:S3Compatible` / `Headless:Blobs:S3Compatible:{name}`, parameterless `UseS3Compatible()`): `ServiceUrl`, `AccessKeyId`, `SecretAccessKey`, `AuthenticationRegion` (default `us-east-1`), `AllowInsecureHttp` (default `false`), `MaxBulkParallelism` (default `10`), `CacheControl` (default `must-revalidate, max-age=7776000`), `PublicContainerBaseUrls` (default `{}`), and `HealthCheckContainerName` (default `null`).
 
-`awsOptions` (`AWSOptions` from `AWSSDK.Extensions.NETCore.Setup`) overrides the SDK's credential and region chain. Each store builds its own `IAmazonS3`; none is registered in DI.
+`awsOptions` (`AWSOptions` from `AWSSDK.Extensions.NETCore.Setup`) overrides the SDK's credential and region chain.
+
+### Share an S3 client and provision buckets
+
+`UseS3`, `UseS3Compatible`, and `UseCloudflareR2` each register a singleton `Headless.Blobs.S3.S3BlobClient` per store. Inject it directly for the default store or use `[FromKeyedServices("archive")]` for a named store. Its `Client` is the same `IAmazonS3` the store uses. Leave disposal to DI. Your own `IAmazonS3` registrations stay independent.
+
+Inside `AddHeadlessBlobs`, call `blobs.AddS3BucketProvisioner("assets", createOnLoopback: true)` for the default store. For a named store, pass `storeName: "archive"`. Repeat for each bucket. Use the same container names as in `BlobLocation`. The resource name is the normalized bucket name, prefixed with `archive/` for that named store.
+
+- Startup gates readiness on one `ListObjectsV2` request with `MaxKeys = 1` per bucket. This needs bucket list permission and works with bucket-scoped R2 tokens. On S3 and S3-compatible stores, also set `HealthCheckContainerName` to avoid the separate health check's account-wide `ListBuckets`.
+- `resources provision` verifies existing buckets. On loopback only, `createOnLoopback: true` also creates a missing bucket. It defaults to `false`. Access denied fails provisioning and never triggers creation.
+- For local CORS or a public-read bucket policy, pass an idempotent `configureOnLoopback` callback. It receives the SDK client, normalized bucket name and cancellation token on every local provision, including retries. No policy or CORS rule is applied by default. Remote deployments only verify. Purge and delete are unsupported.
+
+**Verify:** run `resources provision -k BlobS3Bucket`, then `resources verify -k BlobS3Bucket`. Both should report `Ok` for each bucket. Use `resources status -k BlobS3Bucket` to see `exists` or `missing`.
 
 ### Design and runtime behavior
 
@@ -635,8 +689,9 @@ builder.Services.AddHeadlessBlobs(blobs =>
 - **Copy and move.** `CopyAsync` and `MoveAsync` read the source with one HEAD first. A source up to 5 GiB is one `CopyObject`. A larger source, up to the 5 TiB S3 maximum, is a multipart copy of `UploadPartCopy` ranges: parts are 5 MiB, or `ceil(size / 10,000)` bytes when that is larger, so no copy needs more than 10,000 parts. The destination keeps the source's user metadata (including `uploadDate`), `Content-Type`, `Cache-Control`, `Content-Disposition`, `Content-Encoding`, and `Content-Language`, as a single copy does. Object tags, which a single copy keeps, are not copied by a multipart copy. A failed or cancelled multipart copy is aborted. A source deleted during the copy makes the call return `false`.
 - **Source changed mid-copy.** Each part copy is pinned to the version the HEAD read: by version ID in a versioned bucket, otherwise by an `x-amz-copy-source-if-match` ETag check. A source overwritten during a multipart copy fails the copy with an `AmazonS3Exception` (412) instead of producing a destination that mixes two versions. `MoveAsync` deletes the source with `If-Match` on the copied ETag, so a source overwritten after the copy is kept, the copy is deleted, and the move throws the 412. Both checks need server support: AWS S3 enforces both; MinIO enforces the part check and ignores the delete check; LocalStack ignores both. On a server that ignores them, a source overwritten during a move can be deleted after its older version was copied.
 - **Metadata.** `GetBlobInfoAsync` reads metadata from the HEAD response. In listings, `Created` is the object's `LastModified`.
-- **Presigned URLs.** An upload `ContentType` constraint is signed into the URL. `MaxLength` is ignored, because a presigned PUT cannot bound its size. `PresignedDownloadOptions` are signed in as `response-content-disposition` and `response-content-type`.
+- **Presigned URLs.** An upload `ContentType` constraint is signed into the URL. `MaxLength` is ignored, because a presigned PUT cannot bound its size. `PresignedDownloadOptions` are signed in as `response-content-disposition` and `response-content-type`. SigV4 expiry is computed against the AWS SDK's UTC clock (`AWSSDKUtils.CorrectedUtcNow`) rather than the DI `TimeProvider`, matching how `AWSSDK.S3` stamps `X-Amz-Date` and `X-Amz-Expires`. The `WithExpiry` methods read `ExpiresAt` from the signed URL, and throw `InvalidOperationException` when a custom `IAmazonS3` returns a URL without a signed expiry.
 - **Containers.** `EnsureContainerAsync` remembers the buckets it ensured for the life of the store.
+- **Health check permissions.** The probe uses the store's own client and credentials. By default it lists one page of buckets, so the credentials need `s3:ListAllMyBuckets`. A bucket-scoped IAM policy usually lacks it and makes the check report `Unhealthy`: set `HealthCheckContainerName`, and the probe lists one key of that bucket, which needs only `s3:ListBucket` on it and also proves the bucket exists. To drop the check, set `Headless:HealthChecks:blobs-s3:Enabled` to `false`.
 
 ---
 
@@ -676,6 +731,8 @@ Without a `clientFactory`, register a `BlobServiceClient` in DI. A missing clien
 
 ### Configuration
 
+Canonical section `Headless:Blobs:Azure` (`AzureStorageOptions.SectionPath`; named stores bind `Headless:Blobs:Azure:{name}` via parameterless `UseAzure()`).
+
 | `AzureStorageOptions` | Default | Notes |
 | --- | --- | --- |
 | `ContainerPublicAccessType` | `PublicAccessType.None` | Access type `EnsureContainerAsync` applies when it creates a container. |
@@ -712,6 +769,9 @@ builder.Services.AddHeadlessBlobs(blobs =>
         options.AccountId = builder.Configuration["R2:AccountId"]!;
         options.AccessKeyId = builder.Configuration["R2:AccessKeyId"]!;
         options.SecretAccessKey = builder.Configuration["R2:SecretAccessKey"]!;
+        options.HealthCheckContainerName = "assets"; // optional readiness probe
+        options.PublicContainerBaseUrls["assets"] = "https://cdn.example.com"; // optional custom domain
+        // options.CacheControl = null; // omit Cache-Control so Cloudflare Cache Rules govern edge TTLs
         // options.Jurisdiction = R2Jurisdiction.EuropeanUnion; // optional
     });
 
@@ -737,16 +797,25 @@ Or bind a section with `blobs.UseCloudflareR2(builder.Configuration.GetSection("
     "AccountId": "your-account-id",
     "AccessKeyId": "your-access-key-id",
     "SecretAccessKey": "your-secret-access-key",
-    "Jurisdiction": "Default"
+    "Jurisdiction": "Default",
+    "HealthCheckContainerName": "assets",
+    "CacheControl": "must-revalidate, max-age=7776000",
+    "PublicContainerBaseUrls": {
+      "assets": "https://cdn.example.com"
+    }
   }
 }
 ```
 
-Create buckets in the Cloudflare dashboard or with infrastructure as code. The app cannot create them.
+Create Cloudflare buckets in the dashboard or with infrastructure as code. To verify them during deployment, use the [S3 bucket provisioner](#share-an-s3-client-and-provision-buckets).
 
-**Verify:** invalid options fail the host start with `OptionsValidationException`. After you create the bucket, upload a test blob and assert `ExistsAsync` returns `true`; an upload to a missing bucket throws.
+For local RustFS or MinIO, keep `UseCloudflareR2`, set `EndpointUrl` to the container's mapped loopback URL (for example `http://127.0.0.1:9000`), and use local credentials. Set `AccountId` even with an explicit URL. HTTP sends the content in plaintext. Only use development data.
+
+**Verify:** invalid options fail the host start with `OptionsValidationException`. When `HealthCheckContainerName` is set, the readiness health check `blobs-cloudflare-r2` (default store) or `blobs-cloudflare-r2-{name}` (named store), tagged `ready`, `headless`, and `blobs`, reports `Healthy` via `ListObjectsV2` (`MaxKeys = 1`). When `PublicContainerBaseUrls` maps a bucket, `storage is IPublicUrlBlobStorage publicStorage` is `true` and `publicStorage.GetPublicUrl(...)` returns the mapped custom-domain URL (`null` for unmapped buckets). After you create the bucket, upload a test blob and assert `ExistsAsync` returns `true`; an upload to a missing bucket throws.
 
 ### Configuration
+
+Canonical section `Headless:Blobs:CloudflareR2` (`R2BlobStorageOptions.SectionPath`; named stores bind `Headless:Blobs:CloudflareR2:{name}` via parameterless `UseCloudflareR2()`).
 
 | `R2BlobStorageOptions` | Default | Notes |
 | --- | --- | --- |
@@ -754,14 +823,17 @@ Create buckets in the Cloudflare dashboard or with infrastructure as code. The a
 | `AccessKeyId` | required | R2 API token access key. |
 | `SecretAccessKey` | required | R2 API token secret. |
 | `Jurisdiction` | `R2Jurisdiction.Default` | Selects the endpoint: default, EU, or FedRAMP. |
-| `EndpointUrl` | `null` | Overrides the endpoint. `{0}` is replaced with `AccountId`. Takes precedence over `Jurisdiction`. |
+| `EndpointUrl` | `null` | Overrides `Jurisdiction`. After replacing `{0}` with `AccountId`, the URL must use HTTPS or loopback HTTP and contain no user information. |
+| `HealthCheckContainerName` | `null` | When set, registers readiness check `blobs-cloudflare-r2` (or `blobs-cloudflare-r2-{name}`) probing `ListObjectsV2` (`MaxKeys = 1`) on that normalized bucket. Omitted when `null`. |
+| `CacheControl` | `must-revalidate, max-age=7776000` | `Cache-Control` set on uploaded objects (90 days). Set to `null` or empty to omit the header so Cloudflare Cache Rules govern caching. |
+| `PublicContainerBaseUrls` | `{}` | Maps bucket names to absolute HTTPS public base URLs (for example R2 custom domains). When non-empty, the store implements `IPublicUrlBlobStorage`; unmapped buckets return `null`. |
 
-The provider always uses path-style addressing, the `auto` region, the checksum settings R2 accepts, no ACL, no chunked encoding, and unsigned payloads.
+The provider uses path-style addressing, the checksum settings R2 accepts, no ACL, and no chunked encoding. HTTPS uses the `auto` region and unsigned payloads. Loopback HTTP uses `us-east-1` and signed payloads.
 
 ### Design and runtime behavior
 
-- **Registrations.** The default store registers unkeyed `IBlobStorage`. A named store registers keyed `IBlobStorage` and `IPresignedUrlBlobStorage`. No `IBlobContainerManager` is registered, so `RequiresContainerProvisioning` is `true` and the bucket must exist before the first upload.
-- **No public access.** R2 has no ACLs. Serve private content through presigned URLs. Public serving (custom domains, `r2.dev`) is out of scope.
+- **Registrations.** The default store registers unkeyed `IBlobStorage`. A named store registers keyed `IBlobStorage` and `IPresignedUrlBlobStorage`. Each store owns a single shared `IAmazonS3` client used by both the storage engine and its readiness health check. No `IBlobContainerManager` is registered, so `RequiresContainerProvisioning` is `true` and the bucket must exist before the first upload.
+- **Public URLs vs. private access.** R2 has no ACLs. Serve private buckets through presigned URLs, or map public custom-domain buckets explicitly in `PublicContainerBaseUrls` and check `storage is IPublicUrlBlobStorage`. Unmapped buckets return `null`.
 - **Presigned URLs** behave as on AWS: `ContentType` is enforced and `MaxLength` is ignored. R2 honors the `response-content-*` overrides `PresignedDownloadOptions` signs in.
 - **Single upload size.** One PUT is capped at about 5 GiB, as on S3.
 - **Copy and move** use the AWS path, including the multipart copy above 5 GiB, without its source checks: R2 documents neither `x-amz-copy-source-if-match` on `UploadPartCopy` nor `If-Match` on `DeleteObject`, so the provider sends neither. A source overwritten during a large copy can give a destination that mixes two versions, and a source overwritten during a move can be deleted after its older version was copied. Serialize writes to a key you copy or move on R2.
@@ -800,6 +872,8 @@ Or bind a section with `blobs.UseFileSystem(builder.Configuration.GetSection("Fi
 
 ### Configuration
 
+Canonical section `Headless:Blobs:FileSystem` (`FileSystemBlobStorageOptions.SectionPath`; named stores bind `Headless:Blobs:FileSystem:{name}` via parameterless `UseFileSystem()`).
+
 | `FileSystemBlobStorageOptions` | Default | Notes |
 | --- | --- | --- |
 | `BaseDirectoryPath` | required | Root directory. Each container is a directory under it. |
@@ -835,6 +909,8 @@ builder.Services.AddHeadlessBlobs(blobs => blobs.UseRedis(options => options.Max
 **Verify:** the host fails to start with `OptionsValidationException` when neither `ConnectionMultiplexer` nor a registered `IConnectionMultiplexer` exists. In a test, upload a blob and assert `ExistsAsync` returns `true`.
 
 ### Configuration
+
+Canonical section `Headless:Blobs:Redis` (`RedisBlobStorageOptions.SectionPath`; named stores bind `Headless:Blobs:Redis:{name}` via parameterless `UseRedis()`).
 
 | `RedisBlobStorageOptions` | Default | Notes |
 | --- | --- | --- |
@@ -899,6 +975,8 @@ The store reads the `PrivateKey` stream once, when it creates its connection poo
 **Verify:** a key that cannot be parsed fails when the store is first resolved, so resolve `IBlobStorage` once after `builder.Build()` to fail at startup. In an integration test, upload a blob and assert `ExistsAsync` returns `true`.
 
 ### Configuration
+
+Canonical section `Headless:Blobs:SshNet` (`SshBlobStorageOptions.SectionPath`; named stores bind `Headless:Blobs:SshNet:{name}` via parameterless `UseSsh()`).
 
 | `SshBlobStorageOptions` | Default | Notes |
 | --- | --- | --- |

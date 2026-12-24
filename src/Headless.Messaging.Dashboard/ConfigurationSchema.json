@@ -1,0 +1,79 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Messaging": {
+          "type": "object",
+          "properties": {
+            "Dashboard": {
+              "type": "object",
+              "description": "Settings of the Messaging module of the unified dashboard: the view and operate policies every dashboard module carries, the payload policy that guards stored message headers and bodies, the name this node writes into object ids, and how the module reads its stores.",
+              "properties": {
+                "ChangeOverlapWindow": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Gets or sets how far back each change read of a store reads again, so a row whose transaction committed after a later one is still seen. Defaults to 5 seconds. It must exceed the longest transaction that enlists an outbox write: a row committed later than this after its write is not streamed, and shows on the next read of its list.",
+                  "default": "00:00:05"
+                },
+                "ChangePageSize": {
+                  "type": "integer",
+                  "description": "Gets or sets the most changed rows one change read returns from one store. Defaults to 200; a larger burst is read over several polls.",
+                  "default": 200
+                },
+                "NodeName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the name of this node in the ids of the objects it serves, {node}~{store}~{storage id}. When null, defaults to the machine name at runtime. Give every node of a deployment its own stable name, without ~ or white space, so an id copied from one node still names the node that served it."
+                },
+                "OperatePolicy": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the host authorization policy a user must pass to run this module's commands and other state-changing requests. When null or empty, ViewPolicy applies when it is set, else the shell's operate policy."
+                },
+                "PayloadPolicy": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the host authorization policy a user must pass, beside the view policy, to read stored message headers and bodies and to search message content. When null or empty, the module's view policy applies, so every viewer reads payloads. A viewer who does not pass it still sees every message, its metadata, its correlation id, and its failure text; the message detail withholds the headers and body, and a content search is refused. Basic and API-key authentication share one credential and ignore it."
+                },
+                "SearchTimeout": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Gets or sets how long a content or correlation id search waits for one store. No index serves a search, so it reads every row its other filters leave; a store that has not answered by then is cancelled, and the search answers with what the other stores found and incomplete set. Defaults to 10 seconds, and must be under 30 seconds, the time a node waits for a search it relays to another node.",
+                  "default": "00:00:10"
+                },
+                "StoreTimeout": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Gets or sets how long the module waits for one store in a read that covers several, such as the sidebar counts. A store that has not answered by then is reported unavailable by name while the others' answers are shown. Defaults to 1.5 seconds, and must be shorter than the shell's AggregationTimeout (2 seconds by default): the host fails to start otherwise, because one slow store would mark the whole module stale.",
+                  "default": "00:00:01.5000000"
+                },
+                "TraceLimit": {
+                  "type": "integer",
+                  "description": "Gets or sets the most messages the trace page lists for one correlation id: published messages, received generations, and scheduled deliveries together, over every store and node, oldest first. Defaults to 500; past it, the page shows the count as N+ and links the published list searched by the id. Each store read is bounded by StoreTimeout, and each node's answer by the time halfway from StoreTimeout to the shell's AggregationTimeout (1.75 seconds with the defaults). Between 1 and 10,000.",
+                  "default": 500
+                },
+                "ViewPolicy": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the host authorization policy a user must pass to see this module and read from it. When null or empty, the shell's view policy applies."
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

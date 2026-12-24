@@ -2,8 +2,8 @@
 
 using System.Text.Json.Nodes;
 using Headless.Api;
-using Headless.Api.Resources;
 using Headless.Http;
+using Headless.MultiTenancy;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.OpenApi;
 
@@ -18,7 +18,7 @@ namespace Headless.OpenApi;
 /// transformer wrote, so the two differ only in <c>detail</c> and <c>error</c>. The single example moves into a named
 /// <c>forbidden</c> example beside <c>tenantRequired</c>, because OpenAPI forbids <c>example</c> and <c>examples</c>
 /// together. An endpoint requires a tenant when its effective tenancy metadata is <see cref="RequireTenantAttribute"/>, or
-/// when an applied default or fallback policy holds <see cref="TenantRequirement"/> and the endpoint does not allow a
+/// when an applied policy holds <see cref="TenantRequirement"/> and the endpoint does not allow a
 /// missing tenant. Optional-tenant and anonymous endpoints keep the single example.
 /// </remarks>
 internal sealed class TenantRequiredExampleTransformer : IOpenApiOperationTransformer
@@ -39,7 +39,7 @@ internal sealed class TenantRequiredExampleTransformer : IOpenApiOperationTransf
         var description = context.Description;
 
         if (
-            !EndpointAuthorization.RequiresTenant(description, context.ApplicationServices)
+            !EndpointAuthorization.RequiresTenant(description, operation)
             || operation.Responses is null
             || !operation.Responses.TryGetValue(OpenApiStatusCodes.Forbidden, out var forbidden)
             || forbidden.Content is not { } content
@@ -55,7 +55,7 @@ internal sealed class TenantRequiredExampleTransformer : IOpenApiOperationTransf
         var tenantRequired = (JsonObject)permissionDenied.DeepClone();
         tenantRequired["detail"] = _TenantRequiredDescription;
         tenantRequired["error"] = ProblemDetailsTransformer.Error(
-            GeneralErrorCodes.TenantRequired,
+            TenancyErrors.Codes.TenantRequired,
             _TenantRequiredDescription
         );
 

@@ -48,7 +48,7 @@ public static class HttpIdempotencyEndpointConventionBuilderExtensions
 
         /// <summary>
         /// Refuses a request to this endpoint that carries no idempotency key with <c>400</c>
-        /// (<see cref="HttpIdempotencyErrorCodes.KeyRequired" />), so a client can never run the operation without the
+        /// (<see cref="HttpIdempotencyErrors.Codes.IdempotencyKeyRequired" />), so a client can never run the operation without the
         /// protection against duplicates. Combines with <c>WithIdempotency</c> in either order.
         /// </summary>
         /// <remarks>

@@ -139,6 +139,18 @@ public static class MessagingGuarantees
             realSystem: true,
             "An outbox row written while the broker is down is delivered once the broker returns."
         ),
+        _Bound(
+            "MSG-PUB-11",
+            GuaranteeArea.Publish,
+            realSystem: true,
+            "A durable publish retried with its message id after the store lost the reply to a committed write runs a durable consumer's handler once."
+        ),
+        _Bound(
+            "MSG-PUB-12",
+            GuaranteeArea.Publish,
+            realSystem: false,
+            "A body over its route's claim-check threshold is stored before the outbox write, the stored rows and the wire carry only its reference, and the consumer receives the whole message."
+        ),
         // Dispatch and retry
         _Bound(
             "MSG-RETRY-01",
@@ -199,6 +211,12 @@ public static class MessagingGuarantees
             GuaranteeArea.DispatchRetry,
             realSystem: false,
             "A transient storage outage during dispatch, retry, or inbox admission loses no row and spends no retry budget."
+        ),
+        _Bound(
+            "MSG-RETRY-11",
+            GuaranteeArea.DispatchRetry,
+            realSystem: false,
+            "A publish the transport refuses for good ends Failed after one send, whatever the retry strategy says, fires OnTerminal once with PermanentFailure, and does not hold up the messages beside it."
         ),
         // Leases and the storage clock
         _Bound(
@@ -279,6 +297,18 @@ public static class MessagingGuarantees
             GuaranteeArea.Consume,
             realSystem: true,
             "A consumer client never runs more deliveries at once than the concurrency it was asked for."
+        ),
+        _Scenarios(
+            "MSG-CONSUME-10",
+            GuaranteeArea.Consume,
+            "A batch consumer receives a batch once it holds its maximum size, or fewer once its maximum wait passes, and handles each message once across its batches.",
+            TransportConformanceScenario.BatchConsume
+        ),
+        _Bound(
+            "MSG-CONSUME-11",
+            GuaranteeArea.Consume,
+            realSystem: false,
+            "A claimed body that is missing, malformed, or does not match its recorded length and SHA-256 ends the message without running the handler or spending a retry; a body read that fails is retried."
         ),
         // Settlement
         _Bound(
@@ -649,6 +679,12 @@ public static class MessagingGuarantees
             realSystem: false,
             "Startup rejects a dispatch timeout that does not exceed the worst-case inline publish burst."
         ),
+        _Bound(
+            "MSG-REG-02",
+            GuaranteeArea.Registration,
+            realSystem: false,
+            "Startup rejects a claim-check route when no claim check is registered or the route takes raw payloads."
+        ),
         // Observability
         _Bound(
             "MSG-OBS-01",
@@ -678,8 +714,8 @@ public static class MessagingGuarantees
     /// <inheritdoc cref="RequireSupport(string)"/>
     public static void RequireSupport(IEnumerable<MessagingGuarantee> catalogue, string id)
     {
-        var guarantee =
-            Find(catalogue, id) ?? throw new InvalidOperationException($"{id} is not in the guarantee catalogue.");
+        var guarantee = Find(catalogue, id)
+            ?? throw new InvalidOperationException($"{id} is not in the guarantee catalogue.");
 
         if (guarantee.Status == GuaranteeStatus.Unsupported)
         {

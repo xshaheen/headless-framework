@@ -27,6 +27,7 @@ import {
   type HistoryItem,
   type TimelineEvent,
   Timestamp,
+  TrendChip,
 } from '@headless/dashboard-sdk/components'
 import { DashboardApiError, useDashboardObject, type CappedCount } from '@headless/dashboard-sdk/data'
 import {
@@ -55,7 +56,9 @@ import {
   attemptTones,
   fetchAttempts,
   fetchRun,
+  branchSummary,
   isFinished,
+  joinPolicyLabel,
   kindLabel,
   markDone,
   runStatusMark,
@@ -64,6 +67,7 @@ import {
   useJobsCommands,
   useModuleNavigate,
   type Attempt,
+  type JoinBranch,
   type Pending,
   type Run,
   type RunStatus,
@@ -229,7 +233,14 @@ interface Figure {
   label: string
   value: number
   unit?: string | null
-  comparison?: { label: string; value?: number | null } | null
+  comparison?: FigureComparison | null
+}
+
+/** What a figure compares against: the value over the period just before its own, served as data, never words. */
+interface FigureComparison {
+  periodMilliseconds: number
+  value?: number | null
+  higherIsBetter?: boolean
 }
 
 const OVERVIEW_STALE_MS = 60_000
@@ -275,10 +286,44 @@ export function JobsStats() {
     'jobs.overview.late': ScheduledIcon,
   }
 
+  // The number and the server's unit share one isolate: in a right-to-left page a unit isolated alone still lands on
+  // the number's other side (`% 57.1`).
   function figureValue(figure: Figure) {
     const value = format.number(figure.value, { maximumFractionDigits: 1 })
 
-    return figure.unit ? `${value} ${figure.unit}` : value
+    return figure.unit ? <bdi>{`${value} ${figure.unit}`}</bdi> : value
+  }
+
+  function trend(figure: Figure) {
+    const previous = figure.comparison?.value
+
+    if (figure.comparison == null || previous == null) {
+      return undefined
+    }
+
+    const goodDirection = figure.comparison.higherIsBetter ? 'up' : 'down'
+    const delta = figure.value - previous
+    const signed = (amount: number) => format.number(amount, { signDisplay: 'exceptZero', maximumFractionDigits: 1 })
+
+    // A share moves in percentage points: a ratio of two percentages reads as a much bigger swing than it is.
+    if (figure.unit === '%') {
+      return (
+        <TrendChip value={delta} goodDirection={goodDirection}>
+          {signed(delta)} pt
+        </TrendChip>
+      )
+    }
+
+    // A count from zero has no ratio, so it shows the change in runs instead of an infinite percentage.
+    if (previous === 0 && delta !== 0) {
+      return (
+        <TrendChip value={delta} goodDirection={goodDirection}>
+          {signed(delta)}
+        </TrendChip>
+      )
+    }
+
+    return <TrendChip value={previous === 0 ? 0 : delta / previous} goodDirection={goodDirection} />
   }
 
   function caption(figure: Figure) {
@@ -288,16 +333,9 @@ export function JobsStats() {
       return undefined
     }
 
-    if (compared.value == null) {
-      return compared.label
-    }
+    const period = format.duration(compared.periodMilliseconds)
 
-    const delta = figure.value - compared.value
-    const sign = delta > 0 ? '+' : delta < 0 ? '−' : '±'
-    // A share moves in percentage points; a count moves in runs.
-    const unit = figure.unit === '%' ? ' pt' : ''
-
-    return `${sign}${format.number(Math.abs(delta), { maximumFractionDigits: 1 })}${unit} vs ${compared.label}`
+    return compared.value == null ? `Nothing to compare in the previous ${period}` : `vs previous ${period}`
   }
 
   return (
@@ -322,6 +360,7 @@ export function JobsStats() {
           label={figureMeta[figure.id]?.label ?? figure.label}
           tone={figureMeta[figure.id]?.tone}
           value={figureValue(figure)}
+          trend={trend(figure)}
           caption={caption(figure)}
           icon={icons[figure.id]}
         />
@@ -392,9 +431,38 @@ export function RunFields({ run }: { run: Run }) {
             <RunProgress run={run} />
           </GridField>
         ) : null}
+        <Optional
+          label="Decision path"
+          span={2}
+          value={run.decisionPath ? <Mono preserveWhitespace>{run.decisionPath}</Mono> : undefined}
+        />
+        <Optional
+          label="Selected path"
+          span={2}
+          value={run.selectedDecisionPath ? <Mono preserveWhitespace>{run.selectedDecisionPath}</Mono> : undefined}
+        />
         <Optional label="Skipped because" span={2} value={run.skippedReason} />
         <Optional label="Failure" span={2} value={run.exceptionMessage ? firstLine(run.exceptionMessage) : undefined} />
       </FieldGrid>
+      {run.signalName ? (
+        <FieldGrid label="Wait">
+          <GridField label="Signal" span={2}>
+            <Mono preserveWhitespace>{run.signalName}</Mono>
+          </GridField>
+          <Optional
+            label="Occurrence"
+            span={2}
+            value={run.signalOccurrence ? <Mono preserveWhitespace>{run.signalOccurrence}</Mono> : undefined}
+          />
+          <Optional label="Wait outcome" span={2} value={run.waitOutcome} />
+          <GridField label="Armed" span={2}>
+            <Timestamp value={run.waitArmedAt} missing={isFinished(run.status) ? 'Never armed' : 'Not armed yet'} />
+          </GridField>
+          <GridField label="Wait due" span={2}>
+            <Timestamp value={run.waitDueAt} missing={isFinished(run.status) ? 'Not set' : 'After parent settles'} />
+          </GridField>
+        </FieldGrid>
+      ) : null}
       <FieldGrid label="Schedule">
         <GridField label="Kind">{kindLabel(run.kind)}</GridField>
         <GridField label="Due" span={2}>
@@ -436,6 +504,8 @@ export function RunFields({ run }: { run: Run }) {
           value={run.contractVersion ? <Mono>{run.contractVersion}</Mono> : undefined}
         />
         <Optional label="Tenant" value={run.tenantId ? <Mono>{run.tenantId}</Mono> : undefined} />
+        <Optional label="Culture" value={run.culture ? <Mono>{run.culture}</Mono> : undefined} />
+        <Optional label="UI culture" value={run.uiCulture ? <Mono>{run.uiCulture}</Mono> : undefined} />
         {/* Shown with no id too, so the operator sees why there is no trace to open. */}
         <GridField label="Correlation" span={2}>
           {correlationId ? <Mono>{correlationId}</Mono> : 'Not recorded'}
@@ -673,9 +743,10 @@ interface PayloadAnswer {
 
 /**
  * The run's arguments, already redacted by the server's formatter, read once the panel opens so the Arguments tab
- * shows only for a run that stored some: the server answers 404 for one that stored none.
+ * shows only for a run that stored some: the server answers 404 for one that stored none. A user without the payload
+ * permission sends no read, because the server would refuse it.
  */
-function useRunPayload(runId: string) {
+function useRunPayload(runId: string, enabled = true) {
   const { api } = useDashboard()
   const module = useModule()
 
@@ -687,6 +758,7 @@ function useRunPayload(runId: string) {
         path: 'payload',
         query: { module: module.id, kind: 'run', id: runId },
       }),
+    enabled: enabled && module.canReadPayload,
     retry: false,
   })
 }
@@ -712,7 +784,38 @@ export function RunPayload({ runId }: { runId: string }) {
   )
 }
 
-function RunChain({ run, steps }: { run: Pick<Run, 'parentId'>; steps: readonly string[] }) {
+/**
+ * What the Arguments tab shows a user who may not read payloads. Nothing was read, so the panel does not know whether
+ * the run stored any arguments, and the text does not claim it did.
+ */
+function ArgumentsWithheld() {
+  return (
+    <EmptyState title="Needs payload permission">
+      Your account may view this run but not read its arguments. Ask for the dashboard's payload policy to read them.
+    </EmptyState>
+  )
+}
+
+function RunChain({
+  run,
+  steps,
+  branches,
+}: {
+  run: Pick<
+    Run,
+    | 'parentId'
+    | 'workflowId'
+    | 'compensationForStepId'
+    | 'compensationOrdinal'
+    | 'compensationRound'
+    | 'joinId'
+    | 'joinPolicy'
+    | 'decisionPath'
+    | 'selectedDecisionPath'
+  >
+  steps: readonly string[]
+  branches: readonly JoinBranch[] | undefined
+}) {
   const step = (id: string) => (
     <Link key={id} to={`/jobs/runs/${encodeURIComponent(id)}`}>
       <Mono>{id}</Mono>
@@ -721,10 +824,63 @@ function RunChain({ run, steps }: { run: Pick<Run, 'parentId'>; steps: readonly 
 
   return (
     <FieldGrid columns={2}>
+      <Optional
+        label="Workflow"
+        span={2}
+        value={
+          run.workflowId ? (
+            <Link to={`/jobs/workflows/${encodeURIComponent(run.workflowId)}`}>
+              <Mono>{run.workflowId}</Mono>
+            </Link>
+          ) : undefined
+        }
+      />
+      <Optional
+        label="Compensates step"
+        span={2}
+        value={
+          run.compensationForStepId ? (
+            <>
+              {step(run.compensationForStepId)}
+              {run.compensationOrdinal !== undefined ? ` · ordinal ${run.compensationOrdinal}` : ''}
+              {run.compensationRound !== undefined ? ` · round ${run.compensationRound}` : ''}
+            </>
+          ) : undefined
+        }
+      />
       <GridField label="Runs after">
         {run.parentId ? step(run.parentId) : 'Nothing: this run starts its chain'}
       </GridField>
       <GridField label="Steps after this run">{steps.length > 0 ? steps.map(step) : 'None'}</GridField>
+      <Optional
+        label="Decision path"
+        span={2}
+        value={run.decisionPath ? <Mono preserveWhitespace>{run.decisionPath}</Mono> : undefined}
+      />
+      <Optional
+        label="Selected path"
+        span={2}
+        value={run.selectedDecisionPath ? <Mono preserveWhitespace>{run.selectedDecisionPath}</Mono> : undefined}
+      />
+      <Optional label="Joins into" span={2} value={run.joinId ? step(run.joinId) : undefined} />
+      <Optional label="Join policy" span={2} value={run.joinPolicy ? joinPolicyLabel(run.joinPolicy) : undefined} />
+      <Optional
+        label="Branches"
+        span={2}
+        value={
+          run.joinPolicy && branches ? (
+            <>
+              {branchSummary(branches)}
+              {branches.map((branch) => (
+                // Every branch of a group often runs the same function, so the status says which one is still open.
+                <Link key={branch.id} to={`/jobs/runs/${encodeURIComponent(branch.id)}`}>
+                  {branch.function}, {statusLabel(branch.status)} <Mono>{branch.id}</Mono>
+                </Link>
+              ))}
+            </>
+          ) : undefined
+        }
+      />
     </FieldGrid>
   )
 }
@@ -758,12 +914,22 @@ function RunExceptionTab({ run }: { run: Run }) {
 
 export function RunPanel({ run, pending, page }: { run: Run; pending: Pending; page?: boolean }) {
   const { api } = useDashboard()
+  const { canReadPayload } = useModule()
   useTraceKey(run.correlationId)
   // The row carries no chain children and no arguments: both are read once the panel opens, and their tabs show
   // only when the run has them. A step always has its parent, so its Chain tab needs no wait.
   const detail = useDashboardObject({ topic: runsTopic, id: run.id, fetch: () => fetchRun(api, run.id) })
-  const payload = useRunPayload(run.id)
-  const chain = run.parentId !== undefined || (detail.data?.children.length ?? 0) > 0
+  // Wait payloads are hidden in the dashboard; skip the payload query for wait runs so no Arguments tab appears.
+  const isWait = Boolean(run.signalName)
+  const payload = useRunPayload(run.id, !isWait)
+  // The page read the permission when it loaded, so the server can refuse a user who has lost it since.
+  const withheld =
+    !isWait && (!canReadPayload || (payload.error instanceof DashboardApiError && payload.error.status === 403))
+  const chain =
+    run.parentId !== undefined ||
+    run.workflowId !== undefined ||
+    run.compensationForStepId !== undefined ||
+    (detail.data?.children.length ?? 0) > 0
 
   return (
     <DetailPanel
@@ -790,11 +956,21 @@ export function RunPanel({ run, pending, page }: { run: Run; pending: Pending; p
           ),
         },
         { id: 'exception', label: 'Exception', content: run.exceptionMessage ? <RunExceptionTab run={run} /> : null },
-        { id: 'arguments', label: 'Arguments', content: payload.isSuccess ? <RunPayload runId={run.id} /> : null },
+        {
+          id: 'arguments',
+          label: 'Arguments',
+          content: isWait ? null : withheld ? (
+            <ArgumentsWithheld />
+          ) : payload.isSuccess ? (
+            <RunPayload runId={run.id} />
+          ) : null,
+        },
         {
           id: 'chain',
           label: 'Chain',
-          content: chain ? <RunChain run={run} steps={detail.data?.children ?? []} /> : null,
+          content: chain ? (
+            <RunChain run={run} steps={detail.data?.children ?? []} branches={detail.data?.branches} />
+          ) : null,
         },
       ]}
     />

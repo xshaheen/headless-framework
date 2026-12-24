@@ -24,6 +24,7 @@ public abstract class JobsStorageHealthCheckConformanceTests<TFixture>(TFixture 
 {
     protected static readonly string CheckName = "jobs-storage-" + typeof(JobsDbContext).FullName;
 
+    [Fact]
     public virtual async Task storage_check_reports_healthy_when_the_store_can_connect()
     {
         using var host = BuildHost(fixture.ConnectionString);
@@ -33,6 +34,7 @@ public abstract class JobsStorageHealthCheckConformanceTests<TFixture>(TFixture 
         entry.Status.Should().Be(HealthStatus.Healthy);
     }
 
+    [Fact]
     public virtual async Task storage_check_reports_unhealthy_when_the_database_cannot_be_opened()
     {
         // The server is up but the database does not exist, so every connection the store opens is refused.
@@ -48,22 +50,25 @@ public abstract class JobsStorageHealthCheckConformanceTests<TFixture>(TFixture 
 
     protected IHost BuildHost(string storeConnectionString)
     {
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
         builder.Services.AddHeadlessHostIdentity(options => options.HostName = "storage-health");
         builder.Services.AddHeadlessCoordination(fixture.ConfigureCoordination);
         builder.Services.AddHeadlessJobs(jobs =>
             jobs.DisableBackgroundServices()
                 .UseEntityFramework(ef =>
-                    ef.UseJobsDbContext<JobsDbContext>(db =>
-                    {
-                        fixture.ConfigureStore(db);
-                        // Keeps the fixture's provider and settings, and swaps only where the store connects.
-                        var relational = db.Options.Extensions.OfType<RelationalOptionsExtension>().Single();
-                        ((IDbContextOptionsBuilderInfrastructure)db).AddOrUpdateExtension(
-                            relational.WithConnectionString(storeConnectionString)
-                        );
-                    })
+                    ef.UsePortableClaims(fixture.Dialect)
+                        .UseJobsDbContext<JobsDbContext>(db =>
+                        {
+                            fixture.ConfigureStore(db);
+                            // Keeps the fixture's provider and settings, and swaps only where the store connects.
+                            var relational = db.Options.Extensions.OfType<RelationalOptionsExtension>().Single();
+                            ((IDbContextOptionsBuilderInfrastructure)db).AddOrUpdateExtension(
+                                relational.WithConnectionString(storeConnectionString)
+                            );
+                        })
                 )
         );
 

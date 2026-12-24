@@ -87,6 +87,25 @@ Azure Service Bus, Amazon SQS, and Redis Streams retry a lost broker inside thei
       "activeHost": "broker",
       "circuitBreaker": { "enabled": true, "failureThreshold": 5 },
       "middleware": ["MyApp.Messaging.AuditMiddleware"]
+    },
+    {
+      "identity": "inventory.stock-levels",
+      "lane": "queue",
+      "delivery": "competing",
+      "runState": "runs-here",
+      "messages": [
+        {
+          "name": "inventory.stock-changed",
+          "contractVersion": "1",
+          "consumerType": "MyApp.Inventory.StockLevelProjection",
+          "handlerMethod": "ConsumeAsync"
+        }
+      ],
+      "concurrency": 2,
+      "failurePolicy": { "immediateRetries": 2, "delayedRetries": 5, "delayedInitialDelaySeconds": 30, "delayedMaxDelaySeconds": 900 },
+      "inboxRetentionSeconds": 2592000,
+      "batch": { "maxSize": 500, "maxWaitSeconds": 1 },
+      "batchMiddleware": ["MyApp.Messaging.BatchTimingMiddleware"]
     }
   ],
   "messages": [
@@ -108,12 +127,12 @@ Azure Service Bus, Amazon SQS, and Redis Streams retry a lost broker inside thei
 }
 ```
 
-- **One entry per identity and lane**, ordered by identity, then lane. An identity that owns a Queue message and consumes Bus messages has an entry on each lane. `messages` lists every message the entry consumes, with its contract version, the handling class in `consumerType`, and the method in `handlerMethod`: `ConsumeAsync` for `IConsume<T>`, `RespondAsync` for `IRespond<TRequest, TResponse>`.
+- **One entry per identity and lane**, ordered by identity, then lane. An identity that owns a Queue message and consumes Bus messages has an entry on each lane. `messages` lists every message the entry consumes, with its contract version, the handling class in `consumerType`, and the method in `handlerMethod`: `ConsumeAsync` for `IConsume<T>` and `IConsumeBatch<T>`, `RespondAsync` for `IRespond<TRequest, TResponse>`.
 - **`delivery`** is `competing` or `every-instance`. **`runState`** is `runs-here` when this host starts clients for the entry, and `registered-not-run-here` when its `ConsumeOnly` filter leaves the entry out. An every-instance consumer always runs here.
 - **`transport`** appears only on a consumer bound to a [named transport](transports.md#named-transports), with its name.
 - **`consumeOnly`** appears only on a competing consumer of a host that calls `ConsumeOnly`: `listed` or `not-listed`.
-- **Tuning.** `concurrency` is always written. `sequential: true` appears on a consumer tuned [`Sequential()`](ordering.md#sequential-consumers), with `activeHost` set to `keyRouted`, `broker`, `lock`, or `none`. `inboxRetentionSeconds` appears on competing consumers only. `failurePolicy` appears when the consumer has one: the delay fields only when `delayedRetries` is above zero, `failOn` and `failWhenRules` only when set. `rateLimit` carries `algorithm` plus `tokenLimit`, `tokensPerPeriod`, and `replenishmentPeriodSeconds` for `token-bucket`, or `permitLimit` and `windowSeconds` otherwise. `circuitBreaker` lists only the overrides the consumer sets (`enabled`, `failureThreshold`, `openDurationSeconds`, and `customTransientPredicate: true`). `middleware` lists per-consumer middleware type names.
-- **`messages`** is the publish side: one entry per `Message<T>(name, version)` contract, ordered by name, with each lane it declares. A lane shows `deliveryMode` only when the contract pins one, and `routingAffinity` and `rawPayload` only when set.
+- **Tuning.** `concurrency` is always written. `sequential: true` appears on a consumer tuned [`Sequential()`](ordering.md#sequential-consumers), with `activeHost` set to `keyRouted`, `broker`, `lock`, or `none`. `inboxRetentionSeconds` appears on competing consumers only. `failurePolicy` appears when the consumer has one: the delay fields only when `delayedRetries` is above zero, `failOn` and `failWhenRules` only when set. `rateLimit` carries `algorithm` plus `tokenLimit`, `tokensPerPeriod`, and `replenishmentPeriodSeconds` for `token-bucket`, or `permitLimit` and `windowSeconds` otherwise. `circuitBreaker` lists only the overrides the consumer sets (`enabled`, `failureThreshold`, `openDurationSeconds`, and `customTransientPredicate: true`). `middleware` lists per-consumer middleware type names. A [batch consumer](consumers.md#batch-consumers) adds `batch` with its `maxSize` and `maxWaitSeconds`, written even when it uses the defaults, and `batchMiddleware` with its tuned batch middleware type names; its `concurrency` counts batches.
+- **`messages`** is the publish side: one entry per `Message<T>(name, lanes, version)` contract, ordered by name, with each active lane on this host. A lane shows `deliveryMode` only when the contract pins one, and `routingAffinity` and `rawPayload` only when set.
 - **`outboxes`** lists the primary storage as `primary`, then each additional outbox in registration order, under its `AddOutbox(name)` name. `storage` is `PostgreSQL` or `SQL Server` for relational storage, and the storage type name otherwise.
 - **`transports`** names the broker of each lane's default transport from `BrokerAddress.Name`. A lane with no transport is absent. `named` lists each [named transport](transports.md#named-transports) in registration order, with the same `bus` and `queue` fields, and is absent when the host has none. The endpoint is never written.
 - **Not described:** runtime subscriptions, provider-specific consumer configuration, broker addresses, connection strings, and credentials.
@@ -140,6 +159,7 @@ These APIs back the Messaging dashboard module. Call them directly to build your
 - **`CountAsync`** gives a capped count of the same query.
 - **Single-row actions:** `HoldAsync`, `ReleaseHoldAsync`, `PurgeAsync`, and `ForceReprocessAsync`. Each takes a client-minted operation id, the incarnation, and the expected status. Any outcome other than `Applied` is a refusal, not a failure: another node or an earlier run already changed the row.
 - **Operations over a filter:** build a `MessageOperationScope` from the kind (`ReExecute` or `Delete`), a received `MessageListQuery`, and the `HighWaterMark` read from `IDataStorage.GetLatestMessageChangeMarkerAsync` when the operator confirms. `CountOperationScopeAsync` gives the capped count for the confirm step. `ReadOperationScopeAsync(scope, afterId, chunkSize)` returns chunks (at most `MessageOperationChunk.MaxChunkSize`, 500) of terminal generations stamped at or before the mark. Apply each target with `ForceReprocessAsync` or `PurgeAsync`. Re-execution starts a child stamped after the mark, so running the operation again, or serving one chunk on two nodes, re-executes no message twice. `Content` and `CorrelationId` narrow a scope as they narrow a list.
+- **Claimed messages.** Re-executing a received row or re-sending a published row replays its stored [claim-check](claim-check.md#retention-and-the-replay-window) reference. Once the body is past the claim check's `Retention`, the replay ends `Failed` with `v1:claim-check-missing`. A hold keeps the row, not its body.
 - **`QueryReceiptsAsync(MessagingOperationReceiptQuery, authorization)`** reads the operator ledger newest first, filtered by actor, operation type, target kind, and a time range. Each `MessagingOperationReceiptView` carries `OutboxName`: the additional outbox whose row the operation changed, or `null` for the primary store.
 
 ### Published operations (`IPublishedOperationsApi`)
@@ -202,6 +222,11 @@ setup.Options.InboxOperatorAuditRetention = TimeSpan.FromDays(180);
 - These options do not change inbox-generation retention, which `Tune(identity, c => c.InboxRetention(...))` sets; see [Host controls](consumers.md#host-controls).
 - **Clock.** PostgreSQL and SQL Server age history on the database clock. The in-memory storage uses its registered `TimeProvider`.
 - **Collector pacing.** The collector takes one cutoff per run. Each round deletes published messages, received messages, expired audits, and unreferenced expired receipts, at most 1,000 per category, with a one-second pause after each nonzero batch. Rounds repeat until every category returns zero, then wait `CollectorCleaningInterval`. The durations are minimum residence times, not deletion deadlines: storage stays bounded only while the collector keeps up with arrivals.
+- **One collector per cluster.** With `AddHeadlessCoordination`, the collector cleans each storage on one host of the coordination cluster per `CollectorCleaningInterval`, elected through [cluster duties](../coordination.md#cluster-duties). The primary storage is the duty `messaging.collector`, and each additional outbox is its own duty `messaging.collector:<outbox name>`, so different storages can be cleaned by different hosts. An outbox name longer than 64 characters is replaced in its duty name by the lowercase hex SHA-256 of its UTF-8 bytes. A host that holds none of the collector duties waits at least one second between passes, even with `CollectorCleaningInterval` set to `0`. Each completed round across every category (or each outbox batch) counts as progress, so a long sweep never looks stalled while a failing category still triggers takeover.
+  - A host whose collector hangs or keeps failing while it heartbeats is replaced within `2 × CollectorCleaningInterval + DeadThreshold + HeartbeatInterval + CollectorCleaningInterval`. A host that stops heartbeating is replaced within `SuspicionThreshold + HeartbeatInterval + CollectorCleaningInterval`. While a hung host keeps heartbeating, the replacement keeps cleaning at `CollectorCleaningInterval` until a higher-ranked host makes progress again.
+  - Every host cleans every storage without Coordination, without the coordination heartbeat, or while its latest liveness read is older than `DeadThreshold`. The in-memory storage is process-local, so every host cleans its own.
+  - Hosts that share a coordination `ClusterName` must share the primary storage and every additional outbox of the same name. Two apps under one cluster name with separate messaging databases leave one of them uncleaned; give each its own cluster name.
+  - **Verify:** `INodeMembership.GetLivenessSnapshotAsync()` lists `messaging.collector` in every running host's `DutyAges`, and its age stays below twice `CollectorCleaningInterval` on exactly one host.
 
 ## Runtime effects
 

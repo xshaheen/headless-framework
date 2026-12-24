@@ -72,8 +72,7 @@ public class StatusReadBenchmarks
         for (var i = 0; i < _Rows; i++)
         {
             var granted = await _leases.GrantAsync(_Kind, _Resource(i), TimeSpan.FromHours(2));
-            leases[i] =
-                granted.Lease
+            leases[i] = granted.Lease
                 ?? throw new InvalidOperationException(
                     string.Create(CultureInfo.InvariantCulture, $"Lease {i} was not granted.")
                 );

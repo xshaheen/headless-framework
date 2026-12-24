@@ -16,7 +16,9 @@ public static class SetupRateLimitingDashboard
     {
         /// <summary>
         /// Adds the Rate limits module to the unified dashboard under <see cref="RateLimitingDashboardOptions.ModuleId"/>,
-        /// in the Platform product: the purposes <see cref="AttemptLimiterOptions.Purposes"/> declares, a lookup of one
+        /// binding <see cref="RateLimitingDashboardOptions"/> from <see cref="RateLimitingDashboardOptions.SectionPath"/>
+        /// (<c>Headless:RateLimiting:Dashboard</c>) when <see cref="IConfiguration"/> is registered,
+        /// in the Platform product: the purposes <see cref="IAttemptPurposeCatalog"/> serves, a lookup of one
         /// subject's attempts, and a confirmed reset of its current window.
         /// </summary>
         /// <remarks>
@@ -27,7 +29,12 @@ public static class SetupRateLimitingDashboard
         /// <exception cref="InvalidOperationException">A module with the id <c>rate-limiting</c> is already added.</exception>
         public HeadlessDashboardSetupBuilder AddRateLimiting()
         {
-            return dashboard.AddRateLimiting(static _ => { });
+            dashboard.Services.ConfigureOptionalSection<
+                RateLimitingDashboardOptions,
+                RateLimitingDashboardOptionsValidator
+            >(RateLimitingDashboardOptions.SectionPath);
+
+            return _AddRateLimitingModule(dashboard);
         }
 
         /// <summary>Adds the Rate limits module configured by <paramref name="setupAction"/>.</summary>
@@ -96,17 +103,19 @@ public static class SetupRateLimitingDashboard
         // host fails at start rather than on the first dashboard call.
         services.RequireRegisteredService<IAttemptLimiter>(_RequiredBy, _Remedy);
         services.RequireRegisteredService<AttemptSubjectFingerprinter>(_RequiredBy, _Remedy);
+        services.RequireRegisteredService<IAttemptPurposeCatalog>(_RequiredBy, _Remedy);
 
         services.TryAddSingleton(provider =>
         {
             var limiter = _Require<IAttemptLimiter>(provider);
+            var catalog = _Require<IAttemptPurposeCatalog>(provider);
             var limiterOptions = provider.GetRequiredService<IOptions<AttemptLimiterOptions>>().Value;
 
             return new RateLimitingModule(
                 limiter,
                 _Require<AttemptSubjectFingerprinter>(provider),
-                limiterOptions,
-                RateLimitingCatalogueReader.Create(limiterOptions, limiter, provider)
+                catalog,
+                new RateLimitingCatalogueReader(catalog, limiterOptions, limiter, provider)
             );
         });
 

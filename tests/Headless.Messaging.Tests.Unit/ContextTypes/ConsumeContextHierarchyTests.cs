@@ -30,10 +30,7 @@ public sealed class ConsumeContextHierarchyTests : TestBase
         var original = _CreateContext(new OrderPlaced("order-1"));
 
         // when
-        var changed = original with
-        {
-            MessageId = "message-2",
-        };
+        var changed = original with { MessageId = "message-2" };
 
         // then
         changed.Should().NotBeSameAs(original);
@@ -68,7 +65,7 @@ public sealed class ConsumeContextHierarchyTests : TestBase
             CorrelationId = null,
             TenantId = null,
             Headers = new MessageHeader(new Dictionary<string, string?>(StringComparer.Ordinal)),
-            Timestamp = DateTimeOffset.UtcNow,
+            Timestamp = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
             MessageName = "orders",
         };
 
@@ -87,7 +84,7 @@ public sealed class ConsumeContextHierarchyTests : TestBase
             CorrelationId = "correlation-1",
             TenantId = "tenant-1",
             Headers = new MessageHeader(new Dictionary<string, string?>(StringComparer.Ordinal)),
-            Timestamp = DateTimeOffset.UtcNow,
+            Timestamp = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
             MessageName = "orders",
         };
     }

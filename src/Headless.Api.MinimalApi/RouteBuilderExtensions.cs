@@ -1,8 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Primitives;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Routing;
 
 namespace Headless.Api;
 
@@ -12,9 +16,54 @@ public static class RouteBuilderExtensions
     /// <summary>Requires exactly one strong <c>If-Match</c> entity tag before invoking the endpoint.</summary>
     /// <param name="builder">The route handler builder to configure.</param>
     /// <returns><paramref name="builder"/> for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="builder"/> is <see langword="null"/>.</exception>
     public static RouteHandlerBuilder RequireIfMatch(this RouteHandlerBuilder builder)
     {
-        return builder.WithMetadata(new RequireIfMatchAttribute()).AddEndpointFilter(new IfMatchEndpointFilter());
+        return builder.RequireIfMatch(allowCreateOnly: false);
+    }
+
+    /// <summary>
+    /// Requires exactly one strong <c>If-Match</c> entity tag before invoking the endpoint, or, when
+    /// <paramref name="allowCreateOnly"/> is <see langword="true"/>, <c>If-None-Match: *</c> in its place.
+    /// </summary>
+    /// <param name="builder">The route handler builder to configure.</param>
+    /// <param name="allowCreateOnly">
+    /// <see langword="true"/> to also accept <c>If-None-Match: *</c> in place of <c>If-Match</c>, as a write that creates
+    /// the resource only when none exists. The handler reads it from <see cref="IIfMatchContext.IsCreateOnly"/>. See
+    /// <see cref="RequireIfMatchAttribute.AllowCreateOnly"/>.
+    /// </param>
+    /// <returns><paramref name="builder"/> for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="builder"/> is <see langword="null"/>.</exception>
+    public static RouteHandlerBuilder RequireIfMatch(this RouteHandlerBuilder builder, bool allowCreateOnly)
+    {
+        Argument.IsNotNull(builder);
+
+        var requirement = new RequireIfMatchAttribute { AllowCreateOnly = allowCreateOnly };
+
+        // The marker tells IfMatchMatcherPolicy this endpoint already has its check, so the precondition runs once.
+        return builder
+            .WithMetadata(requirement, IfMatchEnforcedMetadata.Instance)
+            .AddEndpointFilter(new IfMatchEndpointFilter(requirement));
+    }
+
+    /// <summary>
+    /// Declares an HTTP problem status and error code the endpoint can answer, for the API document and the clients
+    /// generated from it. See <see cref="ProducesErrorCodeAttribute"/>.
+    /// </summary>
+    /// <typeparam name="TBuilder">The endpoint or route group builder type.</typeparam>
+    /// <param name="builder">The endpoint or route group builder to configure.</param>
+    /// <param name="statusCode">The HTTP error status code (400 to 599) of the response that carries <paramref name="code"/>.</param>
+    /// <param name="code">The machine-readable error code, such as <c>OrderErrors.Codes.AlreadyCancelled</c>.</param>
+    /// <returns><paramref name="builder"/> for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="builder"/> or <paramref name="code"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="statusCode"/> is not between 400 and 599.</exception>
+    /// <exception cref="ArgumentException"><paramref name="code"/> is empty or white space.</exception>
+    public static TBuilder ProducesErrorCode<TBuilder>(this TBuilder builder, int statusCode, string code)
+        where TBuilder : IEndpointConventionBuilder
+    {
+        Argument.IsNotNull(builder);
+
+        return builder.WithMetadata(new ProducesErrorCodeAttribute(statusCode, code));
     }
 
     /// <summary>
@@ -111,5 +160,35 @@ public static class RouteBuilderExtensions
         builder.Finally(static endpoint => EnumNumberGuard.Apply(endpoint));
 
         return builder;
+    }
+
+    /// <summary>
+    /// Maps a GET route that returns the localized display values for enum <typeparamref name="TEnum"/> wrapped in a
+    /// <see cref="CollectionEnvelope{T}"/> (<c>{ "items": [...] }</c>), varying responses by <c>Accept-Language</c>.
+    /// </summary>
+    /// <typeparam name="TEnum">The enum type to retrieve locale values for.</typeparam>
+    /// <param name="endpoints">The route builder.</param>
+    /// <param name="pattern">The route pattern.</param>
+    /// <returns>The endpoint builder for further conventions.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
+    public static RouteHandlerBuilder MapGetLocaleValues<TEnum>(
+        this IEndpointRouteBuilder endpoints,
+        [StringSyntax("Route")] string pattern
+    )
+        where TEnum : struct, Enum
+    {
+        Argument.IsNotNull(endpoints);
+        Argument.IsNotNull(pattern);
+
+        return endpoints.MapGet(pattern, _GetLocaleValues<TEnum>).VaryByAcceptLanguage();
+    }
+
+    // Static method group instead of a lambda: avoids allocating a closure per mapping while preserving OpenAPI metadata.
+    private static Ok<CollectionEnvelope<EnumLocale<TEnum>>> _GetLocaleValues<TEnum>(
+        [FromServices] IEnumLocaleAccessor localeAccessor
+    )
+        where TEnum : struct, Enum
+    {
+        return TypedResults.Ok(CollectionEnvelope.FromArray(localeAccessor.GetLocale<TEnum>()));
     }
 }

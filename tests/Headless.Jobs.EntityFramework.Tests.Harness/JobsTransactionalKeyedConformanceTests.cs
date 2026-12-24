@@ -1,16 +1,14 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Data;
 using System.Data.Common;
+using Headless.EntityFramework.Testing;
 using Headless.Jobs;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
-using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 
 namespace Tests;
 
@@ -19,6 +17,9 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
 {
     private static readonly DateTimeOffset _Due = new(2035, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public virtual Task keyed_and_ordinary_writes_share_the_outer_commit_or_rollback(bool commit) =>
         _WithHostAsync(async host =>
         {
@@ -90,30 +91,15 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
                     },
                     AbortToken
                 );
+            await _RunCommitOrRollbackAsync(operation, commit);
+            await _AssertRowCountsAsync(probeRows: commit ? 2 : 0, timeJobs: commit ? 3 : 0);
             if (commit)
             {
-                await operation();
-            }
-            else
-            {
-                await operation.Should().ThrowAsync<InjectedFailureException>();
-            }
-
-            (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(commit ? 2 : 0);
-            (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(commit ? 3 : 0);
-            if (commit)
-            {
-                var observed = await _ScheduleAsync(
-                    host.Services.GetRequiredService<IJobScheduler>(),
-                    key,
-                    "first",
-                    AbortToken,
-                    policy: originalPolicy
-                );
+                var observed = await _ScheduleAsync(host.Scheduler, key, "first", AbortToken, policy: originalPolicy);
                 observed.IsProvisional.Should().BeFalse();
                 observed.Disposition.Should().Be(JobScheduleDisposition.Existing);
                 observed.State.Should().Be(JobStatus.Cancelled);
-                var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+                var store = host.Persistence;
                 var original = await store.GetTimeJobByIdAsync(originalId!.Value, AbortToken);
                 var current = await store.GetTimeJobByIdAsync(observed.RunId!.Value, AbortToken);
                 JobsKeyedPolicyScenarios.AssertPolicy(original!, originalPolicy);
@@ -122,6 +108,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
             }
         });
 
+    [Fact]
     public virtual Task disposing_uncommitted_scope_discards_business_and_keyed_rows() =>
         _WithHostAsync(async host =>
         {
@@ -143,13 +130,15 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
                     .BeTrue();
             }
 
-            (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(0);
-            (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(0);
+            await _AssertRowCountsAsync(probeRows: 0, timeJobs: 0);
         });
 
+    [Fact]
     public virtual Task replacement_savepoint_restores_superseded_generation_on_insert_failure()
     {
-        var fault = new InsertFailureInterceptor();
+        // Armed inside the transaction so the first generation's own save commits normally.
+        var armed = false;
+        var fault = _FailNextKeyedSave(() => armed);
         return _WithHostAsync(
             async host =>
             {
@@ -166,20 +155,14 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
                     RetryIntervals = [19],
                     OnNodeDeath = NodeDeathPolicy.MarkFailed,
                 };
-                var first = await _ScheduleAsync(
-                    host.Services.GetRequiredService<IJobScheduler>(),
-                    key,
-                    "first",
-                    AbortToken,
-                    policy: originalPolicy
-                );
-                var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+                var first = await _ScheduleAsync(host.Scheduler, key, "first", AbortToken, policy: originalPolicy);
+                var store = host.Persistence;
                 var before = await store.GetTimeJobByIdAsync(first.RunId!.Value, AbortToken);
                 await fixture.RunCoordinatedTransactionAsync(
                     host.Services,
                     async (_, unitOfWork, connection, transaction, ct) =>
                     {
-                        fault.FailNextKeyedSave = true;
+                        armed = true;
                         var replace = () =>
                             _ScheduleAsync(unitOfWork.Jobs, key, "first", ct, generation: 1, policy: replacementPolicy);
                         await replace.Should().ThrowAsync<InjectedFailureException>();
@@ -191,20 +174,20 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
                     },
                     AbortToken
                 );
-                fault.Failures.Should().Be(1);
-                (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(1);
-                (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(1);
-                var retained = await host
-                    .Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>()
-                    .GetTimeJobByIdAsync(first.RunId!.Value, AbortToken);
+                fault.FailureCount.Should().Be(1);
+                await _AssertRowCountsAsync(probeRows: 1, timeJobs: 1);
+                var retained = await store.GetTimeJobByIdAsync(first.RunId!.Value, AbortToken);
                 retained!.IsCurrentGeneration.Should().BeTrue();
                 retained.Status.Should().Be(JobStatus.Idle);
                 retained.Should().BeEquivalentTo(before);
             },
-            fault
+            interceptors: [fault]
         );
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public virtual Task commit_boundary_failure_is_not_replayed_and_rows_match_durable_outcome(bool afterCommit)
     {
         var fault = new CommitFailureInterceptor(afterCommit);
@@ -243,33 +226,27 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
 
                 fault.Enabled = false;
                 calls.Should().Be(1);
-                (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(afterCommit ? 1 : 0);
-                (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(afterCommit ? 1 : 0);
+                var expected = afterCommit ? 1 : 0;
+                await _AssertRowCountsAsync(probeRows: expected, timeJobs: expected);
                 if (afterCommit)
                 {
-                    (
-                        await _ScheduleAsync(
-                            host.Services.GetRequiredService<IJobScheduler>(),
-                            new JobKey("commit-fault"),
-                            "first",
-                            AbortToken
-                        )
-                    )
+                    (await _ScheduleAsync(host.Scheduler, new JobKey("commit-fault"), "first", AbortToken))
                         .Disposition.Should()
                         .Be(JobScheduleDisposition.Existing);
                 }
             },
-            fault
+            interceptors: [fault]
         );
     }
 
+    [Fact]
     public virtual Task ef_execution_strategy_retries_known_rollback_with_fresh_units_of_work() =>
         _WithHostAsync(async host =>
         {
             await using var strategyContext = await _ContextAsync(host);
             var strategy = new KnownRollbackStrategy(strategyContext);
             var attempts = 0;
-            var contexts = new HashSet<DbContextId>();
+            HashSet<DbContextId> contexts = [];
             await strategy.ExecuteAsync(async () =>
             {
                 var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
@@ -295,18 +272,13 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
             });
             attempts.Should().Be(2);
             contexts.Should().HaveCount(2);
-            (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(1);
-            (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(1);
-            var observed = await _ScheduleAsync(
-                host.Services.GetRequiredService<IJobScheduler>(),
-                new JobKey("known-retry"),
-                "first",
-                AbortToken
-            );
+            await _AssertRowCountsAsync(probeRows: 1, timeJobs: 1);
+            var observed = await _ScheduleAsync(host.Scheduler, new JobKey("known-retry"), "first", AbortToken);
             observed.Generation.Should().Be(1);
             observed.Disposition.Should().Be(JobScheduleDisposition.Existing);
         });
 
+    [Fact]
     public virtual Task failure_before_keyed_write_rolls_back_application_state()
     {
         var fault = new SavepointFailureInterceptor();
@@ -326,34 +298,31 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
                     );
                 await operation.Should().ThrowAsync<InjectedFailureException>();
                 fault.Failures.Should().Be(1);
-                (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(0);
-                (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(0);
+                await _AssertRowCountsAsync(probeRows: 0, timeJobs: 0);
             },
-            fault
+            interceptors: [fault]
         );
     }
 
+    [Fact]
     public virtual Task failed_savepoint_restoration_requires_outer_rollback()
     {
-        var insertFailure = new InsertFailureInterceptor();
+        // Armed inside the transaction so the first generation's own save commits normally.
+        var armed = false;
+        var insertFailure = _FailNextKeyedSave(() => armed);
         var rollbackFailure = new SavepointFailureInterceptor();
         return _WithHostAsync(
             async host =>
             {
                 var key = new JobKey("rollback-required");
-                var first = await _ScheduleAsync(
-                    host.Services.GetRequiredService<IJobScheduler>(),
-                    key,
-                    "first",
-                    AbortToken
-                );
+                var first = await _ScheduleAsync(host.Scheduler, key, "first", AbortToken);
                 var operation = () =>
                     fixture.RunCoordinatedTransactionAsync(
                         host.Services,
                         async (_, unitOfWork, connection, transaction, ct) =>
                         {
                             await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, ct);
-                            insertFailure.FailNextKeyedSave = true;
+                            armed = true;
                             rollbackFailure.FailRestoration = true;
                             // Propagate the rollback-required failure to the owner; only its outer rollback restores this unit.
                             await _ScheduleAsync(unitOfWork.Jobs, key, "next", ct, generation: 1);
@@ -369,62 +338,70 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
                     .BeOfType<AggregateException>()
                     .Which.InnerExceptions.Should()
                     .HaveCount(2);
-                insertFailure.Failures.Should().Be(1);
+                insertFailure.FailureCount.Should().Be(1);
                 rollbackFailure.Failures.Should().Be(1);
-                (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(1);
-                (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(0);
-                var retained = await host
-                    .Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>()
-                    .GetTimeJobByIdAsync(first.RunId!.Value, AbortToken);
+                await _AssertRowCountsAsync(probeRows: 0, timeJobs: 1);
+                var retained = await host.Persistence.GetTimeJobByIdAsync(first.RunId!.Value, AbortToken);
                 retained!.IsCurrentGeneration.Should().BeTrue();
                 retained.Status.Should().Be(JobStatus.Idle);
             },
-            insertFailure,
-            configureServices: services => services.AddSingleton<IInterceptor>(rollbackFailure)
+            interceptors: [insertFailure, rollbackFailure]
         );
     }
 
     private async Task _WithHostAsync(
-        Func<IHost, Task> body,
-        IInterceptor? interceptor = null,
+        Func<StartedJobsHost, Task> body,
+        IInterceptor[]? interceptors = null,
         TimeProvider? clock = null,
         Action<IServiceCollection>? configureServices = null
     )
     {
         await fixture.ResetDatabaseAsync(AbortToken);
-        IServiceProvider? services = null;
-        using var host = fixture.BuildCoordinatedEnqueueHost<JobsDbContext>(
-            "transactional-keyed",
-            options =>
-            {
-                options.AddInterceptors(services!.GetServices<IInterceptor>());
-                if (interceptor is not null)
+        await using var host = new StartedJobsHost(
+            fixture.BuildCoordinatedEnqueueHost<JobsDbContext>(
+                "transactional-keyed",
+                options =>
                 {
-                    options.AddInterceptors(interceptor);
+                    if (interceptors is { Length: > 0 })
+                    {
+                        options.AddInterceptors(interceptors);
+                    }
+                },
+                timeProvider: clock,
+                configureServices: registrations =>
+                {
+                    registrations.AddEntityFrameworkUnitOfWork();
+                    configureServices?.Invoke(registrations);
                 }
-            },
-            timeProvider: clock,
-            configureServices: registrations =>
-            {
-                registrations.AddEntityFrameworkUnitOfWork();
-                configureServices?.Invoke(registrations);
-            }
+            ),
+            started: false
         );
-        services = host.Services;
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, AbortToken);
+        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host.Host, AbortToken);
         await fixture.CreateProbeTableAsync(AbortToken);
-        await host.StartAsync(AbortToken);
-        try
+        await host.Host.StartAsync(AbortToken);
+        host.MarkStarted();
+        await body(host);
+    }
+
+    private static async Task _RunCommitOrRollbackAsync(Func<Task> operation, bool commit)
+    {
+        if (commit)
         {
-            await body(host);
+            await operation();
         }
-        finally
+        else
         {
-            await host.StopAsync(AbortToken);
+            await operation.Should().ThrowAsync<InjectedFailureException>();
         }
     }
 
-    private Task<JobsDbContext> _ContextAsync(IHost host) =>
+    private async Task _AssertRowCountsAsync(int probeRows, int timeJobs)
+    {
+        (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(probeRows);
+        (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(timeJobs);
+    }
+
+    private Task<JobsDbContext> _ContextAsync(StartedJobsHost host) =>
         host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>().CreateDbContextAsync(AbortToken);
 
     // Takes the receiver directly: a coordinated block passes its unit's `unit.Jobs` so the write enlists in that
@@ -446,32 +423,11 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
             : scheduler.ScheduleKeyedAsync(key, request, due ?? _Due, options, ct);
     }
 
+    // Fails the first save that carries a keyed time job once the test arms it.
+    private static SaveChangesFailureInterceptor<TimeJobEntity> _FailNextKeyedSave(Func<bool> isArmed) =>
+        new(static _ => new InjectedFailureException(), row => isArmed() && row.Entity.BusinessKey != null);
+
     public sealed class InjectedFailureException : Exception;
-
-    private sealed class InsertFailureInterceptor : SaveChangesInterceptor
-    {
-        public bool FailNextKeyedSave { get; set; }
-        public int Failures { get; private set; }
-
-        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
-            DbContextEventData eventData,
-            InterceptionResult<int> result,
-            CancellationToken cancellationToken = default
-        )
-        {
-            if (
-                FailNextKeyedSave
-                && eventData.Context!.ChangeTracker.Entries<TimeJobEntity>().Any(row => row.Entity.BusinessKey != null)
-            )
-            {
-                FailNextKeyedSave = false;
-                Failures++;
-                throw new InjectedFailureException();
-            }
-
-            return ValueTask.FromResult(result);
-        }
-    }
 
     private sealed class CommitFailureInterceptor(bool afterCommit) : DbTransactionInterceptor
     {

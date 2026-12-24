@@ -9,13 +9,13 @@ namespace Headless.Tus.Benchmarks;
 
 /// <summary>
 /// Throughput and allocations of one 100 MiB tus upload (create, every PATCH, completion) through the real tusdotnet
-/// middleware, for Headless.Tus.S3 and tusdotnet.Stores.S3 against the same MinIO container. Needs Docker. After the
+/// middleware, for Headless.Tus.S3 and tusdotnet.Stores.S3 against the same RustFS container. Needs Docker. After the
 /// last iteration it prints the storage requests one upload cost; <c>-- requests</c> prints them for every case.
 /// </summary>
 public class TusS3UploadBenchmarks
 {
     private readonly List<string> _locations = [];
-    private MinioServer _minio = null!;
+    private RustFsServer _rustFs = null!;
     private TusUploadHost _host = null!;
     private byte[] _payload = null!;
     private IReadOnlyDictionary<string, int> _lastCounts = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -30,8 +30,8 @@ public class TusS3UploadBenchmarks
     public async Task SetupAsync()
     {
         _payload = UploadProfiles.CreatePayload();
-        _minio = await MinioServer.StartAsync();
-        _host = await TusUploadHost.StartAsync(Case.Store, _minio);
+        _rustFs = await RustFsServer.StartAsync();
+        _host = await TusUploadHost.StartAsync(Case.Store, _rustFs);
     }
 
     [Benchmark]
@@ -74,6 +74,6 @@ public class TusS3UploadBenchmarks
         }
 
         await _host.DisposeAsync();
-        await _minio.DisposeAsync();
+        await _rustFs.DisposeAsync();
     }
 }

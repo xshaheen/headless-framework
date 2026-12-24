@@ -91,9 +91,7 @@ public sealed class ArabicSearchModelTests : TestBase
                 entity.HasArabicSearchKey(p => p.Name, p => p.NameSearch);
             }
         );
-#pragma warning disable RCS1118 // Fix makes the code worse: a const is inlined as a SQL literal, and the test needs the term sent as a parameter.
         var term = "احمد";
-#pragma warning restore RCS1118
 
         var sql = context
             .People.Where(p => EF.Functions.Like(p.NameSearch, "%" + ArabicSearchFunctions.Key(term) + "%"))
@@ -138,6 +136,103 @@ public sealed class ArabicSearchModelTests : TestBase
 
         withoutQuery.Should().Throw<ArgumentNullException>().WithParameterName("query");
         withoutKey.Should().Throw<ArgumentNullException>().WithParameterName("searchKey");
+    }
+
+    [Fact]
+    public void should_include_word_similarity_and_empty_key_guard_when_matching_with_word_similarity_mode()
+    {
+        using var context = new SearchDbContext(
+            static (model, entity) =>
+            {
+                model.HasHeadlessArabicSearch(ArabicSearchVersion.V1);
+                entity.HasArabicSearchKey(p => p.Name, p => p.NameSearch);
+            }
+        );
+
+        var sql = context
+            .People.WhereArabicSearchMatches(p => p.NameSearch, "ابرهيم", SearchMatchMode.WordSimilarity)
+            .ToQueryString();
+
+        sql.Should().Contain("-- @term='ابرهيم'");
+        sql.Should().Contain("\"NameSearch\" LIKE '%' || COALESCE(headless.ar_norm_v1(@term), '') || '%'");
+        sql.Should().Contain("headless.ar_norm_v1(@term) <% ");
+        sql.Should().Contain("length(headless.ar_norm_v1(@term))::int > 0");
+    }
+
+    [Fact]
+    public void should_throw_when_match_mode_is_undefined()
+    {
+        using var context = new SearchDbContext(
+            static (model, entity) =>
+            {
+                model.HasHeadlessArabicSearch(ArabicSearchVersion.V1);
+                entity.HasArabicSearchKey(p => p.Name, p => p.NameSearch);
+            }
+        );
+
+        var act = () => context.People.WhereArabicSearchMatches(p => p.NameSearch, "احمد", (SearchMatchMode)999);
+
+        act.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("mode");
+    }
+
+    [Fact]
+    public void should_order_descending_by_coalesced_word_similarity_when_ranking_by_search_key()
+    {
+        using var context = new SearchDbContext(
+            static (model, entity) =>
+            {
+                model.HasHeadlessArabicSearch(ArabicSearchVersion.V1);
+                entity.HasArabicSearchKey(p => p.Name, p => p.NameSearch);
+            }
+        );
+
+        var sql = context.People.OrderByArabicSearchRank(p => p.NameSearch, "احمد").ThenBy(p => p.Id).ToQueryString();
+
+        sql.Should().Contain("-- @term='احمد'");
+        sql.Should().Contain("COALESCE(word_similarity(headless.ar_norm_v1(@term), ");
+        sql.Should().Contain("0.0) DESC, ");
+    }
+
+    [Fact]
+    public void should_support_secondary_ordering_with_then_by_arabic_search_rank()
+    {
+        using var context = new SearchDbContext(
+            static (model, entity) =>
+            {
+                model.HasHeadlessArabicSearch(ArabicSearchVersion.V1);
+                entity.HasArabicSearchKey(p => p.Name, p => p.NameSearch);
+            }
+        );
+
+        var sql = context.People.OrderBy(p => p.Id).ThenByArabicSearchRank(p => p.NameSearch, "احمد").ToQueryString();
+
+        sql.Should().Contain("-- @term='احمد'");
+        sql.Should().Contain("ORDER BY p.\"Id\", COALESCE(word_similarity(headless.ar_norm_v1(@term), ");
+        sql.Should().Contain("0.0) DESC");
+    }
+
+    [Fact]
+    public void should_throw_when_ranking_without_a_query_or_key()
+    {
+        using var context = new SearchDbContext(
+            static (model, entity) =>
+            {
+                model.HasHeadlessArabicSearch(ArabicSearchVersion.V1);
+                entity.HasArabicSearchKey(p => p.Name, p => p.NameSearch);
+            }
+        );
+
+        var orderWithoutQuery = () =>
+            HeadlessArabicSearchQueryableExtensions.OrderByArabicSearchRank<Person>(null!, p => p.NameSearch, "احمد");
+        var orderWithoutKey = () => context.People.OrderByArabicSearchRank(null!, "احمد");
+        var thenWithoutQuery = () =>
+            HeadlessArabicSearchQueryableExtensions.ThenByArabicSearchRank<Person>(null!, p => p.NameSearch, "احمد");
+        var thenWithoutKey = () => context.People.OrderBy(p => p.Id).ThenByArabicSearchRank(null!, "احمد");
+
+        orderWithoutQuery.Should().Throw<ArgumentNullException>().WithParameterName("query");
+        orderWithoutKey.Should().Throw<ArgumentNullException>().WithParameterName("searchKey");
+        thenWithoutQuery.Should().Throw<ArgumentNullException>().WithParameterName("query");
+        thenWithoutKey.Should().Throw<ArgumentNullException>().WithParameterName("searchKey");
     }
 
     [Fact]

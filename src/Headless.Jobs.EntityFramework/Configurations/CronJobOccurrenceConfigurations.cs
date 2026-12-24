@@ -50,6 +50,8 @@ public class CronJobOccurrenceConfigurations<TCronJob>(
         }
 
         builder.Property(x => x.TenantId).HasMaxLength(JobsTenancyOptions.TenantIdMaxLength);
+        builder.Property(x => x.Culture).IsRequired(false).HasMaxLength(JobContract.CultureMaxLength);
+        builder.Property(x => x.UICulture).IsRequired(false).HasMaxLength(JobContract.CultureMaxLength);
         builder.Property(x => x.ProgressMessage).HasMaxLength(JobProgress.MessageMaxLength);
         builder.Property(x => x.TraceParent).HasMaxLength(JobTraceParent.MaxLength);
 
@@ -100,7 +102,8 @@ public class CronJobOccurrenceConfigurations<TCronJob>(
         JobsOccurrenceModelConfiguration.ConfigureStatusIndexes(
             builder,
             style,
-            JobsStorageNaming.QuotedColumn(style, nameof(CronJobOccurrenceEntity<>.Status))
+            JobsStorageNaming.QuotedColumn(style, nameof(CronJobOccurrenceEntity<>.Status)),
+            JobsStorageNaming.QuotedColumn(style, nameof(CronJobOccurrenceEntity<>.ExecutedAt))
         );
 
         builder

@@ -20,7 +20,7 @@ public interface ITusS3ObjectHeadersProvider
     /// <summary>Returns the headers the finished object of an upload carries.</summary>
     /// <param name="metadata">the client's tus metadata, decoded</param>
     /// <returns>the headers to store with the object</returns>
-    ValueTask<TusS3ObjectHeaders> GetObjectHeadersAsync(Dictionary<string, string> metadata);
+    ValueTask<TusS3ObjectHeaders> GetObjectHeadersAsync(IReadOnlyDictionary<string, string> metadata);
 }
 
 /// <summary>
@@ -61,7 +61,7 @@ public sealed class DefaultTusS3ObjectHeadersProvider : ITusS3ObjectHeadersProvi
     private static readonly TusS3ObjectHeaders _Headers = new() { ContentType = ContentTypes.Applications.OctetStream };
 
     /// <inheritdoc />
-    public ValueTask<TusS3ObjectHeaders> GetObjectHeadersAsync(Dictionary<string, string> metadata)
+    public ValueTask<TusS3ObjectHeaders> GetObjectHeadersAsync(IReadOnlyDictionary<string, string> metadata)
     {
         return ValueTask.FromResult(_Headers);
     }

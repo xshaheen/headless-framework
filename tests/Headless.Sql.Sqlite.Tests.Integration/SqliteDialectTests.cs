@@ -58,22 +58,12 @@ public sealed class SqliteDialectTests : TestBase
 
         foreach (var instant in instants)
         {
-            await _ExecuteAsync(
-                "INSERT INTO stamps (stamp) VALUES (@s)",
-                command => _Dialect.AddParameter(command, "s", SqlColumnType.Timestamp, instant)
+            await _ExecuteAsync("INSERT INTO stamps (stamp) VALUES (@s)", command =>
+                _Dialect.AddParameter(command, "s", SqlColumnType.Timestamp, instant)
             );
         }
 
-        var read = new List<DateTimeOffset>();
-        await using var connection = await _OpenAsync();
-        await using var select = connection.CreateCommand();
-        select.CommandText = "SELECT stamp FROM stamps ORDER BY stamp";
-        await using var reader = await select.ExecuteReaderAsync(AbortToken);
-
-        while (await reader.ReadAsync(AbortToken))
-        {
-            read.Add(await reader.GetFieldValueAsync<DateTimeOffset>(0, AbortToken));
-        }
+        var read = await _QueryAsync<DateTimeOffset>("SELECT stamp FROM stamps ORDER BY stamp");
 
         read.Should().Equal(instants.Select(i => i.ToUniversalTime()).Order());
     }
@@ -103,17 +93,19 @@ public sealed class SqliteDialectTests : TestBase
                 AbortToken
             );
 
+            // real-wait: a negative check: the waiter stays blocked on SQLite's write lock, which raises no signal
             await Task.Delay(TimeSpan.FromMilliseconds(300), AbortToken);
             waiter.IsCompleted.Should().BeFalse("the waiter's transaction cannot begin while another holds the lock");
-            released = DateTimeOffset.UtcNow;
+            released = await _ReadEngineClockAsync();
             await holding.CommitAsync(AbortToken);
             await waiter;
         }
 
+        var after = await _ReadEngineClockAsync();
         var stamp = await _ScalarAsync<DateTimeOffset>("SELECT stamp FROM stamps");
 
-        // SQLite's clock has millisecond resolution; the stamp can trail the host reading by less than that.
-        stamp.Should().BeOnOrAfter(released.AddMilliseconds(-1), "the clock is read after the lock wait");
+        // All three readings are SQLite's clock cut to its milliseconds, so they compare without a tolerance.
+        stamp.Should().BeOnOrAfter(released, "the clock is read after the lock wait").And.BeOnOrBefore(after);
     }
 
     [Fact]
@@ -136,7 +128,7 @@ public sealed class SqliteDialectTests : TestBase
         await using var writer = new SqliteConnection(_database.ConnectionString + ";Default Timeout=1");
         await writer.OpenAsync(AbortToken);
         var waited = Stopwatch.StartNew();
-        var act = async () => await writer.BeginTransactionAsync(AbortToken);
+        var act = () => writer.BeginTransactionAsync(AbortToken).AsTask();
 
         var busy = (await act.Should().ThrowAsync<SqliteException>()).Which;
 
@@ -161,16 +153,9 @@ public sealed class SqliteDialectTests : TestBase
     [Fact]
     public async Task should_draw_version_4_identifiers_the_driver_reads_as_guids()
     {
-        await using var connection = await _OpenAsync();
-        await using var command = connection.CreateCommand();
-        command.CommandText = $"SELECT {_Dialect.NewGuid()} FROM (SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3)";
-        var drawn = new List<Guid>();
-        await using var reader = await command.ExecuteReaderAsync(AbortToken);
-
-        while (await reader.ReadAsync(AbortToken))
-        {
-            drawn.Add(await reader.GetFieldValueAsync<Guid>(0, AbortToken));
-        }
+        var drawn = await _QueryAsync<Guid>(
+            $"SELECT {_Dialect.NewGuid()} FROM (SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3)"
+        );
 
         drawn.Should().HaveCount(3).And.OnlyHaveUniqueItems("each row draws its own");
         drawn.Should().AllSatisfy(id => id.Version.Should().Be(4));
@@ -194,28 +179,42 @@ public sealed class SqliteDialectTests : TestBase
         await base.DisposeAsyncCore();
     }
 
-    private async Task<DateTimeOffset> _ShiftAsync(DateTimeOffset instant, TimeSpan duration, bool subtract)
+    private Task<DateTimeOffset> _ShiftAsync(DateTimeOffset instant, TimeSpan duration, bool subtract)
     {
-        await using var connection = await _OpenAsync();
-        await using var command = connection.CreateCommand();
-        command.CommandText = $"SELECT {_Dialect.ShiftByDuration("@at", "by", subtract)}";
-        _Dialect.AddParameter(command, "at", SqlColumnType.Timestamp, instant);
-        _Dialect.AddDuration(command, "by", duration);
-        await using var reader = await command.ExecuteReaderAsync(AbortToken);
-        await reader.ReadAsync(AbortToken);
-
-        return await reader.GetFieldValueAsync<DateTimeOffset>(0, AbortToken);
+        return _ScalarAsync<DateTimeOffset>($"SELECT {_Dialect.ShiftByDuration("@at", "by", subtract)}", command =>
+        {
+            _Dialect.AddParameter(command, "at", SqlColumnType.Timestamp, instant);
+            _Dialect.AddDuration(command, "by", duration);
+        });
     }
 
-    private async Task<T> _ScalarAsync<T>(string sql)
+    private Task<DateTimeOffset> _ReadEngineClockAsync()
+    {
+        // SQLite's own SQL, not the dialect's rendering, so a wrong dialect clock cannot agree with itself.
+        return _ScalarAsync<DateTimeOffset>("SELECT strftime('%Y-%m-%d %H:%M:%f', 'now') || '+00:00'");
+    }
+
+    private async Task<T> _ScalarAsync<T>(string sql, Action<SqliteCommand>? bind = null)
+    {
+        return (await _QueryAsync<T>(sql, bind))[0];
+    }
+
+    private async Task<List<T>> _QueryAsync<T>(string sql, Action<SqliteCommand>? bind = null)
     {
         await using var connection = await _OpenAsync();
         await using var command = connection.CreateCommand();
         command.CommandText = sql;
-        await using var reader = await command.ExecuteReaderAsync(AbortToken);
-        await reader.ReadAsync(AbortToken);
+        bind?.Invoke(command);
 
-        return await reader.GetFieldValueAsync<T>(0, AbortToken);
+        List<T> results = [];
+        await using var reader = await command.ExecuteReaderAsync(AbortToken);
+
+        while (await reader.ReadAsync(AbortToken))
+        {
+            results.Add(await reader.GetFieldValueAsync<T>(0, AbortToken));
+        }
+
+        return results;
     }
 
     private async Task _ExecuteAsync(string sql, Action<SqliteCommand>? bind = null)

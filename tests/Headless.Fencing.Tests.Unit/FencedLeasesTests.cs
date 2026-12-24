@@ -313,7 +313,7 @@ public sealed class FencedLeasesTests : TestBase
         );
 
         // then — a claim its handler rolled back never counted, so it is not reported
-        var entry = context.Logger.Entries.Should().ContainSingle().Subject;
+        var entry = context.Logs.Entries.Should().ContainSingle().Subject;
         entry.Level.Should().Be(LogLevel.Warning);
         entry.EventId.Name.Should().Be("FencedLeaseAbandonThresholdReached");
         entry.Message.Should().Contain("job/b").And.Contain(" 2 ");

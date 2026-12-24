@@ -1,0 +1,62 @@
+@inherits HtmlComponentBase
+<!DOCTYPE html>
+<html lang="@ResolvedLang" dir="@ResolvedDirection" xmlns="http://www.w3.org/1999/xhtml" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta http-equiv="X-UA-Compatible" content="IE=edge" />
+<meta name="x-apple-disable-message-reformatting" />
+@if (!string.IsNullOrEmpty(Title))
+{
+<title>@Title</title>
+}
+<style>
+body, table, td, a { -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }
+table, td { mso-table-lspace: 0pt; mso-table-rspace: 0pt; }
+img { -ms-interpolation-mode: bicubic; border: 0; height: auto; line-height: 100%; outline: none; text-decoration: none; }
+body { margin: 0 !important; padding: 0 !important; width: 100% !important; }
+</style>
+@HeadContent
+</head>
+<body dir="@ResolvedDirection" style="margin:0;padding:0;background-color:@BgColor;font-family:@FontFamily;color:@TextColor;@BodyDirectionCss">
+@if (!string.IsNullOrWhiteSpace(Preheader))
+{
+<div data-skip-in-text="true" style="display:none;font-size:1px;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden;mso-hide:all;">@Preheader@((MarkupString)PreheaderPadding)</div>
+}
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" dir="@ResolvedDirection" style="background-color:@BgColor;margin:0;padding:24px 12px;width:100%;">
+<tr>
+<td align="center" style="padding:0;">
+@((MarkupString)$"<!--[if mso]><table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" width=\"{MaxWidthPx}\" align=\"center\"><tr><td><![endif]-->")
+<CascadingValue Value="ActiveTheme" IsFixed="true">
+<CascadingValue Value="ActiveDirectionScope" IsFixed="true">
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" dir="@ResolvedDirection" style="max-width:@(MaxWidthPx)px;width:100%;background-color:@SurfaceColor;border:1px solid @BorderColor;border-radius:@(BorderRadiusPx)px;overflow:hidden;">
+@if (Header is not null)
+{
+<tr>
+<td dir="@ResolvedDirection" align="@TextAlign" style="padding:@(ContentPaddingPx)px;border-bottom:1px solid @BorderColor;font-family:@FontFamily;@CellDirectionAndAlignCss">
+@Header
+</td>
+</tr>
+}
+<tr>
+<td dir="@ResolvedDirection" align="@TextAlign" style="padding:@(ContentPaddingPx)px;font-family:@FontFamily;color:@TextColor;font-size:15px;line-height:1.6;@CellDirectionAndAlignCss">
+@ChildContent
+</td>
+</tr>
+@if (Footer is not null)
+{
+<tr>
+<td dir="@ResolvedDirection" align="@TextAlign" style="padding:16px @(ContentPaddingPx)px;border-top:1px solid @BorderColor;font-family:@FontFamily;color:@MutedTextColor;font-size:12px;line-height:1.5;@CellDirectionAndAlignCss">
+@Footer
+</td>
+</tr>
+}
+</table>
+</CascadingValue>
+</CascadingValue>
+@((MarkupString)"<!--[if mso]></td></tr></table><![endif]-->")
+</td>
+</tr>
+</table>
+</body>
+</html>

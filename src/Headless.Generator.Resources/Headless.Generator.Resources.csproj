@@ -1,0 +1,25 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <!-- NuGet treats any file ending in ".resources.dll" as a satellite resource assembly and never loads it as an
+         analyzer, so the assembly cannot share the package's name. -->
+    <AssemblyName>Headless.Generator.ResourceCatalogs</AssemblyName>
+    <PackageId>Headless.Generator.Resources</PackageId>
+    <RootNamespace>Headless.Generator.Resources</RootNamespace>
+    <Description>JSON-first Roslyn incremental source generator and analyzer for strongly-typed localized errors, messages, and text catalogs.</Description>
+    <PackageTags>headless;generator;resources;localization;errors;source-generator;dotnet</PackageTags>
+  </PropertyGroup>
+  <Import Project="..\Headless.SourceGenerators.Shared\Headless.SourceGenerators.Shared.props" />
+  <ItemGroup>
+    <CompilerVisibleProperty Include="RootNamespace" />
+    <CompilerVisibleProperty Include="ProjectDir" />
+    <CompilerVisibleProperty Include="HeadlessResourcesNeutralCulture" />
+    <CompilerVisibleProperty Include="HeadlessResourcesCodeSeparator" />
+    <CompilerVisibleProperty Include="HeadlessResourcesVisibility" />
+    <CompilerVisibleProperty Include="HeadlessResourcesAutoInclude" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="buildTransitive\*.props" Pack="true" PackagePath="buildTransitive\" />
+    <None Include="buildTransitive\*.targets" Pack="true" PackagePath="buildTransitive\" />
+  </ItemGroup>
+</Project>

@@ -53,7 +53,9 @@ public sealed class ConsumeTelemetryPipelineTests : TestBase
 
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<PipelineTestMessage>("test.pipeline.messageName"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<PipelineTestMessage>("test.pipeline.messageName", MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(setup =>
         {
             setup.AddConsumer<PipelineTestConsumer>();
@@ -126,7 +128,7 @@ public sealed class ConsumeTelemetryPipelineTests : TestBase
             Origin = new Message(headers, "{}"),
             Content = "{}",
             Lane = MessageLane.Bus,
-            Added = DateTimeOffset.UtcNow,
+            Added = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
         };
     }
 

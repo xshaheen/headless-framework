@@ -11,11 +11,10 @@
     <ProjectReference Include="..\Headless.MultiTenancy.Abstractions\Headless.MultiTenancy.Abstractions.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Api.Composition.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Api.Tests.Integration" />
     <InternalsVisibleTo Include="Headless.Messaging.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.MultiTenancy.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.EntityFramework.Tests.Integration" />
-  </ItemGroup>
-  <ItemGroup Label="Resources">
-    <EmbeddedResource Update="Resources\Messages.resx" />
   </ItemGroup>
 </Project>

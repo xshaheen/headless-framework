@@ -314,6 +314,6 @@ public static partial class GuaranteeBindings
         }
     }
 
-    [GeneratedRegex("^MSG-[A-Z]+-[0-9]{2}$", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
+    [GeneratedRegex("^MSG-[A-Z]+-[0-9]{2}$", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 200)]
     private static partial Regex _IdPattern { get; }
 }

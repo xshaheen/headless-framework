@@ -65,6 +65,15 @@ internal sealed class BenchmarkRemoteCacheAdapter(ICache cache) : IRemoteCache
         return cache.TryInsertAsync(key, value, expiration, cancellationToken);
     }
 
+    public ValueTask<int> TryInsertAllAsync<T>(
+        IDictionary<string, T> value,
+        TimeSpan? expiration,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return cache.TryInsertAllAsync(value, expiration, cancellationToken);
+    }
+
     public ValueTask<bool> TryReplaceAsync<T>(
         string key,
         T? value,
@@ -237,12 +246,20 @@ internal sealed class BenchmarkRemoteCacheAdapter(ICache cache) : IRemoteCache
 
     public ValueTask<CacheValue<ICollection<T>>> GetSetAsync<T>(
         string key,
-        int? pageIndex = null,
+        int pageIndex = 1,
         int pageSize = 100,
         CancellationToken cancellationToken = default
     )
     {
         return cache.GetSetAsync<T>(key, pageIndex, pageSize, cancellationToken);
+    }
+
+    public ValueTask<CacheValue<ICollection<T>>> GetAllSetMembersAsync<T>(
+        string key,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return cache.GetAllSetMembersAsync<T>(key, cancellationToken);
     }
 
     public ValueTask RefreshAsync(string key, CancellationToken cancellationToken = default)

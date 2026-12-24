@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Fencing.SqlServer;
 
@@ -10,7 +11,14 @@ namespace Headless.Fencing.SqlServer;
 /// shared by every fencing provider and configured through <see cref="FencingStorageOptions" />.
 /// </remarks>
 [PublicAPI]
-public sealed class SqlServerFencingOptions : RelationalFencingOptions;
+[ConfigurationSchema(SectionPath)]
+public sealed class SqlServerFencingOptions : RelationalFencingOptions
+{
+    /// <summary>
+    /// The canonical configuration section path for SQL Server fencing options (<c>Headless:Fencing:SqlServer</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Fencing:SqlServer";
+}
 
 internal sealed class SqlServerFencingOptionsValidator()
     : RelationalFencingOptionsValidator<SqlServerFencingOptions>("SQL Server");

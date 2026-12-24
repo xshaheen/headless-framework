@@ -23,12 +23,12 @@ Use `IDistributedReadWriteLock` when concurrent readers are safe and writers nee
 ## Agent Rules
 
 - Code against `IDistributedLock` from `Headless.DistributedLocks.Abstractions`. Do not inject Redis storage types into application services.
-- Use `Headless.DistributedLocks.InMemory` only for tests, local development, or deliberately single-instance apps. It is not a cross-process lock.
+- Use `Headless.DistributedLocks.InMemory` only for tests, local development, or deliberately single-instance apps. It is not a cross-process lock. A `Production` host that registers it fails to start until you acknowledge the `DistributedLocks.InMemory` [production guard](utilities.md#production-guard) rule.
 - When environments share one Redis, give each host a `Headless:Prefix`. It goes in front of `DistributedLockOptions.KeyPrefix`: a lock on `orders` uses `wt1:distributed-lock:orders`, and the Redis release channel becomes `wt1:distributed-lock:released`. The PostgreSQL and SQL Server providers and the static `SqlServerDistributedLock` helpers ignore it, because their database already separates environments. See [Isolation prefix](utilities.md#isolation-prefix).
 - On PostgreSQL and SQL Server, create the fence sequence at deploy time with `resources provision`. A host start only verifies it and fails when it is missing. Code that builds a service provider without starting a host (a console tool, a test) calls `await provider.GetRequiredService<SchemaRunner>().ApplyAsync()` before its first fenced acquire.
 - Use `TryAcquireAsync(...)` when timeout is an expected branch. Use `AcquireAsync(...)` when timeout should fail the workflow.
 - Use `TryAcquireAllAsync(...)` or `AcquireAllAsync(...)` when one operation must hold several resources. Pass the complete set in one call, so the framework can sort it ordinally, deduplicate it, enforce one timeout budget, and undo a partial acquisition. `IDistributedLock` takes `IEnumerable<string>`, `IDistributedReadWriteLock` takes `IEnumerable<DistributedReadWriteLockRequest>`, and `IDistributedSemaphoreProvider` takes `IEnumerable<DistributedSemaphoreRequest>`.
-- Inside a unit of work on PostgreSQL or SQL Server, take every row lock the operation needs in one `unit.TransactionLocks.AcquireAllAsync(...)` or `TryAcquireAllAsync(...)` call. Never sort keys by hand or hand-write `FOR UPDATE` with a timeout. Build each name with `LockKey.For<T>(id)` (for example `LockKey.For<Wallet>(walletId)`). See [Locks inside a unit of work](#locks-inside-a-unit-of-work).
+- Inside a unit of work on PostgreSQL or SQL Server, take every named lock the operation needs in one `unit.TransactionLocks.AcquireAllAsync(...)` or `TryAcquireAllAsync(...)` call (plain strings for exclusive locks, `AcquireAllSharedAsync` for shared locks, or `DistributedReadWriteLockRequest` for mixed shared/exclusive sets). Never sort keys by hand or hand-write `pg_advisory_xact_lock_shared` SQL alongside `unit.TransactionLocks`. These locks are cooperative: they lock a name, not a row, so they stop only code that asks for the same name, and a plain `UPDATE` goes through. To hold existing rows against every writer, use a [row-lock query](orm.md#row-lock-queries) (`ForUpdate()`) instead of raw `FOR UPDATE` or `UPDLOCK` SQL. When one operation takes both kinds, take the named locks first, everywhere. Build each name with `LockKey.For<T>(id)` (for example `LockKey.For<Wallet>(walletId)`). See [Locks inside a unit of work](#locks-inside-a-unit-of-work).
 - When a caller needs both read and write locks, pass one mixed `DistributedReadWriteLockRequest` set through a single `AcquireAllAsync(...)`. Never nest `AcquireAllReadAsync(...)` inside `AcquireAllWriteAsync(...)` or the reverse: two such callers can deadlock. Never nest one composite inside another, or acquire one while you already hold an unrelated lock.
 - Never pass a composite lease's `Resource` or `LeaseId` to a by-resource API (`IsLockedAsync`, `GetLeaseIdAsync`, `GetLockInfoAsync`, `GetHolderCountAsync`, `RenewAsync(resource, leaseId, ...)`). Those calls report a held set as unlocked instead of failing. Renew or release the composite through its handle.
 - A `DistributedSemaphoreRequest`'s `MaxCount` is the semaphore's capacity, not a permit count. There is no all-or-nothing way to take N permits of one semaphore; see [Composite Acquisition](#composite-acquisition).
@@ -150,7 +150,7 @@ These signals narrow stale-work windows. They do not turn Redis locks into corre
 The PostgreSQL and SQL Server providers store no lease record with a TTL. The lock exists exactly as long as the holding database session.
 
 - **Disposal.** The lock is released only when its handle is disposed or `ReleaseAsync()` is called. No timeout or finalizer frees it, so an abandoned handle holds its connection and lock until the provider is disposed. `GetExpirationAsync(...)` returns `null`. `RenewAsync(...)` extends nothing: it returns `true` while the lock is held and `false` after release, after an out-of-band `ReleaseAsync(resource, leaseId)`, for a lease id this provider instance does not hold, or once connection loss has been observed. It answers from local state, so without `Monitor` a connection that died silently can still renew as `true`.
-- **Connection-death detection.** On a monitored handle, a periodic bounded-timeout server-side probe (PostgreSQL: about once a minute with a 10-second command timeout; SQL Server: `ConnectionProbeInterval`) plus the connection's `StateChange` event cancel `LostToken` when the session dies, including a silent half-open connection. TCP keepalive (`PostgreSqlDistributedLockOptions.KeepAlive`) is complementary. `Monitoring = None` runs no probe.
+- **Connection-death detection.** On a monitored handle, a periodic bounded-timeout probe query (PostgreSQL: after every 10 seconds of idle waiting, or after the connection string's `Keepalive` when that is shorter, bounded by `PostgreSqlDistributedLockOptions.CommandTimeout`; SQL Server: `ConnectionProbeInterval`) plus the connection's `StateChange` event cancel `LostToken` when the session dies, including a silent half-open connection. TCP keepalive (`PostgreSqlDistributedLockOptions.KeepAlive`) is complementary. `Monitoring = None` runs no probe. The PostgreSQL session stays idle between probes, so a server `idle_session_timeout` shorter than that interval ends it and loses its locks.
 - **Connection sharing.** PostgreSQL shares one physical connection among uncontended locks on distinct keys and uses a dedicated connection on contention or an advisory-key collision. Lock semantics do not change, and a composite still pins one connection per contended child.
 - **A failed release ends the session.** When an unlock fails, or an acquire fails and its cleanup throws `LockCleanupFailedException`, the lock may still be held on that session. The provider then clears the driver pool and disposes the connection so the session closes and frees the lock. The failure still surfaces from `ReleaseAsync()`. Clearing the pool drops its idle connections too: on PostgreSQL the whole data source, including a `DataSource` you shared with the application or the shared connection-string pool under the parameterless `UsePostgreSql()`; on SQL Server the connection-string pool. On a shared PostgreSQL connection, the failed lock stays held until the last other lock on that connection releases, and the connection takes no new locks.
 
@@ -327,13 +327,13 @@ Defines the public distributed-lock contracts.
 
 - `IDistributedLock` with `TryAcquireAsync(...)` and `AcquireAsync(...)`. The composites (`TryAcquireAllAsync(...)`, `AcquireAllAsync(...)`) and `TryUsingAsync(...)` ship in `Headless.DistributedLocks`.
 - `IDistributedReadWriteLock` with `AcquireReadLockAsync(...)`, `TryAcquireReadLockAsync(...)`, `AcquireWriteLockAsync(...)`, and `TryAcquireWriteLockAsync(...)`.
-- `DistributedReadWriteLockRequest(string Resource, DistributedLockMode Mode)` and `DistributedLockMode` (`None = 0`, `Read = 1`, `Write = 2`).
+- `DistributedReadWriteLockRequest(string Resource, DistributedLockMode Mode)` and `DistributedLockMode` (`None = 0`, `Read = 1`, `Write = 2`), used by both `IDistributedReadWriteLock` composites and `unit.TransactionLocks`.
 - `IDistributedSemaphoreProvider` and `IDistributedSemaphore`, and `DistributedSemaphoreRequest(string Resource, int MaxCount)`, which carries no permit count.
 - `IDistributedLease` with `LeaseId`, nullable `FencingToken` (`LockFencingToken?`), `LostToken`, `CanObserveLoss`, `IsLost`, `ThrowIfLost()`, `RenewAsync(...)`, and `ReleaseAsync(...)`.
 - `DistributedLockException` and its subtypes `LockAcquisitionTimeoutException`, `LockHandleLostException`, `LockCleanupFailedException`, and `DistributedLockDeadlockException`. None derives from `TimeoutException`.
 - `LockKey.For<T>(id)` builds `"{typeof(T).Name}:{id}"` from an entity type and a `string`, `Guid` (`"D"` format), or `long` id (an `int` widens; invariant culture). It returns a plain `string` for `IDistributedLock`, the composites, and `unit.TransactionLocks`. Two same-named types in different namespaces share names, which only adds contention. Renaming the type changes the name, so during a rolling deployment old and new nodes do not exclude each other on that entity.
 - `unit.TransactionLocks` (`UnitOfWorkTransactionLocks`) and its feature contract `IUnitOfWorkTransactionLocks`, implemented by the PostgreSQL and SQL Server providers. See [Locks inside a unit of work](#locks-inside-a-unit-of-work).
-- Inspection: `GetLeaseIdAsync(resource)`, `GetLockInfoAsync(resource)`, `ListActiveLocksAsync()`, `GetActiveLocksCountAsync()`, and `GetExpirationAsync(resource)`. A `LeaseId` may be `null` when the backend sees the lock but not the holder, and list and count results are limited to what the backend can enumerate.
+- Inspection: `GetLeaseIdAsync(resource)`, `GetLockInfoAsync(resource)`, `ListActiveLocksAsync()`, `GetActiveLocksCountAsync()`, and `GetExpirationAsync(resource)`. A `LeaseId` may be `null` when the backend sees the lock but not the holder, and list and count results are limited to what the backend can enumerate. The dashboard's Leases module shows these reads to operators; see [Headless.Leases.Dashboard](fencing.md#headlessleasesdashboard).
 
 ### Design constraints
 
@@ -494,7 +494,7 @@ services.AddHeadlessDistributedLocks(setup =>
 });
 ```
 
-`setup.ConfigureStorage(configuration)` binds the same options; pass the `Headless:DistributedLocks:Storage` section to bind `Headless:DistributedLocks:Storage:Schema`. The provider validates the schema at startup against its own identifier rules, so a name valid on one engine can fail on the other. Redis and InMemory ignore it.
+`setup.ConfigureOptions()` binds `DistributedLockOptions` from `Headless:DistributedLocks` (`DistributedLockOptions.SectionPath`), and `setup.ConfigureStorage()` binds `DistributedLocksStorageOptions` from `Headless:DistributedLocks:Storage` (`DistributedLocksStorageOptions.SectionPath`). `setup.ConfigureStorage(configuration)` binds a custom section. The provider validates the schema at startup against its own identifier rules, so a name valid on one engine can fail on the other. Redis and InMemory ignore it. `Headless.DistributedLocks` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
 
 Override expiration, acquire timeout, monitoring, and dispose behavior per call with `DistributedLockAcquireOptions`:
 
@@ -550,7 +550,13 @@ Every storage method must be safe to call concurrently. Keys and resources arriv
 | `ExistsAsync(key, ct)`, `GetAsync(key, ct)` | Whether the key exists; its lease id or `null`. |
 | `GetAllByPrefixAsync(prefix, ct)`, `GetAllWithExpirationByPrefixAsync(prefix, ct)`, `GetCountAsync(prefix, ct)` | Inspection by key prefix; an empty prefix means every key in scope. |
 
-To wire it, build the public `DistributedLock` over your storage. Its constructor takes `IDistributedLockStorage`, `IDistributedLockReleaseSignal`, `DistributedLockOptions`, `IGuidGenerator`, `TimeProvider`, and `ILogger<DistributedLock>`. Register it as a singleton for both `IDistributedLock` and `IDistributedLockReleaseListener` from your own `IDistributedLocksOptionsExtension`, and call `setup.RegisterExtension(...)` on `HeadlessDistributedLocksSetupBuilder` from a `Use…` extension. `AddHeadlessDistributedLocks` registers the release signal, `TimeProvider`, and `IGuidGenerator`.
+To wire any of the three storages, implement `IDistributedLocksOptionsExtension` and register it with `setup.RegisterExtension(...)` from a `Use…` extension on `HeadlessDistributedLocksSetupBuilder`. Inside `AddServices(IServiceCollection services)`, call the public core registration helpers in `DistributedLockCoreServiceCollectionExtensions`:
+
+- `services.AddDistributedLockCore<TStorage>()` (or the `Func<IServiceProvider, IDistributedLockStorage>` overload) registers `IDistributedLock`.
+- `services.AddDistributedReadWriteLockCore<TStorage>()` (or the `Func<IServiceProvider, IDistributedReadWriteLockStorage>` overload) registers `IDistributedReadWriteLock`.
+- `services.AddDistributedSemaphoreCore<TStorage>()` (or the `Func<IServiceProvider, IDistributedSemaphoreStorage>` overload) registers `IDistributedSemaphoreProvider`.
+
+Each helper registers the shared lock infrastructure (`DistributedLockOptions`, `TimeProvider`, `IGuidGenerator`, and the default local release signal) and wires the provider as an `IDistributedLockReleaseListener` so release wake-ups reach waiters across all three primitives.
 
 **Reader-writer storage: `IDistributedReadWriteLockStorage`.**
 
@@ -564,8 +570,6 @@ To wire it, build the public `DistributedLock` over your storage. Its constructo
 
 - `TryAcquireAsync(resource, leaseId, maxCount, ttl, ct)` prunes expired slots, then grants one slot only while live slots are below `maxCount`, atomically. `ttl` is always finite and positive. Return `DistributedLockAcquireResult`.
 - `TryExtendAsync`, `ValidateAsync`, and `ReleaseAsync` act on the slot `leaseId` holds. `ReleaseAsync` is idempotent. `GetCountAsync` prunes expired slots before it counts.
-
-The reader-writer and semaphore providers that consume these two storages are not public, so a third-party package cannot yet wire them; only the mutex storage is wirable today.
 
 **Verify:** in a test against your store, a second `TryAcquireAsync` on a held resource with `AcquireTimeout = TimeSpan.Zero` returns `null`, a lease renewed with `RenewAsync` stays held past its first TTL, and a disposed lease frees the resource.
 
@@ -706,7 +710,7 @@ PostgreSQL advisory-lock provider for mutex and reader-writer locks.
 
 ### API and behavior
 
-- `UsePostgreSql(...)` registers `IDistributedLock` and `IDistributedReadWriteLock` through `AddHeadlessDistributedLocks(...)`, and the `unit.TransactionLocks` feature. See [Locks inside a unit of work](#locks-inside-a-unit-of-work).
+- `UsePostgreSql(...)` registers `IDistributedLock` and `IDistributedReadWriteLock` through `AddHeadlessDistributedLocks(...)`, and the `unit.TransactionLocks` feature. To enable `unit.TransactionLocks` without making PostgreSQL the `IDistributedLock` provider (for example alongside `UseRedis()` or with no lease provider), call `services.AddHeadlessPostgreSqlTransactionLocks()`. See [Locks inside a unit of work](#locks-inside-a-unit-of-work).
 - Session-scoped mutex locks use `pg_try_advisory_lock` and release with `pg_advisory_unlock`. Reader-writer locks use shared and exclusive advisory locks.
 - `PostgreSqlAdvisoryLockKey` maps strings, `long`, and `(int, int)` keys onto advisory key spaces.
 - Mutex and write handles carry durable sequence-backed `FencingToken` values.
@@ -720,7 +724,7 @@ PostgreSQL advisory-lock provider for mutex and reader-writer locks.
 - A failed session-scoped acquire holds nothing afterwards, even when the server granted the lock just before the client gave up (a cancellation, surfaced as `OperationCanceledException`, or a command timeout). If that cleanup fails too, the acquire throws `LockCleanupFailedException` carrying both failures; treat the lock as possibly held until its connection ends.
 - `IsLockedAsync(resource)` and `GetLockInfoAsync(resource)` see holders in other processes. `ListActiveLocksAsync()` and `GetActiveLocksCountAsync()` see only this provider's handles. Reader counts are exact across processes.
 - PostgreSQL has no semaphore here. Use Redis semaphores, or a slot table, for N-holder concurrency.
-- **Which pool the locks use.** The parameterless `UsePostgreSql()` takes the container's `NpgsqlDataSource` when the application registered one (for example with `AddNpgsqlDataSource`), otherwise the `AddPostgreSqlSql` connection string on Npgsql's shared pool for that string. Neither opens a second pool, and neither changes `KeepAlive`, so set `Keepalive` on that data source or connection string yourself. An explicit `UsePostgreSql(connectionString)` (or `options.ConnectionString`) builds a provider-owned data source with its own `Max Pool Size` and the `KeepAlive` default; choose it to isolate lock-pinned connections from application queries. On a shared pool, lock holders count against its `Max Pool Size`, and a failed release clears it.
+- **Which pool the locks use.** The parameterless `UsePostgreSql()` binds `Headless:DistributedLocks:PostgreSql` when that section is present (where setting `ConnectionString` builds a provider-owned pool with `KeepAlive`). When neither `ConnectionString` nor `DataSource` is set in configuration, it falls back to the container's `NpgsqlDataSource` when the application registered one (for example with `AddNpgsqlDataSource`), otherwise the `AddPostgreSqlSql` connection string on Npgsql's shared pool for that string. Neither fallback opens a second pool or changes `KeepAlive`, so set `Keepalive` on that data source or connection string yourself. An explicit `UsePostgreSql(connectionString)` (or `options.ConnectionString`) builds a provider-owned data source with its own `Max Pool Size` and the `KeepAlive` default; choose it to isolate lock-pinned connections from application queries. On a shared pool, lock holders count against its `Max Pool Size`, and a failed release clears it.
 - **No Npgsql multiplexing.** Npgsql 11 removed multiplexing. A connection string that still carries the `Multiplexing` keyword throws `ArgumentException` ("Couldn't set multiplexing") when Npgsql parses it, before any lock runs. Remove the keyword.
 
 ### Install
@@ -800,24 +804,44 @@ On both engines the transaction owns the lock: asking again for a lock the trans
 
 #### Locks inside a unit of work
 
-`unit.TransactionLocks` takes a lock owned by the unit's transaction. `Headless.DistributedLocks.Abstractions` adds the accessor to `IUnitOfWork`, and `UsePostgreSql` and `UseSqlServer` register the feature behind it, so the calling code needs no driver reference.
+`unit.TransactionLocks` takes a lock owned by the unit's transaction. `Headless.DistributedLocks.Abstractions` adds the accessor to `IUnitOfWork`, and the calling code needs no driver reference. `UsePostgreSql` and `UseSqlServer` register the feature behind it alongside the session provider. When the host uses another `IDistributedLock` provider (such as Redis or InMemory) or no lease provider at all, call `services.AddHeadlessPostgreSqlTransactionLocks()` (from `Headless.DistributedLocks.PostgreSql`) or `services.AddHeadlessSqlServerTransactionLocks()` (from `Headless.DistributedLocks.SqlServer`) to register `IUnitOfWorkTransactionLocks` alone, with no connection pool, release signal, or fence-sequence schema contribution. Combining `AddHeadlessPostgreSqlTransactionLocks` with `UsePostgreSql` (or `AddHeadlessSqlServerTransactionLocks` with `UseSqlServer`) is harmless and keeps the provider's `KeyPrefix` (and SQL Server `CommandTimeout`). Registering two different transaction-lock providers on the same host throws `InvalidOperationException`.
 
-With `Headless.UnitOfWork.Analyzers` referenced, [HF2003](unit-of-work.md#hf2003) reports an `IDistributedLock.AcquireAsync`, `TryAcquireAsync`, `AcquireAllAsync`, or `TryAcquireAllAsync` call made while a unit of work is in scope and names `unit.TransactionLocks`. It has no code fix: keep the autonomous lock when it must outlive the transaction.
+```csharp
+builder.Services.AddHeadlessDistributedLocks(setup => setup.UseRedis());
+builder.Services.AddHeadlessPostgreSqlTransactionLocks(); // or AddHeadlessSqlServerTransactionLocks()
+```
+
+Standalone registration reads `KeyPrefix` from `Headless:DistributedLocks:PostgreSql` or `Headless:DistributedLocks:SqlServer`, just like parameterless `UsePostgreSql()` or `UseSqlServer()`. SQL Server also reads `CommandTimeout`. The unit supplies the connection, so you can configure just the prefix. Keep the same effective prefix on every host that must contend for a resource. If an older standalone host ignored a custom prefix, drain it before switching keys.
+
+With `Headless.UnitOfWork.Analyzers` referenced, [HF2003](unit-of-work.md#hf2003) reports `IDistributedLock` (`AcquireAsync`, `TryAcquireAsync`, `AcquireAllAsync`, `TryAcquireAllAsync`) and `IDistributedReadWriteLock` (`AcquireReadLockAsync`, `TryAcquireReadLockAsync`, `AcquireWriteLockAsync`, `TryAcquireWriteLockAsync`, `AcquireAllAsync`, `TryAcquireAllAsync`, `AcquireAllReadAsync`, `TryAcquireAllReadAsync`, `AcquireAllWriteAsync`, `TryAcquireAllWriteAsync`) calls made while a unit of work is in scope and names `unit.TransactionLocks`. It has no code fix: keep the autonomous lock when it must outlive the transaction.
 
 ```csharp
 await factory.RunAsync(
     connection, // or a DbContext through Headless.UnitOfWork.EntityFramework
     async (unit, ct) =>
     {
-        // Waits up to 30 s by default; released by the unit's commit or rollback.
+        // Exclusive: waits up to 30 s by default; released by the unit's commit or rollback.
         TransactionLockHandle held = await unit.TransactionLocks.AcquireAsync("orders:123", cancellationToken: ct);
 
         // One attempt; null while another session holds it.
         TransactionLockHandle? mine = await unit.TransactionLocks.TryAcquireAsync("orders:124", cancellationToken: ct);
 
+        // Shared (read): concurrent readers coexist; exclusive acquirers wait for every shared holder to end.
+        TransactionLockHandle shared = await unit.TransactionLocks.AcquireSharedAsync("journal:acme", cancellationToken: ct);
+
         // Several rows: one call, sorted and deduplicated, one 5 s budget, all-or-nothing.
         IReadOnlyList<TransactionLockHandle> both = await unit.TransactionLocks.AcquireAllAsync(
             [LockKey.For<Wallet>(toWalletId), LockKey.For<Wallet>(fromWalletId)],
+            TimeSpan.FromSeconds(5),
+            ct
+        );
+
+        // Mixed shared and exclusive set: sorted ordinally by resource name, Write wins over Read, one budget.
+        IReadOnlyList<TransactionLockHandle> mixed = await unit.TransactionLocks.AcquireAllAsync(
+            [
+                new DistributedReadWriteLockRequest("journal:acme", DistributedLockMode.Read),
+                new DistributedReadWriteLockRequest(LockKey.For<Wallet>(fromWalletId), DistributedLockMode.Write),
+            ],
             TimeSpan.FromSeconds(5),
             ct
         );
@@ -854,7 +878,7 @@ catch (LockAcquisitionTimeoutException)
 }
 ```
 
-A `SavingChanges` interceptor cannot await, so it uses the synchronous forms (`Acquire`, `TryAcquire`, `AcquireAll`, `TryAcquireAll`) on the unit it reads from the context. They block the thread for up to the wait and take no cancellation token. This interceptor refuses a save that runs outside a unit rather than lock nothing:
+A `SavingChanges` interceptor cannot await, so it uses the synchronous forms (`Acquire`, `TryAcquire`, `AcquireShared`, `TryAcquireShared`, `AcquireAll`, `TryAcquireAll`, `AcquireAllShared`, `TryAcquireAllShared`, plus the `IEnumerable<DistributedReadWriteLockRequest>` overloads of `AcquireAll` and `TryAcquireAll`) on the unit it reads from the context. They block the thread for up to the wait and take no cancellation token. This interceptor refuses a save that runs outside a unit rather than lock nothing:
 
 ```csharp
 public sealed class AuditChainInterceptor : SaveChangesInterceptor
@@ -871,19 +895,19 @@ public sealed class AuditChainInterceptor : SaveChangesInterceptor
 }
 ```
 
-- The resource encodes as `KeyPrefix + resource`, as the provider's session locks do, so a session lock from `IDistributedLock` and a transaction lock on one name exclude each other.
-- It refuses before any command runs. A unit that is no longer active, a unit with no relational resource (`IUnitOfWorkFactory.BeginAsync()` with no connection), a completed transaction, or a transaction from another provider each throw `InvalidOperationException` naming the condition. A host whose only lock provider is Redis or InMemory throws on the accessor. A null, blank, or empty set, or a negative wait other than `Timeout.InfiniteTimeSpan`, throws `ArgumentException`.
+- The resource encodes as `KeyPrefix + resource`, as the provider's session locks do, so exclusive and shared transaction locks address the same key space as each other and as session locks (`IDistributedLock` and `IDistributedReadWriteLock`). On PostgreSQL shared mode uses `pg_advisory_xact_lock_shared` / `pg_try_advisory_xact_lock_shared`; on SQL Server it uses `sp_getapplock @LockMode = 'Shared', @LockOwner = 'Transaction'`. Concurrent shared holders coexist; an exclusive acquirer waits until every shared holder ends, and a shared acquirer waits while an exclusive holder holds the resource.
+- It refuses before any command runs. A unit that is no longer active, a unit with no relational resource (`IUnitOfWorkFactory.BeginAsync()` with no connection), a completed transaction, or a transaction from another provider each throw `InvalidOperationException` naming the condition. A host that registers neither `AddHeadlessPostgreSqlTransactionLocks` / `AddHeadlessSqlServerTransactionLocks` nor `UsePostgreSql` / `UseSqlServer` throws on the accessor. A null, blank, or empty set, a `DistributedLockMode.None` or undefined mode, or a negative wait other than `Timeout.InfiniteTimeSpan`, throws `ArgumentException` / `ArgumentOutOfRangeException`.
 - `Acquire*` defaults to a 30-second wait and throws `LockAcquisitionTimeoutException` when it elapses. `TryAcquire*` defaults to one attempt and returns `null`. `Timeout.InfiniteTimeSpan` waits without bound. On PostgreSQL the wait never leaks a `lock_timeout` setting to the rest of the unit.
-- `AcquireAll` and `TryAcquireAll` take the set in ordinal order after removing duplicates, the same order `IDistributedLock.AcquireAllAsync` uses, so two units locking overlapping sets wait instead of deadlocking. Two calls are two sets, and the order between them is yours. The returned handles follow the canonical order.
-- One budget covers the whole set. When it elapses, `LockAcquisitionTimeoutException.Resource` is the joined set (`"a+b"`), which is diagnostic only. A set of one names its own resource.
-- A set is all-or-nothing. When one resource times out, is cancelled, or fails, the set's new locks are gone and the locks the unit held before the call stay held.
-- Acquiring a resource the unit already holds succeeds at once. Nothing stacks: the commit or rollback releases it once.
+- `AcquireAll`, `TryAcquireAll`, `AcquireAllShared`, and `TryAcquireAllShared` take the set in ordinal order of resource name after removing duplicates, the same order `IDistributedLock.AcquireAllAsync` and `IDistributedReadWriteLock.AcquireAllAsync` use, so two units locking overlapping sets wait instead of deadlocking. In a mixed `DistributedReadWriteLockRequest` set, `DistributedLockMode.Write` wins over `DistributedLockMode.Read` for the same resource. Pass the complete set — shared and exclusive together — in one call: two calls are two sets, and the order between them is yours. The returned handles follow the canonical order.
+- One budget covers the whole set. When it elapses, `LockAcquisitionTimeoutException.Resource` is the joined set (`"a+b"` for an all-exclusive set, or `"r:a+w:b"` when any entry is shared), which is diagnostic only. A set of one names its own resource.
+- A set is all-or-nothing. When one resource times out, is cancelled, or fails, the set's new locks (both shared and exclusive) are gone and the locks the unit held before the call stay held.
+- Acquiring a resource the unit already holds at the requested mode or stronger (`Shared -> Shared`, `Exclusive -> Shared`, `Exclusive -> Exclusive`) succeeds at once. Nothing stacks: the commit or rollback releases it once. Upgrading a resource the unit already holds shared to exclusive inside the same unit throws `InvalidOperationException` before acquiring any lock in the call (on both PostgreSQL and SQL Server), because in-place upgrades deadlock when two readers upgrade together and SQL Server `sp_releaseapplock` cannot downgrade a converted lock back to shared on set rollback. Acquire the exclusive lock up front, or pass the complete set in one `AcquireAllAsync` call where `Write` subsumes `Read`.
 - Besides `LockAcquisitionTimeoutException` and `OperationCanceledException`, an acquire can throw `LockCleanupFailedException` when undoing its partial work failed: the transaction may still hold part of the set, so roll the unit back. SQL Server also throws `DistributedLockDeadlockException` when it picks the acquire as a deadlock victim.
 - A failed acquire leaves the unit usable and holding nothing new, even when the server granted the lock just before the client gave up. On PostgreSQL it also lifts the abort a failed statement would put on the transaction. On SQL Server a timed-out acquire never dooms the transaction, but a cancel under `SET XACT_ABORT ON` makes SQL Server roll the whole transaction back.
 - `TransactionLockHandle` is identity only and not disposable. Two handles for one resource compare equal.
 - A replayed `RunAsync` block takes the lock again in its fresh transaction; the feature never prevents a retry.
 - TTL leases from `IDistributedLock` never enlist. A lease taken inside the block is released by its own TTL or `DisposeAsync`, not by the unit.
-- A custom provider implements `IUnitOfWorkTransactionLocks`: `TryAcquireAsync(unit, canonicalResources, acquireTimeout, cancellationToken)` and `TryAcquire(unit, canonicalResources, acquireTimeout)`. It receives the set already sorted and deduplicated and the wait already resolved, acquires in that order under one budget, returns `false` on contention, and leaves nothing of the set held when it returns `false` or throws.
+- A custom provider implements `IUnitOfWorkTransactionLocks`: `TryAcquireAsync(unit, canonicalRequests, acquireTimeout, cancellationToken)` and `TryAcquire(unit, canonicalRequests, acquireTimeout)`. It receives `IReadOnlyList<DistributedReadWriteLockRequest>` already validated, deduplicated (with `Write` winning over `Read`), and ordinal-sorted by resource name, and the wait already resolved; it acquires each entry in that order under one budget, returns `false` on contention, and leaves nothing new held when it returns `false` or throws.
 
 ### Configuration
 
@@ -896,7 +920,7 @@ options.EnablePushWakeup = true;
 options.KeepAlive = TimeSpan.FromSeconds(30); // applied only to a provider-built DataSource (explicit ConnectionString)
 ```
 
-`CommandTimeout` defaults to 30 seconds. The provider never registers its data source as the container's `NpgsqlDataSource`, so an application or EF `UseNpgsql()` that resolves that service gets its own. To share the application's pool explicitly, pass it as `DataSource`.
+`CommandTimeout` defaults to 30 seconds. Parameterless `setup.UsePostgreSql()` binds `Headless:DistributedLocks:PostgreSql` (`PostgreSqlDistributedLockOptions.SectionPath`) when present and falls back to the registered `NpgsqlDataSource` or `AddPostgreSqlSql` connection when neither `ConnectionString` nor `DataSource` is set there. `Headless.DistributedLocks.PostgreSql` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion. The provider never registers its data source as the container's `NpgsqlDataSource`, so an application or EF `UseNpgsql()` that resolves that service gets its own. To share the application's pool explicitly, pass it as `DataSource`.
 
 Set the fence sequence's schema on the feature with `setup.ConfigureStorage(storage => storage.Schema = "app_locks")` (default `"headless"`). The sequence is `headless_distributed_locks_fence`, a schema step (`DistributedLocks/1`) that `resources provision` creates in that schema, creating the schema when absent. The provider names it schema-qualified, so `search_path` does not matter, and validates the schema against PostgreSQL's unquoted-identifier rules at startup.
 
@@ -963,7 +987,7 @@ SQL Server `sp_getapplock` provider for mutex and reader-writer locks.
 
 ### API and behavior
 
-- `UseSqlServer(...)` registers `IDistributedLock` and `IDistributedReadWriteLock` through `AddHeadlessDistributedLocks(...)`, and the `unit.TransactionLocks` feature. See [Locks inside a unit of work](#locks-inside-a-unit-of-work).
+- `UseSqlServer(...)` registers `IDistributedLock` and `IDistributedReadWriteLock` through `AddHeadlessDistributedLocks(...)`, and the `unit.TransactionLocks` feature. To enable `unit.TransactionLocks` without making SQL Server the `IDistributedLock` provider (for example alongside `UseRedis()` or with no lease provider), call `services.AddHeadlessSqlServerTransactionLocks()`. See [Locks inside a unit of work](#locks-inside-a-unit-of-work).
 - Session-scoped mutex locks use `sp_getapplock` with `@LockMode = 'Exclusive'` and release with `sp_releaseapplock`. Reader-writer locks use the `Shared` and `Exclusive` modes.
 - Mutex and write handles carry durable `SEQUENCE`-backed `FencingToken` values when `EnableFencing` is on.
 - `SqlServerDistributedLock.AcquireWithTransactionAsync(...)` and `TryAcquireWithTransactionAsync(...)` take transaction-owned application locks. Each has a `DbTransaction` overload and a synchronous form (`AcquireWithTransaction`, `TryAcquireWithTransaction`); see [EF Core transaction-scoped locks](#ef-core-transaction-scoped-locks). They take a `string` resource and encode `KeyPrefix + resource` like the session provider, so the two exclude each other on one name.
@@ -1037,7 +1061,7 @@ options.ConnectionProbeInterval = TimeSpan.FromSeconds(30); // how soon a monito
 options.EnableFencing = true;
 ```
 
-Set the fence sequence's schema on the feature with `setup.ConfigureStorage(storage => storage.Schema = "app_locks")`. The default is `"headless"`, not `dbo`, and `resources provision` creates the schema when absent. The provider validates it against SQL Server's regular-identifier rules at startup. The sequence is `DistributedLocksFence_{KeyPrefix}`, with every run of characters outside `A-Za-z0-9_` in the prefix collapsed to `_` and the name truncated to 128 characters, so the default prefix `distributed-lock:` gives `DistributedLocksFence_distributed_lock`. Replicas that share a key prefix share a fence.
+Set the fence sequence's schema on the feature with `setup.ConfigureStorage(storage => storage.Schema = "app_locks")` (or parameterless `setup.ConfigureStorage()`). Parameterless `setup.UseSqlServer()` binds `Headless:DistributedLocks:SqlServer` (`SqlServerDistributedLockOptions.SectionPath`) when present and falls back to the shared `AddSqlServerSql` connection when `ConnectionString` is not set there. `Headless.DistributedLocks.SqlServer` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion. The default is `"headless"`, not `dbo`, and `resources provision` creates the schema when absent. The provider validates it against SQL Server's regular-identifier rules at startup. The sequence is `DistributedLocksFence_{KeyPrefix}`, with every run of characters outside `A-Za-z0-9_` in the prefix collapsed to `_` and the name truncated to 128 characters, so the default prefix `distributed-lock:` gives `DistributedLocksFence_distributed_lock`. Replicas that share a key prefix share a fence.
 
 ### Runtime behavior
 

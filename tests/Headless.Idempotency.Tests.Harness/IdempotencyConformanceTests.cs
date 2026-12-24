@@ -48,6 +48,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
 
     #region Admission races
 
+    [Fact]
     public virtual async Task should_admit_exactly_one_of_many_parallel_autonomous_admissions()
     {
         await using var hostA = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
@@ -99,6 +100,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         }
     }
 
+    [Fact]
     public virtual async Task should_admit_exactly_once_and_complete_exactly_once_under_parallel_racers()
     {
         const int racers = 12;
@@ -279,6 +281,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
             .AsTask();
         var first = await Task.WhenAny(
             pending,
+            // real-wait: a call blocked on a database lock raises no signal; staying pending is the check
             Task.Delay(IdempotencyFixtureExtensions.BlockedObservationWindow, AbortToken)
         );
 
@@ -296,6 +299,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
 
     #region Outcomes
 
+    [Fact]
     public virtual async Task should_return_conflict_for_a_different_fingerprint_and_keep_the_stored_result()
     {
         var key = CreateKey();
@@ -346,6 +350,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         replay.Result.Contract.Should().Be(Contract);
     }
 
+    [Fact]
     public virtual async Task should_round_trip_arbitrary_binary_result_bytes_exactly()
     {
         // Every byte value, repeated past a 4 KiB page: a store that text-encodes, truncates at a NUL, or trims
@@ -406,6 +411,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         next.IsTakeover.Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_replay_within_retention_and_admit_fresh_once_it_passes()
     {
         var key = CreateKey();
@@ -420,6 +426,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
             cancellationToken: AbortToken
         );
         await host.Operations.CompleteAsync(first, Payload("kept"), Contract, cancellationToken: AbortToken);
+        var original = await Fixture.ReadRecordAsync(HostKey(key), AbortToken);
 
         // A day and an hour later: past what a cache entry with a one-day TTL would have kept, inside retention.
         await Fixture.ShiftRecordIntoPastAsync(HostKey(key), TimeSpan.FromHours(25), AbortToken);
@@ -453,9 +460,12 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         reset.ResultContract.Should().BeNull();
         reset.Fingerprint.Should().Equal(OtherFingerprint.Hash.ToArray());
         reset.Generation.Should().Be(fresh.Generation);
-        reset.RetentionUntil.Should().BeAfter(DateTimeOffset.UtcNow + retention - TimeSpan.FromHours(1));
+        reset
+            .RetentionUntil.Should()
+            .BeOnOrAfter(original!.RetentionUntil, "the reset renews the full retention the shifts took away");
     }
 
+    [Fact]
     public virtual async Task should_refuse_the_expired_attempt_completion_after_a_takeover()
     {
         var key = CreateKey();
@@ -489,6 +499,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         Text(replay.Result!.Payload).Should().Be("second");
     }
 
+    [Fact]
     public virtual async Task should_admit_again_at_once_after_a_release()
     {
         var key = CreateKey();
@@ -513,6 +524,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
             .Be(IdempotentLeaseStatus.Stale, "the released attempt no longer owns the record");
     }
 
+    [Fact]
     public virtual async Task should_keep_records_of_different_tenants_and_the_host_scope_independent()
     {
         var key = CreateKey();
@@ -560,6 +572,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         (await Fixture.ReadRecordAsync(HostKey(key), AbortToken))!.Generation.Should().Be(hostScope.Generation);
     }
 
+    [Fact]
     public virtual async Task should_refuse_keys_no_provider_stores_unchanged_before_any_write()
     {
         var key = CreateKey();
@@ -587,6 +600,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
             .BeNull("a leading space is never padded away, so no record exists under it");
     }
 
+    [Fact]
     public virtual async Task should_refuse_a_second_completion_by_the_same_attempt()
     {
         var key = CreateKey();
@@ -608,6 +622,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         after.RetentionUntil.Should().Be(before!.RetentionUntil, "a refused completion writes nothing");
     }
 
+    [Fact]
     public virtual async Task should_renew_only_while_the_attempt_owns_the_key()
     {
         await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
@@ -680,6 +695,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
     /// An attempt ends once: after a release it can no longer complete, after a completion a release reports the
     /// completion and keeps the result, and a repeated release reports the release again, all without writing.
     /// </summary>
+    [Fact]
     public virtual async Task should_end_an_attempt_once_whichever_verb_comes_second()
     {
         await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
@@ -701,9 +717,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
             .BeEquivalentTo(releasedBefore, "a refused completion writes nothing");
 
         // Released twice: the second release reports success and writes nothing.
-        (await host.Operations.ReleaseAsync(released, AbortToken))
-            .Should()
-            .Be(IdempotentLeaseStatus.Released);
+        (await host.Operations.ReleaseAsync(released, AbortToken)).Should().Be(IdempotentLeaseStatus.Released);
         (await Fixture.ReadRecordAsync(HostKey(releasedKey), AbortToken))
             .Should()
             .BeEquivalentTo(releasedBefore, "a repeated release writes nothing");
@@ -752,9 +766,9 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
     }
 
     /// <summary>
-    /// The store's own fence refuses a write whose lease ran out after the caller's lock check judged it current, and
-    /// says so with the same typed refusal: completion, the recovery point, and release all throw
-    /// <see cref="StaleAdmissionException" /> with reason <see cref="IdempotentLeaseStatus.Expired" />.
+    /// The store's own fence refuses a write whose lease ran out and reports the typed refusal: completion and the
+    /// recovery point throw <see cref="StaleAdmissionException" /> with reason <see cref="IdempotentLeaseStatus.Expired" />,
+    /// and release returns <see cref="IdempotentLeaseStatus.Expired" />.
     /// </summary>
     public virtual async Task should_refuse_a_store_write_whose_lease_expired_as_a_stale_admission()
     {
@@ -790,14 +804,17 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
                 RecoveryContract,
                 AbortToken
             );
-        var release = async () => await store.ReleaseAsync(unit.Unit, recordKey, generation, Retention, AbortToken);
 
-        foreach (var write in new[] { complete, recoveryPoint, release })
+        foreach (var write in new[] { complete, recoveryPoint })
         {
             var refused = (await write.Should().ThrowAsync<StaleAdmissionException>()).Which;
             refused.Reason.Should().Be(IdempotentLeaseStatus.Expired);
             refused.Generation.Should().Be(generation);
         }
+
+        (await store.ReleaseAsync(unit.Unit, recordKey, generation, Retention, AbortToken))
+            .Should()
+            .Be(IdempotentLeaseStatus.Expired);
     }
 
     #endregion
@@ -816,6 +833,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         var pending = AdmitAsync(host, key);
         var first = await Task.WhenAny(
             pending,
+            // real-wait: a call blocked on a database lock raises no signal; staying pending is the check
             Task.Delay(IdempotencyFixtureExtensions.BlockedObservationWindow, AbortToken)
         );
 
@@ -895,6 +913,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
 
     #region Peek
 
+    [Fact]
     public virtual async Task should_peek_absent_pending_released_completed_and_respect_retention_and_tenant_scope()
     {
         var key = CreateKey();
@@ -966,6 +985,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         (await host.Operations.PeekAsync(key, AbortToken)).Should().Be(IdempotencyPeekStatus.Completed);
     }
 
+    [Fact]
     public virtual async Task should_read_the_stored_result_only_of_a_completed_record_within_retention_and_tenant_scope()
     {
         var key = CreateKey();
@@ -1006,6 +1026,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
 
     #region Inspect
 
+    [Fact]
     public virtual async Task should_inspect_each_record_state_by_the_store_clock_and_respect_retention_and_tenant_scope()
     {
         var key = CreateKey();
@@ -1100,6 +1121,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
             .BeNull("a record past its retention inspects as absent");
     }
 
+    [Fact]
     public virtual async Task should_inspect_a_live_attempt_whose_retention_already_elapsed()
     {
         var key = CreateKey();
@@ -1132,6 +1154,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
             .BeNull("no live attempt holds the record once its retention elapsed");
     }
 
+    [Fact]
     public virtual async Task should_inspect_the_recovery_point_by_name_contract_and_size()
     {
         var key = CreateKey();
@@ -1148,6 +1171,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         snapshot.RecoveryStateSizeBytes.Should().Be(state.Length);
     }
 
+    [Fact]
     public virtual async Task should_inspect_without_creating_or_changing_the_record()
     {
         var absent = CreateKey();
@@ -1195,6 +1219,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         (await host.Inspector.InspectAsync(key, AbortToken))!.Status.Should().Be(IdempotencyPeekStatus.Completed);
     }
 
+    [Fact]
     public virtual async Task should_describe_the_provider_and_the_configured_defaults()
     {
         await using var host = await Fixture.CreateHostAsync(
@@ -1573,6 +1598,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         replay.RecoveryPoint.Should().BeNull();
     }
 
+    [Fact]
     public virtual async Task should_keep_the_recovery_point_through_a_release_until_retention_resets_the_record()
     {
         var key = CreateKey();
@@ -1607,6 +1633,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         (await Fixture.ReadRecordAsync(HostKey(key), AbortToken))!.RecoveryPoint.Should().BeNull();
     }
 
+    [Fact]
     public virtual async Task should_refuse_an_oversized_recovery_state_before_any_write_and_store_one_at_the_limit()
     {
         var key = CreateKey();
@@ -1650,6 +1677,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         stored.RecoveryState.Should().Equal(atLimit);
     }
 
+    [Fact]
     public virtual async Task should_keep_recovery_points_of_different_tenants_independent()
     {
         var key = CreateKey();
@@ -1698,6 +1726,464 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         }
 
         (await Fixture.ReadRecordAsync(HostKey(key), AbortToken)).Should().BeNull("the host scope has no record");
+    }
+
+    #endregion
+
+    #region Tags and result replacement
+
+    [Fact]
+    public virtual async Task should_replace_settled_results_by_tag_and_preserve_admission_row_fingerprint_and_retention()
+    {
+        var keyA1 = CreateKey();
+        var keyA2 = CreateKey();
+        var keyOtherTag = CreateKey();
+        var keyOtherContract = CreateKey();
+        var keyPending = CreateKey();
+        var keyOtherTenant = CreateKey();
+        var subjectTag = $"subject:{Guid.NewGuid():N}";
+        var otherTag = $"subject:{Guid.NewGuid():N}";
+        const string otherContract = "other-result.v1";
+
+        await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
+
+        using (host.CurrentTenant.Change("tenant-a"))
+        {
+            var a1 = await AdmitAsync(host, keyA1);
+            await host.Operations.AddTagsAsync(a1, [subjectTag, subjectTag, "shared:tag"], AbortToken);
+            await host.Operations.CompleteAsync(a1, Payload("pii-a1"), Contract, cancellationToken: AbortToken);
+
+            var a2 = await AdmitAsync(host, keyA2);
+            await host.Operations.AddTagAsync(a2, subjectTag, AbortToken);
+            await host.Operations.CompleteAsync(a2, Payload("pii-a2"), Contract, cancellationToken: AbortToken);
+
+            var otherTagged = await AdmitAsync(host, keyOtherTag);
+            await host.Operations.AddTagAsync(otherTagged, otherTag, AbortToken);
+            await host.Operations.CompleteAsync(
+                otherTagged,
+                Payload("keep-other-tag"),
+                Contract,
+                cancellationToken: AbortToken
+            );
+
+            var differentContract = await AdmitAsync(host, keyOtherContract);
+            await host.Operations.AddTagAsync(differentContract, subjectTag, AbortToken);
+            await host.Operations.CompleteAsync(
+                differentContract,
+                Payload("keep-other-contract"),
+                otherContract,
+                cancellationToken: AbortToken
+            );
+
+            var pending = await AdmitAsync(host, keyPending);
+            await host.Operations.AddTagAsync(pending, subjectTag, AbortToken);
+        }
+
+        using (host.CurrentTenant.Change("tenant-b"))
+        {
+            var otherTenant = await AdmitAsync(host, keyOtherTenant);
+            await host.Operations.AddTagAsync(otherTenant, subjectTag, AbortToken);
+            await host.Operations.CompleteAsync(
+                otherTenant,
+                Payload("keep-other-tenant"),
+                Contract,
+                cancellationToken: AbortToken
+            );
+        }
+
+        var beforeA1 = await Fixture.ReadRecordAsync(new IdempotencyRecordKey("tenant-a", keyA1), AbortToken);
+        var beforeA2 = await Fixture.ReadRecordAsync(new IdempotencyRecordKey("tenant-a", keyA2), AbortToken);
+
+        int replaced;
+        using (host.CurrentTenant.Change("tenant-a"))
+        {
+            replaced = await host.Operations.ReplaceResultsByTagAsync(
+                subjectTag,
+                Payload("erased"),
+                Contract,
+                expectedContract: Contract,
+                cancellationToken: AbortToken
+            );
+        }
+
+        replaced.Should().Be(2, "only the two settled records in tenant-a with subjectTag and Contract match");
+
+        // Matching settled records keep fingerprint, generation, lease state, and retention while replaying replacement.
+        var afterA1 = await Fixture.ReadRecordAsync(new IdempotencyRecordKey("tenant-a", keyA1), AbortToken);
+        var afterA2 = await Fixture.ReadRecordAsync(new IdempotencyRecordKey("tenant-a", keyA2), AbortToken);
+        afterA1!.Status.Should().Be(IdempotencyRecordStatus.Completed);
+        afterA1.Generation.Should().Be(beforeA1!.Generation);
+        afterA1.LeaseExpiresAt.Should().BeNull();
+        afterA1.Fingerprint.Should().Equal(beforeA1.Fingerprint);
+        afterA1.RetentionUntil.Should().Be(beforeA1.RetentionUntil);
+        Text(afterA1.Result!).Should().Be("erased");
+        afterA2!.Generation.Should().Be(beforeA2!.Generation);
+        afterA2.RetentionUntil.Should().Be(beforeA2.RetentionUntil);
+        Text(afterA2.Result!).Should().Be("erased");
+
+        using (host.CurrentTenant.Change("tenant-a"))
+        {
+            var replayA1 = await AdmitAsync(host, keyA1);
+            replayA1.Disposition.Should().Be(IdempotentDisposition.Replay);
+            Text(replayA1.Result!.Payload).Should().Be("erased");
+
+            var conflictA1 = await host.Operations.AdmitAsync(
+                keyA1,
+                OtherFingerprint,
+                retention: Retention,
+                cancellationToken: AbortToken
+            );
+            conflictA1.Disposition.Should().Be(IdempotentDisposition.Conflict, "original fingerprint stays intact");
+
+            Text((await host.Operations.GetResultAsync(keyOtherTag, AbortToken))!.Payload)
+                .Should()
+                .Be("keep-other-tag");
+            Text((await host.Operations.GetResultAsync(keyOtherContract, AbortToken))!.Payload)
+                .Should()
+                .Be("keep-other-contract");
+            (await host.Operations.PeekAsync(keyPending, AbortToken)).Should().Be(IdempotencyPeekStatus.Pending);
+        }
+
+        using (host.CurrentTenant.Change("tenant-b"))
+        {
+            Text((await host.Operations.GetResultAsync(keyOtherTenant, AbortToken))!.Payload)
+                .Should()
+                .Be("keep-other-tenant");
+        }
+    }
+
+    [Fact]
+    public virtual async Task should_replace_settled_result_by_key_and_ignore_absent_pending_or_mismatched_contract()
+    {
+        var absentKey = CreateKey();
+        var pendingKey = CreateKey();
+        var settledKey = CreateKey();
+        await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
+
+        var pending = await AdmitAsync(host, pendingKey);
+        var settled = await AdmitAsync(host, settledKey);
+        await host.Operations.CompleteAsync(settled, Payload("original"), Contract, cancellationToken: AbortToken);
+        var before = await Fixture.ReadRecordAsync(HostKey(settledKey), AbortToken);
+
+        (
+            await host.Operations.ReplaceResultAsync(
+                absentKey,
+                Payload("scrubbed"),
+                Contract,
+                cancellationToken: AbortToken
+            )
+        )
+            .Should()
+            .BeFalse();
+        (
+            await host.Operations.ReplaceResultAsync(
+                pendingKey,
+                Payload("scrubbed"),
+                Contract,
+                cancellationToken: AbortToken
+            )
+        )
+            .Should()
+            .BeFalse();
+        (
+            await host.Operations.ReplaceResultAsync(
+                settledKey,
+                Payload("scrubbed"),
+                Contract,
+                expectedContract: "wrong-contract.v1",
+                cancellationToken: AbortToken
+            )
+        )
+            .Should()
+            .BeFalse();
+        Text((await host.Operations.GetResultAsync(settledKey, AbortToken))!.Payload).Should().Be("original");
+
+        (
+            await host.Operations.ReplaceResultAsync(
+                settledKey,
+                Payload("scrubbed"),
+                Contract,
+                expectedContract: Contract,
+                cancellationToken: AbortToken
+            )
+        )
+            .Should()
+            .BeTrue();
+
+        var after = await Fixture.ReadRecordAsync(HostKey(settledKey), AbortToken);
+        after!.Generation.Should().Be(before!.Generation);
+        after.RetentionUntil.Should().Be(before.RetentionUntil);
+        after.Fingerprint.Should().Equal(before.Fingerprint);
+        Text(after.Result!).Should().Be("scrubbed");
+
+        (await host.Operations.PeekAsync(pendingKey, AbortToken))
+            .Should()
+            .Be(IdempotencyPeekStatus.Pending, "pending record stayed intact");
+        (await host.Operations.ReleaseAsync(pending, AbortToken)).Should().Be(IdempotentLeaseStatus.Released);
+    }
+
+    [Fact]
+    public virtual async Task should_refuse_tagging_from_stale_or_completed_attempt_and_clear_tags_on_retention_reset()
+    {
+        var key = CreateKey();
+        var oldTag = $"subject:old-{Guid.NewGuid():N}";
+        await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
+
+        var first = await AdmitAsync(host, key);
+        await host.Operations.AddTagAsync(first, oldTag, AbortToken);
+        await host.Operations.CompleteAsync(first, Payload("first"), Contract, cancellationToken: AbortToken);
+
+        // Completed attempt can no longer tag.
+        var tagAfterComplete = async () => await host.Operations.AddTagAsync(first, "subject:late", AbortToken);
+        (await tagAfterComplete.Should().ThrowAsync<StaleAdmissionException>())
+            .Which.Reason.Should()
+            .Be(IdempotentLeaseStatus.Completed);
+
+        // A settled record whose retention elapsed (not yet purged) still has its stored payload scrubbed on disk.
+        await Fixture.ShiftRecordIntoPastAsync(HostKey(key), Retention + TimeSpan.FromMinutes(1), AbortToken);
+        if (await Fixture.ReadRecordAsync(HostKey(key), AbortToken) is not null)
+        {
+            (
+                await host.Operations.ReplaceResultsByTagAsync(
+                    oldTag,
+                    Payload("wiped-past-retention"),
+                    Contract,
+                    cancellationToken: AbortToken
+                )
+            )
+                .Should()
+                .Be(1);
+            Text((await Fixture.ReadRecordAsync(HostKey(key), AbortToken))!.Result!)
+                .Should()
+                .Be("wiped-past-retention");
+        }
+
+        // Reset after retention elapses clears old tags so a fresh operation on the same key is not matched by them.
+        var fresh = await host.Operations.AdmitAsync(
+            key,
+            OtherFingerprint,
+            leaseDuration: LongLease,
+            retention: Retention,
+            cancellationToken: AbortToken
+        );
+        fresh.IsAdmitted.Should().BeTrue();
+        await host.Operations.CompleteAsync(fresh, Payload("fresh-operation"), Contract, cancellationToken: AbortToken);
+
+        (
+            await host.Operations.ReplaceResultsByTagAsync(
+                oldTag,
+                Payload("must-not-match"),
+                Contract,
+                cancellationToken: AbortToken
+            )
+        )
+            .Should()
+            .Be(0, "old tags were cleared when the record reset past retention");
+        Text((await host.Operations.GetResultAsync(key, AbortToken))!.Payload).Should().Be("fresh-operation");
+
+        // Expired attempt after takeover is refused as Stale.
+        var staleKey = CreateKey();
+        var expired = await AdmitAsync(host, staleKey);
+        await Fixture.ShiftLeaseIntoPastAsync(HostKey(staleKey), LongLease + TimeSpan.FromMinutes(1), AbortToken);
+        var takeover = await AdmitAsync(host, staleKey);
+        takeover.IsTakeover.Should().BeTrue();
+
+        var tagFromStale = async () => await host.Operations.AddTagAsync(expired, "subject:stale", AbortToken);
+        (await tagFromStale.Should().ThrowAsync<StaleAdmissionException>())
+            .Which.Reason.Should()
+            .Be(IdempotentLeaseStatus.Stale);
+    }
+
+    [Fact]
+    public virtual async Task should_refuse_invalid_and_unportable_tags_before_any_write()
+    {
+        var key = CreateKey();
+        await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
+        var admitted = await AdmitAsync(host, key);
+
+        var empty = async () => await host.Operations.AddTagsAsync(admitted, [], AbortToken);
+        await empty.Should().ThrowAsync<ArgumentException>();
+
+        var tooMany = async () =>
+            await host.Operations.AddTagsAsync(
+                admitted,
+                Enumerable.Range(0, IdempotencyFieldLimits.MaxTagsPerCall + 1).Select(static i => $"t:{i}").ToArray(),
+                AbortToken
+            );
+        await tooMany.Should().ThrowAsync<ArgumentException>();
+
+        foreach (
+            var invalid in (string[])
+                [
+                    "",
+                    " ",
+                    "tag ",
+                    " tag",
+                    "tag\t",
+                    "tag\0",
+                    "tag" + (char)0xD800,
+                    new string('a', IdempotencyFieldLimits.TagMaxLength + 1),
+                ]
+        )
+        {
+            var addInvalid = async () => await host.Operations.AddTagAsync(admitted, invalid, AbortToken);
+            await addInvalid.Should().ThrowAsync<ArgumentException>();
+
+            var replaceInvalid = async () =>
+                await host.Operations.ReplaceResultsByTagAsync(
+                    invalid,
+                    Payload("x"),
+                    Contract,
+                    cancellationToken: AbortToken
+                );
+            await replaceInvalid.Should().ThrowAsync<ArgumentException>();
+        }
+    }
+
+    [Fact]
+    public virtual async Task should_add_only_the_missing_tags_when_a_call_mixes_new_existing_and_repeated_ones()
+    {
+        var key = CreateKey();
+        var existing = $"order:{Guid.NewGuid():N}";
+        var added = $"customer:{Guid.NewGuid():N}";
+        var otherCase = existing.ToUpperInvariant();
+        await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
+
+        var admitted = await AdmitAsync(host, key);
+        await host.Operations.AddTagsAsync(admitted, [existing], AbortToken);
+        await host.Operations.AddTagsAsync(admitted, [added, existing, added, otherCase], AbortToken);
+        await host.Operations.AddTagsAsync(admitted, [existing, added], AbortToken);
+        await host.Operations.CompleteAsync(admitted, Payload("done"), Contract, cancellationToken: AbortToken);
+
+        foreach (var tag in new[] { existing, added, otherCase })
+        {
+            (
+                await host.Operations.ReplaceResultsByTagAsync(
+                    tag,
+                    Payload("replaced"),
+                    Contract,
+                    cancellationToken: AbortToken
+                )
+            )
+                .Should()
+                .Be(1, "the record carries the tag {0} once", tag);
+        }
+    }
+
+    public virtual async Task should_commit_and_roll_back_enlisted_tag_and_result_replacement_atomically()
+    {
+        var key = CreateKey();
+        var rolledBackTag = $"subject:rb-{Guid.NewGuid():N}";
+        var committedTag = $"subject:ok-{Guid.NewGuid():N}";
+        await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
+
+        var admitted = await AdmitAsync(host, key);
+
+        // Enlisted tag rolled back leaves no tag.
+        await using (var rollbackTagUnit = await Fixture.BeginUnitAsync(host, AbortToken))
+        {
+            await rollbackTagUnit.Unit.Idempotency.AddTagAsync(admitted, rolledBackTag, AbortToken);
+            await rollbackTagUnit.RollbackAsync();
+        }
+
+        // Enlisted tag + completion committed together.
+        await using (var commitUnit = await Fixture.BeginUnitAsync(host, AbortToken))
+        {
+            await commitUnit.Unit.Idempotency.AddTagAsync(admitted, committedTag, AbortToken);
+            await commitUnit.Unit.Idempotency.CompleteAsync(
+                admitted,
+                Payload("original-pii"),
+                Contract,
+                cancellationToken: AbortToken
+            );
+            await commitUnit.CommitAsync(AbortToken);
+        }
+
+        (
+            await host.Operations.ReplaceResultsByTagAsync(
+                rolledBackTag,
+                Payload("should-not-match"),
+                Contract,
+                cancellationToken: AbortToken
+            )
+        )
+            .Should()
+            .Be(0, "the rolled-back tag was never committed");
+
+        // Enlisted scrub rolled back leaves original settled response intact.
+        await using (var rollbackScrub = await Fixture.BeginUnitAsync(host, AbortToken))
+        {
+            (
+                await rollbackScrub.Unit.Idempotency.ReplaceResultsByTagAsync(
+                    committedTag,
+                    Payload("erased"),
+                    Contract,
+                    expectedContract: Contract,
+                    cancellationToken: AbortToken
+                )
+            )
+                .Should()
+                .Be(1);
+            await rollbackScrub.RollbackAsync();
+        }
+
+        Text((await host.Operations.GetResultAsync(key, AbortToken))!.Payload)
+            .Should()
+            .Be("original-pii", "rolling back the erasure unit preserves the original settled result");
+
+        // Enlisted scrub committed persists the replacement.
+        await using (var commitScrub = await Fixture.BeginUnitAsync(host, AbortToken))
+        {
+            (
+                await commitScrub.Unit.Idempotency.ReplaceResultsByTagAsync(
+                    committedTag,
+                    Payload("erased"),
+                    Contract,
+                    expectedContract: Contract,
+                    cancellationToken: AbortToken
+                )
+            )
+                .Should()
+                .Be(1);
+            await commitScrub.CommitAsync(AbortToken);
+        }
+
+        Text((await host.Operations.GetResultAsync(key, AbortToken))!.Payload).Should().Be("erased");
+
+        // Enlisted ReplaceResultAsync by key also obeys commit/rollback.
+        await using (var rollbackKeyScrub = await Fixture.BeginUnitAsync(host, AbortToken))
+        {
+            (
+                await rollbackKeyScrub.Unit.Idempotency.ReplaceResultAsync(
+                    key,
+                    Payload("re-erased"),
+                    Contract,
+                    cancellationToken: AbortToken
+                )
+            )
+                .Should()
+                .BeTrue();
+            await rollbackKeyScrub.RollbackAsync();
+        }
+
+        Text((await host.Operations.GetResultAsync(key, AbortToken))!.Payload).Should().Be("erased");
+
+        await using (var commitKeyScrub = await Fixture.BeginUnitAsync(host, AbortToken))
+        {
+            (
+                await commitKeyScrub.Unit.Idempotency.ReplaceResultAsync(
+                    key,
+                    Payload("re-erased"),
+                    Contract,
+                    cancellationToken: AbortToken
+                )
+            )
+                .Should()
+                .BeTrue();
+            await commitKeyScrub.CommitAsync(AbortToken);
+        }
+
+        Text((await host.Operations.GetResultAsync(key, AbortToken))!.Payload).Should().Be("re-erased");
     }
 
     #endregion

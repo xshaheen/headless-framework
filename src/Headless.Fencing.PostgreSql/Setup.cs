@@ -23,19 +23,33 @@ public static class SetupFencingPostgreSql
     extension(HeadlessFencingSetupBuilder setup)
     {
         /// <summary>
-        /// Configures PostgreSQL storage with the connection registered by <c>AddPostgreSqlSql</c>, so one
-        /// connection string serves every feature that shares the database.
+        /// Configures PostgreSQL storage by binding <see cref="PostgreSqlFencingOptions"/> from the canonical
+        /// <see cref="PostgreSqlFencingOptions.SectionPath"/> (<c>Headless:Fencing:PostgreSql</c>) section when
+        /// present, and falling back to the connection registered by <c>AddPostgreSqlSql</c> when no connection string
+        /// is configured there.
         /// </summary>
         /// <returns>The setup builder for chaining.</returns>
         /// <remarks>
-        /// Options resolution throws <see cref="InvalidOperationException"/> when <c>AddPostgreSqlSql</c> was not
-        /// called or registered another provider's connection.
+        /// Options resolution throws <see cref="InvalidOperationException"/> when no configuration section is present
+        /// and <c>AddPostgreSqlSql</c> was not called or registered another provider's connection.
         /// </remarks>
         public HeadlessFencingSetupBuilder UsePostgreSql()
         {
-            return setup.UsePostgreSql(
-                (options, services) => options.ConnectionString = services.GetPostgreSqlConnectionString()
+            setup.RegisterExtension(
+                new Extension(
+                    _Provider,
+                    static (options, services) =>
+                        services.BindSectionOrSharedPostgreSqlConnection(
+                            options,
+                            PostgreSqlFencingOptions.SectionPath,
+                            static o => !string.IsNullOrWhiteSpace(o.ConnectionString),
+                            static (o, connectionString) => o.ConnectionString = connectionString
+                        ),
+                    PostgreSqlFencingOptions.SectionPath
+                )
             );
+
+            return setup;
         }
 
         /// <summary>Stores leases in PostgreSQL, in the database named by <paramref name="connectionString" />.</summary>

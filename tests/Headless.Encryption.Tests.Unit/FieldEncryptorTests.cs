@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Security.Cryptography;
 using System.Text;
 using Headless.Encryption;
 using Headless.MultiTenancy;
@@ -26,6 +27,27 @@ public sealed class FieldEncryptorTests : TestBase
         decrypted.GetString().Should().Be(_NationalId);
         decrypted.KeyIsCurrent.Should().BeTrue();
         encrypted.Length.Should().Be(Encoding.UTF8.GetByteCount(_NationalId) + EncryptedValue.Overhead);
+    }
+
+    [Fact]
+    public async Task should_refuse_an_older_data_key_renumbered_to_become_the_active_one()
+    {
+        // given: the scope rotated, so its first data key is no longer the one new values use
+        using (var writer = new EncryptionTestHost(_store))
+        {
+            await writer.Encryptor.EncryptAsync(_NationalId, FieldContext.Host(_Purpose), AbortToken);
+            await writer.Manager.RotateAsync(FieldContext.HostScope, DataKeyKind.Data, AbortToken);
+        }
+
+        var retired = _store.Snapshot().Single(k => k.Kind == DataKeyKind.Data && k.Version == 1);
+
+        // when: someone with write access to the key table makes the retired key the newest version again
+        _store.RenumberVersion(retired.KeyId, 3);
+        using var host = new EncryptionTestHost(_store);
+        var act = () => host.Encryptor.EncryptAsync(_NationalId, FieldContext.Host(_Purpose), AbortToken).AsTask();
+
+        // then: the host refuses the key instead of encrypting new values with it
+        await act.Should().ThrowAsync<CryptographicException>();
     }
 
     [Fact]
@@ -306,6 +328,100 @@ public sealed class FieldEncryptorTests : TestBase
     }
 
     [Fact]
+    public async Task should_report_shredded_scope_state_across_hosts_and_clear_it_when_reopened()
+    {
+        using var hostA = new EncryptionTestHost(_store, options: o => o.KeyCacheDuration = TimeSpan.FromMinutes(5));
+        using var hostB = new EncryptionTestHost(_store, options: o => o.KeyCacheDuration = TimeSpan.FromMinutes(5));
+
+        (await hostA.Manager.IsScopeShreddedAsync("charity-unknown", AbortToken)).Should().BeFalse();
+        (await hostA.Manager.IsScopeShreddedAsync(FieldContext.HostScope, AbortToken)).Should().BeFalse();
+
+        await hostA.Manager.EnsureAsync("charity-a", AbortToken);
+        await hostA.Manager.EnsureAsync("CHARITY-A", AbortToken);
+        (await hostA.Manager.IsScopeShreddedAsync("charity-a", AbortToken)).Should().BeFalse();
+
+        // Shredding is visible immediately on another host without advancing the clock.
+        await hostA.Manager.ShredAsync("charity-a", AbortToken);
+        await hostA.Manager.ShredAsync("charity-never-created", AbortToken);
+        await hostA.Manager.ShredAsync(FieldContext.HostScope, AbortToken);
+
+        (await hostB.Manager.IsScopeShreddedAsync("charity-a", AbortToken)).Should().BeTrue();
+        (await hostB.Manager.IsScopeShreddedAsync("CHARITY-A", AbortToken)).Should().BeFalse();
+        (await hostB.Manager.IsScopeShreddedAsync("charity-never-created", AbortToken)).Should().BeTrue();
+        (await hostB.Manager.IsScopeShreddedAsync(FieldContext.HostScope, AbortToken)).Should().BeTrue();
+        (await hostB.Manager.ListShreddedScopesAsync(AbortToken))
+            .Should()
+            .BeEquivalentTo([FieldContext.HostScope, "charity-a", "charity-never-created"]);
+
+        // Reopening clears the shredded marker in both queries.
+        await hostA.Manager.EnsureAsync("charity-a", AbortToken);
+        (await hostB.Manager.IsScopeShreddedAsync("charity-a", AbortToken)).Should().BeFalse();
+        (await hostB.Manager.ListShreddedScopesAsync(AbortToken))
+            .Should()
+            .BeEquivalentTo([FieldContext.HostScope, "charity-never-created"]);
+    }
+
+    [Theory]
+    [InlineData(" padded")]
+    [InlineData("padded ")]
+    [InlineData("nul\0char")]
+    public async Task should_refuse_invalid_scope_when_checking_shredded_state(string scope)
+    {
+        using var host = new EncryptionTestHost(_store);
+
+        var act = () => host.Manager.IsScopeShreddedAsync(scope, AbortToken);
+
+        await act.Should().ThrowAsync<ArgumentException>().WithParameterName(nameof(scope));
+    }
+
+    [Fact]
+    public async Task should_refuse_null_lone_surrogate_or_overlong_scope_when_checking_shredded_state()
+    {
+        using var host = new EncryptionTestHost(_store);
+        var tooLong = new string('t', DataKeyFieldLimits.ScopeMaxLength + 1);
+
+        var nullAct = () => host.Manager.IsScopeShreddedAsync(null!, AbortToken);
+        var surrogateAct = () => host.Manager.IsScopeShreddedAsync("a\uD800", AbortToken);
+        var longAct = () => host.Manager.IsScopeShreddedAsync(tooLong, AbortToken);
+
+        await nullAct.Should().ThrowAsync<ArgumentNullException>().WithParameterName("scope");
+        await surrogateAct.Should().ThrowAsync<ArgumentException>().WithParameterName("scope");
+        await longAct.Should().ThrowAsync<ArgumentException>().WithParameterName("scope");
+    }
+
+    [Fact]
+    public async Task should_refuse_invalid_scope_on_store_is_scope_shredded_query()
+    {
+        var tooLong = new string('t', DataKeyFieldLimits.ScopeMaxLength + 1);
+
+        await FluentActions
+            .Awaiting(() => _store.IsScopeShreddedAsync(null!, AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentNullException>()
+            .WithParameterName("scope");
+        await FluentActions
+            .Awaiting(() => _store.IsScopeShreddedAsync("tenant ", AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("scope");
+        await FluentActions
+            .Awaiting(() => _store.IsScopeShreddedAsync("nul\0char", AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("scope");
+        await FluentActions
+            .Awaiting(() => _store.IsScopeShreddedAsync("a\uD800", AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("scope");
+        await FluentActions
+            .Awaiting(() => _store.IsScopeShreddedAsync(tooLong, AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("scope");
+    }
+
+    [Fact]
     public async Task should_stop_decrypting_on_another_host_once_its_cached_key_expires_after_a_shred()
     {
         using var hostA = new EncryptionTestHost(_store, options: o => o.KeyCacheDuration = TimeSpan.FromMinutes(5));
@@ -317,9 +433,7 @@ public sealed class FieldEncryptorTests : TestBase
         await hostA.Manager.ShredAsync("charity-ttl", AbortToken);
 
         // Host B still holds the unwrapped key until its cache entry expires.
-        (await hostB.Encryptor.DecryptStringAsync(encrypted, context, AbortToken))
-            .Should()
-            .Be(_NationalId);
+        (await hostB.Encryptor.DecryptStringAsync(encrypted, context, AbortToken)).Should().Be(_NationalId);
 
         hostB.Clock.Advance(TimeSpan.FromMinutes(5));
 
@@ -376,14 +490,11 @@ public sealed class FieldEncryptorTests : TestBase
 
         _store.Snapshot().Should().OnlyContain(k => k.WrappedKey.KekId == EncryptionTestHost.KeyTwo);
 
-        using var after = new EncryptionTestHost(
-            _store,
-            keys: o =>
-            {
-                o.Keys[EncryptionTestHost.KeyTwo] = EncryptionTestHost.KeyTwoValue;
-                o.ActiveKeyId = EncryptionTestHost.KeyTwo;
-            }
-        );
+        using var after = new EncryptionTestHost(_store, keys: o =>
+        {
+            o.Keys[EncryptionTestHost.KeyTwo] = EncryptionTestHost.KeyTwoValue;
+            o.ActiveKeyId = EncryptionTestHost.KeyTwo;
+        });
         (await after.Encryptor.DecryptStringAsync(encrypted, context, AbortToken)).Should().Be(_NationalId);
     }
 

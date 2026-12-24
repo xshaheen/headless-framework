@@ -77,6 +77,70 @@ internal static class JobsKeyLock
         return _AcquireAsync(context, identities, DefaultLockTimeout, cancellationToken);
     }
 
+    /// <summary>
+    /// Acquires transaction-owned advisory locks for workflow signal keys in stable ordinal order. Always call before
+    /// acquiring any row locks so concurrent enqueues and signal deliveries cannot deadlock.
+    /// </summary>
+    internal static async Task AcquireSignalKeysAsync(
+        DbContext context,
+        IEnumerable<(string ScopeKey, string SignalName, string Occurrence)> keys,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            context.Database.ProviderName
+            is not ("Npgsql.EntityFrameworkCore.PostgreSQL" or "Microsoft.EntityFrameworkCore.SqlServer")
+        )
+        {
+            return;
+        }
+
+        var ordered = keys.Distinct()
+            .OrderBy(static k => k.ScopeKey, StringComparer.Ordinal)
+            .ThenBy(static k => k.SignalName, StringComparer.Ordinal)
+            .ThenBy(static k => k.Occurrence, StringComparer.Ordinal)
+            .Select(static k =>
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"jobs:sig:{k.ScopeKey.Length}:{k.ScopeKey}{k.SignalName.Length}:{k.SignalName}{k.Occurrence.Length}:{k.Occurrence}"
+                )
+            )
+            .ToArray();
+
+        if (ordered.Length != 0)
+        {
+            await _AcquireAsync(context, ordered, DefaultLockTimeout, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Acquires a per-<c>(ScopeKey, SignalName)</c> Level-0a transaction advisory lock to serialize unmatched
+    /// early-reply quota counting and insertion. Always acquire BEFORE the Level-0b single-key <c>jobs:sig</c> lock
+    /// and before any row lock so multi-send units of work and multi-key enqueues (<c>jobs:sig</c> only) cannot form
+    /// a lock cycle.
+    /// </summary>
+    internal static async Task AcquireSignalQuotaLockAsync(
+        DbContext context,
+        string scopeKey,
+        string signalName,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            context.Database.ProviderName
+            is not ("Npgsql.EntityFrameworkCore.PostgreSQL" or "Microsoft.EntityFrameworkCore.SqlServer")
+        )
+        {
+            return;
+        }
+
+        var identity = string.Create(
+            CultureInfo.InvariantCulture,
+            $"jobs:sigcap:{scopeKey.Length}:{scopeKey}{signalName.Length}:{signalName}"
+        );
+        await _AcquireAsync(context, [identity], DefaultLockTimeout, cancellationToken).ConfigureAwait(false);
+    }
+
     internal static Task AcquireRunsAsync(
         DbContext context,
         IEnumerable<Guid> runIds,
@@ -115,8 +179,7 @@ internal static class JobsKeyLock
     {
         var digests = identities.Select(identity => SHA256.HashData(Encoding.UTF8.GetBytes(identity))).ToArray();
         await using var command = context.Database.GetDbConnection().CreateCommand();
-        command.Transaction =
-            context.Database.CurrentTransaction?.GetDbTransaction()
+        command.Transaction = context.Database.CurrentTransaction?.GetDbTransaction()
             ?? throw new InvalidOperationException("A transaction is required for a keyed Jobs write.");
         // The server bounds the whole batch; transport cancellation must not win an ordinary contention timeout.
         command.CommandTimeout = (int)Math.Ceiling(lockTimeout.TotalSeconds * 2);
@@ -151,7 +214,7 @@ internal static class JobsKeyLock
                         SELECT pg_sleep(CASE WHEN attempts.acquired THEN 0 ELSE 0.05 END)
                     ) AS pause
                     WHERE next.position <= cardinality(@keys)
-                      AND clock_timestamp() < statement_timestamp() + make_interval(secs => @timeout / 1000.0)
+                      AND pg_catalog.clock_timestamp() < pg_catalog.statement_timestamp() + make_interval(secs => @timeout / 1000.0)
                 )
                 SELECT COALESCE(max(position) FILTER (WHERE acquired), 0) FROM attempts;
                 """;
@@ -165,7 +228,9 @@ internal static class JobsKeyLock
             )
         )
         {
-            // One JSON parameter avoids SQL Server's parameter limit for large bulk writes.
+            // One JSON parameter avoids SQL Server's parameter limit for large bulk writes. A lock-timeout result (-1)
+            // retries the same lock until the server clock spends the budget, because the engine's wait timer can
+            // fire hundreds of milliseconds early (observed on Azure SQL Edge), which would end the wait short.
             command.CommandText = """
                 DECLARE @started datetime2 = SYSUTCDATETIME(), @position int = 0,
                     @resource nvarchar(255), @result int, @remaining int, @count int;
@@ -179,16 +244,13 @@ internal static class JobsKeyLock
                     SELECT @resource = resource FROM @locks WHERE position = @position;
                     EXEC @result = sys.sp_getapplock @Resource=@resource, @LockMode='Exclusive',
                         @LockOwner='Transaction', @LockTimeout=@remaining;
-                    IF @result < 0
+                    IF @result >= 0
+                        SET @position += 1;
+                    ELSE IF @result <> -1
                     BEGIN
-                        IF @result <> -1
-                        BEGIN
-                            SELECT @result;
-                            RETURN;
-                        END;
-                        BREAK;
+                        SELECT @result;
+                        RETURN;
                     END;
-                    SET @position += 1;
                 END;
                 SELECT @position;
                 """;

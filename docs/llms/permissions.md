@@ -12,7 +12,7 @@ packages: Permissions.Abstractions, Permissions, Permissions.Storage.EntityFrame
 - `Headless.Permissions.Abstractions`: the contracts for domain and application code. `IPermissionManager`, `IPermissionDefinitionProvider`, the definition model, and `unit.Permissions`.
 - `Headless.Permissions`: the runtime. Grant resolution, the grant cache, the definitions seeder, and the ASP.NET Core authorization integration.
 - One storage provider: `Headless.Permissions.Storage.EntityFramework` (schema through your EF migrations), `Headless.Permissions.Storage.PostgreSql`, or `Headless.Permissions.Storage.SqlServer` (schema through `resources provision`).
-- `Headless.Permissions.Testing`: always-allow doubles for integration tests.
+- `Headless.Permissions.Testing`: always-allow doubles for integration tests, an assertion that every endpoint declares a permission, and `SeedPermissionGrantsAsync`, which seeds a subject's grants in one statement.
 
 Register the prerequisites, the definitions, and the runtime with one storage provider:
 
@@ -29,15 +29,17 @@ builder.Services.AddHeadlessPermissions(setup => setup.UseEntityFramework<AppDbC
 
 Read a grant with `IPermissionManager.GetAsync` or `IsGrantedAsync`. Protect an endpoint with the permission name as the policy name: `[Authorize("Orders.Edit")]`.
 
-**Verify:** `dotnet app.dll check` runs the startup validators and exits 1 with `Host check failed: …` when a prerequisite is missing (`MissingRequiredServiceException`) or the EF model lacks the permission entities. After the deployment runs `seed`, `dotnet app.dll seed verify` prints `Current` for `PermissionDefinitions`.
+**Verify:** `dotnet app.dll check` runs the startup validators and exits 1 with `check failed: …` when a prerequisite is missing (`MissingRequiredServiceException`), the EF model lacks the permission entities, or the static permission definitions contain a duplicate name, unknown `DependsOn` target, or dependency cycle. After the deployment runs `seed`, `dotnet app.dll seed verify` prints `Current` for `PermissionDefinitions`.
 
 ## Agent Rules
 
 - Inject `IPermissionManager` to read or write grants. Do not write your own permission checks.
 - Check one permission with `GetAsync(name, currentUser)` and read `result.IsGranted`, or call `IsGrantedAsync(currentUser, name)` for a `bool`. An undefined or disabled permission returns not granted. It does not throw.
 - Define permissions in an `IPermissionDefinitionProvider` with `context.AddGroup("Orders").AddChild("Orders.Edit")`. The method is `AddChild`. There is no `AddPermission`.
+- Treat `Parent` / `AddChild` as display and structural grouping only, and treat `DependsOn` and `IsSecurityCritical` as advisory metadata for role editors, audits, and tests. `IPermissionManager` evaluates each permission flat and independently: neither `Parent` nor `DependsOn` implies a grant, denies a child, or blocks `SetAsync`.
+- Declare advisory prerequisites with `AddDependency` or `AddDependencies` and mark high-risk permissions with `WithSecurityCritical()` (or `IsSecurityCritical = true`). Static definitions fail host startup and `dotnet app.dll check` if any `DependsOn` name is undefined or forms a cycle; multi-parent DAGs and diamonds are allowed.
 - Register each definition provider with `services.AddPermissionDefinitionProvider<T>()`.
-- Grant with `GrantToUserAsync` or `GrantToRoleAsync`. Deny explicitly with `RevokeFromUserAsync` or `RevokeFromRoleAsync`. Remove every record of a user or role with `DeleteAsync(providerName, providerKey)`.
+- Grant with `GrantToUserAsync` or `GrantToRoleAsync`. Deny explicitly with `RevokeFromUserAsync` or `RevokeFromRoleAsync`. Remove every record of a user or role with `DeleteAsync(providerName, providerKey)`, several subjects in one batch with `DeleteAsync(providerName, providerKeys)`, or every composite key sharing a literal prefix (such as `"{workspaceId}:"`) with `DeleteByProviderKeyPrefixAsync(providerName, providerKeyPrefix)`.
 - Pass `PermissionGrantProviderNames.User` or `PermissionGrantProviderNames.Role` as `providerName`, not a string literal.
 - To make a grant, revoke, or delete atomic with your other writes, call it on the unit you hold: `unit.Permissions.GrantToRoleAsync(...)`. An injected `IPermissionManager` write never joins a unit. It commits before it returns. See [Writing grants inside a unit of work](#writing-grants-inside-a-unit-of-work).
 - An explicit prohibition from any provider denies, whatever the other providers grant. With no record anywhere, the answer is deny.
@@ -46,20 +48,27 @@ Read a grant with `IPermissionManager.GetAsync` or `IsGrantedAsync`. Protect an 
 - A permission says whether this caller may act. A feature flag says whether the capability is on for the tenant. Gate a feature with `[RequiresFeature]` or `.RequireAuthorization(policy => policy.RequireFeatures(...))` ([Gating HTTP endpoints](features.md#gating-http-endpoints)). Put both on an endpoint that needs both. They combine into one policy, and both fail with 403, or 401 for an anonymous caller.
 - A reason passed to `Fail(new AuthorizationFailureReason(...))` reaches the caller in the 403 `detail`. Keep internal detail out of it.
 - `SetAsync` throws `ConflictException` when the permission is undefined or disabled, when its `Providers` excludes `providerName`, or when no grant provider has that name. Catch it for user-facing validation.
+- To clean up after you retire a permission (remove it from your `IPermissionDefinitionProvider`), call `UnsetAsync`, `UnsetForUserAsync`, or `UnsetForRoleAsync` with the old name. Unset accepts a name that is no longer defined and removes its stored grant or prohibition; a name with no grant does nothing. It still throws `ConflictException` for an unregistered provider, or for a permission that is defined but disabled or excludes `providerName`. Do not call `SetAsync` for the old name: it throws.
 - A batch `SetAsync(IReadOnlyCollection<string>, ...)` is all-or-nothing: one invalid name rejects the whole batch.
-- For a role or user edit form that must not overwrite another admin's save, read with `GetVersionedAsync(names, providerName, providerKey)` and save with `SetVersionedAsync(grants, providerName, providerKey, version)`. A stale save throws `ConflictException` with `g:permission_version_mismatch`. See [Editing grants with optimistic concurrency](#editing-grants-with-optimistic-concurrency).
+- For a role or user edit form that must not overwrite another admin's save, read with `GetVersionedAsync(names, providerName, providerKey)` and save with `SetVersionedAsync(grants, providerName, providerKey, version)`. A stale save throws `VersionMismatchException` (a subclass of `ConflictException`) with `g:permission_version_mismatch` (`PermissionErrors.Codes.PermissionVersionMismatch`, namespace `Headless.Permissions.Resources`). Over HTTP, the Headless API exception handler maps it to 412 `g:precondition_failed` when the endpoint accepted an `If-Match` tag, and to 409 `g:permission_version_mismatch` otherwise. See [Editing grants with optimistic concurrency](#editing-grants-with-optimistic-concurrency).
 - Do not call `IDynamicPermissionDefinitionStore.SaveAsync`. The `PermissionDefinitions` seeder saves definitions when the deployment runs `seed`. See [Definition Seeding](#definition-seeding).
 - Write grants only through `IPermissionManager`, `unit.Permissions`, or the EF `IPermissionGrantRepository`. Raw SQL, a direct `DbContext` write, or a direct call to the PostgreSQL or SQL Server repository leaves the grant cache stale for up to `GrantCacheExpiration` (5 hours).
 - Use the hybrid cache ([`UseHybrid`](caching/hybrid.md#headlesscachinghybrid)) in production. Every authorized request reads the grant cache. See [Grant Store and Caching](#grant-store-and-caching).
 - In integration tests that do not test authorization, call `services.AddAlwaysAllowAuthorization()` from `Headless.Permissions.Testing`.
+- To give a test role many real grants, call `db.SeedPermissionGrantsAsync(...)` from `Headless.Permissions.Testing`, not raw SQL against the grants table and not one `PermissionGrantRecord` per permission through `SaveChangesAsync`. Never call it in production code, because it skips the audit log and the tenant write guard.
+- To catch an endpoint that ships without a permission name, call `EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(factory.Services, options => options.RequirePermissionName = true)` in one test. Mark an endpoint that any signed-in user may call with `[ExemptFromPermissions("<reason>")]` beside its `[Authorize]`. See [Asserting every endpoint declares a permission](#asserting-every-endpoint-declares-a-permission).
 
 ## Core Concepts
 
 ### Permission Definitions and Groups
 
-A permission definition has a unique `Name`, an optional `DisplayName`, `IsEnabled` (a disabled permission is never granted), `Providers` (the grant providers that may read or write it; empty allows all), and an `ExtraProperties` bag for your own metadata.
+A permission definition has a unique `Name`, an optional `DisplayName`, `IsEnabled` (a disabled permission is never granted), `Providers` (the grant providers that may read or write it; empty allows all), advisory `DependsOn` prerequisite names, an advisory `IsSecurityCritical` flag (default `false`), and an `ExtraProperties` bag for your own metadata.
 
-Permissions form a tree. A group, created with `context.AddGroup(name, displayName)`, is the top-level container. `group.AddChild("Orders.View")` adds a root permission, and `permission.AddChild("Orders.View.Detail")` nests a child. You cannot construct a group or a definition directly.
+Groups and `AddChild` build a tree for display and structural grouping only. A group, created with `context.AddGroup(name, displayName)`, is the top-level container. `group.AddChild("Orders.View")` adds a root permission, and `permission.AddChild("Orders.View.Detail")` nests a child under `Parent`. You cannot construct a group or a definition directly.
+
+`IPermissionManager` evaluates every permission flat and independently. Nesting under `Parent` and declaring `DependsOn` never implicitly grant, deny, or reject a write in `IsGrantedAsync`, `GetAsync`, or `SetAsync`. A child granted without its parent or dependencies still resolves granted, and an explicitly `Prohibited` child stays prohibited even when its parent or dependencies are granted.
+
+Use `AddDependency`, `AddDependencies`, and `RemoveDependency` to record advisory workflow prerequisites for role editors and template-closure tests, and use `WithSecurityCritical()` (or `IsSecurityCritical = true`) to badge high-risk, PII, secret-bearing, or owner-equivalent permissions. When static definitions are built (at host startup, on `dotnet app.dll check`, or on first store access), `StaticPermissionDefinitionStore` throws `InvalidOperationException` if any `DependsOn` target is undefined or if the `DependsOn` graph contains a cycle (self-cycle or multi-hop). Multi-parent DAGs and diamond shapes are valid.
 
 ```csharp
 public sealed class OrderPermissionProvider : IPermissionDefinitionProvider
@@ -69,23 +78,38 @@ public sealed class OrderPermissionProvider : IPermissionDefinitionProvider
         var group = context.AddGroup("Orders", displayName: "Order Management");
 
         var view = group.AddChild("Orders.View");
-        view.AddChild("Orders.View.Detail"); // nested child
+        view.AddChild("Orders.View.Detail"); // display grouping only
 
-        group.AddChild("Orders.Create");
-        group.AddChild("Orders.Edit");
-        group.AddChild("Orders.Delete");
+        group.AddChild("Orders.Create").AddDependency("Orders.View");
+        group.AddChild("Orders.Edit").AddDependency("Orders.View");
+        group
+            .AddChild("Orders.Delete")
+            .AddDependencies("Orders.View", "Orders.Edit")
+            .WithSecurityCritical();
     }
 }
 ```
 
 ### Grant Providers and Resolution Order
 
-Two built-in grant providers resolve a permission, from lowest to highest priority:
+Two built-in grant providers resolve a permission:
 
 1. **Role** (`PermissionGrantProviderNames.Role`) checks the grants of every role the current user holds, in one store read. A name any role prohibits is prohibited. Otherwise a name any role grants is granted. Role order never decides a conflict. A user with no roles gets `Undefined`.
 2. **User** (`PermissionGrantProviderNames.User`) checks the grants on the user's id. An anonymous principal gets `Undefined`.
 
-The last-registered provider has the highest priority, so User wins over Role. A provider you add with `services.AddPermissionGrantProvider<T>()` goes after both built-ins and outranks them.
+Every registered provider is asked, and order never decides the outcome: a prohibition from any provider denies, and otherwise a grant from any provider grants. A role prohibition therefore denies a user who holds a direct grant. A provider you add with `services.AddPermissionGrantProvider<T>()` joins on the same terms. Order only decides the order of `GrantedPermissionResult.Providers`.
+
+### Custom Grant Providers
+
+Implement `IPermissionGrantProvider` to resolve grants from a source of your own. `IPermissionManager` routes every write, unset, and delete for the provider's name through it.
+
+- **Keep records in the grant store** by deriving from `StorePermissionGrantProvider`. You implement `Name` and the batch `CheckAsync`, and inherit every write and delete.
+- **Keep records elsewhere** by implementing `SetAsync`, `UnsetAsync`, both `DeleteAllAsync` overloads, and `DeleteByProviderKeyPrefixAsync` yourself. Return the names you removed, because `PermissionGrantChangedMessage` lists them.
+- **Delete a batch as one operation** in `DeleteAllAsync(providerKeys)` and `DeleteByProviderKeyPrefixAsync`. When the call throws, no `PermissionGrantChangedMessage` is sent, so a key you already deleted stays unannounced.
+- To support `unit.Permissions`, also implement `IEnlistablePermissionGrantProvider`. `StorePermissionGrantProvider` already does. Without it, a write or delete through the unit throws `NotSupportedException` naming the interface.
+- After you stop registering a provider, `DeleteAsync` with its name still removes the records it left in the grant store. `UnsetAsync` throws `ConflictException` for that name.
+
+**Verify:** in a test, write a grant through your provider, call `IPermissionManager.DeleteAsync(providerName, providerKey)`, and assert that your source no longer holds it.
 
 ### Grant States
 
@@ -101,11 +125,13 @@ Each provider returns one state per permission:
 
 The grant store caches each grant status in the registered `ICache`, keyed by the current tenant id. A check for tenant A never returns a cached result for tenant B.
 
-- **Writes update the cache.** `IPermissionManager.SetAsync` writes the new status into the cache, and `DeleteAsync` marks the deleted names undefined. A `unit.Permissions` write updates the cache only after its unit commits, under the tenant that made the write. A rolled-back unit leaves the cache as it was. A cache fault after a commit is logged, not thrown.
+- **Writes update the cache.** `IPermissionManager.SetAsync` writes the new status into the cache, and `DeleteAsync` marks the deleted names undefined. A `unit.Permissions` write updates the cache only after its unit commits, under the tenant that made the write. A rolled-back unit leaves the cache as it was.
+- **A failed cache update drops the entry.** When a write through the store, `unit.Permissions`, or the EF `IPermissionGrantRepository` cannot update the cache after its commit, the written entries are removed, under the tenant that made the write, so the next check loads the committed status from storage. It logs the fault as warning `FailedToInvalidateGrantCacheAfterCommit` and never throws, because the write is durable. When the removal fails too, it logs error `FailedToRemoveGrantCacheAfterFailedSync`, and the old status stays cached until `GrantCacheExpiration`.
+- **Concurrent writers.** When a concurrent writer inserts or deletes one of the batch's rows during a grant or revoke, or the write loses a deadlock, the store reads again and retries, up to three attempts. The last writer wins. A `unit.Permissions` write makes one attempt, because a failed statement can end the unit's transaction.
 - **Retrying a single write.** Granting or revoking one permission refreshes the cached status even when the database already holds the requested decision.
 - **Races resolve to the last commit.** A check that read the rows before a concurrent write never overwrites the newer status. Two writes to one grant leave the last committed status cached. Each write costs one extra repository read to guarantee this.
 - **Bypassing writes go stale.** A direct EF `IPermissionGrantRepository` write updates the cache too. Raw SQL, a direct `DbContext` write, or a direct PostgreSQL or SQL Server repository call does not, and the old status stays cached for `PermissionManagementOptions.GrantCacheExpiration` (default 5 hours).
-- **Force a reload.** A long-lived consumer that must see such a write sooner, such as a streaming connection that checks a credential per event, calls `IPermissionGrantStore.RefreshAsync(providerName, providerKey)`. It reloads every grant of that user or role and replaces the cached statuses.
+- **Force a reload.** A long-lived consumer that must see such a write sooner, such as a streaming connection that checks a credential per event, calls `IPermissionGrantStore.RefreshAsync(providerName, providerKey)`. It reloads every grant of that user or role and replaces the cached statuses. When the reload fails or is cancelled, it removes those cached statuses and then throws the fault, so the next check loads from storage. When the removal fails too, it logs error `FailedToRemoveGrantCacheAfterFailedSync`.
 - **Batched reads.** `IPermissionGrantStore.IsGrantedAsync(names, providerName, providerKeys)` returns every key's statuses for every name in one cache round trip and at most one repository read, so a check across N roles costs one call.
 
 **Use the hybrid cache in production.** With `UseHybrid`, an in-process tier serves a warm check with no network trip. With a distributed-only cache (`UseRedis`), every read is a round trip on the request path, and nothing memoizes a result within a request. One tenant-scoped request that resolves its tenant through the catalog, checks a permission and a feature, and reads one setting waits on about five sequential round trips before the handler's own I/O: two for the tenant catalog, one for the permission check (the user and role reads run together), one for the feature check, and one for the setting. A second check of the same name in the same request repeats its trip.
@@ -114,7 +140,7 @@ The grant store caches each grant status in the registered `ICache`, keyed by th
 
 `IPermissionManager` publishes `PermissionGrantChangedMessage` over `IBus` after each successful `SetAsync` or `DeleteAsync`. Consume it to refresh a grant decision you copied into state of your own, instead of polling. The grant cache does not need it: store writes already update the cache.
 
-Consume it with an [every-instance consumer](messaging/consumers.md#every-instance-bus-delivery), so every process receives every announcement. Delivery is at most once, so also reload when the subscription is established. `AddHeadlessPermissions` declares the message as `headless.permissions.grant-changed`, contract version `1` (`PermissionGrantChangedMessage.MessageName`), so you declare no `Message<T>` for it. Naming conventions (`UseConventions`) do not rename it. Only `MessagingOptions.MessageNamePrefix` applies.
+Consume it with an [every-instance consumer](messaging/consumers.md#every-instance-bus-delivery), so every process receives every announcement. Delivery is at most once, so also reload when the subscription is established. `AddHeadlessPermissions` declares the message as `headless.permissions.grant-changed` on `MessageLanes.Bus`, contract version `1` (`PermissionGrantChangedMessage.MessageName`), so you declare no `Message<T>` for it. Naming conventions (`UseConventions`) do not rename it. Only `MessagingOptions.MessageNamePrefix` applies.
 
 ```csharp
 [BusConsumer("app.reload-role-permissions", EveryInstance = true)]
@@ -151,14 +177,14 @@ public sealed class ReloadRolePermissions(MyPolicyCache cache) : IConsume<Permis
 - **Names, not values.** The message carries `PermissionNames`, `ProviderName`, and `ProviderKey`, never grant values. Re-read the grant on receipt. A re-read is idempotent and does not depend on delivery order.
 - **Do not filter on `OriginHostName`.** It names the writing host for logs. The writing process holds copies too, so it re-reads like every other instance.
 - **After the commit.** An `IPermissionManager` write commits before the message goes out, even inside your own `RunAsync(db, …)`, so a re-read loads the new grant. A `unit.Permissions` write publishes after its unit commits. A rolled-back unit publishes nothing. A crash between the commit and the publish loses the announcement.
-- **Messaging is optional.** A host without `AddHeadlessMessaging` publishes nothing. A failed publish is logged and never fails the write. A consumer that must converge without a bus still needs a periodic refresh.
+- **Messaging is optional.** Without a Bus, writes still work. With a Queue-only default such as Kafka, the host skips `PermissionGrantChangedMessage` and `DynamicPermissionDefinitionsChanged`. It publishes nothing for these changes and creates no queue, even with a named Bus. Explicit Bus-only declarations and Bus consumers on the default transport still require Bus support. The grant manager logs a failed publish and leaves the grant committed. Refresh periodically to recover from missed changes.
 - **No ordering with cache invalidation.** With a hybrid cache, a peer can receive `PermissionGrantChangedMessage` before its own `CacheInvalidationMessage` and re-read the old grant from its local tier. When the first re-read shows no change, re-read again a few seconds later, and keep the periodic refresh short. A copied grant decision is only as current as its last re-read.
 
 **Verify:** in a test, grant a permission through `IPermissionManager` and assert that the consumer reloaded.
 
 ### Editing grants with optimistic concurrency
 
-An edit form reads what a group of permissions holds for one role or user, lets an admin change it, and saves it back. `GetVersionedAsync` returns each permission's state for that target and the group's version. `SetVersionedAsync` saves only while the group still has that version. Otherwise it throws `ConflictException` with the error code `g:permission_version_mismatch` and writes nothing. Over HTTP, the version is the `ETag`, and the save takes it in `If-Match`. The Headless API exception handler maps the `ConflictException` to 409.
+An edit form reads what a group of permissions holds for one role or user, lets an admin change it, and saves it back. `GetVersionedAsync` returns each permission's state for that target and the group's version. `SetVersionedAsync` saves only while the group still has that version. Otherwise it throws `VersionMismatchException` (a subclass of `ConflictException`) with the error code `g:permission_version_mismatch` and writes nothing. Over HTTP, the version is the `ETag`, and the save takes it in `If-Match` through `.RequireIfMatch()` (or `[RequireIfMatch]` on MVC). When the endpoint's `If-Match` check accepted the tag, the Headless API exception handler answers a stale save with 412 `g:precondition_failed`; without an accepted `If-Match` tag (for example when the version travels in the request body), it answers 409 with `g:permission_version_mismatch`.
 
 Each state is a `bool?`: `true` grants, `false` explicitly prohibits, and `null` means the target holds no record. Saving `null` clears the target's record for that permission.
 
@@ -168,46 +194,42 @@ string[] orders = ["Orders.View", "Orders.Edit", "Orders.Refund"];
 app.MapGet("/roles/{role}/permissions/orders", async (string role, IPermissionManager permissions, HttpResponse response, CancellationToken ct) =>
 {
     var group = await permissions.GetVersionedAsync(orders, PermissionGrantProviderNames.Role, role, ct);
-    response.Headers.ETag = $"\"{group.Version}\"";
+    response.Headers.ETag = EntityTag.CreateStrong(group.Version).HeaderValue;
 
     return Results.Ok(group.Grants);
 });
 
-app.MapPut("/roles/{role}/permissions/orders", async (string role, Dictionary<string, bool?> body, HttpRequest request, HttpResponse response, IPermissionManager permissions, CancellationToken ct) =>
+app.MapPut("/roles/{role}/permissions/orders", async (string role, Dictionary<string, bool?> body, IIfMatchContext ifMatch, HttpResponse response, IPermissionManager permissions, CancellationToken ct) =>
 {
-    var version = request.Headers.IfMatch.ToString().Trim('"');
-
-    if (version.Length == 0)
-    {
-        return Results.StatusCode(StatusCodes.Status428PreconditionRequired);
-    }
+    var version = ifMatch.GetRequiredEntityTag().OpaqueValue;
 
     // Every name of the group, so an omitted name clears its record instead of failing the version check.
     var grants = orders.ToDictionary(name => name, name => body.GetValueOrDefault(name), StringComparer.Ordinal);
     var savedVersion = await permissions.SetVersionedAsync(grants, PermissionGrantProviderNames.Role, role, version, ct);
-    response.Headers.ETag = $"\"{savedVersion}\"";
+    response.Headers.ETag = EntityTag.CreateStrong(savedVersion).HeaderValue;
 
     return Results.NoContent();
-});
+})
+.RequireIfMatch();
 ```
 
-**Verify:** in a test, call `GetVersionedAsync`, change one of the permissions with `GrantToRoleAsync` or `RevokeFromRoleAsync`, then call `SetVersionedAsync` with the version you read. It throws `ConflictException` whose `Errors[0].Code` is `g:permission_version_mismatch`, and `GetVersionedAsync` returns the other write's state.
+**Verify:** in a test, call `GetVersionedAsync`, change one of the permissions with `GrantToRoleAsync` or `RevokeFromRoleAsync`, then call `SetVersionedAsync` with the version you read. It throws `VersionMismatchException` (assignable to `ConflictException`) whose `Errors[0].Code` is `g:permission_version_mismatch`, and `GetVersionedAsync` returns the other write's state. Over HTTP, a stale save on a `.RequireIfMatch()` endpoint answers 412 `g:precondition_failed`; on an endpoint without `RequireIfMatch`, it answers 409 `g:permission_version_mismatch`.
 
 - **The group.** The version covers the names you pass, for one target (`providerName` and `providerKey`) in the current tenant. Two forms over different names do not block each other. A version read in one tenant never authorizes a save in another.
 - **Same names on save.** Save exactly the names you read. Another name set has another version, so a save with fewer or more names throws `g:permission_version_mismatch`.
 - **Stored representation.** The version covers the current local rows, not write history. An unchanged save writes nothing and returns the same token. An absent → grant → cleared sequence can reuse its original token.
 - **The target's own records.** The states are what the role or user itself holds, not a user's effective result across roles.
 - **Read from storage.** `GetVersionedAsync` reads the records from the database, not the grant cache.
-- **Atomicity.** The check and the write run in one serializable transaction. Of two saves that change the same group from one version, at most one succeeds. A serialization, deadlock, or unique-violation failure, including one reported at commit, triggers a fresh storage read. A changed version produces a version conflict. An unchanged version permits another attempt, up to three attempts. When the third attempt also conflicts, the save throws the same version-mismatch `ConflictException`, so the client re-reads and retries instead of receiving a 500. A lost commit reply never triggers replay. If storage confirms the intended representation, the save returns its version. Otherwise, the original failure propagates.
+- **Atomicity.** The check and the write run in one serializable transaction. Of two saves that change the same group from one version, at most one succeeds. A serialization, deadlock, or unique-violation failure, including one reported at commit, triggers a fresh storage read. A changed version produces a version conflict. An unchanged version permits another attempt, up to three attempts. When the third attempt also conflicts, the save throws the same `VersionMismatchException`, so the client re-reads and retries instead of receiving a 500. A lost commit reply never triggers replay. If storage confirms the intended representation, the save returns its version. Otherwise, the original failure propagates.
 - **No schema change.** A grant record is never updated in place: a grant that becomes a prohibition is deleted and inserted again. The version hashes the record ids, so it needs no extra column.
-- **Returned version.** `SetVersionedAsync` returns the resulting token computed inside its transaction. Return that token as the PUT response's ETag, rather than issuing a later GET that could observe another writer. A cache-maintenance failure after a confirmed commit is logged and does not reject the save. Stale cache entries expire normally.
+- **Returned version.** `SetVersionedAsync` returns the resulting token computed inside its transaction. Return that token as the PUT response's ETag, rather than issuing a later GET that could observe another writer. A cache-maintenance failure after a confirmed commit does not reject the save. The store removes the affected entries and logs the fault, as [Grant Store and Caching](#grant-store-and-caching) describes.
 - **After the commit.** Every write, versioned or not, refreshes the grant cache and announces the change to other hosts even when the caller's cancellation token fires after the commit. A client that disconnects mid-save therefore cannot leave hosts granting a revoked permission.
 - **Not in a unit of work.** `unit.Permissions` has no versioned write, because the save owns its serializable transaction, its retries, and its commit. Do not wrap `SetVersionedAsync` in your own transaction or `TransactionScope`: it would not join it, and a rollback of yours would not undo it.
 - **Supported stores.** The EF Core, PostgreSQL, and SQL Server storage support it. A custom `IPermissionGrantProvider` must implement `GetVersionedAsync` and `SetVersionedAsync`, and a custom `IPermissionGrantRepository` must implement `SaveIfVersionAsync` and compute the version with `PermissionGrantVersion.Compute`. Their defaults throw `NotSupportedException`.
 
 ### Writing grants inside a unit of work
 
-`unit.Permissions` (namespace `Headless.UnitOfWork`) writes grants inside the unit you hold. It offers `SetAsync` (single or batch), `DeleteAsync(providerName, providerKey)`, `GrantToUserAsync`, `RevokeFromUserAsync`, `GrantToRoleAsync`, and `RevokeFromRoleAsync`. Each call runs on the unit's connection and transaction, so the grant commits or rolls back with your other writes:
+`unit.Permissions` (namespace `Headless.UnitOfWork`) writes grants inside the unit you hold. It offers `SetAsync` (single or batch), `UnsetAsync` (single or batch — removes only the named local grant or prohibition records without touching other permissions on that target), `DeleteAsync(providerName, providerKey)`, `DeleteAsync(providerName, providerKeys)`, `DeleteByProviderKeyPrefixAsync(providerName, providerKeyPrefix)`, `GrantToUserAsync`, `RevokeFromUserAsync`, `UnsetForUserAsync`, `GrantToRoleAsync`, `RevokeFromRoleAsync`, and `UnsetForRoleAsync`. Each call runs on the unit's connection and transaction, so the grant commits or rolls back with your other writes:
 
 ```csharp
 await factory.RunAsync(db, async (unit, ct) =>
@@ -220,21 +242,21 @@ await factory.RunAsync(db, async (unit, ct) =>
 
 - **Which unit joins.** A unit with a live relational transaction on the database the storage uses: an EF unit (`BeginAsync(db)`, `RunAsync(db, …)`) or a raw-ADO unit (`BeginAsync(connection)`), on any of the three stores. A unit on another database, a unit with no resource, or a completed unit throws `InvalidOperationException` before any write, and the unit stays usable. `unit.Permissions` also throws `InvalidOperationException` when `AddHeadlessPermissions` was not called.
 - **After commit.** The cache entries and `PermissionGrantChangedMessage` follow the commit, under the tenant that made the write. A rolled-back unit does neither.
-- **Validation is unchanged.** Definition, provider, and key checks throw `ConflictException` or `ArgumentException` before the unit is touched, as `IPermissionManager.SetAsync` does.
+- **Validation is unchanged.** Definition, provider, and key checks throw `ConflictException` or `ArgumentException` before the unit is touched, as `IPermissionManager.SetAsync` does. Like `IPermissionManager.UnsetAsync`, an unset accepts a permission name that is no longer defined.
 - **Replay.** Inside an owned `RunAsync` block the writes replay with the block. Inside a domain-event handler running in the `HeadlessDbContext` save pipeline, the first write calls `IUnitOfWork.PreventRetry()`, because that replay cannot restore rows written outside the change tracker.
 - **EF with a retrying execution strategy.** A context with `EnableRetryOnFailure` joins only from inside `RunAsync(db, …)`. From a raw-ADO unit it throws `InvalidOperationException` naming `RunAsync(db, …)`.
-- **Custom extensions.** A custom `IPermissionGrantProvider` or `IPermissionGrantRepository` joins a unit only by implementing its `*EnlistedAsync` members. The defaults throw `NotSupportedException`. Replacing `IPermissionManager` does not disable `unit.Permissions`, which is registered separately.
+- **Custom extensions.** An enlisted unset or delete goes through the provider registered under the name, as an enlisted grant does. A custom `IPermissionGrantProvider` joins a unit by also implementing `IEnlistablePermissionGrantProvider`, and a custom `IPermissionGrantRepository` by implementing its `*EnlistedAsync` members. Otherwise the write throws `NotSupportedException`. Replacing `IPermissionManager` does not disable `unit.Permissions`, which is registered separately.
 
 **Verify:** in a test, throw inside the `RunAsync` block after the grant and assert that `IsGrantedAsync` still returns `false`.
 
 ### Static vs. Dynamic Definition Store
 
-The static store builds the catalog once, on first use, from every registered `IPermissionDefinitionProvider`.
+The static store builds and validates the catalog once from every registered `IPermissionDefinitionProvider`. A zero-I/O startup validator runs it during host startup and `dotnet app.dll check`, failing fast on duplicate names, unknown `DependsOn` targets, or dependency cycles.
 
 The dynamic store reads definitions from the database. It is off by default (`IsDynamicPermissionStoreEnabled = false`). Turn it on only when definitions must change at runtime without a redeploy. It caches definitions in process for `DynamicDefinitionsMemoryCacheExpiration` (default 30 seconds), then checks a distributed stamp that other instances bump.
 
 - With the dynamic store on, the `PermissionDefinitions` [warm-up](utilities.md#warm-up) loads it after the host starts. The `warmup` readiness check reports `Unhealthy` until that load succeeds, and a failed load retries in the background. With it off, the warm-up does nothing.
-- A save that adds or updates definitions publishes `DynamicPermissionDefinitionsChanged` over `IBus`, listing the names. Its wire name is `headless.permissions.definitions-changed`, contract version `1` (`DynamicPermissionDefinitionsChanged.MessageName`). Without messaging, other instances still refresh through the stamp on their next read.
+- A save that adds or updates definitions publishes `DynamicPermissionDefinitionsChanged` over `IBus`, listing the names. Its wire name is `headless.permissions.definitions-changed`, contract version `1` (`DynamicPermissionDefinitionsChanged.MessageName`). Without messaging or when the default transport has no Bus, the announcement is skipped and other instances still refresh through the stamp on their next read.
 - `IPermissionDefinitionManager` merges both stores. A static definition wins over a dynamic one with the same name.
 
 ### Definition Seeding
@@ -243,6 +265,7 @@ The dynamic store reads definitions from the database. It is off by default (`Is
 
 - **Run it on every release.** The host start does not seed. Run `dotnet app.dll seed` (or `deploy`) in the deployment. In development, call `services.AddDeployStepsOnStartup(o => o.Resources = ResourceStartupAction.None)`. `HeadlessTestServer` seeds by default. See [Database Seeders](utilities.md#database-seeders).
 - **Retries.** A failed save retries up to 10 times with jittered exponential back-off capped at 30 seconds. Cancellation, `ArgumentException`, and `NotSupportedException` fail at once. The back-off waits real time, even under a `FakeTimeProvider`. A failed seed fails the `seed` verb, or the host start under `AddDeployStepsOnStartup`.
+- **Announcement.** When the definition rows commit but `DynamicPermissionDefinitionsChanged` cannot be published, the attempt fails and the next one announces the same names. A broker that stays down fails the seed after its last retry, with the definitions already saved.
 - **Cache refresh.** If the definition rows committed before the common cache stamp could be updated, the next seed attempt updates the stamp so warm peers can reload.
 - **Extra properties.** `ExtraProperties` are stored as JSON. Keys keep their case, and values read back as `string`, `bool`, `long`, `decimal`, or `JsonElement`. Read them with `GetProperty<T>(name)`. Re-seeding unchanged definitions writes nothing.
 - **Deleting definitions.** List removed names in `PermissionManagementProvidersOptions.DeletedPermissions` or `DeletedPermissionGroups` (`services.Configure<PermissionManagementProvidersOptions>(...)`). The next seed removes them.
@@ -273,11 +296,11 @@ dotnet add package Headless.Permissions.Abstractions
 
 ### API and behavior
 
-- `IPermissionManager`: `GetAsync` (one name), `GetAllAsync` (all, or by names), `SetAsync` (grant or prohibit, one name or a batch), and `DeleteAsync` (every record of one user or role). `GetAsync` and `GetAllAsync` take an optional `providerName` that limits resolution to one provider.
-- `PermissionManagerExtensions`: `IsGrantedAsync` (one name returns `bool`, several return `MultiplePermissionGrantResult`), `GrantToUserAsync`, `RevokeFromUserAsync`, `SetToUserAsync`, `GrantToRoleAsync`, `RevokeFromRoleAsync`, and `SetToRoleAsync`.
+- `IPermissionManager`: `GetAsync` (one name), `GetAllAsync` (all, or by names), `SetAsync` (grant or prohibit, one name or a batch), `UnsetAsync` (remove one name or a batch of local records for a target without deleting its other records), `DeleteAsync` (every record of one subject or a batch of subjects), and `DeleteByProviderKeyPrefixAsync` (every record whose provider key starts with a literal prefix, escaping SQL `LIKE` wildcards). `GetAsync` and `GetAllAsync` take an optional `providerName` that limits resolution to one provider.
+- `PermissionManagerExtensions`: `IsGrantedAsync` (one name returns `bool`, several return `MultiplePermissionGrantResult`), `GrantToUserAsync`, `RevokeFromUserAsync`, `SetToUserAsync`, `GrantToRoleAsync`, `RevokeFromRoleAsync`, `SetToRoleAsync`, `UnsetForUserAsync`, and `UnsetForRoleAsync` (each accepts a single name or an `IReadOnlyCollection<string>` batch).
 - `unit.Permissions`: the unit-bound writer. See [Writing grants inside a unit of work](#writing-grants-inside-a-unit-of-work).
 - `IPermissionDefinitionProvider` and `IPermissionDefinitionContext`: `AddGroup(name, displayName)`, `GetGroup`, `GetGroupOrDefault`, `RemoveGroup`, and `GetPermissionOrDefault`. Create groups only through `AddGroup`.
-- `PermissionGroupDefinition` and `PermissionDefinition`: both have `AddChild`. A definition also has `RemoveChild(name)` and `Providers`.
+- `PermissionGroupDefinition` and `PermissionDefinition`: both have `AddChild`. A definition also has `RemoveChild(name)`, `Providers`, `DependsOn` (`AddDependency`, `AddDependencies`, `RemoveDependency`), and `IsSecurityCritical` (`WithSecurityCritical`).
 - `IPermissionDefinitionManager`: `FindAsync`, `GetPermissionsAsync`, and `GetGroupsAsync`.
 - `GrantedPermissionResult`: `Name`, `IsGranted`, and `Providers` (each a `GrantPermissionProvider` with `Name` and the `Keys`, user id or role names, that granted it).
 - `MultiplePermissionGrantResult`: `Grants` (name to granted), an indexer by name, `AllGranted`, and `AllProhibited`.
@@ -346,7 +369,7 @@ builder.Services.AddHeadlessPermissions(setup => setup.UseEntityFramework<AppDbC
 - A host without a caching provider fails at start with `MissingRequiredServiceException`, not on the first check. Registration order does not matter.
 - Calling `AddHeadlessPermissions` twice is safe: the runtime registers once. A second storage provider throws at host start.
 
-**Verify:** `dotnet app.dll check` exits 0. A missing prerequisite makes it exit 1 with `Host check failed: …` naming the service.
+**Verify:** `dotnet app.dll check` exits 0. A missing prerequisite makes it exit 1 with `check failed: …` naming the service.
 
 #### ASP.NET Core Authorization Integration
 
@@ -501,7 +524,7 @@ builder.Services.AddHeadlessPermissions(setup =>
 
 #### PermissionsStorageOptions
 
-Configure schema and table names with `setup.ConfigureStorage(...)`, or bind the `Headless:Permissions:Storage` section with its `IConfiguration` overload:
+Configure schema and table names with `setup.ConfigureStorage()` (binding `Headless:Permissions:Storage`), `setup.ConfigureStorage(...)`, or its `IConfiguration` overload. Bind `PermissionManagementOptions` from `Headless:Permissions` with `setup.ConfigureManagement()` or `setup.ConfigureManagement(IConfiguration)`:
 
 ```csharp
 builder.Services.AddHeadlessPermissions(setup =>
@@ -555,8 +578,8 @@ setup.ConfigureStorage(o => o.PermissionGrantsProviderKeyMaxLength = 128);
   -- PostgreSQL: widening a varchar changes metadata only and keeps its indexes
   ALTER TABLE headless.permission_grants ALTER COLUMN provider_key TYPE character varying(128);
 
-  -- SQL Server: restate the nullability, or the column takes the session default
-  ALTER TABLE [headless].[PermissionGrants] ALTER COLUMN [ProviderKey] nvarchar(128) NOT NULL;
+  -- SQL Server: restate the collation and the nullability, or the column takes the database and session defaults
+  ALTER TABLE [headless].[PermissionGrants] ALTER COLUMN [ProviderKey] nvarchar(128) COLLATE Latin1_General_100_BIN2 NOT NULL;
   ```
 
 Widen the column before, or together with, the code that writes longer values. Narrowing a column that holds longer values fails on both databases, so shorten the data first.
@@ -612,13 +635,18 @@ builder.Services.AddHeadlessPermissions(setup =>
 
 Create the tables with an EF migration. The provider writes no DDL.
 
-**Verify:** `dotnet app.dll check` exits 0. A model without the entities exits 1 with `InvalidOperationException` text naming the missing entity and `modelBuilder.ConfigureHeadlessPermissions(this)`. A scoped or transient factory exits 1 with `InvalidServiceLifetimeException`.
+If your context derives from `HeadlessDbContext`, call `builder.Services.AddHeadlessDbContextServices().AddDomainEvents();` unless you already registered a dispatcher. Grants and definitions are aggregate roots. The default save pipeline needs a dispatcher to check for lifecycle handlers. A plain EF `DbContext` needs no dispatcher.
+
+**Verify:** run `dotnet app.dll check`, then grant a permission and read it back. A model without the entities fails the check with `InvalidOperationException` naming the missing entity and `modelBuilder.ConfigureHeadlessPermissions(this)`. A scoped or transient factory fails with `InvalidServiceLifetimeException`. A missing dispatcher fails the save before the write and names the event, for example `EntityCreatedEventData<PermissionGrantRecord>`.
 
 ### API and behavior
 
 - `setup.UseEntityFramework<TContext>()` registers the EF storage provider.
 - `modelBuilder.ConfigureHeadlessPermissions(DbContext context)` maps the entities. It reads `PermissionsStorageOptions` from the context's service provider and picks snake_case on Npgsql, PascalCase on every other provider.
 - `modelBuilder.ConfigureHeadlessPermissions(PermissionsStorageOptions options, StorageNamingStyle style)` maps them from options you hold. Pass `HeadlessStorageNaming.ForProvider(Database.ProviderName)` (namespace `Headless.Hosting`) so the style matches the database.
+- On SQL Server, `ConfigureHeadlessPermissions(this)` sets `PermissionGrantRecord.TenantId` and `PermissionGrantRecord.ProviderKey` to `Latin1_General_100_BIN2`, so values that differ in case or accent identify separate tenants, roles, or users: a grant to `admin` never applies to `Admin`. If you pass `PermissionsStorageOptions` directly or map the entity yourself, set both column collations with `UseCollation("Latin1_General_100_BIN2")`.
+- Startup throws `InvalidOperationException` if the SQL Server model gives `PermissionGrantRecord.TenantId` or `PermissionGrantRecord.ProviderKey` a different or unspecified collation. The validator also accepts a model default of `Latin1_General_100_BIN2` when the columns inherit it. The check reads EF metadata, so apply the migration to bring the database into line with the model.
+- For an existing EF-managed SQL Server database, generate and apply a collation migration for both columns. In both migration directions, drop the index filtered by `TenantId IS NULL` before altering `TenantId`. Recreate the index afterward. EF Core only rebuilds indexes that list the altered column as a key or included column, and that index lists `ProviderKey` but not `TenantId`.
 
 ### Design and runtime behavior
 
@@ -668,9 +696,9 @@ builder.Services.AddHeadlessPermissions(setup =>
 });
 ```
 
-`UsePostgreSql` takes a connection string, an `IConfiguration` section, an `Action<PostgreSqlPermissionsOptions>`, an `Action<PostgreSqlPermissionsOptions, IServiceProvider>`, or nothing. With no argument it uses the connection from `AddPostgreSqlSql` ([shared connection and schema](sql.md#shared-connection-and-schema-for-storage-features)).
+`UsePostgreSql` takes a connection string, an `IConfiguration` section, an `Action<PostgreSqlPermissionsOptions>`, an `Action<PostgreSqlPermissionsOptions, IServiceProvider>`, or nothing. With no argument it binds `Headless:Permissions:Storage:PostgreSql` when present and falls back to the connection from `AddPostgreSqlSql` ([shared connection and schema](sql.md#shared-connection-and-schema-for-storage-features)).
 
-Run `dotnet app.dll resources provision` (or `deploy`) on every release. It applies the steps `Permissions/1` (tables) and `Permissions/2` (indexes) through the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts). A host start only verifies them and fails, naming `resources provision`, when a step is missing.
+Run `dotnet app.dll resources provision` (or `deploy`) on every release. It applies steps `Permissions/1` (tables), `Permissions/2` (indexes), `Permissions/3` (tenant-led grant index), and `Permissions/4` (advisory metadata columns on definitions) through the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts). A host start only verifies them and fails, naming `resources provision`, when a step is missing.
 
 **Verify:** `dotnet app.dll resources verify` reports `Ok` for the schema resource ([Resource provisioning](utilities.md#resource-provisioning)).
 
@@ -723,9 +751,9 @@ builder.Services.AddHeadlessPermissions(setup =>
 });
 ```
 
-`UseSqlServer` takes a connection string, an `IConfiguration` section, an `Action<SqlServerPermissionsOptions>`, an `Action<SqlServerPermissionsOptions, IServiceProvider>`, or nothing. With no argument it uses the connection from `AddSqlServerSql` ([shared connection and schema](sql.md#shared-connection-and-schema-for-storage-features)).
+`UseSqlServer` takes a connection string, an `IConfiguration` section, an `Action<SqlServerPermissionsOptions>`, an `Action<SqlServerPermissionsOptions, IServiceProvider>`, or nothing. With no argument it binds `Headless:Permissions:Storage:SqlServer` when present and falls back to the connection from `AddSqlServerSql` ([shared connection and schema](sql.md#shared-connection-and-schema-for-storage-features)).
 
-Run `dotnet app.dll resources provision` (or `deploy`) on every release. It applies one step, `Permissions/1`, with the tables, indexes, and table types, through the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts). A host start only verifies it and fails, naming `resources provision`, when it is missing.
+Run `dotnet app.dll resources provision` (or `deploy`) on every release. It applies steps `Permissions/1` (tables and indexes), `Permissions/2` (ordinal tenant collation), `Permissions/3` (tenant-led grant index), `Permissions/4` (advisory metadata columns on definitions), and `Permissions/5` (ordinal provider key collation, which rebuilds the grant indexes) through the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts). A host start only verifies them and fails, naming `resources provision`, when a step is missing.
 
 **Verify:** `dotnet app.dll resources verify` reports `Ok` for the schema resource ([Resource provisioning](utilities.md#resource-provisioning)).
 
@@ -744,7 +772,7 @@ Configure schema and table names through `PermissionsStorageOptions` with `setup
 
 ## Headless.Permissions.Testing
 
-Always-allow doubles for integration tests that do not test authorization. It is a separate package so production code never references an authorization bypass.
+Test helpers for permissions: always-allow doubles for integration tests that do not test authorization, an assertion that every endpoint declares a permission, and bulk seeding of real grants through a `DbContext`. It is a separate package so production code never references an authorization bypass.
 
 ### Install
 
@@ -767,3 +795,94 @@ builder.Services.AddAlwaysAllowAuthorization();
 - `AlwaysAllowPermissionManager` reports every permission as granted. `GetVersionedAsync` reports every requested permission as granted under one fixed version. `SetAsync`, `SetVersionedAsync`, and `DeleteAsync` do nothing.
 - `AlwaysAllowAuthorizationService` returns `AuthorizationResult.Success()` for every call.
 - Policy resolution is unchanged. On the endpoint path, `[Authorize("<name>")]` still resolves the policy first, so an undefined name still throws "policy not found". A direct `IAuthorizationService.AuthorizeAsync(user, name)` call succeeds for any name, typos included.
+
+### Seeding real grants in bulk
+
+A test that exercises real authorization often creates a role holding every permission. Saving those grants through EF Core writes one row, and one audit row when grants are audited, per permission. `SeedPermissionGrantsAsync` writes them in one `INSERT` per 1,000 names instead:
+
+```csharp
+// Save the role first: the grants are written immediately, not on the next SaveChangesAsync.
+await db.SaveChangesAsync(ct);
+
+await db.SeedPermissionGrantsAsync(
+    ["Orders.Read", "Orders.Edit"],
+    PermissionGrantProviderNames.Role,
+    providerKey: "admin",
+    tenantId: "acme",
+    ct
+);
+```
+
+`db` is any `DbContext` whose model calls `modelBuilder.ConfigureHeadlessPermissions(...)`, on PostgreSQL or SQL Server. The table and column names come from that model. A context without the mapping throws `InvalidOperationException`.
+
+- **It bypasses `SaveChanges`.** It writes no audit rows, raises no domain events, applies no tenant write guard, and does not check that a name is a defined permission. To test grant auditing, grant through `IPermissionManager`.
+- **The tenant is explicit.** The rows belong to `tenantId`, and `null` means the host. An empty string is refused. The ambient tenant is ignored.
+- **It only inserts.** When the subject already holds a grant or a denial for a name, the database rejects the statement with its unique-key exception. A name repeated in one call is granted once.
+- **It joins the context's current transaction.** Without one, each statement commits on its own.
+- **It drops the subject's cached statuses** for those names when the context comes from the application's container. Inside a transaction, commit before the first permission check. An earlier check caches the uncommitted grants as undefined.
+
+**Verify:** in the test, `IPermissionManager.GetAsync("Orders.Edit", user)` for a user in the role returns `IsGranted` as `true`.
+
+### Asserting every endpoint declares a permission
+
+An endpoint with a bare `[Authorize]` lets every signed-in user call it. To fail a test when any endpoint ships that way, add one test that starts your host and passes its services to the assertion:
+
+```csharp
+public sealed class EndpointPermissionTests(WebApplicationFactory<Program> factory)
+    : IClassFixture<WebApplicationFactory<Program>>
+{
+    [Fact]
+    public async Task every_endpoint_declares_a_permission()
+    {
+        // Creating a client starts the host, which maps the Minimal API endpoints and controllers.
+        using var client = factory.CreateClient();
+
+        await EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(factory.Services);
+    }
+}
+```
+
+The assertion reads every endpoint from the host's `EndpointDataSource`. By default it accepts an endpoint that has any of these:
+
+- A policy name the policy provider resolves: a defined permission (`[Authorize("Orders.Edit")]`, `RequireAuthorization("Orders.Edit")`) or a policy registered with `AddPolicy`.
+- A policy object or requirement attached to the endpoint, such as `RequireAuthorization(policy => ...)`. The Headless dashboards attach their access rules this way, so a host that maps a dashboard passes.
+- `[AllowAnonymous]` or `AllowAnonymous()`.
+- `[ExemptFromPermissions("<reason>")]` from `Headless.Permissions`, beside authorization data such as `[Authorize]` or `RequireAuthorization()`.
+
+It fails, and lists each failing endpoint's HTTP methods, route pattern, and reason, when an endpoint has no authorization metadata, when its only authorization names no policy (a bare `[Authorize]`, `RequireAuthorization()`, or `[Authorize(Roles = "...")]`), when it carries the exemption without authorization data, or when a policy name it carries resolves to nothing. An unresolved name fails even beside `[AllowAnonymous]`, because ASP.NET Core resolves every named policy first and throws "policy not found" on the first request. It also fails when the host lists no endpoints, because the host was not started.
+
+Set `RequirePermissionName` to catch endpoints that carry only a named policy such as `[Authorize("admin-only")]`. Strict mode checks that at least one resolvable policy name matches a permission defined in `IPermissionDefinitionManager`, with any configured `PolicyNamePrefix` applied. An endpoint with both `admin-only` and `Orders.Edit` passes when `Orders.Edit` is defined. Anonymous endpoints and authorized exemptions still count, subject to the same unresolved-policy and scope checks.
+
+Use `Exclude` to skip specific framework routes you audit separately. For example, restrict the predicate to a dashboard route prefix:
+
+```csharp
+await EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(
+    factory.Services,
+    options =>
+    {
+        options.RequirePermissionName = true;
+        options.Exclude = endpoint => endpoint is RouteEndpoint route
+            && route.RoutePattern.RawText?.StartsWith("/headless/api/", StringComparison.Ordinal) == true;
+    });
+```
+
+Mark an endpoint that any signed-in user may call with the exemption, beside its `[Authorize]`. The attribute changes nothing at run time. The endpoint's own authorization still decides each request:
+
+```csharp
+// Controllers
+[Authorize]
+[ExemptFromPermissions("Every signed-in user reads their own profile")]
+public IActionResult Me() => Ok();
+
+// Minimal APIs
+app.MapGet("/me", (ClaimsPrincipal user) => Results.Ok())
+    .RequireAuthorization()
+    .WithMetadata(new ExemptFromPermissionsAttribute("Every signed-in user reads their own profile"));
+```
+
+- **An outer `[AllowAnonymous]`.** ASP.NET Core skips every policy on an endpoint that carries `[AllowAnonymous]` anywhere. The assertion therefore fails an endpoint whose permission or policy is voided by `[AllowAnonymous]` from a farther scope: a route group's `AllowAnonymous()` over an endpoint's `RequireAuthorization("Orders.Edit")`, an `[AllowAnonymous]` controller over an `[Authorize("Orders.Edit")]` action, `MapControllers().AllowAnonymous()` over any action's permission, or `.AllowAnonymous().RequireAuthorization("Orders.Edit")` on one endpoint. The message reads `[AllowAnonymous] applied before it, by an outer scope or earlier on this endpoint, voids policy 'Orders.Edit'`. An `[AllowAnonymous]` on the endpoint or action itself, inside an authorized group, controller, or `MapControllers().RequireAuthorization()`, passes, because it is that endpoint's own decision. Scopes run outermost first: route group, then `MapControllers()` conventions, then the controller with its base classes first, then the action or endpoint. An `[AllowAnonymous]` on a base controller therefore voids a derived controller's `[Authorize("Orders.Edit")]`.
+- **Fallback policy.** `AuthorizationOptions.FallbackPolicy` does not count, because the endpoint does not declare it.
+- **MVC global filters.** Only endpoint metadata is read. An `AuthorizeFilter` added to `MvcOptions.Filters` is not seen, so put `[Authorize("<permission>")]` on the controller or action instead.
+- **Which permission.** A registered policy can shadow a permission name. Test which requirements an endpoint enforces with the 401, 403, and success requests under [ASP.NET Core Authorization Integration](#aspnet-core-authorization-integration).
+
+**Verify:** add a temporary endpoint with a bare `[Authorize]`. The test fails and names its method and route, such as `GET /reports: [Authorize] names no policy`. Remove the endpoint and the test passes.

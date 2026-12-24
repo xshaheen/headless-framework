@@ -69,6 +69,17 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IFea
     }
 
     /// <inheritdoc/>
+    public virtual async Task<IReadOnlyList<string>> DeleteAllAsync(
+        string? providerKey,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var pk = await NormalizeProviderKeyAsync(providerKey, cancellationToken).ConfigureAwait(false);
+
+        return await Store.DeleteAsync(Name, pk, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc/>
     /// <remarks>
     /// Writes straight to <see cref="IFeatureValueStore.SetAllAsync"/> without calling <see cref="SetAsync"/> or
     /// <see cref="ClearAsync"/>, so a subclass that overrides either of those must override this member as well.
@@ -117,6 +128,20 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IFea
         return await Store
             .GetOrDefaultEnlistedAsync(unitOfWork, feature.Name, Name, pk, cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc/>
+    public virtual async Task<List<FeatureValue>> GetAllEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        FeatureDefinition[] features,
+        string? providerKey,
+        CancellationToken cancellationToken
+    )
+    {
+        var names = features.Select(static x => x.Name).ToHashSet(StringComparer.Ordinal);
+        var pk = await NormalizeProviderKeyAsync(providerKey, cancellationToken).ConfigureAwait(false);
+
+        return await Store.GetAllEnlistedAsync(unitOfWork, names, Name, pk, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>

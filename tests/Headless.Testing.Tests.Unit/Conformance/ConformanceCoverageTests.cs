@@ -80,29 +80,37 @@ public sealed class ConformanceCoverageTests : TestBase
     {
         var scan = await _ScanAsync();
 
-        // Guards the scanner itself: if parsing or base resolution regressed to finding nothing, every other test
-        // here would pass vacuously.
-        scan.CaseCountByBase.Keys.Should().Contain(["DistributedLockTestsBase", "CacheConformanceTestsBase"]);
-        scan.CaseCountByBase["DistributedLockTestsBase"].Should().BeGreaterThan(20);
+        // Guards the scanner itself: if parsing or base resolution regressed to finding nothing, or to missing one
+        // harness project, every other test here would pass vacuously. No single base carries the floor, because a
+        // base's own count falls each time its scenarios start running from the base, which leaves only the cases a
+        // provider must opt into. The named bases come from five harness projects, and the two totals sit well below
+        // today's 15 bases and 94 cases so that such a move does not fail the guard while a lost project does.
+        scan.CaseCountByBase.Keys.Should()
+            .Contain([
+                "DistributedLockTestsBase",
+                "CacheConformanceTestsBase",
+                "MessagingIntegrationTestsBase",
+                "IdempotencyConformanceTests",
+                "LeasesConformanceTests",
+            ]);
+        scan.CaseCountByBase.Should().HaveCountGreaterThanOrEqualTo(10);
+        scan.CaseCountByBase.Values.Sum().Should().BeGreaterThan(60);
     }
 
     // The scan Roslyn-parses every test file and the tree is read-only, so one scan serves all tests in the process.
     private static readonly Lazy<Task<ConformanceScanResult>> _Scan = new(() =>
-        ConformanceCoverageScanner.ScanAsync(Path.Combine(_FindRepositoryRoot(), "tests"), CancellationToken.None)
+        ConformanceCoverageScanner.ScanAsync(_TestSources(), CancellationToken.None)
     );
 
     private static Task<ConformanceScanResult> _ScanAsync() => _Scan.Value;
 
-    private static string _FindRepositoryRoot()
+    // Each source with its project folder's name; a file directly under tests/ belongs to no project.
+    private static IEnumerable<(string Project, string Path)> _TestSources()
     {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "headless-framework.slnx")))
-        {
-            directory = directory.Parent;
-        }
-
-        return directory?.FullName
-            ?? throw new InvalidOperationException("Could not locate repository root from test output directory.");
+        return RepositoryFiles
+            .Scan("tests/**/*.cs")
+            .Select(file => (Segments: file.Split('/'), Path: RepositoryFiles.FullPath(file)))
+            .Where(source => source.Segments.Length > 2)
+            .Select(source => (source.Segments[1], source.Path));
     }
 }

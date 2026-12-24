@@ -17,12 +17,6 @@ public sealed class AmazonSqsTransportConnectivityTests : TransportConnectivityT
 
     protected override MessageLane ProbeLane => MessageLane.Queue;
 
-    [Fact]
-    public override Task should_report_the_broker_unreachable_while_it_is_down_and_reachable_once_it_is_back()
-    {
-        return base.should_report_the_broker_unreachable_while_it_is_down_and_reachable_once_it_is_back();
-    }
-
     protected override ValueTask StartBrokerAsync(CancellationToken cancellationToken)
     {
         return _broker.StartAsync();
@@ -32,7 +26,7 @@ public sealed class AmazonSqsTransportConnectivityTests : TransportConnectivityT
     {
         setup.UseAws(options =>
         {
-            options.Region = Amazon.RegionEndpoint.USEast1;
+            options.Region = "us-east-1";
             options.SqsServiceUrl = _broker.ConnectionString;
             options.SnsServiceUrl = _broker.ConnectionString;
             options.Credentials = new BasicAWSCredentials("test", "test");
@@ -56,15 +50,9 @@ public sealed class AmazonSqsTransportConnectivityTests : TransportConnectivityT
         await _broker.Container.StopAsync(cancellationToken);
     }
 
-    protected override async Task RestoreBrokerAsync(CancellationToken cancellationToken)
+    protected override Task RestoreBrokerAsync(CancellationToken cancellationToken)
     {
-        await _broker.PortCheck.StartAsync(_broker.Container, cancellationToken);
-
-        using var sqs = _CreateSqsClient();
-        foreach (var queueName in _queueNames)
-        {
-            await sqs.CreateQueueAsync(queueName, cancellationToken);
-        }
+        return _broker.StartRestoringQueuesAsync(_queueNames, cancellationToken);
     }
 
     protected override ValueTask StopBrokerAsync()
@@ -81,7 +69,11 @@ public sealed class AmazonSqsTransportConnectivityTests : TransportConnectivityT
     }
 }
 
-[CollectionDefinition("AwsConnectivity", DisableParallelization = true)]
+/// <summary>
+/// The outage suite. Its test stops and starts a LocalStack it started for itself, so nothing it does reaches the
+/// LocalStack of <see cref="LocalStackTestFixture"/> and the two collections run beside each other.
+/// </summary>
+[CollectionDefinition("AwsConnectivity")]
 public sealed class AwsConnectivityCollection;
 
 /// <summary>
@@ -102,6 +94,38 @@ internal sealed class FixedPortLocalStackFixture : HeadlessLocalStackFixture
     public ValueTask StartAsync()
     {
         return InitializeAsync();
+    }
+
+    /// <summary>
+    /// Starts the stopped container and creates <paramref name="queueNames"/> again before any client reaches it, as a
+    /// real SQS outage would leave them. LocalStack keeps its queues in memory, and a client that received before they
+    /// came back would find its queue deleted, which ends its listening.
+    /// </summary>
+    public async Task StartRestoringQueuesAsync(
+        IReadOnlyCollection<string> queueNames,
+        CancellationToken cancellationToken
+    )
+    {
+        _forwarder.RefusesConnections = true;
+
+        try
+        {
+            await PortCheck.StartAsync(Container, cancellationToken);
+
+            using var sqs = new AmazonSQSClient(
+                new BasicAWSCredentials("test", "test"),
+                new AmazonSQSConfig { ServiceURL = Container.GetConnectionString(), AuthenticationRegion = "us-east-1" }
+            );
+
+            foreach (var queueName in queueNames)
+            {
+                await sqs.CreateQueueAsync(queueName, cancellationToken);
+            }
+        }
+        finally
+        {
+            _forwarder.RefusesConnections = false;
+        }
     }
 
     protected override async ValueTask DisposeAsyncCore()

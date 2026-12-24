@@ -43,7 +43,9 @@ internal static class IdempotencyHost
         ILoggerProvider? logs = null
     )
     {
-        var builder = WebApplication.CreateSlimBuilder();
+        var builder = WebApplication.CreateSlimBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
 
@@ -217,50 +219,6 @@ internal static class IdempotencyHost
             var identity = new ClaimsIdentity([new(ClaimTypes.Name, role), new(ClaimTypes.Role, role)], SchemeName);
 
             return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new(identity), SchemeName)));
-        }
-    }
-}
-
-/// <summary>Records every log entry with its rendered message and attached exception.</summary>
-internal sealed class RecordingLoggerProvider : ILoggerProvider
-{
-    private readonly Lock _lock = new();
-    private readonly List<(LogLevel Level, string Message, Exception? Exception)> _entries = [];
-
-    public IReadOnlyList<(LogLevel Level, string Message, Exception? Exception)> Entries
-    {
-        get
-        {
-            lock (_lock)
-            {
-                return [.. _entries];
-            }
-        }
-    }
-
-    public ILogger CreateLogger(string categoryName) => new Recorder(this);
-
-    public void Dispose() { }
-
-    private sealed class Recorder(RecordingLoggerProvider owner) : ILogger
-    {
-        public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull => null;
-
-        public bool IsEnabled(LogLevel logLevel) => true;
-
-        public void Log<TState>(
-            LogLevel logLevel,
-            EventId eventId,
-            TState state,
-            Exception? exception,
-            Func<TState, Exception?, string> formatter
-        )
-        {
-            lock (owner._lock)
-            {
-                owner._entries.Add((logLevel, formatter(state, exception), exception));
-            }
         }
     }
 }

@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using System.Data.Common;
 using System.Globalization;
+using Headless;
 using Headless.Jobs;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -25,6 +26,7 @@ public abstract class ClaimRaceScenarioTests<TFixture>(TFixture fixture) : TestB
     private const int _Mutators = 2;
     private static readonly TimeSpan _Poll = TimeSpan.FromMilliseconds(250);
 
+    [Fact]
     public virtual async Task should_run_every_row_once_and_keep_its_run_state_when_sixteen_claimers_race_an_editor()
     {
         var ct = AbortToken;
@@ -103,9 +105,7 @@ public abstract class ClaimRaceScenarioTests<TFixture>(TFixture fixture) : TestB
 
             for (var m = 0; m < _Mutators; m++)
             {
-#pragma warning disable AsyncFixer04 // False positive: every mutator is awaited below, before the token source is disposed.
                 mutators[m] = _MutateAsync(store, timeJobs, ledger, ids, seed + m, stopMutating.Token);
-#pragma warning restore AsyncFixer04
             }
 
             var unfinished = await _WaitForAllFinishedAsync(spread + TimeSpan.FromMinutes(2), ct);
@@ -131,13 +131,8 @@ public abstract class ClaimRaceScenarioTests<TFixture>(TFixture fixture) : TestB
                 );
             }
 
-            ChaosReport.Record(
-                fixture.Store,
-                _Scenario,
-                violations,
-                verdict.Describe(),
-                verdict.Evidence(),
-                line => output?.WriteLine(line)
+            ChaosReport.Record(fixture.Store, _Scenario, violations, verdict.Describe(), verdict.Evidence(), line =>
+                output?.WriteLine(line)
             );
 
             _AssertOracleCatchesSabotage(ids, ledger, finals);
@@ -244,17 +239,24 @@ public abstract class ClaimRaceScenarioTests<TFixture>(TFixture fixture) : TestB
 
         for (var poll = 0; poll < polls; poll++)
         {
-            await using var connection = fixture.CreateConnection();
-            await connection.OpenAsync(ct);
-            await using var command = connection.CreateCommand();
-            command.CommandText = fixture.Sql(
-                $"SELECT COUNT(*) FROM {fixture.QualifiedTimeJobsTable} WHERE \"Status\" IN ('Idle', 'Queued', 'InProgress')"
-            );
-            unfinished = Convert.ToInt32(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
-
-            if (unfinished == 0)
+            try
             {
-                return 0;
+                await using var connection = fixture.CreateConnection();
+                await connection.OpenAsync(ct);
+                await using var command = connection.CreateCommand();
+                command.CommandText = fixture.Sql(
+                    $"SELECT COUNT(*) FROM {fixture.QualifiedTimeJobsTable} WHERE \"Status\" IN ('Idle', 'Queued', 'InProgress')"
+                );
+                unfinished = Convert.ToInt32(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
+
+                if (unfinished == 0)
+                {
+                    return 0;
+                }
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested && _IsSqlServerDeadlock(ex))
+            {
+                // A SQL Server reader deadlock (1205) on the progress poll is transient; try again on the next tick.
             }
 
             // real-wait: the nodes run the rows on the database clock; the store is the only thing that shows they finished
@@ -263,6 +265,10 @@ public abstract class ClaimRaceScenarioTests<TFixture>(TFixture fixture) : TestB
 
         return unfinished;
     }
+
+    private static bool _IsSqlServerDeadlock(Exception exception) =>
+        RelationalFaults.FindDatabaseException(exception) is { } dbException
+        && RelationalFaults.GetSqlServerErrorNumbers(dbException).Contains(SqlErrorCodes.SqlServer.DeadlockVictim);
 
     private static async Task<IReadOnlyList<ClaimFinalRow>> _ReadFinalsAsync(
         IHost host,
@@ -313,21 +319,11 @@ public abstract class ClaimRaceScenarioTests<TFixture>(TFixture fixture) : TestB
 
 [Collection(StoreChaosPostgreSqlCollection.Name)]
 public sealed class PostgreSqlClaimRaceTests(StoreChaosPostgreSqlFixture fixture)
-    : ClaimRaceScenarioTests<StoreChaosPostgreSqlFixture>(fixture)
-{
-    [Fact]
-    public override Task should_run_every_row_once_and_keep_its_run_state_when_sixteen_claimers_race_an_editor() =>
-        base.should_run_every_row_once_and_keep_its_run_state_when_sixteen_claimers_race_an_editor();
-}
+    : ClaimRaceScenarioTests<StoreChaosPostgreSqlFixture>(fixture);
 
 [Collection(StoreChaosSqlServerCollection.Name)]
 public sealed class SqlServerClaimRaceTests(StoreChaosSqlServerFixture fixture)
-    : ClaimRaceScenarioTests<StoreChaosSqlServerFixture>(fixture)
-{
-    [Fact]
-    public override Task should_run_every_row_once_and_keep_its_run_state_when_sixteen_claimers_race_an_editor() =>
-        base.should_run_every_row_once_and_keep_its_run_state_when_sixteen_claimers_race_an_editor();
-}
+    : ClaimRaceScenarioTests<StoreChaosSqlServerFixture>(fixture);
 
 /// <summary>Everything the claim race records, from every node and mutator, on one process-wide sequence.</summary>
 public sealed class ClaimLedger

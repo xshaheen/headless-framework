@@ -57,8 +57,19 @@ internal static class ResourceStartupChecks
         CancellationToken cancellationToken
     )
     {
-        var options =
-            services.GetService<IOptions<ResourceProvisioningOptions>>()?.Value ?? new ResourceProvisioningOptions();
+        var options = services.GetService<IOptions<ResourceProvisioningOptions>>()?.Value
+            ?? new ResourceProvisioningOptions();
+
+        // Short-circuit before resolving provisioners or sources when no resource can match this check, so
+        // database-free test hosts never instantiate backing clients or connections during startup verification.
+        if (
+            options.DefaultStartupCheck is { } defaultCheck
+            && defaultCheck != check
+            && !options.StartupChecks.ContainsValue(check)
+        )
+        {
+            return;
+        }
 
         var provisioners = await ResourceProvisioningRunner
             .GetProvisionersAsync(services, cancellationToken)

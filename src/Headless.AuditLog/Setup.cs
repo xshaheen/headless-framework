@@ -1,8 +1,21 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.AuditLog;
 using Headless.Checks;
+using Headless.ConfigurationSchema;
 using Headless.Hosting;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+
+[assembly: ConfigurationSchema(
+    SetupAuditLog.OptionsSectionPath,
+    typeof(AuditLogOptions),
+    ExclusionPaths = [
+        nameof(AuditLogOptions.SensitiveValueTransformer),
+        nameof(AuditLogOptions.EntityFilter),
+        nameof(AuditLogOptions.PropertyFilter),
+    ]
+)]
 
 namespace Headless.AuditLog;
 
@@ -10,6 +23,9 @@ namespace Headless.AuditLog;
 [PublicAPI]
 public static class SetupAuditLog
 {
+    /// <summary>The canonical configuration section path for <see cref="AuditLogOptions"/> (<c>Headless:AuditLog</c>).</summary>
+    public const string OptionsSectionPath = "Headless:AuditLog";
+
     extension(IServiceCollection services)
     {
         /// <summary>
@@ -21,6 +37,8 @@ public static class SetupAuditLog
         internal IServiceCollection AddHeadlessAuditLog(Action<AuditLogOptions>? configure = null)
         {
             services.AddOptions<AuditLogOptions, AuditLogOptionsValidator>();
+            services.AddMetrics();
+            services.TryAddSingleton<AuditLogMetrics>();
 
             if (configure is not null)
             {
@@ -42,9 +60,9 @@ public static class SetupAuditLog
             configure(setup);
 
             // Single AuditLogOptions registration funneled through the no-args overload so consumers
-            // don't have to call AddHeadlessAuditLog twice. ConfigureOptions on the builder, if used,
-            // is applied here as the AuditLogOptions configurator.
-            services.AddHeadlessAuditLog(setup.OptionsConfigurator);
+            // don't have to call AddHeadlessAuditLog twice. ConfigureOptions calls on the builder
+            // register directly on services in call order.
+            services.AddHeadlessAuditLog();
 
             services.GuardSingleStorageProvider(
                 setup.Extensions.Count,
@@ -54,11 +72,12 @@ public static class SetupAuditLog
                 static name => new AuditLogStorageProviderRegistration(name)
             );
 
-            services.Configure<AuditLogStorageOptions>(options => setup.StorageOptions.CopyTo(options));
+            var storageExtension = setup.Extensions[0];
+            storageExtension.AddServices(services);
 
-            foreach (var extension in setup.Extensions)
+            foreach (var postStorageAction in setup.PostStorageActions)
             {
-                extension.AddServices(services);
+                postStorageAction(services, storageExtension);
             }
 
             return new HeadlessAuditLogBuilder(services);

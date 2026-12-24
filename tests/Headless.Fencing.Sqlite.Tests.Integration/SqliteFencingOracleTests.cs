@@ -2,19 +2,10 @@
 
 namespace Tests;
 
-[Collection<SqliteFencingFixture>]
+[Collection<SqliteFencingOracleCollection>]
 public sealed class SqliteFencingOracleTests(SqliteFencingFixture fixture)
     : FencingOracleTests<SqliteFencingFixture>(fixture)
 {
-    [Fact]
-    public override Task should_match_the_in_memory_model_on_generated_histories()
-    {
-        return base.should_match_the_in_memory_model_on_generated_histories();
-    }
-
-    [Fact]
-    public override Task should_match_the_in_memory_model_on_ordinary_keys()
-    {
-        return base.should_match_the_in_memory_model_on_ordinary_keys();
-    }
+    // The SQLite clock steps in whole milliseconds; 2 ms guarantees two leases never read the same clock value.
+    protected override TimeSpan ClockSpacing => TimeSpan.FromMilliseconds(2);
 }

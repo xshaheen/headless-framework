@@ -2,6 +2,7 @@
 
 using System.Data;
 using System.Data.Common;
+using System.Runtime.CompilerServices;
 using Headless.Checks;
 using Headless.UnitOfWork.Internal;
 using Npgsql;
@@ -30,10 +31,15 @@ namespace Headless.UnitOfWork;
 /// </para>
 /// <para>
 /// Begin and enlist bind the unit to the connection (<see cref="HeadlessDbConnectionUnitOfWorkExtensions.UnitOfWork" />), and
-/// <c>RunAsync(connection, …)</c> on a connection that already carries a live unit joins it: the block runs
+/// <c>RunAsync(connection, …)</c> on a connection that already carries a live unit joins it by default: the block runs
 /// inside the owner's unit and neither commits nor rolls back, so a service that wraps its own work in
 /// <c>RunAsync</c> composes under a caller that already opened the transaction. A second <c>BeginAsync</c> or
 /// <c>Enlist</c> on a bound connection is refused instead, because two units cannot own one transaction.
+/// </para>
+/// <para>
+/// Pass <see cref="UnitOfWorkScopeOption.RejectAmbient" /> to require ownership. In an owned block,
+/// await <see cref="IUnitOfWork.RollbackAsync" /> and return immediately to discard the writes and return
+/// a result without committing or replaying. A joined block must leave the owner's unit active.
 /// </para>
 /// </remarks>
 [PublicAPI]
@@ -137,14 +143,64 @@ public static class UnitOfWorkFactoryPostgreSqlExtensions
         /// <param name="connection">The connection to operate on; opened when closed.</param>
         /// <param name="operation">The block receiving the unit and the caller's cancellation token.</param>
         /// <param name="isolation">
-        /// Transaction isolation level for a unit this call begins.
-        /// Ignored when the call joins an already-bound unit: the block runs at the owner's isolation level.
+        /// Transaction isolation level for a unit this call begins. When the call joins an already-bound unit, that
+        /// unit's transaction must already run at this level or a stronger one, or the call throws before the block
+        /// runs; a level at or below <see cref="IsolationLevel.ReadCommitted" /> always joins.
         /// </param>
         /// <param name="cancellationToken">Cancellation token forwarded to begin, the operation, and commit.</param>
-        /// <exception cref="InvalidOperationException">A joined block completed, rolled back, or disposed the owner's unit.</exception>
+        /// <exception cref="InvalidOperationException">
+        /// A joined block completed, rolled back, or disposed the owner's unit, or the call joins a unit whose
+        /// transaction runs at a weaker isolation level than <paramref name="isolation" />.
+        /// </exception>
         public Task RunAsync(
             NpgsqlConnection connection,
             Func<IUnitOfWork, CancellationToken, Task> operation,
+            IsolationLevel isolation,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return factory.RunAsync(
+                connection,
+                operation,
+                UnitOfWorkScopeOption.JoinIfActive,
+                isolation,
+                cancellationToken
+            );
+        }
+
+        /// <summary>
+        /// Runs <paramref name="operation" /> at <see cref="IsolationLevel.ReadCommitted" />.
+        /// Use <see cref="UnitOfWorkScopeOption.RejectAmbient" /> when the block must own its transaction.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The resource is already bound and the call cannot join it, or a joined block ends the unit.</exception>
+        /// <exception cref="System.ComponentModel.InvalidEnumArgumentException">The scope option is undefined.</exception>
+        [OverloadResolutionPriority(-1)] // Keep positional default literals bound to the existing isolation overload.
+        public Task RunAsync(
+            NpgsqlConnection connection,
+            Func<IUnitOfWork, CancellationToken, Task> operation,
+            UnitOfWorkScopeOption scopeOption,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return factory.RunAsync(
+                connection,
+                operation,
+                scopeOption,
+                IsolationLevel.ReadCommitted,
+                cancellationToken
+            );
+        }
+
+        /// <summary>
+        /// Runs <paramref name="operation" /> at the requested isolation level.
+        /// Use <see cref="UnitOfWorkScopeOption.RejectAmbient" /> when the block must own its transaction.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The resource is already bound and the call cannot join it, or a joined block ends the unit.</exception>
+        /// <exception cref="System.ComponentModel.InvalidEnumArgumentException">The scope option is undefined.</exception>
+        public Task RunAsync(
+            NpgsqlConnection connection,
+            Func<IUnitOfWork, CancellationToken, Task> operation,
+            UnitOfWorkScopeOption scopeOption,
             IsolationLevel isolation,
             CancellationToken cancellationToken = default
         )
@@ -153,7 +209,7 @@ public static class UnitOfWorkFactoryPostgreSqlExtensions
             Argument.IsNotNull(connection);
             Argument.IsNotNull(operation);
 
-            return _Driver.RunAsync(factory, connection, operation, isolation, cancellationToken);
+            return _Driver.RunAsync(factory, connection, operation, scopeOption, isolation, cancellationToken);
         }
 
         /// <summary>
@@ -184,15 +240,65 @@ public static class UnitOfWorkFactoryPostgreSqlExtensions
         /// <param name="connection">The connection to operate on; opened when closed.</param>
         /// <param name="operation">The block receiving the unit and the caller's cancellation token, returning a result.</param>
         /// <param name="isolation">
-        /// Transaction isolation level for a unit this call begins.
-        /// Ignored when the call joins an already-bound unit: the block runs at the owner's isolation level.
+        /// Transaction isolation level for a unit this call begins. When the call joins an already-bound unit, that
+        /// unit's transaction must already run at this level or a stronger one, or the call throws before the block
+        /// runs; a level at or below <see cref="IsolationLevel.ReadCommitted" /> always joins.
         /// </param>
         /// <param name="cancellationToken">Cancellation token forwarded to begin, the operation, and commit.</param>
         /// <returns>The result produced by <paramref name="operation" />.</returns>
-        /// <exception cref="InvalidOperationException">A joined block completed, rolled back, or disposed the owner's unit.</exception>
+        /// <exception cref="InvalidOperationException">
+        /// A joined block completed, rolled back, or disposed the owner's unit, or the call joins a unit whose
+        /// transaction runs at a weaker isolation level than <paramref name="isolation" />.
+        /// </exception>
         public Task<TResult> RunAsync<TResult>(
             NpgsqlConnection connection,
             Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+            IsolationLevel isolation,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return factory.RunAsync(
+                connection,
+                operation,
+                UnitOfWorkScopeOption.JoinIfActive,
+                isolation,
+                cancellationToken
+            );
+        }
+
+        /// <summary>
+        /// Runs <paramref name="operation" /> at <see cref="IsolationLevel.ReadCommitted" />.
+        /// Use <see cref="UnitOfWorkScopeOption.RejectAmbient" /> when the block must own its transaction.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The resource is already bound and the call cannot join it, or a joined block ends the unit.</exception>
+        /// <exception cref="System.ComponentModel.InvalidEnumArgumentException">The scope option is undefined.</exception>
+        [OverloadResolutionPriority(-1)] // Keep positional default literals bound to the existing isolation overload.
+        public Task<TResult> RunAsync<TResult>(
+            NpgsqlConnection connection,
+            Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+            UnitOfWorkScopeOption scopeOption,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return factory.RunAsync(
+                connection,
+                operation,
+                scopeOption,
+                IsolationLevel.ReadCommitted,
+                cancellationToken
+            );
+        }
+
+        /// <summary>
+        /// Runs <paramref name="operation" /> at the requested isolation level.
+        /// Use <see cref="UnitOfWorkScopeOption.RejectAmbient" /> when the block must own its transaction.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The resource is already bound and the call cannot join it, or a joined block ends the unit.</exception>
+        /// <exception cref="System.ComponentModel.InvalidEnumArgumentException">The scope option is undefined.</exception>
+        public Task<TResult> RunAsync<TResult>(
+            NpgsqlConnection connection,
+            Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+            UnitOfWorkScopeOption scopeOption,
             IsolationLevel isolation,
             CancellationToken cancellationToken = default
         )
@@ -201,7 +307,7 @@ public static class UnitOfWorkFactoryPostgreSqlExtensions
             Argument.IsNotNull(connection);
             Argument.IsNotNull(operation);
 
-            return _Driver.RunAsync(factory, connection, operation, isolation, cancellationToken);
+            return _Driver.RunAsync(factory, connection, operation, scopeOption, isolation, cancellationToken);
         }
 
         /// <summary>
@@ -209,7 +315,7 @@ public static class UnitOfWorkFactoryPostgreSqlExtensions
         /// <paramref name="dataSource" /> for this call: open → begin → operation → <c>CompleteAsync</c> → dispose
         /// the connection. A fault before the commit starts that the replay policy classifies as transient replays
         /// the whole block on a fresh connection, transaction, and unit; a fault once the commit has started, or
-        /// after <see cref="IUnitOfWork.PreventRetry" />, is never replayed and surfaces to the caller. A drain fault
+        /// after <see cref="IUnitOfWork.PreventRetry()" />, is never replayed and surfaces to the caller. A drain fault
         /// after a durable commit is logged, never surfaced.
         /// </summary>
         /// <param name="dataSource">The data source each attempt opens its own connection from.</param>
@@ -243,7 +349,7 @@ public static class UnitOfWorkFactoryPostgreSqlExtensions
         /// <paramref name="dataSource" /> for this call: open → begin → operation → <c>CompleteAsync</c> → dispose
         /// the connection. A fault before the commit starts that the replay policy classifies as transient replays
         /// the whole block on a fresh connection, transaction, and unit; a fault once the commit has started, or
-        /// after <see cref="IUnitOfWork.PreventRetry" />, is never replayed and surfaces to the caller. A drain fault
+        /// after <see cref="IUnitOfWork.PreventRetry()" />, is never replayed and surfaces to the caller. A drain fault
         /// after a durable commit is logged, never surfaced.
         /// </summary>
         /// <param name="dataSource">The data source each attempt opens its own connection from.</param>
@@ -273,7 +379,7 @@ public static class UnitOfWorkFactoryPostgreSqlExtensions
         /// <paramref name="dataSource" /> for this call: open → begin → operation → <c>CompleteAsync</c> → dispose
         /// the connection. A fault before the commit starts that the replay policy classifies as transient replays
         /// the whole block on a fresh connection, transaction, and unit; a fault once the commit has started, or
-        /// after <see cref="IUnitOfWork.PreventRetry" />, is never replayed and surfaces to the caller. A drain fault
+        /// after <see cref="IUnitOfWork.PreventRetry()" />, is never replayed and surfaces to the caller. A drain fault
         /// after a durable commit is logged, never surfaced.
         /// </summary>
         /// <param name="dataSource">The data source each attempt opens its own connection from.</param>
@@ -322,7 +428,7 @@ public static class UnitOfWorkFactoryPostgreSqlExtensions
         /// token, returning a result. Do not keep the connection beyond the block.
         /// </param>
         /// <param name="cancellationToken">Cancellation token forwarded to open, begin, the operation, commit, and replay delays.</param>
-        /// <returns>The result produced by the attempt that committed.</returns>
+        /// <returns>The final block's result, including after an explicit rollback.</returns>
         /// <remarks>
         /// Begins every unit at <see cref="IsolationLevel.ReadCommitted" /> and replays under the host's
         /// <see cref="UnitOfWorkRetryOptions.RetryStrategy" />; replay is off when it is <see langword="null" />.
@@ -355,7 +461,7 @@ public static class UnitOfWorkFactoryPostgreSqlExtensions
         /// </param>
         /// <param name="isolation">Transaction isolation level for every attempt.</param>
         /// <param name="cancellationToken">Cancellation token forwarded to open, begin, the operation, commit, and replay delays.</param>
-        /// <returns>The result produced by the attempt that committed.</returns>
+        /// <returns>The final block's result, including after an explicit rollback.</returns>
         /// <remarks>
         /// Replays under the host's <see cref="UnitOfWorkRetryOptions.RetryStrategy" />; replay is off when it is
         /// <see langword="null" />.
@@ -387,7 +493,7 @@ public static class UnitOfWorkFactoryPostgreSqlExtensions
         /// <see cref="UnitOfWorkRetryOptions.RetryStrategy" />, and replay is off when both are <see langword="null" />.
         /// </param>
         /// <param name="cancellationToken">Cancellation token forwarded to open, begin, the operation, commit, and replay delays.</param>
-        /// <returns>The result produced by the attempt that committed.</returns>
+        /// <returns>The final block's result, including after an explicit rollback.</returns>
         public Task<TResult> RunAsync<TResult>(
             NpgsqlDataSource dataSource,
             Func<IUnitOfWork, NpgsqlConnection, CancellationToken, Task<TResult>> operation,

@@ -20,9 +20,11 @@ namespace Headless.Sql;
 /// unchanged. This is the rule the unit-of-work runner applies to its own replays.
 /// </para>
 /// <para>
-/// A cancelled call throws <see cref="OperationCanceledException" /> on every engine, including when the cancel
-/// interrupts a statement running on SQL Server, where SqlClient reports it as a <c>SqlException</c>. The driver's fault
-/// is its inner exception. A commit fault surfaces unchanged even after a cancel, because the commit may have landed.
+/// A call cancelled before its commit started throws <see cref="OperationCanceledException" /> carrying the caller's
+/// token, also when the driver reports the cancelled command as a database exception (SQL Server's <c>SqlException</c>
+/// "Operation cancelled by user"). The <see cref="Exception.InnerException" /> is then the driver's
+/// <see cref="DbException" />, also when the body threw it wrapped (EF's <c>DbUpdateException</c> around a
+/// <c>SqlException</c>). A fault from the commit keeps its own type even then, because the commit may have landed.
 /// </para>
 /// <para>
 /// Only autonomous calls retry. A call running inside a caller's transaction must never be retried by the store: a
@@ -43,6 +45,11 @@ public static class SqlAutonomousTransaction
     /// <param name="timeProvider">The clock retries wait on.</param>
     /// <param name="cancellationToken">Token used to cancel the call and the waits between attempts.</param>
     /// <returns>The committed attempt's result.</returns>
+    /// <exception cref="OperationCanceledException">
+    /// <paramref name="cancellationToken" /> was cancelled before the commit started, including when the driver reported
+    /// the cancelled command as a database exception, which is then the <see cref="Exception.InnerException" /> (the
+    /// <see cref="DbException" /> itself, not a wrapper around it).
+    /// </exception>
     public static ValueTask<T> RunAsync<T>(
         string operation,
         Func<DbConnection> createConnection,
@@ -86,10 +93,14 @@ public static class SqlAutonomousTransaction
     /// <returns>The successful attempt's result.</returns>
     /// <remarks>
     /// The fault that ends the call, a non-transient one, one raised after the commit started, or the last
-    /// attempt's, propagates unchanged. The one exception is a database fault raised before the commit started after
-    /// the caller's token was cancelled: it surfaces as <see cref="OperationCanceledException" /> with the driver's
-    /// fault as its inner exception, on every engine (<see cref="SqlCancellation" />).
+    /// attempt's, propagates unchanged, except a database fault raised before the commit started after
+    /// <paramref name="cancellationToken" /> was cancelled, which surfaces as the cancellation.
     /// </remarks>
+    /// <exception cref="OperationCanceledException">
+    /// <paramref name="cancellationToken" /> was cancelled before the commit started, including when the driver reported
+    /// the cancelled command as a database exception, which is then the <see cref="Exception.InnerException" /> (the
+    /// <see cref="DbException" /> itself, not a wrapper around it).
+    /// </exception>
     public static ValueTask<T> RetryAsync<T>(
         string operation,
         Func<SqlAutonomousAttempt, CancellationToken, Task<T>> attempt,
@@ -102,7 +113,7 @@ public static class SqlAutonomousTransaction
         Argument.IsNotNull(attempt);
         Argument.IsNotNull(timeProvider);
 
-        // Unobserved calls keep the plain path: no span, no clock read, no extra async frame.
+        // Unobserved calls keep the plain path: no span, no clock read, no tag building.
         return SqlAutonomousTelemetry.IsEnabled
             ? SqlAutonomousTelemetry.ObserveAsync(
                 operation,
@@ -113,7 +124,7 @@ public static class SqlAutonomousTransaction
             : _RetryAsync(attempt, timeProvider, onRetry, observer: null, cancellationToken);
     }
 
-    private static ValueTask<T> _RetryAsync<T>(
+    private static async ValueTask<T> _RetryAsync<T>(
         Func<SqlAutonomousAttempt, CancellationToken, Task<T>> attempt,
         TimeProvider timeProvider,
         Action<Exception, int>? onRetry,
@@ -126,52 +137,43 @@ public static class SqlAutonomousTransaction
         SqlAutonomousAttempt current = null!;
         var attemptNumber = 0;
 
-        return TransientRetry.RunAsync(
-            ct =>
-            {
-                current = new SqlAutonomousAttempt();
-                attemptNumber++;
-                observer?.AttemptStarted(current);
-
-                return _ObserveCancellationAsync(attempt(current, ct), current, ct);
-            },
-            ex =>
-            {
-                if (current.CommitStarted || !RelationalTransientFaults.IsTransient(ex, cancellationToken))
-                {
-                    return false;
-                }
-
-                // TransientRetry asks only when another attempt will run, so this reports each retry once.
-                observer?.Retrying(ex, attemptNumber + 1);
-                onRetry?.Invoke(ex, attemptNumber + 1);
-
-                return true;
-            },
-            timeProvider,
-            cancellationToken
-        );
-    }
-
-    /// <summary>
-    /// Reports a fault the caller's cancel caused before the commit started as the cancellation
-    /// (<see cref="SqlCancellation" />). A commit fault surfaces unchanged even then: the commit may have landed, so a
-    /// cancellation would tell the caller a write did not happen when it may have.
-    /// </summary>
-    private static async ValueTask<T> _ObserveCancellationAsync<T>(
-        Task<T> attempt,
-        SqlAutonomousAttempt current,
-        CancellationToken cancellationToken
-    )
-    {
         try
         {
-            return await attempt.ConfigureAwait(false);
+            return await TransientRetry
+                .RunAsync(
+                    ct =>
+                    {
+                        current = new SqlAutonomousAttempt();
+                        attemptNumber++;
+                        observer?.AttemptStarted(current);
+
+                        return new ValueTask<T>(attempt(current, ct));
+                    },
+                    ex =>
+                    {
+                        if (current.CommitStarted || !RelationalTransientFaults.IsTransient(ex, cancellationToken))
+                        {
+                            return false;
+                        }
+
+                        // TransientRetry asks only when another attempt will run, so this reports each retry once.
+                        observer?.Retrying(ex, attemptNumber + 1);
+                        onRetry?.Invoke(ex, attemptNumber + 1);
+
+                        return true;
+                    },
+                    timeProvider,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
         }
-        catch (Exception exception)
-            when (!current.CommitStarted && SqlCancellation.IsCancellation(exception, cancellationToken))
+        // SqlClient reports a command it cancelled mid-flight as a provider error ("Operation cancelled by user", "the
+        // batch is aborted"); surface the cancellation the caller asked for. A commit fault keeps its own type, because
+        // that commit may have landed and a cancellation would tell the caller it did not.
+        catch (Exception ex)
+            when (current is { CommitStarted: false } && SqlCancellation.IsCancellation(ex, cancellationToken))
         {
-            throw SqlCancellation.ToOperationCanceled(exception, cancellationToken);
+            throw SqlCancellation.ToOperationCanceled(ex, cancellationToken);
         }
     }
 

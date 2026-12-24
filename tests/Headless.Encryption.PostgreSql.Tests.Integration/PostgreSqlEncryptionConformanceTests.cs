@@ -1,92 +1,37 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Encryption;
+using Headless.Encryption.PostgreSql;
+using Npgsql;
+
 namespace Tests;
 
 [Collection<PostgreSqlEncryptionFixture>]
 public sealed class PostgreSqlEncryptionConformanceTests(PostgreSqlEncryptionFixture fixture)
     : EncryptionConformanceTests<PostgreSqlEncryptionFixture>(fixture)
 {
-    [Fact]
-    public override Task should_provision_the_host_keys_and_round_trip_a_tenant_value()
+    [Theory]
+    [InlineData(1, BlindIndexContext.MinLength)]
+    [InlineData(0x01_23_45_67, 13)]
+    [InlineData(0x7f_ef_ff_fe, 15)]
+    [InlineData(int.MaxValue, BlindIndexContext.MaxLength)]
+    public async Task should_read_the_lookup_version_from_a_nullable_quoted_text_column(int version, int length)
     {
-        return base.should_provision_the_host_keys_and_round_trip_a_tenant_value();
-    }
+        var index = new BlindIndex(version, [.. Enumerable.Repeat((byte)0xff, length)]);
+        var expression = PostgreSqlBlindIndex.KeyVersionSql("Lookup\"Index");
+        await using var connection = new NpgsqlConnection(Fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"""
+            SELECT {expression} FROM (VALUES (@stored), (NULL)) AS rows("Lookup""Index")
+            ORDER BY 1 NULLS LAST
+            """;
+        command.Parameters.AddWithValue("stored", index.ToBase64Url());
+        await using var reader = await command.ExecuteReaderAsync(AbortToken);
 
-    [Fact]
-    public override Task should_create_one_data_key_when_two_hosts_race_on_a_new_tenant()
-    {
-        return base.should_create_one_data_key_when_two_hosts_race_on_a_new_tenant();
-    }
-
-    [Fact]
-    public override Task should_decrypt_both_versions_and_flag_the_old_one_after_rotation()
-    {
-        return base.should_decrypt_both_versions_and_flag_the_old_one_after_rotation();
-    }
-
-    [Fact]
-    public override Task should_stop_decrypting_on_every_host_within_the_cache_duration_after_a_shred()
-    {
-        return base.should_stop_decrypting_on_every_host_within_the_cache_duration_after_a_shred();
-    }
-
-    [Fact]
-    public override Task should_leave_no_key_when_a_shred_races_first_encryptions_and_refuse_new_ones()
-    {
-        return base.should_leave_no_key_when_a_shred_races_first_encryptions_and_refuse_new_ones();
-    }
-
-    [Fact]
-    public override Task should_rewrap_every_key_so_old_values_decrypt_under_the_new_key_encryption_key()
-    {
-        return base.should_rewrap_every_key_so_old_values_decrypt_under_the_new_key_encryption_key();
-    }
-
-    [Fact]
-    public override Task should_refuse_an_insert_whose_version_is_taken()
-    {
-        return base.should_refuse_an_insert_whose_version_is_taken();
-    }
-
-    [Fact]
-    public override Task should_delete_a_version_only_while_a_newer_one_exists()
-    {
-        return base.should_delete_a_version_only_while_a_newer_one_exists();
-    }
-
-    [Fact]
-    public override Task should_match_a_blind_index_across_hosts_through_a_rotation_and_retirement()
-    {
-        return base.should_match_a_blind_index_across_hosts_through_a_rotation_and_retirement();
-    }
-
-    [Fact]
-    public override Task should_keep_scopes_that_differ_only_by_case_apart()
-    {
-        return base.should_keep_scopes_that_differ_only_by_case_apart();
-    }
-
-    [Fact]
-    public override Task should_page_every_key_in_id_order()
-    {
-        return base.should_page_every_key_in_id_order();
-    }
-
-    [Fact]
-    public override Task should_replace_the_wrapped_form_of_one_key()
-    {
-        return base.should_replace_the_wrapped_form_of_one_key();
-    }
-
-    [Fact]
-    public override Task should_fail_the_start_naming_the_deploy_step_when_the_key_table_is_missing()
-    {
-        return base.should_fail_the_start_naming_the_deploy_step_when_the_key_table_is_missing();
-    }
-
-    [Fact]
-    public override Task should_report_an_unreachable_database_from_the_store()
-    {
-        return base.should_report_an_unreachable_database_from_the_store();
+        (await reader.ReadAsync(AbortToken)).Should().BeTrue();
+        reader.GetInt32(0).Should().Be(version);
+        (await reader.ReadAsync(AbortToken)).Should().BeTrue();
+        (await reader.IsDBNullAsync(0, AbortToken)).Should().BeTrue();
     }
 }

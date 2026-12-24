@@ -227,10 +227,14 @@ public interface ISettingManager
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="values"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="values"/> is empty, or <paramref name="version"/> is empty or white space.</exception>
+    /// <exception cref="Headless.VersionMismatchException">
+    /// The group changed after <paramref name="version"/> was read (subclass of <see cref="Headless.ConflictException"/>
+    /// with error code <c>g:setting_version_mismatch</c>, also raised when the names differ from the ones read). The
+    /// Headless API exception handler maps this to 412 (<c>g:precondition_failed</c>) when the endpoint accepted an
+    /// <c>If-Match</c> tag, and to 409 otherwise.
+    /// </exception>
     /// <exception cref="Headless.ConflictException">
-    /// The group changed after <paramref name="version"/> was read (error code <c>g:setting_version_mismatch</c>, also
-    /// raised when the names differ from the ones read), or a setting is not defined or does not allow the provider, or
-    /// the provider is not registered or is read-only.
+    /// A setting is not defined or does not allow the provider, or the provider is not registered or is read-only.
     /// </exception>
     /// <exception cref="NotSupportedException">
     /// The provider's storage cannot version its values, or more than one provider is registered under the name.
@@ -245,10 +249,20 @@ public interface ISettingManager
     );
 
     /// <summary>Deletes all setting values stored under a specific provider and key.</summary>
+    /// <remarks>
+    /// Every writable provider registered under <paramref name="providerName"/> deletes its own values. A read-only
+    /// provider deletes nothing. For a name no provider is registered under, the values left in the setting store are
+    /// deleted, so an application can clean up after a provider it retired. The Global provider keeps one scope, so it
+    /// deletes every global value whatever <paramref name="providerKey"/> is.
+    /// </remarks>
     /// <param name="providerName">The name of the provider whose values will be deleted.</param>
     /// <param name="providerKey">The provider-specific discriminator identifying the scope to clear.</param>
     /// <param name="cancellationToken">The abort token.</param>
     /// <exception cref="ArgumentNullException"><paramref name="providerName"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentNullException"><paramref name="providerKey"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="providerName"/> or <paramref name="providerKey"/> starts or ends with white space, or contains a
+    /// NUL character or an unpaired UTF-16 surrogate.
+    /// </exception>
     Task DeleteAsync(string providerName, string providerKey, CancellationToken cancellationToken = default);
 }

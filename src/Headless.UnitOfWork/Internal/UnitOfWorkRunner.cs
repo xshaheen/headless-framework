@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using System.Runtime.ExceptionServices;
+using Headless.Checks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Polly.Retry;
@@ -9,7 +11,7 @@ namespace Headless.UnitOfWork.Internal;
 
 /// <summary>
 /// The one body behind every <c>RunAsync</c> helper, EF and raw ADO alike: join the unit already bound to the
-/// resource when there is one, otherwise run begin → block → complete as one attempt inside the provider's
+/// resource unless the caller requires ownership, otherwise run an owned attempt inside the provider's
 /// <see cref="IUnitOfWorkExecutionStrategy" />. The providers supply only the binding lookup, how their unit
 /// begins, and the strategy; the replay and refusal policy lives here once, so the spellings cannot drift.
 /// </summary>
@@ -25,7 +27,7 @@ namespace Headless.UnitOfWork.Internal;
 /// fresh unit. The rollback is explicit on every provider, so <c>OnFailed</c> receives
 /// <see cref="UnitOfWorkFailureReason.RolledBack" /> whatever spelling ran the block. A fault that must not
 /// replay never reaches the strategy: once the commit has started (the transaction may already be durable),
-/// after <see cref="IUnitOfWork.PreventRetry" />, or after the block ended the unit by its own hand (its
+/// after <see cref="IUnitOfWork.PreventRetry()" />, or after the block ended the unit by its own hand (its
 /// committed work must not be applied twice), the fault is captured and rethrown after the strategy returns. A
 /// drain fault after a durable commit — <see cref="IUnitOfWork.CompleteAsync" /> throwing while the unit is
 /// already <see cref="UnitOfWorkState.Completed" /> — is logged and the block's result is returned: surfacing it
@@ -39,7 +41,7 @@ internal static partial class UnitOfWorkRunner
         "A block that joined a unit of work through RunAsync completed, rolled back, or disposed it. The owner of the unit decides its outcome: return normally to keep it open, or throw to fault it. If the joined code must decide the outcome itself, hand it the unit's owner instead of the unit.";
 
     public const string OwnedBlockEndedUnitMessage =
-        "A block that owns its unit of work through RunAsync rolled it back or disposed it and then returned a result. RunAsync completes the unit when the block returns and rolls it back when the block throws; throw to fail the block instead of ending the unit yourself.";
+        "The RunAsync block ended its unit without completing or rolling it back successfully. To discard the work and return a result, await unit.RollbackAsync() before returning.";
 
     /// <summary>
     /// The factory's logger keeps runner faults in the unit-of-work category; a foreign factory implementation
@@ -57,6 +59,8 @@ internal static partial class UnitOfWorkRunner
     public static async Task<TResult> RunJoinedAsync<TResult>(
         IUnitOfWork joined,
         Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+        IsolationLevel isolation,
+        bool hasReplayPolicy,
         CancellationToken cancellationToken
     )
     {
@@ -73,6 +77,8 @@ internal static partial class UnitOfWorkRunner
                 "The unit of work's transaction already completed. Finish the existing unit before starting new work."
             );
         }
+
+        _ThrowIfJoinCannotHonor(joined, isolation, hasReplayPolicy);
 
         var result = await operation(joined, cancellationToken).ConfigureAwait(false);
 
@@ -96,25 +102,49 @@ internal static partial class UnitOfWorkRunner
     /// </param>
     /// <param name="begin">Begins a fresh owned unit for one attempt and binds it to the resource.</param>
     /// <param name="operation">The caller's block.</param>
+    /// <param name="scopeOption">Whether the block may join an existing unit.</param>
+    /// <param name="isolation">
+    /// The isolation level the call asked for. A unit this call begins uses it; a joined unit must already run at
+    /// it or at a stronger level, or the call is refused before the block runs.
+    /// </param>
+    /// <param name="hasReplayPolicy">
+    /// Whether the call passed its own replay policy. A joined block cannot replay on its own, so a joined call that
+    /// passed one is refused before the block runs.
+    /// </param>
     /// <param name="strategy">The provider's replay loop; <see cref="NoReplayUnitOfWorkExecutionStrategy" /> runs once.</param>
     /// <param name="logger">Receives rollback and post-commit drain faults.</param>
     /// <param name="cancellationToken">Forwarded to the strategy, which hands it to each attempt.</param>
     public static async Task<TResult> RunAsync<TResult>(
-        Func<ValueTask<IUnitOfWork?>> findJoined,
+        Func<UnitOfWorkScopeOption, ValueTask<IUnitOfWork?>> findJoined,
         Func<CancellationToken, ValueTask<IUnitOfWork>> begin,
         Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+        UnitOfWorkScopeOption scopeOption,
+        IsolationLevel isolation,
+        bool hasReplayPolicy,
         IUnitOfWorkExecutionStrategy strategy,
         ILogger logger,
         CancellationToken cancellationToken
     )
     {
-        if (await findJoined().ConfigureAwait(false) is { } joined)
+        Argument.IsInEnum(scopeOption);
+
+        if (await findJoined(scopeOption).ConfigureAwait(false) is { } joined)
         {
-            return await RunJoinedAsync(joined, operation, cancellationToken).ConfigureAwait(false);
+            if (scopeOption == UnitOfWorkScopeOption.RejectAmbient)
+            {
+                const string message =
+                    "RunAsync with RejectAmbient requires its own transaction, but this resource already carries an active unit of work. Use a separate connection or allow the block to join with JoinIfActive.";
+
+                joined.PreventRetry(message);
+                throw new InvalidOperationException(message);
+            }
+
+            return await RunJoinedAsync(joined, operation, isolation, hasReplayPolicy, cancellationToken)
+                .ConfigureAwait(false);
         }
 
         var outcome = await strategy
-            .ExecuteAsync(ct => _RunAttemptAsync(begin, operation, logger, ct), cancellationToken)
+            .ExecuteAsync(ct => _RunAttemptAsync(begin, operation, strategy, logger, ct), cancellationToken)
             .ConfigureAwait(false);
 
         outcome.Error?.Throw();
@@ -161,6 +191,7 @@ internal static partial class UnitOfWorkRunner
                         return await _RunAttemptAsync(
                                 attemptCt => begin(connection, attemptCt),
                                 (unitOfWork, attemptCt) => operation(unitOfWork, connection, attemptCt),
+                                strategy,
                                 logger,
                                 ct
                             )
@@ -191,6 +222,7 @@ internal static partial class UnitOfWorkRunner
     private static async Task<AttemptOutcome<TResult>> _RunAttemptAsync<TResult>(
         Func<CancellationToken, ValueTask<IUnitOfWork>> begin,
         Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+        IUnitOfWorkExecutionStrategy strategy,
         ILogger logger,
         CancellationToken cancellationToken
     )
@@ -241,8 +273,24 @@ internal static partial class UnitOfWorkRunner
             // Once the commit has started (it may have committed before the fault), the block ended the unit, or
             // the block marked itself non-replayable, the fault must NOT reach the strategy's replay loop: capture
             // it and rethrow it after the strategy returns.
-            if (commitStarted || endedByBlock || unitOfWork?.IsRetryPrevented == true)
+            if (commitStarted || endedByBlock)
             {
+                return new AttemptOutcome<TResult>(default!, ExceptionDispatchInfo.Capture(ex));
+            }
+
+            if (unitOfWork?.IsRetryPrevented == true)
+            {
+                // The one refusal a developer can remove: say so when the strategy would have replayed this fault,
+                // because otherwise a lost replay shows up only as a transient fault reaching the caller.
+                if (await strategy.WouldReplayAsync(ex, cancellationToken).ConfigureAwait(false))
+                {
+                    LogReplayWithheld(
+                        logger,
+                        ex,
+                        unitOfWork.RetryPreventedReason ?? "IUnitOfWork.PreventRetry() was called without a reason"
+                    );
+                }
+
                 return new AttemptOutcome<TResult>(default!, ExceptionDispatchInfo.Capture(ex));
             }
 
@@ -253,8 +301,8 @@ internal static partial class UnitOfWorkRunner
     /// <summary>
     /// The block returned normally after ending its own unit. A unit it completed holds durable work, so the
     /// result is returned and the misuse is logged rather than thrown: an exception here would invite a retry of
-    /// committed work. A unit it rolled back or disposed has no result to stand behind, so that is refused, and
-    /// never replayed, because the block's own verb decided the outcome.
+    /// committed work. Explicit rollback is a normal business outcome. Abandonment and commit failures
+    /// cannot produce a result, even if the block caught the failure.
     /// </summary>
     private static AttemptOutcome<TResult> _EndedByBlock<TResult>(
         IUnitOfWork unitOfWork,
@@ -266,6 +314,14 @@ internal static partial class UnitOfWorkRunner
         {
             LogBlockCompletedOwnUnit(logger);
 
+            return new AttemptOutcome<TResult>(result, Error: null);
+        }
+
+        if (
+            unitOfWork.Failure is { Reason: UnitOfWorkFailureReason.RolledBack }
+            && unitOfWork is not UnitOfWorkHandle { RollbackCompleted: false }
+        )
+        {
             return new AttemptOutcome<TResult>(result, Error: null);
         }
 
@@ -287,6 +343,70 @@ internal static partial class UnitOfWorkRunner
         {
             LogRollbackFaulted(logger, ex);
         }
+    }
+
+    /// <summary>
+    /// Refuses a join that would silently drop what the call asked for: a joined block runs at its owner's isolation
+    /// level and replays only with its owner, so a stronger isolation level or a replay policy of its own cannot
+    /// apply. The unit is marked non-replayable first, because a replay of the owner's block reaches the same join.
+    /// </summary>
+    private static void _ThrowIfJoinCannotHonor(IUnitOfWork joined, IsolationLevel isolation, bool hasReplayPolicy)
+    {
+        if (hasReplayPolicy)
+        {
+            const string message =
+                "RunAsync was passed a retry policy, but the block joins a live unit of work, and a joined block cannot replay on its own: its owner decides any replay. Pass the retry policy to the RunAsync that owns the unit, or run this block where no unit is live yet (db.UnitOfWork() is null).";
+
+            joined.PreventRetry(message);
+
+            throw new InvalidOperationException(message);
+        }
+
+        // Read the owner's level only for a request above the floor every default overload asks for, so a plain join
+        // never touches the transaction object.
+        if (_IsAlwaysMet(isolation) || joined.Resource is not IRelationalUnitOfWorkResource relational)
+        {
+            return;
+        }
+
+        var ownerIsolation = relational.Transaction.IsolationLevel;
+
+        if (IsolationSatisfies(isolation, ownerIsolation))
+        {
+            return;
+        }
+
+        var isolationMessage =
+            $"RunAsync asked for {isolation} isolation, but the block joins a live unit of work whose transaction runs at {ownerIsolation}, and a joined block runs at its owner's level. Begin the owning unit at {isolation} or a stronger level, or run this block where no unit is live yet (db.UnitOfWork() or connection.UnitOfWork() is null).";
+
+        joined.PreventRetry(isolationMessage);
+
+        throw new InvalidOperationException(isolationMessage);
+    }
+
+    private static bool _IsAlwaysMet(IsolationLevel requested)
+    {
+        return requested
+            is IsolationLevel.Unspecified
+                or IsolationLevel.Chaos
+                or IsolationLevel.ReadUncommitted
+                or IsolationLevel.ReadCommitted;
+    }
+
+    /// <summary>
+    /// Whether a transaction at <paramref name="owner" /> gives a block that asked for <paramref name="requested" />
+    /// at least the guarantees it asked for. A request at <see cref="IsolationLevel.ReadCommitted" /> or below is
+    /// always met, because every <c>RunAsync</c> overload without an isolation argument asks for it. An owner level
+    /// the provider does not report (<see cref="IsolationLevel.Unspecified" />) is not refused, because nothing
+    /// shows it is weaker. <see cref="IsolationLevel.Serializable" /> meets every request; otherwise the levels must
+    /// match, because <see cref="IsolationLevel.RepeatableRead" /> and <see cref="IsolationLevel.Snapshot" /> each
+    /// allow an anomaly the other prevents.
+    /// </summary>
+    internal static bool IsolationSatisfies(IsolationLevel requested, IsolationLevel owner)
+    {
+        return _IsAlwaysMet(requested)
+            || owner is IsolationLevel.Unspecified or IsolationLevel.Serializable
+            || owner == requested;
     }
 
     private readonly record struct AttemptOutcome<TResult>(TResult Result, ExceptionDispatchInfo? Error);
@@ -322,4 +442,12 @@ internal static partial class UnitOfWorkRunner
     )]
     // ReSharper disable once InconsistentNaming
     private static partial void LogAttemptConnectionDisposalFaulted(ILogger logger, Exception exception);
+
+    [LoggerMessage(
+        EventId = 14,
+        Level = LogLevel.Warning,
+        Message = "A RunAsync block faulted with a fault its retry strategy replays, but the unit of work's replay was prevented, so the fault reaches the caller instead. Reason: {Reason}"
+    )]
+    // ReSharper disable once InconsistentNaming
+    private static partial void LogReplayWithheld(ILogger logger, Exception exception, string reason);
 }

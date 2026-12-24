@@ -4,6 +4,7 @@ using System.Collections.Frozen;
 using System.Security.Claims;
 using Headless.Checks;
 using Headless.Dashboard;
+using Headless.Hosting;
 using Headless.Messaging.Persistence;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -50,6 +51,10 @@ internal sealed class MessagingCommands(
     internal const string SearchChunkOutOfTime =
         "The search ran out of time before it found the next rows, so the Operation stopped incomplete: no row it had "
         + "not reached was changed. Narrow the filters, then run it again.";
+
+    /// <summary>The refusal of an Operation over a content search from a user without the payload permission.</summary>
+    internal const string ContentOperationNeedsPayload =
+        "Needs payload permission: an Operation over a content search reads stored message bodies.";
 
     internal const string NeedsNamedOperator = "Sign in with a named account";
     internal const string Gone = "Gone";
@@ -236,9 +241,8 @@ internal sealed class MessagingCommands(
             static (monitor, key, token) => monitor.ForceOpenAsync(key, token),
             AlreadyOpen
         ),
-        [ResetBackpressureId] = new(
-            NeedsOperator: false,
-            static (self, _, _, id, token) => self._ApplyToNodeAsync(id, token)
+        [ResetBackpressureId] = new(NeedsOperator: false, static (self, _, _, id, token) =>
+            self._ApplyToNodeAsync(id, token)
         ),
     }.ToFrozenDictionary(StringComparer.Ordinal);
 
@@ -343,6 +347,7 @@ internal sealed class MessagingCommands(
     {
         var (type, kind) = _OperationKind(request.CommandId);
         var (store, filter) = _ParseFilter(type, request.Filter);
+        _ThrowWhenSearchingContent(filter, request.CanReadPayload);
         var highWater = await store.Storage.GetLatestMessageChangeMarkerAsync(cancellationToken).ConfigureAwait(false);
         var scope = _Scope(type, kind, filter, highWater ?? DateTimeOffset.MinValue);
 
@@ -423,6 +428,7 @@ internal sealed class MessagingCommands(
     {
         var (type, kind) = _OperationKind(request.CommandId);
         var (store, filter) = _ParseFilter(type, request.Filter);
+        _ThrowWhenSearchingContent(filter, request.CanReadPayload);
         var scope = _Scope(type, kind, filter, _ParseMark(request.HighWaterMark));
         Guid? after = null;
 
@@ -748,7 +754,7 @@ internal sealed class MessagingCommands(
                 .GetService<ILogger<MessagingCommands>>()
                 ?.LogMessagingOutboxReceiptFailed(exception, id, store.Name);
 
-            return (applied, exception.Message);
+            return (applied, _MaskedMessage(exception));
         }
     }
 
@@ -1080,7 +1086,15 @@ internal sealed class MessagingCommands(
     {
         _services.GetService<ILogger<MessagingCommands>>()?.LogMessagingCommandFailed(exception, id);
 
-        return _Failed(id, exception.Message);
+        return _Failed(id, _MaskedMessage(exception));
+    }
+
+    // A storage failure's message reaches the operator's browser, so it is masked like a log entry's.
+    private string _MaskedMessage(Exception exception)
+    {
+        var message = exception.Message;
+
+        return _services.GetService<ILogTextMasker>()?.Mask(message) ?? message;
     }
 
     // A row is terminal once it succeeded, or failed with no retry left; only then may an operator act on it.
@@ -1146,10 +1160,8 @@ internal sealed class MessagingCommands(
             ValueTask<ScheduledDeliveryOperationResult>
         > writeAsync
     ) =>
-        new(
-            NeedsOperator: true,
-            (self, request, authorization, id, token) =>
-                self._ApplyToScheduledAsync(request, authorization!, id, rule, writeAsync, token)
+        new(NeedsOperator: true, (self, request, authorization, id, token) =>
+            self._ApplyToScheduledAsync(request, authorization!, id, rule, writeAsync, token)
         );
 
     private static CommandHandler _Circuit(
@@ -1157,10 +1169,47 @@ internal sealed class MessagingCommands(
         Func<ICircuitBreakerMonitor, string, CancellationToken, ValueTask<bool>> changeAsync,
         string unchanged
     ) =>
-        new(
-            NeedsOperator: false,
-            (self, _, _, id, token) => self._ApplyToCircuitAsync(id, rule, changeAsync, unchanged, token)
+        new(NeedsOperator: false, (self, _, _, id, token) =>
+            self._ApplyToCircuitAsync(id, rule, changeAsync, unchanged, token)
         );
+
+    /// <summary>
+    /// Refuses an Operation filter that searches message content for a user without the payload permission, before
+    /// anything is counted, sampled, sent to another node, or changed: the scope's count and sample would tell the user
+    /// whether a value appears in any stored message. A filter that does not parse is left to the parse's own refusal.
+    /// </summary>
+    /// <exception cref="ArgumentException">The filter searches content and the user may not read payloads.</exception>
+    internal static void ThrowWhenSearchingContent(JsonElement filter, bool canReadPayload)
+    {
+        if (canReadPayload)
+        {
+            return;
+        }
+
+        MessagingListScope? scope;
+
+        try
+        {
+            scope = filter.Deserialize(MessagingDashboardJsonContext.Default.MessagingListScope);
+        }
+        catch (JsonException)
+        {
+            return;
+        }
+
+        if (scope is not null)
+        {
+            _ThrowWhenSearchingContent(scope, canReadPayload);
+        }
+    }
+
+    private static void _ThrowWhenSearchingContent(MessagingListScope filter, bool canReadPayload)
+    {
+        if (!canReadPayload && !string.IsNullOrEmpty(filter.Content))
+        {
+            throw new ArgumentException(ContentOperationNeedsPayload, nameof(filter));
+        }
+    }
 
     private (MessagingStore Store, MessagingListScope Filter) _ParseFilter(MessageType type, JsonElement filter)
     {
@@ -1168,8 +1217,7 @@ internal sealed class MessagingCommands(
 
         try
         {
-            scope =
-                filter.Deserialize(MessagingDashboardJsonContext.Default.MessagingListScope)
+            scope = filter.Deserialize(MessagingDashboardJsonContext.Default.MessagingListScope)
                 ?? new MessagingListScope();
         }
         catch (JsonException exception)
@@ -1218,8 +1266,7 @@ internal sealed class MessagingCommands(
             throw new ArgumentException($"The filter names an unknown lane '{lane}'.", nameof(filter));
         }
 
-        var store =
-            (string.IsNullOrEmpty(scope.Store) ? _stores.Primary : _stores.Find(scope.Store))
+        var store = (string.IsNullOrEmpty(scope.Store) ? _stores.Primary : _stores.Find(scope.Store))
             ?? throw new ArgumentException($"The filter names an unknown store '{scope.Store}'.", nameof(filter));
 
         // Received rows live in the main store only, so a received-row Operation over an additional outbox has nothing

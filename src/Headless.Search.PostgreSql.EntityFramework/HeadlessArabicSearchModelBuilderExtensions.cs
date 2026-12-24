@@ -3,6 +3,7 @@
 using System.Linq.Expressions;
 using Headless.Checks;
 using Headless.Hosting;
+using Headless.Primitives;
 using Headless.Search;
 using Headless.Search.PostgreSql;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -116,11 +117,96 @@ public static class HeadlessArabicSearchModelBuilderExtensions
         return _HasArabicSearchKey(builder, source, builder.Property<string?>(keyProperty), sourceColumn);
     }
 
-    private static EntityTypeBuilder<TEntity> _HasArabicSearchKey<TEntity>(
+    /// <summary>
+    /// Declares <paramref name="key" /> as the stored cross-language Arabic search key of a
+    /// <see cref="LocalizedText" /> <c>jsonb</c> property: a <c>GENERATED ALWAYS AS (ar_norm_v{n}(localized_text_v1(…))) STORED</c>
+    /// column with a GIN <c>gin_trgm_ops</c> index.
+    /// </summary>
+    /// <typeparam name="TEntity">The entity type.</typeparam>
+    /// <param name="builder">The entity type builder.</param>
+    /// <param name="source">The <see cref="LocalizedText" /> <c>jsonb</c> property to flatten and normalize.</param>
+    /// <param name="key">The stored search key property.</param>
+    /// <param name="sourceColumn">Optional explicit column name when renamed after this call.</param>
+    /// <param name="localizedFunctionSchema">
+    /// Optional schema holding <c>localized_text_v1</c>; defaults to the schema passed to
+    /// <c>HasHeadlessArabicSearch</c>.
+    /// </param>
+    /// <returns>The entity type builder, for chaining.</returns>
+    public static EntityTypeBuilder<TEntity> HasArabicSearchKey<TEntity>(
+        this EntityTypeBuilder<TEntity> builder,
+        Expression<Func<TEntity, LocalizedText?>> source,
+        Expression<Func<TEntity, string?>> key,
+        string? sourceColumn = null,
+        string? localizedFunctionSchema = null
+    )
+        where TEntity : class
+    {
+        Argument.IsNotNull(builder);
+        Argument.IsNotNull(source);
+        Argument.IsNotNull(key);
+
+        return _HasLocalizedArabicSearchKey(
+            builder,
+            source,
+            builder.Property(key),
+            sourceColumn,
+            localizedFunctionSchema
+        );
+    }
+
+    /// <summary>
+    /// Declares a shadow <see cref="string" /> property named <paramref name="keyProperty" /> as the stored
+    /// cross-language Arabic search key of a <see cref="LocalizedText" /> <c>jsonb</c> property.
+    /// </summary>
+    public static EntityTypeBuilder<TEntity> HasArabicSearchKey<TEntity>(
+        this EntityTypeBuilder<TEntity> builder,
+        Expression<Func<TEntity, LocalizedText?>> source,
+        string keyProperty,
+        string? sourceColumn = null,
+        string? localizedFunctionSchema = null
+    )
+        where TEntity : class
+    {
+        Argument.IsNotNull(builder);
+        Argument.IsNotNull(source);
+        Argument.IsNotNullOrWhiteSpace(keyProperty);
+
+        return _HasLocalizedArabicSearchKey(
+            builder,
+            source,
+            builder.Property<string?>(keyProperty),
+            sourceColumn,
+            localizedFunctionSchema
+        );
+    }
+
+    private static EntityTypeBuilder<TEntity> _HasLocalizedArabicSearchKey<TEntity>(
         EntityTypeBuilder<TEntity> builder,
-        Expression<Func<TEntity, string?>> source,
+        Expression<Func<TEntity, LocalizedText?>> source,
         PropertyBuilder<string?> key,
-        string? sourceColumn
+        string? sourceColumn,
+        string? localizedFunctionSchema
+    )
+        where TEntity : class
+    {
+        if (localizedFunctionSchema is not null)
+        {
+            Argument.IsNotNullOrWhiteSpace(localizedFunctionSchema);
+        }
+
+        var (version, schema) = _RequireArabicSearchAnnotations(builder);
+        var column = sourceColumn ?? builder.Property(source).Metadata.GetColumnName();
+        var flattenCall = PostgreSqlLocalizedTextSearchFunction.Call(localizedFunctionSchema ?? schema, column);
+        var expression = $"{PostgreSqlArabicSearchFunction.QualifiedName(schema, version)}({flattenCall})";
+
+        key.HasComputedColumnSql(expression, stored: true);
+        builder.HasTrigramIndex(key.Metadata.Name);
+
+        return builder;
+    }
+
+    private static (ArabicSearchVersion Version, string Schema) _RequireArabicSearchAnnotations<TEntity>(
+        EntityTypeBuilder<TEntity> builder
     )
         where TEntity : class
     {
@@ -137,12 +223,21 @@ public static class HeadlessArabicSearchModelBuilderExtensions
             );
         }
 
+        return ((ArabicSearchVersion)version, schema);
+    }
+
+    private static EntityTypeBuilder<TEntity> _HasArabicSearchKey<TEntity>(
+        EntityTypeBuilder<TEntity> builder,
+        Expression<Func<TEntity, string?>> source,
+        PropertyBuilder<string?> key,
+        string? sourceColumn
+    )
+        where TEntity : class
+    {
+        var (version, schema) = _RequireArabicSearchAnnotations(builder);
         var column = sourceColumn ?? builder.Property(source).Metadata.GetColumnName();
-        key.HasComputedColumnSql(
-            PostgreSqlArabicSearchFunction.Call(schema, (ArabicSearchVersion)version, column),
-            stored: true
-        );
-        builder.HasIndex(key.Metadata.Name).HasMethod("gin").HasOperators("gin_trgm_ops");
+        key.HasComputedColumnSql(PostgreSqlArabicSearchFunction.Call(schema, version, column), stored: true);
+        builder.HasTrigramIndex(key.Metadata.Name);
 
         return builder;
     }

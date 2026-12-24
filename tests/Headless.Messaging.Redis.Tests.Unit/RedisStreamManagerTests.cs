@@ -1,11 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Hosting;
 using Headless.Messaging.Redis;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
-using NSubstitute.ExceptionExtensions;
 using StackExchange.Redis;
 
 namespace Tests;
@@ -15,198 +15,84 @@ namespace Tests;
 /// </summary>
 public sealed class RedisStreamManagerTests : TestBase
 {
-    private readonly IRedisConnectionPool _mockConnectionPool;
-    private readonly IConnectionMultiplexer _mockMultiplexer;
-    private readonly IDatabase _mockDatabase;
+    private static readonly DateTimeOffset _FixedNow = new(2026, 10, 9, 12, 0, 0, TimeSpan.Zero);
+    private static readonly StreamPosition[] _NoPositions = [];
+    private static readonly NameValueEntry[] _NoEntries = [];
+    private static readonly NameValueEntry[] _SampleEntry = [new("headers", "{}")];
+
+    private readonly IRedisConnectionPool _mockConnectionPool = Substitute.For<IRedisConnectionPool>();
+    private readonly IConnectionMultiplexer _mockMultiplexer = Substitute.For<IConnectionMultiplexer>();
+    private readonly IDatabase _mockDatabase = Substitute.For<IDatabase>();
     private readonly RedisStreamManager _sut;
 
     public RedisStreamManagerTests()
     {
-        _mockConnectionPool = Substitute.For<IRedisConnectionPool>();
-        _mockMultiplexer = Substitute.For<IConnectionMultiplexer>();
-        _mockDatabase = Substitute.For<IDatabase>();
-
-        _mockConnectionPool.ConnectAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(_mockMultiplexer));
-        _mockMultiplexer.GetDatabase(Arg.Any<int>(), Arg.Any<object?>()).Returns(_mockDatabase);
-
-        var options = Options.Create(
-            new RedisMessagingOptions
-            {
-                Configuration = ConfigurationOptions.Parse("localhost:6379"),
-                StreamEntriesCount = 10,
-            }
-        );
-
-        var logger = LoggerFactory.CreateLogger<RedisStreamManager>();
-        _sut = new RedisStreamManager(_mockConnectionPool, options, logger);
+        _mockConnectionPool.ConnectAsync(AbortToken).ReturnsForAnyArgs(Task.FromResult(_mockMultiplexer));
+        _mockMultiplexer.GetDatabase().ReturnsForAnyArgs(_mockDatabase);
+        _sut = _CreateSut();
     }
 
     [Fact]
-    public async Task should_connect_to_pool_when_publishing()
+    public async Task should_connect_and_get_database_when_publishing()
     {
-        // given
-        var entries = new NameValueEntry[] { new("key", "value") };
-
         _mockDatabase
-            .StreamAddAsync(
-                Arg.Any<RedisKey>(),
-                Arg.Any<NameValueEntry[]>(),
-                Arg.Any<StreamAddOptions>(),
-                Arg.Any<CommandFlags>()
-            )
-            .Returns(new RedisValue("1234567-0"));
+            .StreamAddAsync(default, _NoEntries, default, default)
+            .ReturnsForAnyArgs(new RedisValue("1234567-0"));
 
-        // when
-        await _sut.PublishAsync("test-stream", entries, AbortToken);
+        await _sut.PublishAsync("orders-stream", [new("headers", "{}"), new("body", "[]")], AbortToken);
 
-        // then
         await _mockConnectionPool.Received(1).ConnectAsync(AbortToken);
+        _mockMultiplexer.ReceivedWithAnyArgs().GetDatabase();
     }
 
     [Fact]
-    public async Task should_get_database_when_publishing()
+    public async Task should_connect_and_acknowledge_message()
     {
-        // given
-        var entries = new NameValueEntry[] { new("headers", "{}"), new("body", "[]") };
+        _mockDatabase.StreamAcknowledgeAsync(default, default, RedisValue.Null, default).ReturnsForAnyArgs(1L);
 
-        _mockDatabase
-            .StreamAddAsync(
-                Arg.Any<RedisKey>(),
-                Arg.Any<NameValueEntry[]>(),
-                Arg.Any<StreamAddOptions>(),
-                Arg.Any<CommandFlags>()
-            )
-            .Returns(new RedisValue("1234567-0"));
-
-        // when
-        await _sut.PublishAsync("orders-stream", entries, AbortToken);
-
-        // then - verify database was obtained from multiplexer
-        _mockMultiplexer.Received().GetDatabase(Arg.Any<int>(), Arg.Any<object?>());
-    }
-
-    [Fact]
-    public async Task should_acknowledge_message()
-    {
-        // given
-        _mockDatabase
-            .StreamAcknowledgeAsync(
-                Arg.Any<RedisKey>(),
-                Arg.Any<RedisValue>(),
-                Arg.Any<RedisValue>(),
-                Arg.Any<CommandFlags>()
-            )
-            .Returns(1L);
-
-        // when
         await _sut.Ack("test-stream", "my-group", "1234567-0", AbortToken);
 
-        // then
-        await _mockDatabase
-            .Received(1)
-            .StreamAcknowledgeAsync("test-stream", "my-group", "1234567-0", Arg.Any<CommandFlags>());
-    }
-
-    [Fact]
-    public async Task should_connect_before_acknowledging()
-    {
-        // given
-        _mockDatabase
-            .StreamAcknowledgeAsync(
-                Arg.Any<RedisKey>(),
-                Arg.Any<RedisValue>(),
-                Arg.Any<RedisValue>(),
-                Arg.Any<CommandFlags>()
-            )
-            .Returns(1L);
-
-        // when
-        await _sut.Ack("stream", "group", "id", AbortToken);
-
-        // then
         await _mockConnectionPool.Received(1).ConnectAsync(AbortToken);
+        await _mockDatabase.Received(1).StreamAcknowledgeAsync("test-stream", "my-group", "1234567-0");
     }
 
     [Fact]
     public async Task should_trim_entries_older_than_the_max_age_when_publishing()
     {
-        // given
-        var now = new DateTimeOffset(2026, 10, 9, 12, 0, 0, TimeSpan.Zero);
-        var sut = _CreateSut(new FakeTimeProvider(now), options => options.StreamMaxAge = TimeSpan.FromHours(1));
+        var sut = _CreateSut(new FakeTimeProvider(_FixedNow), options => options.StreamMaxAge = TimeSpan.FromHours(1));
         _StreamHasGroups("orders-stream", 1);
-        StreamAddOptions? sent = null;
-        _mockDatabase
-            .StreamAddAsync(
-                Arg.Any<RedisKey>(),
-                Arg.Any<NameValueEntry[]>(),
-                Arg.Do<StreamAddOptions>(options => sent = options),
-                Arg.Any<CommandFlags>()
-            )
-            .Returns(new RedisValue("1-0"));
+        var sent = _CaptureAddOptions();
 
-        // when
-        await sut.PublishAsync("orders-stream", [new("headers", "{}")], AbortToken);
+        await sut.PublishAsync("orders-stream", _SampleEntry, AbortToken);
 
-        // then
-        var expectedMinId = now.AddHours(-1).ToUnixTimeMilliseconds();
-        sent.Should().NotBeNull();
-        sent!.Value.MinId.Should().Be((RedisValue)$"{expectedMinId}-0");
-        sent.Value.Approximate.Should().BeTrue();
-        sent.Value.MaxLength.Should().BeNull();
+        var expectedMinId = _FixedNow.AddHours(-1).ToUnixTimeMilliseconds();
+        sent().MinId.Should().Be((RedisValue)$"{expectedMinId}-0");
+        sent().Approximate.Should().BeTrue();
+        sent().MaxLength.Should().BeNull();
     }
 
     [Fact]
     public async Task should_not_trim_when_the_max_age_is_zero()
     {
-        // given
         var sut = _CreateSut(new FakeTimeProvider(), options => options.StreamMaxAge = TimeSpan.Zero);
         _StreamHasGroups("orders-stream", 1);
-        StreamAddOptions? sent = null;
-        _mockDatabase
-            .StreamAddAsync(
-                Arg.Any<RedisKey>(),
-                Arg.Any<NameValueEntry[]>(),
-                Arg.Do<StreamAddOptions>(options => sent = options),
-                Arg.Any<CommandFlags>()
-            )
-            .Returns(new RedisValue("1-0"));
+        var sent = _CaptureAddOptions();
 
-        // when
-        await sut.PublishAsync("orders-stream", [new("headers", "{}")], AbortToken);
+        await sut.PublishAsync("orders-stream", _SampleEntry, AbortToken);
 
-        // then
-        sent.Should().NotBeNull();
-        sent!.Value.MinId.IsNull.Should().BeTrue();
-        sent.Value.MaxLength.Should().BeNull();
+        sent().MinId.IsNull.Should().BeTrue();
+        sent().MaxLength.Should().BeNull();
     }
 
     [Fact]
     public async Task should_sweep_idle_consumers_on_the_first_claim_pass_and_then_once_per_claim_interval()
     {
-        // given
         var timeProvider = new FakeTimeProvider();
         var sut = _CreateSut(timeProvider, options => options.IdleConsumerDeleteAfter = TimeSpan.FromMinutes(30));
         var claimMinIdleTime = TimeSpan.FromSeconds(60);
         var pollDelay = TimeSpan.FromSeconds(1);
-        _mockDatabase
-            .ScriptEvaluateAsync(
-                Arg.Any<string>(),
-                Arg.Any<RedisKey[]?>(),
-                Arg.Any<RedisValue[]?>(),
-                Arg.Any<CommandFlags>()
-            )
-            .Returns(RedisResult.Create(1));
-        _mockDatabase
-            .StreamAutoClaimAsync(
-                Arg.Any<RedisKey>(),
-                Arg.Any<RedisValue>(),
-                Arg.Any<RedisValue>(),
-                Arg.Any<long>(),
-                Arg.Any<RedisValue>(),
-                Arg.Any<int?>(),
-                Arg.Any<CommandFlags>()
-            )
-            .Returns(StreamAutoClaimResult.Null);
+        _mockDatabase.ScriptEvaluateAsync("", default, default, default).ReturnsForAnyArgs(RedisResult.Create(1));
+        _StubAutoClaim(StreamAutoClaimResult.Null);
 
         await using var enumerator = sut.PollStreamsStalePendingMessagesAsync(
                 ["orders-stream"],
@@ -219,7 +105,6 @@ public sealed class RedisStreamManagerTests : TestBase
             )
             .GetAsyncEnumerator(AbortToken);
 
-        // when
         await enumerator.MoveNextAsync();
         var secondPass = enumerator.MoveNextAsync().AsTask();
         timeProvider.Advance(pollDelay);
@@ -229,7 +114,6 @@ public sealed class RedisStreamManagerTests : TestBase
         timeProvider.Advance(claimMinIdleTime);
         await thirdPass.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
 
-        // then
         sweepsBeforeInterval.Should().Be(1);
         _SweepCalls().Should().Be(2);
         await _mockDatabase
@@ -241,27 +125,15 @@ public sealed class RedisStreamManagerTests : TestBase
                     values!.Length == 2
                     && values[0] == "group"
                     && values[1] == (long)TimeSpan.FromMinutes(30).TotalMilliseconds
-                ),
-                Arg.Any<CommandFlags>()
+                )
             );
     }
 
     [Fact]
     public async Task should_not_sweep_idle_consumers_when_disabled()
     {
-        // given
         var sut = _CreateSut(new FakeTimeProvider(), options => options.IdleConsumerDeleteAfter = TimeSpan.Zero);
-        _mockDatabase
-            .StreamAutoClaimAsync(
-                Arg.Any<RedisKey>(),
-                Arg.Any<RedisValue>(),
-                Arg.Any<RedisValue>(),
-                Arg.Any<long>(),
-                Arg.Any<RedisValue>(),
-                Arg.Any<int?>(),
-                Arg.Any<CommandFlags>()
-            )
-            .Returns(StreamAutoClaimResult.Null);
+        _StubAutoClaim(StreamAutoClaimResult.Null);
 
         await using var enumerator = sut.PollStreamsStalePendingMessagesAsync(
                 ["orders-stream"],
@@ -274,30 +146,14 @@ public sealed class RedisStreamManagerTests : TestBase
             )
             .GetAsyncEnumerator(AbortToken);
 
-        // when
         await enumerator.MoveNextAsync();
 
-        // then
         _SweepCalls().Should().Be(0);
-    }
-
-    private int _SweepCalls()
-    {
-        return _mockDatabase
-            .ReceivedCalls()
-            .Count(call =>
-                string.Equals(
-                    call.GetMethodInfo().Name,
-                    nameof(IDatabaseAsync.ScriptEvaluateAsync),
-                    StringComparison.Ordinal
-                )
-            );
     }
 
     [Fact]
     public async Task should_wait_asynchronously_between_latest_poll_iterations()
     {
-        // given
         var timeProvider = new FakeTimeProvider();
         var sut = _CreateSut(timeProvider);
         var pollDelay = TimeSpan.FromMinutes(1);
@@ -312,11 +168,9 @@ public sealed class RedisStreamManagerTests : TestBase
             )
             .GetAsyncEnumerator(AbortToken);
 
-        // when
         var firstMove = await enumerator.MoveNextAsync();
         var secondMoveTask = enumerator.MoveNextAsync().AsTask();
 
-        // then
         firstMove.Should().BeTrue();
         secondMoveTask.IsCompleted.Should().BeFalse();
 
@@ -328,13 +182,12 @@ public sealed class RedisStreamManagerTests : TestBase
     [Fact]
     public async Task should_tell_the_read_observer_of_a_failed_latest_read_and_of_the_next_successful_one()
     {
-        // given a pool whose first connection attempt fails
         var timeProvider = new FakeTimeProvider();
         var failure = new RedisException("No connection is available");
         var connects = 0;
         _mockConnectionPool
-            .ConnectAsync(Arg.Any<CancellationToken>())
-            .Returns(_ =>
+            .ConnectAsync(AbortToken)
+            .ReturnsForAnyArgs(_ =>
                 Interlocked.Increment(ref connects) == 1
                     ? Task.FromException<IConnectionMultiplexer>(failure)
                     : Task.FromResult(_mockMultiplexer)
@@ -352,231 +205,54 @@ public sealed class RedisStreamManagerTests : TestBase
             )
             .GetAsyncEnumerator(AbortToken);
 
-        // when the loop backs off after the failure and reads again
-        (await enumerator.MoveNextAsync())
-            .Should()
-            .BeTrue();
+        (await enumerator.MoveNextAsync()).Should().BeTrue();
         var secondRead = enumerator.MoveNextAsync().AsTask();
         timeProvider.Advance(TimeSpan.FromMinutes(10));
         (await secondRead).Should().BeTrue();
 
-        // then
         outcomes.Should().Equal(failure, null);
     }
 
-    [Fact]
-    public async Task should_report_a_failed_latest_read_when_creating_the_consumer_group_cannot_reach_redis()
+    [Theory]
+    [InlineData("latest")]
+    [InlineData("pending")]
+    [InlineData("stale")]
+    public async Task should_report_a_failed_read_when_redis_cannot_be_reached(string mode)
     {
-        // given a connection lost while the read sets up its consumer group
         var failure = _SocketClosed();
-        _GivenConsumerGroupSetupFailsWith(failure);
-        var sut = _CreateSut(new FakeTimeProvider());
-        var outcomes = new List<Exception?>();
-
-        await using var enumerator = sut.PollStreamsLatestMessagesAsync(
-                ["test-stream"],
-                "group",
-                "consumer",
-                TimeSpan.FromMinutes(1),
-                outcomes.Add,
-                AbortToken
-            )
-            .GetAsyncEnumerator(AbortToken);
-
-        // when
-        (await enumerator.MoveNextAsync())
-            .Should()
-            .BeTrue();
-
-        // then the outage counts, instead of passing as an empty successful read
-        outcomes.Should().Equal(failure);
-    }
-
-    [Fact]
-    public async Task should_report_a_failed_latest_read_when_the_server_refuses_the_consumer_group_of_every_stream()
-    {
-        // given a server that answers the group setup with an error of its own
-        var refusal = new RedisServerException(
-            RedisErrorKind.WrongType,
-            CommandFlags.None,
-            "WRONGTYPE Operation against a key holding the wrong kind of value"
-        );
-        _GivenConsumerGroupSetupFailsWith(refusal);
-        var sut = _CreateSut(new FakeTimeProvider());
-        var outcomes = new List<Exception?>();
-
-        await using var enumerator = sut.PollStreamsLatestMessagesAsync(
-                ["test-stream"],
-                "group",
-                "consumer",
-                TimeSpan.FromMinutes(1),
-                outcomes.Add,
-                AbortToken
-            )
-            .GetAsyncEnumerator(AbortToken);
-
-        // when
-        (await enumerator.MoveNextAsync())
-            .Should()
-            .BeTrue();
-
-        // then a read that can consume nothing is no success, even though the server answered
-        outcomes.Should().Equal(refusal);
-        enumerator.Current.Should().BeEmpty();
-    }
-
-    [Fact]
-    public async Task should_read_the_other_streams_without_reporting_a_failure_when_the_server_refuses_one_consumer_group()
-    {
-        // given one stream whose group setup the server refuses, beside one that is fine
-        _mockDatabase
-            .KeyExistsAsync("refused-stream", Arg.Any<CommandFlags>())
-            .Returns(Task.FromException<bool>(_ServerException("NOPERM this user has no permissions")));
-        var sut = _CreateSut(new FakeTimeProvider());
-        var outcomes = new List<Exception?>();
-
-        await using var enumerator = sut.PollStreamsLatestMessagesAsync(
-                ["refused-stream", "orders-stream"],
-                "group",
-                "consumer",
-                TimeSpan.FromMinutes(1),
-                outcomes.Add,
-                AbortToken
-            )
-            .GetAsyncEnumerator(AbortToken);
-
-        // when
-        (await enumerator.MoveNextAsync())
-            .Should()
-            .BeTrue();
-
-        // then the readable stream is still consumed, so the read succeeds
-        outcomes.Should().Equal([null]);
-        await _mockDatabase
-            .Received(1)
-            .StreamReadGroupAsync(
-                Arg.Is<StreamPosition[]>(x => x.Length == 1 && x[0].Key == "orders-stream"),
-                Arg.Any<RedisValue>(),
-                Arg.Any<RedisValue>(),
-                Arg.Any<int?>(),
-                Arg.Any<bool>(),
-                Arg.Any<TimeSpan?>(),
-                Arg.Any<int?>(),
-                Arg.Any<int?>(),
-                Arg.Any<CommandFlags>()
-            );
-    }
-
-    [Fact]
-    public async Task should_report_a_failed_pending_read_when_redis_cannot_be_reached()
-    {
-        // given
-        var failure = _SocketClosed();
-        _GivenConsumerGroupSetupFailsWith(failure);
-        var sut = _CreateSut(new FakeTimeProvider());
-        var outcomes = new List<Exception?>();
-
-        await using var enumerator = sut.PollStreamsPendingMessagesAsync(
-                ["test-stream"],
-                "group",
-                "consumer",
-                TimeSpan.FromMinutes(1),
-                outcomes.Add,
-                AbortToken
-            )
-            .GetAsyncEnumerator(AbortToken);
-
-        // when
-        (await enumerator.MoveNextAsync())
-            .Should()
-            .BeTrue();
-
-        // then
-        outcomes.Should().Equal(failure);
-    }
-
-    [Fact]
-    public async Task should_report_a_failed_stale_claim_when_redis_cannot_be_reached()
-    {
-        // given
-        var failure = _SocketClosed();
-        _GivenConsumerGroupSetupFailsWith(failure);
+        _GivenGroupReadsFailWith(failure);
         var sut = _CreateSut(new FakeTimeProvider(), options => options.IdleConsumerDeleteAfter = TimeSpan.Zero);
         var outcomes = new List<Exception?>();
 
-        await using var enumerator = sut.PollStreamsStalePendingMessagesAsync(
-                ["test-stream"],
-                "group",
-                "consumer",
-                TimeSpan.FromMinutes(5),
-                TimeSpan.FromMinutes(1),
-                outcomes.Add,
-                AbortToken
-            )
+        await using var enumerator = _Poll(sut, mode, ["test-stream"], TimeSpan.FromMinutes(1), outcomes.Add)
             .GetAsyncEnumerator(AbortToken);
 
-        // when
-        (await enumerator.MoveNextAsync())
-            .Should()
-            .BeTrue();
+        (await enumerator.MoveNextAsync()).Should().BeTrue();
 
-        // then
+        // the outage counts, instead of passing as an empty successful read
         outcomes.Should().Equal(failure);
-    }
-
-    private static RedisConnectionException _SocketClosed()
-    {
-        return new RedisConnectionException(
-            ConnectionFailureType.SocketClosed,
-            CommandFlags.None,
-            "SocketClosed",
-            innerException: null,
-            CommandStatus.Unknown
-        );
-    }
-
-    private void _GivenConsumerGroupSetupFailsWith(Exception failure)
-    {
-        _mockDatabase
-            .KeyExistsAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
-            .Returns(Task.FromException<bool>(failure));
+        enumerator.Current.Should().BeEmpty();
     }
 
     [Fact]
     public async Task should_auto_claim_stale_pending_messages_with_min_idle_time()
     {
-        // given
         var claimMinIdleTime = TimeSpan.FromMinutes(5);
-        var pollDelay = TimeSpan.FromMinutes(1);
-
-        _mockDatabase
-            .StreamAutoClaimAsync(
-                Arg.Any<RedisKey>(),
-                Arg.Any<RedisValue>(),
-                Arg.Any<RedisValue>(),
-                Arg.Any<long>(),
-                Arg.Any<RedisValue>(),
-                Arg.Any<int?>(),
-                Arg.Any<CommandFlags>()
-            )
-            .Returns(StreamAutoClaimResult.Null);
+        _StubAutoClaim(StreamAutoClaimResult.Null);
 
         await using var enumerator = _sut.PollStreamsStalePendingMessagesAsync(
                 ["test-stream"],
                 "my-group",
                 "consumer-1",
                 claimMinIdleTime,
-                pollDelay,
+                TimeSpan.FromMinutes(1),
                 onRead: null,
                 AbortToken
             )
             .GetAsyncEnumerator(AbortToken);
 
-        // when
-        var moved = await enumerator.MoveNextAsync();
+        (await enumerator.MoveNextAsync()).Should().BeTrue();
 
-        // then
-        moved.Should().BeTrue();
         await _mockDatabase
             .Received(1)
             .StreamAutoClaimAsync(
@@ -585,83 +261,45 @@ public sealed class RedisStreamManagerTests : TestBase
                 "consumer-1",
                 (long)claimMinIdleTime.TotalMilliseconds,
                 StreamPosition.Beginning,
-                10,
-                Arg.Any<CommandFlags>()
+                10
             );
     }
 
-    [Fact]
-    public async Task should_back_off_as_a_read_failure_when_the_consumer_group_check_loses_the_connection()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_back_off_as_a_read_failure_when_the_group_read_fails(bool socketClosed)
     {
         // given - a long poll delay, so only a failure's capped backoff (at most 38s) elapses within 40s
         var timeProvider = new FakeTimeProvider();
         var sut = _CreateSut(timeProvider, options => options.WakeConsumersOnPublish = false);
-        var pollDelay = TimeSpan.FromHours(1);
-        _mockDatabase
-            .KeyExistsAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
-            .Returns<bool>(_ =>
-                throw new RedisConnectionException(
-                    ConnectionFailureType.SocketFailure,
-                    CommandFlags.None,
-                    "broker down",
-                    innerException: null,
-                    CommandStatus.Unknown
-                )
-            );
+        _GivenGroupReadsFailWith(
+            socketClosed
+                ? _SocketClosed()
+                : _ServerException("NOPERM this user has no permissions to run the 'xreadgroup' command")
+        );
 
         await using var enumerator = sut.PollStreamsLatestMessagesAsync(
                 ["orders-stream"],
                 "group",
                 "consumer",
-                pollDelay,
+                TimeSpan.FromHours(1),
                 onRead: null,
                 AbortToken
             )
             .GetAsyncEnumerator(AbortToken);
 
-        // when
         await enumerator.MoveNextAsync();
         var secondPoll = enumerator.MoveNextAsync().AsTask();
         timeProvider.Advance(TimeSpan.FromSeconds(40));
 
-        // then - a swallowed failure would report success and wait the full poll delay instead
+        // a swallowed failure would report success and wait the full poll delay instead
         await secondPoll.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
     }
 
     [Fact]
-    public async Task should_back_off_as_a_read_failure_when_the_server_rejects_the_only_group_check()
+    public async Task should_read_the_group_without_checking_or_creating_it()
     {
-        // given
-        var timeProvider = new FakeTimeProvider();
-        var sut = _CreateSut(timeProvider, options => options.WakeConsumersOnPublish = false);
-        var pollDelay = TimeSpan.FromHours(1);
-        _mockDatabase
-            .KeyExistsAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
-            .Returns<bool>(_ => throw _ServerException("ERR unknown"));
-
-        await using var enumerator = sut.PollStreamsLatestMessagesAsync(
-                ["orders-stream"],
-                "group",
-                "consumer",
-                pollDelay,
-                onRead: null,
-                AbortToken
-            )
-            .GetAsyncEnumerator(AbortToken);
-
-        // when
-        await enumerator.MoveNextAsync();
-        var secondPoll = enumerator.MoveNextAsync().AsTask();
-        timeProvider.Advance(TimeSpan.FromSeconds(40));
-
-        // then - nothing can be consumed, so the loop backs off as after a failure instead of waiting the poll delay
-        await secondPoll.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-    }
-
-    [Fact]
-    public async Task should_check_the_consumer_group_once_and_not_on_every_poll()
-    {
-        // given
         var timeProvider = new FakeTimeProvider();
         var sut = _CreateSut(timeProvider, options => options.WakeConsumersOnPublish = false);
         var pollDelay = TimeSpan.FromSeconds(1);
@@ -676,185 +314,242 @@ public sealed class RedisStreamManagerTests : TestBase
             )
             .GetAsyncEnumerator(AbortToken);
 
-        // when
         await enumerator.MoveNextAsync();
         var secondPoll = enumerator.MoveNextAsync().AsTask();
         timeProvider.Advance(pollDelay);
         await secondPoll.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
 
-        // then
-        await _mockDatabase.Received(1).KeyExistsAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>());
+        // each poll is one XREADGROUP; the group is the deployment's
+        await _mockDatabase
+            .ReceivedWithAnyArgs(2)
+            .StreamReadGroupAsync(_NoPositions, default, default, default, false, default, default, default, default);
+        await _mockDatabase.DidNotReceiveWithAnyArgs().KeyExistsAsync(default(RedisKey));
+        await _mockDatabase.DidNotReceiveWithAnyArgs().StreamGroupInfoAsync(default);
+        await _mockDatabase
+            .DidNotReceiveWithAnyArgs()
+            .StreamCreateConsumerGroupAsync(default, default, default, false, default);
+    }
+
+    [Theory]
+    [InlineData("latest")]
+    [InlineData("stale")]
+    public async Task should_end_the_read_naming_resources_provision_when_the_server_reports_no_group(string mode)
+    {
+        var sut = _CreateSut(new FakeTimeProvider(), options =>
+        {
+            options.WakeConsumersOnPublish = false;
+            options.IdleConsumerDeleteAfter = TimeSpan.Zero;
+        });
+        _GivenGroupReadsFailWith(_ServerException("NOGROUP No such key 'orders-stream' or consumer group 'group'"));
+        var outcomes = new List<Exception?>();
+
+        await using var enumerator = _Poll(sut, mode, ["orders-stream"], TimeSpan.FromSeconds(1), outcomes.Add)
+            .GetAsyncEnumerator(AbortToken);
+
+        var read = async () => _ = await enumerator.MoveNextAsync();
+
+        // the host does not create the group, and a missing resource is no outage
+        (await read.Should().ThrowExactlyAsync<ResourceProvisioningException>())
+            .Which.Message.Should()
+            .Contain("'group'")
+            .And.Contain("'orders-stream'")
+            .And.Contain("resources provision");
+        outcomes.Should().BeEmpty();
+        await _mockDatabase
+            .DidNotReceiveWithAnyArgs()
+            .StreamCreateConsumerGroupAsync(default, default, default, false, default);
     }
 
     [Fact]
-    public async Task should_recreate_the_consumer_group_and_read_again_when_the_server_reports_no_group()
+    public async Task should_create_the_group_with_its_stream_and_accept_one_that_exists()
     {
-        // given
-        var sut = _CreateSut(new FakeTimeProvider(), options => options.WakeConsumersOnPublish = false);
-        var reads = 0;
+        // given a group another process created first
         _mockDatabase
-            .StreamReadGroupAsync(
-                Arg.Any<StreamPosition[]>(),
-                Arg.Any<RedisValue>(),
-                Arg.Any<RedisValue>(),
-                Arg.Any<int?>(),
-                Arg.Any<bool>(),
-                Arg.Any<TimeSpan?>(),
-                Arg.Any<int?>(),
-                Arg.Any<int?>(),
-                Arg.Any<CommandFlags>()
-            )
-            .Returns(_ =>
-                Interlocked.Increment(ref reads) == 1
-                    ? throw _ServerException("NOGROUP No such key 'orders-stream' or consumer group 'group'")
-                    : Task.FromResult(Array.Empty<RedisStream>())
+            .StreamCreateConsumerGroupAsync(default, default, default, false, default)
+            .ReturnsForAnyArgs(
+                Task.FromException<bool>(_ServerException("BUSYGROUP Consumer Group name already exists"))
             );
 
-        await using var enumerator = sut.PollStreamsLatestMessagesAsync(
-                ["orders-stream"],
-                "group",
-                "consumer",
-                TimeSpan.FromSeconds(1),
-                onRead: null,
-                AbortToken
-            )
-            .GetAsyncEnumerator(AbortToken);
+        await _sut.CreateStreamWithConsumerGroupAsync("orders-stream", "group", AbortToken);
 
-        // when
-        await enumerator.MoveNextAsync();
-
-        // then
-        reads.Should().Be(2);
-        await _mockDatabase.Received(2).KeyExistsAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>());
+        // one XGROUP CREATE ... MKSTREAM, no existence checks first
+        await _mockDatabase
+            .Received(1)
+            .StreamCreateConsumerGroupAsync("orders-stream", "group", StreamPosition.NewMessages, true);
+        await _mockDatabase.DidNotReceiveWithAnyArgs().KeyExistsAsync(default(RedisKey));
     }
 
     [Fact]
     public async Task should_trim_a_stream_no_consumer_group_reads_by_the_every_instance_age()
     {
-        // given
-        var now = new DateTimeOffset(2026, 10, 9, 12, 0, 0, TimeSpan.Zero);
-        var sut = _CreateSut(
-            new FakeTimeProvider(now),
-            options => options.EveryInstanceStreamMaxAge = TimeSpan.FromMinutes(3)
+        var sut = _CreateSut(new FakeTimeProvider(_FixedNow), options =>
+            options.EveryInstanceStreamMaxAge = TimeSpan.FromMinutes(3)
         );
         _StreamHasGroups("cache-invalidation", 0);
         var sent = _CaptureAddOptions();
 
-        // when
-        await sut.PublishAsync("cache-invalidation", [new("headers", "{}")], AbortToken);
+        await sut.PublishAsync("cache-invalidation", _SampleEntry, AbortToken);
 
-        // then
-        sent().MinId.Should().Be((RedisValue)$"{now.AddMinutes(-3).ToUnixTimeMilliseconds()}-0");
+        sent().MinId.Should().Be((RedisValue)$"{_FixedNow.AddMinutes(-3).ToUnixTimeMilliseconds()}-0");
         sent().Approximate.Should().BeTrue();
     }
 
     [Fact]
     public async Task should_trim_an_absent_stream_by_the_every_instance_age()
     {
-        // given
-        var now = new DateTimeOffset(2026, 10, 9, 12, 0, 0, TimeSpan.Zero);
-        var sut = _CreateSut(new FakeTimeProvider(now));
+        var sut = _CreateSut(new FakeTimeProvider(_FixedNow));
         _mockDatabase
-            .StreamGroupInfoAsync("new-stream", Arg.Any<CommandFlags>())
-            .ThrowsAsync(_ServerException("ERR no such key"));
+            .StreamGroupInfoAsync("new-stream")
+            .Returns(Task.FromException<StreamGroupInfo[]>(_ServerException("ERR no such key")));
         var sent = _CaptureAddOptions();
 
-        // when
-        await sut.PublishAsync("new-stream", [new("headers", "{}")], AbortToken);
+        await sut.PublishAsync("new-stream", _SampleEntry, AbortToken);
 
-        // then
-        sent().MinId.Should().Be((RedisValue)$"{now.AddMinutes(-5).ToUnixTimeMilliseconds()}-0");
+        sent().MinId.Should().Be((RedisValue)$"{_FixedNow.AddMinutes(-5).ToUnixTimeMilliseconds()}-0");
     }
 
     [Fact]
     public async Task should_keep_the_stream_max_age_when_the_server_refuses_to_list_groups()
     {
-        // given
-        var now = new DateTimeOffset(2026, 10, 9, 12, 0, 0, TimeSpan.Zero);
-        var sut = _CreateSut(new FakeTimeProvider(now), options => options.StreamMaxAge = TimeSpan.FromHours(1));
+        var sut = _CreateSut(new FakeTimeProvider(_FixedNow), options => options.StreamMaxAge = TimeSpan.FromHours(1));
         _mockDatabase
-            .StreamGroupInfoAsync("orders-stream", Arg.Any<CommandFlags>())
-            .ThrowsAsync(_ServerException("NOPERM this user has no permissions to run the 'xinfo' command"));
+            .StreamGroupInfoAsync("orders-stream")
+            .Returns(
+                Task.FromException<StreamGroupInfo[]>(
+                    _ServerException("NOPERM this user has no permissions to run the 'xinfo' command")
+                )
+            );
         var sent = _CaptureAddOptions();
 
-        // when
-        await sut.PublishAsync("orders-stream", [new("headers", "{}")], AbortToken);
+        await sut.PublishAsync("orders-stream", _SampleEntry, AbortToken);
 
-        // then
-        sent().MinId.Should().Be((RedisValue)$"{now.AddHours(-1).ToUnixTimeMilliseconds()}-0");
+        sent().MinId.Should().Be((RedisValue)$"{_FixedNow.AddHours(-1).ToUnixTimeMilliseconds()}-0");
     }
 
     [Fact]
     public async Task should_list_groups_of_a_stream_with_a_group_once()
     {
-        // given
         var sut = _CreateSut(new FakeTimeProvider());
         _StreamHasGroups("orders-stream", 2);
         _CaptureAddOptions();
 
-        // when
-        await sut.PublishAsync("orders-stream", [new("headers", "{}")], AbortToken);
-        await sut.PublishAsync("orders-stream", [new("headers", "{}")], AbortToken);
-        await sut.PublishAsync("orders-stream", [new("headers", "{}")], AbortToken);
+        await sut.PublishAsync("orders-stream", _SampleEntry, AbortToken);
+        await sut.PublishAsync("orders-stream", _SampleEntry, AbortToken);
+        await sut.PublishAsync("orders-stream", _SampleEntry, AbortToken);
 
-        // then
-        await _mockDatabase.Received(1).StreamGroupInfoAsync("orders-stream", Arg.Any<CommandFlags>());
+        await _mockDatabase.Received(1).StreamGroupInfoAsync("orders-stream");
     }
 
     [Fact]
     public async Task should_recheck_a_stream_without_a_group_after_half_the_every_instance_age()
     {
-        // given
-        var now = new DateTimeOffset(2026, 10, 9, 12, 0, 0, TimeSpan.Zero);
-        var timeProvider = new FakeTimeProvider(now);
-        var sut = _CreateSut(
-            timeProvider,
-            options =>
-            {
-                options.EveryInstanceStreamMaxAge = TimeSpan.FromMinutes(4);
-                options.StreamMaxAge = TimeSpan.FromHours(1);
-            }
-        );
+        var timeProvider = new FakeTimeProvider(_FixedNow);
+        var sut = _CreateSut(timeProvider, options =>
+        {
+            options.EveryInstanceStreamMaxAge = TimeSpan.FromMinutes(4);
+            options.StreamMaxAge = TimeSpan.FromHours(1);
+        });
         _StreamHasGroups("orders-stream", 0);
         var sent = _CaptureAddOptions();
 
-        await sut.PublishAsync("orders-stream", [new("headers", "{}")], AbortToken);
+        await sut.PublishAsync("orders-stream", _SampleEntry, AbortToken);
         timeProvider.Advance(TimeSpan.FromMinutes(1));
-        await sut.PublishAsync("orders-stream", [new("headers", "{}")], AbortToken);
+        await sut.PublishAsync("orders-stream", _SampleEntry, AbortToken);
 
         // a consumer group is created meanwhile
         _StreamHasGroups("orders-stream", 1);
         timeProvider.Advance(TimeSpan.FromMinutes(1));
 
-        // when
-        await sut.PublishAsync("orders-stream", [new("headers", "{}")], AbortToken);
+        await sut.PublishAsync("orders-stream", _SampleEntry, AbortToken);
 
-        // then
-        await _mockDatabase.Received(2).StreamGroupInfoAsync("orders-stream", Arg.Any<CommandFlags>());
+        await _mockDatabase.Received(2).StreamGroupInfoAsync("orders-stream");
         sent().MinId.Should().Be((RedisValue)$"{timeProvider.GetUtcNow().AddHours(-1).ToUnixTimeMilliseconds()}-0");
     }
 
-    private void _StreamHasGroups(string stream, int count)
+    // -------------------------------------------------------------------------
+    // Helpers
+    // -------------------------------------------------------------------------
+
+    private static IAsyncEnumerable<IEnumerable<RedisStreamMessages>> _Poll(
+        RedisStreamManager sut,
+        string mode,
+        string[] streams,
+        TimeSpan pollDelay,
+        Action<Exception?>? onRead
+    ) =>
+        mode switch
+        {
+            "latest" => sut.PollStreamsLatestMessagesAsync(streams, "group", "consumer", pollDelay, onRead, AbortToken),
+            "pending" => sut.PollStreamsPendingMessagesAsync(
+                streams,
+                "group",
+                "consumer",
+                pollDelay,
+                onRead,
+                AbortToken
+            ),
+            _ => sut.PollStreamsStalePendingMessagesAsync(
+                streams,
+                "group",
+                "consumer",
+                TimeSpan.FromMinutes(5),
+                pollDelay,
+                onRead,
+                AbortToken
+            ),
+        };
+
+    private int _SweepCalls() =>
+        _mockDatabase
+            .ReceivedCalls()
+            .Count(call =>
+                string.Equals(
+                    call.GetMethodInfo().Name,
+                    nameof(IDatabaseAsync.ScriptEvaluateAsync),
+                    StringComparison.Ordinal
+                )
+            );
+
+    private void _StubAutoClaim(StreamAutoClaimResult result) =>
+        _mockDatabase
+            .StreamAutoClaimAsync(default, default, default, 0L, default, default, default)
+            .ReturnsForAnyArgs(result);
+
+    private void _GivenGroupReadsFailWith(Exception failure)
     {
         _mockDatabase
-            .StreamGroupInfoAsync(stream, Arg.Any<CommandFlags>())
-            .Returns(Task.FromResult(new StreamGroupInfo[count]));
+            .StreamReadGroupAsync(_NoPositions, default, default, default, false, default, default, default, default)
+            .ReturnsForAnyArgs(Task.FromException<RedisStream[]>(failure));
+        _mockDatabase
+            .StreamAutoClaimAsync(default, default, default, 0L, default, default, default)
+            .ReturnsForAnyArgs(Task.FromException<StreamAutoClaimResult>(failure));
     }
+
+    private void _StreamHasGroups(string stream, int count) =>
+        _mockDatabase.StreamGroupInfoAsync(stream).Returns(Task.FromResult(new StreamGroupInfo[count]));
 
     private Func<StreamAddOptions> _CaptureAddOptions()
     {
         StreamAddOptions? sent = null;
         _mockDatabase
-            .StreamAddAsync(
-                Arg.Any<RedisKey>(),
-                Arg.Any<NameValueEntry[]>(),
-                Arg.Do<StreamAddOptions>(options => sent = options),
-                Arg.Any<CommandFlags>()
-            )
-            .Returns(new RedisValue("1-0"));
+            .StreamAddAsync(default, _NoEntries, default, default)
+            .ReturnsForAnyArgs(call =>
+            {
+                sent = call.Arg<StreamAddOptions>();
+                return new RedisValue("1-0");
+            });
 
         return () => sent ?? throw new InvalidOperationException("Nothing was published.");
     }
+
+    private static RedisConnectionException _SocketClosed() =>
+        new(
+            ConnectionFailureType.SocketClosed,
+            CommandFlags.None,
+            "SocketClosed",
+            innerException: null,
+            CommandStatus.Unknown
+        );
 
     private static RedisServerException _ServerException(string message)
     {
@@ -863,7 +558,10 @@ public sealed class RedisStreamManagerTests : TestBase
 #pragma warning restore CS0618
     }
 
-    private RedisStreamManager _CreateSut(TimeProvider timeProvider, Action<RedisMessagingOptions>? configure = null)
+    private RedisStreamManager _CreateSut(
+        TimeProvider? timeProvider = null,
+        Action<RedisMessagingOptions>? configure = null
+    )
     {
         var redisOptions = new RedisMessagingOptions
         {
@@ -871,9 +569,12 @@ public sealed class RedisStreamManagerTests : TestBase
             StreamEntriesCount = 10,
         };
         configure?.Invoke(redisOptions);
-        var options = Options.Create(redisOptions);
 
-        var logger = LoggerFactory.CreateLogger<RedisStreamManager>();
-        return new RedisStreamManager(_mockConnectionPool, options, logger, timeProvider);
+        return new RedisStreamManager(
+            _mockConnectionPool,
+            Options.Create(redisOptions),
+            LoggerFactory.CreateLogger<RedisStreamManager>(),
+            timeProvider
+        );
     }
 }

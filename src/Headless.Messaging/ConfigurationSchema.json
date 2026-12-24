@@ -1,0 +1,28 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Messaging": {
+          "type": "object",
+          "properties": {
+            "Storage": {
+              "type": "object",
+              "description": "Storage-layer configuration shared by every messaging database provider. Messaging owns the database naming, so a provider package never declares its own schema setting: PostgreSQL, SQL Server, and both EF-context storage paths read the value configured here and each provider validates it once against its own dialect's identifier rules.",
+              "properties": {
+                "Schema": {
+                  "type": "string",
+                  "description": "Gets or sets the database schema that holds the messaging tables. Default: HeadlessStorageDefaults.Schema (\"headless\"), the schema every Headless feature shares. Validated at startup against the identifier rules of whichever storage provider is registered, so an invalid name fails the host rather than a later DDL statement.",
+                  "default": "headless"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

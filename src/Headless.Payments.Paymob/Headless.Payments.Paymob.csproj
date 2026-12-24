@@ -7,7 +7,4 @@
     <ProjectReference Include="..\Headless.Payments.Paymob.CashIn\Headless.Payments.Paymob.CashIn.csproj" />
     <ProjectReference Include="..\Headless.Payments.Paymob.CashOut\Headless.Payments.Paymob.CashOut.csproj" />
   </ItemGroup>
-  <ItemGroup Label="Resources">
-    <EmbeddedResource Update="Resources\CashInMessages.resx" />
-  </ItemGroup>
 </Project>

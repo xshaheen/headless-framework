@@ -3,7 +3,6 @@
 using FileSignatures;
 using FluentValidation;
 using Headless.Checks;
-using Headless.FluentValidation.Resources;
 
 namespace Headless.FluentValidation;
 
@@ -42,6 +41,6 @@ internal static class FileSignatureRules
                     return predicate(format);
                 }
             )
-            .WithErrorDescriptor(FluentValidatorErrorDescriber.Files.UnexpectedSignature);
+            .WithErrorDescriptor(() => FluentValidatorErrors.FileUnexpectedSignature());
     }
 }

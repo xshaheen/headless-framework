@@ -33,31 +33,26 @@ public sealed class NatsHostPrefixIsolationTests(NatsFixture fixture) : TestBase
         await using var second = await _HostAsync("wtb", lane, name, group);
         await using var unprefixed = await _HostAsync("", lane, name, group);
 
-        foreach (
-            var (sender, others) in new[]
-            {
-                (first, new[] { second, unprefixed }),
-                (second, new[] { first, unprefixed }),
-                (unprefixed, new[] { first, second }),
-            }
-        )
+        var hosts = new[] { first, second, unprefixed };
+
+        foreach (var sender in hosts)
         {
             // when
             var messageId = Guid.NewGuid().ToString("N");
             var result = await sender.PublishAsync(_Message(name, messageId, lane), AbortToken);
 
-            // then
+            // then - the host's next delivery is its own message: one that crossed over from a host that published
+            // before it would be taken here in its place
             result.Succeeded.Should().BeTrue(result.Exception?.Message);
             var delivery = await sender.ReceiveAsync(_Receive, AbortToken);
             delivery.Message.Id.Should().Be(messageId);
             await sender.Consumer.CommitAsync(delivery.SettlementValue, AbortToken);
-            foreach (var other in others)
-            {
-                (await other.RemainsEmptyAsync(_Quiet, AbortToken))
-                    .Should()
-                    .BeTrue("a host with another prefix must not see this host's messages");
-            }
         }
+
+        // and - nothing more reaches any host. The window opens after the last publish and every host is watched for
+        // all of it, so each publisher and receiver pair is held quiet for at least the window.
+        var stayedEmpty = await Task.WhenAll(hosts.Select(host => host.RemainsEmptyAsync(_Quiet, AbortToken)));
+        stayedEmpty.Should().NotContain(false, "a host with another prefix must not see this host's messages");
     }
 
     [Fact]
@@ -112,7 +107,6 @@ public sealed class NatsHostPrefixIsolationTests(NatsFixture fixture) : TestBase
             setup.UseNats(options =>
             {
                 options.Servers = fixture.ConnectionString;
-                options.StreamProvisioning = NatsStreamProvisioning.Reconcile;
                 options.StreamOptions = config => config.Storage = StreamConfigStorage.Memory;
             })
         );
@@ -136,14 +130,11 @@ public sealed class NatsHostPrefixIsolationTests(NatsFixture fixture) : TestBase
                     : provider.GetRequiredService<IQueueTransport>();
             var consumer = await provider
                 .GetRequiredService<IConsumerClientFactory>()
-                .CreateAsync(new ConsumerClientRequest(group, 1, lane), AbortToken);
+                // The session stands in for a deployed host and its topology at once, so the client creates it.
+                .CreateAsync(new ConsumerClientRequest(group, 1, lane) { ProvisionsTopology = true }, AbortToken);
             await consumer.SubscribeAsync(await consumer.FetchMessageNamesAsync([name], AbortToken), AbortToken);
-            session = new TransportConsumerConformanceSession(
-                name,
-                producer,
-                consumer,
-                _Quiet,
-                async () => await provider.DisposeAsync()
+            session = new TransportConsumerConformanceSession(name, producer, consumer, _Quiet, async () =>
+                await provider.DisposeAsync()
             );
             await session.StartAsync(cancellationToken: AbortToken);
             return session;

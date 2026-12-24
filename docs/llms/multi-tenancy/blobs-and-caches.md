@@ -16,7 +16,7 @@ The query filter and write guard keep rows apart, but a file or a cache entry ha
 `Headless.Blobs.MultiTenancy` owns the setup, the options table, and the wrapper behavior: see [Headless.Blobs.MultiTenancy](../blobs.md#headlessblobsmultitenancy).
 
 ```csharp
-builder.Services.AddHeadlessBlobs(blobs => blobs.UseAws(options => { /* ... */ }));
+builder.Services.AddHeadlessBlobs(blobs => blobs.UseS3(options => { /* ... */ }));
 
 builder.AddHeadlessTenancy(tenancy => tenancy.Blobs(blobs => blobs.ScopeByTenant()));
 ```

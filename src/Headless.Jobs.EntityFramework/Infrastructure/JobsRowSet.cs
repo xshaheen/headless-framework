@@ -3,7 +3,6 @@
 using System.Globalization;
 using Headless.Fencing;
 using Headless.Sql;
-using Headless.Sql.PostgreSql;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -28,21 +27,21 @@ internal sealed class JobsRowSet
     private readonly StoreObjectIdentifier _store;
     private readonly ISqlGenerationHelper _sql;
     private readonly ISqlDialect _dialect;
+    private readonly string? _provider;
     private readonly List<string> _assignments = [];
     private readonly List<(RelationalTypeMapping Mapping, string Name, object? Value)> _parameters = [];
     private readonly List<(string Name, IReadOnlyCollection<Guid> Values)> _lists = [];
 
     private JobsRowSet(DbContext context, Type entityType)
     {
-        _entity =
-            context.Model.FindEntityType(entityType)
+        _entity = context.Model.FindEntityType(entityType)
             ?? throw new InvalidOperationException($"{entityType.Name} is not mapped by the Jobs DbContext.");
-        var tableName =
-            _entity.GetTableName()
+        var tableName = _entity.GetTableName()
             ?? throw new InvalidOperationException($"{entityType.Name} is not mapped to a relational table.");
         _store = StoreObjectIdentifier.Table(tableName, _entity.GetSchema());
         _sql = context.GetService<ISqlGenerationHelper>();
         _dialect = JobsSqlDialects.Resolve(context);
+        _provider = context.Database.ProviderName;
     }
 
     /// <summary>Starts an empty set of assignments for rows of <typeparamref name="TEntity"/>.</summary>
@@ -58,11 +57,31 @@ internal sealed class JobsRowSet
     /// <summary>The delimited column of <paramref name="propertyName"/>.</summary>
     public string Column(string propertyName) => _sql.DelimitIdentifier(_Property(propertyName).Column);
 
+    /// <summary>The delimited primary-key index, or <see langword="null"/> when the key has no name in the store.</summary>
+    public string? KeyIndex => JobsIndexNames.PrimaryKey(_entity, _store, _sql);
+
+    /// <summary>The delimited single-column index on <paramref name="propertyName"/>, or <see langword="null"/>.</summary>
+    public string? Index(string propertyName) => JobsIndexNames.SingleColumn(_entity, propertyName, _store, _sql);
+
     /// <summary>Binds <paramref name="value"/> as a parameter typed like <paramref name="propertyName"/>, and returns its placeholder.</summary>
     public string Parameter(string propertyName, object? value)
     {
         var name = _ParameterPrefix + _parameters.Count.ToString(CultureInfo.InvariantCulture);
         _parameters.Add((_Property(propertyName).Mapping, name, value));
+
+        return "@" + name;
+    }
+
+    /// <summary>
+    /// Binds <paramref name="value"/> as a parameter typed like <paramref name="propertyName"/> on
+    /// <typeparamref name="TOtherEntity"/>, and returns its placeholder.
+    /// </summary>
+    public string Parameter<TOtherEntity>(DbContext context, string propertyName, object? value)
+        where TOtherEntity : class
+    {
+        var other = new JobsRowSet(context, typeof(TOtherEntity));
+        var name = _ParameterPrefix + _parameters.Count.ToString(CultureInfo.InvariantCulture);
+        _parameters.Add((other._Property(propertyName).Mapping, name, value));
 
         return "@" + name;
     }
@@ -118,15 +137,17 @@ internal sealed class JobsRowSet
     /// <summary>The database clock's current instant, plus <paramref name="offset"/>, in the store type of <paramref name="propertyName"/>.</summary>
     public string DatabaseNowSql(string propertyName, TimeSpan offset = default)
     {
-        var columnType = _Property(propertyName).ColumnType;
+        var (_, mapping, columnType) = _Property(propertyName);
+        var clrType = Nullable.GetUnderlyingType(mapping.ClrType) ?? mapping.ClrType;
+        var isDateTimeOffset = clrType == typeof(DateTimeOffset);
         // Whole milliseconds, rendered invariant: the offset is a computed number, never caller text.
         var milliseconds = (long)Math.Round(offset.TotalMilliseconds, MidpointRounding.ToEven);
         var ms = milliseconds.ToString(CultureInfo.InvariantCulture);
 
-        if (JobsSqlDialects.IsSqlite(_dialect))
+        if (_provider is JobsSqlDialects.Sqlite)
         {
-            // EF Core's SQLite provider stores a DateTime as this trimmed text, so the stamp sorts and compares with
-            // the values EF Core writes.
+            // EF Core's SQLite provider stores a DateTime as trimmed text, an unconverted DateTimeOffset with explicit
+            // +00:00 offset, and converted workflow DateTimeOffset columns as UTC ticks (INTEGER).
             var modifier =
                 milliseconds == 0
                     ? string.Empty
@@ -134,10 +155,21 @@ internal sealed class JobsRowSet
                         + (milliseconds / 1000m).ToString("+0.###;-0.###", CultureInfo.InvariantCulture)
                         + " seconds'";
 
-            return $"rtrim(rtrim(strftime('%Y-%m-%d %H:%M:%f', 'now'{modifier}), '0'), '.')";
+            var providerClrType = mapping.Converter is { } converter
+                ? Nullable.GetUnderlyingType(converter.ProviderClrType) ?? converter.ProviderClrType
+                : null;
+
+            if (isDateTimeOffset && providerClrType == typeof(long))
+            {
+                return $"((CAST((julianday('now'{modifier}) - 2440587.5) * 86400000 AS INTEGER) * 10000) + 621355968000000000)";
+            }
+
+            return isDateTimeOffset
+                ? $"(strftime('%Y-%m-%d %H:%M:%f', 'now'{modifier}) || '000+00:00')"
+                : $"rtrim(rtrim(strftime('%Y-%m-%d %H:%M:%f', 'now'{modifier}), '0'), '.')";
         }
 
-        if (_dialect is PostgreSqlDialect)
+        if (_provider is JobsSqlDialects.PostgreSql)
         {
             var now = columnType.StartsWith("timestamp without time zone", StringComparison.OrdinalIgnoreCase)
                 ? "(clock_timestamp() AT TIME ZONE 'UTC')"
@@ -147,13 +179,16 @@ internal sealed class JobsRowSet
         }
 
         // DATEADD takes an int, so a long offset is split into whole seconds and the remaining milliseconds.
-        return milliseconds == 0
-            ? "SYSUTCDATETIME()"
-            : "DATEADD(millisecond, "
-                + (milliseconds % 1000).ToString(CultureInfo.InvariantCulture)
-                + ", DATEADD(second, "
-                + (milliseconds / 1000).ToString(CultureInfo.InvariantCulture)
-                + ", SYSUTCDATETIME()))";
+        var sqlServerNow =
+            milliseconds == 0
+                ? "SYSUTCDATETIME()"
+                : "DATEADD(millisecond, "
+                    + (milliseconds % 1000).ToString(CultureInfo.InvariantCulture)
+                    + ", DATEADD(second, "
+                    + (milliseconds / 1000).ToString(CultureInfo.InvariantCulture)
+                    + ", SYSUTCDATETIME()))";
+
+        return isDateTimeOffset ? $"TODATETIMEOFFSET({sqlServerNow}, 0)" : sqlServerNow;
     }
 
     /// <summary>Assigns trusted SQL <paramref name="sql"/> to <paramref name="propertyName"/>.</summary>
@@ -219,13 +254,13 @@ internal sealed class JobsRowSet
 
         var now = DatabaseNowSql(nameof(BaseJobEntity.ChangedAt));
 
-        if (_dialect is PostgreSqlDialect)
+        if (_provider is JobsSqlDialects.PostgreSql)
         {
             // PostgreSQL timestamps count microseconds, its smallest step.
             return $"{column} = GREATEST({now}, {column} + INTERVAL '1 microsecond')";
         }
 
-        if (JobsSqlDialects.IsSqlite(_dialect))
+        if (_provider is JobsSqlDialects.Sqlite)
         {
             // SQLite stores the marker as text and has no tick arithmetic on it, so the clock alone stamps it, as the
             // EF Core translation does there.
@@ -239,8 +274,7 @@ internal sealed class JobsRowSet
 
     private RelationalTypeMapping _LeaseProperty(string propertyName)
     {
-        var property =
-            _entity.FindComplexProperty(nameof(TimeJobEntity.Lease))?.ComplexType.FindProperty(propertyName)
+        var property = _entity.FindComplexProperty(nameof(TimeJobEntity.Lease))?.ComplexType.FindProperty(propertyName)
             ?? throw new InvalidOperationException($"{_entity.ClrType.Name}.Lease.{propertyName} is not mapped.");
 
         return property.GetRelationalTypeMapping()
@@ -249,14 +283,11 @@ internal sealed class JobsRowSet
 
     private (string Column, RelationalTypeMapping Mapping, string ColumnType) _Property(string propertyName)
     {
-        var property =
-            _entity.FindProperty(propertyName)
+        var property = _entity.FindProperty(propertyName)
             ?? throw new InvalidOperationException($"{_entity.ClrType.Name}.{propertyName} is not mapped.");
-        var column =
-            property.GetColumnName(_store)
+        var column = property.GetColumnName(_store)
             ?? throw new InvalidOperationException($"{_entity.ClrType.Name}.{propertyName} has no column mapping.");
-        var mapping =
-            property.GetRelationalTypeMapping()
+        var mapping = property.GetRelationalTypeMapping()
             ?? throw new InvalidOperationException($"{_entity.ClrType.Name}.{propertyName} has no type mapping.");
 
         return (column, mapping, property.GetColumnType(_store) ?? mapping.StoreType);

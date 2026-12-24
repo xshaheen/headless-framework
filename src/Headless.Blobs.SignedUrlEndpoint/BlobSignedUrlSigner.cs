@@ -31,7 +31,7 @@ internal sealed class BlobSignedUrlSigner(
         serviceProvider.GetRequiredService<IDataProtectionProvider>().CreateProtector("Headless.Blobs.SignedUrl")
     );
 
-    public Uri CreateUrl(
+    public PresignedBlobUrl CreateUrl(
         BlobSignedUrlAccess access,
         string? store,
         BlobLocation location,
@@ -41,23 +41,19 @@ internal sealed class BlobSignedUrlSigner(
         string? fileName = null
     )
     {
-        var grant = new BlobSignedUrlGrant(
-            access,
-            store,
-            location,
-            timeProvider.GetUtcNow().Add(expiry),
-            contentType,
-            maxLength,
-            fileName
-        );
+        // The token stores whole milliseconds, so report the instant Read later enforces.
+        var expiresAt = timeProvider.GetUtcNow().Add(expiry).TruncateToMilliseconds();
+        var grant = new BlobSignedUrlGrant(access, store, location, expiresAt, contentType, maxLength, fileName);
 
         var token = Base64Url.EncodeToString(_protector.Value.Protect(_Serialize(grant)));
         var settings = options.Value;
 
-        return new Uri(
+        var url = new Uri(
             $"{settings.BaseUrl!.AbsoluteUri.TrimEnd('/')}{settings.RoutePrefix.TrimEnd('/')}/{token}",
             UriKind.Absolute
         );
+
+        return new PresignedBlobUrl(url, expiresAt);
     }
 
     /// <summary>

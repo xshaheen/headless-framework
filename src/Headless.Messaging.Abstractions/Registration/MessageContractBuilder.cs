@@ -36,23 +36,52 @@ internal abstract class MessageContractBuilder
 }
 
 /// <summary>
-/// Configures one message contract, declared once for both lanes with <c>Message&lt;T&gt;(name, version)</c>.
+/// Configures one message contract declared with <c>Message&lt;T&gt;(name, lanes, version)</c>.
 /// </summary>
 /// <remarks>
-/// The contract belongs to the message schema rather than to a lane: publishing on the Bus and sending on the Queue both
-/// resolve the message type to the same name and version. Settings that only make sense for one lane's route are chained
-/// with <see cref="OnBus"/> and <see cref="OnQueue"/>, and they touch only that route. The message type itself needs no
-/// attribute and no reference to Headless.
+/// The contract declares the message's logical name, schema version, and allowed <see cref="MessageLanes"/>. Settings
+/// that only make sense for one lane's route are chained with <see cref="OnBus"/> and <see cref="OnQueue"/>, and they
+/// touch only that route when it is active on the host. The message type itself needs no attribute and no reference to
+/// Headless.
 /// </remarks>
 /// <typeparam name="TMessage">The message type the contract describes.</typeparam>
 [PublicAPI]
 public interface IMessageContractBuilder<TMessage>
     where TMessage : class
 {
-    /// <summary>Derives a correlation identifier from the outgoing payload on both lanes.</summary>
+    /// <summary>Derives a correlation identifier from the outgoing payload on every active lane.</summary>
     /// <param name="selector">Reads the correlation identifier from the message.</param>
     /// <returns>This builder, for chaining.</returns>
     IMessageContractBuilder<TMessage> CorrelateBy(Func<TMessage, string?> selector);
+
+    /// <summary>
+    /// Derives a routing affinity key from the outgoing payload on every active lane, stamped as
+    /// <see cref="Headers.RoutingAffinityKey" /> whenever the publish call does not pass an explicit
+    /// <see cref="MessageOptions.RoutingAffinityKey" />.
+    /// </summary>
+    /// <remarks>
+    /// A <see langword="null" /> or whitespace return omits the header. Pair with
+    /// <see cref="IBusContractBuilder{TMessage}.RequireRoutingAffinity" /> or
+    /// <see cref="IQueueContractBuilder{TMessage}.RequireRoutingAffinity" /> when startup must verify native broker
+    /// affinity, or with a consumer tuned <c>Sequential()</c> to handle one key's messages in order.
+    /// </remarks>
+    /// <param name="selector">Reads the routing affinity key from the message.</param>
+    /// <returns>This builder, for chaining.</returns>
+    IMessageContractBuilder<TMessage> RouteBy(Func<TMessage, string?> selector);
+
+    /// <summary>
+    /// Sets the default delivery deadline of the message on every active lane: a publish, enqueue, or outbox write that
+    /// passes no <see cref="MessageOptions.DeliverWithin" /> behaves as if it passed <paramref name="deliverWithin" />.
+    /// </summary>
+    /// <remarks>
+    /// A per-call <see cref="MessageOptions.DeliverWithin" /> overrides the default, shorter or longer. The deadline
+    /// counts from the publish call, so a <c>Delay</c> or <c>ScheduledAt</c> due at or after it throws at publish; pass
+    /// a longer per-call value for such a message. A request ignores the default and keeps its own reply deadline.
+    /// </remarks>
+    /// <param name="deliverWithin">How long after the publish call the message may still be delivered.</param>
+    /// <returns>This builder, for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="deliverWithin" /> is zero or negative.</exception>
+    IMessageContractBuilder<TMessage> DeliverWithin(TimeSpan deliverWithin);
 
     /// <summary>Configures settings of the message's Bus route only.</summary>
     /// <param name="configure">Changes the Bus route settings.</param>
@@ -127,16 +156,23 @@ internal sealed class MessageContractBuilder<TMessage> : MessageContractBuilder,
     where TMessage : class
 {
     private readonly string _name;
+    private readonly MessageLanes _lanes;
     private readonly string _version;
+    private readonly bool _isOptional;
     private readonly LaneBuilder _bus;
     private readonly LaneBuilder _queue;
     private Func<TMessage, string?>? _correlationSelector;
+    private Func<TMessage, string?>? _routingAffinityKeySelector;
+    private TimeSpan? _deliverWithin;
 
-    public MessageContractBuilder(string name, string version)
+    public MessageContractBuilder(string name, MessageLanes lanes, string version, bool isOptional = false)
     {
         MessageContractRules.ValidateMessageName(name);
+        Argument.IsInEnum(lanes);
         _name = name;
+        _lanes = lanes;
         _version = MessageContractRules.ValidateContractVersion(version);
+        _isOptional = isOptional;
         _bus = new LaneBuilder(this);
         _queue = new LaneBuilder(this);
     }
@@ -146,6 +182,25 @@ internal sealed class MessageContractBuilder<TMessage> : MessageContractBuilder,
         Argument.IsNotNull(selector);
         EnsureNotCompleted();
         _correlationSelector = selector;
+        return this;
+    }
+
+    public IMessageContractBuilder<TMessage> RouteBy(Func<TMessage, string?> selector)
+    {
+        Argument.IsNotNull(selector);
+        EnsureNotCompleted();
+        _routingAffinityKeySelector = selector;
+        return this;
+    }
+
+    public IMessageContractBuilder<TMessage> DeliverWithin(TimeSpan deliverWithin)
+    {
+        Argument.IsPositive(
+            deliverWithin,
+            "DeliverWithin must be a positive period; the message is dropped once it passes."
+        );
+        EnsureNotCompleted();
+        _deliverWithin = deliverWithin;
         return this;
     }
 
@@ -167,16 +222,22 @@ internal sealed class MessageContractBuilder<TMessage> : MessageContractBuilder,
 
     public override MessageContract Build()
     {
-        var selector = _correlationSelector;
+        var correlationSelector = _correlationSelector;
+        var routingAffinityKeySelector = _routingAffinityKeySelector;
 
         return new MessageContract(
             typeof(TMessage),
             _name,
+            _lanes,
             _version,
-            selector,
-            selector is null ? null : message => selector((TMessage)message),
+            correlationSelector,
+            correlationSelector is null ? null : message => correlationSelector((TMessage)message),
             _bus.Build(),
-            _queue.Build()
+            _queue.Build(),
+            routingAffinityKeySelector,
+            routingAffinityKeySelector is null ? null : message => routingAffinityKeySelector((TMessage)message),
+            _deliverWithin,
+            _isOptional
         );
     }
 
@@ -316,12 +377,13 @@ internal sealed record MessageContractLaneSettings(
 }
 
 /// <summary>
-/// One frozen <c>Message&lt;T&gt;(name, version)</c> declaration, recorded in the service collection as each
-/// contribution completes. It applies to both lanes, and two declarations for one type merge only when they are
-/// identical.
+/// One frozen <c>Message&lt;T&gt;(name, lanes, version)</c> declaration, recorded in the service collection as each
+/// contribution completes. Two declarations for one type merge only when they are identical, including their declared
+/// <see cref="MessageLanes"/>.
 /// </summary>
 /// <param name="MessageType">The message type.</param>
-/// <param name="Name">The logical message name both lanes resolve the type to.</param>
+/// <param name="Name">The logical message name the allowed lanes resolve the type to.</param>
+/// <param name="Lanes">The lane or lanes the contract allows.</param>
 /// <param name="Version">The contract schema version.</param>
 /// <param name="DeclaredCorrelationSelector">
 /// The selector as declared, kept for comparison: two declarations match only when they pass the same delegate, which is
@@ -330,14 +392,24 @@ internal sealed record MessageContractLaneSettings(
 /// <param name="CorrelationSelector">The selector adapted to the untyped publish pipeline.</param>
 /// <param name="Bus">Settings of the Bus route.</param>
 /// <param name="Queue">Settings of the Queue route.</param>
+/// <param name="DeliverWithin">The default delivery deadline on active lanes, or <see langword="null"/> for none.</param>
+/// <param name="IsOptional">
+/// Whether the contract's route may be skipped when the host's default transport does not carry its lane. Set only by
+/// first-party optional framework announcements; an explicit declaration for the same type clears it when folded.
+/// </param>
 internal sealed record MessageContract(
     Type MessageType,
     string Name,
+    MessageLanes Lanes,
     string Version,
     Delegate? DeclaredCorrelationSelector,
     Func<object, string?>? CorrelationSelector,
     MessageContractLaneSettings Bus,
-    MessageContractLaneSettings Queue
+    MessageContractLaneSettings Queue,
+    Delegate? DeclaredRoutingAffinityKeySelector = null,
+    Func<object, string?>? RoutingAffinityKeySelector = null,
+    TimeSpan? DeliverWithin = null,
+    bool IsOptional = false
 ) : MessageDeclaration(MessageType)
 {
     /// <summary>Whether two declarations describe the same contract and may merge.</summary>
@@ -345,8 +417,11 @@ internal sealed record MessageContract(
     {
         return MessageType == other.MessageType
             && string.Equals(Name, other.Name, StringComparison.Ordinal)
+            && Lanes == other.Lanes
             && string.Equals(Version, other.Version, StringComparison.Ordinal)
             && Equals(DeclaredCorrelationSelector, other.DeclaredCorrelationSelector)
+            && Equals(DeclaredRoutingAffinityKeySelector, other.DeclaredRoutingAffinityKeySelector)
+            && DeliverWithin == other.DeliverWithin
             && Bus.Equals(other.Bus)
             && Queue.Equals(other.Queue);
     }
@@ -354,8 +429,26 @@ internal sealed record MessageContract(
     /// <summary>Renders the declaration the way it was written, so a conflict message shows both sides.</summary>
     public string Describe()
     {
-        return $"Message<{MessageType.Name}>(\"{Name}\", \"{Version}\") "
+        return $"Message<{MessageType.Name}>(\"{Name}\", MessageLanes.{Lanes}, \"{Version}\") "
             + $"[correlation {(DeclaredCorrelationSelector is null ? "none" : "set")}; "
+            + $"route {(DeclaredRoutingAffinityKeySelector is null ? "none" : "set")}; "
+            + $"deliver within {(DeliverWithin is { } deliverWithin ? deliverWithin.ToString("c", CultureInfo.InvariantCulture) : "none")}; "
             + $"Bus: {Bus.Describe()}; Queue: {Queue.Describe()}]";
     }
+}
+
+/// <summary>
+/// Restricts one declared message type to a single <see cref="MessageLane"/> on the current host, recorded in the
+/// service collection alongside <see cref="MessageContract"/> declarations and folded when the host's consumer
+/// registry freezes.
+/// </summary>
+internal sealed record MessageLaneRestrictionDeclaration : MessageDeclaration
+{
+    public MessageLaneRestrictionDeclaration(Type messageType, MessageLane allowedLane)
+        : base(Argument.IsNotNull(messageType))
+    {
+        AllowedLane = Argument.IsInEnum(allowedLane);
+    }
+
+    public MessageLane AllowedLane { get; }
 }

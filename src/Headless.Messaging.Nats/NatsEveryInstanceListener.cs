@@ -311,16 +311,15 @@ internal sealed class NatsEveryInstanceListener
     {
         if (
             _owner.IsDisposed
-            || !Array.Exists(
-                Volatile.Read(ref _everyInstanceSubscriptions),
-                subscription => ReferenceEquals(subscription, args.Subscription)
+            || !Array.Exists(Volatile.Read(ref _everyInstanceSubscriptions), subscription =>
+                ReferenceEquals(subscription, args.Subscription)
             )
         )
         {
             return ValueTask.CompletedTask;
         }
 
-        TransportMetrics.RecordEveryInstanceDrop(_subscriptionName, DroppedOverflowErrorType);
+        _owner.RecordEveryInstanceDrop(_subscriptionName, DroppedOverflowErrorType);
         Interlocked.Increment(ref _droppedSinceSignal);
 
         if (Interlocked.CompareExchange(ref _dropSignalScheduled, 1, 0) == 0)

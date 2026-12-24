@@ -8,6 +8,7 @@ import {
   Callout,
   EmptyState,
   FieldGrid,
+  Fields,
   GridField,
   LoadError,
   LookupForm,
@@ -16,6 +17,7 @@ import {
   PageFrame,
   PageHeader,
   QueryState,
+  Section,
   SelectField,
   StatCard,
   StatStrip,
@@ -372,8 +374,7 @@ export default function RateLimitsView() {
               <p>Rotating SubjectKey or changing a window starts every counter over.</p>
               <p>
                 A look-up and a reset use the declared quota, so an app that acquires a purpose with another window
-                reads zero here. Through a hybrid cache a look-up can read a stale local copy; point the limiter at the
-                remote cache before you rely on these counts.
+                reads zero here.
               </p>
             </Callout>
           </>
@@ -427,17 +428,19 @@ function RateLimitStats({ catalogue }: { catalogue: Catalogue }) {
 
 function PurposesTable({ catalogue }: { catalogue: Catalogue }) {
   return (
-    <DataTable
-      label="Purposes the app declares"
-      rows={catalogue.purposes.map((purpose) => ({ ...purpose, id: purpose.name }))}
-      emptyTitle="No purposes declared"
-      emptyState="Declare each flow in AttemptLimiterOptions.Purposes."
-      columns={[
-        { id: 'purpose', header: 'Purpose', cell: (row) => <Mono>{row.name}</Mono>, isRowHeader: true, kind: 'id' },
-        { id: 'limit', header: 'Limit', cell: (row) => row.limit, kind: 'number', align: 'end' },
-        { id: 'window', header: 'Window', cell: (row) => formatWindow(row.windowSeconds), align: 'end' },
-      ]}
-    />
+    <Section label="Purposes the app declares">
+      <DataTable
+        label="Purposes the app declares"
+        rows={catalogue.purposes.map((purpose) => ({ ...purpose, id: purpose.name }))}
+        emptyTitle="No purposes declared"
+        emptyState="Declare each flow in AttemptLimiterOptions.Purposes."
+        columns={[
+          { id: 'purpose', header: 'Purpose', cell: (row) => <Mono>{row.name}</Mono>, isRowHeader: true, kind: 'id' },
+          { id: 'limit', header: 'Limit', cell: (row) => row.limit, kind: 'number', align: 'end' },
+          { id: 'window', header: 'Window', cell: (row) => formatWindow(row.windowSeconds), align: 'end' },
+        ]}
+      />
+    </Section>
   )
 }
 
@@ -472,14 +475,14 @@ function LookupResult({
     case 'failed':
       // A failure never shows a count: a zero here would read as a subject with no attempts.
       return (
-        <section ref={resultRef} tabIndex={-1} aria-label="Lookup result">
+        <Fields ref={resultRef} tabIndex={-1} label="Lookup result">
           {notice ? (
             <Banner tone="warn" role="status">
               {notice}
             </Banner>
           ) : null}
           <LoadError message={lookup.message} onRetry={onRetry} />
-        </section>
+        </Fields>
       )
     case 'found': {
       const { view } = lookup
@@ -493,7 +496,7 @@ function LookupResult({
       const status = view.isLockedOut ? lockedOut : withinLimit
 
       return (
-        <section ref={resultRef} tabIndex={-1} aria-label="Lookup result">
+        <Fields ref={resultRef} tabIndex={-1} label="Lookup result">
           {notice ? (
             <Banner tone="warn" role="status">
               {notice}
@@ -541,7 +544,7 @@ function LookupResult({
               Reset this window
             </Button>
           </Actions>
-        </section>
+        </Fields>
       )
     }
   }

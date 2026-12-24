@@ -2,6 +2,7 @@
 
 using Headless.Coordination;
 using Headless.Jobs;
+using Headless.Sql.SqlServer;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -24,7 +25,8 @@ public sealed class StartupOrderingTests
         var act = () =>
             services.AddHeadlessJobs(options =>
                 options.UseEntityFramework(ef =>
-                    ef.UseJobsDbContext<JobsDbContext>(db => db.UseSqlServer(_DummyConnectionString))
+                    ef.UsePortableClaims(SqlServerDialect.Instance)
+                        .UseJobsDbContext<JobsDbContext>(db => db.UseSqlServer(_DummyConnectionString))
                 )
             );
 
@@ -41,7 +43,8 @@ public sealed class StartupOrderingTests
         var act = () =>
             services.AddHeadlessJobs(options =>
                 options.UseEntityFramework(ef =>
-                    ef.UseJobsDbContext<JobsDbContext>(db => db.UseSqlServer(_DummyConnectionString))
+                    ef.UsePortableClaims(SqlServerDialect.Instance)
+                        .UseJobsDbContext<JobsDbContext>(db => db.UseSqlServer(_DummyConnectionString))
                 )
             );
 

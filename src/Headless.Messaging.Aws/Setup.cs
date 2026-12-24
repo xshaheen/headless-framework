@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Amazon;
+using Amazon.Runtime;
 using Headless.Checks;
 using Headless.Hosting;
 using Headless.Messaging.Aws;
@@ -8,6 +9,7 @@ using Headless.Messaging.Internal;
 using Headless.Messaging.Transport;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 
 namespace Headless.Messaging;
@@ -16,24 +18,53 @@ namespace Headless.Messaging;
 /// Extension members that register Amazon SQS (queue) and SNS (bus/fan-out) as the message transport.
 /// </summary>
 /// <remarks>
-/// Topics are modelled as SNS topics and queues as SQS queues. SNS fan-out to SQS subscriptions
-/// is wired automatically, with raw message delivery; set <see cref="AmazonSqsMessagingOptions.AutoProvision"/>
-/// to <see langword="false"/> when the topology is managed externally. AWS credentials are resolved through the standard AWS SDK credential
-/// chain unless <see cref="AmazonSqsMessagingOptions.Credentials"/> is provided explicitly.
+/// Topics are modelled as SNS topics and queues as SQS queues, and SNS fans out to SQS subscriptions with raw message
+/// delivery. The shared topology is the deployment's: <c>resources provision</c> creates it (resource kind
+/// <see cref="TopologyResourceKind"/>), and the running host only looks it up. AWS credentials are resolved through the
+/// standard AWS SDK credential chain unless <see cref="AmazonSqsMessagingOptions.Credentials"/> is provided explicitly.
 /// </remarks>
 public static class SetupMessagingAws
 {
+    /// <summary>
+    /// The <see cref="IResourceProvisioner.Kind" /> of the SNS/SQS topology (topics, queues, queue policies, and
+    /// subscriptions), which <c>resources provision -k</c> selects and a provisioner that needs the topology selects in
+    /// its <c>DependsOn</c>.
+    /// </summary>
+    public const string TopologyResourceKind = "AmazonSqs";
+
     extension(MessagingSetupBuilder setup)
     {
+        /// <summary>
+        /// Registers Amazon SQS/SNS as the message transport, binding and validating
+        /// <see cref="AmazonSqsMessagingOptions"/> from the <see cref="AmazonSqsMessagingOptions.SectionPath"/>
+        /// (<c>Headless:Messaging:Aws</c>) configuration section.
+        /// </summary>
+        /// <remarks>
+        /// Set <see cref="AmazonSqsMessagingOptions.Region"/> to a region system name (<c>Headless:Messaging:Aws:Region</c>,
+        /// for example <c>us-east-1</c>), or leave it unset to use the AWS SDK's own region lookup.
+        /// </remarks>
+        /// <returns>The same <paramref name="setup"/> builder for chaining.</returns>
+        public MessagingSetupBuilder UseAws()
+        {
+            return _RegisterAws(setup, static services =>
+                services.Configure<AmazonSqsMessagingOptions, AmazonSqsMessagingOptionsValidator>(
+                    AmazonSqsMessagingOptions.SectionPath
+                )
+            );
+        }
+
         /// <summary>
         /// Registers Amazon SQS/SNS as the message transport for the specified AWS region,
         /// using the default AWS credential chain.
         /// </summary>
         /// <param name="region">The AWS region endpoint to connect to.</param>
         /// <returns>The same <paramref name="setup"/> builder for chaining.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="region"/> is <see langword="null"/>.</exception>
         public MessagingSetupBuilder UseAws(RegionEndpoint region)
         {
-            return setup.UseAws(opt => opt.Region = region);
+            Argument.IsNotNull(region);
+
+            return setup.UseAws(opt => opt.Region = region.SystemName);
         }
 
         /// <summary>
@@ -47,9 +78,8 @@ public static class SetupMessagingAws
         {
             Argument.IsNotNull(config);
 
-            return _RegisterAws(
-                setup,
-                services => services.Configure<AmazonSqsMessagingOptions, AmazonSqsMessagingOptionsValidator>(config)
+            return _RegisterAws(setup, services =>
+                services.Configure<AmazonSqsMessagingOptions, AmazonSqsMessagingOptionsValidator>(config)
             );
         }
 
@@ -63,9 +93,8 @@ public static class SetupMessagingAws
         {
             Argument.IsNotNull(configure);
 
-            return _RegisterAws(
-                setup,
-                services => services.Configure<AmazonSqsMessagingOptions, AmazonSqsMessagingOptionsValidator>(configure)
+            return _RegisterAws(setup, services =>
+                services.Configure<AmazonSqsMessagingOptions, AmazonSqsMessagingOptionsValidator>(configure)
             );
         }
 
@@ -83,9 +112,8 @@ public static class SetupMessagingAws
         {
             Argument.IsNotNull(configure);
 
-            return _RegisterAws(
-                setup,
-                services => services.Configure<AmazonSqsMessagingOptions, AmazonSqsMessagingOptionsValidator>(configure)
+            return _RegisterAws(setup, services =>
+                services.Configure<AmazonSqsMessagingOptions, AmazonSqsMessagingOptionsValidator>(configure)
             );
         }
     }
@@ -129,6 +157,28 @@ public static class SetupMessagingAws
 
             configureOptions(services);
 
+            // A post-configure step, so any region the app sets wins and skips the lookup.
+            services.TryAddSingleton<AwsFallbackRegionResolver>(AwsRegion.ResolveFromSdk);
+            services
+                .AddOptions<AmazonSqsMessagingOptions>()
+                .PostConfigure<AwsFallbackRegionResolver>(
+                    static (options, resolveFallback) =>
+                    {
+                        if (string.IsNullOrWhiteSpace(options.Region))
+                        {
+                            try
+                            {
+                                options.Region = resolveFallback();
+                            }
+                            catch (AmazonClientException e)
+                            {
+                                // The validator reports it with the option's configuration key, which this step cannot.
+                                options.RegionLookupError = e.Message;
+                            }
+                        }
+                    }
+                );
+
             // Environments that share one account and region keep their topics and queues apart.
             services.ApplyHeadlessPrefix<AmazonSqsMessagingOptions>(
                 static (options, prefix) => options.HostPrefix = prefix
@@ -137,6 +187,11 @@ public static class SetupMessagingAws
             services.AddSingleton<IQueueTransport, AmazonSqsQueueTransport>();
             services.AddSingleton<SnsTopicArnCache>();
             services.AddSingleton<IConsumerClientFactory, AmazonSqsConsumerClientFactory>();
+
+            // The shared topology is the deployment's: resources provision creates it, and the transport only looks it up.
+            services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<ITransportTopologyProvisioner, AwsTopologyProvisioner>()
+            );
         }
     }
 }

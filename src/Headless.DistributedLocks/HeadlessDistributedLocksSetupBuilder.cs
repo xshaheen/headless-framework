@@ -31,6 +31,19 @@ public sealed class HeadlessDistributedLocksSetupBuilder
     internal List<Action<IServiceCollection>> CrossCuttingExtensions { get; } = [];
 
     /// <summary>
+    /// Binds <see cref="DistributedLockOptions"/> from the canonical <see cref="DistributedLockOptions.SectionPath"/>
+    /// (<c>Headless:DistributedLocks</c>) configuration section and registers FluentValidation-backed startup
+    /// validation. Returns the same builder for chaining.
+    /// </summary>
+    /// <returns>The same <see cref="HeadlessDistributedLocksSetupBuilder"/> for chaining.</returns>
+    public HeadlessDistributedLocksSetupBuilder ConfigureOptions()
+    {
+        Services.AddOptions<DistributedLockOptions>().BindSection(DistributedLockOptions.SectionPath);
+
+        return this;
+    }
+
+    /// <summary>
     /// Binds <see cref="DistributedLockOptions"/> from the supplied <paramref name="configuration"/>
     /// section and registers FluentValidation-backed startup validation.
     /// Returns the same builder for chaining.
@@ -116,6 +129,19 @@ public sealed class HeadlessDistributedLocksSetupBuilder
     }
 
     /// <summary>
+    /// Binds <see cref="DistributedLocksStorageOptions"/> from the canonical
+    /// <see cref="DistributedLocksStorageOptions.SectionPath"/> (<c>Headless:DistributedLocks:Storage</c>)
+    /// configuration section.
+    /// </summary>
+    /// <returns>The same <see cref="HeadlessDistributedLocksSetupBuilder"/> for chaining.</returns>
+    public HeadlessDistributedLocksSetupBuilder ConfigureStorage()
+    {
+        Services.AddOptions<DistributedLocksStorageOptions>().BindSection(DistributedLocksStorageOptions.SectionPath);
+
+        return this;
+    }
+
+    /// <summary>
     /// Binds <see cref="DistributedLocksStorageOptions"/> from the supplied <see cref="IConfiguration"/>
     /// section — pass the <c>Headless:DistributedLocks:Storage</c> section to bind
     /// <c>Headless:DistributedLocks:Storage:Schema</c>.
@@ -129,7 +155,7 @@ public sealed class HeadlessDistributedLocksSetupBuilder
     {
         Argument.IsNotNull(configuration);
 
-        Services.Configure<DistributedLocksStorageOptions>(configuration);
+        Services.BindOptions<DistributedLocksStorageOptions>(configuration);
 
         return this;
     }

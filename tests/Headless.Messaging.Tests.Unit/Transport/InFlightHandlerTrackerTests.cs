@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Time.Testing;
 using Tests.Guarantees;
@@ -117,16 +118,16 @@ public sealed class InFlightHandlerTrackerTests : TestBase
         var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var late = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         tracker.Track(first.Task);
-        var clock = new TimerArmedSignalClock(DateTimeOffset.UnixEpoch);
+        var clock = new TimerSignalingFakeTimeProvider(DateTimeOffset.UnixEpoch);
         var drain = tracker.DrainAsync(TimeSpan.FromSeconds(30), clock);
-        await clock.WaitForArmedTimerAsync();
+        await clock.WaitForTimerAsync(TestContext.Current.CancellationToken);
 
         // when — a delivery that passed its shutdown check before the drain starts its handler late
         tracker.Track(late.Task);
         first.SetResult();
 
         // then — the drain arms a second wait only once it has re-read the handlers and found the late one
-        await clock.WaitForArmedTimerAsync();
+        await clock.WaitForTimerAsync(TestContext.Current.CancellationToken);
         drain.IsCompleted.Should().BeFalse();
 
         late.SetResult();
@@ -159,16 +160,16 @@ public sealed class InFlightHandlerTrackerTests : TestBase
         var faulting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var late = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         tracker.Track(faulting.Task);
-        var clock = new TimerArmedSignalClock(DateTimeOffset.UnixEpoch);
+        var clock = new TimerSignalingFakeTimeProvider(DateTimeOffset.UnixEpoch);
         var drain = tracker.DrainAsync(TimeSpan.FromSeconds(30), clock);
-        await clock.WaitForArmedTimerAsync();
+        await clock.WaitForTimerAsync(TestContext.Current.CancellationToken);
 
         // when — a delivery that passed its shutdown check starts a handler late, then the first handler faults.
         tracker.Track(late.Task);
         faulting.SetException(new InvalidOperationException("boom"));
 
         // then — the client must not be disposed under the late handler, so the drain waits for it first.
-        await clock.WaitForArmedTimerAsync();
+        await clock.WaitForTimerAsync(TestContext.Current.CancellationToken);
         drain.IsCompleted.Should().BeFalse();
 
         late.SetResult();

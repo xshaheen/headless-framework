@@ -70,6 +70,16 @@ internal static class EmailToMimeMessageConverter
             message.Bcc.Add(bcc.MapToMailboxAddress());
         }
 
+        foreach (var replyTo in request.ReplyTo)
+        {
+            message.ReplyTo.Add(replyTo.MapToMailboxAddress());
+        }
+
+        foreach (var (headerName, headerValue) in request.Headers)
+        {
+            message.Headers.Replace(headerName, headerValue);
+        }
+
         var emailBuilder = new BodyBuilder();
 
         if (!string.IsNullOrWhiteSpace(request.MessageText))
@@ -77,7 +87,9 @@ internal static class EmailToMimeMessageConverter
             emailBuilder.TextBody = request.MessageText;
         }
 
-        if (!string.IsNullOrWhiteSpace(request.MessageHtml))
+        var hasHtmlBody = !string.IsNullOrWhiteSpace(request.MessageHtml);
+
+        if (hasHtmlBody)
         {
             emailBuilder.HtmlBody = request.MessageHtml;
         }
@@ -91,6 +103,12 @@ internal static class EmailToMimeMessageConverter
                     ? explicitType
                     : EmailAttachmentContentType.Resolve(requestAttachment.Name)
             );
+            var normalizedContentId = EmailAttachmentContentId.Normalize(requestAttachment.ContentId);
+            var isInline = normalizedContentId is not null;
+
+            // BodyBuilder only emits LinkedResources when HtmlBody is set; when an inline CID attachment is sent
+            // on a text-only email, keep it in Attachments with inline disposition and ContentId so it is not dropped.
+            var targetCollection = isInline && hasHtmlBody ? emailBuilder.LinkedResources : emailBuilder.Attachments;
 
             if (contentType.IsMimeType("text", "*") || contentType.IsMimeType("message", "*"))
             {
@@ -98,9 +116,15 @@ internal static class EmailToMimeMessageConverter
                 // content, which needs its own loaded copy, so those keep the collection's loading path.
                 await using var fileStream = _OpenAttachmentStream(requestAttachment.File);
 
-                await emailBuilder
-                    .Attachments.AddAsync(requestAttachment.Name, fileStream, contentType, cancellationToken)
+                var entity = await targetCollection
+                    .AddAsync(requestAttachment.Name, fileStream, contentType, cancellationToken)
                     .ConfigureAwait(false);
+
+                if (isInline)
+                {
+                    entity.ContentDisposition = new ContentDisposition(ContentDisposition.Inline);
+                    entity.ContentId = normalizedContentId;
+                }
 
                 continue;
             }
@@ -108,12 +132,15 @@ internal static class EmailToMimeMessageConverter
             // A binary attachment is base64 in practice, so naming the encoding up front lets the part read the
             // caller's bytes at write time instead of MimeKit copying them into its own buffer and scanning that copy
             // to choose the same encoding. The message owns the stream and disposes it with the part.
-            emailBuilder.Attachments.Add(
+            targetCollection.Add(
                 new MimePart(contentType)
                 {
                     Content = new MimeContent(_OpenAttachmentStream(requestAttachment.File)),
-                    ContentDisposition = new ContentDisposition(ContentDisposition.Attachment),
+                    ContentDisposition = new ContentDisposition(
+                        isInline ? ContentDisposition.Inline : ContentDisposition.Attachment
+                    ),
                     ContentTransferEncoding = ContentEncoding.Base64,
+                    ContentId = normalizedContentId,
                     FileName = requestAttachment.Name,
                 }
             );

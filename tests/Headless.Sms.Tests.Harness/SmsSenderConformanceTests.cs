@@ -27,6 +27,7 @@ public abstract class SmsSenderConformanceTests
     /// </summary>
     protected abstract ISmsSender CreateFaultingSender();
 
+    [Fact]
     public virtual async Task should_reject_a_null_request()
     {
         var sender = CreateSuccessfulSender();
@@ -36,6 +37,7 @@ public abstract class SmsSenderConformanceTests
         await act.Should().ThrowAsync<ArgumentNullException>();
     }
 
+    [Fact]
     public virtual async Task should_reject_a_null_destination()
     {
         var sender = CreateSuccessfulSender();
@@ -46,6 +48,7 @@ public abstract class SmsSenderConformanceTests
         await act.Should().ThrowAsync<ArgumentNullException>();
     }
 
+    [Fact]
     public virtual async Task should_reject_a_request_with_an_empty_body()
     {
         var sender = CreateSuccessfulSender();
@@ -56,6 +59,7 @@ public abstract class SmsSenderConformanceTests
         await act.Should().ThrowAsync<ArgumentException>();
     }
 
+    [Fact]
     public virtual async Task should_succeed_for_a_single_destination()
     {
         var sender = CreateSuccessfulSender();
@@ -67,6 +71,7 @@ public abstract class SmsSenderConformanceTests
         result.FailureKind.Should().Be(SmsFailureKind.None);
     }
 
+    [Fact]
     public virtual async Task should_report_a_transient_failure_on_a_transport_fault()
     {
         var sender = CreateFaultingSender();
@@ -78,6 +83,7 @@ public abstract class SmsSenderConformanceTests
         result.FailureKind.Should().Be(SmsFailureKind.Transient);
     }
 
+    [Fact]
     public virtual async Task should_propagate_cancellation()
     {
         var sender = CreateSuccessfulSender();

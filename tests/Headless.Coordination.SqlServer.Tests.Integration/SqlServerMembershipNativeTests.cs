@@ -119,9 +119,18 @@ public sealed class SqlServerMembershipNativeTests(SqlServerMembershipFixture fi
             new NodeIncarnation(secondIdentity.Incarnation.Value + 1)
         );
 
-        var staleAccepted = await store.HeartbeatAsync(firstIdentity, AbortToken);
-        var impossibleAccepted = await store.HeartbeatAsync(impossibleIdentity, AbortToken);
-        var currentAccepted = await store.HeartbeatAsync(secondIdentity, AbortToken);
+        var staleAccepted = await store.HeartbeatAsync(
+            new MembershipHeartbeatRequest { Identity = firstIdentity },
+            AbortToken
+        );
+        var impossibleAccepted = await store.HeartbeatAsync(
+            new MembershipHeartbeatRequest { Identity = impossibleIdentity },
+            AbortToken
+        );
+        var currentAccepted = await store.HeartbeatAsync(
+            new MembershipHeartbeatRequest { Identity = secondIdentity },
+            AbortToken
+        );
         var currentIncarnation = await _ReadCurrentIncarnationAsync(cluster);
 
         staleAccepted.Should().BeFalse();
@@ -196,9 +205,7 @@ public sealed class SqlServerMembershipNativeTests(SqlServerMembershipFixture fi
         var store = node.Services.GetRequiredService<IMembershipStore>();
 
         // Alive immediately after register (durable liveness established without a loop tick).
-        (await store.ReadNodeLivenessAsync(identity, AbortToken))
-            .Should()
-            .Be(NodeLivenessState.Alive);
+        (await store.ReadNodeLivenessAsync(identity, AbortToken)).Should().Be(NodeLivenessState.Alive);
 
         // Aged into the suspicion band -> Suspected.
         // real-wait: SQL Server SYSUTCDATETIME() ages the node's beat, so only real time moves it into the band
@@ -248,14 +255,14 @@ public sealed class SqlServerMembershipNativeTests(SqlServerMembershipFixture fi
     public async Task should_return_null_without_pruning_for_retention_expired_targeted_read()
     {
         var cluster = _Cluster();
-        await using var node = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var node = await fixture.CreateShortRetentionNodeAsync(cluster, "node-a", AbortToken);
         var identity = await node.Membership.RegisterAsync(AbortToken);
         var store = node.Services.GetRequiredService<IMembershipStore>();
 
         // Age past the retention window, then read the targeted path FIRST — before any snapshot read could
         // prune the row. The targeted path must produce absence by classification (null) without writing.
         // real-wait: SQL Server SYSUTCDATETIME() ages the node's beat, so only real time moves it into the band
-        await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterPruneWait, AbortToken);
+        await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterShortPruneWait, AbortToken);
 
         var state = await store.ReadNodeLivenessAsync(identity, AbortToken);
         var livenessRows = await _CountClusterLivenessRowsAsync(cluster);
@@ -301,7 +308,8 @@ public sealed class SqlServerMembershipNativeTests(SqlServerMembershipFixture fi
         }
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        var call = store.HeartbeatAsync(identity, cts.Token).AsTask();
+        var request = new MembershipHeartbeatRequest { Identity = identity };
+        var call = store.HeartbeatAsync(request, cts.Token).AsTask();
 
         // The server waits until the heartbeat queues on the held row, so the cancel cannot reach the call before its
         // command does.
@@ -327,7 +335,7 @@ public sealed class SqlServerMembershipNativeTests(SqlServerMembershipFixture fi
         await FluentActions.Awaiting(() => call).Should().ThrowAsync<OperationCanceledException>();
 
         await transaction.RollbackAsync(AbortToken);
-        (await store.HeartbeatAsync(identity, AbortToken)).Should().BeTrue();
+        (await store.HeartbeatAsync(request, AbortToken)).Should().BeTrue();
     }
 
     private static string _Cluster()

@@ -18,6 +18,8 @@ namespace Tests.Execution;
 /// </summary>
 public sealed class JobFailureFingerprintsTests : TestBase
 {
+    private static readonly DateTime _ScheduledAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
     [Fact]
     public void should_share_the_version_prefix_of_the_shared_algorithm()
     {
@@ -40,7 +42,9 @@ public sealed class JobFailureFingerprintsTests : TestBase
     {
         var written = new List<(JobStatus Status, int RetryCount, string? Fingerprint, bool Carried)>();
         var manager = Substitute.For<IInternalJobManager>();
-        manager.RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(1));
+        manager
+            .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(JobLeaseRenewalResult.Active));
         manager
             .IsTimeJobCancellationRequestedAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<bool?>(false));
@@ -67,7 +71,7 @@ public sealed class JobFailureFingerprintsTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = "fingerprinted",
             Type = JobType.TimeJob,
-            ExecutionTime = DateTime.UtcNow,
+            ExecutionTime = _ScheduledAt,
             Retries = 1,
             RetryIntervals = [0],
             Status = JobStatus.Queued,

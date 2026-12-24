@@ -48,26 +48,35 @@ public static class SetupHybridCache
         /// Uses the hybrid cache as the default (unkeyed) <see cref="ICache"/>, composing the local and
         /// remote tiers registered in the same setup (see the class-level remarks for the full recipe).
         /// </summary>
-        /// <param name="setupAction">Optional configuration for <see cref="HybridCacheOptions"/>.</param>
+        /// <param name="setupAction">
+        /// Optional configuration for <see cref="HybridCacheOptions"/>. When <see langword="null"/>, options are
+        /// bound from the <see cref="HybridCacheOptions.SectionPath"/> (<c>Headless:Caching:Hybrid</c>)
+        /// configuration section when <see cref="IConfiguration"/> is registered in DI.
+        /// </param>
         /// <returns>The setup builder for chaining.</returns>
         public HeadlessCachingSetupBuilder UseHybrid(Action<HybridCacheOptions>? setupAction = null)
         {
-            setup.RegisterDefaultProvider(
-                CacheConstants.HybridCacheProvider,
-                services =>
+            setup.RegisterDefaultProvider(CacheConstants.HybridCacheProvider, services =>
+            {
+                if (setupAction is null)
                 {
-                    if (setupAction is null)
-                    {
-                        services.AddOptions<HybridCacheOptions, HybridCacheOptionsValidator>();
-                    }
-                    else
-                    {
-                        services.Configure<HybridCacheOptions, HybridCacheOptionsValidator>(setupAction);
-                    }
-
-                    _AddCacheCore(services);
+                    services
+                        .AddOptions<HybridCacheOptions, HybridCacheOptionsValidator>()
+                        .Configure<IServiceProvider>(
+                            static (options, sp) =>
+                                sp.GetService<IConfiguration>()
+                                    ?.GetSection(HybridCacheOptions.SectionPath)
+                                    .Bind(options)
+                        )
+                        .TrackConfigurationSection(HybridCacheOptions.SectionPath);
                 }
-            );
+                else
+                {
+                    services.Configure<HybridCacheOptions, HybridCacheOptionsValidator>(setupAction);
+                }
+
+                _AddCacheCore(services);
+            });
 
             return setup;
         }
@@ -82,14 +91,11 @@ public static class SetupHybridCache
         {
             Argument.IsNotNull(setupAction);
 
-            setup.RegisterDefaultProvider(
-                CacheConstants.HybridCacheProvider,
-                services =>
-                {
-                    services.Configure<HybridCacheOptions, HybridCacheOptionsValidator>(setupAction);
-                    _AddCacheCore(services);
-                }
-            );
+            setup.RegisterDefaultProvider(CacheConstants.HybridCacheProvider, services =>
+            {
+                services.Configure<HybridCacheOptions, HybridCacheOptionsValidator>(setupAction);
+                _AddCacheCore(services);
+            });
 
             return setup;
         }
@@ -104,14 +110,11 @@ public static class SetupHybridCache
         {
             Argument.IsNotNull(configuration);
 
-            setup.RegisterDefaultProvider(
-                CacheConstants.HybridCacheProvider,
-                services =>
-                {
-                    services.Configure<HybridCacheOptions, HybridCacheOptionsValidator>(configuration);
-                    _AddCacheCore(services);
-                }
-            );
+            setup.RegisterDefaultProvider(CacheConstants.HybridCacheProvider, services =>
+            {
+                services.Configure<HybridCacheOptions, HybridCacheOptionsValidator>(configuration);
+                _AddCacheCore(services);
+            });
 
             return setup;
         }
@@ -160,13 +163,8 @@ public static class SetupHybridCache
 
         _AddBackplaneSeam(services);
 
-        services.AddKeyedSingleton<ICache>(
-            name,
-            (provider, _) =>
-                _CreateHybridCache(
-                    provider,
-                    provider.GetRequiredService<IOptionsMonitor<HybridCacheOptions>>().Get(name)
-                )
+        services.AddKeyedSingleton<ICache>(name, (provider, _) =>
+            _CreateHybridCache(provider, provider.GetRequiredService<IOptionsMonitor<HybridCacheOptions>>().Get(name))
         );
 
         // Startup advisor for THIS named instance: it inspects the named options (the default-path advisor in
@@ -270,8 +268,7 @@ public static class SetupHybridCache
                 );
         }
 
-        var cache =
-            provider.GetKeyedService<ICache>(name)
+        var cache = provider.GetKeyedService<ICache>(name)
             ?? throw new InvalidOperationException(
                 $"{nameof(HybridCacheOptions)}.{optionName} is set to '{name}', but no cache is registered "
                     + $"under that name. Register the named instance first, for example {registrationHint}."
@@ -296,6 +293,34 @@ public static class SetupHybridCacheNamed
     extension(HeadlessCacheInstanceBuilder instance)
     {
         /// <summary>
+        /// Uses the hybrid cache for this named instance, binding <see cref="HybridCacheOptions"/> from the
+        /// <c>Headless:Caching:Hybrid:{name}</c> configuration section. Named instances read only their own
+        /// sub-section and never inherit values from the default section.
+        /// </summary>
+        /// <returns>The instance builder for chaining.</returns>
+        public HeadlessCacheInstanceBuilder UseHybrid()
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(HybridCacheOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+            {
+                services.Configure<HybridCacheOptions, HybridCacheOptionsValidator>(sectionPath, name);
+                services.Configure<HybridCacheOptions>(name, options =>
+                {
+                    options.CacheName = name;
+
+                    // Framework-owned routing identity: applied after section binding (registered above), so a
+                    // user attempt to override CacheName in configuration never wins the routing decision.
+                    options.InvalidationRoutingName = name;
+                });
+                SetupHybridCache.AddNamedCacheCore(services, name);
+            });
+
+            return instance;
+        }
+
+        /// <summary>
         /// Uses the hybrid cache for this named instance, resolvable as a keyed <see cref="ICache"/> service
         /// or through <see cref="ICacheProvider"/>. Tiers are resolved per
         /// <see cref="HybridCacheOptions.LocalCacheName"/> / <see cref="HybridCacheOptions.RemoteCacheName"/>
@@ -313,17 +338,14 @@ public static class SetupHybridCacheNamed
             instance.RegisterProvider(services =>
             {
                 services.Configure<HybridCacheOptions, HybridCacheOptionsValidator>(setupAction, name);
-                services.Configure<HybridCacheOptions>(
-                    name,
-                    options =>
-                    {
-                        options.CacheName = name;
+                services.Configure<HybridCacheOptions>(name, options =>
+                {
+                    options.CacheName = name;
 
-                        // Framework-owned routing identity: applied after setupAction (registered above), so a
-                        // user attempt to override CacheName in setupAction never wins the routing decision.
-                        options.InvalidationRoutingName = name;
-                    }
-                );
+                    // Framework-owned routing identity: applied after setupAction (registered above), so a
+                    // user attempt to override CacheName in setupAction never wins the routing decision.
+                    options.InvalidationRoutingName = name;
+                });
                 SetupHybridCache.AddNamedCacheCore(services, name);
             });
 
@@ -345,17 +367,14 @@ public static class SetupHybridCacheNamed
             instance.RegisterProvider(services =>
             {
                 services.Configure<HybridCacheOptions, HybridCacheOptionsValidator>(setupAction, name);
-                services.Configure<HybridCacheOptions>(
-                    name,
-                    options =>
-                    {
-                        options.CacheName = name;
+                services.Configure<HybridCacheOptions>(name, options =>
+                {
+                    options.CacheName = name;
 
-                        // Framework-owned routing identity: applied after setupAction (registered above), so a
-                        // user attempt to override CacheName in setupAction never wins the routing decision.
-                        options.InvalidationRoutingName = name;
-                    }
-                );
+                    // Framework-owned routing identity: applied after setupAction (registered above), so a
+                    // user attempt to override CacheName in setupAction never wins the routing decision.
+                    options.InvalidationRoutingName = name;
+                });
                 SetupHybridCache.AddNamedCacheCore(services, name);
             });
 
@@ -377,17 +396,14 @@ public static class SetupHybridCacheNamed
             instance.RegisterProvider(services =>
             {
                 services.Configure<HybridCacheOptions, HybridCacheOptionsValidator>(configuration, name);
-                services.Configure<HybridCacheOptions>(
-                    name,
-                    options =>
-                    {
-                        options.CacheName = name;
+                services.Configure<HybridCacheOptions>(name, options =>
+                {
+                    options.CacheName = name;
 
-                        // Framework-owned routing identity: applied after setupAction (registered above), so a
-                        // user attempt to override CacheName in setupAction never wins the routing decision.
-                        options.InvalidationRoutingName = name;
-                    }
-                );
+                    // Framework-owned routing identity: applied after setupAction (registered above), so a
+                    // user attempt to override CacheName in setupAction never wins the routing decision.
+                    options.InvalidationRoutingName = name;
+                });
                 SetupHybridCache.AddNamedCacheCore(services, name);
             });
 

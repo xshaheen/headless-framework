@@ -1,14 +1,20 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using Headless.OpenApi;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.OpenApi;
 
 namespace Tests;
 
@@ -54,9 +60,8 @@ public sealed class GenericNullabilityDocumentTests : TestBase
             builder => builder.Services.AddHeadlessOpenApi(),
             app =>
             {
-                app.MapGet(
-                        "/envelopes/user",
-                        () => new Headless.Primitives.DataEnvelope<EnvelopeUser>(new EnvelopeUser("Ada"))
+                app.MapGet("/envelopes/user", () =>
+                        new Headless.Primitives.DataEnvelope<EnvelopeUser>(new EnvelopeUser("Ada"))
                     )
                     .AllowAnonymous();
                 app.MapGet(
@@ -219,9 +224,179 @@ public sealed class GenericNullabilityDocumentTests : TestBase
         document.Schema("BoxOfNullableEnvelopeUser")["properties"]!["label"]!.Types().Should().Equal("string");
     }
 
-    private static Task<JsonNode> _GetMvcDocumentAsync()
+    [Fact]
+    public async Task should_prune_unreferenced_replaced_generic_components_and_retain_transitively_referenced_ones()
     {
-        return OpenApiTestHost.GetDocumentAsync(
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder => builder.Services.AddHeadlessOpenApi(),
+            app =>
+            {
+                // Both PairOfEnvelopeUser and DataEnvelopeOfEnvelopeUser are replaced by the nullable endpoint,
+                // but PairOfEnvelopeUser is referenced by /pairs/user and transitively references
+                // DataEnvelopeOfEnvelopeUser, so both must stay.
+                app.MapGet("/pairs/user", Pair<EnvelopeUser> () => throw new NotSupportedException())
+                    .AllowAnonymous();
+                app.MapGet("/pairs/maybe-user", Pair<EnvelopeUser?> () => throw new NotSupportedException())
+                    .AllowAnonymous();
+
+                // Only nullable uses exist for EnvelopeOrder, so PairOfEnvelopeOrder, DataEnvelopeOfEnvelopeOrder,
+                // and the self-recursive ChainOfEnvelopeOrder are all unreachable and must be pruned.
+                app.MapGet("/pairs/maybe-order", Pair<EnvelopeOrder?> () => throw new NotSupportedException())
+                    .AllowAnonymous();
+                app.MapGet("/chains/maybe-order", Chain<EnvelopeOrder?> () => throw new NotSupportedException())
+                    .AllowAnonymous();
+            },
+            "v1",
+            AbortToken
+        );
+
+        document.ShouldBeValidOpenApi("transitive generic component pruning");
+
+        var schemas = document["components"]!["schemas"]!;
+        schemas["PairOfEnvelopeUser"].Should().NotBeNull();
+        schemas["DataEnvelopeOfEnvelopeUser"].Should().NotBeNull();
+        schemas["PairOfNullableEnvelopeUser"].Should().NotBeNull();
+        schemas["DataEnvelopeOfNullableEnvelopeUser"].Should().NotBeNull();
+
+        schemas["PairOfEnvelopeOrder"].Should().BeNull();
+        schemas["DataEnvelopeOfEnvelopeOrder"].Should().BeNull();
+        schemas["ChainOfEnvelopeOrder"].Should().BeNull();
+        schemas["PairOfNullableEnvelopeOrder"].Should().NotBeNull();
+        schemas["DataEnvelopeOfNullableEnvelopeOrder"].Should().NotBeNull();
+        schemas["ChainOfNullableEnvelopeOrder"].Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_retain_replaced_generic_components_referenced_by_pattern_properties_definitions_or_discriminator()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder => builder.Services.AddHeadlessOpenApi("v1", options =>
+                {
+                    // Attach non-candidate schemas referencing replaced components only through PatternProperties,
+                    // Definitions, and Discriminator.Mapping before GenericNullabilityTransformer prunes them.
+                    options.AddOperationTransformer(
+                        (_, context, _) =>
+                        {
+                            if (context.Document is not { } doc)
+                            {
+                                return Task.CompletedTask;
+                            }
+
+                            doc.Components ??= new OpenApiComponents();
+                            doc.Components.Schemas ??= new Dictionary<string, IOpenApiSchema>(StringComparer.Ordinal);
+                            doc.Components.Schemas.TryAdd(
+                                "PatternRefHolder",
+                                new OpenApiSchema
+                                {
+                                    Type = JsonSchemaType.Object,
+                                    PatternProperties = new Dictionary<string, IOpenApiSchema>(StringComparer.Ordinal)
+                                    {
+                                        ["^x-"] = new OpenApiSchemaReference("DataEnvelopeOfEnvelopeOrder", doc),
+                                    },
+                                    Definitions = new Dictionary<string, IOpenApiSchema>(StringComparer.Ordinal)
+                                    {
+                                        ["pair"] = new OpenApiSchemaReference("PairOfEnvelopeOrder", doc),
+                                    },
+                                    Discriminator = new OpenApiDiscriminator
+                                    {
+                                        PropertyName = "kind",
+                                        Mapping = new Dictionary<string, OpenApiSchemaReference>(StringComparer.Ordinal)
+                                        {
+                                            ["chain"] = new OpenApiSchemaReference("ChainOfEnvelopeOrder", doc),
+                                        },
+                                    },
+                                }
+                            );
+
+                            return Task.CompletedTask;
+                        }
+                    );
+                }),
+            app =>
+            {
+                app.MapGet("/envelopes/maybe-order", Headless.Primitives.DataEnvelope<EnvelopeOrder?> () => new(null))
+                    .AllowAnonymous();
+                app.MapGet("/pairs/maybe-order", Pair<EnvelopeOrder?> () => throw new NotSupportedException())
+                    .AllowAnonymous();
+                app.MapGet("/chains/maybe-order", Chain<EnvelopeOrder?> () => throw new NotSupportedException())
+                    .AllowAnonymous();
+            },
+            "v1",
+            AbortToken
+        );
+
+        var schemas = document["components"]!["schemas"]!;
+        schemas["DataEnvelopeOfEnvelopeOrder"].Should().NotBeNull();
+        schemas["PairOfEnvelopeOrder"].Should().NotBeNull();
+        schemas["ChainOfEnvelopeOrder"].Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_reuse_derived_json_serializer_options_across_document_generations()
+    {
+        var inner = new DefaultJsonTypeInfoResolver();
+        var resolver = new CountingJsonTypeInfoResolver(inner);
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders();
+        builder.Services.ConfigureHttpJsonOptions(options => options.SerializerOptions.TypeInfoResolver = resolver);
+        builder.Services.AddHeadlessOpenApi("v1");
+
+        await using var app = builder.Build();
+        app.MapGet("/envelopes/maybe-user", Headless.Primitives.DataEnvelope<EnvelopeUser?> () => new(null))
+            .AllowAnonymous();
+        app.MapOpenApi().AllowAnonymous();
+
+        await app.StartAsync(AbortToken);
+
+        try
+        {
+            using var client = app.GetTestClient();
+
+            using (var firstResponse = await client.GetAsync("/openapi/v1.json", AbortToken))
+            {
+                var firstJson = await firstResponse.Content.ReadAsStringAsync(AbortToken);
+                firstResponse.IsSuccessStatusCode.Should().BeTrue(firstJson);
+                JsonNode.Parse(firstJson)!.ShouldBeValidOpenApi("first document");
+            }
+
+            var countAfterFirst = resolver.CountFor(typeof(Headless.Primitives.DataEnvelope<EnvelopeUser>));
+            countAfterFirst.Should().BePositive();
+
+            using (var secondResponse = await client.GetAsync("/openapi/v1.json", AbortToken))
+            {
+                var secondJson = await secondResponse.Content.ReadAsStringAsync(AbortToken);
+                secondResponse.IsSuccessStatusCode.Should().BeTrue(secondJson);
+                JsonNode.Parse(secondJson)!.ShouldBeValidOpenApi("second document");
+            }
+
+            // Reusing the cached derived JsonSerializerOptions avoids re-resolving JsonTypeInfo on subsequent
+            // generations of the document.
+            resolver.CountFor(typeof(Headless.Primitives.DataEnvelope<EnvelopeUser>)).Should().Be(countAfterFirst);
+        }
+        finally
+        {
+            await app.StopAsync(AbortToken);
+        }
+    }
+
+    private sealed class CountingJsonTypeInfoResolver(IJsonTypeInfoResolver inner) : IJsonTypeInfoResolver
+    {
+        private readonly ConcurrentDictionary<Type, int> _counts = new();
+
+        public int CountFor(Type type) => _counts.GetValueOrDefault(type);
+
+        public JsonTypeInfo? GetTypeInfo(Type type, JsonSerializerOptions options)
+        {
+            _counts.AddOrUpdate(type, 1, static (_, count) => count + 1);
+
+            return inner.GetTypeInfo(type, options);
+        }
+    }
+
+    private static readonly SharedDocuments _MvcDocuments = new(cancellationToken =>
+        OpenApiTestHost.GetDocumentsAsync(
             builder =>
             {
                 builder
@@ -232,10 +407,12 @@ public sealed class GenericNullabilityDocumentTests : TestBase
                 builder.Services.AddHeadlessOpenApi();
             },
             app => app.MapControllers(),
-            "v1",
-            AbortToken
-        );
-    }
+            ["v1"],
+            cancellationToken
+        )
+    );
+
+    private static Task<JsonNode> _GetMvcDocumentAsync() => _MvcDocuments.ReadAsync("v1", AbortToken);
 
     private static string? _ResponseReference(JsonNode document, string path)
     {

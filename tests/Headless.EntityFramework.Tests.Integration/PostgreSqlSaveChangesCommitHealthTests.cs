@@ -61,6 +61,76 @@ public sealed class PostgreSqlSaveChangesCommitHealthTests(HeadlessDbContextTest
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_skip_commit_health_check_when_sql_succeeded_without_post_save_user_code(bool sync)
+    {
+        var database = fixture.PostgreSql.DerivedDatabaseName($"t_{Guid.NewGuid():N}");
+        await fixture.PostgreSql.CreateDatabaseAsync(database, AbortToken);
+        var connectionString = fixture.PostgreSql.ConnectionStringFor(database);
+        var npgsqlLogs = new List<string>();
+        using var npgsqlLoggerFactory = new RecordingLoggerFactory(npgsqlLogs);
+        await using var dataSource = new NpgsqlDataSourceBuilder(connectionString)
+            .UseLoggerFactory(npgsqlLoggerFactory)
+            .Build();
+        var outcome = new SaveOutcome();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(outcome);
+        services.AddScoped<IDomainEventHandler<RowSaved>, RowSavedHandler>();
+        services.AddHeadlessDbContext<ProbeDbContext>(options => options.UseNpgsql(dataSource)).AddDomainEvents();
+        await using var provider = services.BuildServiceProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ProbeDbContext>();
+
+        try
+        {
+            await db.Database.EnsureCreatedAsync(AbortToken);
+            npgsqlLogs.Clear();
+
+            var row = new ProbeRow();
+            row.EmitSaved();
+            db.Rows.Add(row);
+
+            var saved = sync ? db.SaveChanges() : await db.SaveChangesAsync(AbortToken);
+
+            saved.Should().Be(1);
+            outcome.Completed.Should().BeTrue();
+            npgsqlLogs.Should().NotContain(line => line.Contains("SELECT 1", StringComparison.Ordinal));
+            (await db.Rows.CountAsync(AbortToken)).Should().Be(1);
+        }
+        finally
+        {
+            await db.Database.EnsureDeletedAsync(AbortToken);
+        }
+    }
+
+    private sealed class RecordingLoggerFactory(List<string> messages) : Microsoft.Extensions.Logging.ILoggerFactory
+    {
+        public void AddProvider(Microsoft.Extensions.Logging.ILoggerProvider provider) { }
+
+        public Microsoft.Extensions.Logging.ILogger CreateLogger(string categoryName) => new RecordingLogger(messages);
+
+        public void Dispose() { }
+
+        private sealed class RecordingLogger(List<string> messages) : Microsoft.Extensions.Logging.ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state)
+                where TState : notnull => null;
+
+            public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+            public void Log<TState>(
+                Microsoft.Extensions.Logging.LogLevel logLevel,
+                Microsoft.Extensions.Logging.EventId eventId,
+                TState state,
+                Exception? exception,
+                Func<TState, Exception?, string> formatter
+            ) => messages.Add(formatter(state, exception));
+        }
+    }
+
     private sealed record RowSaved;
 
     private sealed class SaveOutcome

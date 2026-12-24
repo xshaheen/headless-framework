@@ -11,7 +11,7 @@ internal sealed class EntityTagResponseFilter : IAsyncResultFilter
     {
         if (context.Result is ObjectResult result)
         {
-            EntityTagResponseWriter.Register(context.HttpContext, result.Value as IHasEntityTag);
+            EntityTagResponseWriter.Register(context.HttpContext, result.Value);
         }
 
         _ = await next().ConfigureAwait(false);

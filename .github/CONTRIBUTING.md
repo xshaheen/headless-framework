@@ -13,24 +13,36 @@ This repository is a modular .NET 11 framework, not a single application. Change
 
 ## Local Setup
 
-Use the Makefile as the local entry point:
+You need the .NET SDK that `global.json` pins, Python 3, and, for the dashboards, Node 22+ and pnpm. The integration tests also need Docker.
 
 ```bash
-make bootstrap
-make build
-make test-unit
+make bootstrap   # restore the tools and packages, wire the Git hooks
+make doctor      # check the prerequisites; each problem names its fix
 ```
 
-Useful scoped commands:
+You do not need to build the whole solution (~430 projects). Every command below builds only what it uses. `make help` lists all of them.
 
-```bash
-make format-check
-make test-project TEST_PROJECT=tests/Headless.Api.Tests.Unit/Headless.Api.Tests.Unit.csproj
-make test-class CLASS='*ClockTests'
-make test-affected-integration
-```
+## The Development Loop
 
-Integration tests use Testcontainers and require Docker. Unit tests should stay isolated and must not depend on external services.
+1. **Run the tests of the class you are changing.** The command finds the test project itself:
+
+   ```bash
+   make test-class CLASS='*CultureHelperTests'
+   make test-class CLASS='*CultureHelperTests' ATTACH=true   # wait for a debugger
+   make test-class CLASS='*CultureHelperTests' REPEAT=20     # chase a flaky test
+   ```
+
+   When several projects match, it lists them; add `TEST_PROJECT=<name>`. Every `PROJECT` and `TEST_PROJECT` takes a project name or a `.csproj` path.
+
+2. **After you change a package or project reference**, run `make restore` and commit the `packages.lock.json` files it changes. CI fails on a stale one.
+
+3. **Before each commit**, run `make lint-affected`. It checks formatting, test rules, lock files, and analyzers on the changed projects, and runs no test. `make format-changed` fixes the formatting.
+
+4. **Before the pull request**, run `make verify-affected`. It builds, analyzes, and unit-tests everything the change affects, and writes a summary. When a test fails, fix it and run `make test-failed`, which runs only the failed modules, then run the gate once more. The pull request runs the integration suites your change affects and reports their changed-line coverage, so you do not need to run them all first. To reproduce a failure, run `make test-class CLASS='*YourTests'`.
+
+5. **For a bug fix**, run `make prove TEST='*YourTests'`. It shows that the tests fail on `main` and pass on your branch.
+
+To try the dashboards in a browser, run `make up && make ready`, and `make down` when you finish. [sandboxes/README.md](../sandboxes/README.md) describes the sandbox. [AGENTS.md](../AGENTS.md) is the full reference for the build, the gates, and the conventions; it applies to people as well as coding agents.
 
 ## Repository Layout
 
@@ -61,8 +73,7 @@ When multiple providers share a behavior contract, prefer a shared `*.Tests.Harn
 ## Tests And Docs
 
 - Add or update tests with every behavior change.
-- Run the narrowest relevant test first. `make verify-affected` builds, tests, and analyzes everything the change affects and writes a summary for the PR body. Widen to `make test-unit` or `make test` when the change warrants it.
-- Run `make format-check` before submitting C# changes.
+- Summarize the `make verify-affected` result in one sentence of the PR description.
 - Update XML docs for public API changes.
 - Update the owning `docs/llms/` domain guide when package behavior, options, or setup changes.
 - Update a package `README.md` only when its purpose, name, installation command, or canonical links change.
@@ -74,10 +85,10 @@ When multiple providers share a behavior contract, prefer a shared `*.Tests.Harn
 - Open the description with a minimal, clear explanation of the problem, followed by how the change solves it.
 - Link the related issue when one exists.
 - Call out consumer impact and migration steps when the change is breaking.
-- When the change adds, changes, or removes public API, show it in the template's **Contract changes** section: one row per affected surface with its migration, then the declarations as C# (before and after for a changed member) and a short consumer snippet for the main scenario in the collapsed **Full public API** block. A reviewer should understand the API from the PR without reading the diff.
-- Fill the template's **Review guide**: the decisions you want the reviewer to make, each linked to its hunk, and what is safe to skim. Reviewers read the guide and the hunks it points to, not every line.
+- When the change adds, changes, or removes public API, show it as its consumer sees it: one `diff` block per owning type, and who it breaks. A reviewer should understand the API from the PR without reading the diff.
+- Ask for the decisions you want the reviewer to make, each linked to its hunk, and say what is safe to skim. Reviewers read the guide and the hunks it points to, not every line.
 - Keep PRs reviewable: one PR per logical change, against `main`. When a large mechanical part (package deletions, renames, lockfiles, generated code) would bury the behavior change, open it as its own PR against `main` and merge it first.
-- Let CI report routine automated checks. Mention manual verification or known validation gaps only when they help the reviewer.
+- Say what shows the change works, by behavior, and what you did not verify. For a fix, name the test that fails without it.
 
 ## Releasing
 

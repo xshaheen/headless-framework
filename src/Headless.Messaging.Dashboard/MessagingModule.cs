@@ -4,6 +4,8 @@ using Headless.Checks;
 using Headless.Dashboard;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Headless.Messaging.Dashboard;
 
@@ -29,7 +31,7 @@ namespace Headless.Messaging.Dashboard;
 /// every node discovery lists, each item labelled with its node, and a node's live changes are relayed while a stream
 /// watches its topics. A node that does not answer is named by its state; this node's own data never stands in for
 /// it. A call another node forwarded is always served here, at the lower of the serving node's decision and
-/// <see cref="MessagingDashboardOptions.ForwardedAccess"/>.
+/// <see cref="DashboardForwardingOptions.ForwardedAccess"/>.
 /// </para>
 /// </remarks>
 internal sealed class MessagingModule
@@ -67,10 +69,17 @@ internal sealed class MessagingModule
         Argument.IsNotNull(services);
 
         LocalCounts = new MessagingCounts(stores);
-        LocalSources = new MessagingSources(stores, LocalCounts, metrics);
+        LocalSources = new MessagingSources(
+            stores,
+            LocalCounts,
+            metrics,
+            services.GetService<IMessageClaimCheck>(),
+            services.GetService<IOptions<HeadlessDashboardOptions>>()?.Value.Forwarding.MaxResponseBytes
+                ?? DashboardForwardingOptions.DefaultMaxResponseBytes
+        );
         LocalChanges = new MessagingChangeSource(stores, options.ChangePageSize, options.ChangeOverlapWindow);
         PeerChanges = new PeerChangeFeed(LocalChanges, circuitChanges);
-        SequentialStates = new MessagingSequentialStates(services, options.NodeName, forwarding);
+        SequentialStates = new MessagingSequentialStates(services, options.EffectiveNodeName, forwarding);
         _api = new MessagingModuleApi(
             stores,
             LocalSources,
@@ -86,11 +95,7 @@ internal sealed class MessagingModule
         _peerChanges = peerChanges;
     }
 
-    public string PeerAuthenticationScheme => ForwardingProtocol.Scheme;
-
-    public string PeerPolicy => ForwardingProtocol.Scheme;
-
-    internal string NodeName => _options.NodeName;
+    internal string NodeName => _options.EffectiveNodeName;
 
     internal MessagingSources LocalSources { get; }
 
@@ -155,7 +160,7 @@ internal sealed class MessagingModule
 
         if (MessagingForwarding.IsViewOnly(request.User))
         {
-            var refusal = PeerStates.ViewOnly(_options.NodeName);
+            var refusal = PeerStates.ViewOnly(_options.EffectiveNodeName);
 
             return Task.FromResult(
                 new DashboardCommandResult
@@ -186,6 +191,9 @@ internal sealed class MessagingModule
     {
         Argument.IsNotNull(request);
 
+        // Refused here as well as where the rows live, so a node on an older build never decides it alone.
+        MessagingCommands.ThrowWhenSearchingContent(request.Filter, request.CanReadPayload);
+
         if (
             _forwarding is not null
             && await _forwarding
@@ -208,6 +216,7 @@ internal sealed class MessagingModule
     )
     {
         Argument.IsNotNull(request);
+        MessagingCommands.ThrowWhenSearchingContent(request.Filter, request.CanReadPayload);
 
         if (
             _forwarding is not null
@@ -293,8 +302,8 @@ internal sealed class MessagingModule
 
         // A dashboard-only host has no figures of its own: it shows the node it opens on.
         return await _forwarding!
-                .ReadFromDefaultAsync<DashboardOverviewAnswer>("/peer/overview", cancellationToken)
-                .ConfigureAwait(false)
+            .ReadFromDefaultAsync<DashboardOverviewAnswer>("/peer/overview", cancellationToken)
+            .ConfigureAwait(false)
             ?? new DashboardOverviewAnswer
             {
                 Figures = [],
@@ -314,8 +323,8 @@ internal sealed class MessagingModule
         }
 
         return await _forwarding!
-                .ReadFromDefaultAsync<Dictionary<string, DashboardCount>>("/peer/counts", cancellationToken)
-                .ConfigureAwait(false)
+            .ReadFromDefaultAsync<Dictionary<string, DashboardCount>>("/peer/counts", cancellationToken)
+            .ConfigureAwait(false)
             ?? [with(StringComparer.Ordinal)];
     }
 
@@ -415,7 +424,7 @@ internal sealed class MessagingModule
     // This node caps forwarded calls at view, so every command shows why it is disabled here.
     private IReadOnlyList<DashboardCommandAvailability> _ViewOnlyAnswers(IReadOnlyList<ObjectRef> targets)
     {
-        var reason = PeerStates.ViewOnly(_options.NodeName);
+        var reason = PeerStates.ViewOnly(_options.EffectiveNodeName);
 
         return
         [

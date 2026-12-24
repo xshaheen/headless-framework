@@ -1,0 +1,186 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Headless.Tus.TusUploadEndpointOptions": {
+      "type": "object",
+      "description": "Options for one upload endpoint declared through AddUploadEndpoint and served by MapHeadlessTus. Every endpoint has its own instance, validated when the host starts.",
+      "properties": {
+        "AllowCreationWithUpload": {
+          "type": "boolean",
+          "description": "Whether the endpoint offers the tus creation-with-upload extension when the store supports it. Defaults to true.",
+          "default": true
+        },
+        "AllowDeferredLength": {
+          "type": "boolean",
+          "description": "Whether the endpoint offers the tus creation-defer-length extension when the store supports it. Defaults to true.",
+          "default": true
+        },
+        "AllowEmptyUploads": {
+          "type": "boolean",
+          "description": "Whether an upload of zero bytes is accepted. Defaults to false.",
+          "default": false
+        },
+        "AllowedContentTypes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The content types an upload may declare, such as image/png, compared without regard to letter case. Empty by default, which allows every content type."
+        },
+        "AllowedFileExtensions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The file name extensions an upload may declare, such as png, with or without the leading dot and compared without regard to letter case. Empty by default, which allows every extension."
+        },
+        "Expiration": {
+          "type": "string",
+          "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+          "description": "How long an incomplete upload stays resumable after its last write.",
+          "default": "1.00:00:00"
+        },
+        "FinishedUploadRetention": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+          "description": "How long a finished upload stays in the store before the expired-uploads cleanup removes it, unless the application keeps or deletes it first. null by default, which never removes a finished upload."
+        },
+        "MaxSize": {
+          "type": "integer",
+          "description": "The largest upload the endpoint accepts, in bytes. Required: it must be positive.",
+          "default": 0
+        },
+        "PublicPathPrefix": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The fixed path prefix a reverse proxy strips, for example /api. Creation prepends it to the upload's Location unless the request path base already starts with it. Leave unset for forwarded prefixes."
+        },
+        "RequiredMetadata": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The metadata fields every upload must carry with a value, by their case-sensitive key. Empty by default."
+        },
+        "VerifyFileSignature": {
+          "type": "boolean",
+          "description": "Whether the first bytes of an upload are checked against AllowedContentTypes and AllowedFileExtensions. Defaults to true; it has no effect while both lists are empty.",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Tus": {
+          "type": "object",
+          "properties": {
+            "Endpoints": {
+              "type": "object",
+              "description": "Options for one upload endpoint declared through AddUploadEndpoint and served by MapHeadlessTus. Every endpoint has its own instance, validated when the host starts.",
+              "properties": {
+                "AllowCreationWithUpload": {
+                  "type": "boolean",
+                  "description": "Whether the endpoint offers the tus creation-with-upload extension when the store supports it. Defaults to true.",
+                  "default": true
+                },
+                "AllowDeferredLength": {
+                  "type": "boolean",
+                  "description": "Whether the endpoint offers the tus creation-defer-length extension when the store supports it. Defaults to true.",
+                  "default": true
+                },
+                "AllowEmptyUploads": {
+                  "type": "boolean",
+                  "description": "Whether an upload of zero bytes is accepted. Defaults to false.",
+                  "default": false
+                },
+                "AllowedContentTypes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "The content types an upload may declare, such as image/png, compared without regard to letter case. Empty by default, which allows every content type."
+                },
+                "AllowedFileExtensions": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "The file name extensions an upload may declare, such as png, with or without the leading dot and compared without regard to letter case. Empty by default, which allows every extension."
+                },
+                "Expiration": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "How long an incomplete upload stays resumable after its last write.",
+                  "default": "1.00:00:00"
+                },
+                "FinishedUploadRetention": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "How long a finished upload stays in the store before the expired-uploads cleanup removes it, unless the application keeps or deletes it first. null by default, which never removes a finished upload."
+                },
+                "MaxSize": {
+                  "type": "integer",
+                  "description": "The largest upload the endpoint accepts, in bytes. Required: it must be positive.",
+                  "default": 0
+                },
+                "PublicPathPrefix": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The fixed path prefix a reverse proxy strips, for example /api. Creation prepends it to the upload's Location unless the request path base already starts with it. Leave unset for forwarded prefixes."
+                },
+                "RequiredMetadata": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "The metadata fields every upload must carry with a value, by their case-sensitive key. Empty by default."
+                },
+                "VerifyFileSignature": {
+                  "type": "boolean",
+                  "description": "Whether the first bytes of an upload are checked against AllowedContentTypes and AllowedFileExtensions. Defaults to true; it has no effect while both lists are empty.",
+                  "default": true
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/Headless.Tus.TusUploadEndpointOptions"
+              }
+            },
+            "ExpiredUploadsCleanup": {
+              "type": "object",
+              "description": "Options for the job that removes expired incomplete uploads and finished uploads past their retention deadline.",
+              "properties": {
+                "Enabled": {
+                  "type": "boolean",
+                  "description": "Whether this host runs the cleanup job.",
+                  "default": true
+                },
+                "Interval": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "How often expired uploads are removed.",
+                  "default": "00:05:00"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

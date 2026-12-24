@@ -15,9 +15,8 @@ public sealed class NatsStreamCatalogTests : TestBase
         var catalog = new NatsStreamCatalog();
 
         // when
-        catalog.Own(
-            "ORDERS",
-            stream => stream.Subjects("orders.>", "headless.queue.orders.>").MaxAge(TimeSpan.FromDays(1)).MaxBytes(10)
+        catalog.Own("ORDERS", stream =>
+            stream.Subjects("orders.>", "headless.queue.orders.>").MaxAge(TimeSpan.FromDays(1)).MaxBytes(10)
         );
 
         // then
@@ -134,13 +133,11 @@ public sealed class NatsStreamCatalogTests : TestBase
         var catalog = new NatsStreamCatalog();
 
         var act = () =>
-            catalog.Own(
-                "ORDERS",
-                stream =>
-                    stream
-                        .Subjects("headless.queue.orders.>")
-                        .MaxAge(TimeSpan.FromMinutes(1))
-                        .DuplicateWindow(TimeSpan.FromMinutes(5))
+            catalog.Own("ORDERS", stream =>
+                stream
+                    .Subjects("headless.queue.orders.>")
+                    .MaxAge(TimeSpan.FromMinutes(1))
+                    .DuplicateWindow(TimeSpan.FromMinutes(5))
             );
 
         act.Should().Throw<ArgumentException>().WithMessage("*duplicate window*MaxAge*");

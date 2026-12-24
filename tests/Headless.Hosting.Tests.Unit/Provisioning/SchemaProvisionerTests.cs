@@ -2,6 +2,7 @@
 
 using Headless.Hosting;
 using Headless.Hosting.Schema;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -285,7 +286,9 @@ public sealed class SchemaProvisionerTests : TestBase, IDisposable
     public async Task should_verify_only_after_provisioning_when_the_host_starts_its_services_concurrently()
     {
         // given a host that runs every StartingAsync at once, the verify included
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Services.Configure<HostOptions>(options => options.ServicesStartConcurrently = true);
         var contribution = _db.Contribution("Widgets", "s", _CreateWidgets);
         builder.Services.AddHeadlessSchemaContribution(_ => contribution);
@@ -321,9 +324,7 @@ public sealed class SchemaProvisionerTests : TestBase, IDisposable
         await host.StartAsync(AbortToken);
 
         // then: one history read answers both features, not one per feature
-        (_db.ConnectionsOpened - before)
-            .Should()
-            .Be(1);
+        (_db.ConnectionsOpened - before).Should().Be(1);
         await host.StopAsync(AbortToken);
     }
 
@@ -337,7 +338,7 @@ public sealed class SchemaProvisionerTests : TestBase, IDisposable
             await deploy.ProvisionResourcesAsync(AbortToken);
         }
 
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.AddProvider(logs);
         var contribution = _db.Contribution("Widgets", "s", _CreateWidgets);
@@ -352,7 +353,7 @@ public sealed class SchemaProvisionerTests : TestBase, IDisposable
         logs.Entries.Should()
             .ContainSingle(e => e.EventId.Id == 10)
             .Which.Should()
-            .Match<CapturedLog>(e =>
+            .Match<RecordedLogEntry>(e =>
                 e.EventId.Name == "SchemaRunnerUnknownStep"
                 && e.Level == LogLevel.Warning
                 && e.Message.Contains("Widgets/2", StringComparison.Ordinal)
@@ -388,39 +389,4 @@ public sealed class SchemaProvisionerTests : TestBase, IDisposable
             .Should()
             .ContainSingle()
             .Which;
-
-    private sealed record CapturedLog(string Category, LogLevel Level, EventId EventId, string Message);
-
-    private sealed class CapturingLoggerProvider : ILoggerProvider
-    {
-        private readonly System.Collections.Concurrent.ConcurrentQueue<CapturedLog> _entries = new();
-
-        public IReadOnlyList<CapturedLog> Entries => [.. _entries];
-
-        public ILogger CreateLogger(string categoryName) => new CapturingLogger(categoryName, _entries);
-
-        public void Dispose() { }
-
-        private sealed class CapturingLogger(
-            string category,
-            System.Collections.Concurrent.ConcurrentQueue<CapturedLog> entries
-        ) : ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state)
-                where TState : notnull => null;
-
-            public bool IsEnabled(LogLevel logLevel) => true;
-
-            public void Log<TState>(
-                LogLevel logLevel,
-                EventId eventId,
-                TState state,
-                Exception? exception,
-                Func<TState, Exception?, string> formatter
-            )
-            {
-                entries.Enqueue(new CapturedLog(category, logLevel, eventId, formatter(state, exception)));
-            }
-        }
-    }
 }

@@ -38,7 +38,10 @@ public sealed class ForwardingStartupTests : TestBase
         var start = () =>
             _StartBareAsync(
                 dashboard =>
-                    dashboard.WithNoAuth().AddMessaging(options => options.Forwarding.Key = ForwardingHost.Key),
+                    dashboard
+                        .WithNoAuth()
+                        .ConfigureForwarding(options => options.Key = ForwardingHost.Key)
+                        .AddMessaging(),
                 services =>
                     services.AddHeadlessMessaging(setup =>
                     {
@@ -57,14 +60,8 @@ public sealed class ForwardingStartupTests : TestBase
     {
         // when
         var start = () =>
-            ForwardingHost.StartAsync(
-                "node-a",
-                _network,
-                _discovery,
-                _time,
-                _log,
-                AbortToken,
-                options => options.Forwarding.Key = _ShortKey
+            ForwardingHost.StartAsync("node-a", _network, _discovery, _time, _log, AbortToken, options =>
+                options.Key = _ShortKey
             );
 
         // then
@@ -86,43 +83,33 @@ public sealed class ForwardingStartupTests : TestBase
     {
         // when
         var start = () =>
-            ForwardingHost.StartAsync(
-                "node-a",
-                _network,
-                _discovery,
-                _time,
-                _log,
-                AbortToken,
-                options =>
+            ForwardingHost.StartAsync("node-a", _network, _discovery, _time, _log, AbortToken, forwarding =>
+            {
+                switch (configuration)
                 {
-                    var forwarding = options.Forwarding;
-
-                    switch (configuration)
-                    {
-                        case "short-previous":
-                            forwarding.PreviousKey = _ShortKey;
-                            break;
-                        case "previous-equals-key":
-                            forwarding.PreviousKey = ForwardingHost.Key;
-                            break;
-                        case "previous-without-key":
-                            forwarding.Key = null;
-                            forwarding.PreviousKey = ForwardingHost.Key;
-                            break;
-                        case "previous-with-policy":
-                            forwarding.Key = null;
-                            forwarding.Policy = PeerIdentityHandler.PolicyName;
-                            forwarding.PreviousKey = ForwardingHost.Key;
-                            break;
-                        case "zero-skew":
-                            forwarding.MaxClockSkew = TimeSpan.Zero;
-                            break;
-                        case "long-skew":
-                            forwarding.MaxClockSkew = TimeSpan.FromMinutes(10) + TimeSpan.FromSeconds(1);
-                            break;
-                    }
+                    case "short-previous":
+                        forwarding.PreviousKey = _ShortKey;
+                        break;
+                    case "previous-equals-key":
+                        forwarding.PreviousKey = ForwardingHost.Key;
+                        break;
+                    case "previous-without-key":
+                        forwarding.Key = null;
+                        forwarding.PreviousKey = ForwardingHost.Key;
+                        break;
+                    case "previous-with-policy":
+                        forwarding.Key = null;
+                        forwarding.Policy = PeerIdentityHandler.PolicyName;
+                        forwarding.PreviousKey = ForwardingHost.Key;
+                        break;
+                    case "zero-skew":
+                        forwarding.MaxClockSkew = TimeSpan.Zero;
+                        break;
+                    case "long-skew":
+                        forwarding.MaxClockSkew = TimeSpan.FromMinutes(10) + TimeSpan.FromSeconds(1);
+                        break;
                 }
-            );
+            });
 
         // then
         var message = await _StartupFailureAsync(start);
@@ -131,13 +118,27 @@ public sealed class ForwardingStartupTests : TestBase
 
     [Theory]
     [InlineData("Missing", "which the host does not register")]
-    [InlineData("MessagingViewers", "is also a view or operate policy")]
+    [InlineData("MessagingViewers", "is also a view, operate, or payload policy")]
     public async Task should_refuse_to_start_when_the_forwarding_policy_is_missing_or_a_dashboard_policy(
         string policy,
         string expected
     )
     {
         // when
+        var start = () => ForwardingHost.StartAsync("node-a", _network, _discovery, _time, _log, AbortToken, options =>
+            {
+                options.Key = null;
+                options.Policy = policy;
+            });
+
+        // then
+        (await _StartupFailureAsync(start)).Should().Contain(expected);
+    }
+
+    [Fact]
+    public async Task should_refuse_to_start_when_the_forwarding_policy_is_the_messaging_payload_policy()
+    {
+        // when: the payload policy admits people, so a node passing it could read every payload as them
         var start = () =>
             ForwardingHost.StartAsync(
                 "node-a",
@@ -148,15 +149,16 @@ public sealed class ForwardingStartupTests : TestBase
                 AbortToken,
                 options =>
                 {
-                    options.Forwarding.Key = null;
-                    options.Forwarding.Policy = policy;
-                }
+                    options.Key = null;
+                    options.Policy = "PayloadReaders";
+                },
+                configure: services =>
+                    services.AddAuthorizationBuilder().AddPolicy("PayloadReaders", policy => policy.RequireRole("ops")),
+                moduleOptions: module => module.PayloadPolicy = "PayloadReaders"
             );
 
         // then
-        (await _StartupFailureAsync(start))
-            .Should()
-            .Contain(expected);
+        (await _StartupFailureAsync(start)).Should().Contain("is also a view, operate, or payload policy");
     }
 
     [Fact]
@@ -172,8 +174,8 @@ public sealed class ForwardingStartupTests : TestBase
             AbortToken,
             options =>
             {
-                options.Forwarding.Key = null;
-                options.Forwarding.Policy = PeerIdentityHandler.PolicyName;
+                options.Key = null;
+                options.Policy = PeerIdentityHandler.PolicyName;
             },
             PeerIdentityHandler.AddTo
         );
@@ -247,7 +249,7 @@ public sealed class ForwardingStartupTests : TestBase
         // then
         response.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
         var detail = (await MessagingCommandHost.ReadAsync(response, AbortToken)).GetProperty("detail").GetString();
-        detail.Should().Be("No Messaging node reachable. Service discovery lists no other Messaging node.");
+        detail.Should().Be("No Messaging node reachable. Service discovery lists no other node.");
         _network.Calls.Should().BeEmpty();
     }
 
@@ -258,17 +260,15 @@ public sealed class ForwardingStartupTests : TestBase
         var start = () =>
             _StartStandaloneAsync(options =>
             {
-                options.Forwarding.Key = null;
-                options.Forwarding.Policy = null;
+                options.Key = null;
+                options.Policy = null;
             });
 
         // then
-        (await _StartupFailureAsync(start))
-            .Should()
-            .Contain("needs forwarding");
+        (await _StartupFailureAsync(start)).Should().Contain("needs forwarding");
     }
 
-    private Task<WebApplication> _StartStandaloneAsync(Action<MessagingDashboardOptions>? configure = null) =>
+    private Task<WebApplication> _StartStandaloneAsync(Action<DashboardForwardingOptions>? configure = null) =>
         _StartBareAsync(
             dashboard =>
                 dashboard
@@ -277,11 +277,15 @@ public sealed class ForwardingStartupTests : TestBase
                         host.ViewPolicy = "MessagingViewers";
                         host.OperatePolicy = "MessagingOperators";
                     })
+                    .ConfigureForwarding(forwarding =>
+                    {
+                        forwarding.Key = ForwardingHost.Key;
+                        forwarding.ReadTimeout = ForwardingHost.ReadTimeout;
+                        configure?.Invoke(forwarding);
+                    })
                     .AddMessagingStandalone(options =>
                     {
                         options.NodeName = "dashboard";
-                        options.Forwarding.Key = ForwardingHost.Key;
-                        configure?.Invoke(options);
                     }),
             services =>
             {
@@ -298,7 +302,9 @@ public sealed class ForwardingStartupTests : TestBase
         Action<IServiceCollection>? configure = null
     )
     {
-        var builder = WebApplication.CreateSlimBuilder();
+        var builder = WebApplication.CreateSlimBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton<TimeProvider>(_time);

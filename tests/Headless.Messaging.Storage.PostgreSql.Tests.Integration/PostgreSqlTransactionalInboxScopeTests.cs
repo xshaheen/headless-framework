@@ -5,7 +5,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Tests;
 
-[Collection<PostgreSqlTestFixture>]
+[Collection<PostgreSqlInboxCollection>]
 public sealed class PostgreSqlTransactionalInboxScopeTests(PostgreSqlTestFixture fixture)
     : TransactionalInboxScopeConformanceTests
 {

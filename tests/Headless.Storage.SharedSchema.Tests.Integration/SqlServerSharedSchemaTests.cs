@@ -12,6 +12,7 @@ using Headless.Permissions;
 using Headless.Sequences;
 using Headless.Settings;
 using Headless.Sql;
+using Headless.Sql.SqlServer;
 using Headless.Testing.Testcontainers;
 using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
@@ -43,7 +44,7 @@ public sealed partial class SqlServerSharedSchemaTests(SqlServerSharedSchemaFixt
             ["DistributedLocks"] = [],
             ["Features"] = ["FeatureDefinitions", "FeatureGroupDefinitions", "FeatureValues"],
             ["Fencing"] = ["FencingLeases"],
-            ["Idempotency"] = ["IdempotencyRecords"],
+            ["Idempotency"] = ["IdempotencyRecords", "IdempotencyRecordTags"],
             ["Messaging"] =
             [
                 "MessagingInboxAudit",
@@ -61,9 +62,15 @@ public sealed partial class SqlServerSharedSchemaTests(SqlServerSharedSchemaFixt
         "CronJobOccurrenceAttempts",
         "CronJobOccurrences",
         "CronJobs",
+        "JobCompensationDescriptors",
+        "JobSignalKeys",
+        "JobSignalQuotaBuckets",
+        "JobValues",
+        "JobWorkflowEvents",
         "TimeJobAttempts",
         "TimeJobIdempotencyReservations",
         "TimeJobs",
+        "WorkflowInstances",
     ];
 
     // The lock fence sequence carries the default key prefix, so locks with different prefixes stay independent.
@@ -126,6 +133,8 @@ public sealed partial class SqlServerSharedSchemaTests(SqlServerSharedSchemaFixt
     {
         setup.UseSqlServer();
     }
+
+    protected override ISqlDialect JobsDialect => SqlServerDialect.Instance;
 
     protected override void UseJobsStore(DbContextOptionsBuilder db, string connectionString)
     {
@@ -228,91 +237,90 @@ public sealed partial class SqlServerSharedSchemaTests(SqlServerSharedSchemaFixt
     // Constraint names the engine generates (an unnamed default or primary key) differ per database, so they are
     // masked; everything else is compared as the catalog reports it. Catalog columns carry different collations
     // (names follow the database, descriptions the server's metadata collation), so each is coerced before CONCAT.
-    protected override string SchemaShapeSql =>
-        """
-            SELECT line FROM (
-                SELECT CONCAT('table ', s.name COLLATE DATABASE_DEFAULT, '.', t.name COLLATE DATABASE_DEFAULT) AS line
-                FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id
-                WHERE t.is_ms_shipped = 0
-                UNION ALL
-                SELECT CONCAT(
-                    'column ', s.name COLLATE DATABASE_DEFAULT, '.', o.name COLLATE DATABASE_DEFAULT, '.', c.name COLLATE DATABASE_DEFAULT,
-                    ' type=', ty.name COLLATE DATABASE_DEFAULT, '(', c.max_length, ',', c.precision, ',', c.scale, ')',
-                    IIF(c.is_nullable = 1, ' null', ' not null'), IIF(c.is_identity = 1, ' identity', ''),
-                    ' collation=', c.collation_name COLLATE DATABASE_DEFAULT,
-                    ' default=', dc.definition COLLATE DATABASE_DEFAULT, IIF(dc.is_system_named = 0, ' default-name=' + dc.name COLLATE DATABASE_DEFAULT, ''),
-                    ' computed=', cc.definition COLLATE DATABASE_DEFAULT, ' position=', c.column_id)
-                FROM sys.columns c
-                    JOIN sys.objects o ON o.object_id = c.object_id
-                    JOIN sys.schemas s ON s.schema_id = o.schema_id
-                    JOIN sys.types ty ON ty.user_type_id = c.user_type_id
-                    LEFT JOIN sys.default_constraints dc ON dc.object_id = c.default_object_id
-                    LEFT JOIN sys.computed_columns cc ON cc.object_id = c.object_id AND cc.column_id = c.column_id
-                WHERE o.is_ms_shipped = 0 AND o.type IN ('U', 'V')
-                UNION ALL
-                SELECT CONCAT(
-                    'index ', s.name COLLATE DATABASE_DEFAULT, '.', t.name COLLATE DATABASE_DEFAULT, '.', IIF(kc.is_system_named = 1, '<system>', i.name COLLATE DATABASE_DEFAULT),
-                    ' ', i.type_desc COLLATE DATABASE_DEFAULT, IIF(i.is_unique = 1, ' unique', ''), IIF(i.is_primary_key = 1, ' primary', ''),
-                    IIF(i.is_unique_constraint = 1, ' unique-constraint', ''), ' ignore-dup=', i.ignore_dup_key,
-                    ' keys=', (
-                        SELECT STRING_AGG(CONCAT(col.name COLLATE DATABASE_DEFAULT, IIF(ic.is_descending_key = 1, ' desc', '')), ',')
-                            WITHIN GROUP (ORDER BY ic.key_ordinal)
-                        FROM sys.index_columns ic
-                            JOIN sys.columns col ON col.object_id = ic.object_id AND col.column_id = ic.column_id
-                        WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.key_ordinal > 0
-                    ),
-                    ' include=', (
-                        SELECT STRING_AGG(col.name COLLATE DATABASE_DEFAULT, ',') WITHIN GROUP (ORDER BY col.name COLLATE DATABASE_DEFAULT)
-                        FROM sys.index_columns ic
-                            JOIN sys.columns col ON col.object_id = ic.object_id AND col.column_id = ic.column_id
-                        WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.is_included_column = 1
-                    ),
-                    ' filter=', i.filter_definition COLLATE DATABASE_DEFAULT)
-                FROM sys.indexes i
-                    JOIN sys.tables t ON t.object_id = i.object_id
-                    JOIN sys.schemas s ON s.schema_id = t.schema_id
-                    LEFT JOIN sys.key_constraints kc
-                        ON kc.parent_object_id = i.object_id AND kc.unique_index_id = i.index_id
-                WHERE t.is_ms_shipped = 0 AND i.type > 0
-                UNION ALL
-                SELECT CONCAT(
-                    'check ', s.name COLLATE DATABASE_DEFAULT, '.', OBJECT_NAME(ck.parent_object_id) COLLATE DATABASE_DEFAULT, '.',
-                    IIF(ck.is_system_named = 1, '<system>', ck.name COLLATE DATABASE_DEFAULT), ' ', ck.definition COLLATE DATABASE_DEFAULT)
-                FROM sys.check_constraints ck JOIN sys.schemas s ON s.schema_id = ck.schema_id
-                UNION ALL
-                SELECT CONCAT(
-                    'foreign-key ', s.name COLLATE DATABASE_DEFAULT, '.', OBJECT_NAME(fk.parent_object_id) COLLATE DATABASE_DEFAULT, '.',
-                    IIF(fk.is_system_named = 1, '<system>', fk.name COLLATE DATABASE_DEFAULT), ' -> ',
-                    OBJECT_SCHEMA_NAME(fk.referenced_object_id) COLLATE DATABASE_DEFAULT, '.', OBJECT_NAME(fk.referenced_object_id) COLLATE DATABASE_DEFAULT,
-                    ' delete=', fk.delete_referential_action_desc COLLATE DATABASE_DEFAULT)
-                FROM sys.foreign_keys fk JOIN sys.schemas s ON s.schema_id = fk.schema_id
-                UNION ALL
-                SELECT CONCAT(
-                    'sequence ', s.name COLLATE DATABASE_DEFAULT, '.', sq.name COLLATE DATABASE_DEFAULT, ' type=', TYPE_NAME(sq.user_type_id) COLLATE DATABASE_DEFAULT,
-                    ' start=', CONVERT(nvarchar(64), sq.start_value), ' increment=', CONVERT(nvarchar(64), sq.increment),
-                    ' min=', CONVERT(nvarchar(64), sq.minimum_value), ' max=', CONVERT(nvarchar(64), sq.maximum_value),
-                    ' cycle=', sq.is_cycling, ' cached=', sq.is_cached, ' cache=', sq.cache_size)
-                FROM sys.sequences sq JOIN sys.schemas s ON s.schema_id = sq.schema_id
-                UNION ALL
-                SELECT CONCAT(
-                    'module ', s.name COLLATE DATABASE_DEFAULT, '.', o.name COLLATE DATABASE_DEFAULT, ' ', RTRIM(o.type) COLLATE DATABASE_DEFAULT, ' ',
-                    CONVERT(varchar(64), HASHBYTES('SHA2_256', m.definition), 2))
-                FROM sys.sql_modules m
-                    JOIN sys.objects o ON o.object_id = m.object_id
-                    JOIN sys.schemas s ON s.schema_id = o.schema_id
-                WHERE o.is_ms_shipped = 0
-                UNION ALL
-                SELECT CONCAT(
-                    'table-type ', s.name COLLATE DATABASE_DEFAULT, '.', tt.name COLLATE DATABASE_DEFAULT, '.', c.name COLLATE DATABASE_DEFAULT, ' type=', TYPE_NAME(c.user_type_id) COLLATE DATABASE_DEFAULT,
-                    '(', c.max_length, ',', c.precision, ',', c.scale, ')', IIF(c.is_nullable = 1, ' null', ' not null'),
-                    ' position=', c.column_id)
-                FROM sys.table_types tt
-                    JOIN sys.schemas s ON s.schema_id = tt.schema_id
-                    JOIN sys.columns c ON c.object_id = tt.type_table_object_id
-                WHERE tt.is_user_defined = 1
-            ) shape
-            ORDER BY line COLLATE Latin1_General_100_BIN2;
-            """;
+    protected override string SchemaShapeSql => """
+        SELECT line FROM (
+            SELECT CONCAT('table ', s.name COLLATE DATABASE_DEFAULT, '.', t.name COLLATE DATABASE_DEFAULT) AS line
+            FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id
+            WHERE t.is_ms_shipped = 0
+            UNION ALL
+            SELECT CONCAT(
+                'column ', s.name COLLATE DATABASE_DEFAULT, '.', o.name COLLATE DATABASE_DEFAULT, '.', c.name COLLATE DATABASE_DEFAULT,
+                ' type=', ty.name COLLATE DATABASE_DEFAULT, '(', c.max_length, ',', c.precision, ',', c.scale, ')',
+                IIF(c.is_nullable = 1, ' null', ' not null'), IIF(c.is_identity = 1, ' identity', ''),
+                ' collation=', c.collation_name COLLATE DATABASE_DEFAULT,
+                ' default=', dc.definition COLLATE DATABASE_DEFAULT, IIF(dc.is_system_named = 0, ' default-name=' + dc.name COLLATE DATABASE_DEFAULT, ''),
+                ' computed=', cc.definition COLLATE DATABASE_DEFAULT, ' position=', c.column_id)
+            FROM sys.columns c
+                JOIN sys.objects o ON o.object_id = c.object_id
+                JOIN sys.schemas s ON s.schema_id = o.schema_id
+                JOIN sys.types ty ON ty.user_type_id = c.user_type_id
+                LEFT JOIN sys.default_constraints dc ON dc.object_id = c.default_object_id
+                LEFT JOIN sys.computed_columns cc ON cc.object_id = c.object_id AND cc.column_id = c.column_id
+            WHERE o.is_ms_shipped = 0 AND o.type IN ('U', 'V')
+            UNION ALL
+            SELECT CONCAT(
+                'index ', s.name COLLATE DATABASE_DEFAULT, '.', t.name COLLATE DATABASE_DEFAULT, '.', IIF(kc.is_system_named = 1, '<system>', i.name COLLATE DATABASE_DEFAULT),
+                ' ', i.type_desc COLLATE DATABASE_DEFAULT, IIF(i.is_unique = 1, ' unique', ''), IIF(i.is_primary_key = 1, ' primary', ''),
+                IIF(i.is_unique_constraint = 1, ' unique-constraint', ''), ' ignore-dup=', i.ignore_dup_key,
+                ' keys=', (
+                    SELECT STRING_AGG(CONCAT(col.name COLLATE DATABASE_DEFAULT, IIF(ic.is_descending_key = 1, ' desc', '')), ',')
+                        WITHIN GROUP (ORDER BY ic.key_ordinal)
+                    FROM sys.index_columns ic
+                        JOIN sys.columns col ON col.object_id = ic.object_id AND col.column_id = ic.column_id
+                    WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.key_ordinal > 0
+                ),
+                ' include=', (
+                    SELECT STRING_AGG(col.name COLLATE DATABASE_DEFAULT, ',') WITHIN GROUP (ORDER BY col.name COLLATE DATABASE_DEFAULT)
+                    FROM sys.index_columns ic
+                        JOIN sys.columns col ON col.object_id = ic.object_id AND col.column_id = ic.column_id
+                    WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.is_included_column = 1
+                ),
+                ' filter=', i.filter_definition COLLATE DATABASE_DEFAULT)
+            FROM sys.indexes i
+                JOIN sys.tables t ON t.object_id = i.object_id
+                JOIN sys.schemas s ON s.schema_id = t.schema_id
+                LEFT JOIN sys.key_constraints kc
+                    ON kc.parent_object_id = i.object_id AND kc.unique_index_id = i.index_id
+            WHERE t.is_ms_shipped = 0 AND i.type > 0
+            UNION ALL
+            SELECT CONCAT(
+                'check ', s.name COLLATE DATABASE_DEFAULT, '.', OBJECT_NAME(ck.parent_object_id) COLLATE DATABASE_DEFAULT, '.',
+                IIF(ck.is_system_named = 1, '<system>', ck.name COLLATE DATABASE_DEFAULT), ' ', ck.definition COLLATE DATABASE_DEFAULT)
+            FROM sys.check_constraints ck JOIN sys.schemas s ON s.schema_id = ck.schema_id
+            UNION ALL
+            SELECT CONCAT(
+                'foreign-key ', s.name COLLATE DATABASE_DEFAULT, '.', OBJECT_NAME(fk.parent_object_id) COLLATE DATABASE_DEFAULT, '.',
+                IIF(fk.is_system_named = 1, '<system>', fk.name COLLATE DATABASE_DEFAULT), ' -> ',
+                OBJECT_SCHEMA_NAME(fk.referenced_object_id) COLLATE DATABASE_DEFAULT, '.', OBJECT_NAME(fk.referenced_object_id) COLLATE DATABASE_DEFAULT,
+                ' delete=', fk.delete_referential_action_desc COLLATE DATABASE_DEFAULT)
+            FROM sys.foreign_keys fk JOIN sys.schemas s ON s.schema_id = fk.schema_id
+            UNION ALL
+            SELECT CONCAT(
+                'sequence ', s.name COLLATE DATABASE_DEFAULT, '.', sq.name COLLATE DATABASE_DEFAULT, ' type=', TYPE_NAME(sq.user_type_id) COLLATE DATABASE_DEFAULT,
+                ' start=', CONVERT(nvarchar(64), sq.start_value), ' increment=', CONVERT(nvarchar(64), sq.increment),
+                ' min=', CONVERT(nvarchar(64), sq.minimum_value), ' max=', CONVERT(nvarchar(64), sq.maximum_value),
+                ' cycle=', sq.is_cycling, ' cached=', sq.is_cached, ' cache=', sq.cache_size)
+            FROM sys.sequences sq JOIN sys.schemas s ON s.schema_id = sq.schema_id
+            UNION ALL
+            SELECT CONCAT(
+                'module ', s.name COLLATE DATABASE_DEFAULT, '.', o.name COLLATE DATABASE_DEFAULT, ' ', RTRIM(o.type) COLLATE DATABASE_DEFAULT, ' ',
+                CONVERT(varchar(64), HASHBYTES('SHA2_256', m.definition), 2))
+            FROM sys.sql_modules m
+                JOIN sys.objects o ON o.object_id = m.object_id
+                JOIN sys.schemas s ON s.schema_id = o.schema_id
+            WHERE o.is_ms_shipped = 0
+            UNION ALL
+            SELECT CONCAT(
+                'table-type ', s.name COLLATE DATABASE_DEFAULT, '.', tt.name COLLATE DATABASE_DEFAULT, '.', c.name COLLATE DATABASE_DEFAULT, ' type=', TYPE_NAME(c.user_type_id) COLLATE DATABASE_DEFAULT,
+                '(', c.max_length, ',', c.precision, ',', c.scale, ')', IIF(c.is_nullable = 1, ' null', ' not null'),
+                ' position=', c.column_id)
+            FROM sys.table_types tt
+                JOIN sys.schemas s ON s.schema_id = tt.schema_id
+                JOIN sys.columns c ON c.object_id = tt.type_table_object_id
+            WHERE tt.is_user_defined = 1
+        ) shape
+        ORDER BY line COLLATE Latin1_General_100_BIN2;
+        """;
 
     protected override string HistoryLinesSql(string schema)
     {

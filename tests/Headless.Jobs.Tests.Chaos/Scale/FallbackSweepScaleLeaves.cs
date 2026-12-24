@@ -2,6 +2,7 @@
 
 using System.Data.Common;
 using System.Globalization;
+using Headless.Testing.Testcontainers;
 using Microsoft.Data.SqlClient;
 using Npgsql;
 using Tests.Scheduling;
@@ -22,36 +23,30 @@ public sealed class PostgreSqlFallbackSweepScaleTests(StoreChaosPostgreSqlFixtur
     protected override IReadOnlyCollection<string> JobsTables { get; } = ["time_jobs", "cron_job_occurrences"];
 
     // One row in ten failed, the rest succeeded: a finished history the claimable and owner indexes must step past.
-    protected override string SeedTimeJobHistorySql =>
-        """
-            INSERT INTO headless.time_jobs ("id", "function", "status", "created_at", "updated_at", "elapsed_time",
-                "retries", "retry_count", "on_node_death", "lease_generation", "lease_state", "lease_expires_at",
-                "lease_holder", "lease_takeover_count", "contract_version", "execution_time", "executed_at")
-            SELECT gen_random_uuid(), 'chaos.history', CASE WHEN g % 10 = 0 THEN 'Failed' ELSE 'Succeeded' END,
-                now() - interval '30 days', now() - interval '30 days', 0, 0, 0, 'Retry', 1, 2, NULL,
-                'jobs-it/history-node@1', 0, '1', now() - interval '30 days' + g * interval '1 millisecond',
-                now() - interval '30 days'
-            FROM generate_series(1, @rows) AS g;
-            """;
+    protected override string SeedTimeJobHistorySql => """
+        INSERT INTO headless.time_jobs ("id", "function", "status", "created_at", "updated_at", "elapsed_time",
+            "retries", "retry_count", "on_node_death", "lease_generation", "lease_state", "lease_expires_at",
+            "lease_holder", "lease_takeover_count", "contract_version", "execution_time", "executed_at")
+        SELECT gen_random_uuid(), 'chaos.history', CASE WHEN g % 10 = 0 THEN 'Failed' ELSE 'Succeeded' END,
+            now() - interval '30 days', now() - interval '30 days', 0, 0, 0, 'Retry', 1, 2, NULL,
+            'jobs-it/history-node@1', 0, '1', now() - interval '30 days' + g * interval '1 millisecond',
+            now() - interval '30 days'
+        FROM generate_series(1, @rows) AS g;
+        """;
 
-    protected override string SeedOccurrenceHistorySql =>
-        """
-            INSERT INTO headless.cron_job_occurrences ("id", "cron_job_id", "status", "execution_time", "created_at",
-                "updated_at", "elapsed_time", "retry_count", "on_node_death", "lease_generation", "lease_state",
-                "lease_expires_at", "lease_holder", "lease_takeover_count", "disposition", "function",
-                "contract_version", "request")
-            SELECT gen_random_uuid(), c."id", CASE WHEN g % 10 = 0 THEN 'Skipped' ELSE 'Succeeded' END,
-                now() - interval '60 days' + g * interval '1 second', now() - interval '60 days',
-                now() - interval '60 days', 0, 0, 'Retry', 1, 2, NULL, 'jobs-it/history-node@1', 0, 'Accounted',
-                c."function", c."contract_version", c."request"
-            FROM generate_series(1, @rows) AS g
-            CROSS JOIN headless.cron_jobs AS c
-            WHERE c."id" = @cronJobId;
-            """;
-
-    [Fact]
-    public override Task should_read_no_jobs_table_end_to_end_when_the_store_holds_a_long_finished_history() =>
-        base.should_read_no_jobs_table_end_to_end_when_the_store_holds_a_long_finished_history();
+    protected override string SeedOccurrenceHistorySql => """
+        INSERT INTO headless.cron_job_occurrences ("id", "cron_job_id", "status", "execution_time", "created_at",
+            "updated_at", "elapsed_time", "retry_count", "on_node_death", "lease_generation", "lease_state",
+            "lease_expires_at", "lease_holder", "lease_takeover_count", "disposition", "function",
+            "contract_version", "request")
+        SELECT gen_random_uuid(), c."id", CASE WHEN g % 10 = 0 THEN 'Skipped' ELSE 'Succeeded' END,
+            now() - interval '60 days' + g * interval '1 second', now() - interval '60 days',
+            now() - interval '60 days', 0, 0, 'Retry', 1, 2, NULL, 'jobs-it/history-node@1', 0, 'Accounted',
+            c."function", c."contract_version", c."request"
+        FROM generate_series(1, @rows) AS g
+        CROSS JOIN headless.cron_jobs AS c
+        WHERE c."id" = @cronJobId;
+        """;
 
     protected override async Task AnalyzeAsync(DbConnection connection, CancellationToken ct)
     {
@@ -128,8 +123,9 @@ public sealed class PostgreSqlFallbackSweepScaleTests(StoreChaosPostgreSqlFixtur
 }
 
 /// <summary>
-/// S8 on SQL Server. The plan cache is cleared when the capture starts, and every statement compiled after it is read
-/// back from <c>sys.dm_exec_query_stats</c> with its cached showplan.
+/// S8 on SQL Server. When the capture starts, the scenario's database turns its Query Store on, capturing every
+/// statement, and clears its own plan cache, so every statement the store runs compiles into the Query Store, which the
+/// scenario reads back with each statement's showplan. Neither step reads or clears another database's plans.
 /// </summary>
 [Collection(StoreChaosSqlServerCollection.Name)]
 public sealed class SqlServerFallbackSweepScaleTests(StoreChaosSqlServerFixture fixture)
@@ -169,10 +165,6 @@ public sealed class SqlServerFallbackSweepScaleTests(StoreChaosSqlServerFixture 
             WHERE c.[Id] = @cronJobId;
             """;
 
-    [Fact]
-    public override Task should_read_no_jobs_table_end_to_end_when_the_store_holds_a_long_finished_history() =>
-        base.should_read_no_jobs_table_end_to_end_when_the_store_holds_a_long_finished_history();
-
     protected override async Task AnalyzeAsync(DbConnection connection, CancellationToken ct)
     {
         await using var command = connection.CreateCommand();
@@ -182,45 +174,51 @@ public sealed class SqlServerFallbackSweepScaleTests(StoreChaosSqlServerFixture 
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    protected override Task BeginCaptureAsync(CancellationToken ct) => _ExecuteAsync("DBCC FREEPROCCACHE;", ct);
+    protected override async Task BeginCaptureAsync(CancellationToken ct)
+    {
+        await using var connection = await _OpenAsync(ct);
+        await SqlServerQueryStore.EnableAsync(connection, ct);
+    }
 
-    // The plan cache needs no switch to turn off.
-    protected override Task EndCaptureAsync(CancellationToken ct) => Task.CompletedTask;
+    // The scenario's token may already be cancelled when the capture ends; the open and the disable are bounded by
+    // their own timeouts, so the store is turned off whatever stopped the scenario.
+    protected override async Task EndCaptureAsync(CancellationToken ct)
+    {
+        await using var connection = await _OpenAsync(CancellationToken.None);
+        await SqlServerQueryStore.DisableAsync(connection, CancellationToken.None);
+    }
 
     protected override async Task<IReadOnlyList<CapturedPlan>> ReadPlansAsync(CancellationToken ct)
     {
-        await using var connection = new SqlConnection(Fixture.ConnectionString);
-        await connection.OpenAsync(ct);
-        await using var command = connection.CreateCommand();
-        command.CommandText = $"""
-            /* {PlanScanOracle.ProbeMarker} */
-            SELECT st.text, CAST(qp.query_plan AS nvarchar(max))
-            FROM (SELECT DISTINCT plan_handle, sql_handle FROM sys.dm_exec_query_stats) AS qs
-            CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) AS st
-            CROSS APPLY sys.dm_exec_query_plan(qs.plan_handle) AS qp
-            WHERE qp.query_plan IS NOT NULL
-              AND (st.text LIKE '%TimeJobs%' OR st.text LIKE '%CronJobOccurrences%');
-            """;
-        List<CapturedPlan> plans = [];
-        await using var reader = await command.ExecuteReaderAsync(ct);
+        await using var connection = await _OpenAsync(ct);
+        var plans = await SqlServerQueryStore.ReadAsync(connection, cancellationToken: ct);
 
-        while (await reader.ReadAsync(ct))
-        {
-            plans.Add(new CapturedPlan(reader.GetString(0), reader.GetString(1)));
-        }
-
-        return plans;
+        return
+        [
+            .. plans
+                .Where(plan => JobsTables.Any(table => plan.QueryText.Contains(table, StringComparison.Ordinal)))
+                .Select(plan => new CapturedPlan(plan.QueryText, plan.Plan)),
+        ];
     }
 
     protected override IReadOnlyList<string> FindScans(CapturedPlan plan) =>
         PlanScanOracle.SqlServerScans(plan, JobsTables);
 
-    private async Task _ExecuteAsync(string sql, CancellationToken ct)
+    private async Task<SqlConnection> _OpenAsync(CancellationToken ct)
     {
-        await using var connection = new SqlConnection(Fixture.ConnectionString);
-        await connection.OpenAsync(ct);
-        await using var command = connection.CreateCommand();
-        command.CommandText = sql;
-        await command.ExecuteNonQueryAsync(ct);
+        var connection = new SqlConnection(Fixture.ConnectionString);
+
+        try
+        {
+            await connection.OpenAsync(ct);
+
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync();
+
+            throw;
+        }
     }
 }

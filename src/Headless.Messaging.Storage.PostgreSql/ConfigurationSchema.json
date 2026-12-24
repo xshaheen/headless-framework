@@ -1,0 +1,73 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Headless.Messaging.Storage.PostgreSql.PostgreSqlOptions": {
+      "type": "object",
+      "description": "PostgreSQL-specific configuration for the raw ADO.NET messaging storage backend. The schema that holds the messaging tables is not here: it belongs to the feature, on MessagingStorageOptions.",
+      "properties": {
+        "ConnectionString": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Gets or sets the database's connection string that will be used to store database entities."
+        },
+        "EnableTransactionalInbox": {
+          "type": "boolean",
+          "description": "Gets or sets a value indicating whether each durable consumer attempt runs in one database transaction that completes the inbox row, so writes the handler makes through ConsumeContext.UnitOfWork commit or roll back with it. Defaults to true, which declares the Transactional inbox guarantee.",
+          "default": true
+        },
+        "LeaseHolderMaxLength": {
+          "type": "integer",
+          "description": "Gets or sets the width of the lease holder column, in characters: the longest node owner tag a row lease records. Defaults to DataStorageConstants.LeaseHolderMaxLength (512). It must be at least DataStorageConstants.MinimumLeaseHolderMaxLength (405), the longest tag coordination issues, and at most 850, the widest holder a fenced-row table accepts.",
+          "default": 512
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Messaging": {
+          "type": "object",
+          "properties": {
+            "Storage": {
+              "type": "object",
+              "properties": {
+                "PostgreSql": {
+                  "type": "object",
+                  "description": "PostgreSQL-specific configuration for the raw ADO.NET messaging storage backend. The schema that holds the messaging tables is not here: it belongs to the feature, on MessagingStorageOptions.",
+                  "properties": {
+                    "ConnectionString": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Gets or sets the database's connection string that will be used to store database entities."
+                    },
+                    "EnableTransactionalInbox": {
+                      "type": "boolean",
+                      "description": "Gets or sets a value indicating whether each durable consumer attempt runs in one database transaction that completes the inbox row, so writes the handler makes through ConsumeContext.UnitOfWork commit or roll back with it. Defaults to true, which declares the Transactional inbox guarantee.",
+                      "default": true
+                    },
+                    "LeaseHolderMaxLength": {
+                      "type": "integer",
+                      "description": "Gets or sets the width of the lease holder column, in characters: the longest node owner tag a row lease records. Defaults to DataStorageConstants.LeaseHolderMaxLength (512). It must be at least DataStorageConstants.MinimumLeaseHolderMaxLength (405), the longest tag coordination issues, and at most 850, the widest holder a fenced-row table accepts.",
+                      "default": 512
+                    }
+                  },
+                  "additionalProperties": {
+                    "$ref": "#/definitions/Headless.Messaging.Storage.PostgreSql.PostgreSqlOptions"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

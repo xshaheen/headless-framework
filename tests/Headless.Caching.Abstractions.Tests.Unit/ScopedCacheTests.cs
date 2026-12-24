@@ -14,9 +14,7 @@ public sealed class ScopedCacheTests : TestBase
 
     private ScopedCache<string> _CreateSut()
     {
-#pragma warning disable CA2000 // Dispose objects before losing scope
         var cache = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
-#pragma warning restore CA2000
         return new ScopedCache<string>(cache, () => _currentScope);
     }
 
@@ -117,14 +115,11 @@ public sealed class ScopedCacheTests : TestBase
             .GetAllAsync<string>(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>())
             .Returns(new Dictionary<string, CacheValue<string>>(StringComparer.Ordinal));
         var scopeReads = 0;
-        var sut = new ScopedCache<string>(
-            inner,
-            () =>
-            {
-                scopeReads++;
-                return "t:tenant-1";
-            }
-        );
+        var sut = new ScopedCache<string>(inner, () =>
+        {
+            scopeReads++;
+            return "t:tenant-1";
+        });
 
         // when
         await sut.GetAllAsync(["key1", "key2", "key3"], AbortToken);
@@ -181,6 +176,42 @@ public sealed class ScopedCacheTests : TestBase
         // then
         result["key1"].HasValue.Should().BeFalse();
         result["key2"].HasValue.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_scope_try_insert_all()
+    {
+        // given
+        var sut = _CreateSut();
+        var values = new Dictionary<string, string>(StringComparer.Ordinal) { ["key1"] = "val1", ["key2"] = "val2" };
+
+        _currentScope = "scope-a";
+        var insertedA = await sut.TryInsertAllAsync(values, _DefaultExpiration, AbortToken);
+
+        // when — different scope inserts independently; same scope does not overwrite
+        _currentScope = "scope-b";
+        var insertedB = await sut.TryInsertAllAsync(
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["key1"] = "other1" },
+            _DefaultExpiration,
+            AbortToken
+        );
+        _currentScope = "scope-a";
+        var duplicateA = await sut.TryInsertAllAsync(
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["key1"] = "overwrite", ["key3"] = "val3" },
+            _DefaultExpiration,
+            AbortToken
+        );
+
+        // then
+        insertedA.Should().Be(2);
+        insertedB.Should().Be(1);
+        duplicateA.Should().Be(1);
+        (await sut.GetAsync("key1", AbortToken)).Value.Should().Be("val1");
+        (await sut.GetAsync("key3", AbortToken)).Value.Should().Be("val3");
+
+        _currentScope = "scope-b";
+        (await sut.GetAsync("key1", AbortToken)).Value.Should().Be("other1");
+        (await sut.GetAsync("key2", AbortToken)).HasValue.Should().BeFalse();
     }
 
     [Fact]
@@ -248,6 +279,30 @@ public sealed class ScopedCacheTests : TestBase
     }
 
     [Fact]
+    public async Task should_scope_paged_and_full_set_reads()
+    {
+        // given
+        var sut = _CreateSut();
+
+        _currentScope = "scope-a";
+        await sut.SetAddAsync("key", ["a", "b", "c"], _DefaultExpiration, AbortToken);
+
+        // when
+        var page = await sut.GetSetAsync("key", pageSize: 2, cancellationToken: AbortToken);
+        var all = await sut.GetAllSetMembersAsync("key", AbortToken);
+
+        _currentScope = "scope-b";
+        var otherPage = await sut.GetSetAsync("key", cancellationToken: AbortToken);
+        var otherAll = await sut.GetAllSetMembersAsync("key", AbortToken);
+
+        // then
+        page.Value.Should().HaveCount(2);
+        all.Value.Should().BeEquivalentTo("a", "b", "c");
+        otherPage.HasValue.Should().BeFalse();
+        otherAll.HasValue.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task should_scope_key_for_refresh()
     {
         // given
@@ -300,9 +355,7 @@ public sealed class ScopedCacheTests : TestBase
         await sut.RemoveByTagAsync("shared-tag", AbortToken);
 
         // then
-        (await sut.GetAsync("key", AbortToken))
-            .HasValue.Should()
-            .BeFalse();
+        (await sut.GetAsync("key", AbortToken)).HasValue.Should().BeFalse();
 
         _currentScope = "scope-a";
         (await sut.GetAsync("key", AbortToken)).HasValue.Should().BeFalse();
@@ -326,9 +379,7 @@ public sealed class ScopedCacheTests : TestBase
         await sut.ClearAsync(AbortToken);
 
         // then
-        (await sut.GetAsync("key", AbortToken))
-            .HasValue.Should()
-            .BeFalse();
+        (await sut.GetAsync("key", AbortToken)).HasValue.Should().BeFalse();
 
         _currentScope = "scope-a";
         (await sut.GetAsync("key", AbortToken)).HasValue.Should().BeFalse();

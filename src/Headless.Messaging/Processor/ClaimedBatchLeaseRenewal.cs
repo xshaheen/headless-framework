@@ -1,26 +1,29 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging.Internal;
+using Headless.Messaging.Persistence;
 using Microsoft.Extensions.Logging;
 
 namespace Headless.Messaging.Processor;
 
 /// <summary>
-/// Keeps the claim lease of retry rows that wait their turn in a serially dispatched pickup batch.
+/// Keeps the claim lease of retry rows that wait their turn to be handed over by a pickup batch.
 /// </summary>
 /// <remarks>
 /// <para>
-/// One pickup claims a whole batch for <see cref="RetryPolicyOptions.DispatchTimeout"/>, and the batch is dispatched one
-/// row after another. Each attempt's reservation re-stamps its own row's lease, but only while the claim is still live,
-/// so without renewal a row reached after the claim ran out is skipped and released, and the batch behind a slow or
-/// rate-limited consumer churns through claims instead of running. This renews every row still waiting on the
-/// policy's renewal cadence, until the row is taken for dispatch.
+/// One pickup claims a whole batch for <see cref="RetryPolicyOptions.DispatchTimeout"/> and hands it over one row after
+/// another. A hand-over can wait, for room in a sequential consumer's sequencer or the parallel execute channel, or, for
+/// a published row, for the send itself. Each attempt's reservation re-stamps its own row's lease, but only while the
+/// claim is still live, so without renewal a row reached after the claim ran out is skipped and released, and the batch
+/// churns through claims instead of running. This renews every row still waiting on the policy's renewal cadence, until
+/// the row is taken for its hand-over.
 /// </para>
 /// <para>
-/// A row is renewed and taken under one gate, so its lease identity never changes while its dispatch reads it. A
-/// renewal that finds the lease gone drops the row: its reservation then fails and the row is released as before. A
-/// renewal that throws is logged and tried again on the next tick; a store that cannot renew stops the loop and the
-/// rows keep the lease their claim stamped.
+/// A row is renewed and taken under one gate, so its lease identity never changes while its dispatch reads it. Given a
+/// bulk renewal delegate, each pass renews all waiting rows in batch-sized slices (one store call per slice) instead of
+/// issuing per-row round trips while holding the gate. A renewal that finds the lease gone drops the row: its
+/// reservation then fails and the row is released as before. A renewal that throws is logged and tried again on the
+/// next tick; a store that cannot renew stops the loop and the rows keep the lease their claim stamped.
 /// </para>
 /// <para>
 /// The cadence runs on the app clock, so a test advances it like any other schedule; the bound on each renewal call
@@ -30,7 +33,15 @@ namespace Headless.Messaging.Processor;
 internal sealed class ClaimedBatchLeaseRenewal : IAsyncDisposable
 {
     private readonly HashSet<MediumMessage> _waiting;
-    private readonly Func<MediumMessage, TimeSpan, CancellationToken, ValueTask<bool>> _renew;
+    private readonly Func<MediumMessage, TimeSpan, CancellationToken, ValueTask<bool>>? _renew;
+
+    private readonly Func<
+        IReadOnlyList<MediumMessage>,
+        TimeSpan,
+        CancellationToken,
+        ValueTask<IReadOnlyList<bool>>
+    >? _renewMany;
+
     private readonly TimeSpan _leaseDuration;
     private readonly TimeSpan _interval;
     private readonly TimeProvider _clock;
@@ -43,7 +54,8 @@ internal sealed class ClaimedBatchLeaseRenewal : IAsyncDisposable
 
     private ClaimedBatchLeaseRenewal(
         IEnumerable<MediumMessage> messages,
-        Func<MediumMessage, TimeSpan, CancellationToken, ValueTask<bool>> renew,
+        Func<MediumMessage, TimeSpan, CancellationToken, ValueTask<bool>>? renew,
+        Func<IReadOnlyList<MediumMessage>, TimeSpan, CancellationToken, ValueTask<IReadOnlyList<bool>>>? renewMany,
         RetryPolicyOptions policy,
         TimeProvider clock,
         TimeProvider backoffClock,
@@ -52,6 +64,7 @@ internal sealed class ClaimedBatchLeaseRenewal : IAsyncDisposable
     {
         _waiting = new HashSet<MediumMessage>(messages, ReferenceEqualityComparer.Instance);
         _renew = renew;
+        _renewMany = renewMany;
         _leaseDuration = policy.DispatchTimeout;
         _interval = policy.ResolveLeaseRenewalInterval();
         _clock = clock;
@@ -60,7 +73,7 @@ internal sealed class ClaimedBatchLeaseRenewal : IAsyncDisposable
         _loop = _waiting.Count == 0 ? Task.CompletedTask : _RenewLoopAsync();
     }
 
-    /// <summary>Starts renewing the claim lease of every row in <paramref name="messages"/>.</summary>
+    /// <summary>Starts renewing the claim lease of every row in <paramref name="messages"/> one row at a time.</summary>
     public static ClaimedBatchLeaseRenewal Start(
         IEnumerable<MediumMessage> messages,
         Func<MediumMessage, TimeSpan, CancellationToken, ValueTask<bool>> renew,
@@ -70,7 +83,20 @@ internal sealed class ClaimedBatchLeaseRenewal : IAsyncDisposable
         ILogger logger
     )
     {
-        return new ClaimedBatchLeaseRenewal(messages, renew, policy, clock, backoffClock, logger);
+        return new ClaimedBatchLeaseRenewal(messages, renew, renewMany: null, policy, clock, backoffClock, logger);
+    }
+
+    /// <summary>Starts renewing the claim lease of every row in <paramref name="messages"/> in batched calls.</summary>
+    public static ClaimedBatchLeaseRenewal Start(
+        IEnumerable<MediumMessage> messages,
+        Func<IReadOnlyList<MediumMessage>, TimeSpan, CancellationToken, ValueTask<IReadOnlyList<bool>>> renewMany,
+        RetryPolicyOptions policy,
+        TimeProvider clock,
+        TimeProvider backoffClock,
+        ILogger logger
+    )
+    {
+        return new ClaimedBatchLeaseRenewal(messages, renew: null, renewMany, policy, clock, backoffClock, logger);
     }
 
     /// <summary>
@@ -129,33 +155,11 @@ internal sealed class ClaimedBatchLeaseRenewal : IAsyncDisposable
             {
                 // A pass is not cancelled by the stop signal: a renewal that committed but was cancelled before it
                 // returned would leave the message holding the old lease identity. Each call is bounded instead.
-                foreach (var message in _waiting.ToArray())
-                {
-                    bool renewed;
-                    try
-                    {
-                        using var timeout = new CancellationTokenSource(_interval, _backoffClock);
-                        renewed = await _renew(message, _leaseDuration, timeout.Token).ConfigureAwait(false);
-                    }
-                    catch (NotSupportedException)
-                    {
-                        // The store cannot renew; the rows keep the lease their claim stamped.
-                        return;
-                    }
-                    catch (Exception exception)
-                    {
-                        // Says nothing about the lease; the next tick tries again while the claim may still be live.
-                        _logger.ClaimedRetryLeaseRenewalFailed(exception, message.StorageId);
-                        continue;
-                    }
+                var stopLoop = _renewMany is not null
+                    ? await _RenewBatchPassAsync(_renewMany).ConfigureAwait(false)
+                    : await _RenewSinglePassAsync(_renew!).ConfigureAwait(false);
 
-                    if (!renewed)
-                    {
-                        _waiting.Remove(message);
-                    }
-                }
-
-                if (_waiting.Count == 0)
+                if (stopLoop || _waiting.Count == 0)
                 {
                     return;
                 }
@@ -165,5 +169,87 @@ internal sealed class ClaimedBatchLeaseRenewal : IAsyncDisposable
                 _gate.Release();
             }
         }
+    }
+
+    private async ValueTask<bool> _RenewBatchPassAsync(
+        Func<IReadOnlyList<MediumMessage>, TimeSpan, CancellationToken, ValueTask<IReadOnlyList<bool>>> renewMany
+    )
+    {
+        var snapshot = _waiting.ToArray();
+        if (snapshot.Length == 0)
+        {
+            return true;
+        }
+
+        var superseded = new List<MediumMessage>();
+        var rows = ReceivedRowBatches.NewestCopies(snapshot, static message => message, superseded);
+        foreach (var stale in superseded)
+        {
+            _waiting.Remove(stale);
+        }
+
+        foreach (var slice in rows.Chunk(ConsumerTuningBuilder.MaxBatchSize))
+        {
+            IReadOnlyList<bool> results;
+            try
+            {
+                using var timeout = new CancellationTokenSource(_interval, _backoffClock);
+                results = await renewMany(slice, _leaseDuration, timeout.Token).ConfigureAwait(false);
+            }
+            catch (NotSupportedException)
+            {
+                // The store cannot renew; the rows keep the lease their claim stamped.
+                return true;
+            }
+            catch (Exception exception)
+            {
+                // Says nothing about the leases; the next tick tries again while the claims may still be live.
+                _logger.WaitingRowsHoldFailed(exception, slice.Length);
+                continue;
+            }
+
+            for (var i = 0; i < slice.Length; i++)
+            {
+                if (!results[i])
+                {
+                    _waiting.Remove(slice[i]);
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private async ValueTask<bool> _RenewSinglePassAsync(
+        Func<MediumMessage, TimeSpan, CancellationToken, ValueTask<bool>> renew
+    )
+    {
+        foreach (var message in _waiting.ToArray())
+        {
+            bool renewed;
+            try
+            {
+                using var timeout = new CancellationTokenSource(_interval, _backoffClock);
+                renewed = await renew(message, _leaseDuration, timeout.Token).ConfigureAwait(false);
+            }
+            catch (NotSupportedException)
+            {
+                // The store cannot renew; the rows keep the lease their claim stamped.
+                return true;
+            }
+            catch (Exception exception)
+            {
+                // Says nothing about the lease; the next tick tries again while the claim may still be live.
+                _logger.ClaimedRetryLeaseRenewalFailed(exception, message.StorageId);
+                continue;
+            }
+
+            if (!renewed)
+            {
+                _waiting.Remove(message);
+            }
+        }
+
+        return false;
     }
 }

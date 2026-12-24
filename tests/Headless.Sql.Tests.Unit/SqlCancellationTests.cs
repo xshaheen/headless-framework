@@ -55,18 +55,21 @@ public sealed class SqlCancellationTests : TestBase
     }
 
     [Fact]
-    public async Task should_find_the_database_fault_inside_a_wrapper()
+    public async Task should_carry_the_database_fault_inside_a_wrapper_as_the_inner_exception()
     {
         using var cancellation = new CancellationTokenSource();
         await cancellation.CancelAsync();
-        var wrapper = new InvalidOperationException("wrapper", new FakeDbException(isTransient: false));
+        var databaseFault = new FakeDbException(isTransient: false);
+        var wrapper = new InvalidOperationException("wrapper", databaseFault);
 
         var thrown = await FluentActions
             .Awaiting(() => SqlCancellation.ObserveAsync(Task.FromException(wrapper), cancellation.Token))
             .Should()
             .ThrowAsync<OperationCanceledException>();
 
-        thrown.Which.InnerException.Should().BeSameAs(wrapper);
+        thrown
+            .Which.InnerException.Should()
+            .BeSameAs(databaseFault, "a caller reads the driver's error, not its wrapper");
     }
 
     [Fact]

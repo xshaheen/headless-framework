@@ -2,9 +2,11 @@
 
 using System.Collections.Concurrent;
 using System.Text.Json.Serialization;
+using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Nats;
 using Headless.Messaging.Persistence;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using NATS.Client.Core;
@@ -22,6 +24,8 @@ namespace Tests;
 public sealed class NatsRawPayloadTests(NatsFixture fixture) : TestBase
 {
     private static readonly TimeSpan _Wait = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan _TransportCheckInterval = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan _RebuildWait = TimeSpan.FromSeconds(75);
 
     [Fact]
     public async Task should_consume_a_headerless_message_once_across_a_redelivery_of_the_stored_message()
@@ -31,34 +35,44 @@ public sealed class NatsRawPayloadTests(NatsFixture fixture) : TestBase
         var producerId = $"producer-{Guid.NewGuid():N}";
 
         // when: one message without any header, and one carrying only JetStream's own idempotency key
-        await _PublishNativeAsync(host, """{"value":"first"}""", natsMsgId: null);
+        await _PublishNativeAsync(host, """{"value":"first"}""");
         await _PublishNativeAsync(host, """{"value":"second"}""", producerId);
 
         // then
         await host.Consumer.WaitForCountAsync(2, _Wait, AbortToken);
-        var received = host.Consumer.Received.ToArray();
+        RawRunReceipt[] received = [.. host.Consumer.Received];
         var first = received.Single(r => string.Equals(r.Value, "first", StringComparison.Ordinal));
         var second = received.Single(r => string.Equals(r.Value, "second", StringComparison.Ordinal));
+
+        var js = await _GetJsAsync();
+        var stream = await js.GetStreamAsync(host.StreamName, cancellationToken: AbortToken);
+        var storedFirst = await stream.GetAsync(new StreamMsgGetRequest { Seq = 1 }, AbortToken);
 
         first.MessageId.Should().MatchRegex($"^nats:{host.StreamName}:1:[0-9]+$");
         first.MessageName.Should().Be(host.MessageName);
         first.CorrelationId.Should().Be(first.MessageId);
         first.ContractVersion.Should().Be("2");
-        first.Timestamp.Should().BeCloseTo(DateTimeOffset.UtcNow, TimeSpan.FromMinutes(1));
+        // NATS.Net reads the stored time in whole milliseconds, so the two can differ by less than one.
+        first
+            .Timestamp.Should()
+            .BeCloseTo(
+                storedFirst.Message.Time,
+                TimeSpan.FromMilliseconds(1),
+                "a headerless message carries the time JetStream stored it"
+            );
         second.MessageId.Should().Be(producerId);
 
-        // when: the durable is deleted, so the consumer binds a new one that delivers both stored messages again
-        var js = new NatsJSContext(await fixture.GetConnectionAsync());
+        // when: deleting and re-provisioning the durable redelivers both stored messages
         await js.DeleteConsumerAsync(host.StreamName, host.DurableName, AbortToken);
+        await host.Services.ProvisionResourcesAsync(AbortToken);
         await _WaitUntilAsync(
-            async () => await _AcknowledgedThroughAsync(js, host, streamSequence: 2),
-            "the rebound durable acknowledged both stored messages"
+            () => _AcknowledgedThroughAsync(js, host, streamSequence: 2),
+            "the rebound durable acknowledged both stored messages",
+            _RebuildWait
         );
 
-        // then: the inbox recognised both redeliveries by their identifiers, so no handler ran again. The durable
-        // delivers in stream order, so a message published now arrives behind both redeliveries: once it has been
-        // handled, a wrongly admitted redelivery would already be in the received list ahead of it.
-        await _PublishNativeAsync(host, """{"value":"sentinel"}""", natsMsgId: null);
+        // then: the inbox recognized both redeliveries, so a sentinel lands directly behind them
+        await _PublishNativeAsync(host, """{"value":"sentinel"}""");
         await host.Consumer.WaitForCountAsync(3, _Wait, AbortToken);
         host.Consumer.Received.Select(r => r.Value).Should().Equal("first", "second", "sentinel");
     }
@@ -68,20 +82,18 @@ public sealed class NatsRawPayloadTests(NatsFixture fixture) : TestBase
     {
         // given
         await using var host = await _StartHostAsync();
-        await _PublishNativeAsync(host, """{"value":"before"}""", natsMsgId: null);
+        await _PublishNativeAsync(host, """{"value":"before"}""");
         await host.Consumer.WaitForCountAsync(1, _Wait, AbortToken);
 
-        // when: the stream is deleted and recreated, so the next message is stored at sequence 1 again
-        var js = new NatsJSContext(await fixture.GetConnectionAsync());
-        var stream = await js.GetStreamAsync(host.StreamName, cancellationToken: AbortToken);
-        var config = stream.Info.Config;
+        // when: recreating the stream reuses sequence 1
+        var js = await _GetJsAsync();
         await js.DeleteStreamAsync(host.StreamName, AbortToken);
-        await js.CreateStreamAsync(config, AbortToken);
-        await _PublishNativeAsync(host, """{"value":"after"}""", natsMsgId: null);
+        await host.Services.ProvisionResourcesAsync(AbortToken);
+        await _PublishNativeAsync(host, """{"value":"after"}""");
 
-        // then: its stored time tells it apart from the message the old stream held at the same sequence
-        await host.Consumer.WaitForCountAsync(2, _Wait, AbortToken);
-        var ids = host.Consumer.Received.Select(r => r.MessageId).ToArray();
+        // then: stored time distinguishes the recreated message at the same sequence
+        await host.Consumer.WaitForCountAsync(2, _RebuildWait, AbortToken);
+        string[] ids = [.. host.Consumer.Received.Select(r => r.MessageId)];
         ids.Should().AllSatisfy(id => id.Should().StartWith($"nats:{host.StreamName}:1:"));
         ids.Should().OnlyHaveUniqueItems();
     }
@@ -100,9 +112,9 @@ public sealed class NatsRawPayloadTests(NatsFixture fixture) : TestBase
         var poisoned = await _WaitForReceivedRowAsync(host, producerId);
         poisoned.StatusName.Should().Be(StatusName.Failed);
 
-        var js = new NatsJSContext(await fixture.GetConnectionAsync());
+        var js = await _GetJsAsync();
         await _WaitUntilAsync(
-            async () => await _AcknowledgedThroughAsync(js, host, streamSequence: 1),
+            () => _AcknowledgedThroughAsync(js, host, streamSequence: 1),
             "the durable acknowledged the poisoned message"
         );
         var consumer = await js.GetConsumerAsync(host.StreamName, host.DurableName, AbortToken);
@@ -123,8 +135,6 @@ public sealed class NatsRawPayloadTests(NatsFixture fixture) : TestBase
             setup.UseNats(options =>
             {
                 options.Servers = fixture.ConnectionString;
-
-                // Limits retention keeps an acknowledged message, so a rebound durable can deliver it again.
                 options.Streams.Own(streamName, stream => stream.Subjects(subject));
             });
             setup.UseInMemoryStorage();
@@ -132,7 +142,7 @@ public sealed class NatsRawPayloadTests(NatsFixture fixture) : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<RawRun>(name, "2").OnQueue(queue => queue.RawPayload());
+            messaging.Message<RawRun>(name, MessageLanes.Queue, "2").OnQueue(queue => queue.RawPayload());
             messaging.AddModule<RawRunModule>();
         });
 
@@ -140,10 +150,19 @@ public sealed class NatsRawPayloadTests(NatsFixture fixture) : TestBase
 
         try
         {
+            provider.SetTransportCheckInterval(_TransportCheckInterval);
+            await provider.ProvisionResourcesAsync(AbortToken);
             await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
-            var host = new RawHost(provider, name, subject, streamName, NatsPhysicalAddress.QueueDurable("", name));
+            var host = new RawHost(
+                provider,
+                provider.GetRequiredService<RawRunConsumer>(),
+                name,
+                subject,
+                streamName,
+                NatsPhysicalAddress.QueueDurable("", name)
+            );
 
-            var js = new NatsJSContext(await fixture.GetConnectionAsync());
+            var js = await _GetJsAsync();
             await _WaitUntilAsync(
                 async () =>
                 {
@@ -169,18 +188,18 @@ public sealed class NatsRawPayloadTests(NatsFixture fixture) : TestBase
         }
     }
 
-    private async Task _PublishNativeAsync(RawHost host, string json, string? natsMsgId)
-    {
-        var js = new NatsJSContext(await fixture.GetConnectionAsync());
-        var opts = natsMsgId is null ? null : new NatsJSPubOpts { MsgId = natsMsgId };
+    private async Task<NatsJSContext> _GetJsAsync() => new(await fixture.GetConnectionAsync());
 
+    private async Task _PublishNativeAsync(RawHost host, string json, string? natsMsgId = null)
+    {
+        var js = await _GetJsAsync();
+        var opts = natsMsgId is null ? null : new NatsJSPubOpts { MsgId = natsMsgId };
         var ack = await js.PublishAsync(
             host.Subject,
             Encoding.UTF8.GetBytes(json),
             opts: opts,
             cancellationToken: AbortToken
         );
-
         ack.EnsureSuccess();
     }
 
@@ -197,7 +216,7 @@ public sealed class NatsRawPayloadTests(NatsFixture fixture) : TestBase
         }
     }
 
-    private async Task<MessageView> _WaitForReceivedRowAsync(RawHost host, string messageId)
+    private static async Task<MessageView> _WaitForReceivedRowAsync(RawHost host, string messageId)
     {
         var monitoring = host.Services.GetRequiredService<IDataStorage>().GetMonitoringApi();
         MessageView? row = null;
@@ -228,45 +247,25 @@ public sealed class NatsRawPayloadTests(NatsFixture fixture) : TestBase
         return row!;
     }
 
-    private static async Task _WaitUntilAsync(Func<Task<bool>> condition, string description)
-    {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        timeout.CancelAfter(_Wait);
+    private static Task _WaitUntilAsync(Func<Task<bool>> condition, string description, TimeSpan? wait = null) =>
+        Eventually.UntilAsync(
+            _ => condition(),
+            wait ?? _Wait,
+            TimeSpan.FromMilliseconds(100),
+            cancellationToken: AbortToken,
+            conditionExpression: description
+        );
 
-        while (!await condition())
-        {
-            try
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(100), timeout.Token);
-            }
-            catch (OperationCanceledException e) when (!AbortToken.IsCancellationRequested)
-            {
-                throw new TimeoutException($"Timed out waiting until {description}.", e);
-            }
-        }
-    }
-
-    private sealed class RawHost(
-        ServiceProvider services,
-        string messageName,
-        string subject,
-        string streamName,
-        string durableName
+    private sealed record RawHost(
+        ServiceProvider Services,
+        RawRunConsumer Consumer,
+        string MessageName,
+        string Subject,
+        string StreamName,
+        string DurableName
     ) : IAsyncDisposable
     {
-        public IServiceProvider Services => services;
-
-        public RawRunConsumer Consumer { get; } = services.GetRequiredService<RawRunConsumer>();
-
-        public string MessageName => messageName;
-
-        public string Subject => subject;
-
-        public string StreamName => streamName;
-
-        public string DurableName => durableName;
-
-        public ValueTask DisposeAsync() => services.DisposeAsync();
+        public ValueTask DisposeAsync() => Services.DisposeAsync();
     }
 
     public sealed record RawRun([property: JsonPropertyName("value")] string Value);

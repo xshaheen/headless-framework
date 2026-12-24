@@ -20,6 +20,7 @@ public enum TransportConformanceScenario
     BrokerInterruptionRecovery,
     ConnectionDropRecovery,
     PublishDuringOutage,
+    ReadFaultEndsListening,
     StaleSettlement,
     HandlerFailureRedelivery,
     BoundedGracefulShutdown,
@@ -41,6 +42,7 @@ public enum TransportConformanceScenario
     HandlerConcurrencyCap,
     PerKeyOrdering,
     KeySequencing,
+    BatchConsume,
     BodySizeLimit,
     MessageExpiry,
 }
@@ -242,18 +244,8 @@ public static class TransportConformanceManifest
     private const string _AzureServiceBusReplyChannelIssueUrl =
         "https://github.com/xshaheen/headless-framework/issues/1070";
 
-    /// <summary>The open issue that tracks a delivery budget for the brokers that have none, Kafka and Redis.</summary>
-    private const string _DeliveryBudgetIssueUrl = "https://github.com/xshaheen/headless-framework/issues/1288";
-
-    /// <summary>The open issue that tracks the emulator dead-lettering two copies of one message.</summary>
-    private const string _EmulatorDeadLetterDuplicateIssueUrl =
-        "https://github.com/xshaheen/headless-framework/issues/1672";
-
     /// <summary>The open issue that tracks the real-namespace cells only the protected Azure workflow can prove.</summary>
     private const string _AzureWorkflowIssueUrl = "https://github.com/xshaheen/headless-framework/issues/1760";
-
-    /// <summary>The open issue that tracks the emulator cells no emulator leaf runs yet.</summary>
-    private const string _EmulatorGapIssueUrl = "https://github.com/xshaheen/headless-framework/issues/1761";
 
     /// <summary>An Azure Service Bus cell that only the protected, credential-gated workflow can prove.</summary>
     private static readonly ConformanceSupport _AzureWorkflowGap = ConformanceSupport.Unsupported(
@@ -261,11 +253,11 @@ public static class TransportConformanceManifest
         _AzureWorkflowIssueUrl
     );
 
-    /// <summary>An emulator cell the emulator can run once its leaf declares the entity or option the scenario needs.</summary>
-    private static readonly ConformanceSupport _EmulatorGap = ConformanceSupport.Unsupported(
-        "The emulator leaf does not run this scenario yet: it needs an entity in Emulator/Config.json, a session option the fixture does not take, or an emulator copy of the real-namespace leaf test.",
-        _EmulatorGapIssueUrl
-    );
+    /// <summary>The open issue that tracks a read-fault leaf for every transport besides Redis.</summary>
+    private const string _ReadFaultIssueUrl = "https://github.com/xshaheen/headless-framework/issues/1988";
+
+    private static ConformanceSupport _ReadFaultGap(string behavior) =>
+        ConformanceSupport.Unsupported(behavior, _ReadFaultIssueUrl);
 
     private static ConformanceSupport _NetworkFaultGap(string provider, string issueUrl) =>
         ConformanceSupport.Unsupported($"{provider} has no network-fault leaf yet.", issueUrl);
@@ -286,6 +278,10 @@ public static class TransportConformanceManifest
                 .CreateDisabled("NATS")
                 .WithScenario(TransportConformanceScenario.ConnectionDropRecovery, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.PublishDuringOutage, ConformanceSupport.Supported)
+                // Proven on a client that binds the deployed durable, as every registered subscription's does. A runtime
+                // subscription's client provisions its own topology and recreates a deleted durable instead, so it keeps
+                // listening: that is recovery, not a read fault.
+                .WithScenario(TransportConformanceScenario.ReadFaultEndsListening, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.RawPayloadConsumption, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.RoutingAffinityMappingOrHeader, ConformanceSupport.Supported)
                 .WithRuntimeCapabilities(
@@ -340,6 +336,7 @@ public static class TransportConformanceManifest
                     )
                 )
                 .WithScenario(TransportConformanceScenario.KeySequencing, ConformanceSupport.Supported)
+                .WithScenario(TransportConformanceScenario.BatchConsume, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.BodySizeLimit, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.MessageExpiry, ConformanceSupport.Supported)
                 .EnableRealBrokerLeaf(),
@@ -347,6 +344,7 @@ public static class TransportConformanceManifest
                 .CreateDisabled("RabbitMQ")
                 .WithScenario(TransportConformanceScenario.ConnectionDropRecovery, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.PublishDuringOutage, ConformanceSupport.Supported)
+                .WithScenario(TransportConformanceScenario.ReadFaultEndsListening, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.RawPayloadConsumption, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.RoutingAffinityMappingOrHeader, ConformanceSupport.Supported)
                 .WithRuntimeCapabilities(
@@ -396,6 +394,7 @@ public static class TransportConformanceManifest
                     )
                 )
                 .WithScenario(TransportConformanceScenario.KeySequencing, ConformanceSupport.Supported)
+                .WithScenario(TransportConformanceScenario.BatchConsume, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.BodySizeLimit, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.MessageExpiry, ConformanceSupport.Supported)
                 .EnableRealBrokerLeaf(),
@@ -403,6 +402,7 @@ public static class TransportConformanceManifest
                 .CreateDisabled("AWS/LocalStack")
                 .WithScenario(TransportConformanceScenario.ConnectionDropRecovery, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.PublishDuringOutage, ConformanceSupport.Supported)
+                .WithScenario(TransportConformanceScenario.ReadFaultEndsListening, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.RawPayloadConsumption, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.RoutingAffinityMappingOrHeader, ConformanceSupport.Supported)
                 .WithRuntimeCapabilities(
@@ -458,6 +458,7 @@ public static class TransportConformanceManifest
                 .WithScenario(TransportConformanceScenario.HandlerConcurrencyCap, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.PerKeyOrdering, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.KeySequencing, ConformanceSupport.Supported)
+                .WithScenario(TransportConformanceScenario.BatchConsume, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.BodySizeLimit, ConformanceSupport.Supported)
                 .WithScenario(
                     TransportConformanceScenario.MessageExpiry,
@@ -470,6 +471,7 @@ public static class TransportConformanceManifest
                 .CreateDisabled("Kafka")
                 .WithScenario(TransportConformanceScenario.ConnectionDropRecovery, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.PublishDuringOutage, ConformanceSupport.Supported)
+                .WithScenario(TransportConformanceScenario.ReadFaultEndsListening, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.RawPayloadConsumption, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.RoutingAffinityMappingOrHeader, ConformanceSupport.Supported)
                 .WithRuntimeCapabilities(
@@ -529,13 +531,7 @@ public static class TransportConformanceManifest
                     )
                 )
                 .WithScenario(TransportConformanceScenario.RequestReplyStartupRejection, ConformanceSupport.Supported)
-                .WithScenario(
-                    TransportConformanceScenario.HeaderBuilderFailureRedelivery,
-                    ConformanceSupport.Unsupported(
-                        "A header builder failure seeks back to the record, which is redelivered without end: Kafka has no delivery budget and the provider adds none.",
-                        _DeliveryBudgetIssueUrl
-                    )
-                )
+                .WithScenario(TransportConformanceScenario.HeaderBuilderFailureRedelivery, ConformanceSupport.Supported)
                 .WithScenario(
                     TransportConformanceScenario.DeadLetterSingleCopy,
                     ConformanceSupport.NotApplicable(
@@ -546,6 +542,7 @@ public static class TransportConformanceManifest
                 .WithScenario(TransportConformanceScenario.HandlerConcurrencyCap, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.PerKeyOrdering, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.KeySequencing, ConformanceSupport.Supported)
+                .WithScenario(TransportConformanceScenario.BatchConsume, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.BodySizeLimit, ConformanceSupport.Supported)
                 .WithScenario(
                     TransportConformanceScenario.MessageExpiry,
@@ -592,6 +589,7 @@ public static class TransportConformanceManifest
                 .WithScenario(TransportConformanceScenario.EmptyBodyDispatch, _AzureWorkflowGap)
                 .WithScenario(TransportConformanceScenario.MalformedEnvelopeTerminalSettlement, _AzureWorkflowGap)
                 .WithScenario(TransportConformanceScenario.KeySequencing, _AzureWorkflowGap)
+                .WithScenario(TransportConformanceScenario.BatchConsume, _AzureWorkflowGap)
                 .WithScenario(
                     TransportConformanceScenario.ConnectionDropRecovery,
                     _NetworkFaultGap("Azure Service Bus", _AzureWorkflowIssueUrl)
@@ -599,6 +597,12 @@ public static class TransportConformanceManifest
                 .WithScenario(
                     TransportConformanceScenario.PublishDuringOutage,
                     _NetworkFaultGap("Azure Service Bus", _AzureWorkflowIssueUrl)
+                )
+                .WithScenario(
+                    TransportConformanceScenario.ReadFaultEndsListening,
+                    _ReadFaultGap(
+                        "The SDK processor retries receive failures itself, so a queue or bus client never ends listening; an every-instance client recreates a deleted subscription."
+                    )
                 )
                 .WithRequestReplyScenarios(
                     ConformanceSupport.Unsupported(
@@ -674,6 +678,7 @@ public static class TransportConformanceManifest
                     )
                 )
                 .WithScenario(TransportConformanceScenario.KeySequencing, ConformanceSupport.Supported)
+                .WithScenario(TransportConformanceScenario.BatchConsume, ConformanceSupport.Supported)
                 .WithScenario(
                     TransportConformanceScenario.BodySizeLimit,
                     ConformanceSupport.NotApplicable("InMemory keeps bodies in process memory and has no size limit.")
@@ -692,6 +697,12 @@ public static class TransportConformanceManifest
                     TransportConformanceScenario.PublishDuringOutage,
                     ConformanceSupport.NotApplicable(
                         "The in-memory broker lives in the host process, so it cannot be unreachable while the host runs."
+                    )
+                )
+                .WithScenario(
+                    TransportConformanceScenario.ReadFaultEndsListening,
+                    ConformanceSupport.NotApplicable(
+                        "The in-memory broker has no broker read to fail: its loop ends only on cancellation, disposal, or a closed channel."
                     )
                 )
                 .WithScenario(TransportConformanceScenario.ConsumerPauseRecovery, ConformanceSupport.Supported)
@@ -719,6 +730,7 @@ public static class TransportConformanceManifest
                 .CreateDisabled("Redis")
                 .WithScenario(TransportConformanceScenario.ConnectionDropRecovery, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.PublishDuringOutage, ConformanceSupport.Supported)
+                .WithScenario(TransportConformanceScenario.ReadFaultEndsListening, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.RawPayloadConsumption, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.RoutingAffinityMappingOrHeader, ConformanceSupport.Supported)
                 .WithRuntimeCapabilities(
@@ -757,13 +769,7 @@ public static class TransportConformanceManifest
                     TransportConformanceScenario.StartupRejectionBeforeSideEffects,
                     ConformanceSupport.Supported
                 )
-                .WithScenario(
-                    TransportConformanceScenario.HeaderBuilderFailureRedelivery,
-                    ConformanceSupport.Unsupported(
-                        "A header builder failure leaves the entry pending, and the claim pass redelivers it without end: Redis has no delivery budget and the provider adds none.",
-                        _DeliveryBudgetIssueUrl
-                    )
-                )
+                .WithScenario(TransportConformanceScenario.HeaderBuilderFailureRedelivery, ConformanceSupport.Supported)
                 .WithScenario(
                     TransportConformanceScenario.DeadLetterSingleCopy,
                     ConformanceSupport.NotApplicable(
@@ -779,6 +785,7 @@ public static class TransportConformanceManifest
                     )
                 )
                 .WithScenario(TransportConformanceScenario.KeySequencing, ConformanceSupport.Supported)
+                .WithScenario(TransportConformanceScenario.BatchConsume, ConformanceSupport.Supported)
                 .WithScenario(
                     TransportConformanceScenario.BodySizeLimit,
                     ConformanceSupport.NotApplicable(
@@ -991,6 +998,7 @@ public static class TransportConformanceManifest
                 )
             )
             .WithScenario(TransportConformanceScenario.KeySequencing, ConformanceSupport.Supported)
+            .WithScenario(TransportConformanceScenario.BatchConsume, ConformanceSupport.Supported)
             .WithScenario(
                 TransportConformanceScenario.BodySizeLimit,
                 ConformanceSupport.NotApplicable("The simulator keeps bodies in memory and has no size limit.")
@@ -998,12 +1006,13 @@ public static class TransportConformanceManifest
             .WithScenario(
                 TransportConformanceScenario.MessageExpiry,
                 ConformanceSupport.NotApplicable("The simulator has no message time-to-live.")
-            );
+            )
+            .WithScenario(TransportConformanceScenario.ReadFaultEndsListening, ConformanceSupport.Supported);
     }
 
     /// <summary>
-    /// Gets the Azure Service Bus emulator's profile: the provider with <c>AutoProvision = false</c> on the fixed entities
-    /// its <c>Config.json</c> declares. A scenario that creates an entity at run time is not applicable here and stays the
+    /// Gets the Azure Service Bus emulator's profile: the provider at its defaults, which only check the topology, on the
+    /// fixed entities its <c>Config.json</c> declares. A scenario that creates an entity at run time is not applicable here and stays the
     /// real namespace's to prove. Its leaves skip on any machine that has not accepted the emulator's license, and it has no
     /// routing-affinity evidence, so it does not count as a real broker leaf: no simulator cell or drift verdict rests on it.
     /// </summary>
@@ -1022,6 +1031,18 @@ public static class TransportConformanceManifest
             TransportConformanceScenario.HandlerFailureRedelivery,
             TransportConformanceScenario.BoundedGracefulShutdown,
             TransportConformanceScenario.KeySequencing,
+            TransportConformanceScenario.BatchConsume,
+            TransportConformanceScenario.EmptyBodyDispatch,
+            TransportConformanceScenario.StandardHeaderRoundTrip,
+            TransportConformanceScenario.HandlerConcurrencyCap,
+            TransportConformanceScenario.DeadLetterSingleCopy,
+            TransportConformanceScenario.MessageExpiry,
+            TransportConformanceScenario.BodySizeLimit,
+            TransportConformanceScenario.PerKeyOrdering,
+            TransportConformanceScenario.MalformedEnvelopeTerminalSettlement,
+            TransportConformanceScenario.RawPayloadConsumption,
+            TransportConformanceScenario.ConnectionDropRecovery,
+            TransportConformanceScenario.PublishDuringOutage,
         ];
 
         TransportConformanceScenario[] provisioned =
@@ -1040,7 +1061,7 @@ public static class TransportConformanceManifest
                 supportsBus: true,
                 supportsQueue: true,
                 supportsIndependentLaneTopology: true,
-                supportsEveryInstance: false
+                supportsEveryInstance: true
             )
             .WithMalformedEnvelopeBound("Service Bus dead-letter settlement", 1, TimeSpan.FromSeconds(10));
 
@@ -1054,48 +1075,22 @@ public static class TransportConformanceManifest
             profile = profile.WithScenario(
                 scenario,
                 ConformanceSupport.NotApplicable(
-                    "The scenario creates its queues, topics, or subscriptions at run time, and the emulator profile runs with provisioning off on fixed entities; the real-namespace profile proves it."
+                    "The scenario creates its queues, topics, or subscriptions at run time, and the emulator profile runs on fixed entities through a connection string that reaches no administration endpoint; the real-namespace profile proves it."
                 )
             );
         }
 
-        TransportConformanceScenario[] notYetRun =
-        [
-            TransportConformanceScenario.EmptyBodyDispatch,
-            TransportConformanceScenario.StandardHeaderRoundTrip,
-            TransportConformanceScenario.HandlerConcurrencyCap,
-            TransportConformanceScenario.DeadLetterSingleCopy,
-            TransportConformanceScenario.MessageExpiry,
-            TransportConformanceScenario.BodySizeLimit,
-            TransportConformanceScenario.PerKeyOrdering,
-            TransportConformanceScenario.MalformedEnvelopeTerminalSettlement,
-            TransportConformanceScenario.RawPayloadConsumption,
-        ];
-
-        foreach (var scenario in notYetRun)
-        {
-            profile = profile.WithScenario(scenario, _EmulatorGap);
-        }
-
         return profile
-            .WithScenario(
-                TransportConformanceScenario.HeaderBuilderFailureRedelivery,
-                ConformanceSupport.Unsupported(
-                    "The emulator intermittently dead-letters two copies of a message whose header builder keeps failing; the cause is not yet known.",
-                    _EmulatorDeadLetterDuplicateIssueUrl
-                )
-            )
-            // Provisioning off takes every-instance subscriptions away, and request/reply has no reply channel yet; both
-            // are refused at bootstrap, before any connection opens.
+            .WithScenario(TransportConformanceScenario.HeaderBuilderFailureRedelivery, ConformanceSupport.Supported)
+            // A Queue route that requires routing affinity has no native key mapping without sessions, and request/reply
+            // has no reply channel yet; both are refused at bootstrap, before any connection opens.
             .WithScenario(TransportConformanceScenario.StartupRejectionBeforeSideEffects, ConformanceSupport.Supported)
             .WithScenario(TransportConformanceScenario.RequestReplyStartupRejection, ConformanceSupport.Supported)
             .WithScenario(
-                TransportConformanceScenario.ConnectionDropRecovery,
-                _NetworkFaultGap("Azure Service Bus Emulator", _EmulatorGapIssueUrl)
-            )
-            .WithScenario(
-                TransportConformanceScenario.PublishDuringOutage,
-                _NetworkFaultGap("Azure Service Bus Emulator", _EmulatorGapIssueUrl)
+                TransportConformanceScenario.ReadFaultEndsListening,
+                ConformanceSupport.NotApplicable(
+                    "The emulator runs on the fixed entities Emulator/Config.json declares and cannot delete one at run time; the real-namespace profile owns the cell."
+                )
             )
             .WithRequestReplyScenarios(
                 ConformanceSupport.Unsupported(

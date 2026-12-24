@@ -9,7 +9,6 @@ using Headless.Api;
 using Headless.Api.ServiceDefaults;
 using Headless.Caching;
 using Headless.MultiTenancy;
-using Headless.MultiTenancy.Resources;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -76,7 +75,7 @@ public sealed class HostTenantIdentifierSourceTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.ResolutionFailed);
+            .Be(TenancyErrors.Codes.TenantResolutionFailed);
     }
 
     [Fact]
@@ -86,18 +85,15 @@ public sealed class HostTenantIdentifierSourceTests : TestBase
         // a bare {tenant} template, MaxIdentifierLength raised, and IdentifierPattern replaced with a
         // hostname-shaped regex defined locally in this test (a shipped shared pattern is
         // deliberately out of scope).
-        await using var app = await _CreateAppAsync(
-            template: "{tenant}",
-            configureCatalog: options =>
-            {
-                options.MaxIdentifierLength = 253;
-                options.IdentifierPattern = new Regex(
-                    "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$",
-                    RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture,
-                    RegexPatterns.MatchTimeout
-                );
-            }
-        );
+        await using var app = await _CreateAppAsync(template: "{tenant}", configureCatalog: options =>
+        {
+            options.MaxIdentifierLength = 253;
+            options.IdentifierPattern = new Regex(
+                "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$",
+                RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture,
+                RegexPatterns.MatchTimeout
+            );
+        });
         using var client = HttpTenancyTestHarness.CreateClient(app);
 
         var tenant = await _GetTenantAsync(client, "orders.acme.com");
@@ -215,12 +211,8 @@ public sealed class HostTenantIdentifierSourceTests : TestBase
         app.UseAuthentication();
         app.UseAuthorization();
 
-        app.MapGet(
-            "/tenant",
-            (ICurrentTenant currentTenant) =>
-                Results.Json(
-                    new HostTenantCatalogResponse(currentTenant.Id, currentTenant.IsAvailable, currentTenant.Name)
-                )
+        app.MapGet("/tenant", (ICurrentTenant currentTenant) =>
+            Results.Json(new HostTenantCatalogResponse(currentTenant.Id, currentTenant.IsAvailable, currentTenant.Name))
         );
 
         await app.StartAsync(AbortToken);

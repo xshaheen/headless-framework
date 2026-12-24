@@ -35,6 +35,7 @@ public sealed class BrokerPortForwarder : IAsyncDisposable
     private readonly Task _accepting;
     private long _nextRelay;
     private int _disposed;
+    private volatile bool _refusesConnections;
 
     /// <summary>Starts listening, before the container exists, so its address can go into the container's settings.</summary>
     /// <param name="container">Returns the container to relay to; it is called only when a client connects.</param>
@@ -56,6 +57,16 @@ public sealed class BrokerPortForwarder : IAsyncDisposable
 
     /// <summary>Gets <see cref="Host"/> and <see cref="Port"/> as <c>host:port</c>.</summary>
     public string Address => $"{Host}:{Port.ToString(CultureInfo.InvariantCulture)}";
+
+    /// <summary>
+    /// Gets or sets whether a new connection is reset even while the container runs, so a test can restore broker state
+    /// a restart lost, through the container's own published port, before any client reaches the broker again.
+    /// </summary>
+    public bool RefusesConnections
+    {
+        get => _refusesConnections;
+        set => _refusesConnections = value;
+    }
 
     public async ValueTask DisposeAsync()
     {
@@ -124,7 +135,7 @@ public sealed class BrokerPortForwarder : IAsyncDisposable
     {
         var container = _container();
 
-        if (container.State is not TestcontainersStates.Running)
+        if (_refusesConnections || container.State is not TestcontainersStates.Running)
         {
             // A reset rather than a graceful close, so the client fails the connection at once instead of reading an
             // empty reply.

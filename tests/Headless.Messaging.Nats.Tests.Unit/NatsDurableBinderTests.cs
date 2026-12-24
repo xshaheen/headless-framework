@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Hosting;
 using Headless.Messaging.Nats;
 using Headless.Testing.Tests;
 using NATS.Client.JetStream;
@@ -293,6 +294,203 @@ public sealed class NatsDurableBinderTests : TestBase
 
         // then
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*2.10*");
+    }
+
+    #endregion
+
+    #region RequireAsync
+
+    [Fact]
+    public async Task should_bind_an_existing_durable_without_writing()
+    {
+        // given
+        var config = _BusConfig();
+        var live = _Consumer(config);
+        _js.GetConsumerAsync(_Stream, _Durable, Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<INatsJSConsumer>(live));
+
+        // when
+        var consumer = await NatsDurableBinder.RequireAsync(_js, _Stream, config, AbortToken);
+
+        // then
+        consumer.Info.Name.Should().Be(_Durable);
+        await _js.DidNotReceive()
+            .CreateOrUpdateConsumerAsync(Arg.Any<string>(), Arg.Any<ConsumerConfig>(), Arg.Any<CancellationToken>());
+        await _js.DidNotReceive()
+            .CreateConsumerAsync(Arg.Any<string>(), Arg.Any<ConsumerConfig>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_name_the_missing_durable_and_the_deploy_step_when_require()
+    {
+        // when - the server answers 404 with the consumer-not-found code
+        var act = () => NatsDurableBinder.RequireAsync(_js, _Stream, _BusConfig(), AbortToken);
+
+        // then
+        await act.Should()
+            .ThrowAsync<ResourceProvisioningException>()
+            .WithMessage($"*durable consumer '{_Stream}/{_Durable}' does not exist*resources provision*");
+        await _js.DidNotReceive()
+            .CreateConsumerAsync(Arg.Any<string>(), Arg.Any<ConsumerConfig>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_name_the_missing_stream_when_require()
+    {
+        // given
+        _js.GetConsumerAsync(_Stream, _Durable, Arg.Any<CancellationToken>())
+            .Returns<ValueTask<INatsJSConsumer>>(_ =>
+                throw new NatsJSApiException(new ApiError { Code = 404, ErrCode = 10059 })
+            );
+
+        // when
+        var act = () => NatsDurableBinder.RequireAsync(_js, _Stream, _BusConfig(), AbortToken);
+
+        // then
+        await act.Should()
+            .ThrowAsync<ResourceProvisioningException>()
+            .WithMessage($"*stream '{_Stream}' does not exist*resources provision*");
+    }
+
+    [Fact]
+    public async Task should_refuse_a_durable_that_filters_on_other_subjects_when_require()
+    {
+        // given - the live durable reads only one of the two subjects this host consumes
+        var live = _Consumer(new ConsumerConfig(_Durable) { FilterSubject = "headless.bus.orders.created" });
+        _js.GetConsumerAsync(_Stream, _Durable, Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<INatsJSConsumer>(live));
+
+        // when
+        var act = () => NatsDurableBinder.RequireAsync(_js, _Stream, _BusConfig(), AbortToken);
+
+        // then
+        await act.Should()
+            .ThrowAsync<ResourceProvisioningException>()
+            .WithMessage("*filters on other subjects*resources provision*");
+    }
+
+    [Theory]
+    [InlineData(ConsumerConfigAckPolicy.All)]
+    [InlineData(ConsumerConfigAckPolicy.None)]
+    public async Task should_refuse_a_durable_without_explicit_ack_policy_when_require(
+        ConsumerConfigAckPolicy ackPolicy
+    )
+    {
+        // given - a live durable configured with a non-Explicit policy would lose concurrent deliveries
+        var live = _Consumer(_BusConfig() with { AckPolicy = ackPolicy });
+        _js.GetConsumerAsync(_Stream, _Durable, Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<INatsJSConsumer>(live));
+
+        // when
+        var act = () => NatsDurableBinder.RequireAsync(_js, _Stream, _BusConfig(), AbortToken);
+
+        // then
+        await act.Should()
+            .ThrowAsync<ResourceProvisioningException>()
+            .WithMessage($"*'{_Stream}/{_Durable}'*AckPolicy*Explicit*");
+    }
+
+    [Theory]
+    [InlineData(ConsumerConfigAckPolicy.All)]
+    [InlineData(ConsumerConfigAckPolicy.None)]
+    public async Task should_refuse_an_existing_bus_durable_without_explicit_ack_policy_when_bind(
+        ConsumerConfigAckPolicy ackPolicy
+    )
+    {
+        // given
+        var existing = _Consumer(_BusConfig() with { AckPolicy = ackPolicy });
+        _js.GetConsumerAsync(_Stream, _Durable, Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<INatsJSConsumer>(existing));
+
+        // when
+        var act = () =>
+            NatsDurableBinder.BindAsync(_js, _Stream, _BusConfig(), [_LegacyCreated], _warnings.Add, AbortToken);
+
+        // then - refused before updating the durable or deleting legacy durables
+        await act.Should()
+            .ThrowAsync<ResourceProvisioningException>()
+            .WithMessage($"*'{_Stream}/{_Durable}'*AckPolicy*Explicit*");
+        await _js.DidNotReceive()
+            .CreateOrUpdateConsumerAsync(Arg.Any<string>(), Arg.Any<ConsumerConfig>(), Arg.Any<CancellationToken>());
+        await _js.DidNotReceive()
+            .DeleteConsumerAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData(ConsumerConfigAckPolicy.All)]
+    [InlineData(ConsumerConfigAckPolicy.None)]
+    public async Task should_refuse_a_queue_durable_without_explicit_ack_policy_when_bind(
+        ConsumerConfigAckPolicy ackPolicy
+    )
+    {
+        // given - the server rejects updating an immutable AckPolicy on an existing queue durable
+        var config = new ConsumerConfig("queue-orders") { FilterSubject = "headless.queue.orders" };
+        var existing = _Consumer(config with { AckPolicy = ackPolicy });
+        _js.CreateOrUpdateConsumerAsync(_Stream, config, Arg.Any<CancellationToken>())
+            .Returns<ValueTask<INatsJSConsumer>>(_ =>
+                throw new NatsJSApiException(
+                    new ApiError
+                    {
+                        Code = 400,
+                        ErrCode = 10012,
+                        Description = "consumer ack policy can not be updated",
+                    }
+                )
+            );
+        _js.GetConsumerAsync(_Stream, "queue-orders", Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<INatsJSConsumer>(existing));
+
+        // when
+        var act = () => NatsDurableBinder.BindAsync(_js, _Stream, config, [], _warnings.Add, AbortToken);
+
+        // then
+        await act.Should()
+            .ThrowAsync<ResourceProvisioningException>()
+            .WithMessage($"*'{_Stream}/queue-orders'*AckPolicy*Explicit*");
+    }
+
+    [Fact]
+    public async Task should_rethrow_original_api_error_when_queue_durable_bind_fails_and_lookup_finds_no_ack_policy_mismatch()
+    {
+        // given - CreateOrUpdateConsumerAsync fails for an unrelated reason (stream missing)
+        var config = new ConsumerConfig("queue-orders") { FilterSubject = "headless.queue.orders" };
+        var streamNotFound = new NatsJSApiException(
+            new ApiError
+            {
+                Code = 404,
+                ErrCode = 10059,
+                Description = "stream not found",
+            }
+        );
+        _js.CreateOrUpdateConsumerAsync(_Stream, config, Arg.Any<CancellationToken>())
+            .Returns<ValueTask<INatsJSConsumer>>(_ => throw streamNotFound);
+        _js.GetConsumerAsync(_Stream, "queue-orders", Arg.Any<CancellationToken>())
+            .Returns<ValueTask<INatsJSConsumer>>(_ => throw streamNotFound);
+
+        // when
+        var act = () => NatsDurableBinder.BindAsync(_js, _Stream, config, [], _warnings.Add, AbortToken);
+
+        // then
+        var ex = await act.Should().ThrowAsync<NatsJSApiException>();
+        ex.Which.Should().BeSameAs(streamNotFound);
+    }
+
+    [Fact]
+    public async Task should_refuse_echoed_durable_without_explicit_ack_policy_when_bind()
+    {
+        // given - the server echoes a non-Explicit policy on the bound queue durable
+        var config = new ConsumerConfig("queue-orders") { FilterSubject = "headless.queue.orders" };
+        var echoed = _Consumer(config with { AckPolicy = ConsumerConfigAckPolicy.All });
+        _js.CreateOrUpdateConsumerAsync(_Stream, config, Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<INatsJSConsumer>(echoed));
+
+        // when
+        var act = () => NatsDurableBinder.BindAsync(_js, _Stream, config, [], _warnings.Add, AbortToken);
+
+        // then
+        await act.Should()
+            .ThrowAsync<ResourceProvisioningException>()
+            .WithMessage($"*'{_Stream}/queue-orders'*AckPolicy*Explicit*");
     }
 
     #endregion

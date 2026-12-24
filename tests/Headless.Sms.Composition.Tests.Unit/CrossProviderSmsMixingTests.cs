@@ -45,59 +45,45 @@ public sealed class CrossProviderSmsMixingTests : TestBase
         {
             setup.UseNoop();
             setup.AddNamed("sink", static instance => instance.UseDevelopment("out.txt"));
-            setup.AddNamed(
-                "cequens",
-                instance =>
-                    instance.UseCequens(_Config(("ApiKey", "api-key"), ("UserName", "user"), ("SenderName", "SENDER")))
+            setup.AddNamed("cequens", instance =>
+                instance.UseCequens(_Config(("ApiKey", "api-key"), ("UserName", "user"), ("SenderName", "SENDER")))
             );
-            setup.AddNamed(
-                "connekio",
-                instance =>
-                    instance.UseConnekio(
-                        _Config(
-                            ("Sender", "SENDER"),
-                            ("AccountId", "account"),
-                            ("UserName", "user"),
-                            ("Password", "password")
-                        )
+            setup.AddNamed("connekio", instance =>
+                instance.UseConnekio(
+                    _Config(
+                        ("Sender", "SENDER"),
+                        ("AccountId", "account"),
+                        ("UserName", "user"),
+                        ("Password", "password")
                     )
+                )
             );
-            setup.AddNamed(
-                "infobip",
-                instance =>
-                    instance.UseInfobip(
-                        _Config(("Sender", "SENDER"), ("ApiKey", "api-key"), ("BasePath", "https://api.infobip.test"))
-                    )
+            setup.AddNamed("infobip", instance =>
+                instance.UseInfobip(
+                    _Config(("Sender", "SENDER"), ("ApiKey", "api-key"), ("BasePath", "https://api.infobip.test"))
+                )
             );
-            setup.AddNamed(
-                "victorylink",
-                instance =>
-                    instance.UseVictoryLink(
-                        _Config(("Sender", "SENDER"), ("UserName", "user"), ("Password", "password"))
-                    )
+            setup.AddNamed("victorylink", instance =>
+                instance.UseVictoryLink(_Config(("Sender", "SENDER"), ("UserName", "user"), ("Password", "password")))
             );
-            setup.AddNamed(
-                "vodafone",
-                instance =>
-                    instance.UseVodafone(
-                        _Config(
-                            ("Sender", "SENDER"),
-                            ("AccountId", "account"),
-                            ("Password", "password"),
-                            ("SecureHash", "hash")
-                        )
+            setup.AddNamed("vodafone", instance =>
+                instance.UseVodafone(
+                    _Config(
+                        ("Sender", "SENDER"),
+                        ("AccountId", "account"),
+                        ("Password", "password"),
+                        ("SecureHash", "hash")
                     )
+                )
             );
-            setup.AddNamed(
-                "twilio",
-                instance =>
-                    instance.UseTwilio(
-                        _Config(
-                            ("Sid", "AC0000000000000000000000000000000"),
-                            ("AuthToken", "token"),
-                            ("PhoneNumber", "+15551234567")
-                        )
+            setup.AddNamed("twilio", instance =>
+                instance.UseTwilio(
+                    _Config(
+                        ("Sid", "AC0000000000000000000000000000000"),
+                        ("AuthToken", "token"),
+                        ("From", "+15551234567")
                     )
+                )
             );
             setup.AddNamed("sns", instance => instance.UseAwsSns(_Config(("SenderId", "SENDER")), awsOptions));
         });
@@ -159,31 +145,27 @@ public sealed class CrossProviderSmsMixingTests : TestBase
         services.AddHeadlessSms(setup =>
         {
             setup.UseNoop();
-            setup.AddNamed(
-                "otp",
-                instance =>
-                    instance.UseVodafone(
-                        _Config(
-                            ("SendSmsEndpoint", "https://otp.example.test/sms"),
-                            ("Sender", "OTP-SENDER"),
-                            ("AccountId", "otp-account"),
-                            ("Password", "password"),
-                            ("SecureHash", "hash")
-                        )
+            setup.AddNamed("otp", instance =>
+                instance.UseVodafone(
+                    _Config(
+                        ("SendSmsEndpoint", "https://otp.example.test/sms"),
+                        ("Sender", "OTP-SENDER"),
+                        ("AccountId", "otp-account"),
+                        ("Password", "password"),
+                        ("SecureHash", "hash")
                     )
+                )
             );
-            setup.AddNamed(
-                "marketing",
-                instance =>
-                    instance.UseVodafone(
-                        _Config(
-                            ("SendSmsEndpoint", "https://marketing.example.test/sms"),
-                            ("Sender", "MKT-SENDER"),
-                            ("AccountId", "marketing-account"),
-                            ("Password", "password"),
-                            ("SecureHash", "hash")
-                        )
+            setup.AddNamed("marketing", instance =>
+                instance.UseVodafone(
+                    _Config(
+                        ("SendSmsEndpoint", "https://marketing.example.test/sms"),
+                        ("Sender", "MKT-SENDER"),
+                        ("AccountId", "marketing-account"),
+                        ("Password", "password"),
+                        ("SecureHash", "hash")
                     )
+                )
             );
         });
         await using var provider = services.BuildServiceProvider();

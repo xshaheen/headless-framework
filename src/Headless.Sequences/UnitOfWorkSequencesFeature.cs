@@ -12,6 +12,9 @@ internal sealed class UnitOfWorkSequencesFeature(
     TimeProvider timeProvider
 ) : IUnitOfWorkSequences
 {
+    private const string _ReplayPreventedReason =
+        "A sequence increment joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (BeginAsync or RunAsync) to keep the save replayable.";
+
     private const string _Operation = "gap-free sequence";
 
     public async ValueTask<long> NextAsync(
@@ -131,7 +134,7 @@ internal sealed class UnitOfWorkSequencesFeature(
         // passed, so a refused call never makes the unit non-retryable.
         if (!resource.IsOwned)
         {
-            unitOfWork.PreventRetry();
+            unitOfWork.PreventRetry(_ReplayPreventedReason);
         }
     }
 }

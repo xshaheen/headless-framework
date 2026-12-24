@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data;
+using System.Runtime.ExceptionServices;
 using Headless.Caching;
 using Headless.Checks;
 using Headless.Threading;
@@ -22,8 +23,9 @@ public sealed class FeatureValueStore(
     ILogger<FeatureValueStore> logger
 ) : IFeatureValueStore
 {
-    private readonly IFeatureValueRecordRepository _repository =
-        (repository as IFeatureValueRepositoryForStore)?.ForStore(cache) ?? repository;
+    private readonly IFeatureValueRecordRepository _repository = (
+        repository as IFeatureValueRepositoryForStore
+    )?.ForStore(cache) ?? repository;
 
     // Concurrent misses for one provider key share one load: the first caller reads the repository and fills the
     // cache, and the others re-read the cache it filled. A waiter only ever uses what the cache holds for its own key,
@@ -129,7 +131,7 @@ public sealed class FeatureValueStore(
         }
 
         await FeatureValueCacheInvalidation
-            .SyncAsync(cache, _repository, [name], providerName, providerKey, CancellationToken.None)
+            .SyncOrRemoveThenThrowAsync(cache, _repository, [name], providerName, providerKey, logger)
             .ConfigureAwait(false);
     }
 
@@ -172,16 +174,20 @@ public sealed class FeatureValueStore(
                     .SaveAsync(changes.Inserted, changes.Updated, changes.Deleted, cancellationToken)
                     .ConfigureAwait(false);
             }
-            catch (Exception) when (attempt < _MaxSaveAttempts && !cancellationToken.IsCancellationRequested)
+            catch (Exception exception) when (attempt < _MaxSaveAttempts && !cancellationToken.IsCancellationRequested)
             {
-                // A concurrent writer that inserted or deleted one of these rows between the read and the save fails
-                // the whole batch (a unique-key violation, or an update that found no row). Only that collision is
-                // worth planning again; a failure against an unchanged scope is the caller's to see.
-                var currentRecords = await _repository
-                    .GetListAsync(names, providerName, providerKey, cancellationToken)
-                    .ConfigureAwait(false);
+                // Only a collision with another writer is worth planning again; any other failure against unchanged rows
+                // is the caller's to see. A deadlock or serialization failure can be reported before the winner commits,
+                // so unchanged rows do not rule that collision out. A unique violation is reported after the winner
+                // commits, so a real collision shows in the rows.
+                var mayPrecedeTheWinner =
+                    RelationalFaults.IsConcurrencyConflict(exception) && !RelationalFaults.IsUniqueViolation(exception);
 
-                if (currentRecords.Select(x => x.Id).ToHashSet().SetEquals(readIds))
+                if (
+                    !mayPrecedeTheWinner
+                    && !await _HasChangedAsync(exception, names, providerName, providerKey, readIds, cancellationToken)
+                        .ConfigureAwait(false)
+                )
                 {
                     throw;
                 }
@@ -190,10 +196,39 @@ public sealed class FeatureValueStore(
             }
 
             await FeatureValueCacheInvalidation
-                .SyncAsync(cache, _repository, names, providerName, providerKey, CancellationToken.None)
+                .SyncOrRemoveThenThrowAsync(cache, _repository, names, providerName, providerKey, logger)
                 .ConfigureAwait(false);
 
             return;
+        }
+    }
+
+    /// <summary>
+    /// Reports whether another writer inserted or deleted rows since <paramref name="readIds" /> were read. A failed read
+    /// surfaces <paramref name="writeFailure" />, which is the failure the caller can act on, unless the
+    /// caller cancelled.
+    /// </summary>
+    private async Task<bool> _HasChangedAsync(
+        Exception writeFailure,
+        HashSet<string> names,
+        string providerName,
+        string? providerKey,
+        HashSet<Guid> readIds,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            var current = await _repository
+                .GetListAsync(names, providerName, providerKey, cancellationToken)
+                .ConfigureAwait(false);
+
+            return !current.Select(x => x.Id).ToHashSet().SetEquals(readIds);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            ExceptionDispatchInfo.Capture(writeFailure).Throw();
+            throw;
         }
     }
 
@@ -278,26 +313,57 @@ public sealed class FeatureValueStore(
 
         foreach (var scope in scopes)
         {
-            try
+            if (scope == requestedScope)
             {
                 await FeatureValueCacheInvalidation
-                    .SyncAsync(
+                    .SyncOrRemoveThenThrowAsync(
                         cache,
                         _repository,
                         [name],
                         scope.ProviderName,
                         scope.ProviderKey,
-                        CancellationToken.None
+                        logger
                     )
                     .ConfigureAwait(false);
+
+                continue;
             }
-#pragma warning disable CA1031 // A fault in one additional scope must leave the other scopes a chance to refresh.
-            catch (Exception exception) when (scope != requestedScope)
-#pragma warning restore CA1031
-            {
-                logger.LogFailedToInvalidateFeatureCache(exception, 1);
-            }
+
+            // A fault in one additional scope must leave the other scopes a chance to refresh, so it is logged, not
+            // thrown, and its entry goes rather than serve the deleted value.
+            await FeatureValueCacheInvalidation
+                .SyncOrRemoveAsync(cache, _repository, [name], scope.ProviderName, scope.ProviderKey, logger)
+                .ConfigureAwait(false);
         }
+    }
+
+    /// <inheritdoc/>
+    public async Task<IReadOnlyList<string>> DeleteAsync(
+        string providerName,
+        string? providerKey,
+        CancellationToken cancellationToken = default
+    )
+    {
+        _EnsureKey(providerName, providerKey);
+
+        var records = await _repository
+            .GetListAsync(providerName, providerKey, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (records.Count == 0)
+        {
+            return [];
+        }
+
+        await _repository.DeleteAsync(records, cancellationToken).ConfigureAwait(false);
+
+        var removedNames = records.ConvertAll(x => x.Name);
+
+        await FeatureValueCacheInvalidation
+            .SyncOrRemoveThenThrowAsync(cache, _repository, removedNames, providerName, providerKey, logger)
+            .ConfigureAwait(false);
+
+        return removedNames;
     }
 
     /// <inheritdoc/>
@@ -372,18 +438,10 @@ public sealed class FeatureValueStore(
             )
             .ConfigureAwait(false);
 
-        try
-        {
-            await FeatureValueCacheInvalidation
-                .SyncAsync(cache, _repository, names, providerName, providerKey, CancellationToken.None)
-                .ConfigureAwait(false);
-        }
-#pragma warning disable CA1031 // The write committed; cache maintenance must not report a rejected save.
-        catch (Exception exception)
-#pragma warning restore CA1031
-        {
-            logger.LogFailedToInvalidateFeatureCache(exception, names.Count);
-        }
+        // The write committed, so cache maintenance must not report a rejected save.
+        await FeatureValueCacheInvalidation
+            .SyncOrRemoveAsync(cache, _repository, names, providerName, providerKey, logger)
+            .ConfigureAwait(false);
 
         return committedVersion;
 
@@ -415,6 +473,36 @@ public sealed class FeatureValueStore(
             .ConfigureAwait(false);
 
         return records is [var record, ..] ? record.Value : null;
+    }
+
+    /// <inheritdoc/>
+    public async Task<List<FeatureValue>> GetAllEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        HashSet<string> names,
+        string providerName,
+        string? providerKey,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        Argument.IsNotNullOrEmpty(names);
+        _EnsureKey(providerName, providerKey);
+        _EnsureNames(names);
+
+        // Not through the cache: the unit may already have written these values, and the cache only learns of them
+        // after the commit.
+        var records = await _repository
+            .GetListEnlistedAsync(unitOfWork, names, providerName, providerKey, cancellationToken)
+            .ConfigureAwait(false);
+
+        var valueByName = new Dictionary<string, string>(records.Count, StringComparer.Ordinal);
+
+        foreach (var record in records)
+        {
+            valueByName.TryAdd(record.Name, record.Value);
+        }
+
+        return [.. names.Select(name => new FeatureValue(name, valueByName.GetValueOrDefault(name)))];
     }
 
     /// <inheritdoc/>
@@ -592,20 +680,67 @@ public sealed class FeatureValueStore(
         CancellationToken cancellationToken = default
     )
     {
-        var definitions = await _GetDbFeatureDefinitionsAsync(names, cancellationToken).ConfigureAwait(false);
-        var dbValuesMap = await _GetProviderValuesMapAsync(names, providerName, providerKey, cancellationToken)
+        using var loadLock = await _LoadLock
+            .LockAsync($"{providerName}\n{providerKey}", cancellationToken)
             .ConfigureAwait(false);
 
-        var cacheItems = new Dictionary<string, FeatureValueCacheItem>(StringComparer.Ordinal);
+        var keyToName = new Dictionary<string, string>(names.Count, StringComparer.Ordinal);
+        var cacheKeys = new List<string>(names.Count);
+
+        foreach (var name in names)
+        {
+            var cacheKey = FeatureValueCacheItem.CalculateCacheKey(name, providerName, providerKey);
+            cacheKeys.Add(cacheKey);
+            keyToName[cacheKey] = name;
+        }
+
+        var recheckedMap = await cache
+            .GetAllAsync<FeatureValueCacheItem>(cacheKeys, cancellationToken)
+            .ConfigureAwait(false);
+        var cacheItems = new Dictionary<string, FeatureValueCacheItem>(names.Count, StringComparer.Ordinal);
+        var stillMissedNames = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var cacheKey in cacheKeys)
+        {
+            if (recheckedMap.TryGetValue(cacheKey, out var cached) && cached.HasValue)
+            {
+                cacheItems[cacheKey] = cached.Value ?? new FeatureValueCacheItem(value: null);
+
+                continue;
+            }
+
+            _ = stillMissedNames.Add(keyToName[cacheKey]);
+        }
+
+        if (stillMissedNames.Count == 0)
+        {
+            return cacheItems;
+        }
+
+        var definitions = await _GetDbFeatureDefinitionsAsync(stillMissedNames, cancellationToken)
+            .ConfigureAwait(false);
+        var dbValuesMap = await _GetProviderValuesMapAsync(
+                stillMissedNames,
+                providerName,
+                providerKey,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        var itemsToFill = new Dictionary<string, FeatureValueCacheItem>(StringComparer.Ordinal);
 
         foreach (var definition in definitions)
         {
             var cacheKey = FeatureValueCacheItem.CalculateCacheKey(definition.Name, providerName, providerKey);
             var featureValue = dbValuesMap.GetOrDefault(definition.Name);
-            cacheItems[cacheKey] = new FeatureValueCacheItem(featureValue);
+            var item = new FeatureValueCacheItem(featureValue);
+            itemsToFill[cacheKey] = item;
+            cacheItems[cacheKey] = item;
         }
 
-        await FeatureValueCacheInvalidation.FillAbsentAsync(cache, cacheItems, cancellationToken).ConfigureAwait(false);
+        await FeatureValueCacheInvalidation
+            .FillAbsentAsync(cache, itemsToFill, cancellationToken)
+            .ConfigureAwait(false);
 
         return cacheItems;
     }
@@ -718,7 +853,7 @@ public sealed class FeatureValueStore(
 /// The default implementation caches values per provider/key in a distributed cache. On the first
 /// read for a given provider scope all values are fetched from the database and cached together,
 /// so subsequent reads for the same scope are served from cache. Mutations (<see cref="SetAsync"/>,
-/// <see cref="DeleteAsync"/>) update both the database and the cache immediately.
+/// <see cref="DeleteAsync(string, string, string?, CancellationToken)"/>) update both the database and the cache immediately.
 /// <para>
 /// Every member throws <see cref="ArgumentException"/> before touching storage when a feature name, provider name, or
 /// provider key is text some provider would not keep unchanged: surrounding white space (SQL Server ignores trailing spaces when
@@ -727,8 +862,8 @@ public sealed class FeatureValueStore(
 /// distinct keys). See <c>Argument.IsPortableKey</c>.
 /// </para>
 /// <para>
-/// New members arrive as default interface members. The enlisted members (<c>*EnlistedAsync</c>) default to throwing
-/// <see cref="NotSupportedException" />.
+/// Core store members are required on every implementation; optional versioned and enlisted (<c>*EnlistedAsync</c>)
+/// members default to throwing <see cref="NotSupportedException" />.
 /// </para>
 /// </remarks>
 public interface IFeatureValueStore
@@ -811,6 +946,20 @@ public interface IFeatureValueStore
     );
 
     /// <summary>
+    /// Deletes every value stored under <paramref name="providerName"/> and <paramref name="providerKey"/> in one
+    /// repository delete and refreshes their cache entries in one batch.
+    /// </summary>
+    /// <param name="providerName">The provider name.</param>
+    /// <param name="providerKey">An optional key that qualifies the provider scope.</param>
+    /// <param name="cancellationToken">Token to cancel the operation.</param>
+    /// <returns>The names whose values were deleted; empty when the scope stored none.</returns>
+    Task<IReadOnlyList<string>> DeleteAsync(
+        string providerName,
+        string? providerKey,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
     /// Reads the stored values of <paramref name="names"/> in one scope straight from the repository, with the group's
     /// version.
     /// </summary>
@@ -876,6 +1025,29 @@ public interface IFeatureValueStore
     Task<string?> GetOrDefaultEnlistedAsync(
         IUnitOfWork unitOfWork,
         string name,
+        string providerName,
+        string? providerKey,
+        CancellationToken cancellationToken
+    )
+    {
+        throw _NotEnlistable();
+    }
+
+    /// <summary>
+    /// Reads the stored values of <paramref name="names"/> inside <paramref name="unitOfWork" />'s transaction,
+    /// bypassing the cache, so values the unit already wrote are seen.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction runs the read.</param>
+    /// <param name="names">The feature names to retrieve.</param>
+    /// <param name="providerName">The provider name.</param>
+    /// <param name="providerKey">An optional key that qualifies the provider scope.</param>
+    /// <param name="cancellationToken">The abort token.</param>
+    /// <returns>A list of <see cref="FeatureValue"/> entries; a <see langword="null"/> <c>Value</c> means no stored entry.</returns>
+    /// <exception cref="ArgumentException"><paramref name="names"/> is empty.</exception>
+    /// <exception cref="NotSupportedException">This store or its repository cannot run inside a unit of work.</exception>
+    Task<List<FeatureValue>> GetAllEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        HashSet<string> names,
         string providerName,
         string? providerKey,
         CancellationToken cancellationToken

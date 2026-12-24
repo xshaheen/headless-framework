@@ -114,10 +114,7 @@ public sealed class CronOccupiedInstantMatrixTests : TestBase
     {
         foreach (var testCase in _Matrix)
         {
-            var provider = _Create();
-            var definition = _Definition();
-            await provider.InsertCronJobsAsync([definition], AbortToken);
-            var seededId = await _SeedOccurrenceAsync(provider, definition, testCase, _Projection);
+            var (provider, definition, seededId) = await _SetupCaseAsync(testCase);
 
             var result = await provider.MaterializeCronScheduleOccurrenceAsync(
                 _Materialization(definition),
@@ -135,24 +132,15 @@ public sealed class CronOccupiedInstantMatrixTests : TestBase
                 .Be(expectedOutcome, "case '{0}' must resolve materialization by the accounting matrix", testCase.Name);
             (await provider.GetAllCronJobOccurrencesAsync(null, AbortToken))
                 .Should()
-                .HaveCount(
-                    testCase.AccountsForInstant ? 1 : 2,
-                    "case '{0}' must {1} a second occurrence at the instant",
-                    testCase.Name,
-                    testCase.AccountsForInstant ? "not create" : "create"
-                );
+                .HaveCount(testCase.AccountsForInstant ? 1 : 2, "case '{0}'", testCase.Name);
 
             if (testCase.AccountsForInstant)
             {
-                result
-                    .OccurrenceId.Should()
-                    .Be(seededId, "case '{0}' must report the row that accounts for the instant", testCase.Name);
+                result.OccurrenceId.Should().Be(seededId, "case '{0}' must report the accounting row", testCase.Name);
             }
             else
             {
-                result
-                    .OccurrenceId.Should()
-                    .NotBe(seededId, "case '{0}' owes a NEW occurrence, not the retired one", testCase.Name);
+                result.OccurrenceId.Should().NotBe(seededId, "case '{0}' owes a NEW occurrence", testCase.Name);
             }
         }
     }
@@ -162,35 +150,12 @@ public sealed class CronOccupiedInstantMatrixTests : TestBase
     {
         foreach (var testCase in _Matrix)
         {
-            var provider = _Create();
-            var definition = _Definition();
-            await provider.InsertCronJobsAsync([definition], AbortToken);
-            var seededId = await _SeedOccurrenceAsync(provider, definition, testCase, _Projection);
+            var (provider, definition, seededId) = await _SetupCaseAsync(testCase);
             var coalescedId = Guid.NewGuid();
 
-            var result = await provider.ApplyCronRecoveryAsync(
-                new CronRecoveryRequest
-                {
-                    CronJobId = definition.Id,
-                    ObservedReconciledThroughUtc = definition.ReconciledThroughUtc,
-                    ObservedNextDueUtc = definition.NextDueUtc,
-                    ExpectedScheduleRevision = definition.ScheduleRevision,
-                    RecoveredThroughUtc = _Projection,
-                    EvaluationFingerprint = "fingerprint-current",
-                    NextDueUtc = _Projection.AddMinutes(1),
-                    BoundedProgressThroughUtc = _Projection,
-                    NextDueAfterBoundedProgressUtc = _Projection.AddMinutes(1),
-                    EvaluationSaturated = false,
-                    Policy = MissedRunPolicy.Coalesce,
-                    EarliestMissedUtc = _Projection,
-                    MissedInstantsUtc = [_Projection],
-                    CoalescedOccurrenceId = coalescedId,
-                    OperationTimeUtc = _Now,
-                },
-                AbortToken
-            );
+            var result = await provider.ApplyCronRecoveryAsync(_Recovery(definition, coalescedId), AbortToken);
 
-            result.Should().NotBeNull("case '{0}' holds the observed fence, so recovery must apply", testCase.Name);
+            result.Should().NotBeNull("case '{0}' holds the observed fence", testCase.Name);
             var stored = await provider.GetAllCronJobOccurrencesAsync(null, AbortToken);
 
             switch (testCase.Recovery)
@@ -201,22 +166,12 @@ public sealed class CronOccupiedInstantMatrixTests : TestBase
                     break;
                 case RecoveryEffect.Repurposed:
                     result!.CoalescedRun.Should().NotBeNull("case '{0}' is still claimable", testCase.Name);
-                    result
-                        .CoalescedRun!.Id.Should()
-                        .Be(seededId, "case '{0}' repurposes IN PLACE rather than duplicating", testCase.Name);
+                    result.CoalescedRun!.Id.Should().Be(seededId, "case '{0}' repurposes IN PLACE", testCase.Name);
                     stored.Should().ContainSingle();
                     break;
                 case RecoveryEffect.Created:
-                    result!
-                        .CoalescedRun.Should()
-                        .NotBeNull("case '{0}' leaves the instant unaccounted for", testCase.Name);
-                    result
-                        .CoalescedRun!.Id.Should()
-                        .Be(
-                            coalescedId,
-                            "case '{0}' owes a NEW run rather than resurrecting the retired row",
-                            testCase.Name
-                        );
+                    result!.CoalescedRun.Should().NotBeNull("case '{0}' leaves the instant unaccounted", testCase.Name);
+                    result.CoalescedRun!.Id.Should().Be(coalescedId, "case '{0}' owes a NEW run", testCase.Name);
                     stored.Should().HaveCount(2, "case '{0}' adds the owed run beside the retired row", testCase.Name);
                     break;
                 default:
@@ -230,13 +185,7 @@ public sealed class CronOccupiedInstantMatrixTests : TestBase
     {
         foreach (var testCase in _Matrix)
         {
-            var provider = _Create();
-            var definition = _Definition();
-            await provider.InsertCronJobsAsync([definition], AbortToken);
-            var seededId = await _SeedOccurrenceAsync(provider, definition, testCase, _Projection);
-
-            // NextCronOccurrence is null — the earliest-available read skips terminal rows, so dispatch takes the
-            // insert path, which is the state the scheduler reaches after a cron-expression change.
+            var (provider, definition, seededId) = await _SetupCaseAsync(testCase);
             var context = new JobManagerDispatchContext(definition.Id)
             {
                 FunctionName = definition.Function,
@@ -252,23 +201,12 @@ public sealed class CronOccupiedInstantMatrixTests : TestBase
 
             if (testCase.AccountsForInstant)
             {
-                claimed
-                    .Should()
-                    .BeEmpty(
-                        "case '{0}' accounts for the instant — firing again would double-run the tick",
-                        testCase.Name
-                    );
+                claimed.Should().BeEmpty("case '{0}' accounts for the instant", testCase.Name);
                 (await provider.GetAllCronJobOccurrencesAsync(null, AbortToken)).Should().ContainSingle();
             }
             else
             {
-                claimed
-                    .Should()
-                    .ContainSingle(
-                        "case '{0}' still owes its fire — the seeding migration retired the row without creating a "
-                            + "replacement",
-                        testCase.Name
-                    );
+                claimed.Should().ContainSingle("case '{0}' still owes its fire", testCase.Name);
                 claimed[0].Id.Should().NotBe(seededId);
                 (await provider.GetAllCronJobOccurrencesAsync(null, AbortToken)).Should().HaveCount(2);
             }
@@ -315,40 +253,12 @@ public sealed class CronOccupiedInstantMatrixTests : TestBase
     {
         var provider = _Create();
 
-        // Producer 1 — startup seeding migration. It retires the old-expression row and creates NOTHING to take its
-        // place, so the fire is still owed.
-        await provider.MigrateDefinedCronJobsAsync(
-            JobsSeedId.DefaultOwner,
-            [
-                CronSeedDefinition.ForCronFunction(
-                    JobsSeedId.DefaultOwner,
-                    "seeded-cron",
-                    "0 * * * * *",
-                    MissedRunPolicy.Coalesce,
-                    60,
-                    CronOverlapPolicy.Allow
-                ),
-            ],
-            AbortToken
-        );
+        // Producer 1 — startup seeding migration retires the old-expression row without a replacement.
+        await _MigrateSeedAsync(provider, "0 * * * * *");
         var seededDefinition = (await provider.GetCronJobsAsync(null, AbortToken)).Should().ContainSingle().Subject;
         var migratedOccurrence = _Occurrence(seededDefinition, JobStatus.Idle, _Projection, _Now.AddMinutes(-2));
         await provider.InsertCronJobOccurrencesAsync([migratedOccurrence], AbortToken);
-
-        await provider.MigrateDefinedCronJobsAsync(
-            JobsSeedId.DefaultOwner,
-            [
-                CronSeedDefinition.ForCronFunction(
-                    JobsSeedId.DefaultOwner,
-                    "seeded-cron",
-                    "*/5 * * * * *",
-                    MissedRunPolicy.Coalesce,
-                    60,
-                    CronOverlapPolicy.Allow
-                ),
-            ],
-            AbortToken
-        );
+        await _MigrateSeedAsync(provider, "*/5 * * * * *");
 
         var retiredBySeeding = (
             await provider.GetAllCronJobOccurrencesAsync(x => x.Id == migratedOccurrence.Id, AbortToken)
@@ -358,15 +268,9 @@ public sealed class CronOccupiedInstantMatrixTests : TestBase
             .Subject;
         retiredBySeeding.Status.Should().Be(JobStatus.Skipped);
         retiredBySeeding.SkippedReason.Should().Be("Cron definition updated");
-        retiredBySeeding
-            .Disposition.Should()
-            .Be(
-                CronOccurrenceDisposition.ReplacementOwed,
-                "the seeding migration leaves no replacement behind, so the instant is still owed a fire"
-            );
+        retiredBySeeding.Disposition.Should().Be(CronOccurrenceDisposition.ReplacementOwed);
 
-        // Producer 2 — a runtime schedule edit through ICronJobManager. It writes the SAME SkippedReason and then
-        // installs its own replacement occurrence, so re-firing the retired instant would double-run the edit.
+        // Producer 2 — runtime schedule edit writes the same SkippedReason and installs its own replacement.
         var editProvider = _Create();
         var edited = _Definition();
         await editProvider.InsertCronJobsAsync([edited], AbortToken);
@@ -389,9 +293,7 @@ public sealed class CronOccupiedInstantMatrixTests : TestBase
             }
         );
 
-        (await editProvider.UpdateCronJobsAtomicallyAsync([update], _Now, AbortToken))
-            .Should()
-            .NotBeNull("the edit holds the observed revision fence");
+        (await editProvider.UpdateCronJobsAtomicallyAsync([update], _Now, AbortToken)).Should().NotBeNull();
 
         var retiredByEdit = (
             await editProvider.GetAllCronJobOccurrencesAsync(x => x.Id == editedOccurrence.Id, AbortToken)
@@ -400,37 +302,68 @@ public sealed class CronOccupiedInstantMatrixTests : TestBase
             .ContainSingle()
             .Subject;
         retiredByEdit.Status.Should().Be(JobStatus.Skipped);
-        retiredByEdit
-            .SkippedReason.Should()
-            .Be(
-                retiredBySeeding.SkippedReason,
-                "the two producers are indistinguishable by display text — only the disposition separates them"
-            );
-        retiredByEdit
-            .Disposition.Should()
-            .Be(
-                CronOccurrenceDisposition.Superseded,
-                "this path created the replacement itself, so re-firing the old instant would double-run the edit"
-            );
+        retiredByEdit.SkippedReason.Should().Be(retiredBySeeding.SkippedReason);
+        retiredByEdit.Disposition.Should().Be(CronOccurrenceDisposition.Superseded);
         (await editProvider.GetAllCronJobOccurrencesAsync(x => x.Id == replacementId, AbortToken))
             .Should()
-            .ContainSingle("the runtime edit installs its own replacement, which is why it owes nothing further");
+            .ContainSingle();
     }
 
-    private static async Task<Guid> _SeedOccurrenceAsync(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
-        FakeCronJob definition,
-        MatrixCase testCase,
-        DateTime executionTime
-    )
+    private static async Task<(
+        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider,
+        FakeCronJob Definition,
+        Guid SeededId
+    )> _SetupCaseAsync(MatrixCase testCase)
     {
-        var occurrence = _Occurrence(definition, testCase.Status, executionTime, _Now.AddMinutes(-2));
+        var provider = _Create();
+        var definition = _Definition();
+        await provider.InsertCronJobsAsync([definition], AbortToken);
+        var occurrence = _Occurrence(definition, testCase.Status, _Projection, _Now.AddMinutes(-2));
         occurrence.SkippedReason = testCase.SkippedReason;
         occurrence.Disposition = testCase.Disposition;
         await provider.InsertCronJobOccurrencesAsync([occurrence], AbortToken);
 
-        return occurrence.Id;
+        return (provider, definition, occurrence.Id);
     }
+
+    private static Task _MigrateSeedAsync(
+        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
+        string expression
+    ) =>
+        provider.MigrateDefinedCronJobsAsync(
+            JobsSeedId.DefaultOwner,
+            [
+                CronSeedDefinition.ForCronFunction(
+                    JobsSeedId.DefaultOwner,
+                    "seeded-cron",
+                    expression,
+                    MissedRunPolicy.Coalesce,
+                    60,
+                    CronOverlapPolicy.Allow
+                ),
+            ],
+            AbortToken
+        );
+
+    private static CronRecoveryRequest _Recovery(FakeCronJob definition, Guid coalescedId) =>
+        new()
+        {
+            CronJobId = definition.Id,
+            ObservedReconciledThroughUtc = definition.ReconciledThroughUtc,
+            ObservedNextDueUtc = definition.NextDueUtc,
+            ExpectedScheduleRevision = definition.ScheduleRevision,
+            RecoveredThroughUtc = _Projection,
+            EvaluationFingerprint = "fingerprint-current",
+            NextDueUtc = _Projection.AddMinutes(1),
+            BoundedProgressThroughUtc = _Projection,
+            NextDueAfterBoundedProgressUtc = _Projection.AddMinutes(1),
+            EvaluationSaturated = false,
+            Policy = MissedRunPolicy.Coalesce,
+            EarliestMissedUtc = _Projection,
+            MissedInstantsUtc = [_Projection],
+            CoalescedOccurrenceId = coalescedId,
+            OperationTimeUtc = _Now,
+        };
 
     private static CronJobOccurrenceEntity<FakeCronJob> _Occurrence(
         FakeCronJob definition,

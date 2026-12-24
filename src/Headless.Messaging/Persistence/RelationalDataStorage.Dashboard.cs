@@ -204,14 +204,11 @@ internal sealed partial class RelationalDataStorage
             _ => throw new ArgumentOutOfRangeException(nameof(scope), scope.Kind, "Unknown Operation kind."),
         };
 
-        return (
-            where,
-            command =>
-            {
-                bind(command);
-                _dialect.AddParameter(command, "HighWaterMark", SqlColumnType.Timestamp, scope.HighWaterMark);
-            }
-        );
+        return (where, command =>
+        {
+            bind(command);
+            _dialect.AddParameter(command, "HighWaterMark", SqlColumnType.Timestamp, scope.HighWaterMark);
+        });
     }
 
     public async ValueTask<MessagingOperationReceiptPage> QueryReceiptsAsync(

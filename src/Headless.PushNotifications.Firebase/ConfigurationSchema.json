@@ -1,0 +1,88 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Headless.PushNotifications.Firebase.FirebaseOptions": {
+      "type": "object",
+      "description": "Firebase configuration options.",
+      "properties": {
+        "Json": {
+          "type": "string",
+          "description": "Firebase service account JSON credentials."
+        },
+        "Retry": {
+          "type": "object",
+          "description": "Retry policy configuration for FCM API calls.",
+          "properties": {
+            "MaxAttempts": {
+              "type": "integer",
+              "description": "Maximum retries after the first attempt. Set to 0 to disable in-process retry.",
+              "default": 2
+            },
+            "MaxDelay": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Maximum delay before any retry. Longer backoff delays are capped at this value, and a failure whose Retry-After exceeds it is not retried.",
+              "default": "00:05:00"
+            }
+          },
+          "additionalProperties": false
+        },
+        "TreatSenderIdMismatchAsUnregistered": {
+          "type": "boolean",
+          "description": "Whether FCM's SENDER_ID_MISMATCH error is reported as PushNotificationResponseStatus.Unregistered, which tells the caller to delete the token.",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "PushNotifications": {
+          "type": "object",
+          "properties": {
+            "Firebase": {
+              "type": "object",
+              "description": "Firebase configuration options.",
+              "properties": {
+                "Json": {
+                  "type": "string",
+                  "description": "Firebase service account JSON credentials."
+                },
+                "Retry": {
+                  "type": "object",
+                  "description": "Retry policy configuration for FCM API calls.",
+                  "properties": {
+                    "MaxAttempts": {
+                      "type": "integer",
+                      "description": "Maximum retries after the first attempt. Set to 0 to disable in-process retry.",
+                      "default": 2
+                    },
+                    "MaxDelay": {
+                      "type": "string",
+                      "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "description": "Maximum delay before any retry. Longer backoff delays are capped at this value, and a failure whose Retry-After exceeds it is not retried.",
+                      "default": "00:05:00"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "TreatSenderIdMismatchAsUnregistered": {
+                  "type": "boolean",
+                  "description": "Whether FCM's SENDER_ID_MISMATCH error is reported as PushNotificationResponseStatus.Unregistered, which tells the caller to delete the token.",
+                  "default": false
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/Headless.PushNotifications.Firebase.FirebaseOptions"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -74,6 +74,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         await base.DisposeAsyncCore();
     }
 
+    [Fact]
     public virtual async Task should_answer_not_found_to_another_owner_and_leave_the_upload_untouched()
     {
         // given - alice's upload with its first 100 bytes stored
@@ -92,6 +93,55 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         _OffsetOf(own).Should().Be(100);
     }
 
+    [Fact]
+    public virtual async Task should_recheck_a_finished_upload_when_another_consumer_won_before_lock_acquisition()
+    {
+        await _StartHostAsync(scopeByTenant: true, finishedUploadRetention: TimeSpan.FromDays(1));
+        var location = await _CreateUploadAsync(_AliceAtAcme, 3);
+        await _WriteAsync(_AliceAtAcme, location, [1, 2, 3], offset: 0);
+        var uri = _ClaimUri(location);
+        _locks.BeforeNextLock = async () =>
+        {
+            using var winner = await _SendAsync(_AliceAtAcme, HttpMethod.Post, uri);
+            winner.StatusCode.Should().Be(HttpStatusCode.OK);
+        };
+
+        using var late = await _SendAsync(_AliceAtAcme, HttpMethod.Post, uri);
+
+        late.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await _backend.ListStoredNamesAsync(AbortToken)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public virtual async Task should_consume_only_the_callers_finished_upload_and_restore_retention_on_failure_or_keep()
+    {
+        await _StartHostAsync(scopeByTenant: true, finishedUploadRetention: TimeSpan.FromDays(1));
+        var content = Faker.Random.Bytes(80 * 1024);
+        var location = await _CreateUploadAsync(_AliceAtAcme, content.Length);
+        var uri = _ClaimUri(location);
+        using var unfinished = await _SendAsync(_AliceAtAcme, HttpMethod.Post, uri);
+        unfinished.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        await _WriteAsync(_AliceAtAcme, location, content, offset: 0);
+
+        using var foreign = await _SendAsync(new Caller("bob", "acme"), HttpMethod.Post, uri);
+        using var otherTenant = await _SendAsync(_AliceAtGlobex, HttpMethod.Post, uri);
+        foreign.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        otherTenant.StatusCode.Should().Be(HttpStatusCode.NotFound);
+
+        using var failed = await _SendAsync(_AliceAtAcme, HttpMethod.Post, uri + "?fail");
+        failed.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        using var kept = await _SendAsync(_AliceAtAcme, HttpMethod.Post, uri + "?keep");
+        kept.StatusCode.Should().Be(HttpStatusCode.Accepted);
+        // The next call is given the deadline the kept upload carries, and answers with the content.
+        using var own = await _SendAsync(_AliceAtAcme, HttpMethod.Post, uri);
+        own.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await own.Content.ReadAsByteArrayAsync(AbortToken)).Should().Equal(content);
+        (await _backend.ListStoredNamesAsync(AbortToken)).Should().BeEmpty();
+        using var replay = await _SendAsync(_AliceAtAcme, HttpMethod.Post, uri);
+        replay.StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
     public virtual async Task should_give_the_application_the_creators_finished_upload_and_nothing_to_another_owner()
     {
         // given - alice's finished upload
@@ -110,6 +160,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         foreign.StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
 
+    [Fact]
     public virtual async Task should_give_a_request_with_no_tenant_nothing_when_uploads_are_scoped_by_tenant()
     {
         // given - a finished upload of the acme tenant
@@ -126,6 +177,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         claim.StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
 
+    [Fact]
     public virtual async Task should_refuse_a_clients_delete_of_a_finished_upload_and_leave_nothing_once_the_application_deletes_it()
     {
         // given - a finished upload of the acme tenant
@@ -153,6 +205,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         head.StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
 
+    [Fact]
     public virtual async Task should_refuse_a_clients_delete_of_an_upload_that_finished_after_the_request_first_read_it()
     {
         // given - an upload that lacks its last 200 bytes
@@ -174,6 +227,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         (await claim.Content.ReadAsByteArrayAsync(AbortToken)).Should().Equal(content);
     }
 
+    [Fact]
     public virtual async Task should_keep_an_upload_that_finished_while_a_refused_write_to_it_was_waiting()
     {
         // given - an endpoint that accepts only PNG images, and an upload on it that holds no bytes yet
@@ -198,6 +252,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         _OffsetOf(head).Should().Be(png.Length);
     }
 
+    [Fact]
     public virtual async Task should_keep_the_bytes_another_write_stored_while_a_refused_write_to_it_was_waiting()
     {
         // given - an endpoint that accepts only PNG images, and an upload on it that holds no bytes yet
@@ -222,6 +277,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         _OffsetOf(head).Should().Be(5000);
     }
 
+    [Fact]
     public virtual async Task should_find_an_upload_that_finished_after_the_same_request_first_looked_it_up()
     {
         // given - an upload that lacks its last 200 bytes
@@ -241,6 +297,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         (await response.Content.ReadAsStringAsync(AbortToken)).Should().Be("first=null;second=300");
     }
 
+    [Fact]
     public virtual async Task should_keep_each_tenants_uploads_from_the_other_when_uploads_are_scoped_by_tenant()
     {
         // given - the same user starts an upload in each of two tenants, so only the tenant tells the two apart
@@ -285,6 +342,104 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
             .And.OnlyContain(static name => name.Contains("/.tenants/globex/"));
     }
 
+    [Fact]
+    public virtual async Task should_read_and_delete_a_tenants_finished_upload_after_its_tenant_scope_ended()
+    {
+        // given - a finished upload of the acme tenant, found by trusted code inside that tenant
+        await _StartHostAsync(scopeByTenant: true);
+        var content = Faker.Random.Bytes(300);
+        var location = await _CreateUploadAsync(_AliceAtAcme, content.Length);
+        await _WriteAsync(_AliceAtAcme, location, content, offset: 0);
+        var services = _app!.Services;
+        var tenant = services.GetRequiredService<ICurrentTenant>();
+        TusUpload? upload;
+
+        using (tenant.Change("acme"))
+        {
+            upload = await services
+                .GetRequiredService<ITusUploads>()
+                .FindUncheckedAsync(_FileIdOf(location), AbortToken);
+        }
+
+        upload.Should().NotBeNull();
+
+        // when - the upload is read with no ambient tenant
+        await using var read = new MemoryStream();
+
+        await using (var stream = await upload.OpenContentAsync(AbortToken))
+        {
+            await stream.CopyToAsync(read, AbortToken);
+        }
+
+        // then - it is read from its own tenant
+        read.ToArray().Should().Equal(content);
+
+        // when - it is deleted inside another tenant
+        using (tenant.Change("globex"))
+        {
+            await upload.DeleteAsync(AbortToken);
+        }
+
+        // then - the store holds nothing of it
+        (await _backend.ListStoredNamesAsync(AbortToken)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public virtual async Task should_remove_a_tenants_finished_upload_after_its_deadline_unless_the_application_kept_it()
+    {
+        // given - an endpoint that gives a finished upload a deadline, and two finished uploads of the acme tenant
+        await _StartHostAsync(scopeByTenant: true, finishedUploadRetention: TimeSpan.FromDays(1));
+        var content = Faker.Random.Bytes(300);
+        var keptLocation = await _CreateUploadAsync(_AliceAtAcme, content.Length);
+        await _WriteAsync(_AliceAtAcme, keptLocation, content, offset: 0);
+        var removedLocation = await _CreateUploadAsync(_AliceAtAcme, content.Length);
+        await _WriteAsync(_AliceAtAcme, removedLocation, content, offset: 0);
+        var services = _app!.Services;
+        var uploads = services.GetRequiredService<ITusUploads>();
+        var tenant = services.GetRequiredService<ICurrentTenant>();
+        var store = (ITusUploadLifecycleStore)services.GetRequiredService<ITusStore>();
+
+        using (tenant.Change("acme"))
+        {
+            // then - the store recorded a deadline on each as it finished
+            var kept = await uploads.FindUncheckedAsync(_FileIdOf(keptLocation), AbortToken);
+            var removed = await uploads.FindUncheckedAsync(_FileIdOf(removedLocation), AbortToken);
+            kept!.ExpiresAt.Should().NotBeNull();
+            removed!.ExpiresAt.Should().NotBeNull();
+
+            // when - the application keeps one, and the other's deadline passes
+            await kept.KeepAsync(AbortToken);
+            (await uploads.FindUncheckedAsync(kept.FileId, AbortToken))!.ExpiresAt.Should().BeNull();
+            var past = new DateTimeOffset(2001, 1, 1, 0, 0, 0, TimeSpan.Zero);
+            (await store.SetRetentionDeadlineAsync(removed.FileId, past, AbortToken)).Should().BeTrue();
+        }
+
+        // and a cleanup pass runs, in no tenant
+        var offered = new List<TusExpiredUpload>();
+        _ = await store.RemoveExpiredUploadsAsync(
+            (upload, _) =>
+            {
+                offered.Add(upload);
+
+                return ValueTask.CompletedTask;
+            },
+            AbortToken
+        );
+
+        // then - the pass handed over the upload whose deadline passed, and the store holds nothing of it
+        var expired = offered.Should().ContainSingle().Which;
+        expired.FileId.Should().Be(_FileIdOf(removedLocation));
+        expired.IsFinished.Should().BeTrue();
+        var names = await _backend.ListStoredNamesAsync(AbortToken);
+        _NamesOf(names, removedLocation).Should().BeEmpty();
+
+        // and the one the application kept is whole
+        using var claim = await _ClaimAsync(_AliceAtAcme, keptLocation);
+        claim.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await claim.Content.ReadAsByteArrayAsync(AbortToken)).Should().Equal(content);
+    }
+
+    [Fact]
     public virtual async Task should_return_the_clients_metadata_unchanged_and_without_the_servers_entries()
     {
         // given - a non-ASCII value, a key without a value, and a mixed-case key, from a caller who has a tenant,
@@ -305,6 +460,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         stored.Should().Contain("headless-");
     }
 
+    [Fact]
     public virtual async Task should_keep_metadata_that_fills_the_stores_limit_until_the_upload_finishes()
     {
         // given - what the endpoint adds to this caller's metadata, measured on a first upload
@@ -341,7 +497,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
     /// endpoint, an endpoint of the application's own that asks for a finished upload, and, when
     /// <paramref name="scopeByTenant"/> is set, the tenancy setup that scopes uploads by tenant.
     /// </summary>
-    private async Task _StartHostAsync(bool scopeByTenant)
+    private async Task _StartHostAsync(bool scopeByTenant, TimeSpan? finishedUploadRetention = null)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
@@ -364,17 +520,18 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
             tus.ConfigureExpiredUploadsCleanup(static options => options.Enabled = false);
 
             // A named endpoint, so an upload's record carries every entry the endpoint can write.
-            tus.AddUploadEndpoint(_EndpointName, static options => options.MaxSize = _MaxSize);
+            tus.AddUploadEndpoint(_EndpointName, options =>
+            {
+                options.MaxSize = _MaxSize;
+                options.FinishedUploadRetention = finishedUploadRetention;
+            });
 
             // A second endpoint with a type rule, for the scenario about a write the endpoint refuses.
-            tus.AddUploadEndpoint(
-                _ImagesEndpointName,
-                static options =>
-                {
-                    options.MaxSize = _MaxSize;
-                    options.AllowedContentTypes.Add("image/png");
-                }
-            );
+            tus.AddUploadEndpoint(_ImagesEndpointName, static options =>
+            {
+                options.MaxSize = _MaxSize;
+                options.AllowedContentTypes.Add("image/png");
+            });
         });
 
         if (scopeByTenant)
@@ -389,6 +546,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         app.MapHeadlessTus(_Route, _EndpointName);
         app.MapHeadlessTus(_ImagesRoute, _ImagesEndpointName);
         app.MapGet(_Claims + "/{fileId}", _FindAsync);
+        app.MapPost(_Claims + "/{fileId}", _ConsumeAsync);
         app.MapDelete(_Claims + "/{fileId}", _FindAndDeleteAsync);
         app.MapGet(_ClaimsTwice + "/{fileId}", _FindTwiceAsync);
 
@@ -431,6 +589,58 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
 
         await using var content = await upload.OpenContentAsync(context.RequestAborted);
         await content.CopyToAsync(context.Response.Body, context.RequestAborted);
+    }
+
+    private static async Task _ConsumeAsync(HttpContext context)
+    {
+        var uploads = context.RequestServices.GetRequiredService<ITusUploads>();
+        var fileId = (string)context.Request.RouteValues["fileId"]!;
+        await using var output = new MemoryStream();
+        try
+        {
+            var result = await uploads.TryConsumeAsync(
+                fileId,
+                async (upload, content, token) =>
+                {
+                    upload.ExpiresAt.Should().NotBeNull();
+                    var store = context.RequestServices.GetRequiredService<ITusStore>();
+                    (await ((ITusUploadLifecycleStore)store).GetRetentionDeadlineAsync(fileId, token))
+                        .Should()
+                        .BeNull();
+                    if (context.Request.Query.ContainsKey("fail"))
+                    {
+                        throw new InvalidDataException("Transient processing failure");
+                    }
+
+                    if (context.Request.Query.ContainsKey("keep"))
+                    {
+                        return TusConsumeDecision.Keep(StatusCodes.Status202Accepted);
+                    }
+
+                    content.Position.Should().Be(0);
+                    content.Seek(-1, SeekOrigin.End).Should().Be(upload.Length - 1);
+                    content.Position = 0;
+                    await content.CopyToAsync(output, token);
+
+                    return TusConsumeDecision.Remove(StatusCodes.Status200OK);
+                },
+                new TusConsumeOptions { EndpointName = _EndpointName, RequireSeekable = true },
+                context.RequestAborted
+            );
+
+            if (result.Outcome is TusConsumeOutcome.Unavailable)
+            {
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+
+            context.Response.StatusCode = result.Value;
+            await context.Response.Body.WriteAsync(output.ToArray(), context.RequestAborted);
+        }
+        catch (InvalidDataException)
+        {
+            context.Response.StatusCode = StatusCodes.Status409Conflict;
+        }
     }
 
     /// <summary>The application's endpoint that deletes the upload the request names.</summary>
@@ -543,20 +753,15 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         string route = _Route
     )
     {
-        using var response = await _SendAsync(
-            caller,
-            HttpMethod.Post,
-            route,
-            request =>
-            {
-                request.Headers.Add("Upload-Length", uploadLength.ToString(CultureInfo.InvariantCulture));
+        using var response = await _SendAsync(caller, HttpMethod.Post, route, request =>
+        {
+            request.Headers.Add("Upload-Length", uploadLength.ToString(CultureInfo.InvariantCulture));
 
-                if (metadata is not null)
-                {
-                    request.Headers.Add("Upload-Metadata", metadata);
-                }
+            if (metadata is not null)
+            {
+                request.Headers.Add("Upload-Metadata", metadata);
             }
-        );
+        });
 
         response.StatusCode.Should().Be(HttpStatusCode.Created);
 
@@ -565,17 +770,12 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
 
     private Task<HttpResponseMessage> _PatchAsync(Caller caller, string location, byte[] body, long offset)
     {
-        return _SendAsync(
-            caller,
-            HttpMethod.Patch,
-            location,
-            request =>
-            {
-                request.Headers.Add("Upload-Offset", offset.ToString(CultureInfo.InvariantCulture));
-                request.Content = new ByteArrayContent(body);
-                request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/offset+octet-stream");
-            }
-        );
+        return _SendAsync(caller, HttpMethod.Patch, location, request =>
+        {
+            request.Headers.Add("Upload-Offset", offset.ToString(CultureInfo.InvariantCulture));
+            request.Content = new ByteArrayContent(body);
+            request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/offset+octet-stream");
+        });
     }
 
     /// <summary>Sends a write that the upload must accept.</summary>

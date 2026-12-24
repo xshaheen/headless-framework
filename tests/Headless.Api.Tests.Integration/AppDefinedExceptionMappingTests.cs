@@ -10,6 +10,7 @@ using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -85,6 +86,105 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
         derivedRaw.Should().NotContain(_LogOnlyMessage);
     }
 
+    [Theory]
+    [InlineData("precondition_failed", HttpStatusCode.PreconditionFailed)]
+    [InlineData("too_many_requests", HttpStatusCode.TooManyRequests)]
+    [InlineData("service_unavailable", HttpStatusCode.ServiceUnavailable)]
+    public async Task should_write_the_same_status_body_and_headers_for_api_result_and_exception_on_mvc_and_minimal_api(
+        string kind,
+        HttpStatusCode expectedStatus
+    )
+    {
+        // given
+        await using var app = await _CreateParityAppAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        // when
+        using var thrownResponse = await client.GetAsync($"/parity/throw/{kind}", AbortToken);
+        using var minimalResponse = await client.GetAsync($"/parity/minimal/{kind}", AbortToken);
+        using var mvcResponse = await client.GetAsync($"/parity/mvc/{kind}", AbortToken);
+
+        // then
+        var thrownBody = await _NormalizedJsonAsync(thrownResponse);
+        var minimalBody = await _NormalizedJsonAsync(minimalResponse);
+        var mvcBody = await _NormalizedJsonAsync(mvcResponse);
+
+        thrownResponse.StatusCode.Should().Be(expectedStatus);
+        minimalResponse.StatusCode.Should().Be(expectedStatus);
+        mvcResponse.StatusCode.Should().Be(expectedStatus);
+
+        JsonNode.DeepEquals(minimalBody, thrownBody).Should().BeTrue($"{minimalBody} should equal {thrownBody}");
+        JsonNode.DeepEquals(mvcBody, thrownBody).Should().BeTrue($"{mvcBody} should equal {thrownBody}");
+
+        var thrownRetryAfter = thrownResponse.Headers.RetryAfter?.Delta;
+        var minimalRetryAfter = minimalResponse.Headers.RetryAfter?.Delta;
+        var mvcRetryAfter = mvcResponse.Headers.RetryAfter?.Delta;
+
+        minimalRetryAfter.Should().Be(thrownRetryAfter);
+        mvcRetryAfter.Should().Be(thrownRetryAfter);
+
+        if (expectedStatus == HttpStatusCode.ServiceUnavailable)
+        {
+            var minimalNoStore = minimalResponse.Headers.CacheControl?.NoStore;
+            var mvcNoStore = mvcResponse.Headers.CacheControl?.NoStore;
+            var thrownNoStore = thrownResponse.Headers.CacheControl?.NoStore;
+
+            minimalNoStore.Should().BeTrue();
+            mvcNoStore.Should().BeTrue();
+            thrownNoStore.Should().BeTrue();
+        }
+    }
+
+    private async Task<JsonNode> _NormalizedJsonAsync(HttpResponseMessage response)
+    {
+        var raw = await response.Content.ReadAsStringAsync(AbortToken);
+        var body = JsonNode.Parse(raw)!;
+        body.AsObject().Remove("traceId").Should().BeTrue();
+        body.AsObject().Remove("timestamp").Should().BeTrue();
+        body.AsObject().Remove("instance").Should().BeTrue();
+        return body;
+    }
+
+    private async Task<WebApplication> _CreateParityAppAsync()
+    {
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = EnvironmentNames.Test }
+        );
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddRouting();
+        builder.Services.AddHttpContextAccessor();
+        builder.Services.TryAddSingleton(TimeProvider.System);
+        builder.Services.TryAddSingleton<IBuildInformationAccessor, BuildInformationAccessor>();
+        builder.Services.AddHeadlessProblemDetails();
+        builder.Services.AddControllers().AddApplicationPart(typeof(ApiResultParityController).Assembly);
+
+        var app = builder.Build();
+        app.UseExceptionHandler();
+        app.MapControllers();
+        app.MapGet("/parity/throw/{kind}", (string kind) =>
+        {
+            throw kind switch
+            {
+                "precondition_failed" => new PreconditionFailedException(),
+                "too_many_requests" => new TooManyRequestsException(
+                    TimeSpan.FromSeconds(15),
+                    new ErrorDescriptor("app:rate_limit", "Slow down.")
+                ),
+                "service_unavailable" => new ServiceUnavailableException(
+                    "Store down.",
+                    new ErrorDescriptor("app:store_down", "Try later.")
+                ),
+                _ => new InvalidOperationException(kind),
+            };
+        });
+        app.MapGet("/parity/minimal/{kind}", (string kind) =>
+            ApiResultParityController.BuildResult(kind).ToHttpResult()
+        );
+
+        await app.StartAsync(AbortToken);
+        return app;
+    }
+
     private async Task<(HttpStatusCode Status, JsonNode Body, string Raw)> _SendAsync(Action endpoint)
     {
         await using var app = await _CreateAppAsync(endpoint);
@@ -115,14 +215,11 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
         var app = builder.Build();
 
         app.UseExceptionHandler();
-        app.MapGet(
-            "/throw",
-            () =>
-            {
-                endpoint();
-                return Results.Ok();
-            }
-        );
+        app.MapGet("/throw", () =>
+        {
+            endpoint();
+            return Results.Ok();
+        });
 
         await app.StartAsync(AbortToken);
         return app;
@@ -144,4 +241,24 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
         : TooManyRequestsException(_LogOnlyMessage, TimeSpan.FromSeconds(30), error);
 
     private sealed class AppEntityNotFoundException() : EntityNotFoundException(_LogOnlyMessage, "Account", "42");
+}
+
+[ApiController]
+[Route("parity/mvc")]
+public sealed class ApiResultParityController(IProblemDetailsCreator creator) : ControllerBase
+{
+    [HttpGet("{kind}")]
+    public ApiActionResult Get(string kind) => BuildResult(kind).ToActionResult(this, creator);
+
+    internal static ApiResult BuildResult(string kind) =>
+        kind switch
+        {
+            "precondition_failed" => ApiResult.PreconditionFailed(),
+            "too_many_requests" => ApiResult.TooManyRequests(
+                TimeSpan.FromSeconds(15),
+                new ErrorDescriptor("app:rate_limit", "Slow down.")
+            ),
+            "service_unavailable" => ApiResult.ServiceUnavailable(new ErrorDescriptor("app:store_down", "Try later.")),
+            _ => throw new InvalidOperationException(kind),
+        };
 }

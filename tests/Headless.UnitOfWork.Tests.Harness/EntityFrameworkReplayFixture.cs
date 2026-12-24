@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using System.Data.Common;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
@@ -90,11 +91,12 @@ public sealed class EntityFrameworkReplayFixture(
         }
 
         public Task RunJoinedAsync(
+            IsolationLevel isolation,
             Func<IUnitOfWork, CancellationToken, Task> operation,
             CancellationToken cancellationToken
         )
         {
-            return factory.RunAsync(db, operation, cancellationToken);
+            return factory.RunAsync(db, operation, isolation, cancellationToken);
         }
     }
 

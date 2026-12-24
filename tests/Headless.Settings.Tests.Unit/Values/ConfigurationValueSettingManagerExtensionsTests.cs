@@ -227,6 +227,31 @@ public sealed class ConfigurationValueSettingManagerExtensionsTests : TestBase
         await _settingManager.Received(1).GetAllAsync(SettingValueProviderNames.Configuration, null, false, AbortToken);
     }
 
+    [Fact]
+    public async Task should_get_named_batch_from_configuration_provider()
+    {
+        // given
+        string[] settingNames = ["Setting1", "Setting2"];
+        List<SettingValue> expectedValues = [new("Setting1", "value1")];
+
+        _settingManager
+            .GetAllAsync(settingNames, SettingValueProviderNames.Configuration, null, false, AbortToken)
+            .Returns(expectedValues);
+
+        // when
+        var result = await _settingManager.GetAllInConfigurationAsync(
+            settingNames,
+            fallback: false,
+            cancellationToken: AbortToken
+        );
+
+        // then
+        result.Should().BeEquivalentTo(expectedValues);
+        await _settingManager
+            .Received(1)
+            .GetAllAsync(settingNames, SettingValueProviderNames.Configuration, null, false, AbortToken);
+    }
+
     #endregion
 
     private sealed class TestSettings

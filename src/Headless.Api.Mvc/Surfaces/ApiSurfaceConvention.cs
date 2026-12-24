@@ -7,7 +7,7 @@ using Microsoft.AspNetCore.Mvc.ApplicationModels;
 
 namespace Headless.Api;
 
-/// <summary>Applies surface defaults while preserving controller/action overrides and API version groups.</summary>
+/// <summary>Applies surface defaults while preserving controller/action overrides and API Explorer groups.</summary>
 public sealed class ApiSurfaceConvention(ApiSurfaceRegistry registry) : IApplicationModelConvention
 {
     private readonly ApiSurfaceRegistry _registry = Argument.IsNotNull(registry);

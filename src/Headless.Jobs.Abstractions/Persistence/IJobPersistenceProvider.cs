@@ -227,7 +227,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// </remarks>
     /// <exception cref="ArgumentException"><paramref name="claimOwner"/> is <see langword="null"/> or empty.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task ReleaseAcquiredTimeJobsAsync(
+    Task<CancelledReleasedTimeJob[]> ReleaseAcquiredTimeJobsAsync(
         FencedRow<Guid>[] rows,
         string claimOwner,
         CancellationToken cancellationToken = default
@@ -245,13 +245,17 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// still this generation is released, so a row a peer already reclaimed is left alone.
     /// </param>
     /// <param name="cancellationToken">Token that aborts the release before it starts.</param>
-    /// <returns><c>1</c> when the row was released; <c>0</c> when the fence excluded it.</returns>
+    /// <returns>
+    /// The status written (<see cref="JobStatus.Idle"/> when released, or <see cref="JobStatus.Cancelled"/> when a
+    /// workflow or fan-out member had <c>CancelRequested</c> set), or <see langword="null"/> when the fence excluded
+    /// the row.
+    /// </returns>
     /// <remarks>
     /// The write commits even when the host's stop token has fired. It is fenced on the run it releases, so repeating
     /// it after it landed matches no row.
     /// </remarks>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<int> ReleaseInProgressTimeJobAsync(FencedRow<Guid> row, CancellationToken cancellationToken = default);
+    Task<JobStatus?> ReleaseInProgressTimeJobAsync(FencedRow<Guid> row, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Settles a time job that a graceful host stop interrupted, by the row's <c>OnNodeDeath</c> policy and without
@@ -269,7 +273,11 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// settling node's clock says. A store that has no clock of its own adds it to its <see cref="TimeProvider"/>.
     /// </param>
     /// <param name="cancellationToken">Token that aborts the write before it starts.</param>
-    /// <returns><c>1</c> when the row was settled; <c>0</c> when the fence excluded it.</returns>
+    /// <returns>
+    /// The status written (<see cref="JobStatus.Idle"/>, <see cref="JobStatus.Failed"/>, <see cref="JobStatus.Skipped"/>,
+    /// or <see cref="JobStatus.Cancelled"/> when a workflow or fan-out member had <c>CancelRequested</c> set), or
+    /// <see langword="null"/> when the fence excluded the row.
+    /// </returns>
     /// <remarks>
     /// Unlike the dead-node and stalled-lease reclaims, this never waits for the lease to lapse and never adds to
     /// <c>RetryCount</c>: the node that ran the job is the one settling it, so the run is known to have stopped. The
@@ -278,7 +286,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <exception cref="ArgumentException"><paramref name="reason"/> is <see langword="null"/> or empty.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="retryAfter"/> is negative.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<int> SettleInterruptedTimeJobAsync(
+    Task<JobStatus?> SettleInterruptedTimeJobAsync(
         FencedRow<Guid> row,
         string reason,
         TimeSpan? retryAfter,
@@ -303,7 +311,11 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <see cref="TimeProvider"/>.
     /// </param>
     /// <param name="cancellationToken">Token that aborts the write before it starts.</param>
-    /// <returns><c>1</c> when the row was rescheduled; <c>0</c> when the fence excluded it.</returns>
+    /// <returns>
+    /// The status written (<see cref="JobStatus.Idle"/> when rescheduled, or <see cref="JobStatus.Cancelled"/> when a
+    /// workflow or fan-out member had <c>CancelRequested</c> set), or <see langword="null"/> when the fence excluded
+    /// the row.
+    /// </returns>
     /// <remarks>
     /// The write commits even when the host's stop token has fired, and repeating it after it landed matches no row.
     /// </remarks>
@@ -312,7 +324,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <paramref name="retryCount"/> or <paramref name="retryAfter"/> is negative.
     /// </exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<int> RescheduleTimeJobRetryAsync(
+    Task<JobStatus?> RescheduleTimeJobRetryAsync(
         FencedRow<Guid> row,
         int retryCount,
         TimeSpan retryAfter,
@@ -332,7 +344,11 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// How the failed attempt ended, or <see langword="null"/> to record nothing beyond the reschedule.
     /// </param>
     /// <param name="cancellationToken">Token that aborts the write before it starts.</param>
-    /// <returns><c>1</c> when the row was rescheduled; <c>0</c> when the fence excluded it.</returns>
+    /// <returns>
+    /// The status written (<see cref="JobStatus.Idle"/> when rescheduled, or <see cref="JobStatus.Cancelled"/> when a
+    /// workflow or fan-out member had <c>CancelRequested</c> set), or <see langword="null"/> when the fence excluded
+    /// the row.
+    /// </returns>
     /// <remarks>
     /// A deferred retry never runs the executor's in-process retry write, so this is the only write that records the
     /// failed attempt. The default ignores <paramref name="failedAttempt"/>, for a provider without attempt history.
@@ -342,7 +358,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <paramref name="retryCount"/> or <paramref name="retryAfter"/> is negative.
     /// </exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<int> RescheduleTimeJobRetryAsync(
+    Task<JobStatus?> RescheduleTimeJobRetryAsync(
         FencedRow<Guid> row,
         int retryCount,
         TimeSpan retryAfter,
@@ -443,6 +459,33 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     Task<bool> RequestTimeJobCancellationAsync(Guid jobId, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Cancels the live fan-out group under <paramref name="fanOutId"/> after the fan-out row itself ended
+    /// <c>Succeeded</c> or <c>DueDone</c>, in one transaction that writes the join first and its branches second. Each
+    /// group row that is Idle becomes <c>Cancelled</c>; each Queued or InProgress row keeps its status and gets
+    /// <c>CancelRequested</c>. A row the cancel ends applies the cancelled-parent rule to its untimed children, as
+    /// <see cref="RequestTimeJobCancellationAsync"/> does.
+    /// </summary>
+    /// <param name="fanOutId">Identifier of the fan-out row, the parent of the join and its branches.</param>
+    /// <param name="cancellationToken">Token that aborts the cancellation request itself (not the jobs).</param>
+    /// <returns>
+    /// Whether the call recorded anything, and the group rows it ended <c>Cancelled</c>. Not accepted when the row is
+    /// unknown, did not end <c>Succeeded</c> or <c>DueDone</c>, has no join, or its join already ended or already had a
+    /// cancellation recorded with every branch settled the same way.
+    /// </returns>
+    /// <remarks>
+    /// The manager calls it only after <see cref="RequestTimeJobCancellationAsync"/> refused the same id, so a fan-out
+    /// row that has not finished keeps the single-row cancel, whose cancelled-parent rule skips the whole group. A
+    /// group is live while its join is not terminal. The join is written before the branches so the cancel and a
+    /// branch's terminal write never wait on each other's rows in opposite orders. The manager reconciles the timed
+    /// children of each ended row with <see cref="ApplyParentTerminalRunConditionsAsync"/> after this commits.
+    /// </remarks>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
+    Task<JoinGroupCancellation> RequestJoinGroupCancellationAsync(
+        Guid fanOutId,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
     /// Reads durable cancellation through the provider's current ownership fence. Returns <see langword="true"/> or
     /// <see langword="false"/> only while this node still owns an InProgress row; <see langword="null"/> means the row
     /// is absent, reclaimed, terminal, or owned by another node.
@@ -511,6 +554,24 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     ) => Task.FromResult<DateTime?>(null);
 
     /// <summary>
+    /// Releases the fan-out join under <paramref name="fanOutId"/> after one of its branches reached a terminal
+    /// state: when the join is idle, its fan-out node matched its run condition, no branch of its group is still
+    /// waiting or running, and its execution time passed, re-stamp it to the store's now so the main peek claims it
+    /// promptly. Touches no other row.
+    /// </summary>
+    /// <param name="fanOutId">Identifier of the fan-out node, the parent of the branch that finished.</param>
+    /// <param name="cancellationToken">Token that aborts the release.</param>
+    /// <returns>The join's execution time when it is now claimable, or <see langword="null"/>.</returns>
+    /// <remarks>
+    /// The default runs <see cref="ApplyParentTerminalRunConditionsAsync"/> for the fan-out node, which is correct when
+    /// that reconcile applies the join's group check to its release, but also re-stamps the node's other idle children.
+    /// A provider that leaves both as no-ops relies on its fallback claim to pick the join up.
+    /// </remarks>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
+    Task<DateTime?> ReleaseCompletedJoinAsync(Guid fanOutId, CancellationToken cancellationToken = default) =>
+        ApplyParentTerminalRunConditionsAsync(fanOutId, cancellationToken);
+
+    /// <summary>
     /// The skip-only half of <see cref="ApplyParentTerminalRunConditionsAsync"/>, run as a poll-time safety net: for
     /// every idle timed child whose parent reached a <b>non-matching</b> terminal state, stamps it (and its subtree)
     /// <c>Skipped</c>, so a terminalization path that never invoked the per-parent reconcile can never permanently
@@ -520,6 +581,40 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <returns>The number of rows stamped <c>Skipped</c>.</returns>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
     Task<int> SkipStrandedTimedChildrenAsync(CancellationToken cancellationToken = default) => Task.FromResult(0);
+
+    /// <summary>
+    /// Durably skips every eligible <c>Idle</c> descendant (timed or untimed, fan-out branches and joins included)
+    /// beneath already-<see cref="JobStatus.Skipped"/> parent rows <paramref name="skippedParentIds"/>, persisting
+    /// <paramref name="reason"/> and invoking the pruning hook inside the same write. Pruning stops at independent
+    /// timed children whose <see cref="TimeJobEntity{TTicker}.RunCondition"/> is <see langword="null"/> or
+    /// <see cref="RunCondition.InProgress"/> (preserving those children and their subtrees). Eligible <c>Idle</c>
+    /// descendants may have their leases revoked by the direct cascade.
+    /// </summary>
+    /// <param name="skippedParentIds">Identifiers of rows already marked <see cref="JobStatus.Skipped"/>.</param>
+    /// <param name="reason">The skip reason persisted on each pruned descendant.</param>
+    /// <param name="cancellationToken">Token that aborts the prune.</param>
+    /// <returns>The number of descendant rows stamped <see cref="JobStatus.Skipped"/>.</returns>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
+    Task<int> CascadeSkipDescendantsAsync(
+        Guid[] skippedParentIds,
+        string reason,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Bounded sweep that finishes skip cascades interrupted by a crash: skips up to <paramref name="maxBatchSize"/>
+    /// eligible <c>Idle</c> rows (timed or untimed, fan-out branches and joins included) whose parent is already
+    /// <see cref="JobStatus.Skipped"/>, persisting a skip reason on each row and invoking the pruning hook. Preserves
+    /// independent timed children whose <see cref="TimeJobEntity{TTicker}.RunCondition"/> is <see langword="null"/> or
+    /// <see cref="RunCondition.InProgress"/> (and their subtrees) as well as rows holding a live lease. Also brings
+    /// forward ready workflow completion rows for affected workflows.
+    /// </summary>
+    /// <param name="maxBatchSize">Maximum number of rows to skip in this pass; must be positive.</param>
+    /// <param name="cancellationToken">Token that aborts the sweep.</param>
+    /// <returns>The number of rows stamped <see cref="JobStatus.Skipped"/> in this pass.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxBatchSize"/> is not positive.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
+    Task<int> FinishInterruptedSkipCascadesAsync(int maxBatchSize, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Applies <paramref name="functionContext"/> to the claimed time jobs whose live lease is still the given
@@ -579,28 +674,36 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <summary>
     /// Slides the running time job's lease deadline to <c>now + LeaseDuration</c> on the store clock while the node's
     /// live identity equals <paramref name="claimOwner"/> and the row is still running under the claimed generation
-    /// (#316). Returns the affected row count: <c>1</c> when the lease was renewed, <c>0</c> when it was lost — the
-    /// caller treats <c>0</c> as cancel-on-loss.
+    /// (#316), and reads its durable <c>CancelRequested</c> flag in the same statement.
     /// </summary>
     /// <param name="row">The claimed row whose lease is being renewed (<see cref="JobExecutionState.ClaimedRow"/>).</param>
     /// <param name="claimOwner">The owner that claimed the row (<see cref="JobExecutionState.ClaimOwner"/>).</param>
+    /// <param name="slideDescendants">
+    /// Whether to slide claimed non-timed descendants beneath <paramref name="row"/> after renewal succeeds. Pass
+    /// <see langword="false"/> for leaf jobs so renewal costs a single store statement.
+    /// </param>
     /// <param name="cancellationToken">Token that aborts the renewal.</param>
     /// <returns>
-    /// <c>1</c> renewed; <c>0</c> lost because the lease expired or ended, a later claim replaced it, or because the node
-    /// has no live identity or a different one (it left membership, passed its self-fence deadline, or restarted as
-    /// a new incarnation).
+    /// A <see cref="JobLeaseRenewalResult"/> whose <see cref="JobLeaseRenewalResult.Renewed"/> is <see langword="true"/>
+    /// when renewed, reporting <see cref="JobLeaseRenewalResult.CancellationRequested"/>,
+    /// <see cref="JobLeaseRenewalResult.DeadlineExpired"/>, and <see cref="JobLeaseRenewalResult.HasWorkflowDeadline"/>
+    /// atomically from the same store operation; or <see cref="JobLeaseRenewalResult.Lost"/> when the lease expired or
+    /// ended, a later claim replaced it, or the node has no live identity or a different one (it left membership,
+    /// passed its self-fence deadline, or restarted as a new incarnation).
     /// </returns>
     /// <remarks>
     /// Renewal slides a <b>running</b> lease only. Extending an <c>Idle</c> or <c>Queued</c> row would read as
-    /// "lease held" and suppress cancel-on-loss, so those rows must return <c>0</c>. The live-identity check is what
-    /// stops a fenced node keeping its rows alive: renewing on the claim owner alone would let it. This UPDATE is
-    /// itself the loss detector — implementations must not answer from a separate liveness query.
+    /// "lease held" and suppress cancel-on-loss, so those rows must return <see cref="JobLeaseRenewalResult.Lost"/>.
+    /// The live-identity check is what stops a fenced node keeping its rows alive: renewing on the claim owner alone
+    /// would let it. This UPDATE is itself the loss and cancellation detector — implementations must not answer from
+    /// separate queries.
     /// </remarks>
     /// <exception cref="ArgumentException"><paramref name="claimOwner"/> is <see langword="null"/> or empty.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<int> RenewTimeJobLeaseAsync(
+    Task<JobLeaseRenewalResult> RenewTimeJobLeaseAsync(
         FencedRow<Guid> row,
         string claimOwner,
+        bool slideDescendants = true,
         CancellationToken cancellationToken = default
     );
 
@@ -629,7 +732,13 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// sweep: <c>Retry</c> → released to <c>Idle</c> (re-claimable), <c>MarkFailed</c> → <c>Failed</c>, <c>Skip</c> →
     /// <c>Skipped</c>. A healthy renewing job keeps a future lease and is never matched. Every transition ends the
     /// lapsed lease as abandoned in the same write, so the stalled attempt's late completion is refused. Returns the
-    /// rows moved, by transition.
+    /// rows moved, by transition. A released chain descendant with no execution time and a parent-terminal run
+    /// condition gets the store's now as its execution time, because no claim selects an untimed row once the claim
+    /// that would have run it in-tree is gone. Also settles any <c>Idle</c> untimed child of an already-terminal
+    /// parent whose claim lapsed or was released (leaving live child claims and never-claimed
+    /// <see cref="RowLeaseState.Idle" /> rows untouched, and without incrementing <see cref="JobReclaimCounts" />):
+    /// parent-terminal-gated children get the store's now as their execution time with any expired active lease
+    /// abandoned, and ungated children are skipped with their subtrees.
     /// </summary>
     /// <param name="cancellationToken">Token that aborts the sweep.</param>
     /// <returns>The rows this sweep moved, by transition; all zero when nothing had stalled.</returns>
@@ -897,7 +1006,8 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <summary>
     /// Recovers the time jobs held by a node that coordination has declared dead, applying each row's
     /// <c>OnNodeDeath</c> policy: <c>Retry</c> → released to <c>Idle</c>, <c>MarkFailed</c> → <c>Failed</c>,
-    /// <c>Skip</c> → <c>Skipped</c>.
+    /// <c>Skip</c> → <c>Skipped</c>. A released chain descendant with no execution time and a parent-terminal run
+    /// condition gets the store's now as its execution time, as <see cref="ReclaimStalledTimeJobsAsync"/> does.
     /// </summary>
     /// <param name="instanceIdentifier">
     /// The dead node's <c>cluster/node@incarnation</c> owner identity. Only rows owned by exactly this identity are
@@ -1165,14 +1275,17 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <param name="row">The claimed occurrence whose lease is being renewed.</param>
     /// <param name="claimOwner">The owner that claimed the row (<see cref="JobExecutionState.ClaimOwner"/>).</param>
     /// <param name="cancellationToken">Token that aborts the renewal.</param>
-    /// <returns><c>1</c> renewed; <c>0</c> lost — see <see cref="RenewTimeJobLeaseAsync"/>.</returns>
+    /// <returns>
+    /// <see cref="JobLeaseRenewalResult.Active"/> when renewed; <see cref="JobLeaseRenewalResult.Lost"/> when lost —
+    /// see <see cref="RenewTimeJobLeaseAsync"/>.
+    /// </returns>
     /// <remarks>
     /// As with time jobs, renewal slides a <b>running</b> lease only: an <c>Idle</c> or <c>Queued</c> occurrence
-    /// must return <c>0</c> so cancel-on-loss is not suppressed.
+    /// must return <see cref="JobLeaseRenewalResult.Lost"/> so cancel-on-loss is not suppressed.
     /// </remarks>
     /// <exception cref="ArgumentException"><paramref name="claimOwner"/> is <see langword="null"/> or empty.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<int> RenewCronJobOccurrenceLeaseAsync(
+    Task<JobLeaseRenewalResult> RenewCronJobOccurrenceLeaseAsync(
         FencedRow<Guid> row,
         string claimOwner,
         CancellationToken cancellationToken = default
@@ -1253,6 +1366,21 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     Task<TTimeJob?> GetTimeJobByIdAsync(Guid id, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Reads the identity and status of every fan-out branch of the join <paramref name="joinId"/>: the rows whose
+    /// <c>JoinId</c> equals it.
+    /// </summary>
+    /// <param name="joinId">Identifier of the join row.</param>
+    /// <param name="cancellationToken">Token that aborts the query.</param>
+    /// <returns>The branches ordered by <see cref="JobJoinBranch.Id"/>; empty when the row has no branches.</returns>
+    /// <remarks>
+    /// The executor decides whether to run a join from this read, so it has no default: a store that returned no
+    /// branches would let an <see cref="JoinPolicy.AllSucceeded"/> join run before its branches. Read the committed
+    /// status of each branch, not a cached one.
+    /// </remarks>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
+    Task<JobJoinBranch[]> GetJoinBranchesAsync(Guid joinId, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Queries root time jobs — those with no parent — with their child hierarchy attached.
     /// </summary>
     /// <param name="predicate">
@@ -1330,6 +1458,447 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     Task<TimeJobDueTimeSeedResult> AddTimeJobsAsync(
         TTimeJob[] jobs,
         TimeJobDueTimeSeeder seeder,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Atomically inserts a workflow instance, its full time-job tree, and its hidden completion row in one
+    /// transaction, optionally resolving relative due times and a relative <paramref name="deadlineDuration"/> against
+    /// the store's statement clock.
+    /// </summary>
+    /// <param name="instance">The workflow instance row whose <see cref="JobWorkflowInstanceEntity.Id"/> matches <paramref name="root"/>.</param>
+    /// <param name="root">The workflow's root time job with its child tree attached and <c>WorkflowId</c> stamped.</param>
+    /// <param name="completionJob">The hidden completion time-job row for the workflow.</param>
+    /// <param name="staticCompensations">Static unarmed compensation descriptors declared via <c>CompensateWith</c> on workflow steps.</param>
+    /// <param name="deadlineDuration">Optional relative deadline duration counted from the enqueue store write; mutually exclusive with <see cref="JobWorkflowInstanceEntity.DeadlineAt"/>.</param>
+    /// <param name="seeder">Optional store-clock due-time seeder for run-now / delayed roots and completion rows.</param>
+    /// <param name="cancellationToken">Token that aborts the write.</param>
+    /// <returns>The store anchor used, the persisted workflow deadline (if any), and the number of time-job rows written (excluding the instance row).</returns>
+    Task<TimeJobDueTimeSeedResult> AddWorkflowAsync(
+        JobWorkflowInstanceEntity instance,
+        TTimeJob root,
+        TTimeJob completionJob,
+        IReadOnlyList<JobCompensationDescriptorEntity> staticCompensations,
+        TimeSpan? deadlineDuration,
+        TimeJobDueTimeSeeder? seeder,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Reads a persisted workflow instance and its per-status step counts (excluding the hidden completion row).
+    /// </summary>
+    /// <param name="workflowId">Identifier of the workflow instance.</param>
+    /// <param name="cancellationToken">Token that aborts the read.</param>
+    /// <returns>The workflow run projection, or <see langword="null"/> when no instance exists.</returns>
+    Task<JobWorkflowRun?> GetWorkflowAsync(Guid workflowId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Reads the current <see cref="JobWorkflowStatus"/> of the workflow instance <paramref name="workflowId"/>, or
+    /// <see langword="null"/> when no such instance exists.
+    /// </summary>
+    /// <param name="workflowId">Identifier of the workflow instance.</param>
+    /// <param name="cancellationToken">Token that aborts the read.</param>
+    Task<JobWorkflowStatus?> GetWorkflowStatusAsync(Guid workflowId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Atomically cancels a running workflow: locks the instance first, validates tenant access against the instance's
+    /// <c>TenantId</c>, locks unfinished non-completion members in <c>Id</c> order, moves <c>Idle</c> members to
+    /// <c>Cancelled</c> and stamps <c>CancelRequested</c> on <c>Queued</c>/<c>InProgress</c> members, sets the
+    /// instance's <c>CancelRequested</c> and brings any future completion row due time forward to the store's now when
+    /// at least one unfinished member was locked, retrying on deadlock.
+    /// </summary>
+    /// <param name="workflowId">Identifier of the workflow instance.</param>
+    /// <param name="callerTenantId">The caller's ambient tenant id, or <see langword="null"/> when outside a tenant.</param>
+    /// <param name="rejectCrossTenant">Whether cross-tenant access is refused.</param>
+    /// <param name="cancellationToken">Token that aborts the cancellation request.</param>
+    /// <returns>Whether cancellation was accepted and which member rows moved from <c>Idle</c> to <c>Cancelled</c>.</returns>
+    Task<WorkflowCancellationResult> CancelWorkflowAsync(
+        Guid workflowId,
+        string? callerTenantId,
+        bool rejectCrossTenant,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Runs the fenced workflow-completion transaction: locks the instance row, reads all non-completion members,
+    /// releases the completion row to <c>Idle</c> without charging a retry if any member is unfinished, or otherwise
+    /// computes the outcome under lock, updates the instance's <c>Status</c>, store-clock <c>CompletedAt</c>, and
+    /// <c>PurgeAfter</c> while <c>Status == Running</c>, and settles the completion row and its attempt under its
+    /// lease fence (rolling back everything if the fence is lost).
+    /// </summary>
+    /// <param name="completionRow">The claimed completion row and its generation fence.</param>
+    /// <param name="workflowId">Identifier of the workflow instance.</param>
+    /// <param name="cancellationToken">Token that aborts the transaction.</param>
+    Task<WorkflowCompletionResult> CompleteWorkflowAsync(
+        FencedRow<Guid> completionRow,
+        Guid workflowId,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Re-stamps a ready workflow completion row's <c>ExecutionTime</c> to the store's current instant (even when its
+    /// due time lies in the future) once no sibling workflow member is <c>Idle</c>, <c>Queued</c>, or
+    /// <c>InProgress</c>, so the main peek claims it promptly.
+    /// </summary>
+    /// <param name="workflowId">Identifier of the workflow instance.</param>
+    /// <param name="cancellationToken">Token that aborts the release.</param>
+    /// <returns>The completion row's re-stamped execution time when ready, or <see langword="null"/> otherwise.</returns>
+    Task<DateTime?> ReleaseWorkflowCompletionAsync(Guid workflowId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Peeks the indexed scan of running, undecided workflows with a deadline, returning the store's current UTC
+    /// instant, the next wake instant (respecting stored completion retry backoff so backed-off rows neither spin nor
+    /// starve peers), and whether any expired workflow's completion row is immediately claimable.
+    /// </summary>
+    /// <param name="cancellationToken">Token that aborts the read.</param>
+    Task<WorkflowDeadlinePeek> GetNextWorkflowDeadlineAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Claims up to <paramref name="maxBatchSize"/> completion rows of running, undecided workflows whose deadline has
+    /// elapsed on the store clock (zero slack, skipping the ordinary overdue window and regardless of unfinished
+    /// members or the completion row's initial due time, while still respecting any stored retry backoff
+    /// <c>RetryCount &gt; 0 &amp;&amp; ExecutionTime &gt; storeNow</c>), ordered by <c>(DeadlineAt, Id)</c>.
+    /// </summary>
+    /// <param name="maxBatchSize">Maximum number of completion rows to claim in this pass; must be positive.</param>
+    /// <param name="cancellationToken">Token that aborts the claim sweep.</param>
+    IAsyncEnumerable<TimeJobEntity> ClaimExpiredWorkflowCompletionsAsync(
+        int maxBatchSize,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Settles a claimed forward workflow member row and any leased untimed descendants as
+    /// <see cref="JobStatus.Cancelled"/> in <c>Id</c> order when the worker's pre-execution lease renewal observed that
+    /// the owning workflow's deadline has passed on the store clock.
+    /// </summary>
+    /// <param name="row">The claimed running member row fenced on its active generation.</param>
+    /// <param name="leasedDescendants">Any untimed idle descendants pre-leased under this run's claim, each fenced on its own generation.</param>
+    /// <param name="workflowId">Identifier of the owning workflow instance.</param>
+    /// <param name="cancellationToken">Token that aborts the settlement.</param>
+    /// <returns>The identifiers of rows actually settled to <see cref="JobStatus.Cancelled"/>.</returns>
+    Task<Guid[]> SettleDeadlineExpiredMemberAsync(
+        FencedRow<Guid> row,
+        FencedRow<Guid>[] leasedDescendants,
+        Guid workflowId,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Reads a workflow step's durable result for <paramref name="resultName"/> after verifying that
+    /// <paramref name="readerJobId"/> belongs to <paramref name="workflowId"/> under
+    /// <see cref="JobContract.IsWorkflowTenantAllowed"/> and is authorized to read the producer (a strict predecessor
+    /// for a scalar producer, or the branch's own row for a branch of a typed fan-out group). Returns
+    /// <see cref="JobStoredStepResult.Unauthorized"/> when the key is unknown, names another fan-out group, or the
+    /// reader is not authorized.
+    /// </summary>
+    /// <param name="workflowId">Identifier of the workflow instance.</param>
+    /// <param name="readerJobId">Identifier of the executing workflow step requesting the read.</param>
+    /// <param name="callerTenantId">Caller tenant scope, or <see langword="null"/> for system scope.</param>
+    /// <param name="rejectCrossTenant">Whether cross-tenant access is refused under <see cref="JobContract.IsWorkflowTenantAllowed"/>.</param>
+    /// <param name="resultName">Ordinal step output name to look up.</param>
+    /// <param name="cancellationToken">Token that aborts the read.</param>
+    Task<JobStoredStepResult> ReadWorkflowStepResultAsync(
+        Guid workflowId,
+        Guid readerJobId,
+        string? callerTenantId,
+        bool rejectCrossTenant,
+        string resultName,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Reads every branch's metadata, status, and optional persisted output for the typed fan-out group identified by
+    /// <paramref name="resultName"/> in one bounded left join, ordered by branch identifier. Returns an empty list when
+    /// <paramref name="resultName"/> is unknown, identifies a scalar step, or <paramref name="readerJobId"/> is neither
+    /// the group's join nor a descendant of that join under <see cref="JobContract.IsWorkflowTenantAllowed"/>.
+    /// </summary>
+    /// <param name="workflowId">Identifier of the workflow instance.</param>
+    /// <param name="readerJobId">Identifier of the executing workflow step requesting the read.</param>
+    /// <param name="callerTenantId">Caller tenant scope, or <see langword="null"/> for system scope.</param>
+    /// <param name="rejectCrossTenant">Whether cross-tenant access is refused under <see cref="JobContract.IsWorkflowTenantAllowed"/>.</param>
+    /// <param name="resultName">Ordinal fan-out output name to look up.</param>
+    /// <param name="maxTotalPayloadBytes">Maximum total stored payload bytes allowed across all returned branches.</param>
+    /// <param name="cancellationToken">Token that aborts the read.</param>
+    /// <exception cref="InvalidDataException">The total stored payload bytes exceed <paramref name="maxTotalPayloadBytes"/>.</exception>
+    Task<IReadOnlyList<JobStoredJoinBranchResult>> ReadWorkflowJoinBranchResultsAsync(
+        Guid workflowId,
+        Guid readerJobId,
+        string? callerTenantId,
+        bool rejectCrossTenant,
+        string resultName,
+        int maxTotalPayloadBytes,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Reads the durable checkpoint stored for <paramref name="ownerKind"/> / <paramref name="ownerId"/> under
+    /// <paramref name="name"/>, or <see langword="null"/> when no row exists.
+    /// </summary>
+    /// <param name="ownerKind">Logical owner table (<see cref="JobValueOwnerKind.TimeJob"/> or <see cref="JobValueOwnerKind.CronJobOccurrence"/>).</param>
+    /// <param name="ownerId">Identifier of the owning time job or cron occurrence.</param>
+    /// <param name="name">Ordinal checkpoint key name.</param>
+    /// <param name="cancellationToken">Token that aborts the read.</param>
+    Task<JobStoredCheckpoint?> GetJobCheckpointAsync(
+        JobValueOwnerKind ownerKind,
+        Guid ownerId,
+        string name,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Replaces or inserts a checkpoint for <paramref name="ownerKind"/> / <paramref name="ownerId"/> in a single
+    /// transaction fenced on the owner row being <see cref="JobStatus.InProgress"/> with an active, non-expired lease
+    /// matching <paramref name="claimGeneration"/> on the store clock.
+    /// </summary>
+    /// <param name="ownerKind">Logical owner table.</param>
+    /// <param name="ownerId">Identifier of the owning time job or cron occurrence.</param>
+    /// <param name="claimGeneration">Active lease generation fencing this attempt.</param>
+    /// <param name="name">Ordinal checkpoint key name.</param>
+    /// <param name="version">Ordinal checkpoint schema version.</param>
+    /// <param name="payload">Serialized checkpoint payload bytes.</param>
+    /// <param name="maxKeysPerRow">Maximum distinct checkpoint keys allowed per logical job row.</param>
+    /// <param name="cancellationToken">Token that aborts the write.</param>
+    /// <returns><see langword="true"/> when the checkpoint was saved; <see langword="false"/> when the fence was lost.</returns>
+    /// <exception cref="InvalidOperationException">Inserting a new key would exceed <paramref name="maxKeysPerRow"/>.</exception>
+    Task<bool> SaveJobCheckpointAsync(
+        JobValueOwnerKind ownerKind,
+        Guid ownerId,
+        long claimGeneration,
+        string name,
+        string version,
+        byte[] payload,
+        int maxKeysPerRow,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Delivers, stores, deduplicates, or rejects a typed signal for <paramref name="request"/> under the key lock and
+    /// workflow lock order (members by ID, completion, signal keys by key), judging wait expiry on the store clock.
+    /// </summary>
+    /// <param name="request">Validated signal payload, digest, target scope, and early-reply bounds.</param>
+    /// <param name="cancellationToken">Token that aborts the write.</param>
+    /// <returns>The classified outcome plus wake and change-restamp hints.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// Storing a new unmatched early reply would exceed <see cref="JobSignalSendRequest.MaxUnmatchedReplies"/> for this
+    /// scope and signal name.
+    /// </exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
+    Task<JobSignalSendResult> SendWorkflowSignalAsync(
+        JobSignalSendRequest request,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Executes the fenced wait-timeout settlement for a claimed <see cref="JobContract.WorkflowWaitFunction"/> row.
+    /// Under locks in ID/key order, if the key is <see cref="JobSignalKeyState.Armed"/> and the store clock has
+    /// reached or passed the wait's due time, closes the key, settles the wait <see cref="JobStatus.Failed"/> with
+    /// <see cref="JobFailureFingerprints.WaitTimedOut"/>, releases its <c>Catch</c> path, skips its <c>OnSuccess</c>
+    /// subtree (closing any signal keys there), and brings completion forward if ready. Releases back to
+    /// <see cref="JobStatus.Idle"/> if not yet due or still <see cref="JobSignalKeyState.Reserved"/>.
+    /// </summary>
+    /// <param name="waitRow">The claimed wait row and its generation fence.</param>
+    /// <param name="cancellationToken">Token that aborts the transaction.</param>
+    Task<WorkflowWaitTimeoutResult> TimeoutWorkflowWaitAsync(
+        FencedRow<Guid> waitRow,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Reads the consumed signal payload stored in <c>JobValues</c> for the ancestor wait node matching
+    /// <paramref name="signalName"/> on <paramref name="readerJobId"/>'s ancestor chain, enforcing
+    /// <see cref="JobContract.IsWorkflowTenantAllowed"/>.
+    /// </summary>
+    /// <param name="workflowId">Identifier of the workflow instance.</param>
+    /// <param name="readerJobId">Identifier of the executing workflow step requesting the read.</param>
+    /// <param name="callerTenantId">Caller tenant scope, or <see langword="null"/> for system scope.</param>
+    /// <param name="rejectCrossTenant">Whether cross-tenant access is refused.</param>
+    /// <param name="signalName">Ordinal signal name to look up on the ancestor chain.</param>
+    /// <param name="cancellationToken">Token that aborts the read.</param>
+    Task<JobStoredSignalValue> ReadWorkflowSignalAsync(
+        Guid workflowId,
+        Guid readerJobId,
+        string? callerTenantId,
+        bool rejectCrossTenant,
+        string signalName,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Bounded sweep removing expired unmatched early signal replies and expired detached signal key tombstones on the
+    /// store clock. Never touches any key row owned by a live wait.
+    /// </summary>
+    /// <param name="maxBatchSize">Maximum rows removed per category in this pass; must be positive.</param>
+    /// <param name="cancellationToken">Token that aborts the sweep.</param>
+    Task<JobSignalSweepResult> SweepExpiredSignalKeysAsync(
+        int maxBatchSize,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Reads up to <paramref name="limit"/> active (unexpired) unmatched early signal replies ordered newest-first for
+    /// dashboard diagnostics. Never returns signal payloads.
+    /// </summary>
+    /// <param name="limit">Maximum number of rows to return; must be positive.</param>
+    /// <param name="cancellationToken">Token that aborts the read.</param>
+    Task<IReadOnlyList<JobUnmatchedSignalReply>> GetUnmatchedSignalRepliesAsync(
+        int limit,
+        CancellationToken cancellationToken = default
+    ) => GetUnmatchedSignalRepliesAsync(limit, after: null, cancellationToken);
+
+    /// <summary>
+    /// Reads up to <paramref name="limit"/> active (unexpired) unmatched early signal replies ordered by
+    /// <c>(ReceivedAt DESC, ScopeKey ASC, SignalName ASC, Occurrence ASC)</c> strictly after <paramref name="after"/>
+    /// when supplied. Never returns signal payloads.
+    /// </summary>
+    /// <param name="limit">Maximum number of rows to return; must be positive.</param>
+    /// <param name="after">Optional keyset cursor from the last item of the previous page.</param>
+    /// <param name="cancellationToken">Token that aborts the read.</param>
+    Task<IReadOnlyList<JobUnmatchedSignalReply>> GetUnmatchedSignalRepliesAsync(
+        int limit,
+        JobUnmatchedSignalCursor? after,
+        CancellationToken cancellationToken = default
+    ) => Task.FromResult<IReadOnlyList<JobUnmatchedSignalReply>>([]);
+
+    /// <summary>
+    /// Durably arms the static compensation descriptor of <paramref name="stepRow"/> under its active lease fence,
+    /// <c>Status == InProgress</c>, and <c>!CancelRequested</c>, immediately before handler invocation.
+    /// </summary>
+    Task<JobCompensationArmOutcome> ArmStaticCompensationAsync(
+        FencedRow<Guid> stepRow,
+        Guid workflowId,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Durably registers an armed dynamic compensation descriptor for a forward workflow step under its active lease
+    /// fence, enforcing idempotent replay matching, conflict rejection, and per-step / per-workflow bounds.
+    /// </summary>
+    Task<JobCompensationRegistrationResult> RegisterWorkflowCompensationAsync(
+        JobCompensationRegistrationRequest request,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Resets failed undo jobs of <paramref name="workflowId"/> in place and returns the workflow from
+    /// <see cref="JobWorkflowStatus.CompensationFailed"/> to <see cref="JobWorkflowStatus.Compensating"/>.
+    /// </summary>
+    Task<WorkflowRepairResult> ResumeWorkflowCompensationAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        string? callerTenantId,
+        bool rejectCrossTenant,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Waives a single failed undo job of <paramref name="workflowId"/>. When this clears the last failure, returns the
+    /// workflow to <see cref="JobWorkflowStatus.Compensating"/> and re-arms completion.
+    /// </summary>
+    Task<WorkflowRepairResult> SkipWorkflowCompensationAsync(
+        Guid workflowId,
+        Guid compensationJobId,
+        JobWorkflowRepair repair,
+        string? callerTenantId,
+        bool rejectCrossTenant,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Accepts outstanding rollback risk for <paramref name="workflowId"/> in
+    /// <see cref="JobWorkflowStatus.CompensationFailed"/>, stamps <c>CompletedAt</c> / <c>PurgeAfter</c>, settles
+    /// completion, and transitions the workflow to <see cref="JobWorkflowStatus.Resolved"/>.
+    /// </summary>
+    Task<WorkflowRepairResult> ResolveWorkflowAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        string? callerTenantId,
+        bool rejectCrossTenant,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Atomically reopens a <see cref="JobWorkflowStatus.Failed"/> workflow (with
+    /// <see cref="JobWorkflowEndReason.Failure"/>, no rollback jobs, and an absent or unexpired deadline on the store
+    /// clock) by resetting the unhandled failure frontier, its causal descendants, and the workflow completion row,
+    /// clearing <c>EndReason</c>, <c>CompletedAt</c>, and <c>PurgeAfter</c>, advancing <c>Revision</c> and the root
+    /// change token, and appending a <see cref="JobWorkflowEventKind.WorkflowRetried"/> event.
+    /// </summary>
+    Task<WorkflowRepairResult> RetryWorkflowAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        string? callerTenantId,
+        bool rejectCrossTenant,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Reads an ordered, bounded page of persisted workflow transition events strictly after
+    /// <paramref name="afterRevision"/>, returning <see langword="null"/> when missing or tenant access is refused.
+    /// </summary>
+    Task<IReadOnlyList<JobWorkflowEvent>?> GetWorkflowEventsAsync(
+        Guid workflowId,
+        long? afterRevision,
+        int limit,
+        string? callerTenantId,
+        bool rejectCrossTenant,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Releases a claimed workflow member back to <see cref="JobStatus.Idle"/> with
+    /// <c>IncompatibleBackoffUntil = storeNow + backoff</c> without modifying <c>EligibleAt</c> or retry count.
+    /// </summary>
+    Task<bool> BackoffIncompatibleWorkflowMemberAsync(
+        FencedRow<Guid> row,
+        TimeSpan backoff,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Bounded sweep failing unclaimed, unleased, non-retry-backoff workflow members (forward and undo; waits and
+    /// completion rows excluded) whose <c>EligibleAt + dispatchGrace</c> has passed on the store clock.
+    /// </summary>
+    Task<WorkflowDispatchGraceSweepResult> SweepExpiredWorkflowDispatchGraceAsync(
+        TimeSpan dispatchGrace,
+        int maxBatchSize,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Bounded retention purge deleting up to <paramref name="maxBatchSize"/> workflows in final statuses whose
+    /// <c>PurgeAfter &lt;= storeNow</c>, rechecking status, revision, and expiry under lock and refusing active
+    /// rollbacks or pending repairs.
+    /// </summary>
+    Task<WorkflowPurgeResult> PurgeExpiredWorkflowsAsync(
+        int maxBatchSize,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Deletes finished time jobs and cron occurrences whose retention window has passed on the store clock, together
+    /// with their attempts and stored values, oldest first and in bounded batches.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A time-job chain is deleted whole or not at all, by its root: every member must be finished and past the window
+    /// of its own status. A chain with a keyed member or a member of a workflow is never deleted.
+    /// </para>
+    /// <para>
+    /// A cron occurrence is deleted only when its instant is at or before its definition's
+    /// <see cref="CronJobEntity.ReconciledThroughUtc"/>, so the scheduler cannot materialize that instant again, and
+    /// only while a later occurrence of the definition has started or finished, so its last run stays readable. Its
+    /// window is the request's cron occurrence window for its status, or the general one when that is unset.
+    /// </para>
+    /// <para>
+    /// A row that a requeue moves back to <see cref="JobStatus.Idle"/> while the pass runs must survive. Chains that
+    /// cannot be deleted yet must not keep the pass from reaching later ones, and one pass should read them only once.
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The retention windows and the bounds of the pass.</param>
+    /// <param name="cancellationToken">Token that aborts the pass; batches already deleted stay deleted.</param>
+    /// <returns>The deleted row counts.</returns>
+    Task<FinishedJobPurgeResult> PurgeFinishedJobsAsync(
+        FinishedJobPurgeRequest request,
         CancellationToken cancellationToken = default
     );
 
@@ -2196,7 +2765,13 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
         CancellationToken cancellationToken
     )
     {
-        JobChangeKind[] kinds = [JobChangeKind.TimeJob, JobChangeKind.CronJob, JobChangeKind.CronJobOccurrence];
+        JobChangeKind[] kinds =
+        [
+            JobChangeKind.TimeJob,
+            JobChangeKind.CronJob,
+            JobChangeKind.CronJobOccurrence,
+            JobChangeKind.Workflow,
+        ];
         var read = new List<JobChange>();
         var exhausted = true;
 

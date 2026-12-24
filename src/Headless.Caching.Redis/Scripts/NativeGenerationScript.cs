@@ -129,4 +129,35 @@ internal static class NativeGenerationScript
         end
         return count
         """;
+
+    // Insert framed entries with SET NX and delete native generation metadata for every key that was inserted.
+    // Returns the 1-based indices of keys that physically existed so the caller can inspect only those keys for
+    // logical expiry or invalidation.
+    public const string InsertFrames = """
+        local count = #KEYS / 2
+        local ttl = ARGV[1]
+        local rejected = {}
+        local metadata = {}
+        for i = 1, count do
+          local ok
+          if ttl == '' then
+            ok = redis.call('set', KEYS[i], ARGV[i + 1], 'NX')
+          else
+            ok = redis.call('set', KEYS[i], ARGV[i + 1], 'PX', ttl, 'NX')
+          end
+          if ok then
+            metadata[#metadata + 1] = KEYS[count + i]
+            if #metadata == 250 then
+              redis.call('del', unpack(metadata))
+              metadata = {}
+            end
+          else
+            rejected[#rejected + 1] = i
+          end
+        end
+        if #metadata > 0 then
+          redis.call('del', unpack(metadata))
+        end
+        return rejected
+        """;
 }

@@ -19,7 +19,7 @@ namespace Headless.Primitives.Converters;
 /// <summary>ValueConverter for <see cref = "DoublePrimitive"/></summary>
 public sealed class DoublePrimitiveValueConverter : global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<DoublePrimitive, double>
 {
-    public DoublePrimitiveValueConverter() : base(v => v, v => v) { }
+    public DoublePrimitiveValueConverter() : base(v => (double)v, v => (DoublePrimitive)v) { }
 
-    public DoublePrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => v, v => v, mappingHints) { }
+    public DoublePrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => (double)v, v => (DoublePrimitive)v, mappingHints) { }
 }

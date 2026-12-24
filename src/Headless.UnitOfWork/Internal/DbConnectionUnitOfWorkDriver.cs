@@ -28,8 +28,8 @@ internal sealed class DbConnectionUnitOfWorkDriver<TConnection>(
 )
     where TConnection : DbConnection
 {
-    private readonly Func<DbTransaction, bool> _isTransactionCompleted =
-        isTransactionCompleted ?? (static transaction => transaction.Connection is null);
+    private readonly Func<DbTransaction, bool> _isTransactionCompleted = isTransactionCompleted
+        ?? (static transaction => transaction.Connection is null);
 
     /// <summary>
     /// Begins an owned unit on <paramref name="connection" />. The refusal runs inside the factory's begin so it
@@ -82,6 +82,7 @@ internal sealed class DbConnectionUnitOfWorkDriver<TConnection>(
         IUnitOfWorkFactory factory,
         TConnection connection,
         Func<IUnitOfWork, CancellationToken, Task> operation,
+        UnitOfWorkScopeOption scopeOption,
         IsolationLevel isolation,
         CancellationToken cancellationToken
     )
@@ -95,24 +96,29 @@ internal sealed class DbConnectionUnitOfWorkDriver<TConnection>(
 
                 return true;
             },
+            scopeOption,
             isolation,
             cancellationToken
         );
     }
 
-    /// <inheritdoc cref="RunAsync(IUnitOfWorkFactory, TConnection, Func{IUnitOfWork, CancellationToken, Task}, IsolationLevel, CancellationToken)" />
+    /// <inheritdoc cref="RunAsync(IUnitOfWorkFactory, TConnection, Func{IUnitOfWork, CancellationToken, Task}, UnitOfWorkScopeOption, IsolationLevel, CancellationToken)" />
     public Task<TResult> RunAsync<TResult>(
         IUnitOfWorkFactory factory,
         TConnection connection,
         Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+        UnitOfWorkScopeOption scopeOption,
         IsolationLevel isolation,
         CancellationToken cancellationToken
     )
     {
         return UnitOfWorkRunner.RunAsync(
-            () => DbConnectionUnitOfWorkBinding.TryGetAsync(connection),
+            _ => DbConnectionUnitOfWorkBinding.TryGetAsync(connection),
             ct => BeginAsync(factory, connection, isolation, ct),
             operation,
+            scopeOption,
+            isolation,
+            hasReplayPolicy: false,
             NoReplayUnitOfWorkExecutionStrategy.Instance,
             UnitOfWorkRunner.LoggerFor(factory),
             cancellationToken
@@ -173,8 +179,7 @@ internal sealed class DbConnectionUnitOfWorkDriver<TConnection>(
         CancellationToken cancellationToken
     )
     {
-        var connection =
-            await connectionFactory(cancellationToken).ConfigureAwait(false)
+        var connection = await connectionFactory(cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidOperationException(
                 $"The {typeof(TConnection).Name} factory passed to RunAsync returned null. Return a new connection for each attempt."
             );

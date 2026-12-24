@@ -4,6 +4,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Retry;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -24,7 +25,7 @@ public sealed class SubscribeExecutorLeaseRenewalTests : TestBase
     private static readonly TimeSpan _RenewalInterval = TimeSpan.FromSeconds(10);
     private static readonly IServiceProvider _EmptyScope = new ServiceCollection().BuildServiceProvider();
 
-    private readonly TimerArmedSignalClock _clock = new(DateTimeOffset.UnixEpoch);
+    private readonly TimerSignalingFakeTimeProvider _clock = new(DateTimeOffset.UnixEpoch);
     private readonly TaskCompletionSource _firstRenewal = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly IDataStorage _storage = Substitute.For<IDataStorage>();
     private readonly ISubscribeInvoker _invoker = Substitute.For<ISubscribeInvoker>();
@@ -263,6 +264,12 @@ public sealed class SubscribeExecutorLeaseRenewalTests : TestBase
                 _renewalsAtExit = RenewalCount?.Invoke() ?? -1;
             }
         }
+
+        public Task ExecuteBatchAsync(
+            IReadOnlyList<MediumMessage> messages,
+            Func<IUnitOfWork, CancellationToken, Task<InboxBatchSettlement>> handler,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException("These tests run single-message consumers only.");
     }
 
     private IServiceProvider _ServicesWith(RecordingInboxRunner runner)
@@ -309,7 +316,7 @@ public sealed class SubscribeExecutorLeaseRenewalTests : TestBase
     {
         while (!condition())
         {
-            var armed = _clock.WaitForArmedTimerAsync();
+            Task armed = _clock.WaitForTimerAsync(TestContext.Current.CancellationToken);
             await (wakeOn is null ? armed : Task.WhenAny(armed, wakeOn));
             if (condition())
             {
@@ -357,7 +364,7 @@ public sealed class SubscribeExecutorLeaseRenewalTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging();
         services.ConfigureMessaging(messaging =>
-            messaging.Message<CancellationExecutorTestMessage>("test.messageName")
+            messaging.Message<CancellationExecutorTestMessage>("test.messageName", MessageLanes.Bus)
         );
         services.AddHeadlessMessaging(setup =>
         {
@@ -410,7 +417,7 @@ public sealed class SubscribeExecutorLeaseRenewalTests : TestBase
             ),
             Content = "{}",
             Lane = MessageLane.Bus,
-            Added = DateTimeOffset.UtcNow,
+            Added = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
         };
     }
 

@@ -24,6 +24,27 @@ public static class SetupCequens
 
     extension(HeadlessSmsSetupBuilder setup)
     {
+        /// <summary>
+        /// Selects Cequens, binding and validating <see cref="CequensSmsOptions"/> from the
+        /// <see cref="CequensSmsOptions.SectionPath"/> (<c>Headless:Sms:Cequens</c>) configuration section.
+        /// </summary>
+        /// <returns>The same builder, for chaining.</returns>
+        public HeadlessSmsSetupBuilder UseCequens()
+        {
+            setup.RegisterDefaultProvider(services =>
+                AddCequensSmsCore(
+                    services,
+                    name: null,
+                    static (s, n) =>
+                        s.Configure<CequensSmsOptions, CequensSmsOptionsValidator>(CequensSmsOptions.SectionPath, n),
+                    configureClient: null,
+                    configureResilience: null
+                )
+            );
+
+            return setup;
+        }
+
         /// <summary>Selects Cequens, binding and validating <see cref="CequensSmsOptions"/> from configuration.</summary>
         /// <remarks>
         /// HTTP retry is disabled by default because SMS sends are not idempotent. Pass
@@ -160,6 +181,30 @@ public static class SetupCequensNamed
 {
     extension(HeadlessSmsInstanceBuilder instance)
     {
+        /// <summary>
+        /// Uses Cequens for this named instance, binding and validating <see cref="CequensSmsOptions"/> from the
+        /// <c>Headless:Sms:Cequens:{name}</c> configuration section. Named instances read only their own
+        /// sub-section and never inherit values from the default section.
+        /// </summary>
+        /// <returns>The instance builder, for chaining.</returns>
+        public HeadlessSmsInstanceBuilder UseCequens()
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(CequensSmsOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+                SetupCequens.AddCequensSmsCore(
+                    services,
+                    name,
+                    (s, n) => s.Configure<CequensSmsOptions, CequensSmsOptionsValidator>(sectionPath, n),
+                    configureClient: null,
+                    configureResilience: null
+                )
+            );
+
+            return instance;
+        }
+
         /// <summary>Uses Cequens for this named instance, binding and validating <see cref="CequensSmsOptions"/> from configuration.</summary>
         /// <remarks>
         /// HTTP retry is disabled by default because SMS sends are not idempotent. Pass

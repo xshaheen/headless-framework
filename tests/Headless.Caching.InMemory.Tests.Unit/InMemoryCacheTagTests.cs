@@ -5,7 +5,6 @@ using Headless.Caching;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Time.Testing;
 
-#pragma warning disable REFL009 // The referenced member is not known to exist
 namespace Tests;
 
 public sealed class InMemoryCacheTagTests : TestBase
@@ -246,9 +245,7 @@ public sealed class InMemoryCacheTagTests : TestBase
         _GetTagMarkerCount(cache).Should().Be(1, "the marker is still needed by a physically-present entry");
 
         // ...and the pre-marker entry must still read as invalidated (a wrongly-pruned marker would resurrect it).
-        (await cache.GetAsync<string>("key", AbortToken))
-            .HasValue.Should()
-            .BeFalse();
+        (await cache.GetAsync<string>("key", AbortToken)).HasValue.Should().BeFalse();
     }
 
     [Fact]

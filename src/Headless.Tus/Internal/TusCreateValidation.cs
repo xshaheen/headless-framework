@@ -42,7 +42,7 @@ internal static class TusCreateValidation
             return;
         }
 
-        var request = new TusUploadRequest
+        var request = new TusUploadValidationRequest
         {
             Length = context.UploadLengthIsDeferred ? null : context.UploadLength,
             Metadata = context.Metadata.ToDictionary(
@@ -76,15 +76,7 @@ internal static class TusCreateValidation
     /// </summary>
     public static string? DeclaredContentType(IReadOnlyDictionary<string, Metadata> metadata)
     {
-        if (_FirstValue(metadata, "filetype", "type") is not { } declared)
-        {
-            return null;
-        }
-
-        var parameters = declared.IndexOf(';', StringComparison.Ordinal);
-        var contentType = (parameters < 0 ? declared : declared[..parameters]).Trim();
-
-        return contentType.Length == 0 ? null : contentType;
+        return TusDeclaredMetadata.NormalizeContentType(_FirstValue(metadata, TusDeclaredMetadata.ContentTypeKeys));
     }
 
     /// <summary>
@@ -94,7 +86,7 @@ internal static class TusCreateValidation
     /// </summary>
     public static string? DeclaredExtension(IReadOnlyDictionary<string, Metadata> metadata)
     {
-        if (_FirstValue(metadata, "filename", "name") is not { } fileName)
+        if (_FirstValue(metadata, TusDeclaredMetadata.FileNameKeys) is not { } fileName)
         {
             return null;
         }
@@ -123,10 +115,7 @@ internal static class TusCreateValidation
         {
             if (_HasWhiteSpaceOrControl(key))
             {
-                return (
-                    HttpStatusCode.BadRequest,
-                    "An Upload-Metadata key cannot contain white space or a control character."
-                );
+                return (HttpStatusCode.BadRequest, TusText.Refusal.MetadataKeyInvalid());
             }
         }
 
@@ -134,7 +123,7 @@ internal static class TusCreateValidation
         {
             if (_FirstValue(context.Metadata, field) is null)
             {
-                return (HttpStatusCode.BadRequest, $"The upload must carry a value in the metadata field \"{field}\".");
+                return (HttpStatusCode.BadRequest, TusText.Refusal.MetadataRequired(field));
             }
         }
 
@@ -142,15 +131,12 @@ internal static class TusCreateValidation
         {
             if (DeclaredContentType(context.Metadata) is not { } contentType)
             {
-                return (
-                    HttpStatusCode.UnsupportedMediaType,
-                    "The upload must declare its content type in the metadata field \"filetype\"."
-                );
+                return (HttpStatusCode.UnsupportedMediaType, TusText.Refusal.ContentTypeMissing());
             }
 
             if (!options.AllowedContentTypes.Contains(contentType))
             {
-                return (HttpStatusCode.UnsupportedMediaType, $"The content type \"{contentType}\" is not allowed.");
+                return (HttpStatusCode.UnsupportedMediaType, TusText.Refusal.ContentTypeNotAllowed(contentType));
             }
         }
 
@@ -158,21 +144,18 @@ internal static class TusCreateValidation
         {
             if (DeclaredExtension(context.Metadata) is not { } extension)
             {
-                return (
-                    HttpStatusCode.UnsupportedMediaType,
-                    "The upload must declare a file name with an extension in the metadata field \"filename\"."
-                );
+                return (HttpStatusCode.UnsupportedMediaType, TusText.Refusal.FileExtensionMissing());
             }
 
             if (!_IsAllowedExtension(options, extension))
             {
-                return (HttpStatusCode.UnsupportedMediaType, $"The file extension \"{extension}\" is not allowed.");
+                return (HttpStatusCode.UnsupportedMediaType, TusText.Refusal.FileExtensionNotAllowed(extension));
             }
         }
 
         if (context.UploadLength == 0 && !options.AllowEmptyUploads)
         {
-            return (HttpStatusCode.BadRequest, "An empty upload is not allowed.");
+            return (HttpStatusCode.BadRequest, TusText.Refusal.EmptyUpload());
         }
 
         return null;

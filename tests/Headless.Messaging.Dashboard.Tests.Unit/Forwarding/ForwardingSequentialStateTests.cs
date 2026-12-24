@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Net;
+using Headless.Dashboard;
 using Headless.DistributedLocks;
 using Headless.Messaging;
 using Headless.Messaging.Dashboard;
@@ -393,10 +394,8 @@ public sealed class ForwardingSequentialStateTests : TestBase
 
         public static void Register(MessagingCatalogBuilder catalog)
         {
-            catalog.AddBusConsumer<LedgerConsumer, LedgerPosted>(
-                Sequential,
-                everyInstance: false,
-                static (_, _, _) => ValueTask.CompletedTask
+            catalog.AddBusConsumer<LedgerConsumer, LedgerPosted>(Sequential, everyInstance: false, static (_, _, _) =>
+                ValueTask.CompletedTask
             );
             catalog.AddBusConsumer<LedgerAuditConsumer, LedgerPosted>(
                 Concurrent,

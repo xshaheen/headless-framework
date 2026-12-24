@@ -212,9 +212,8 @@ internal sealed class FormPart
 
     private static PropertyInfo? _FindProperty(Type type, string name)
     {
-        return Array.Find(
-            type.GetProperties(BindingFlags.Public | BindingFlags.Instance),
-            property => string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase)
+        return Array.Find(type.GetProperties(BindingFlags.Public | BindingFlags.Instance), property =>
+            string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase)
         );
     }
 

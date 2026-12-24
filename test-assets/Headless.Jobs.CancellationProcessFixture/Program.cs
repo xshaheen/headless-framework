@@ -27,7 +27,9 @@ internal static class Program
             return 64;
         }
 
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
         builder.Services.AddHeadlessHostIdentity(options => options.HostName = "cancellation-process-worker");
         builder.Services.AddHeadlessCoordination(setup =>
@@ -36,10 +38,12 @@ internal static class Program
             setup.Configure(options =>
             {
                 options.ClusterName = "jobs-it";
-                options.HeartbeatInterval = TimeSpan.FromMilliseconds(200);
-                options.SuspicionThreshold = TimeSpan.FromMilliseconds(600);
-                options.DeadThreshold = TimeSpan.FromMilliseconds(1200);
-                options.DeadRetentionWindow = TimeSpan.FromMilliseconds(1200);
+                // The steady timings of the Jobs harness: no node dies in this test, and on a threshold of about a
+                // second one heartbeat stalled by a busy database ends this node's membership and fails its start.
+                options.HeartbeatInterval = TimeSpan.FromMilliseconds(500);
+                options.SuspicionThreshold = TimeSpan.FromSeconds(15);
+                options.DeadThreshold = TimeSpan.FromSeconds(30);
+                options.DeadRetentionWindow = TimeSpan.FromSeconds(30);
             });
         });
         builder.Services.AddHeadlessJobs(options =>
@@ -61,7 +65,9 @@ internal static class Program
 
         builder.Services.AddDeployStepsOnStartup();
         using var host = builder.Build();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        // Ends a child whose test process died. It covers the host's start as well, which takes most of 20 seconds on a
+        // busy machine, so it is far longer than the cancellation it waits for.
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         try
         {
             await host.StartAsync(timeout.Token).ConfigureAwait(false);

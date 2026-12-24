@@ -54,7 +54,9 @@ public abstract class TransactionalInboxScopeConformanceTests : TestBase
     )
     {
         var state = new ExecutionState { ExplicitSave = explicitSave };
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         var services = builder.Services;
         services.AddLogging();
         services.AddSingleton(state);
@@ -84,8 +86,8 @@ public abstract class TransactionalInboxScopeConformanceTests : TestBase
         messagingBuilder.AddQueueConsumeMiddleware<InboxScopeMiddleware>();
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<InboxScopeMessage>("tests.inbox-scope");
-            messaging.Message<InboxScopeOutput>("tests.inbox-scope.output");
+            messaging.Message<InboxScopeMessage>("tests.inbox-scope", MessageLanes.Both);
+            messaging.Message<InboxScopeOutput>("tests.inbox-scope.output", MessageLanes.Both);
             if (lane is MessageLane.Queue)
             {
                 messaging.AddModule<InboxScopeQueueModule>();
@@ -354,8 +356,7 @@ public abstract class TransactionalInboxScopeConformanceTests : TestBase
             // The runner enlisted this attempt in a unit and handed it over on the context; publishing through
             // it is what makes the rows share the attempt's fate. An injected IBus/IQueue would write standalone
             // rows that survive the fence rejection this test forces.
-            var unitOfWork =
-                context.UnitOfWork
+            var unitOfWork = context.UnitOfWork
                 ?? throw new InvalidOperationException(
                     "The transactional inbox guarantee must hand the consumer its unit."
                 );

@@ -20,4 +20,32 @@ internal static class AzureServiceBusFailures
                 Reason: ServiceBusFailureReason.ServiceCommunicationProblem or ServiceBusFailureReason.ServiceTimeout,
             }
         || BrokerFailures.IsConnectivity(exception);
+
+    /// <summary>Whether the service refused the message because it is over the entity's size limit.</summary>
+    public static bool IsMessageTooLarge(Exception exception) =>
+        exception is ServiceBusException { Reason: ServiceBusFailureReason.MessageSizeExceeded };
+
+    /// <summary>
+    /// Whether the credentials may not send to the entity, which no resend fixes until an operator grants the
+    /// permission. A missing entity is not here: it may still be provisioned.
+    /// </summary>
+    public static bool IsAccessDenied(Exception exception) => exception is UnauthorizedAccessException;
+
+    /// <summary>Builds the result of a send that failed with <paramref name="exception"/>.</summary>
+    public static OperateResult SendFailed(Exception exception)
+    {
+        var failure = new PublisherSentFailedException(exception.Message, exception);
+
+        if (IsUnreachable(exception))
+        {
+            return OperateResult.BrokerUnreachable(failure);
+        }
+
+        if (IsMessageTooLarge(exception))
+        {
+            return BrokerFailures.MessageTooLarge(exception.Message, exception);
+        }
+
+        return IsAccessDenied(exception) ? OperateResult.Permanent(failure) : OperateResult.Failed(failure);
+    }
 }

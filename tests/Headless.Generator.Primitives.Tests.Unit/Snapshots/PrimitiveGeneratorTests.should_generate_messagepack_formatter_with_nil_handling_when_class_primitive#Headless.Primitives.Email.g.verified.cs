@@ -31,7 +31,7 @@ public sealed partial class Email : global::System.IEquatable<Email>
     public Type GetUnderlyingPrimitiveType() => typeof(string);
 
     /// <inheritdoc/>
-    public string GetUnderlyingPrimitiveValue() => this;
+    public string GetUnderlyingPrimitiveValue() => _valueOrThrow;
 
     private string _valueOrThrow => _isInitialized ? _value : throw new InvalidPrimitiveValueException("The domain value has not been initialized", this);
 
@@ -216,11 +216,11 @@ public sealed partial class Email : global::System.IEquatable<Email>
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static Email Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => s.ToString();
+    public static Email Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => new(s.ToString());
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static Email Parse(string s, global::System.IFormatProvider? provider) => s ?? string.Empty;
+    public static Email Parse(string s, global::System.IFormatProvider? provider) => new(s ?? string.Empty);
 
     /// <inheritdoc/>
     public static bool TryParse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider, [MaybeNullWhen(false)] out Email result)
@@ -305,17 +305,17 @@ public sealed partial class Email : global::System.IEquatable<Email>
 
     #endregion
 
-    #region Implicit Operators
+    #region Conversion Operators
 
-    /// <summary>Implicit conversion from <see cref = "string"/> (nullable) to <see cref = "Email"/> (nullable)</summary>
+    /// <summary>Explicit conversion from <see cref = "string"/> (nullable) to <see cref = "Email"/> (nullable)</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator Email?(string? value) => value is null ? null : new(value);
+    public static explicit operator Email?(string? value) => value is null ? null : new(value);
 
-    /// <summary>Implicit conversion from <see cref = "Email"/> (nullable) to <see cref = "string"/> (nullable)</summary>
+    /// <summary>Explicit conversion from <see cref = "Email"/> (nullable) to <see cref = "string"/> (nullable)</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator string?(Email? value) => value is null ? null : (string?)value._valueOrThrow;
+    public static explicit operator string?(Email? value) => value is null ? null : (string?)value._valueOrThrow;
 
     #endregion
 

@@ -3,6 +3,7 @@ using Headless.Dashboard;
 using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Jobs.Api.Demo;
+using Headless.Sql.PostgreSql;
 using Microsoft.EntityFrameworkCore;
 
 // Run a local Postgres first:
@@ -23,9 +24,11 @@ builder.Services.AddHeadlessJobs(options =>
     options.AddModule<Headless.Jobs.Api.Demo.JobsModule>();
     options.UseEntityFramework(efOptions =>
     {
-        efOptions.UseJobsDbContext<JobsDbContext>(dbOptions =>
-            dbOptions.UseNpgsql(connectionString, npgsql => npgsql.MigrationsAssembly("Headless.Jobs.Api.Demo"))
-        );
+        efOptions
+            .UsePortableClaims(PostgreSqlDialect.Instance)
+            .UseJobsDbContext<JobsDbContext>(dbOptions =>
+                dbOptions.UseNpgsql(connectionString, npgsql => npgsql.MigrationsAssembly("Headless.Jobs.Api.Demo"))
+            );
     });
 });
 
@@ -48,26 +51,23 @@ await using (var scope = app.Services.CreateAsyncScope())
 }
 
 // Minimal endpoint to schedule the typed sample job by its argument type.
-app.MapPost(
-    "/schedule-sample",
-    async (IJobScheduler scheduler, CancellationToken cancellationToken) =>
+app.MapPost("/schedule-sample", async (IJobScheduler scheduler, CancellationToken cancellationToken) =>
+{
+    try
     {
-        try
-        {
-            var jobId = await scheduler.EnqueueAsync(
-                new WebApiHelloRequest("Hello from the API demo"),
-                new JobOptions { Description = "Sample API demo job" },
-                cancellationToken
-            );
+        var jobId = await scheduler.EnqueueAsync(
+            new WebApiHelloRequest("Hello from the API demo"),
+            new JobOptions { Description = "Sample API demo job" },
+            cancellationToken
+        );
 
-            return Results.Ok(new { Id = jobId });
-        }
-        catch (Exception e) when (e is not OperationCanceledException)
-        {
-            return Results.Problem(e.Message);
-        }
+        return Results.Ok(new { Id = jobId });
     }
-);
+    catch (Exception e) when (e is not OperationCanceledException)
+    {
+        return Results.Problem(e.Message);
+    }
+});
 app.MapHeadlessDashboard();
 
 await app.RunAsync();

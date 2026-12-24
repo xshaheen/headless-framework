@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
@@ -160,13 +161,25 @@ internal sealed class ProbeRow
 /// <summary>A transient marker exception the retrying strategy below retries once.</summary>
 internal sealed class TransientMarkerException() : Exception("Simulated transient failure.");
 
-/// <summary>An execution strategy that retries <see cref="TransientMarkerException" /> once with no delay.</summary>
+/// <summary>
+/// A database fault the framework's relational classification reads as transient, the way a provider reports a
+/// deadlock or a dropped connection, so a scenario can show what happens to a fault a real retrying strategy replays.
+/// </summary>
+internal sealed class TransientDatabaseException() : DbException("Simulated transient database failure.")
+{
+    public override bool IsTransient => true;
+}
+
+/// <summary>
+/// An execution strategy that retries <see cref="TransientMarkerException" /> and
+/// <see cref="TransientDatabaseException" /> once with no delay.
+/// </summary>
 internal sealed class RetryExecutionStrategy(ExecutionStrategyDependencies dependencies)
     : ExecutionStrategy(dependencies, maxRetryCount: 1, maxRetryDelay: TimeSpan.Zero)
 {
     protected override bool ShouldRetryOn(Exception exception)
     {
-        return exception is TransientMarkerException;
+        return exception is TransientMarkerException or TransientDatabaseException;
     }
 }
 

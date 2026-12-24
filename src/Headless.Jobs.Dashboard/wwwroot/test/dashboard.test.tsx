@@ -32,19 +32,19 @@ const figures = [
     label: 'Runs that succeeded, last 24 h',
     value: 98.2,
     unit: '%',
-    comparison: { label: 'previous 24 h', value: 99.3, higherIsBetter: true },
+    comparison: { periodMilliseconds: 86_400_000, value: 99.3, higherIsBetter: true },
   },
   {
     id: 'jobs.overview.failed',
     label: 'Failed runs, last 24 h',
     value: 23,
-    comparison: { label: 'previous 24 h', value: 20 },
+    comparison: { periodMilliseconds: 86_400_000, value: 20, higherIsBetter: false },
   },
   {
     id: 'jobs.overview.late',
     label: 'Runs that started late, last 24 h',
     value: 0,
-    comparison: { label: 'previous 24 h', value: 0 },
+    comparison: { periodMilliseconds: 86_400_000, value: 0, higherIsBetter: false },
   },
 ]
 
@@ -60,9 +60,9 @@ describe('jobs dashboard', () => {
         'Idle 37',
         'Queued 12',
         'In progress 4',
-        'Succeeded, 24 h 98.2 % −1.1 pt vs previous 24 h',
-        'Failed, 24 h 23 +3 vs previous 24 h',
-        'Started late, 24 h 0 ±0 vs previous 24 h',
+        'Succeeded, 24 h 98.2 % -1.1 pt vs previous 24 hr',
+        'Failed, 24 h 23 +15% vs previous 24 hr',
+        'Started late, 24 h 0 0% vs previous 24 hr',
       ]),
     )
     expect(within(strip).getByRole('link', { name: 'Idle 37' }).getAttribute('href')).toBe('/jobs/runs?status=Idle')
@@ -70,6 +70,62 @@ describe('jobs dashboard', () => {
     // The only chart is the served runs-per-day series, which holds no run here and says so rather than draw axes.
     expect(within(screen.getByRole('region', { name: 'Runs per day' })).getByText('No runs in this range')).toBeTruthy()
     expect(screen.queryAllByRole('img')).toEqual([])
+  })
+
+  it('keeps each change’s sign with its number in a right-to-left page', async () => {
+    document.documentElement.dir = 'rtl'
+
+    try {
+      open({ figures })
+
+      const strip = await screen.findByRole('region', { name: 'Jobs at a glance' })
+      // The arrow, sign, and digits share one isolate, so the bidi algorithm cannot move the sign to the far side.
+      for (const change of ['-1.1 pt', '+15%', '0%']) {
+        const chip = await within(strip).findByText(change, { exact: false })
+        expect(chip.closest('bdi')?.textContent).toBe(change)
+      }
+      // The value and the server's unit share one isolate, so the unit cannot jump to the number's other side.
+      expect(within(strip).getByText('98.2 %', { selector: 'bdi' })).toBeTruthy()
+    } finally {
+      document.documentElement.dir = ''
+    }
+  })
+
+  it('says a figure has nothing to compare when the earlier period has no value, and shows no change', async () => {
+    open({
+      figures: [
+        {
+          id: 'jobs.overview.succeeded-share',
+          label: 'Runs that succeeded, last 24 h',
+          value: 0,
+          unit: '%',
+          comparison: { periodMilliseconds: 86_400_000, value: null, higherIsBetter: true },
+        },
+      ],
+    })
+
+    const strip = await screen.findByRole('region', { name: 'Jobs at a glance' })
+    await waitFor(() =>
+      expect([...strip.children].at(-1)?.textContent).toBe(
+        'Succeeded, 24 h 0 % Nothing to compare in the previous 24 hr',
+      ),
+    )
+  })
+
+  it('shows a count that rose from zero as a change in runs, never an endless percentage', async () => {
+    open({
+      figures: [
+        {
+          id: 'jobs.overview.failed',
+          label: 'Failed runs, last 24 h',
+          value: 4,
+          comparison: { periodMilliseconds: 86_400_000, value: 0, higherIsBetter: false },
+        },
+      ],
+    })
+
+    const strip = await screen.findByRole('region', { name: 'Jobs at a glance' })
+    await waitFor(() => expect([...strip.children].at(-1)?.textContent).toBe('Failed, 24 h 4 +4 vs previous 24 hr'))
   })
 
   it('reads a count it has not got as an en dash, never 0', async () => {

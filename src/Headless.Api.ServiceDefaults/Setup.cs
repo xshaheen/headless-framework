@@ -27,6 +27,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -49,6 +50,9 @@ namespace Headless.Api.ServiceDefaults;
 public static class SetupApi
 {
     private const string _HeadlessWildcardSourceName = "Headless.*";
+
+    // ASP.NET Core has no HeaderNames or IHeaderDictionary member for this header.
+    private const string _ReferrerPolicyHeader = "Referrer-Policy";
 
     // A lock rather than a flag swap: a concurrent caller must not return until the first call has finished applying
     // the defaults, or it builds a host whose validators still use the stock messages and cascade mode.
@@ -189,6 +193,7 @@ public static class SetupApi
             // EF and relational audit-log storage register NullCurrentUser as a fallback for hosts without HTTP; a
             // web host replaces it here whichever ran first, and a consumer-supplied ICurrentUser is kept.
             builder.Services.AddOrReplaceFallbackSingleton<ICurrentUser, NullCurrentUser, HttpCurrentUser>();
+            builder.Services.TryAddSingleton<ICurrentStampActor, CurrentStampActor>();
             builder.Services.TryAddSingleton<ICurrentTimeZone, LocalCurrentTimeZone>();
             builder.Services.TryAddSingleton<ICurrentTenantAccessor>(AsyncLocalCurrentTenantAccessor.Instance);
             // Removes NullCurrentTenant fallback; preserves consumer-supplied ICurrentTenant.
@@ -200,15 +205,14 @@ public static class SetupApi
 
             builder.Services.TryAddScoped<IRequestContext, HttpRequestContext>();
             builder.Services.TryAddScoped<IAbsoluteUrlFactory, HttpAbsoluteUrlFactory>();
-            builder.Services.TryAddScoped<IRequestedApiVersion, HttpContextRequestedApiVersion>();
 
             // Aspire-style service defaults (OpenTelemetry, OpenAPI, service discovery, HttpClient resilience)
             builder._ConfigureOpenTelemetry(options);
 
             if (options.OpenApi.Enabled)
             {
-                var documentNames =
-                    options.OpenApi.SurfaceDocumentNames ?? builder.Services.FreezeHeadlessApiSurfaces();
+                var documentNames = options.OpenApi.SurfaceDocumentNames
+                    ?? builder.Services.FreezeHeadlessApiSurfaces();
                 var configureOpenApi = options.OpenApi.ConfigureOpenApi;
                 if (documentNames.Count > 0)
                 {
@@ -399,11 +403,17 @@ public static class SetupApi
     /// </param>
     /// <returns><paramref name="app"/> for chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="app"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// <c>UseCloudflareProxy()</c> ran first and <see cref="HeadlessApiDefaultsOptions.UseForwardedHeaders"/> is still
+    /// <see langword="true"/>.
+    /// </exception>
     /// <remarks>
     /// <para>
     /// The steps run in a fixed order as the outer block of the pipeline: forwarded headers, response compression,
-    /// status-code pages with the status-codes rewriter, the exception handler, HTTPS redirection, HSTS, and the
-    /// no-cache header. HTTPS redirection and HSTS never run in the Development or Test environment. Call it first,
+    /// status-code pages with the status-codes rewriter, the exception handler, HTTPS redirection, HSTS, the no-cache
+    /// header, and the security headers (<c>X-Content-Type-Options</c>, <c>Referrer-Policy</c>, and
+    /// <c>X-Frame-Options</c>, each only when the response does not set it). HTTPS redirection and HSTS never run in
+    /// the Development or Test environment. Call it first,
     /// then add the application's own middleware (CORS, authentication, authorization, endpoints) after it.
     /// </para>
     /// <para>
@@ -427,6 +437,20 @@ public static class SetupApi
 
         var options = new HeadlessApiDefaultsOptions();
         configure?.Invoke(options);
+
+        // Two passes over the forwarded headers would let a client's own X-Forwarded-For entry pass as the peer
+        // address the Cloudflare proxy step already verified.
+        if (
+            options.UseForwardedHeaders
+            && applicationBuilder.Properties.ContainsKey(HeadlessApiPipelineKeys.CloudflareProxyApplied)
+        )
+        {
+            throw new InvalidOperationException(
+                "UseCloudflareProxy() already resolves the client address and scheme, so UseHeadless() must not run its "
+                    + "forwarded-headers step after it. Call app.UseCloudflareProxy() first, then "
+                    + "app.UseHeadless(options => options.UseForwardedHeaders = false)."
+            );
+        }
 
         applicationBuilder.Properties[HeadlessApiDefaultsOptions.AppliedKey] = true;
 
@@ -456,6 +480,15 @@ public static class SetupApi
         if (options.UseExceptionHandler)
         {
             _UseExceptionHandler(app, options);
+
+            // A Minimal API endpoint answers a buffered form over its buffer limit with a bare 400 instead of throwing;
+            // this hands it to the handler above as the 413 every other form limit gets.
+            app.UseMiddleware<BufferedFormLimitMiddleware>();
+
+            // A Minimal API binding failure must reach the handler: a bare 400 hides a form over its limits. Only now can
+            // it be thrown safely, since without this middleware it reaches the server, which closes the connection.
+            // ASP.NET Core reads the option at the first Map* call, after this one.
+            app.Services.GetRequiredService<IOptions<RouteHandlerOptions>>().Value.ThrowOnBadRequest = true;
         }
 
         if (options.UseHttpsRedirection && enforceHttps)
@@ -471,6 +504,11 @@ public static class SetupApi
         if (options.SetNoCacheWhenMissingCacheHeaders)
         {
             app.UseNoCacheWhenMissingCacheHeaders();
+        }
+
+        if (options.UseSecurityHeaders)
+        {
+            app.Use(_AddSecurityHeaders);
         }
 
         if (app.Services.GetService<HeadlessStartupState>() is { } startupState)
@@ -507,6 +545,38 @@ public static class SetupApi
         app.UseForwardedHeaders(forwardedHeadersOptions);
     }
 
+    private static Task _AddSecurityHeaders(HttpContext context, RequestDelegate next)
+    {
+        // Added when the response starts rather than now, so a header the endpoint sets wins, and the headers still
+        // reach an error response after the exception handler has cleared the response.
+        context.Response.OnStarting(
+            static state =>
+            {
+                var headers = ((HttpContext)state).Response.Headers;
+
+                if (headers.XContentTypeOptions.Count is 0)
+                {
+                    headers.XContentTypeOptions = "nosniff";
+                }
+
+                if (headers[_ReferrerPolicyHeader].Count is 0)
+                {
+                    headers[_ReferrerPolicyHeader] = "strict-origin-when-cross-origin";
+                }
+
+                if (headers.XFrameOptions.Count is 0)
+                {
+                    headers.XFrameOptions = "SAMEORIGIN";
+                }
+
+                return Task.CompletedTask;
+            },
+            context
+        );
+
+        return next(context);
+    }
+
     private static void _UseExceptionHandler(IApplicationBuilder app, HeadlessApiDefaultsOptions options)
     {
         if (string.IsNullOrWhiteSpace(options.ExceptionHandlerPath))
@@ -515,7 +585,17 @@ public static class SetupApi
         }
         else
         {
-            app.UseExceptionHandler(options.ExceptionHandlerPath, options.CreateScopeForErrors);
+            // ASP.NET Core's path overload builds fresh options and ignores the configured ones, so they are built here
+            // the same way, carrying the diagnostics callback that keeps unreadable requests out of the error log.
+            var configured = app.ApplicationServices.GetRequiredService<IOptions<ExceptionHandlerOptions>>().Value;
+            app.UseExceptionHandler(
+                new ExceptionHandlerOptions
+                {
+                    ExceptionHandlingPath = new PathString(options.ExceptionHandlerPath),
+                    CreateScopeForErrors = options.CreateScopeForErrors,
+                    SuppressDiagnosticsCallback = configured.SuppressDiagnosticsCallback,
+                }
+            );
         }
     }
 

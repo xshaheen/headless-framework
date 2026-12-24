@@ -6,9 +6,7 @@ using System.Diagnostics.Metrics;
 namespace Headless.Messaging;
 
 /// <summary>
-/// Centralises the <see cref="ActivitySource"/> and <see cref="Meter"/> instances used by the messaging
-/// subsystem. Every emission site (publish, persist, consume, subscriber-invoke) shares these singletons so
-/// traces and metrics land in a single named scope (<c>Headless.Messaging</c>). Consumers subscribe via
+/// Names the shared activity source and each host's messaging meter. Consumers subscribe via
 /// <see cref="SourceName"/> (<c>AddSource</c>/<c>AddMeter</c>) or the typed <c>AddMessagingInstrumentation()</c>
 /// extensions on the OpenTelemetry provider builders.
 /// </summary>
@@ -28,21 +26,19 @@ public static class MessagingDiagnostics
     /// <summary>Shared <see cref="ActivitySource"/> for messaging traces.</summary>
     internal static readonly ActivitySource ActivitySource = HeadlessDiagnostics.CreateActivitySource("Messaging");
 
-    /// <summary>Gets the shared <see cref="Meter"/> for messaging metrics.</summary>
-    /// <remarks>
-    /// A transport adds its broker-specific instruments here, so an application that subscribes to
-    /// <see cref="SourceName"/> receives them with no extra wiring. Name such an instrument
-    /// <c>headless.messaging.&lt;transport&gt;.*</c>, and create it once per process, not once per client, because the
-    /// meter lives as long as the process.
-    /// </remarks>
-    public static Meter Meter { get; } = HeadlessDiagnostics.CreateMeter("Messaging");
+    private static readonly Lazy<Meter> _Fallback = new(() => HeadlessDiagnostics.CreateMeter("Messaging"));
 
-    /// <summary>
-    /// Gets whether any span or metric listener is attached to the messaging scope. Emission sites gate their
-    /// fast path on this so an unobserved messaging pipeline pays no instrumentation cost (no timestamp capture,
-    /// no span creation, no enrichment).
-    /// </summary>
-    internal static bool IsEnabled => ActivitySource.HasListeners() || MessagingMetrics.AnyEnabled;
+    /// <summary>Gets the process-wide fallback meter for transports running outside a host.</summary>
+    /// <remarks>
+    /// In a host, use <see cref="MeterFor"/> so listeners can isolate the transport's instruments by factory.
+    /// </remarks>
+    public static Meter Meter => _Fallback.Value;
+
+    /// <summary>Gets the versioned messaging meter for a transport's broker-specific instruments.</summary>
+    /// <param name="factory">The host's factory, or null for the process-wide fallback.</param>
+    /// <returns>The shared meter. Its owner disposes it with the host.</returns>
+    public static Meter MeterFor(IMeterFactory? factory) =>
+        factory?.Create(SourceName, ActivitySource.Version) ?? Meter;
 
     /// <summary>
     /// Starts a new <see cref="Activity"/> with the given <paramref name="name"/> and

@@ -9,140 +9,72 @@ public sealed class EnsureTests
     [Fact]
     public void ensure_true_and_false()
     {
-        // given
-        const bool condition = true;
-
-        // when & then
-        Ensure.True(condition);
-        Ensure.False(!condition);
+        Ensure.True(condition: true);
+        Ensure.False(condition: false);
     }
 
     [Fact]
     public void should_throw_when_condition_is_reverse()
     {
-        // given
         const bool trueCondition = false;
-        var customMessageEnsureTrue = $"Error {nameof(trueCondition)} not true.";
-        var trueAction = () => Ensure.True(trueCondition);
+        const string customMessageEnsureTrue = $"Error {nameof(trueCondition)} not true.";
 
-        // when
-        var trueActionWithCustomMessage = () => Ensure.True(trueCondition, customMessageEnsureTrue);
+        _AssertThrows<InvalidOperationException>(
+            () => Ensure.True(trueCondition),
+            () => Ensure.True(trueCondition, customMessageEnsureTrue),
+            "The condition \"trueCondition\" must be true.",
+            customMessageEnsureTrue
+        );
 
-        // then
-        trueAction
-            .Should()
-            .ThrowExactly<InvalidOperationException>()
-            .WithMessage("The condition \"trueCondition\" must be true.");
-
-        trueActionWithCustomMessage
-            .Should()
-            .ThrowExactly<InvalidOperationException>()
-            .WithMessage(customMessageEnsureTrue);
-
-        // Ensure false condition
-
-        // given
         const bool falseCondition = true;
-        var customMessageEnsureFalse = $"Error {nameof(trueCondition)} not false.";
+        const string customMessageEnsureFalse = $"Error {nameof(trueCondition)} not false.";
 
-        // when
-        var falseAction = () => Ensure.False(falseCondition);
-        var falseActionWithCustomMessage = () => Ensure.False(falseCondition, customMessageEnsureFalse);
-
-        // then
-        falseAction
-            .Should()
-            .ThrowExactly<InvalidOperationException>()
-            .WithMessage("The condition \"falseCondition\" must be false.");
-
-        falseActionWithCustomMessage
-            .Should()
-            .ThrowExactly<InvalidOperationException>()
-            .WithMessage(customMessageEnsureFalse);
+        _AssertThrows<InvalidOperationException>(
+            () => Ensure.False(falseCondition),
+            () => Ensure.False(falseCondition, customMessageEnsureFalse),
+            "The condition \"falseCondition\" must be false.",
+            customMessageEnsureFalse
+        );
     }
 
     [Fact]
     public void should_not_throw_when_not_disposed_not_disposed()
     {
-        // given
-        const bool disposed = false;
-        object obj = new();
-
-        // when & then
-        Ensure.NotDisposed(disposed, obj);
+        Ensure.NotDisposed(disposed: false, new object());
     }
 
     [Fact]
-    public void should_throw_when_not_disposed_disposed_with_null_value()
+    public void should_throw_when_not_disposed_is_disposed()
     {
-        // given
         const bool disposed = true;
-        object? obj = null;
-
-        // when
-        var action = () => Ensure.NotDisposed(disposed, obj);
-
-        // then
-        action.Should().ThrowExactly<ObjectDisposedException>().WithMessage("Cannot access a disposed object.*");
-    }
-
-    [Fact]
-    public void should_use_captured_expression_as_object_name_when_not_disposed_with_null_value()
-    {
-        // given
         const bool isShutDown = true;
+        object? nullObj = null;
+        object strObj = "test string";
+        var customObj = new TestDisposableObject();
+        const string customMessage = "Custom disposal message";
 
-        // when
-        var action = () => Ensure.NotDisposed(isShutDown, disposedValue: null);
+        ((Action)(() => Ensure.NotDisposed(disposed, nullObj)))
+            .Should()
+            .ThrowExactly<ObjectDisposedException>()
+            .WithMessage("Cannot access a disposed object.*");
 
-        // then - the captured condition text stands in for the missing instance
-        action.Should().ThrowExactly<ObjectDisposedException>().Which.ObjectName.Should().Be("isShutDown");
-    }
+        ((Action)(() => Ensure.NotDisposed(isShutDown, disposedValue: null)))
+            .Should()
+            .ThrowExactly<ObjectDisposedException>()
+            .Which.ObjectName.Should()
+            .Be("isShutDown");
 
-    [Fact]
-    public void should_throw_when_not_disposed_disposed_with_object()
-    {
-        // given
-        const bool disposed = true;
-        object obj = "test string";
-
-        // when
-        var action = () => Ensure.NotDisposed(disposed, obj);
-
-        // then
-        action
+        ((Action)(() => Ensure.NotDisposed(disposed, strObj)))
             .Should()
             .ThrowExactly<ObjectDisposedException>()
             .WithMessage("Cannot access a disposed object.*System.String*");
-    }
 
-    [Fact]
-    public void should_throw_with_custom_message_when_not_disposed()
-    {
-        // given
-        const bool disposed = true;
-        object obj = new();
-        const string customMessage = "Custom disposal message";
+        ((Action)(() => Ensure.NotDisposed(disposed, new object(), customMessage)))
+            .Should()
+            .ThrowExactly<ObjectDisposedException>()
+            .WithMessage($"*{customMessage}*");
 
-        // when
-        var action = () => Ensure.NotDisposed(disposed, obj, customMessage);
-
-        // then
-        action.Should().ThrowExactly<ObjectDisposedException>().WithMessage($"*{customMessage}*");
-    }
-
-    [Fact]
-    public void should_include_type_name_in_exception_when_not_disposed()
-    {
-        // given
-        const bool disposed = true;
-        var obj = new TestDisposableObject();
-
-        // when
-        var action = () => Ensure.NotDisposed(disposed, obj);
-
-        // then
-        action
+        ((Action)(() => Ensure.NotDisposed(disposed, customObj)))
             .Should()
             .ThrowExactly<ObjectDisposedException>()
             .WithMessage("*Tests.EnsureTests+TestDisposableObject*");
@@ -157,43 +89,37 @@ public sealed class EnsureTests
     }
 
     [Fact]
-    public void should_throw_when_not_null_reference_is_null()
+    public void should_throw_when_not_null_is_null()
     {
         const string? reference = null;
-        var action = () => Ensure.NotNull(reference);
-        var actionWithMessage = () => Ensure.NotNull(reference, "must be set");
-
-        action.Should().ThrowExactly<InvalidOperationException>().WithMessage("Expected \"reference\" to not be null.");
-
-        actionWithMessage.Should().ThrowExactly<InvalidOperationException>().WithMessage("must be set");
-    }
-
-    [Fact]
-    public void should_throw_when_not_null_nullable_struct_is_null()
-    {
         int? value = null;
-        var action = () => Ensure.NotNull(value);
 
-        action.Should().ThrowExactly<InvalidOperationException>().WithMessage("Expected \"value\" to not be null.");
+        _AssertThrows<InvalidOperationException>(
+            () => Ensure.NotNull(reference),
+            () => Ensure.NotNull(reference, "must be set"),
+            "Expected \"reference\" to not be null.",
+            "must be set"
+        );
+
+        ((Action)(() => Ensure.NotNull(value)))
+            .Should()
+            .ThrowExactly<InvalidOperationException>()
+            .WithMessage("Expected \"value\" to not be null.");
     }
 
     [Fact]
     public void should_not_format_interpolated_message_when_true_condition_holds()
     {
-        // given
         var formatted = 0;
 
-        // when
         Ensure.True(condition: true, $"never built {_CountFormat(ref formatted)}");
 
-        // then
         formatted.Should().Be(0);
     }
 
     [Fact]
     public void should_throw_with_invariant_interpolated_message_when_true_condition_fails()
     {
-        // given
         const double ratio = 1.5;
         const int limit = 3;
         var original = CultureInfo.CurrentCulture;
@@ -201,10 +127,7 @@ public sealed class EnsureTests
 
         try
         {
-            // when
             var action = () => Ensure.True(ratio > limit, $"Ratio {ratio} exceeds {limit:D2}.");
-
-            // then
             action.Should().ThrowExactly<InvalidOperationException>().WithMessage("Ratio 1.5 exceeds 03.");
         }
         finally
@@ -216,11 +139,9 @@ public sealed class EnsureTests
     [Fact]
     public void should_honor_alignment_and_format_in_interpolated_message_when_true_condition_fails()
     {
-        // given
         object boxed = 7;
         const string text = "ab";
 
-        // when
         var action = () =>
         {
             ReadOnlySpan<char> span = "xy";
@@ -230,11 +151,22 @@ public sealed class EnsureTests
             );
         };
 
-        // then
         action
             .Should()
             .ThrowExactly<InvalidOperationException>()
             .WithMessage("[01][  2][03  ][xy][ xy][ab][ab ][7][ 07]");
+    }
+
+    private static void _AssertThrows<TException>(
+        Action defaultCall,
+        Action customCall,
+        string defaultMessage,
+        string customMessage
+    )
+        where TException : Exception
+    {
+        defaultCall.Should().ThrowExactly<TException>().WithMessage(defaultMessage);
+        customCall.Should().ThrowExactly<TException>().WithMessage(customMessage);
     }
 
     private static int _CountFormat(ref int formatted) => ++formatted;

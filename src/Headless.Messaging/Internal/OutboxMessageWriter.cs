@@ -5,6 +5,7 @@ using Headless.Messaging.Persistence;
 using Headless.Messaging.Transactions;
 using Headless.Messaging.Transport;
 using Headless.UnitOfWork;
+using Microsoft.Extensions.Logging;
 
 namespace Headless.Messaging.Internal;
 
@@ -13,7 +14,10 @@ internal sealed class OutboxMessageWriter(
     IDispatcher dispatcher,
     IMessageSerializer serializer,
     TimeProvider timeProvider,
-    MessagingTelemetry? telemetry = null
+    MessagingTelemetry? telemetry = null,
+    IMessageWorkObserver? workObserver = null,
+    ILogger<OutboxMessageWriter>? logger = null,
+    IMessageClaimCheck? claimCheck = null
 )
 {
     private readonly MessagingTelemetry _telemetry = telemetry ?? MessagingTelemetry.Default;
@@ -47,14 +51,29 @@ internal sealed class OutboxMessageWriter(
             traceHandle = _TracingBefore(publishRequest.Message, publishRequest.Lane);
 
             // Serialized once: the stored row embeds the transport body, and the send that follows reuses it.
-            var transport = await serializer
+            var serialized = await serializer
                 .SerializeToTransportMessageAsync(publishRequest.Message, cancellationToken)
+                .ConfigureAwait(false);
+
+            // Claimed before the row is written, so the stored row, the send, and every replay carry only the
+            // reference. A rolled-back unit leaves the stored body behind for the claim check's age-based cleanup.
+            var (origin, transport) = await ClaimCheckEnvelope
+                .ClaimAsync(
+                    claimCheck,
+                    publishRequest.ClaimCheckThreshold,
+                    publishRequest.Message,
+                    publishRequest.MessageName,
+                    publishRequest.Lane,
+                    decision.PublishAt,
+                    serialized,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
             var envelope = new MediumMessage
             {
                 StorageId = Guid.Empty,
-                Origin = publishRequest.Message,
-                Content = serializer.Serialize(publishRequest.Message, transport.Body),
+                Origin = origin,
+                Content = serializer.Serialize(origin, transport.Body),
                 Lane = publishRequest.Lane,
                 TransportName = transportName,
             };
@@ -64,8 +83,7 @@ internal sealed class OutboxMessageWriter(
             // to the non-atomic immediate path.
             if (decision.Path is DeliveryPath.DurableEnlisted)
             {
-                var unitOfWork =
-                    decision.Coordination.UnitOfWork
+                var unitOfWork = decision.Coordination.UnitOfWork
                     ?? throw new InvalidOperationException("Coordinated delivery is missing its unit of work.");
 
                 // Obtained before the store on purpose: this is the first registration on the caller's handle, so
@@ -73,9 +91,8 @@ internal sealed class OutboxMessageWriter(
                 // here, before any storage effect. The buffer registers its drain only when the first row is
                 // added below, after the store, because a non-relational store enlists its own promotion callback
                 // inside StoreCoordinatedMessageAsync and callbacks drain in registration order.
-                var buffer = unitOfWork.GetOrAdd(
-                    dispatcher,
-                    static (_, committedDispatcher) => new MessageOutboxBuffer(committedDispatcher)
+                var buffer = unitOfWork.GetOrAdd(dispatcher, static (_, committedDispatcher) =>
+                    new MessageOutboxBuffer(committedDispatcher)
                 );
 
                 if (batch is not null)
@@ -126,6 +143,13 @@ internal sealed class OutboxMessageWriter(
                 _TracingAfter(traceHandle, publishRequest.Message, publishRequest.Lane);
 
                 _AttachPreparedTransport(mediumMessage, envelope.Origin, transport);
+                IMessageWorkObserver.Notify(
+                    workObserver,
+                    logger,
+                    MessageType.Publish,
+                    mediumMessage.StorageId,
+                    unitOfWork
+                );
                 buffer.Add(unitOfWork, mediumMessage);
 
                 return mediumMessage.StorageId;
@@ -146,6 +170,7 @@ internal sealed class OutboxMessageWriter(
             _TracingAfter(traceHandle, publishRequest.Message, publishRequest.Lane);
 
             _AttachPreparedTransport(immediateMessage, envelope.Origin, transport);
+            IMessageWorkObserver.Notify(workObserver, logger, MessageType.Publish, immediateMessage.StorageId);
 
             if (decision.PublishAt is not null)
             {
@@ -158,7 +183,7 @@ internal sealed class OutboxMessageWriter(
             {
                 // Not linked to the caller's token: the row is stored, so cancelling now must not fail the publish.
                 await committed
-                    .EnqueueCommittedMessageAsync(immediateMessage, Stopwatch.GetTimestamp())
+                    .EnqueueCommittedMessageAsync(immediateMessage, committed.StartCommittedCapacityWait())
                     .ConfigureAwait(false);
             }
 
@@ -224,6 +249,13 @@ internal sealed class OutboxMessageWriter(
         {
             _TracingAfter(row.Trace, row.Origin, row.Lane);
             _AttachPreparedTransport(row.Message, row.Origin, row.Transport);
+            IMessageWorkObserver.Notify(
+                workObserver,
+                logger,
+                MessageType.Publish,
+                row.Message.StorageId,
+                row.UnitOfWork
+            );
             row.Buffer.Add(row.UnitOfWork, row.Message);
         }
     }
@@ -331,7 +363,7 @@ internal sealed class OutboxMessageWriter(
 
     private MessagingTraceHandle _TracingBefore(Message message, MessageLane lane)
     {
-        if (!MessagingDiagnostics.IsEnabled)
+        if (!_telemetry.IsEnabled)
         {
             return default;
         }
@@ -350,7 +382,7 @@ internal sealed class OutboxMessageWriter(
         }
 
         var now = _NowUnixTimeMilliseconds();
-        MessagingTelemetry.PersistStop(
+        _telemetry.PersistStop(
             traceHandle.Activity,
             message.Name,
             traceHandle.StartTimestampMs!.Value,

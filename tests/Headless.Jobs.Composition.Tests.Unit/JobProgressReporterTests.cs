@@ -2,6 +2,7 @@
 
 using System.Threading.Channels;
 using Headless.Jobs;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
@@ -128,7 +129,7 @@ public sealed class JobProgressReporterTests : TestBase
 
         Volatile.Write(ref owns, false);
         reporter.Report(new JobProgress(90, "from a zombie handler"));
-        await time.NextTimerAsync(AbortToken).Bounded();
+        await time.WaitForTimerAsync(AbortToken);
         time.Advance(_Interval);
 
         // The writer either consults ownership and stops, or (without the check) writes; waiting for either keeps a
@@ -193,12 +194,12 @@ public sealed class JobProgressReporterTests : TestBase
 
     private static (
         JobProgressReporter Reporter,
-        TimerSignalingTimeProvider Time,
+        TimerSignalingFakeTimeProvider Time,
         Channel<JobProgress> Writes,
         IInternalJobManager Manager
     ) _Create(Func<JobProgress, bool>? write = null, Func<bool>? ownsExecution = null)
     {
-        var time = new TimerSignalingTimeProvider();
+        var time = new TimerSignalingFakeTimeProvider();
         var writes = Channel.CreateUnbounded<JobProgress>();
         var manager = Substitute.For<IInternalJobManager>();
         manager
@@ -235,11 +236,11 @@ public sealed class JobProgressReporterTests : TestBase
     // The writer arms its interval wait only after the previous write returns, on a pool thread; advancing before that
     // would fire nothing, because the wait would then be created against the later time.
     private static async Task<JobProgress> _AdvanceUntilWriteAsync(
-        TimerSignalingTimeProvider time,
+        TimerSignalingFakeTimeProvider time,
         Channel<JobProgress> writes
     )
     {
-        await time.NextTimerAsync(AbortToken).Bounded();
+        await time.WaitForTimerAsync(AbortToken);
         time.Advance(_Interval);
 
         return await _NextWriteAsync(writes);

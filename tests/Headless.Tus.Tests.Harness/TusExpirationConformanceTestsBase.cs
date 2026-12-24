@@ -20,26 +20,29 @@ public abstract class TusExpirationConformanceTestsBase<TStore>(ITusConformanceB
         ITusReadableStore,
         ITusConcatenationStore
 {
+    // The store judges expiry by its own clock, so these instants are due and not due whenever the test runs.
+    private static readonly DateTimeOffset _FarPast = new(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset _FarFuture = new(3000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
     /* Test #105: Full expiration cleanup flow */
 
+    [Fact]
     public virtual async Task should_cleanup_expired_uploads()
     {
         // given - create expired INCOMPLETE uploads (the TUS Expiration extension targets
         // unfinished uploads only)
         var expiredFileId1 = await _CreateIncompleteUploadAsync(1_000, uploadedBytes: 500);
-        await Store.SetExpirationAsync(expiredFileId1, DateTimeOffset.UtcNow.AddMinutes(-30), AbortToken);
+        await Store.SetExpirationAsync(expiredFileId1, _FarPast, AbortToken);
 
         var expiredFileId2 = await _CreateIncompleteUploadAsync(1_400, uploadedBytes: 700);
-        await Store.SetExpirationAsync(expiredFileId2, DateTimeOffset.UtcNow.AddMinutes(-15), AbortToken);
+        await Store.SetExpirationAsync(expiredFileId2, _FarPast, AbortToken);
 
         // given - create active incomplete file (not expired)
         var activeFileId = await _CreateIncompleteUploadAsync(1_200, uploadedBytes: 600);
-        await Store.SetExpirationAsync(activeFileId, DateTimeOffset.UtcNow.AddHours(1), AbortToken);
+        await Store.SetExpirationAsync(activeFileId, _FarFuture, AbortToken);
 
         // verify all files exist before cleanup
-        (await Store.FileExistAsync(expiredFileId1, AbortToken))
-            .Should()
-            .BeTrue();
+        (await Store.FileExistAsync(expiredFileId1, AbortToken)).Should().BeTrue();
         (await Store.FileExistAsync(expiredFileId2, AbortToken)).Should().BeTrue();
         (await Store.FileExistAsync(activeFileId, AbortToken)).Should().BeTrue();
 
@@ -53,13 +56,12 @@ public abstract class TusExpirationConformanceTestsBase<TStore>(ITusConformanceB
         (await Store.FileExistAsync(expiredFileId2, AbortToken)).Should().BeFalse();
 
         // and active file should still exist
-        (await Store.FileExistAsync(activeFileId, AbortToken))
-            .Should()
-            .BeTrue();
+        (await Store.FileExistAsync(activeFileId, AbortToken)).Should().BeTrue();
     }
 
     /* Test: Completed uploads survive expiration cleanup */
 
+    [Fact]
     public virtual async Task should_not_delete_expired_completed_uploads()
     {
         // given - a COMPLETED upload whose expiration has passed. tusdotnet refreshes the sliding
@@ -67,7 +69,7 @@ public abstract class TusExpirationConformanceTestsBase<TStore>(ITusConformanceB
         // tus_expiration; cleanup must never destroy them (TusDiskStore parity).
         var content = Faker.Random.Bytes(800);
         var completedFileId = await _CreateAndUploadFileAsync(content);
-        await Store.SetExpirationAsync(completedFileId, DateTimeOffset.UtcNow.AddMinutes(-30), AbortToken);
+        await Store.SetExpirationAsync(completedFileId, _FarPast, AbortToken);
 
         // when
         var expiredFiles = (await Store.GetExpiredFilesAsync(AbortToken)).ToList();
@@ -78,13 +80,12 @@ public abstract class TusExpirationConformanceTestsBase<TStore>(ITusConformanceB
         (await Store.FileExistAsync(completedFileId, AbortToken)).Should().BeTrue();
 
         // and its content is intact
-        (await ReadContentAsync(completedFileId))
-            .Should()
-            .BeEquivalentTo(content);
+        (await ReadContentAsync(completedFileId)).Should().BeEquivalentTo(content);
     }
 
     /* Test: Defer-length uploads (no declared length) count as incomplete */
 
+    [Fact]
     public virtual async Task should_cleanup_expired_defer_length_uploads()
     {
         // given - an expired defer-length upload that never declared its final length; an upload
@@ -96,7 +97,7 @@ public abstract class TusExpirationConformanceTestsBase<TStore>(ITusConformanceB
             await Store.AppendDataAsync(fileId, stream, AbortToken);
         }
 
-        await Store.SetExpirationAsync(fileId, DateTimeOffset.UtcNow.AddMinutes(-5), AbortToken);
+        await Store.SetExpirationAsync(fileId, _FarPast, AbortToken);
 
         // when
         var removedCount = await Store.RemoveExpiredFilesAsync(AbortToken);
@@ -108,6 +109,7 @@ public abstract class TusExpirationConformanceTestsBase<TStore>(ITusConformanceB
 
     /* Test #106: Active uploads not deleted */
 
+    [Fact]
     public virtual async Task should_not_delete_active_uploads()
     {
         // given - create multiple active (non-expired) files
@@ -119,7 +121,7 @@ public abstract class TusExpirationConformanceTestsBase<TStore>(ITusConformanceB
             var fileId = await _CreateAndUploadFileAsync(content);
 
             // Set expiration in the future
-            await Store.SetExpirationAsync(fileId, DateTimeOffset.UtcNow.AddHours(i + 1), AbortToken);
+            await Store.SetExpirationAsync(fileId, _FarFuture, AbortToken);
 
             activeFiles.Add((fileId, content));
         }
@@ -145,26 +147,21 @@ public abstract class TusExpirationConformanceTestsBase<TStore>(ITusConformanceB
         foreach (var (fileId, content) in activeFiles)
         {
             // File should still exist
-            (await Store.FileExistAsync(fileId, AbortToken))
-                .Should()
-                .BeTrue();
+            (await Store.FileExistAsync(fileId, AbortToken)).Should().BeTrue();
 
             // Content should be preserved
-            (await ReadContentAsync(fileId))
-                .Should()
-                .BeEquivalentTo(content);
+            (await ReadContentAsync(fileId)).Should().BeEquivalentTo(content);
         }
 
         // and file without expiration should still exist
-        (await Store.FileExistAsync(noExpirationFileId, AbortToken))
-            .Should()
-            .BeTrue();
+        (await Store.FileExistAsync(noExpirationFileId, AbortToken)).Should().BeTrue();
 
         (await ReadContentAsync(noExpirationFileId)).Should().BeEquivalentTo(noExpirationContent);
     }
 
     /* Test: Expired incomplete uploads should be cleaned */
 
+    [Fact]
     public virtual async Task should_cleanup_expired_incomplete_uploads()
     {
         // given - create incomplete upload (partially uploaded)
@@ -182,12 +179,10 @@ public abstract class TusExpirationConformanceTestsBase<TStore>(ITusConformanceB
         }
 
         // Set as expired
-        await Store.SetExpirationAsync(fileId, DateTimeOffset.UtcNow.AddMinutes(-10), AbortToken);
+        await Store.SetExpirationAsync(fileId, _FarPast, AbortToken);
 
         // Verify file exists and is incomplete
-        (await Store.FileExistAsync(fileId, AbortToken))
-            .Should()
-            .BeTrue();
+        (await Store.FileExistAsync(fileId, AbortToken)).Should().BeTrue();
         var offset = await Store.GetUploadOffsetAsync(fileId, AbortToken);
         var length = await Store.GetUploadLengthAsync(fileId, AbortToken);
         length.Should().NotBeNull();
@@ -203,13 +198,14 @@ public abstract class TusExpirationConformanceTestsBase<TStore>(ITusConformanceB
 
     /* Test: Completed uploads report no expiration (tus HEAD/DELETE must keep working) */
 
+    [Fact]
     public virtual async Task should_report_no_expiration_for_completed_uploads()
     {
         // given - a completed upload whose sliding expiration has passed (tusdotnet refreshes the
         // expiration on the completing PATCH, so this state is routine)
         var content = Faker.Random.Bytes(400);
         var fileId = await _CreateAndUploadFileAsync(content);
-        await Store.SetExpirationAsync(fileId, DateTimeOffset.UtcNow.AddMinutes(-10), AbortToken);
+        await Store.SetExpirationAsync(fileId, _FarPast, AbortToken);
 
         // when
         var expiration = await Store.GetExpirationAsync(fileId, AbortToken);
@@ -220,20 +216,21 @@ public abstract class TusExpirationConformanceTestsBase<TStore>(ITusConformanceB
 
         // and an incomplete upload still reports its expiration
         var incompleteId = await _CreateIncompleteUploadAsync(1_000, uploadedBytes: 300);
-        var expires = DateTimeOffset.UtcNow.AddMinutes(30);
+        var expires = _FarFuture;
         await Store.SetExpirationAsync(incompleteId, expires, AbortToken);
         (await Store.GetExpirationAsync(incompleteId, AbortToken)).Should().BeCloseTo(expires, TimeSpan.FromSeconds(1));
     }
 
     /* Test: SetExpiration must complete even with a cancelled request token */
 
+    [Fact]
     public virtual async Task should_set_expiration_even_when_request_token_is_cancelled()
     {
         // given - tusdotnet refreshes the sliding expiration AFTER a PATCH with the request's
         // token, which is already cancelled when the client paused/disconnected mid-request —
         // exactly when the committed partial data still needs its window extended to resume later
         var fileId = await _CreateIncompleteUploadAsync(1_000, uploadedBytes: 500);
-        var expires = DateTimeOffset.UtcNow.AddMinutes(30);
+        var expires = _FarFuture;
 
         using var cancelled = new CancellationTokenSource();
         await cancelled.CancelAsync();
@@ -248,14 +245,15 @@ public abstract class TusExpirationConformanceTestsBase<TStore>(ITusConformanceB
 
     /* Test: GetExpiredFilesAsync returns correct files */
 
+    [Fact]
     public virtual async Task should_list_only_expired_files()
     {
         // given - create mix of expired and active INCOMPLETE files
         var expiredFileId = await _CreateIncompleteUploadAsync(800, uploadedBytes: 400);
-        await Store.SetExpirationAsync(expiredFileId, DateTimeOffset.UtcNow.AddMinutes(-5), AbortToken);
+        await Store.SetExpirationAsync(expiredFileId, _FarPast, AbortToken);
 
         var activeFileId = await _CreateIncompleteUploadAsync(1_000, uploadedBytes: 500);
-        await Store.SetExpirationAsync(activeFileId, DateTimeOffset.UtcNow.AddHours(2), AbortToken);
+        await Store.SetExpirationAsync(activeFileId, _FarFuture, AbortToken);
 
         // when - get expired files list
         var expiredFiles = (await Store.GetExpiredFilesAsync(AbortToken)).ToList();
@@ -267,6 +265,7 @@ public abstract class TusExpirationConformanceTestsBase<TStore>(ITusConformanceB
 
     /* Test: cancellation during a cleanup pass degrades gracefully */
 
+    [Fact]
     public virtual async Task should_return_partial_results_instead_of_throwing_when_cancelled()
     {
         // given - a cleanup pass whose token is already cancelled (host shutdown mid-pass);

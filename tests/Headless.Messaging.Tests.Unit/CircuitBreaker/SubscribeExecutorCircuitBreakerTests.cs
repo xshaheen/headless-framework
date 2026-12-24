@@ -45,7 +45,7 @@ public sealed class SubscribeExecutorCircuitBreakerTests : TestBase
             Origin = new Message(headers, "{}"),
             Content = "{}",
             Lane = MessageLane.Bus,
-            Added = DateTimeOffset.UtcNow,
+            Added = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
         };
     }
 
@@ -98,7 +98,7 @@ public sealed class SubscribeExecutorCircuitBreakerTests : TestBase
 
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<CbTestMessage>(_MessageName));
+        services.ConfigureMessaging(messaging => messaging.Message<CbTestMessage>(_MessageName, MessageLanes.Bus));
         services.AddHeadlessMessaging(setup =>
         {
             setup.AddConsumer<CbTestConsumer>();

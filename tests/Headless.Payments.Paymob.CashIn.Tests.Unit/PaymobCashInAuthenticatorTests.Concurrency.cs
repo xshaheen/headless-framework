@@ -13,7 +13,7 @@ public sealed partial class PaymobCashInAuthenticatorTests
     public async Task should_make_single_api_call_when_concurrent_requests_with_expired_token()
     {
         // given
-        var timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var timeProvider = new FakeTimeProvider(_ClockStart);
         var callCount = 0;
         using var respond = new ManualResetEventSlim();
         var apiKey = CashInTestData.Text(Faker);
@@ -50,14 +50,14 @@ public sealed partial class PaymobCashInAuthenticatorTests
 
         // then
         callCount.Should().Be(1);
-        results.Should().AllBe(token);
+        results.Select(r => r.Value).Should().AllBe(token);
     }
 
     [Fact]
     public async Task should_return_cached_token_when_valid_during_concurrent_requests()
     {
         // given
-        var timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var timeProvider = new FakeTimeProvider(_ClockStart);
         var callCount = 0;
         var apiKey = CashInTestData.Text(Faker);
         var token = CashInTestData.Text(Faker);
@@ -95,35 +95,36 @@ public sealed partial class PaymobCashInAuthenticatorTests
 
         // then - no additional API calls should be made
         callCount.Should().Be(0);
-        results.Should().AllBe(token);
+        results.Select(r => r.Value).Should().AllBe(token);
     }
 
     [Fact]
-    public async Task should_cancel_waiting_requests_when_cancellation_requested()
+    public async Task should_report_unknown_when_cancelled_after_token_request_sent()
     {
         // given
-        var timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var timeProvider = new FakeTimeProvider(_ClockStart);
         var apiKey = CashInTestData.Text(Faker);
         var config = fixture.CashInOptions with { ApiKey = apiKey };
         fixture.OptionsAccessor.CurrentValue.Returns(config);
         var request = new CashInAuthenticationTokenRequest { ApiKey = apiKey };
         var requestJson = JsonSerializer.Serialize(request);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
 
+        // The server cancels once it holds the request: a timer can fire before the request leaves on a busy machine.
         fixture
             .Server.Given(Request.Create().WithPath("/auth/tokens").UsingPost().WithBody(requestJson))
             .RespondWith(
                 Response
                     .Create()
-                    .WithDelay(TimeSpan.FromSeconds(5))
                     .WithBody(_ =>
                     {
+                        cts.Cancel();
                         var response = CashInTestData.AuthenticationTokenResponse(Faker);
                         return JsonSerializer.Serialize(response);
                     })
             );
 
         // when
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
         using var authenticator = new PaymobCashInAuthenticator(
             fixture.HttpClientFactory,
             timeProvider,
@@ -133,15 +134,17 @@ public sealed partial class PaymobCashInAuthenticatorTests
         var token = cts.Token;
 
         // then
-        var act = () => authenticator.GetAuthenticationTokenAsync(token).AsTask();
-        await act.Should().ThrowAsync<OperationCanceledException>();
+        // the request already left, so its outcome is unknown rather than a thrown cancellation
+        var result = await authenticator.GetAuthenticationTokenAsync(token);
+        result.IsUnknown.Should().BeTrue();
+        result.Error!.Exception.Should().BeAssignableTo<OperationCanceledException>();
     }
 
     [Fact]
     public async Task should_dispose_semaphore_when_disposed()
     {
         // given
-        var timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var timeProvider = new FakeTimeProvider(_ClockStart);
         var authenticator = new PaymobCashInAuthenticator(
             fixture.HttpClientFactory,
             timeProvider,

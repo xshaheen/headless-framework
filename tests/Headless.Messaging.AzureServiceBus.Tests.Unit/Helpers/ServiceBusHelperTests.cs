@@ -1,13 +1,16 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Azure.Core;
+using Azure.Core.Pipeline;
 using Azure.Messaging.ServiceBus;
+using Azure.Messaging.ServiceBus.Administration;
 using Headless.Messaging.AzureServiceBus;
 using Headless.Messaging.AzureServiceBus.Helpers;
+using Headless.Testing.Tests;
 
 namespace Tests.Helpers;
 
-public sealed class ServiceBusHelpersTests
+public sealed class ServiceBusHelpersTests : TestBase
 {
     [Fact]
     public async Task should_create_client_from_connection_string_when_no_token_credentialAsync()
@@ -117,6 +120,104 @@ public sealed class ServiceBusHelpersTests
         // then
         client.Should().NotBeNull();
     }
+
+    [Fact]
+    public async Task should_send_administration_calls_to_the_connection_string_when_no_administration_connection_string()
+    {
+        // given
+        var options = new AzureServiceBusMessagingOptions
+        {
+            ConnectionString =
+                "Endpoint=sb://mynamespace.servicebus.windows.net/;SharedAccessKeyName=myPolicy;SharedAccessKey=myKey",
+        };
+
+        // when
+        var request = await _CaptureAdministrationRequestAsync(options);
+
+        // then
+        request.Host.Should().Be("mynamespace.servicebus.windows.net");
+    }
+
+    [Fact]
+    public async Task should_send_administration_calls_to_the_administration_connection_string_when_set()
+    {
+        // given
+        var options = new AzureServiceBusMessagingOptions
+        {
+            ConnectionString =
+                "Endpoint=sb://localhost;SharedAccessKeyName=k;SharedAccessKey=v;UseDevelopmentEmulator=true;",
+            AdministrationConnectionString =
+                "Endpoint=sb://admin.example.test:5300;SharedAccessKeyName=k;SharedAccessKey=v;UseDevelopmentEmulator=true;",
+        };
+
+        // when
+        var request = await _CaptureAdministrationRequestAsync(options);
+
+        // then
+        request.Host.Should().Be("admin.example.test");
+        request.Port.Should().Be(5300);
+    }
+
+    [Fact]
+    public async Task should_prefer_the_administration_connection_string_over_the_token_credential()
+    {
+        // given
+        var credential = Substitute.For<TokenCredential>();
+        var options = new AzureServiceBusMessagingOptions
+        {
+            Namespace = "othernamespace.servicebus.windows.net",
+            TokenCredential = credential,
+            AdministrationConnectionString =
+                "Endpoint=sb://admin.example.test:5300;SharedAccessKeyName=k;SharedAccessKey=v;UseDevelopmentEmulator=true;",
+        };
+
+        // when
+        var request = await _CaptureAdministrationRequestAsync(options);
+
+        // then
+        request.Host.Should().Be("admin.example.test");
+        credential.ReceivedCalls().Should().BeEmpty();
+    }
+
+    // Sends one administration call through a transport that records where it went and stops it there, so the test
+    // reads the endpoint the client really uses without any network.
+    private static async Task<Uri> _CaptureAdministrationRequestAsync(AzureServiceBusMessagingOptions options)
+    {
+        using var handler = new CapturingHandler();
+        using var httpClient = new HttpClient(handler);
+        var clientOptions = new ServiceBusAdministrationClientOptions
+        {
+            Transport = new HttpClientTransport(httpClient),
+        };
+        clientOptions.Retry.MaxRetries = 0;
+        var client = ServiceBusHelpers.CreateAdministrationClient(options, clientOptions);
+
+        await FluentActions
+            .Awaiting(() => client.GetNamespacePropertiesAsync(AbortToken))
+            .Should()
+            .ThrowAsync<CapturedRequestException>();
+
+        handler.RequestUri.Should().NotBeNull();
+
+        return handler.RequestUri!;
+    }
+
+    private sealed class CapturingHandler : HttpMessageHandler
+    {
+        public Uri? RequestUri { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken
+        )
+        {
+            RequestUri = request.RequestUri;
+
+            throw new CapturedRequestException();
+        }
+    }
+
+    private sealed class CapturedRequestException : Exception;
 
     [Fact]
     public void should_throw_argument_exception_when_get_broker_address_both_inputs_are_null()

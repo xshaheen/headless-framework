@@ -22,6 +22,7 @@ public abstract class TusUploadFlowConformanceTestsBase<TStore>(ITusConformanceB
 {
     /* Test #97: Complete small file upload */
 
+    [Fact]
     public virtual async Task should_complete_small_file_upload()
     {
         // given - create file with known content
@@ -41,9 +42,7 @@ public abstract class TusUploadFlowConformanceTestsBase<TStore>(ITusConformanceB
         }
 
         // and verify content matches
-        (await ReadContentAsync(fileId))
-            .Should()
-            .BeEquivalentTo(content);
+        (await ReadContentAsync(fileId)).Should().BeEquivalentTo(content);
 
         // and verify upload is complete
         var offset = await Store.GetUploadOffsetAsync(fileId, AbortToken);
@@ -53,6 +52,7 @@ public abstract class TusUploadFlowConformanceTestsBase<TStore>(ITusConformanceB
 
     /* Test #98: Resume interrupted upload */
 
+    [Fact]
     public virtual async Task should_resume_interrupted_upload()
     {
         // given - create file for chunked upload
@@ -85,9 +85,7 @@ public abstract class TusUploadFlowConformanceTestsBase<TStore>(ITusConformanceB
         }
 
         // and verify complete file content
-        (await ReadContentAsync(fileId))
-            .Should()
-            .BeEquivalentTo(fullContent);
+        (await ReadContentAsync(fileId)).Should().BeEquivalentTo(fullContent);
 
         // and verify final offset equals upload length
         var finalOffset = await Store.GetUploadOffsetAsync(fileId, AbortToken);
@@ -96,6 +94,7 @@ public abstract class TusUploadFlowConformanceTestsBase<TStore>(ITusConformanceB
 
     /* Test #99: Concurrent uploads */
 
+    [Fact]
     public virtual async Task should_handle_concurrent_uploads()
     {
         // given - prepare multiple files for concurrent upload
@@ -137,6 +136,7 @@ public abstract class TusUploadFlowConformanceTestsBase<TStore>(ITusConformanceB
 
     /* Test #100: Large file chunking */
 
+    [Fact]
     public virtual async Task should_handle_large_file_chunking()
     {
         // given - create file with multiple chunks
@@ -169,9 +169,7 @@ public abstract class TusUploadFlowConformanceTestsBase<TStore>(ITusConformanceB
         totalBytesWritten.Should().Be(fullContent.Length);
 
         // and verify final content integrity
-        (await ReadContentAsync(fileId))
-            .Should()
-            .BeEquivalentTo(fullContent);
+        (await ReadContentAsync(fileId)).Should().BeEquivalentTo(fullContent);
 
         // and verify upload is complete
         var finalOffset = await Store.GetUploadOffsetAsync(fileId, AbortToken);

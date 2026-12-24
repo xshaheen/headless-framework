@@ -3,8 +3,10 @@
 using System.Collections.Concurrent;
 using System.Text.Json.Serialization;
 using System.Threading.Channels;
+using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Nats;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using NATS.Client.Core;
@@ -28,9 +30,8 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
     {
         // given
         var scope = TestScope.Create();
-        await using var host = await _StartHostAsync(
-            scope,
-            streams => streams.Own(scope.Stream, s => s.Subjects(scope.StreamSubjects))
+        await using var host = await _StartHostAsync(scope, streams =>
+            streams.Own(scope.Stream, s => s.Subjects(scope.StreamSubjects))
         );
         var subject = scope.Subject("t1", "r9");
 
@@ -69,7 +70,7 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
         services.ConfigureMessaging(messaging =>
         {
             messaging
-                .Message<RawJson>(scope.MessageName)
+                .Message<RawJson>(scope.MessageName, MessageLanes.Queue)
                 .OnQueue(queue =>
                     queue
                         .RawPayload()
@@ -78,6 +79,7 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
             messaging.AddModule<RawRunModule>();
         });
         await using var provider = services.BuildServiceProvider();
+        await provider.ProvisionResourcesAsync(AbortToken);
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         const string json = """{ "run_id" : "r4",  "note":"café \"q\"" }""";
 
@@ -112,10 +114,8 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
         var before = (await js.GetStreamAsync(scope.Stream, cancellationToken: AbortToken)).Info.Config;
 
         // when: the host starts, a foreign producer publishes, and Headless publishes to the bound stream
-        await using var host = await _StartHostAsync(
-            scope,
-            streams => streams.Bind(scope.Stream, scope.StreamSubjects),
-            NatsStreamProvisioning.Reconcile
+        await using var host = await _StartHostAsync(scope, streams =>
+            streams.Bind(scope.Stream, scope.StreamSubjects)
         );
         await _PublishNativeAsync(scope.Subject("t1", "r1"), """{"value":"foreign"}""");
         await host
@@ -204,9 +204,8 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
 
         // when
         var act = () =>
-            _StartHostAsync(
-                scope,
-                streams => streams.Own(scope.Stream, s => s.Subjects($"{scope.Root}.t1.runs.*.result"))
+            _StartHostAsync(scope, streams =>
+                streams.Own(scope.Stream, s => s.Subjects($"{scope.Root}.t1.runs.*.result"))
             );
 
         // then: startup names the contract and the filter, and nothing was created on the broker
@@ -219,10 +218,295 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
         await lookup.Should().ThrowAsync<NatsJSApiException>();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_provision_verify_and_consume_queue_only_raw_worker_alongside_owned_bus_dispatch_stream_without_derived_bus_stream(
+        bool useInlineSingleLane
+    )
+    {
+        // given: a Queue-only raw worker whose first name segment matches an explicitly owned Bus dispatch stream
+        var scope = TestScope.Create();
+        var key = $"svc{Guid.NewGuid():N}";
+        var messageName = $"{key}.worker";
+        var dispatchStream = $"DISPATCH_{key}";
+        var dispatchSubjects = $"headless.bus.{key}.*.runs.*.dispatch";
+        var derivedBusStream = NatsPhysicalAddress.Stream("", MessageLane.Bus, key);
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<RawRunConsumer>();
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseNats(options =>
+            {
+                options.Servers = fixture.ConnectionString;
+                options.Streams.Own(scope.Stream, s => s.Subjects(scope.StreamSubjects));
+                options.Streams.Own(dispatchStream, s => s.Subjects(dispatchSubjects));
+            });
+            setup.UseInMemoryStorage();
+            setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
+            setup.Options.JsonSerializerOptions.UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow;
+        });
+        services.ConfigureMessaging(messaging =>
+        {
+            if (useInlineSingleLane)
+            {
+                messaging
+                    .Message<RawJson>(messageName, MessageLanes.Queue)
+                    .OnQueue(queue =>
+                        queue
+                            .RawPayload()
+                            .UseNats(nats => nats.ExternalSubject(scope.Filter, s => s.TenantFromSubjectToken(1)))
+                    );
+            }
+            else
+            {
+                messaging
+                    .Message<RawJson>(messageName, MessageLanes.Both)
+                    .OnQueue(queue =>
+                        queue
+                            .RawPayload()
+                            .UseNats(nats => nats.ExternalSubject(scope.Filter, s => s.TenantFromSubjectToken(1)))
+                    );
+                messaging.RestrictTo<RawJson>(MessageLane.Queue);
+            }
+
+            messaging.AddModule<RawRunModule>();
+        });
+
+        await using var provider = services.BuildServiceProvider();
+
+        // when: provision, verify via resource provisioner, bootstrap, and receive a native raw payload
+        await provider.ProvisionResourcesAsync(AbortToken);
+        await _VerifyNatsTopologyAsync(provider);
+        await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+
+        var js = new NatsJSContext(await fixture.GetConnectionAsync());
+        var durable = NatsPhysicalAddress.QueueDurable("", messageName);
+        await _WaitUntilAsync(
+            async () =>
+            {
+                try
+                {
+                    var consumer = await js.GetConsumerAsync(scope.Stream, durable, AbortToken);
+                    consumer.Info.Config.FilterSubject.Should().Be(scope.Filter);
+                    return true;
+                }
+                catch (NatsJSApiException e) when (e.Error.Code == 404)
+                {
+                    return false;
+                }
+            },
+            $"durable '{durable}' exists"
+        );
+
+        const string json = """{ "run_id" : "r4",  "note":"café \"q\"" }""";
+        await _PublishNativeAsync(scope.Subject("t3", "r4"), json);
+
+        // then: raw bytes and subject tenant arrive, owned streams exist, and no derived Bus stream was created
+        var consumer = provider.GetRequiredService<RawRunConsumer>();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        timeout.CancelAfter(_Wait);
+        var (tenantId, body) = await consumer.Received.Reader.ReadAsync(timeout.Token);
+        tenantId.Should().Be("t3");
+        body.Should().Be(json);
+
+        (await js.GetStreamAsync(scope.Stream, cancellationToken: AbortToken))
+            .Info.Config.Name.Should()
+            .Be(scope.Stream);
+        (await js.GetStreamAsync(dispatchStream, cancellationToken: AbortToken))
+            .Info.Config.Name.Should()
+            .Be(dispatchStream);
+
+        var derivedLookup = () => js.GetStreamAsync(derivedBusStream, cancellationToken: AbortToken).AsTask();
+        var missing = await derivedLookup.Should().ThrowAsync<NatsJSApiException>();
+        missing.Which.Error.Code.Should().Be(404);
+    }
+
+    [Fact]
+    public async Task should_fail_provisioning_with_jetstream_overlap_10065_for_unrestricted_host_and_uncovered_sibling_bus_route_until_owned()
+    {
+        // given: an isolated key with an owned Bus dispatch stream and a Queue-only worker provisioned cleanly
+        var scope = TestScope.Create();
+        var key = $"svc{Guid.NewGuid():N}";
+        var messageName = $"{key}.worker";
+        var dispatchStream = $"DISPATCH_{key}";
+        var dispatchSubjects = $"headless.bus.{key}.*.runs.*.dispatch";
+        var siblingStream = $"SIBLING_{key}";
+        var siblingSubjects = $"headless.bus.{key}.events.audit";
+        var derivedBusStream = NatsPhysicalAddress.Stream("", MessageLane.Bus, key);
+
+        await using (
+            var restrictedProvider = _BuildKeyedWorkerHost(
+                scope,
+                key,
+                messageName,
+                dispatchStream,
+                dispatchSubjects,
+                restrictWorkerToQueue: true
+            )
+        )
+        {
+            await restrictedProvider.ProvisionResourcesAsync(AbortToken);
+            await _VerifyNatsTopologyAsync(restrictedProvider);
+        }
+
+        // when: a second unrestricted host declares the same worker contract on the same isolated account
+        await using (
+            var unrestrictedProvider = _BuildKeyedWorkerHost(
+                scope,
+                key,
+                messageName,
+                dispatchStream,
+                dispatchSubjects,
+                restrictWorkerToQueue: false
+            )
+        )
+        {
+            var unrestrictedProvision = () => unrestrictedProvider.ProvisionResourcesAsync(AbortToken);
+            var ex = await unrestrictedProvision.Should().ThrowAsync<Exception>();
+            var jsError = _FindJetStreamApiException(ex.Which);
+            jsError.Should().NotBeNull($"expected JetStream overlap error 10065, got: {ex.Which}");
+            jsError!.Error.ErrCode.Should().Be(10065);
+        }
+
+        // and when: a host keeps the worker Queue-only but adds a genuine uncovered sibling Bus route on the same key
+        await using (
+            var uncoveredSiblingProvider = _BuildKeyedWorkerHost(
+                scope,
+                key,
+                messageName,
+                dispatchStream,
+                dispatchSubjects,
+                restrictWorkerToQueue: true,
+                addSiblingBusRoute: true,
+                ownSiblingStream: null
+            )
+        )
+        {
+            var uncoveredProvision = () => uncoveredSiblingProvider.ProvisionResourcesAsync(AbortToken);
+            var ex = await uncoveredProvision.Should().ThrowAsync<Exception>();
+            var jsError = _FindJetStreamApiException(ex.Which);
+            jsError.Should().NotBeNull($"expected JetStream overlap error 10065, got: {ex.Which}");
+            jsError!.Error.ErrCode.Should().Be(10065);
+        }
+
+        // then: assigning explicit non-overlapping stream ownership for the sibling Bus route succeeds with no derived Bus stream
+        await using (
+            var ownedSiblingProvider = _BuildKeyedWorkerHost(
+                scope,
+                key,
+                messageName,
+                dispatchStream,
+                dispatchSubjects,
+                restrictWorkerToQueue: true,
+                addSiblingBusRoute: true,
+                ownSiblingStream: (siblingStream, siblingSubjects)
+            )
+        )
+        {
+            await ownedSiblingProvider.ProvisionResourcesAsync(AbortToken);
+            await _VerifyNatsTopologyAsync(ownedSiblingProvider);
+        }
+
+        var js = new NatsJSContext(await fixture.GetConnectionAsync());
+        (await js.GetStreamAsync(siblingStream, cancellationToken: AbortToken))
+            .Info.Config.Name.Should()
+            .Be(siblingStream);
+        var derivedLookup = () => js.GetStreamAsync(derivedBusStream, cancellationToken: AbortToken).AsTask();
+        var missing = await derivedLookup.Should().ThrowAsync<NatsJSApiException>();
+        missing.Which.Error.Code.Should().Be(404);
+    }
+
+    private ServiceProvider _BuildKeyedWorkerHost(
+        TestScope scope,
+        string key,
+        string messageName,
+        string dispatchStream,
+        string dispatchSubjects,
+        bool restrictWorkerToQueue,
+        bool addSiblingBusRoute = false,
+        (string Name, string Subjects)? ownSiblingStream = null
+    )
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<RawRunConsumer>();
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseNats(options =>
+            {
+                options.Servers = fixture.ConnectionString;
+                options.Streams.Own(scope.Stream, s => s.Subjects(scope.StreamSubjects));
+                options.Streams.Own(dispatchStream, s => s.Subjects(dispatchSubjects));
+                if (ownSiblingStream is { } sibling)
+                {
+                    options.Streams.Own(sibling.Name, s => s.Subjects(sibling.Subjects));
+                }
+            });
+            setup.UseInMemoryStorage();
+            setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
+        });
+        services.ConfigureMessaging(messaging =>
+        {
+            messaging
+                .Message<RawJson>(messageName, restrictWorkerToQueue ? MessageLanes.Queue : MessageLanes.Both)
+                .OnQueue(queue =>
+                    queue
+                        .RawPayload()
+                        .UseNats(nats => nats.ExternalSubject(scope.Filter, s => s.TenantFromSubjectToken(1)))
+                );
+
+            if (addSiblingBusRoute)
+            {
+                messaging.Message<SiblingBusEvent>($"{key}.events.audit", MessageLanes.Bus);
+            }
+
+            messaging.AddModule<RawRunModule>();
+        });
+
+        return services.BuildServiceProvider();
+    }
+
+    private async Task _VerifyNatsTopologyAsync(IServiceProvider provider)
+    {
+        var provisioners = new List<IResourceProvisioner>(provider.GetServices<IResourceProvisioner>());
+        foreach (var source in provider.GetServices<IResourceProvisionerSource>())
+        {
+            provisioners.AddRange(await source.GetProvisionersAsync(AbortToken));
+        }
+
+        var topology = provisioners.Single(p =>
+            string.Equals(p.Kind, SetupMessagingNats.TopologyResourceKind, StringComparison.Ordinal)
+        );
+        await topology.VerifyAsync(AbortToken);
+    }
+
+    private static NatsJSApiException? _FindJetStreamApiException(Exception exception)
+    {
+        if (exception is NatsJSApiException jsException)
+        {
+            return jsException;
+        }
+
+        if (exception is AggregateException aggregate)
+        {
+            foreach (var inner in aggregate.InnerExceptions)
+            {
+                if (_FindJetStreamApiException(inner) is { } found)
+                {
+                    return found;
+                }
+            }
+        }
+
+        return exception.InnerException is not null ? _FindJetStreamApiException(exception.InnerException) : null;
+    }
+
     private async Task<ExternalHost> _StartHostAsync(
         TestScope scope,
         Action<NatsStreamCatalog> declareStreams,
-        NatsStreamProvisioning provisioning = NatsStreamProvisioning.Verify,
         bool consume = true
     )
     {
@@ -234,7 +518,6 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
             setup.UseNats(options =>
             {
                 options.Servers = fixture.ConnectionString;
-                options.StreamProvisioning = provisioning;
                 declareStreams(options.Streams);
             });
             setup.UseInMemoryStorage();
@@ -243,14 +526,13 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
         services.ConfigureMessaging(messaging =>
         {
             messaging
-                .Message<ExternalRun>(scope.MessageName, "1")
+                .Message<ExternalRun>(scope.MessageName, MessageLanes.Queue, "1")
                 .OnQueue(queue =>
                     queue
                         .RawPayload()
                         .UseNats(nats =>
-                            nats.ExternalSubject(
-                                scope.Filter,
-                                s => s.PublishTo(r => scope.Subject(r.Tenant, r.Run)).TenantFromSubjectToken(1)
+                            nats.ExternalSubject(scope.Filter, s =>
+                                s.PublishTo(r => scope.Subject(r.Tenant, r.Run)).TenantFromSubjectToken(1)
                             )
                         )
                 );
@@ -265,6 +547,8 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
 
         try
         {
+            // No host starts here, so the deployment's provision step runs first.
+            await provider.ProvisionResourcesAsync(AbortToken);
             await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
             var host = new ExternalHost(provider);
 
@@ -306,23 +590,13 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
         ack.EnsureSuccess();
     }
 
-    private static async Task _WaitUntilAsync(Func<Task<bool>> condition, string description)
-    {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        timeout.CancelAfter(_Wait);
-
-        while (!await condition())
-        {
-            try
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(100), timeout.Token);
-            }
-            catch (OperationCanceledException e) when (!AbortToken.IsCancellationRequested)
-            {
-                throw new TimeoutException($"Timed out waiting until {description}.", e);
-            }
-        }
-    }
+    private static Task _WaitUntilAsync(Func<Task<bool>> condition, string description) =>
+        Eventually.UntilAsync(
+            _ => condition(),
+            _Wait,
+            TimeSpan.FromMilliseconds(100),
+            conditionExpression: description
+        );
 
     // Every test owns a subject root of its own: JetStream refuses two streams with overlapping subjects on one server.
     private sealed record TestScope(string Root, string MessageName, string Stream)
@@ -348,6 +622,8 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
 
         public ValueTask DisposeAsync() => services.DisposeAsync();
     }
+
+    public sealed record SiblingBusEvent(string Id);
 
     public sealed record ExternalRun(
         [property: JsonPropertyName("value")] string Value,

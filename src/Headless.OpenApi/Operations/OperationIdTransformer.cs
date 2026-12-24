@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Reflection;
+using Headless.Api;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Routing;
 using Microsoft.AspNetCore.OpenApi;
@@ -12,6 +13,9 @@ namespace Headless.OpenApi;
 
 /// <summary>Gives every operation an operation id, so generated clients get stable method names.</summary>
 /// <remarks>
+/// An explicit <see cref="OperationIdAttribute"/> (<c>[OperationId]</c> or <c>WithOperationId(...)</c>) wins over
+/// everything below, including the id the native generator set from a route or endpoint name: an endpoint name must be
+/// unique across the app, while an explicit id may repeat across documents.
 /// The native generator sets an id only from a route or endpoint name. This fills the rest: an MVC action gets the
 /// name of its HTTP method attribute when one is set, else <c>{Controller}_{Action}</c> without an <c>Async</c>
 /// suffix; an unnamed Minimal API endpoint gets its HTTP method followed by its path segments. A literal segment
@@ -21,11 +25,22 @@ namespace Headless.OpenApi;
 /// <c>GET /v{version}/things/{id}</c> becomes <c>GetVThingsById</c>: such a parameter is a prefix every operation of a
 /// group shares (an API version, a culture), and naming it would lengthen every id without telling two apart, while a
 /// whole-segment parameter is what separates <c>GetThingsById</c> from the <c>GetThings</c> list. Duplicates are
-/// numbered once the document is complete, as a last resort.
+/// numbered once the document is complete, as a last resort, but an explicit id is never renumbered (see
+/// <see cref="OperationIdDeduplicationTransformer"/>).
 /// </remarks>
 internal sealed class OperationIdTransformer : IOpenApiOperationTransformer
 {
+    // Marks the operations whose id the author pinned, so the document-level pass can tell them from derived ids.
+    // Operation metadata is never serialized.
+    private const string _ExplicitIdKey = "Headless:ExplicitOperationId";
+
     private static readonly char[] _WordSeparators = ['-', '_', '.', '~'];
+
+    /// <summary>Whether <paramref name="operation"/> carries an id set by <see cref="OperationIdAttribute"/>.</summary>
+    public static bool HasExplicitId(OpenApiOperation operation)
+    {
+        return operation.Metadata?.TryGetValue(_ExplicitIdKey, out var value) == true && value is true;
+    }
 
     public Task TransformAsync(
         OpenApiOperation operation,
@@ -33,12 +48,24 @@ internal sealed class OperationIdTransformer : IOpenApiOperationTransformer
         CancellationToken cancellationToken
     )
     {
+        var description = context.Description;
+
+        // The endpoint's own convention follows its route group's in the metadata, so the last one is the innermost.
+        var explicitId = description.GetEndpointMetadata().OfType<OperationIdAttribute>().LastOrDefault();
+
+        if (explicitId is not null)
+        {
+            operation.OperationId = explicitId.OperationId;
+            operation.Metadata ??= new Dictionary<string, object>(StringComparer.Ordinal);
+            operation.Metadata[_ExplicitIdKey] = true;
+
+            return Task.CompletedTask;
+        }
+
         if (!string.IsNullOrEmpty(operation.OperationId))
         {
             return Task.CompletedTask;
         }
-
-        var description = context.Description;
 
         operation.OperationId = description.ActionDescriptor is ControllerActionDescriptor action
             ? _GetHttpAttributeName(action, description.HttpMethod)

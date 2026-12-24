@@ -156,20 +156,11 @@ internal sealed class EfAuditChangeCapture(
 
     // The identity is final when every property it is built from already holds its real value. A key the store
     // generates is temporary, or still the CLR default when a database default (not an EF generator) fills it.
-    private static bool _IdentityNeedsStoreValue(EntityEntry entry)
+    private static bool _IdentityNeedsStoreValue(EntityEntry entry, AuditCapturePlan plan)
     {
-        var properties = entry.Metadata.IsOwned()
-            ? entry.Metadata.FindOwnership()!.Properties
-            : entry.Metadata.FindPrimaryKey()?.Properties;
-
-        if (properties is null)
+        foreach (var keyProperty in plan.KeyProperties)
         {
-            return false;
-        }
-
-        foreach (var metadata in properties)
-        {
-            var property = entry.Property(metadata);
+            var property = entry.Property(keyProperty.Metadata);
 
             if (property.IsTemporary)
             {
@@ -177,8 +168,8 @@ internal sealed class EfAuditChangeCapture(
             }
 
             if (
-                metadata.ValueGenerated.HasFlag(ValueGenerated.OnAdd)
-                && (property.CurrentValue is null || Equals(property.CurrentValue, metadata.ClrType.GetDefaultValue()))
+                keyProperty.ValueGeneratedOnAdd
+                && (property.CurrentValue is null || Equals(property.CurrentValue, keyProperty.DefaultValue))
             )
             {
                 return true;
@@ -254,7 +245,33 @@ internal sealed class EfAuditChangeCapture(
         // An owned type's policy comes from the runtime principal of each entry, so it is not decided here.
         bool? isAudited = entityType.IsOwned() ? null : _ShouldAudit(entityType, opts);
 
-        return new AuditCapturePlan(opts, isAudited, [.. properties]);
+        var keyProperties = entityType.IsOwned()
+            ? entityType.FindOwnership()!.Properties
+            : entityType.FindPrimaryKey()?.Properties;
+
+        CapturedKeyProperty[] capturedKeyProperties;
+
+        if (keyProperties is { Count: > 0 })
+        {
+            capturedKeyProperties = new CapturedKeyProperty[keyProperties.Count];
+
+            for (var i = 0; i < keyProperties.Count; i++)
+            {
+                var keyProperty = keyProperties[i];
+                var valueGeneratedOnAdd = keyProperty.ValueGenerated.HasFlag(ValueGenerated.OnAdd);
+                capturedKeyProperties[i] = new CapturedKeyProperty(
+                    keyProperty,
+                    valueGeneratedOnAdd,
+                    valueGeneratedOnAdd ? keyProperty.ClrType.GetDefaultValue() : null
+                );
+            }
+        }
+        else
+        {
+            capturedKeyProperties = [];
+        }
+
+        return new AuditCapturePlan(opts, isAudited, [.. properties], capturedKeyProperties);
     }
 
     private static IEntityType _GetPolicyEntityType(EntityEntry entry)
@@ -337,6 +354,8 @@ internal sealed class EfAuditChangeCapture(
 
             _CaptureActionFlags(actionContext, propertyName, property);
 
+            var isChanged = changeType == AuditChangeType.Updated ? _HasValueChanged(property) : property.IsModified;
+
             if (policy.IsSensitive)
             {
                 var strategy = policy.SensitiveDataStrategy!.Value;
@@ -349,7 +368,8 @@ internal sealed class EfAuditChangeCapture(
                     propertyName,
                     oldValues,
                     newValues,
-                    changedFields
+                    changedFields,
+                    isChanged
                 );
                 continue;
             }
@@ -363,7 +383,7 @@ internal sealed class EfAuditChangeCapture(
                 propertyName,
                 property.OriginalValue,
                 property.CurrentValue,
-                property.IsModified
+                isChanged
             );
 
             // Store-generated keys and FKs pointing at just-added principals hold EF temporary
@@ -371,10 +391,7 @@ internal sealed class EfAuditChangeCapture(
             // can patch in the real value post-save.
             if (
                 property.IsTemporary
-                && (
-                    changeType is AuditChangeType.Created
-                    || (changeType is AuditChangeType.Updated && property.IsModified)
-                )
+                && (changeType is AuditChangeType.Created || (changeType is AuditChangeType.Updated && isChanged))
             )
             {
                 (temporaryValuePatches ??= []).Add(new TemporaryValuePatch(newValues, propertyName, property));
@@ -411,7 +428,7 @@ internal sealed class EfAuditChangeCapture(
         // Created entries whose key the store assigns need EntityId re-resolution once it does; a Created entry with a
         // client-assigned key is already complete. Any entry may additionally carry temporary property values that
         // need patching post-save.
-        var resolveEntityId = changeType is AuditChangeType.Created && _IdentityNeedsStoreValue(entry);
+        var resolveEntityId = changeType is AuditChangeType.Created && _IdentityNeedsStoreValue(entry, plan);
 
         if (resolveEntityId || temporaryValuePatches is not null)
         {
@@ -483,6 +500,31 @@ internal sealed class EfAuditChangeCapture(
         };
     }
 
+    /// <summary>
+    /// Returns <see langword="true"/> when EF marked the property modified and its value actually moved. Full-entity
+    /// updates such as <c>DbContext.Update</c> or ASP.NET Core Identity's <c>UserManager.UpdateAsync</c> mark every
+    /// property modified even when its value stayed identical; checking the property's EF <c>ValueComparer</c> keeps
+    /// unchanged fields out of <c>ChangedFields</c>, <c>OldValues</c>, and <c>NewValues</c>.
+    /// </summary>
+    private static bool _HasValueChanged(PropertyEntry property)
+    {
+        if (!property.IsModified)
+        {
+            return false;
+        }
+
+        if (property.IsTemporary)
+        {
+            return true;
+        }
+
+        var comparer = property.Metadata.GetValueComparer();
+
+        return comparer is not null
+            ? !comparer.Equals(property.OriginalValue, property.CurrentValue)
+            : !Equals(property.OriginalValue, property.CurrentValue);
+    }
+
     private void _ApplySensitiveValues(
         AuditChangeType changeType,
         SensitiveDataStrategy strategy,
@@ -492,30 +534,26 @@ internal sealed class EfAuditChangeCapture(
         string propertyName,
         Dictionary<string, object?> oldValues,
         Dictionary<string, object?> newValues,
-        List<string> changedFields
+        List<string> changedFields,
+        bool isChanged
     )
     {
+        if (changeType == AuditChangeType.Updated && !isChanged)
+        {
+            return;
+        }
+
         switch (strategy)
         {
             case SensitiveDataStrategy.Exclude:
                 return;
 
             case SensitiveDataStrategy.Redact:
-                _ApplyValues(
-                    changeType,
-                    oldValues,
-                    newValues,
-                    changedFields,
-                    propertyName,
-                    "***",
-                    "***",
-                    property.IsModified
-                );
+                _ApplyValues(changeType, oldValues, newValues, changedFields, propertyName, "***", "***", isChanged);
                 break;
 
             case SensitiveDataStrategy.Transform:
-                var transformer =
-                    opts.SensitiveValueTransformer
+                var transformer = opts.SensitiveValueTransformer
                     ?? throw new OptionsValidationException(
                         nameof(AuditLogOptions),
                         typeof(AuditLogOptions),
@@ -524,22 +562,29 @@ internal sealed class EfAuditChangeCapture(
 
                 try
                 {
-                    var transformedNew = transformer(
-                        new SensitiveValueContext(
-                            clrType.FullName ?? clrType.Name,
-                            propertyName,
-                            property.Metadata.ClrType,
-                            property.CurrentValue
-                        )
-                    );
-                    var transformedOld = transformer(
-                        new SensitiveValueContext(
-                            clrType.FullName ?? clrType.Name,
-                            propertyName,
-                            property.Metadata.ClrType,
-                            property.OriginalValue
-                        )
-                    );
+                    var entityTypeName = clrType.FullName ?? clrType.Name;
+                    var transformedNew =
+                        changeType != AuditChangeType.Deleted
+                            ? transformer(
+                                new SensitiveValueContext(
+                                    entityTypeName,
+                                    propertyName,
+                                    property.Metadata.ClrType,
+                                    property.CurrentValue
+                                )
+                            )
+                            : null;
+                    var transformedOld =
+                        changeType != AuditChangeType.Created
+                            ? transformer(
+                                new SensitiveValueContext(
+                                    entityTypeName,
+                                    propertyName,
+                                    property.Metadata.ClrType,
+                                    property.OriginalValue
+                                )
+                            )
+                            : null;
 
                     _ApplyValues(
                         changeType,
@@ -549,12 +594,18 @@ internal sealed class EfAuditChangeCapture(
                         propertyName,
                         transformedOld,
                         transformedNew,
-                        property.IsModified
+                        isChanged
                     );
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogSensitiveTransformerFailed(ex, clrType.FullName ?? clrType.Name, propertyName);
+                    // Only the exception type is logged: the transformer received the raw value, so its message,
+                    // data, or inner exception can carry the very value this strategy exists to keep out of logs.
+                    _logger.LogSensitiveTransformerFailed(
+                        clrType.FullName ?? clrType.Name,
+                        propertyName,
+                        ex.GetType().FullName ?? ex.GetType().Name
+                    );
 
                     _ApplyValues(
                         changeType,
@@ -564,7 +615,7 @@ internal sealed class EfAuditChangeCapture(
                         propertyName,
                         "***",
                         "***",
-                        property.IsModified
+                        isChanged
                     );
                 }
 
@@ -659,7 +710,18 @@ internal sealed class EfAuditChangeCapture(
     /// options instance. <see cref="IsAudited"/> is <see langword="null"/> for an owned type, whose policy comes from
     /// the runtime principal of each entry.
     /// </summary>
-    private sealed record AuditCapturePlan(AuditLogOptions Options, bool? IsAudited, CapturedProperty[] Properties);
+    private sealed record AuditCapturePlan(
+        AuditLogOptions Options,
+        bool? IsAudited,
+        CapturedProperty[] Properties,
+        CapturedKeyProperty[] KeyProperties
+    );
+
+    private readonly record struct CapturedKeyProperty(
+        IProperty Metadata,
+        bool ValueGeneratedOnAdd,
+        object? DefaultValue
+    );
 
     /// <summary>
     /// One captured scalar property: <see cref="Path"/> is the name its values are recorded under (dotted for a complex
@@ -716,12 +778,12 @@ internal static partial class EfAuditChangeCaptureLog
         EventId = 3,
         EventName = "SensitiveTransformerFailed",
         Level = LogLevel.Warning,
-        Message = "Sensitive value transformer threw for {EntityType}.{PropertyName}. Falling back to Redact."
+        Message = "Sensitive value transformer threw {ExceptionType} for {EntityType}.{PropertyName}. Falling back to Redact."
     )]
     internal static partial void LogSensitiveTransformerFailed(
         this ILogger logger,
-        Exception exception,
         string entityType,
-        string propertyName
+        string propertyName,
+        string exceptionType
     );
 }

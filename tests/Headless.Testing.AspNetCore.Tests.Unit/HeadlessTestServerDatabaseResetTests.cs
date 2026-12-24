@@ -3,6 +3,7 @@
 using System.Data.Common;
 using System.Net.Sockets;
 using Headless.Testing.AspNetCore;
+using Headless.Testing.Database;
 using Headless.Testing.Tests;
 using Microsoft.Data.Sqlite;
 
@@ -88,7 +89,6 @@ public sealed class HeadlessTestServerDatabaseResetTests : TestBase
                 connectionProviderCalls++;
                 return connectionProviderCalls == 1 ? connection : new SqliteConnection("Data Source=:memory:");
             };
-            opt.DbAdapter = Respawn.DbAdapter.Sqlite;
         });
 
         var callCount = 0;
@@ -123,7 +123,6 @@ public sealed class HeadlessTestServerDatabaseResetTests : TestBase
                 connectionProviderCalls++;
                 return connectionProviderCalls == 1 ? connection : new SqliteConnection("Data Source=:memory:");
             };
-            options.DbAdapter = Respawn.DbAdapter.Sqlite;
             options.AdditionalTransientExceptionFilter = exception => exception is InvalidOperationException;
         });
 
@@ -151,7 +150,6 @@ public sealed class HeadlessTestServerDatabaseResetTests : TestBase
         _server.ConfigureDatabaseReset(options =>
         {
             options.ConnectionProvider = _ => connection;
-            options.DbAdapter = Respawn.DbAdapter.Sqlite;
         });
 
         var callCount = 0;
@@ -185,7 +183,6 @@ public sealed class HeadlessTestServerDatabaseResetTests : TestBase
                 connections.Add(connection);
                 return connection;
             };
-            options.DbAdapter = Respawn.DbAdapter.Sqlite;
         });
 
         await _server.InitializeAsync();
@@ -200,32 +197,155 @@ public sealed class HeadlessTestServerDatabaseResetTests : TestBase
     }
 
     [Fact]
-    public async Task should_wrap_final_transient_exception_after_retry_exhaustion()
+    public void should_default_to_three_attempts_with_a_fixed_delay()
     {
+        var options = new DatabaseResetOptions();
+
+        options.MaxAttempts.Should().Be(3);
+        options.RetryDelay(1).Should().Be(TimeSpan.FromMilliseconds(100));
+        options.RetryDelay(2).Should().Be(TimeSpan.FromMilliseconds(100));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void should_reject_non_positive_attempt_counts(int maxAttempts)
+    {
+        var options = new DatabaseResetOptions();
+        Action configure = () => options.MaxAttempts = maxAttempts;
+
+        configure.Should().ThrowExactly<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
+    public void should_reject_a_null_retry_delay()
+    {
+        var options = new DatabaseResetOptions();
+        Action configure = () => options.RetryDelay = null!;
+
+        configure.Should().ThrowExactly<ArgumentNullException>();
+    }
+
+    [Fact]
+    public async Task should_reject_a_negative_retry_delay_before_replacing_the_connection()
+    {
+        await using var connection = await TestSqliteConnection.CreateAsync(AbortToken);
+        var providerCalls = 0;
+        _server = new HeadlessTestServer<Program>();
+        _server.ConfigureDatabaseReset(options =>
+        {
+            options.ConnectionProvider = _ =>
+            {
+                providerCalls++;
+                return connection;
+            };
+            options.RetryDelay = _ => TimeSpan.FromTicks(-1);
+        });
+        _server.ResetAction = (_, _, _) => throw new IOException();
+
+        await _server.InitializeAsync();
+        var act = async () => await _server.ResetDatabaseAsync(AbortToken);
+
+        await act.Should().ThrowExactlyAsync<ArgumentOutOfRangeException>();
+        providerCalls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_cancel_during_backoff_without_starting_another_attempt()
+    {
+        await using var connection = await TestSqliteConnection.CreateAsync(AbortToken);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        _server = new HeadlessTestServer<Program>();
+        _server.ConfigureDatabaseReset(options =>
+        {
+            options.ConnectionProvider = _ => connection;
+            options.RetryDelay = _ =>
+            {
+                cancellation.Cancel();
+                return TimeSpan.FromSeconds(1);
+            };
+        });
+        var resetCalls = 0;
+        _server.ResetAction = (_, _, _) =>
+        {
+            resetCalls++;
+            throw new IOException();
+        };
+
+        await _server.InitializeAsync();
+        var act = async () => await _server.ResetDatabaseAsync(cancellation.Token);
+
+        var exception = await act.Should().ThrowAsync<OperationCanceledException>();
+        exception.Which.CancellationToken.Should().Be(cancellation.Token);
+        resetCalls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_preserve_cancellation_wrapping_a_transport_failure_on_the_last_attempt()
+    {
+        await using var connection = await TestSqliteConnection.CreateAsync(AbortToken);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        _server = new HeadlessTestServer<Program>();
+        _server.ConfigureDatabaseReset(options =>
+        {
+            options.ConnectionProvider = _ => connection;
+            options.MaxAttempts = 1;
+        });
+        var failure = new IOException();
+        _server.ResetAction = (_, _, token) =>
+        {
+            cancellation.Cancel();
+            throw new OperationCanceledException("Reset cancelled.", failure, token);
+        };
+
+        await _server.InitializeAsync();
+        var act = async () => await _server.ResetDatabaseAsync(cancellation.Token);
+
+        var exception = await act.Should().ThrowExactlyAsync<OperationCanceledException>();
+        exception.Which.InnerException.Should().BeSameAs(failure);
+        exception.Which.CancellationToken.Should().Be(cancellation.Token);
+    }
+
+    [Theory]
+    [InlineData(1, "Database reset failed after 1 attempt.")]
+    [InlineData(null, "Database reset failed after 3 attempts.")]
+    [InlineData(5, "Database reset failed after 5 attempts.")]
+    public async Task should_wrap_final_transient_exception_after_retry_exhaustion(int? maxAttempts, string message)
+    {
+        var expectedAttempts = maxAttempts ?? 3;
         var connectionString = _CreateSharedDatabaseConnectionString();
         await using var keeper = await _CreateSharedDatabaseAsync(connectionString);
+        var failedAttempts = new List<int>();
         _server = new HeadlessTestServer<Program>();
         _server.ConfigureDatabaseReset(options =>
         {
             options.ConnectionProvider = _ => new SqliteConnection(connectionString);
-            options.DbAdapter = Respawn.DbAdapter.Sqlite;
+            if (maxAttempts.HasValue)
+            {
+                options.MaxAttempts = maxAttempts.Value;
+            }
+
+            options.RetryDelay = failedAttempt =>
+            {
+                failedAttempts.Add(failedAttempt);
+                return TimeSpan.Zero;
+            };
         });
         var resetCalls = 0;
         var transientException = Substitute.For<DbException>();
         _server.ResetAction = (_, _, _) =>
         {
             resetCalls++;
-            return Task.FromException(transientException);
+            return Task.FromException(resetCalls == expectedAttempts ? transientException : new IOException());
         };
 
         await _server.InitializeAsync();
         var act = async () => await _server.ResetDatabaseAsync(AbortToken);
 
-        var exception = await act.Should()
-            .ThrowExactlyAsync<InvalidOperationException>()
-            .WithMessage("Database reset failed after 3 attempts.");
+        var exception = await act.Should().ThrowExactlyAsync<InvalidOperationException>().WithMessage(message);
         exception.Which.InnerException.Should().BeSameAs(transientException);
-        resetCalls.Should().Be(3);
+        resetCalls.Should().Be(expectedAttempts);
+        failedAttempts.Should().Equal(Enumerable.Range(1, expectedAttempts - 1));
     }
 
     [Fact]
@@ -243,7 +363,6 @@ public sealed class HeadlessTestServerDatabaseResetTests : TestBase
         {
             options.ConnectionProvider = _ =>
                 ++providerCalls == 1 ? failedConnection : new SqliteConnection(connectionString);
-            options.DbAdapter = Respawn.DbAdapter.Sqlite;
         });
 
         await _server.InitializeAsync();
@@ -282,7 +401,6 @@ public sealed class HeadlessTestServerDatabaseResetTests : TestBase
                     2 => failedReplacement,
                     _ => new SqliteConnection(connectionString),
                 };
-            options.DbAdapter = Respawn.DbAdapter.Sqlite;
         });
         var resetCalls = 0;
         _server.ResetAction = (_, _, _) =>
@@ -306,12 +424,13 @@ public sealed class HeadlessTestServerDatabaseResetTests : TestBase
     }
 
     [Fact]
-    public async Task should_reset_real_database_after_transient_failure_replaces_connection()
+    public async Task should_reset_real_database_on_the_fourth_attempt_with_a_custom_schedule()
     {
         var connectionString = _CreateSharedDatabaseConnectionString();
         await using var keeper = await _CreateSharedDatabaseAsync(connectionString);
         await _InsertDummyAsync(keeper, 1);
         var providerCalls = 0;
+        var failedAttempts = new List<int>();
         _server = new HeadlessTestServer<Program>();
         _server.ConfigureDatabaseReset(options =>
         {
@@ -320,13 +439,18 @@ public sealed class HeadlessTestServerDatabaseResetTests : TestBase
                 providerCalls++;
                 return new SqliteConnection(connectionString);
             };
-            options.DbAdapter = Respawn.DbAdapter.Sqlite;
+            options.MaxAttempts = 4;
+            options.RetryDelay = failedAttempt =>
+            {
+                failedAttempts.Add(failedAttempt);
+                return TimeSpan.Zero;
+            };
         });
         var resetCalls = 0;
         _server.ResetAction = (reset, connection, cancellationToken) =>
         {
             resetCalls++;
-            if (resetCalls == 1)
+            if (resetCalls < 4)
             {
                 return Task.FromException(new IOException("Transport interrupted."));
             }
@@ -337,8 +461,9 @@ public sealed class HeadlessTestServerDatabaseResetTests : TestBase
         await _server.InitializeAsync();
         await _server.ResetDatabaseAsync(AbortToken);
 
-        providerCalls.Should().Be(2);
-        resetCalls.Should().Be(2);
+        providerCalls.Should().Be(4);
+        resetCalls.Should().Be(4);
+        failedAttempts.Should().Equal(1, 2, 3);
         (await _CountDummyAsync(keeper)).Should().Be(0);
     }
 
@@ -351,7 +476,6 @@ public sealed class HeadlessTestServerDatabaseResetTests : TestBase
         _server.ConfigureDatabaseReset(opt =>
         {
             opt.ConnectionProvider = _ => connection;
-            opt.DbAdapter = Respawn.DbAdapter.Sqlite;
         });
 
         var capturedToken = CancellationToken.None;
@@ -362,7 +486,7 @@ public sealed class HeadlessTestServerDatabaseResetTests : TestBase
         };
 
         await _server.InitializeAsync();
-        await _server.ResetDatabaseAsync(AbortToken);
+        await _server.ResetDatabaseAsync(CancellationToken.None);
 
         capturedToken.Should().Be(AbortToken);
     }

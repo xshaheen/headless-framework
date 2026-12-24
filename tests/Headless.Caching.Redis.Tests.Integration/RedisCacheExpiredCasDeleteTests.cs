@@ -15,10 +15,11 @@ public sealed class RedisCacheExpiredCasDeleteTests(RedisCacheFixture fixture) :
     {
         // given - an entry the caller read, and a factory result for it that is already expired
         await FlushAsync();
-        using var writer = CreateCache();
+        var clock = CreateFakeClock();
+        using var writer = CreateCache(timeProvider: clock);
         var store = (IFactoryCacheStore)writer;
         var key = Faker.Random.AlphaNumeric(10);
-        var now = DateTime.UtcNow;
+        var now = clock.GetUtcNow().UtcDateTime;
         var original = new CacheStoreEntryWrite<string>
         {
             Value = "original",
@@ -32,17 +33,11 @@ public sealed class RedisCacheExpiredCasDeleteTests(RedisCacheFixture fixture) :
 
         // A second writer lands once the expiring caller starts its delete: after it read the key, or right before
         // the command that compares and deletes. Either way it writes after the caller's snapshot.
-        var concurrent = original with
-        {
-            Value = "concurrent",
-            CreatedAt = now.AddSeconds(1),
-        };
-        var interleaving = InterleavingDatabase.Create(
-            Fixture.ConnectionMultiplexer.GetDatabase(),
-            key,
-            async () => _ = await store.SetEntryAsync(key, in concurrent, AbortToken)
+        var concurrent = original with { Value = "concurrent", CreatedAt = now.AddSeconds(1) };
+        var interleaving = InterleavingDatabase.Create(Fixture.ConnectionMultiplexer.GetDatabase(), key, async () =>
+            _ = await store.SetEntryAsync(key, in concurrent, AbortToken)
         );
-        using var expiring = _CreateCache(interleaving);
+        using var expiring = _CreateCache(interleaving, clock);
         var expired = original with
         {
             LogicalExpiresAt = now.AddMinutes(-1),
@@ -58,7 +53,7 @@ public sealed class RedisCacheExpiredCasDeleteTests(RedisCacheFixture fixture) :
         (await writer.GetAsync<string>(key, AbortToken)).Value.Should().Be("concurrent");
     }
 
-    private RedisCache _CreateCache(IDatabase database)
+    private RedisCache _CreateCache(IDatabase database, TimeProvider timeProvider)
     {
         var options = new RedisCacheOptions
         {
@@ -68,7 +63,7 @@ public sealed class RedisCacheExpiredCasDeleteTests(RedisCacheFixture fixture) :
 
         return new RedisCache(
             new SystemJsonSerializer(),
-            TimeProvider.System,
+            timeProvider,
             options,
             Fixture.ScriptsLoader,
             LoggerFactory.CreateLogger<RedisCache>()

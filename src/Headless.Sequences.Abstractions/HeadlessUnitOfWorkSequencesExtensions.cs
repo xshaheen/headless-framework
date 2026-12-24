@@ -36,13 +36,11 @@ public static class HeadlessUnitOfWorkSequencesExtensions
             {
                 Argument.IsNotNull(unitOfWork);
 
-                var feature =
-                    unitOfWork.GetFeature<IUnitOfWorkSequences>()
+                var feature = unitOfWork.GetFeature<IUnitOfWorkSequences>()
                     ?? throw new InvalidOperationException(_NotRegisteredMessage);
 
-                return unitOfWork.GetOrAdd(
-                    feature,
-                    static (unit, sequences) => new UnitOfWorkSequences(sequences, unit)
+                return unitOfWork.GetOrAdd(feature, static (unit, sequences) =>
+                    new UnitOfWorkSequences(sequences, unit)
                 );
             }
         }

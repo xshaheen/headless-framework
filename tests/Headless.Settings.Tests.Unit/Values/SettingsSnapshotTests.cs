@@ -2,6 +2,7 @@
 
 using System.Globalization;
 using Headless.Settings;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
 using Tests.Fakes;
@@ -17,7 +18,7 @@ public sealed class SettingsSnapshotTests : TestBase
     private readonly ISettingManager _settingManager = Substitute.For<ISettingManager>();
     private readonly ISettingDefinitionManager _definitionManager = Substitute.For<ISettingDefinitionManager>();
     private readonly TimerCountingTimeProvider _timeProvider = new();
-    private readonly CapturingLogger<SettingsSnapshot<Policy>> _logger = new();
+    private readonly RecordingLoggerProvider _logs = new();
     private int _reads;
     private int _readsInFlight;
     private int _maxReadsInFlight;
@@ -172,6 +173,7 @@ public sealed class SettingsSnapshotTests : TestBase
     [Fact]
     public async Task should_keep_revision_when_bound_record_holds_a_collection()
     {
+        using var listLogs = new RecordingLoggerProvider();
         // given - a record holding a list compares by reference, so equality of T cannot decide the revision
         using var sut = new SettingsSnapshot<ListPolicy>(
             [_PublicLimit, _UserLimit],
@@ -180,7 +182,7 @@ public sealed class SettingsSnapshotTests : TestBase
             _settingManager,
             _definitionManager,
             _timeProvider,
-            new CapturingLogger<SettingsSnapshot<ListPolicy>>()
+            listLogs.CreateLogger<SettingsSnapshot<ListPolicy>>()
         );
         await sut.EnsureLoadedAsync(AbortToken);
 
@@ -275,7 +277,7 @@ public sealed class SettingsSnapshotTests : TestBase
         // then
         _CurrentOf(sut).Should().Be(new Policy(10, 100));
         sut.Revision.Should().Be(1);
-        var (_, message) = _logger.Entries.Should().ContainSingle(x => x.Level == LogLevel.Error).Subject;
+        var message = _logs.Entries.Should().ContainSingle(x => x.Level == LogLevel.Error).Subject.Message;
         message.Should().Contain(_PublicLimit).And.NotContain("not-a-number");
     }
 
@@ -297,7 +299,7 @@ public sealed class SettingsSnapshotTests : TestBase
         sut.Revision.Should().Be(0);
         _reads.Should().Be(0);
         await _definitionManager.DidNotReceive().FindAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
-        _logger.Entries.Should().BeEmpty();
+        _logs.Entries.Should().BeEmpty();
     }
 
     [Fact]
@@ -337,7 +339,7 @@ public sealed class SettingsSnapshotTests : TestBase
         // then
         seenRevision.Should().Be(2);
         _CurrentOf(sut).Should().Be(new Policy(20, 100));
-        _logger.Entries.Should().ContainSingle(x => x.Level == LogLevel.Error);
+        _logs.Entries.Should().ContainSingle(x => x.Level == LogLevel.Error);
     }
 
     [Fact]
@@ -431,7 +433,7 @@ public sealed class SettingsSnapshotTests : TestBase
 
         // then - the value was seen, so re-reading would only fail and log again
         _timeProvider.TimersCreated.Should().Be(0);
-        _logger.Entries.Should().ContainSingle(x => x.Level == LogLevel.Error);
+        _logs.Entries.Should().ContainSingle(x => x.Level == LogLevel.Error);
         sut.Revision.Should().Be(1);
     }
 
@@ -627,7 +629,7 @@ public sealed class SettingsSnapshotTests : TestBase
         await act.Should().NotThrowAsync();
         _CurrentOf(sut).Should().Be(new Policy(10, 100));
         sut.Revision.Should().Be(1);
-        _logger.Entries.Should().ContainSingle(x => x.Level == LogLevel.Error);
+        _logs.Entries.Should().ContainSingle(x => x.Level == LogLevel.Error);
     }
 
     [Fact]
@@ -644,7 +646,7 @@ public sealed class SettingsSnapshotTests : TestBase
 
         // then
         await act.Should().ThrowAsync<OperationCanceledException>();
-        _logger.Entries.Should().BeEmpty();
+        _logs.Entries.Should().BeEmpty();
     }
 
     [Fact]
@@ -665,7 +667,7 @@ public sealed class SettingsSnapshotTests : TestBase
         _reads.Should().Be(2);
         var act = () => sut.ReloadAsync(SettingsSnapshotReloadReason.Backstop, null, AbortToken);
         await act.Should().NotThrowAsync();
-        _logger.Entries.Should().BeEmpty();
+        _logs.Entries.Should().BeEmpty();
     }
 
     [Fact]
@@ -810,7 +812,7 @@ public sealed class SettingsSnapshotTests : TestBase
             _settingManager,
             _definitionManager,
             _timeProvider,
-            _logger
+            _logs.CreateLogger<SettingsSnapshot<Policy>>()
         );
     }
 
@@ -833,40 +835,4 @@ public sealed class SettingsSnapshotTests : TestBase
     }
 
     private sealed record ListPolicy(List<string?> Values);
-
-    private sealed class CapturingLogger<TCategory> : ILogger<TCategory>
-    {
-        private readonly Lock _lock = new();
-        private readonly List<(LogLevel Level, string Message)> _entries = [];
-
-        public IReadOnlyList<(LogLevel Level, string Message)> Entries
-        {
-            get
-            {
-                lock (_lock)
-                {
-                    return [.. _entries];
-                }
-            }
-        }
-
-        public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull => null;
-
-        public bool IsEnabled(LogLevel logLevel) => true;
-
-        public void Log<TState>(
-            LogLevel logLevel,
-            EventId eventId,
-            TState state,
-            Exception? exception,
-            Func<TState, Exception?, string> formatter
-        )
-        {
-            lock (_lock)
-            {
-                _entries.Add((logLevel, formatter(state, exception)));
-            }
-        }
-    }
 }

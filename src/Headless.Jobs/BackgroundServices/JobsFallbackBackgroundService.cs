@@ -24,13 +24,38 @@ internal sealed class JobsFallbackBackgroundService(
     INodeMembership? membership = null,
     JobsDeadOwnerReclaimer? deadOwnerReclaimer = null,
     IOptions<CoordinationOptions>? coordinationOptions = null,
-    JobsFallbackWake? wake = null
+    JobsFallbackWake? wake = null,
+    IClusterDutyElection? dutyElection = null,
+    JobsMetrics? metrics = null,
+    IOptions<JobsRetentionOptions>? retentionOptions = null
 ) : BackgroundService
 {
+    private readonly JobsMetrics _metrics = metrics ?? JobsMetrics.Default;
+
+    internal const string StallReclaimDuty = "jobs.stall-reclaim";
+    internal const string OrphanReclaimDuty = "jobs.orphan-reclaim";
+    internal const string ReservationsDuty = "jobs.reservations";
+    internal const string RetentionDuty = "jobs.retention";
+    internal const string WorkflowRetentionDuty = "jobs.workflow-retention";
+
+    private readonly JobsRetentionOptions _retention = retentionOptions?.Value ?? new JobsRetentionOptions();
+
+    // Only the durable path shares its rows with other hosts. The in-memory store is this process's alone, so every
+    // host must sweep its own even when coordination is registered for something else.
+    private readonly IClusterDutyElection _dutyElection =
+        deadOwnerReclaimer is null || dutyElection is null ? new LocalClusterDutyElection() : dutyElection;
+
+    private IClusterDuty? _stallDuty;
+    private IClusterDuty? _orphanDuty;
+    private IClusterDuty? _reservationDuty;
+    private IClusterDuty? _retentionDuty;
+    private IClusterDuty? _workflowRetentionDuty;
     private int _started;
     private long _lastOrphanSweepTimestamp;
     private long _lastStallSweepTimestamp;
     private long _lastReservationSweepTimestamp;
+    private long _lastRetentionSweepTimestamp;
+    private long _lastWorkflowRetentionSweepTimestamp;
     private readonly TimeSpan _fallbackJobPeriod = schedulerOptions.FallbackIntervalChecker;
 
     // One cadence with the dead-owner bridge, which resolves the same value and logs the clamp. Only the durable path
@@ -50,13 +75,36 @@ internal sealed class JobsFallbackBackgroundService(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        // One pass per incarnation, mirroring the main scheduler loop.
+        while (await _RunUntilMembershipLostAsync(stoppingToken).ConfigureAwait(false))
+        {
+            try
+            {
+                if (!await ownerIdentity.WaitForMembershipAsync(stoppingToken).ConfigureAwait(false))
+                {
+                    return;
+                }
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                return;
+            }
+
+            logger.LogJobsFallbackResumedOnRejoin(ownerIdentity.DisplayOwner);
+        }
+    }
+
+    /// <summary>Runs the sweeps under the current incarnation; returns whether its loss is what ended them.</summary>
+    private async Task<bool> _RunUntilMembershipLostAsync(CancellationToken stoppingToken)
+    {
         // Fail-stop, mirroring the main scheduler loop: the reclaim sweep applies cluster-wide terminal
         // transitions (MarkFailed/Skip), so a node that lost coordination membership must stop sweeping other
         // live nodes' rows — under StopMembershipOnly nothing else would stop this loop. On the in-memory path
-        // the token is None and never fires.
+        // the token is None and never fires. Read once: after a rejoin the property returns the next incarnation's token.
+        var membershipLostToken = ownerIdentity.MembershipLostToken;
         using var membershipLinkedCts = CancellationTokenSource.CreateLinkedTokenSource(
             stoppingToken,
-            ownerIdentity.MembershipLostToken
+            membershipLostToken
         );
         var loopToken = membershipLinkedCts.Token;
 
@@ -72,18 +120,30 @@ internal sealed class JobsFallbackBackgroundService(
         {
             // Same diagnostic the tail below emits: under StopMembershipOnly the process keeps running with no
             // reclaim sweeps, and losing membership while still parked here must not be the one silent path.
-            _LogMembershipLossIfLost(stoppingToken);
-
-            return;
+            return _LogMembershipLossIfLost(membershipLostToken, stoppingToken);
         }
 
         if (activationFailure is not null)
         {
             logger.LogJobsFallbackStoppedOnActivationFailure(activationFailure);
 
-            return;
+            return false;
         }
 
+        try
+        {
+            await _RunPassesAsync(loopToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _WithdrawDuties();
+        }
+
+        return _LogMembershipLossIfLost(membershipLostToken, stoppingToken);
+    }
+
+    private async Task _RunPassesAsync(CancellationToken loopToken)
+    {
         while (!loopToken.IsCancellationRequested)
         {
             try
@@ -92,11 +152,17 @@ internal sealed class JobsFallbackBackgroundService(
                 // skip queuing fallback work to avoid throwing and stopping the host.
                 if (jobsTaskScheduler.IsFrozen || jobsTaskScheduler.IsDisposed)
                 {
+                    // A frozen host sweeps nothing, so it stops publishing its duties and another host holds them at
+                    // their normal cadence instead of waiting out a takeover window.
+                    _WithdrawDuties();
+
                     // Waits on the wake too: a manual start resumes the pool mid-wait, and the scheduler's first late
                     // poll must not then wait out the rest of this period.
                     await _WaitForNextPassAsync(loopToken).ConfigureAwait(false);
                     continue;
                 }
+
+                _DeclareDuties();
 
                 // #316: reclaim jobs stalled InProgress with a lapsed lease before re-queuing timed-out work, so
                 // a Retry row released to Idle here is picked up by RunTimedOutTickers in the same tick. Closes the
@@ -105,6 +171,8 @@ internal sealed class JobsFallbackBackgroundService(
                 await _ReclaimStalledResourcesAsync(loopToken).ConfigureAwait(false);
                 await _ReclaimOrphanedOwnersAsync(loopToken).ConfigureAwait(false);
                 await _DeleteExpiredReservationsAsync(loopToken).ConfigureAwait(false);
+                await _PurgeFinishedJobsAsync(loopToken).ConfigureAwait(false);
+                await _PurgeExpiredWorkflowsAsync(loopToken).ConfigureAwait(false);
 
                 var functions = await internalJobsManager.RunTimedOutTickers(loopToken).ConfigureAwait(false);
 
@@ -199,8 +267,45 @@ internal sealed class JobsFallbackBackgroundService(
                     .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
         }
+    }
 
-        _LogMembershipLossIfLost(stoppingToken);
+    // Declared on the first sweep pass rather than at construction, so a host still behind the activation barrier, or
+    // frozen, never holds a duty it cannot run.
+    private void _DeclareDuties()
+    {
+        _stallDuty ??= _dutyElection.Declare(StallReclaimDuty, _fallbackJobPeriod);
+        _reservationDuty ??= _dutyElection.Declare(ReservationsDuty, _fallbackJobPeriod);
+
+        // Without membership the orphan sweep never runs, so declaring it would only publish a duty that never moves.
+        if (membership is not null)
+        {
+            _orphanDuty ??= _dutyElection.Declare(OrphanReclaimDuty, OrphanSweepInterval);
+        }
+
+        // Retention is opt-in per host, so only a host that would delete something competes for the duty.
+        if (_retention.IsEnabled)
+        {
+            _retentionDuty ??= _dutyElection.Declare(RetentionDuty, _fallbackJobPeriod);
+        }
+
+        // Workflow retention is stamped per workflow as PurgeAfter (including by scheduling-only hosts), so every
+        // worker host competes for the workflow retention duty; when no workflow carries PurgeAfter, the probe is one
+        // cheap empty filtered-index read per period on one node of the cluster.
+        _workflowRetentionDuty ??= _dutyElection.Declare(WorkflowRetentionDuty, _fallbackJobPeriod);
+    }
+
+    private void _WithdrawDuties()
+    {
+        _stallDuty?.Dispose();
+        _stallDuty = null;
+        _reservationDuty?.Dispose();
+        _reservationDuty = null;
+        _orphanDuty?.Dispose();
+        _orphanDuty = null;
+        _retentionDuty?.Dispose();
+        _retentionDuty = null;
+        _workflowRetentionDuty?.Dispose();
+        _workflowRetentionDuty = null;
     }
 
     // Runs on the way out of the queuing loop, possibly while an exception unwinds, so it never throws: a fault here
@@ -228,13 +333,18 @@ internal sealed class JobsFallbackBackgroundService(
     }
 
     // Shared by the loop tail and the activation wait so neither path can exit membership-lost without a diagnostic.
-    // Host shutdown stays quiet here; only the membership-loss exit is permanent while the process keeps running.
-    private void _LogMembershipLossIfLost(CancellationToken stoppingToken)
+    // Host shutdown stays quiet here; only a membership-loss exit leaves the process running without sweeps. Returns
+    // whether it was one.
+    private bool _LogMembershipLossIfLost(CancellationToken membershipLostToken, CancellationToken stoppingToken)
     {
-        if (ownerIdentity.MembershipLostToken.IsCancellationRequested && !stoppingToken.IsCancellationRequested)
+        if (!membershipLostToken.IsCancellationRequested || stoppingToken.IsCancellationRequested)
         {
-            logger.LogJobsFallbackStoppedOnMembershipLoss();
+            return false;
         }
+
+        logger.LogJobsFallbackStoppedOnMembershipLoss();
+
+        return true;
     }
 
     // While timed-out work drains, the loop spins every 10 ms, and an ungated sweep would pay two stall scans and a
@@ -250,15 +360,23 @@ internal sealed class JobsFallbackBackgroundService(
 
         _lastStallSweepTimestamp = timeProvider.GetTimestamp();
 
+        // Asked after the gate is stamped, so a host that skips keeps today's cadence and asks again next period.
+        if (_stallDuty?.ShouldRun() == false)
+        {
+            return;
+        }
+
         try
         {
             var reclaimed = await internalJobsManager.ReclaimStalledResources(cancellationToken).ConfigureAwait(false);
-            JobsMetrics.Reclaims(JobsMetrics.ReclaimReasonLeaseExpired, reclaimed);
+            _metrics.Reclaims(JobsMetrics.ReclaimReasonLeaseExpired, reclaimed);
+            await internalJobsManager.SweepExpiredDispatchGraceAsync(cancellationToken).ConfigureAwait(false);
+            _stallDuty?.RecordProgress();
         }
         catch (JobReclaimException exception)
         {
             // The rows that moved before the failure stay moved, and no retry finds them again, so count them now.
-            JobsMetrics.Reclaims(JobsMetrics.ReclaimReasonLeaseExpired, exception.Reclaimed);
+            _metrics.Reclaims(JobsMetrics.ReclaimReasonLeaseExpired, exception.Reclaimed);
             throw;
         }
     }
@@ -278,7 +396,130 @@ internal sealed class JobsFallbackBackgroundService(
 
         _lastReservationSweepTimestamp = timeProvider.GetTimestamp();
 
+        if (_reservationDuty?.ShouldRun() == false)
+        {
+            return;
+        }
+
         await internalJobsManager.DeleteExpiredIdempotencyReservationsAsync(cancellationToken).ConfigureAwait(false);
+        const int maxSignalSweepBatchesPerPass = 20;
+        for (var pass = 0; pass < maxSignalSweepBatchesPerPass; pass++)
+        {
+            var sweep = await internalJobsManager.SweepExpiredSignalKeysAsync(cancellationToken).ConfigureAwait(false);
+            if (
+                sweep is null
+                || (
+                    sweep.ExpiredUnmatchedReplies.Count < JobValueLimits.DefaultSignalSweepBatchSize
+                    && sweep.DeletedTombstones < JobValueLimits.DefaultSignalSweepBatchSize
+                )
+            )
+            {
+                break;
+            }
+        }
+        _reservationDuty?.RecordProgress();
+    }
+
+    // Deletes finished runs past their retention window. Gated like the sweeps above, and bounded per pass so the first
+    // sweep over a long history cannot hold back the timed-out work behind it. Unlike them it recovers nothing, so its
+    // failure is logged here instead of ending the pass before that work is re-dispatched.
+    private async Task _PurgeFinishedJobsAsync(CancellationToken cancellationToken)
+    {
+        if (
+            !_retention.IsEnabled
+            || (
+                _lastRetentionSweepTimestamp != 0
+                && timeProvider.GetElapsedTime(_lastRetentionSweepTimestamp) < _fallbackJobPeriod
+            )
+        )
+        {
+            return;
+        }
+
+        _lastRetentionSweepTimestamp = timeProvider.GetTimestamp();
+
+        if (_retentionDuty?.ShouldRun() == false)
+        {
+            return;
+        }
+
+        try
+        {
+            var purged = await internalJobsManager
+                .PurgeFinishedJobsAsync(
+                    _retention.Succeeded,
+                    _retention.Failed,
+                    _retention.CronOccurrenceSucceeded,
+                    _retention.CronOccurrenceFailed,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            _retentionDuty?.RecordProgress();
+
+            if (purged.PurgedTimeJobs + purged.PurgedCronJobOccurrences > 0)
+            {
+                logger.LogJobsRetentionSwept(purged.PurgedTimeJobs, purged.PurgedCronJobOccurrences);
+            }
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogJobsRetentionSweepFailed(exception, _fallbackJobPeriod);
+        }
+    }
+
+    // Deletes expired finished workflows past their stored PurgeAfter instant, in small bounded batches under a soft
+    // pass time budget so a slow store never delays the timed-out work behind it. Isolated from finished-run retention
+    // so a failure in either purge never blocks the other or timed-out re-dispatch.
+    private async Task _PurgeExpiredWorkflowsAsync(CancellationToken cancellationToken)
+    {
+        if (
+            _lastWorkflowRetentionSweepTimestamp != 0
+            && timeProvider.GetElapsedTime(_lastWorkflowRetentionSweepTimestamp) < _fallbackJobPeriod
+        )
+        {
+            return;
+        }
+
+        _lastWorkflowRetentionSweepTimestamp = timeProvider.GetTimestamp();
+
+        if (_workflowRetentionDuty?.ShouldRun() == false)
+        {
+            return;
+        }
+
+        var passStarted = timeProvider.GetTimestamp();
+        var totalPurged = 0;
+
+        try
+        {
+            for (var batch = 0; batch < JobValueLimits.DefaultWorkflowPurgeMaxBatches; batch++)
+            {
+                var purged = await internalJobsManager
+                    .PurgeExpiredWorkflowsAsync(cancellationToken)
+                    .ConfigureAwait(false);
+                _workflowRetentionDuty?.RecordProgress();
+                totalPurged += purged.PurgedCount;
+
+                if (
+                    purged.PurgedCount < JobValueLimits.DefaultWorkflowPurgeBatchSize
+                    || timeProvider.GetElapsedTime(passStarted) >= JobValueLimits.DefaultWorkflowPurgePassTimeBudget
+                )
+                {
+                    break;
+                }
+            }
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogJobsWorkflowRetentionSweepFailed(exception, _fallbackJobPeriod);
+        }
+        finally
+        {
+            if (totalPurged > 0)
+            {
+                logger.LogJobsWorkflowRetentionSwept(totalPurged);
+            }
+        }
     }
 
     // Recovers rows stamped by an owner identity that is no longer a live member: a Dead identity, a superseded
@@ -313,10 +554,19 @@ internal sealed class JobsFallbackBackgroundService(
 
         _lastOrphanSweepTimestamp = timeProvider.GetTimestamp();
 
+        // Only the decision to sweep may use the election's cached snapshot; the reclaim below still reads its own
+        // fresh snapshot after the scan, or a node registering between the two reads would be reclaimed while alive.
+        if (_orphanDuty?.ShouldRun() == false)
+        {
+            return;
+        }
+
         var stamped = await internalJobsManager.GetActiveOwnerIdsAsync(cancellationToken).ConfigureAwait(false);
 
         if (stamped.Length == 0)
         {
+            _orphanDuty?.RecordProgress();
+
             return;
         }
 
@@ -346,7 +596,15 @@ internal sealed class JobsFallbackBackgroundService(
             orphanedOwners.Add(owner);
         }
 
-        if (orphanedOwners.Count == 0 || ownerIdentity.MembershipLostToken.IsCancellationRequested)
+        if (orphanedOwners.Count == 0)
+        {
+            _orphanDuty?.RecordProgress();
+
+            return;
+        }
+
+        // The loop token, not the identity's current one: this pass read its snapshot under the incarnation it began in.
+        if (cancellationToken.IsCancellationRequested)
         {
             return;
         }
@@ -363,12 +621,13 @@ internal sealed class JobsFallbackBackgroundService(
             var reclaimed = await internalJobsManager
                 .ReleaseDeadNodeResources(orphanedOwners, CancellationToken.None)
                 .ConfigureAwait(false);
-            JobsMetrics.Reclaims(JobsMetrics.ReclaimReasonOrphanedOwner, reclaimed);
+            _metrics.Reclaims(JobsMetrics.ReclaimReasonOrphanedOwner, reclaimed);
+            _orphanDuty?.RecordProgress();
         }
         catch (JobReclaimException exception)
         {
             // The rows that moved before the failure stay moved, and no retry finds them again, so count them now.
-            JobsMetrics.Reclaims(JobsMetrics.ReclaimReasonOrphanedOwner, exception.Reclaimed);
+            _metrics.Reclaims(JobsMetrics.ReclaimReasonOrphanedOwner, exception.Reclaimed);
             throw;
         }
     }
@@ -424,4 +683,48 @@ internal static partial class JobsFallbackBackgroundServiceLog
             + "their lease lapses and the next sweep takes them."
     )]
     internal static partial void LogJobsFallbackReleaseFailed(this ILogger logger, Exception exception, int count);
+
+    [LoggerMessage(
+        EventId = 3205,
+        Level = LogLevel.Warning,
+        Message = "The finished-run retention sweep failed; expired runs stay until it runs again in {FallbackPeriod}."
+    )]
+    internal static partial void LogJobsRetentionSweepFailed(
+        this ILogger logger,
+        Exception exception,
+        TimeSpan fallbackPeriod
+    );
+
+    [LoggerMessage(
+        EventId = 3206,
+        Level = LogLevel.Information,
+        Message = "Deleted finished runs past their retention window: {TimeJobCount} time jobs and {OccurrenceCount} "
+            + "cron occurrences."
+    )]
+    internal static partial void LogJobsRetentionSwept(this ILogger logger, int timeJobCount, int occurrenceCount);
+
+    [LoggerMessage(
+        EventId = 3207,
+        Level = LogLevel.Information,
+        Message = "Jobs fallback service resumed because the node rejoined coordination membership as {Owner}."
+    )]
+    internal static partial void LogJobsFallbackResumedOnRejoin(this ILogger logger, string owner);
+
+    [LoggerMessage(
+        EventId = 3208,
+        Level = LogLevel.Warning,
+        Message = "The workflow retention sweep failed; expired workflows stay until it runs again in {FallbackPeriod}."
+    )]
+    internal static partial void LogJobsWorkflowRetentionSweepFailed(
+        this ILogger logger,
+        Exception exception,
+        TimeSpan fallbackPeriod
+    );
+
+    [LoggerMessage(
+        EventId = 3209,
+        Level = LogLevel.Information,
+        Message = "Deleted expired workflows past their retention window: {WorkflowCount} workflows."
+    )]
+    internal static partial void LogJobsWorkflowRetentionSwept(this ILogger logger, int workflowCount);
 }

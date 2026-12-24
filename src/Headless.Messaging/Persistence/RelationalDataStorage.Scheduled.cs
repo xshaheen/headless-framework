@@ -380,7 +380,7 @@ internal sealed partial class RelationalDataStorage
 
         if (result.Outcome is InboxOperationOutcome.Applied && row is not null)
         {
-            MessagingMetrics.RecordScheduledOperation(operationType, row.Lane, result.Outcome, _storage.ProviderName);
+            _metrics.RecordScheduledOperation(operationType, row.Lane, result.Outcome, _storage.ProviderName);
         }
 
         return result;

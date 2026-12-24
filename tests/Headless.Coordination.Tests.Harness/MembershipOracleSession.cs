@@ -81,7 +81,10 @@ public sealed class MembershipOracleSession : IMembershipOracleTarget
                 MembershipOracleOp.Heartbeat h => "heartbeat:"
                     + (
                         await _store
-                            .HeartbeatAsync(_scope.Identity(h.Node, h.Slot), cancellationToken)
+                            .HeartbeatAsync(
+                                new MembershipHeartbeatRequest { Identity = _scope.Identity(h.Node, h.Slot) },
+                                cancellationToken
+                            )
                             .ConfigureAwait(false)
                     ).ToString(CultureInfo.InvariantCulture),
                 MembershipOracleOp.Leave l => await _LeaveAsync(l, cancellationToken).ConfigureAwait(false),

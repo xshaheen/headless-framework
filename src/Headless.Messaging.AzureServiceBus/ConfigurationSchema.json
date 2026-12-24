@@ -1,0 +1,103 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Messaging": {
+          "type": "object",
+          "properties": {
+            "AzureServiceBus": {
+              "type": "object",
+              "description": "Configuration options for the Azure Service Bus messaging transport.",
+              "properties": {
+                "AdministrationConnectionString": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The connection string the administration client uses to verify, provision, purge, and delete the topology, when it differs from the one publishers and consumers use. Defaults to null, which makes the administration client use ConnectionString, or Namespace with TokenCredential."
+                },
+                "ConnectionString": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The Service Bus namespace connection string. Must target the namespace, not a specific entity. Leave null when using TokenCredential with Namespace instead. Defaults to null."
+                },
+                "DefaultCorrelationHeaders": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "description": "Adds additional correlation properties to all correlation filters. https://learn.microsoft.com/en-us/azure/service-bus-messaging/topic-filters#correlation-filters"
+                },
+                "EnableSessions": {
+                  "type": "boolean",
+                  "description": "Whether Service Bus sessions are enabled. If enabled, all messages must contain a AzureServiceBusMessagingHeaders.SessionId header. Defaults to false.",
+                  "default": false
+                },
+                "MaxAutoLockRenewalDuration": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "The maximum duration within which the lock will be renewed automatically.",
+                  "default": "00:05:00"
+                },
+                "Namespace": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The fully-qualified Service Bus namespace hostname (for example \"mybus.servicebus.windows.net\"). Required when authenticating via TokenCredential; ignored when ConnectionString is set. Defaults to null."
+                },
+                "PrefetchCount": {
+                  "type": "integer",
+                  "description": "The number of messages each processor eagerly fetches ahead of its handlers. Defaults to 0 (no prefetch).",
+                  "default": 0
+                },
+                "SessionIdleTimeout": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "The maximum amount of time to wait for a message to be received for the currently active session. After this time has elapsed, the processor will close the session and attempt to process another session."
+                },
+                "SubscriptionAutoDeleteOnIdle": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "The TimeSpan idle interval after which the subscription is automatically deleted.",
+                  "default": "10675199.02:48:05.4775807"
+                },
+                "SubscriptionDefaultMessageTimeToLive": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "The default time to live value for the messages. This is the duration after which the message expires.",
+                  "default": "10675199.02:48:05.4775807"
+                },
+                "SubscriptionMaxDeliveryCount": {
+                  "type": "integer",
+                  "description": "The maximum delivery count of a message before it is dead-lettered.",
+                  "default": 10
+                },
+                "SubscriptionMessageLockDuration": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Duration of a peek lock receive. i.e., the amount of time that the message is locked by a given receiver so that no other receiver receives the same message.",
+                  "default": "00:01:00"
+                },
+                "TopicPath": {
+                  "type": "string",
+                  "description": "The name of the topic relative to the service namespace base address.",
+                  "default": "messaging"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -2,9 +2,9 @@ name: "Messaging integration"
 
 # The messaging fast tier proves delivery guarantees against an in-process simulator; this workflow keeps that honest
 # against real containers, and reports two things the required checks never see: a simulator cell that every real
-# broker backing it now fails (simulator drift), and a quarantined cell whose linked issue is already closed. Nothing
-# gates on it and it stays outside the required "CI status", so a red run never blocks a pull request; on a pull
-# request it is evidence from real brokers that the author did not produce on their own machine.
+# broker backing it now fails (simulator drift), and a quarantined cell whose linked issue is already closed. On a pull
+# request it is the messaging integration proof, so the author does not repeat it locally. "Messaging integration status"
+# is its one result; it stays outside "CI status", whose jobs must not wait for containers.
 #
 # scripts/messaging-integration-scope.py decides each run:
 # - pull request and push to main: every leg when the change reaches any messaging integration suite through the
@@ -54,14 +54,13 @@ defaults:
 
 env:
   DOTNET_NOLOGO: true
-  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
   CONFIGURATION: Release
 
 jobs:
   scope:
     name: "Messaging integration · scope"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     outputs:
       legs: ${{ steps.select.outputs.legs }}
@@ -76,6 +75,7 @@ jobs:
           lfs: false
           # The affected set diffs against the base commit, which a long-lived pull request may leave far behind.
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
       # A pull request diffs against its base; a push against the head main had before it.
@@ -114,8 +114,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: false
-          # MinVer derives the version from tags and commit height.
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
 
       - name: "Set up .NET SDK"
@@ -125,12 +124,12 @@ jobs:
 
       # CI's primary build leg owns the cache writes; this workflow only reads.
       - name: "Restore NuGet cache"
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.nuget/packages
-          key: ${{ runner.os }}-nuget-${{ hashFiles('**/packages.lock.json', 'global.json', 'dotnet-tools.json') }}
+          key: ${{ runner.os }}-nuget-v2-${{ hashFiles('**/packages.lock.json', 'global.json') }}
           restore-keys: |
-            ${{ runner.os }}-nuget-
+            ${{ runner.os }}-nuget-v2-
 
       # A leg runs a transport's suite and its storage combinations, built once on one runner.
       - name: "Restore the leg's integration projects"
@@ -154,6 +153,7 @@ jobs:
           MESSAGING_INTEGRATION_PROJECTS="$PROJECTS"
           MESSAGING_INTEGRATION_RESULTS_DIR="artifacts/test-results/messaging-integration/$LEG"
           MESSAGING_INTEGRATION_REPORT=false
+          MSBUILD_ARGS="-p:RunAnalyzers=false -p:MinVerSkip=true -p:GenerateSBOM=false -p:EnableSourceLink=false -p:PublishRepositoryUrl=false"
 
       - name: "Upload test results"
         if: always()
@@ -182,7 +182,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: false
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
 
       - name: "Set up .NET SDK"
@@ -191,12 +191,12 @@ jobs:
           global-json-file: "./global.json"
 
       - name: "Restore NuGet cache"
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.nuget/packages
-          key: ${{ runner.os }}-nuget-${{ hashFiles('**/packages.lock.json', 'global.json', 'dotnet-tools.json') }}
+          key: ${{ runner.os }}-nuget-v2-${{ hashFiles('**/packages.lock.json', 'global.json') }}
           restore-keys: |
-            ${{ runner.os }}-nuget-
+            ${{ runner.os }}-nuget-v2-
 
       - name: "Restore the chaos project"
         run: make restore-project PROJECT=tests/Headless.Messaging.Tests.Chaos/Headless.Messaging.Tests.Chaos.csproj
@@ -204,7 +204,9 @@ jobs:
       - name: "Run the chaos and soak suite"
         env:
           HEADLESS_CHAOS_PROFILE: ${{ needs.scope.outputs.chaos_profile }}
-        run: make test-messaging-chaos
+        run: >-
+          make test-messaging-chaos
+          MSBUILD_ARGS="-p:RunAnalyzers=false -p:MinVerSkip=true -p:GenerateSBOM=false -p:EnableSourceLink=false -p:PublishRepositoryUrl=false"
 
       - name: "Publish the chaos summary"
         if: always()
@@ -229,7 +231,7 @@ jobs:
     name: "Messaging integration · quarantine check"
     needs: scope
     if: needs.scope.outputs.run_quarantine == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     permissions:
       contents: read
@@ -241,7 +243,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: false
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
 
       - name: "Set up .NET SDK"
@@ -250,12 +252,12 @@ jobs:
           global-json-file: "./global.json"
 
       - name: "Restore NuGet cache"
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.nuget/packages
-          key: ${{ runner.os }}-nuget-${{ hashFiles('**/packages.lock.json', 'global.json', 'dotnet-tools.json') }}
+          key: ${{ runner.os }}-nuget-v2-${{ hashFiles('**/packages.lock.json', 'global.json') }}
           restore-keys: |
-            ${{ runner.os }}-nuget-
+            ${{ runner.os }}-nuget-v2-
 
       - name: "Restore the messaging unit-test project"
         run: make restore-project PROJECT=tests/Headless.Messaging.Tests.Unit/Headless.Messaging.Tests.Unit.csproj
@@ -263,6 +265,11 @@ jobs:
       - name: "Check that every quarantine links an open issue"
         env:
           GH_TOKEN: ${{ github.token }}
+          RunAnalyzers: "false"
+          MinVerSkip: "true"
+          GenerateSBOM: "false"
+          EnableSourceLink: "false"
+          PublishRepositoryUrl: "false"
         run: |
           set -euo pipefail
           make messaging-quarantine-check | tee -a "$GITHUB_STEP_SUMMARY"
@@ -272,7 +279,7 @@ jobs:
     needs: [scope, integration, chaos]
     # Runs whenever legs ran, pass or fail; a run with no legs has no results to judge.
     if: always() && needs.scope.outputs.run_legs == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
       - name: "Check out repository"
@@ -305,3 +312,23 @@ jobs:
           path: artifacts/test-results/messaging-integration-all/summary.md
           if-no-files-found: warn
           retention-days: 30
+
+  # The one check to require: it reports on every pull request, also when no suite was selected and the matrix was
+  # skipped, which a required matrix job could not do.
+  status:
+    name: "Messaging integration status"
+    if: always()
+    needs: [scope, integration, chaos, quarantine, report]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - name: "Check job results"
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          jq -r 'to_entries[] | "- \(.key): \(.value.result)"' <<<"$NEEDS" >> "$GITHUB_STEP_SUMMARY"
+          if jq -e 'any(.[]; .result == "failure" or .result == "cancelled")' <<<"$NEEDS" >/dev/null; then
+            echo "::error::An integration job failed or was cancelled."
+            exit 1
+          fi

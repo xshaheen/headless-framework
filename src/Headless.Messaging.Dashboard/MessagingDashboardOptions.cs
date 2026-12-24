@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 using Headless.Dashboard;
 using Headless.Messaging.Persistence;
 
@@ -8,20 +9,38 @@ namespace Headless.Messaging.Dashboard;
 
 /// <summary>
 /// Settings of the Messaging module of the unified dashboard: the view and operate policies every dashboard module
-/// carries, the name this node writes into object ids, and how the module reads its stores.
+/// carries, the payload policy that guards stored message headers and bodies, the name this node writes into object
+/// ids, and how the module reads its stores.
 /// </summary>
 [PublicAPI]
-public sealed class MessagingDashboardOptions : DashboardModuleOptions
+[ConfigurationSchema(SectionPath)]
+public sealed class MessagingDashboardOptions : DashboardModuleOptions, IDashboardPayloadPolicyOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for Messaging dashboard options (<c>Headless:Messaging:Dashboard</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Messaging:Dashboard";
+
     /// <summary>The id the Messaging module serves under: its URL segment, API group, and stream topic prefix.</summary>
     public const string ModuleId = "messaging";
 
     /// <summary>
-    /// Gets or sets the name of this node in the ids of the objects it serves, <c>{node}~{store}~{storage id}</c>.
-    /// Defaults to the machine name. Give every node of a deployment its own stable name, without <c>~</c> or white
-    /// space, so an id copied from one node still names the node that served it.
+    /// Gets or sets the host authorization policy a user must pass, beside the view policy, to read stored message
+    /// headers and bodies and to search message content. When <see langword="null"/> or empty, the module's view
+    /// policy applies, so every viewer reads payloads. A viewer who does not pass it still sees every message, its
+    /// metadata, its correlation id, and its failure text; the message detail withholds the headers and body, and a
+    /// content search is refused. Basic and API-key authentication share one credential and ignore it.
     /// </summary>
-    public string NodeName { get; set; } = Environment.MachineName;
+    public string? PayloadPolicy { get; set; }
+
+    /// <summary>
+    /// Gets or sets the name of this node in the ids of the objects it serves, <c>{node}~{store}~{storage id}</c>.
+    /// When <see langword="null"/>, defaults to the machine name at runtime. Give every node of a deployment its own
+    /// stable name, without <c>~</c> or white space, so an id copied from one node still names the node that served it.
+    /// </summary>
+    public string? NodeName { get; set; }
+
+    internal string EffectiveNodeName => NodeName ?? Environment.MachineName;
 
     /// <summary>
     /// Gets or sets how far back each change read of a store reads again, so a row whose transaction committed after
@@ -39,8 +58,8 @@ public sealed class MessagingDashboardOptions : DashboardModuleOptions
     /// <summary>
     /// Gets or sets how long the module waits for one store in a read that covers several, such as the sidebar
     /// counts. A store that has not answered by then is reported unavailable by name while the others' answers are
-    /// shown. Defaults to 1.5 seconds; keep it below the shell's <c>AggregationTimeout</c> (2 seconds by default),
-    /// so one slow store does not mark the whole module stale.
+    /// shown. Defaults to 1.5 seconds, and must be shorter than the shell's <c>AggregationTimeout</c> (2 seconds by
+    /// default): the host fails to start otherwise, because one slow store would mark the whole module stale.
     /// </summary>
     public TimeSpan StoreTimeout { get; set; } = TimeSpan.FromSeconds(1.5);
 
@@ -55,24 +74,11 @@ public sealed class MessagingDashboardOptions : DashboardModuleOptions
     /// <summary>
     /// Gets or sets the most messages the trace page lists for one correlation id: published messages, received
     /// generations, and scheduled deliveries together, over every store and node, oldest first. Defaults to 500; past it,
-    /// the page shows the count as <c>N+</c> and links the published list searched by the id. Each store and node read is
-    /// bounded by <see cref="StoreTimeout"/>. Between 1 and 10,000.
+    /// the page shows the count as <c>N+</c> and links the published list searched by the id. Each store read is bounded
+    /// by <see cref="StoreTimeout"/>, and each node's answer by the time halfway from <see cref="StoreTimeout"/> to the
+    /// shell's <c>AggregationTimeout</c> (1.75 seconds with the defaults). Between 1 and 10,000.
     /// </summary>
     public int TraceLimit { get; set; } = 500;
-
-    /// <summary>
-    /// Gets or sets how this node calls the other Messaging nodes discovery lists, and how it admits their calls.
-    /// Forwarding is off until a key or a policy is set.
-    /// </summary>
-    public MessagingForwardingOptions Forwarding { get; set; } = new();
-
-    /// <summary>
-    /// Gets or sets the most this node lets a call forwarded from another node do. Defaults to
-    /// <see cref="MessagingForwardedAccess.View"/>: forwarded calls read, and every forwarded command is refused with
-    /// "Node {name} accepts view-only forwarded calls". Set <see cref="MessagingForwardedAccess.Operate"/> to run the
-    /// commands the serving node decided its operator may run.
-    /// </summary>
-    public MessagingForwardedAccess ForwardedAccess { get; set; } = MessagingForwardedAccess.View;
 }
 
 internal sealed class MessagingDashboardOptionsValidator : AbstractValidator<MessagingDashboardOptions>
@@ -92,12 +98,20 @@ internal sealed class MessagingDashboardOptionsValidator : AbstractValidator<Mes
             .Must(static policy => string.IsNullOrEmpty(policy) || !string.IsNullOrWhiteSpace(policy))
             .WithMessage("OperatePolicy must name a host authorization policy, or be empty to use the view policy.");
 
+        RuleFor(x => x.PayloadPolicy)
+            .Must(static policy => string.IsNullOrEmpty(policy) || !string.IsNullOrWhiteSpace(policy))
+            .WithMessage("PayloadPolicy must name a host authorization policy, or be empty to use the view policy.");
+
         // The node name is the first part of every object id, and '~' separates the parts.
+        // Null defaults to Environment.MachineName in PostConfigure; validate the effective value even on direct validation.
         RuleFor(x => x.NodeName)
             .Must(static name =>
-                !string.IsNullOrEmpty(name)
-                && !name.Any(static c => c == '~' || char.IsWhiteSpace(c) || char.IsControl(c))
-            )
+            {
+                var effective = name ?? Environment.MachineName;
+
+                return !string.IsNullOrEmpty(effective)
+                    && !effective.Any(static c => c == '~' || char.IsWhiteSpace(c) || char.IsControl(c));
+            })
             .WithMessage("NodeName must be a non-empty name without '~', white space, or control characters.");
 
         RuleFor(x => x.ChangeOverlapWindow)
@@ -118,9 +132,5 @@ internal sealed class MessagingDashboardOptionsValidator : AbstractValidator<Mes
         RuleFor(x => x.TraceLimit)
             .InclusiveBetween(1, MaxTraceLimit)
             .WithMessage("TraceLimit must be between 1 and 10000.");
-
-        RuleFor(x => x.Forwarding).NotNull().SetValidator(new MessagingForwardingOptionsValidator());
-
-        RuleFor(x => x.ForwardedAccess).IsInEnum();
     }
 }

@@ -1,0 +1,56 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Messaging": {
+          "type": "object",
+          "properties": {
+            "Nats": {
+              "type": "object",
+              "description": "Configuration options for the NATS JetStream messaging transport.",
+              "properties": {
+                "ConnectionPoolSize": {
+                  "type": "integer",
+                  "description": "The number of NatsConnection instances in the shared publish connection pool. Connections are selected round-robin; each connection is a single TCP socket that already multiplexes many publishers and subscribers, so 1 is sufficient for the vast majority of workloads and is the default. Raise this only as a throughput knob when a single connection's command writer becomes the publish bottleneck under very high send rates; opening extra sockets otherwise just wastes resources.",
+                  "default": 1
+                },
+                "DefaultDuplicateWindow": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "How long a stream Headless owns remembers a published message ID when its declaration sets no duplicate window of its own. Every publish carries the Headless message ID as Nats-Msg-Id, and the stream drops a repeat of an ID it still remembers. Capped at the stream's MaxAge. Defaults to 2 minutes, the NATS server default.",
+                  "default": "00:02:00"
+                },
+                "DefaultStreamMaxAge": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "How long a stream Headless owns keeps a message when its declaration sets no MaxAge, so no stream grows without limit by default. TimeSpan.Zero keeps messages without an age limit. Defaults to 7 days.",
+                  "default": "7.00:00:00"
+                },
+                "MaxConsecutiveConsumeFailures": {
+                  "type": "integer",
+                  "description": "The number of consecutive consume-loop failures (a JetStream consumer create/update, a consume that fails, or a pull that misses its idle heartbeats) tolerated on a single subject listener before it is terminated for a supervised restart with a fresh connection. The counter resets to zero when a message arrives. This bounds in-place spinning when a connection stays unusable but the surfaced error is not one of the classified connection-failure types; the NATS client keeps reconnecting on its own without a limit, so this counter is what hands a stuck listener back for a rebuild. A pull misses its heartbeats after 10 silent seconds, so at the default a pull that stays silent for about 100 seconds is rebuilt. Defaults to 10.",
+                  "default": 10
+                },
+                "Servers": {
+                  "type": "string",
+                  "description": "A NATS server URL or comma-separated list of server URLs used to establish the connection. The value may embed credentials (for example nats://user:pass@host:4222). Defaults to \"nats://127.0.0.1:4222\".",
+                  "default": "nats://127.0.0.1:4222"
+                },
+                "StreamCreateTimeout": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "The maximum time to wait for one JetStream stream create-or-update, during resources provision or when a runtime subscription creates the streams it reads. Defaults to 30 seconds.",
+                  "default": "00:00:30"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -33,11 +33,27 @@ internal abstract class ConsumeMessageBinding
         MediumMessage mediumMessage,
         MessageHeader headers,
         string? tenantId,
-        MessageLane lane
+        MessageLane lane,
+        ResolvedCulture culture = default
     );
 
     /// <summary>Calls typed middleware, which <see cref="MiddlewareServiceType"/> resolved, with a context of this type.</summary>
     public abstract ValueTask InvokeMiddlewareAsync(object middleware, ConsumeContext context, Func<ValueTask> next);
+
+    /// <summary>
+    /// Builds the typed batch context over <paramref name="messages"/>, each a context
+    /// <see cref="CreateContext"/> built for this message type.
+    /// </summary>
+    public abstract ConsumeBatchContext CreateBatchContext(IReadOnlyList<ConsumeContext> messages, string? tenantId);
+
+    /// <summary>
+    /// Calls batch middleware registered for this message type's typed batch context, with a batch context of this type.
+    /// </summary>
+    public abstract ValueTask InvokeBatchMiddlewareAsync(
+        object middleware,
+        ConsumeBatchContext context,
+        Func<ValueTask> next
+    );
 
     private protected static string? ResolveCorrelationId(IDictionary<string, string?> headers)
     {
@@ -101,7 +117,8 @@ internal sealed class ConsumeMessageBinding<TMessage> : ConsumeMessageBinding
         MediumMessage mediumMessage,
         MessageHeader headers,
         string? tenantId,
-        MessageLane lane
+        MessageLane lane,
+        ResolvedCulture culture = default
     )
     {
         var originHeaders = mediumMessage.Origin.Headers;
@@ -117,6 +134,8 @@ internal sealed class ConsumeMessageBinding<TMessage> : ConsumeMessageBinding
             ContractVersion = ResolveContractVersion(originHeaders),
             TransportAddress = ResolveOptionalHeader(originHeaders, Headers.TransportAddress),
             TenantId = tenantId,
+            Culture = culture.CultureName,
+            UICulture = culture.UICultureName,
             Lane = lane,
             Headers = headers,
             Timestamp = ResolveTimestamp(originHeaders, mediumMessage.Added),
@@ -128,6 +147,29 @@ internal sealed class ConsumeMessageBinding<TMessage> : ConsumeMessageBinding
     {
         return ((IConsumeMiddleware<ConsumeContext<TMessage>>)middleware).InvokeAsync(
             (ConsumeContext<TMessage>)context,
+            next
+        );
+    }
+
+    public override ConsumeBatchContext CreateBatchContext(IReadOnlyList<ConsumeContext> messages, string? tenantId)
+    {
+        var typed = new ConsumeContext<TMessage>[messages.Count];
+        for (var i = 0; i < typed.Length; i++)
+        {
+            typed[i] = (ConsumeContext<TMessage>)messages[i];
+        }
+
+        return new ConsumeBatchContext<TMessage> { Messages = typed, TenantId = tenantId };
+    }
+
+    public override ValueTask InvokeBatchMiddlewareAsync(
+        object middleware,
+        ConsumeBatchContext context,
+        Func<ValueTask> next
+    )
+    {
+        return ((IConsumeBatchMiddleware<ConsumeBatchContext<TMessage>>)middleware).InvokeAsync(
+            (ConsumeBatchContext<TMessage>)context,
             next
         );
     }

@@ -39,7 +39,19 @@ public sealed class RedisMembershipFixture
         setup.UseRedis(static options =>
         {
             options.RedisCleanupInterval = TimeSpan.FromMilliseconds(100);
-            options.RedisKnownNodeRetention = TimeSpan.FromMilliseconds(600);
+
+            // Below every DeadThreshold + DeadRetentionWindow a test configures: the store clamps the retention up
+            // to that sum, so a node is pruned at the same age here as on the relational providers.
+            options.RedisKnownNodeRetention = TimeSpan.FromMilliseconds(100);
         });
+    }
+
+    public async Task<DateTimeOffset> ReadStoreClockAsync(CancellationToken cancellationToken)
+    {
+        var time = (RedisValue[])
+            (await ConnectionMultiplexer.GetDatabase().ExecuteAsync("TIME").WaitAsync(cancellationToken))!;
+
+        // TIME returns whole seconds and microseconds, and the heartbeat script floors its stamp to milliseconds.
+        return DateTimeOffset.FromUnixTimeSeconds((long)time[0]).AddMilliseconds((long)time[1] / 1000);
     }
 }

@@ -52,9 +52,9 @@ updates:
     directories:
       - "/demo/Headless.Messaging.Dashboard.Jwt.Demo"
       - "/demo/Headless.Messaging.Redis.SqlServer.Demo"
-      - "/tests/Headless.Blobs.Aws.Tests.Integration"
       - "/tests/Headless.Blobs.Azure.Tests.Integration"
       - "/tests/Headless.Blobs.Redis.Tests.Integration"
+      - "/tests/Headless.Blobs.S3.Tests.Integration"
       - "/tests/Headless.Blobs.SshNet.Tests.Integration"
       - "/tests/Headless.DistributedLocks.Redis.Tests.Integration"
       - "/tests/Headless.Tus.Azure.Tests.Integration/TestSetup"
@@ -101,8 +101,9 @@ updates:
   # build time (eng/DashboardSpa.targets), never committed, so a lockfile bump
   # is reflected in the embedded bundle automatically on the next build. The
   # Dashboards workflow only fast-fails if a dashboard stops compiling. "/" is
-  # the repository-root npm workspace: the dashboard shell, its SDK, and the
-  # Jobs and Messaging dashboard modules share its lockfile.
+  # the repository-root pnpm workspace: the dashboard shell, its SDK, its Vite
+  # preset, and every dashboard module share its lockfile. Dependabot's "npm"
+  # ecosystem also updates pnpm-lock.yaml.
   - package-ecosystem: "npm"
     directories:
       - "/"

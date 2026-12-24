@@ -6,256 +6,80 @@ namespace Tests;
 
 public sealed class NullableOverloadTests
 {
-    // TimeSpan nullable tests
-
     [Fact]
-    public void is_positive_with_null_time_span_returns_null()
+    public void null_time_span_and_int_return_null_for_sign_guards()
     {
-        // given
-        TimeSpan? argument = null;
+        TimeSpan? nullTimeSpan = null;
+        Argument.IsPositive(nullTimeSpan).Should().BeNull();
+        Argument.IsNegative(nullTimeSpan).Should().BeNull();
+        Argument.IsPositiveOrZero(nullTimeSpan).Should().BeNull();
+        Argument.IsNegativeOrZero(nullTimeSpan).Should().BeNull();
 
-        // when & then
-        Argument.IsPositive(argument).Should().BeNull();
+        int? nullInt = null;
+        Argument.IsPositive(nullInt).Should().BeNull();
+        Argument.IsPositive(nullInt, "Custom error").Should().BeNull();
+        Argument.IsNegative(nullInt).Should().BeNull();
+        Argument.IsPositiveOrZero(nullInt).Should().BeNull();
+        Argument.IsNegativeOrZero(nullInt).Should().BeNull();
     }
 
     [Fact]
-    public void is_negative_with_null_time_span_returns_null()
+    public void valid_nullable_time_span_returns_value()
     {
-        // given
-        TimeSpan? argument = null;
+        TimeSpan? positive = TimeSpan.FromHours(1);
+        TimeSpan? negative = TimeSpan.FromHours(-1);
 
-        // when & then
-        Argument.IsNegative(argument).Should().BeNull();
+        Argument.IsPositive(positive).Should().Be(positive);
+        Argument.IsNegative(negative).Should().Be(negative);
     }
 
     [Fact]
-    public void is_positive_or_zero_with_null_time_span_returns_null()
+    public void invalid_nullable_time_span_throws()
     {
-        // given
-        TimeSpan? argument = null;
+        TimeSpan? negative = TimeSpan.FromSeconds(-10);
+        TimeSpan? positive = TimeSpan.FromSeconds(10);
 
-        // when & then
-        Argument.IsPositiveOrZero(argument).Should().BeNull();
+        ((Action)(() => Argument.IsPositive(negative))).Should().ThrowExactly<ArgumentOutOfRangeException>();
+        ((Action)(() => Argument.IsNegative(positive))).Should().ThrowExactly<ArgumentOutOfRangeException>();
+        ((Action)(() => Argument.IsPositiveOrZero(negative))).Should().ThrowExactly<ArgumentOutOfRangeException>();
+        ((Action)(() => Argument.IsNegativeOrZero(positive))).Should().ThrowExactly<ArgumentOutOfRangeException>();
     }
 
     [Fact]
-    public void is_negative_or_zero_with_null_time_span_returns_null()
+    public void invalid_nullable_int_with_custom_message_throws()
     {
-        // given
-        TimeSpan? argument = null;
+        int? negative = -5;
+        int? positive = 5;
 
-        // when & then
-        Argument.IsNegativeOrZero(argument).Should().BeNull();
+        _AssertThrowsWithMessage(
+            () => Argument.IsPositive(negative, "Value must be positive"),
+            "Value must be positive"
+        );
+        _AssertThrowsWithMessage(
+            () => Argument.IsNegative(positive, "Value must be negative"),
+            "Value must be negative"
+        );
+        _AssertThrowsWithMessage(
+            () => Argument.IsPositiveOrZero(negative, "Value must be positive or zero"),
+            "Value must be positive or zero"
+        );
+        _AssertThrowsWithMessage(
+            () => Argument.IsNegativeOrZero(positive, "Value must be negative or zero"),
+            "Value must be negative or zero"
+        );
     }
 
     [Fact]
-    public void is_positive_with_positive_time_span_returns_value()
+    public void is_positive_with_datetime_and_datetimeoffset_ticks_throws()
     {
-        // given
-        TimeSpan? value = TimeSpan.FromHours(1);
-
-        // when & then
-        Argument.IsPositive(value).Should().Be(value);
+        ((Action)(() => Argument.IsPositive(DateTime.MinValue.Ticks)))
+            .Should()
+            .ThrowExactly<ArgumentOutOfRangeException>();
+        ((Action)(() => Argument.IsPositive(DateTimeOffset.MinValue.Ticks)))
+            .Should()
+            .ThrowExactly<ArgumentOutOfRangeException>();
     }
 
-    [Fact]
-    public void is_negative_with_negative_time_span_returns_value()
-    {
-        // given
-        TimeSpan? value = TimeSpan.FromHours(-1);
-
-        // when & then
-        Argument.IsNegative(value).Should().Be(value);
-    }
-
-    // Nullable int tests
-
-    [Fact]
-    public void is_positive_with_null_int_returns_null()
-    {
-        // given
-        int? argument = null;
-
-        // when & then
-        Argument.IsPositive(argument).Should().BeNull();
-    }
-
-    [Fact]
-    public void is_negative_with_null_int_returns_null()
-    {
-        // given
-        int? argument = null;
-
-        // when & then
-        Argument.IsNegative(argument).Should().BeNull();
-    }
-
-    [Fact]
-    public void is_positive_or_zero_with_null_int_returns_null()
-    {
-        // given
-        int? argument = null;
-
-        // when & then
-        Argument.IsPositiveOrZero(argument).Should().BeNull();
-    }
-
-    [Fact]
-    public void is_negative_or_zero_with_null_int_returns_null()
-    {
-        // given
-        int? argument = null;
-
-        // when & then
-        Argument.IsNegativeOrZero(argument).Should().BeNull();
-    }
-
-    // ToInvariantString branch coverage tests
-
-    [Fact]
-    public void is_positive_with_datetime_creates_message_with_invariant_string()
-    {
-        // given
-        var argument = DateTime.MinValue;
-
-        // when
-        Action action = () => Argument.IsPositive(argument.Ticks);
-
-        // then - this exercises DateTime formatting in ToInvariantString
-        action.Should().ThrowExactly<ArgumentOutOfRangeException>();
-    }
-
-    [Fact]
-    public void is_positive_with_datetimeoffset_creates_message_with_invariant_string()
-    {
-        // given
-        var argument = DateTimeOffset.MinValue;
-
-        // when
-        Action action = () => Argument.IsPositive(argument.Ticks);
-
-        // then - this exercises DateTimeOffset formatting in ToInvariantString
-        action.Should().ThrowExactly<ArgumentOutOfRangeException>();
-    }
-
-    // Nullable overloads with custom messages to cover message branches
-
-    [Fact]
-    public void is_positive_with_null_int_and_custom_message_returns_null()
-    {
-        // given
-        int? argument = null;
-        const string customMessage = "Custom error";
-
-        // when & then
-        Argument.IsPositive(argument, customMessage).Should().BeNull();
-    }
-
-    [Fact]
-    public void is_positive_nullable_with_invalid_value_and_custom_message_throws()
-    {
-        // given
-        int? argument = -5;
-        const string customMessage = "Value must be positive";
-
-        // when
-        Action action = () => Argument.IsPositive(argument, customMessage);
-
-        // then
+    private static void _AssertThrowsWithMessage(Action action, string customMessage) =>
         action.Should().ThrowExactly<ArgumentOutOfRangeException>().WithMessage($"*{customMessage}*");
-    }
-
-    [Fact]
-    public void is_negative_nullable_with_invalid_value_and_custom_message_throws()
-    {
-        // given
-        int? argument = 5;
-        const string customMessage = "Value must be negative";
-
-        // when
-        Action action = () => Argument.IsNegative(argument, customMessage);
-
-        // then
-        action.Should().ThrowExactly<ArgumentOutOfRangeException>().WithMessage($"*{customMessage}*");
-    }
-
-    [Fact]
-    public void is_positive_or_zero_nullable_with_invalid_value_and_custom_message_throws()
-    {
-        // given
-        int? argument = -5;
-        const string customMessage = "Value must be positive or zero";
-
-        // when
-        Action action = () => Argument.IsPositiveOrZero(argument, customMessage);
-
-        // then
-        action.Should().ThrowExactly<ArgumentOutOfRangeException>().WithMessage($"*{customMessage}*");
-    }
-
-    [Fact]
-    public void is_negative_or_zero_nullable_with_invalid_value_and_custom_message_throws()
-    {
-        // given
-        int? argument = 5;
-        const string customMessage = "Value must be negative or zero";
-
-        // when
-        Action action = () => Argument.IsNegativeOrZero(argument, customMessage);
-
-        // then
-        action.Should().ThrowExactly<ArgumentOutOfRangeException>().WithMessage($"*{customMessage}*");
-    }
-
-    [Fact]
-    public void is_positive_nullable_time_span_with_invalid_value_throws()
-    {
-        // given
-        TimeSpan? argument = TimeSpan.FromSeconds(-10);
-
-        // when
-        Action action = () => Argument.IsPositive(argument);
-
-        // then
-        action.Should().ThrowExactly<ArgumentOutOfRangeException>();
-    }
-
-    [Fact]
-    public void is_negative_nullable_time_span_with_invalid_value_throws()
-    {
-        // given
-        TimeSpan? argument = TimeSpan.FromSeconds(10);
-
-        // when
-        Action action = () => Argument.IsNegative(argument);
-
-        // then
-        action.Should().ThrowExactly<ArgumentOutOfRangeException>();
-    }
-
-    [Fact]
-    public void is_positive_or_zero_nullable_time_span_with_invalid_value_throws()
-    {
-        // given
-        TimeSpan? argument = TimeSpan.FromSeconds(-10);
-
-        // when
-        Action action = () => Argument.IsPositiveOrZero(argument);
-
-        // then
-        action.Should().ThrowExactly<ArgumentOutOfRangeException>();
-    }
-
-    [Fact]
-    public void is_negative_or_zero_nullable_time_span_with_invalid_value_throws()
-    {
-        // given
-        TimeSpan? argument = TimeSpan.FromSeconds(10);
-
-        // when
-        Action action = () => Argument.IsNegativeOrZero(argument);
-
-        // then
-        action.Should().ThrowExactly<ArgumentOutOfRangeException>();
-    }
 }

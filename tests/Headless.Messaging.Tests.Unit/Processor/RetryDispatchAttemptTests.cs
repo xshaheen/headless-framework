@@ -99,11 +99,8 @@ public sealed class RetryDispatchAttemptTests : TestBase
     {
         var (storage, counter) = _CreateCountingReleaseStorage();
         var hookCalls = 0;
-        var attempt = RetryDispatchAttempt.TryCreate(
-            storage,
-            MessageType.Subscribe,
-            _CreateLeasedMessage(),
-            () => hookCalls++
+        var attempt = RetryDispatchAttempt.TryCreate(storage, MessageType.Subscribe, _CreateLeasedMessage(), () =>
+            hookCalls++
         );
         attempt.Should().NotBeNull();
         attempt!.TryQueue().Should().BeTrue();
@@ -120,11 +117,8 @@ public sealed class RetryDispatchAttemptTests : TestBase
     {
         var (storage, _) = _CreateCountingReleaseStorage();
         var hookCalls = 0;
-        var attempt = RetryDispatchAttempt.TryCreate(
-            storage,
-            MessageType.Subscribe,
-            _CreateLeasedMessage(),
-            () => hookCalls++
+        var attempt = RetryDispatchAttempt.TryCreate(storage, MessageType.Subscribe, _CreateLeasedMessage(), () =>
+            hookCalls++
         );
         attempt!.TryQueue().Should().BeTrue();
 
@@ -139,11 +133,8 @@ public sealed class RetryDispatchAttemptTests : TestBase
     {
         var (storage, counter) = _CreateCountingReleaseStorage();
         var hookCalls = 0;
-        var attempt = RetryDispatchAttempt.TryCreate(
-            storage,
-            MessageType.Subscribe,
-            _CreateLeasedMessage(),
-            () => hookCalls++
+        var attempt = RetryDispatchAttempt.TryCreate(storage, MessageType.Subscribe, _CreateLeasedMessage(), () =>
+            hookCalls++
         );
         attempt!.TryQueue().Should().BeTrue();
         attempt.TryStart().Should().BeTrue();
@@ -215,7 +206,13 @@ public sealed class RetryDispatchAttemptTests : TestBase
             Origin = message,
             Content = JsonSerializer.Serialize(message),
             Lane = MessageLane.Bus,
-            Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, DateTimeOffset.UtcNow.AddMinutes(5), "node-a", 0),
+            Lease = new RowLeaseSnapshot(
+                1,
+                RowLeaseState.Active,
+                new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero).AddMinutes(5),
+                "node-a",
+                0
+            ),
             Retries = 1,
         };
     }

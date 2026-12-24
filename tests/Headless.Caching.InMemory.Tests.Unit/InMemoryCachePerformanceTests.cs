@@ -3,6 +3,7 @@
 using System.Collections;
 using System.Reflection;
 using Headless.Caching;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Time.Testing;
 
@@ -53,9 +54,7 @@ public sealed class InMemoryCachePerformanceTests : TestBase
         afterThreshold.LogicalExpiresAt.Should().Be(rearmAt.Add(sliding));
 
         // ...and an immediate follow-up read is throttled again (its move is back within the tolerance).
-        (await cache.GetAsync<string>(key, AbortToken))
-            .Value.Should()
-            .Be("value");
+        (await cache.GetAsync<string>(key, AbortToken)).Value.Should().Be("value");
         var afterSecond = await store.TryGetEntryAsync<string>(key, cancellationToken: AbortToken);
         afterSecond.LogicalExpiresAt.Should().Be(rearmAt.Add(sliding));
     }
@@ -148,13 +147,12 @@ public sealed class InMemoryCachePerformanceTests : TestBase
         );
         field.Should().NotBeNull();
 
-        var deadline = DateTime.UtcNow.AddSeconds(10);
-
-        while ((int)field!.GetValue(cache)! != 0)
-        {
-            DateTime.UtcNow.Should().BeBefore(deadline, "the background maintenance pass must finish");
-            await Task.Delay(10, AbortToken);
-        }
+        // The background maintenance pass must finish.
+        await Eventually.UntilAsync(
+            () => (int)field!.GetValue(cache)!,
+            running => running == 0,
+            TimeSpan.FromSeconds(10)
+        );
     }
 
     // Physically resident entries, expired ones included (GetCountAsync skips expired entries).
@@ -167,8 +165,6 @@ public sealed class InMemoryCachePerformanceTests : TestBase
         field.Should().NotBeNull();
 
         var state = field!.GetValue(cache)!;
-#pragma warning disable REFL009 // The backing state type is private.
         return ((ICollection)state.GetType().GetProperty("Entries")!.GetValue(state)!).Count;
-#pragma warning restore REFL009
     }
 }

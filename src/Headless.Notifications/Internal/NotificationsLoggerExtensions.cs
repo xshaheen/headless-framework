@@ -1,0 +1,124 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using Microsoft.Extensions.Logging;
+
+namespace Headless.Notifications.Internal;
+
+/// <summary>Structured log events for notification dispatch; never logs recipient addresses, tokens, or payloads.</summary>
+internal static partial class NotificationsLoggerExtensions
+{
+    [LoggerMessage(
+        EventId = 1,
+        Level = LogLevel.Debug,
+        Message = "Skipping notification send {SendId} on channel {Channel}; ledger row is already terminal ({SendStatus})."
+    )]
+    public static partial void LogSendSkippedTerminal(
+        this ILogger logger,
+        Guid sendId,
+        string channel,
+        NotificationSendStatus sendStatus
+    );
+
+    [LoggerMessage(
+        EventId = 2,
+        Level = LogLevel.Debug,
+        Message = "Skipping notification send {SendId} on channel {Channel}; another worker holds a live lease."
+    )]
+    public static partial void LogSendSkippedHeld(this ILogger logger, Guid sendId, string channel);
+
+    [LoggerMessage(
+        EventId = 3,
+        Level = LogLevel.Warning,
+        Message = "Skipping notification send {SendId} on channel {Channel}; an earlier attempt's lease expired and awaits sweep settlement."
+    )]
+    public static partial void LogSendSkippedExpiredLease(this ILogger logger, Guid sendId, string channel);
+
+    [LoggerMessage(
+        EventId = 4,
+        Level = LogLevel.Information,
+        Message = "Notification send {SendId} on channel {Channel} expired before delivery and was marked Failed."
+    )]
+    public static partial void LogSendExpiredBeforeDelivery(this ILogger logger, Guid sendId, string channel);
+
+    [LoggerMessage(
+        EventId = 5,
+        Level = LogLevel.Warning,
+        Message = "Notification send {SendId} on channel {Channel} was not found in the send ledger."
+    )]
+    public static partial void LogSendRowNotFound(this ILogger logger, Guid sendId, string channel);
+
+    [LoggerMessage(
+        EventId = 6,
+        Level = LogLevel.Error,
+        Message = "Failed to render notification send {SendId} on channel {Channel} for template {TemplateCode}."
+    )]
+    public static partial void LogRenderFailed(
+        this ILogger logger,
+        Exception exception,
+        Guid sendId,
+        string channel,
+        string templateCode
+    );
+
+    [LoggerMessage(
+        EventId = 7,
+        Level = LogLevel.Warning,
+        Message = "Notification send {SendId} on channel {Channel} ended with an ambiguous outcome ({FailureKind}); marking Unknown without retry."
+    )]
+    public static partial void LogSendAmbiguousOutcome(
+        this ILogger logger,
+        Exception exception,
+        Guid sendId,
+        string channel,
+        string failureKind
+    );
+
+    [LoggerMessage(
+        EventId = 8,
+        Level = LogLevel.Warning,
+        Message = "Outcome write for notification send {SendId} on channel {Channel} was refused by lease fence ({Reason})."
+    )]
+    public static partial void LogOutcomeWriteRefused(this ILogger logger, Guid sendId, string channel, string reason);
+
+    [LoggerMessage(
+        EventId = 9,
+        Level = LogLevel.Information,
+        Message = "Notification abandonment sweep ended {ExpiredLeasesMarkedUnknown} expired lease(s) as Unknown and {AbandonedPendingMarkedFailed} abandoned pending/retrying row(s) as Failed."
+    )]
+    public static partial void LogSweepEndedRows(
+        this ILogger logger,
+        int expiredLeasesMarkedUnknown,
+        int abandonedPendingMarkedFailed
+    );
+
+    [LoggerMessage(
+        EventId = 10,
+        Level = LogLevel.Warning,
+        Message = "Delivery-status callback rejected: no verifier registered for provider {Provider} on channel {Channel}."
+    )]
+    public static partial void LogCallbackUnknownProvider(this ILogger logger, string provider, string channel);
+
+    [LoggerMessage(
+        EventId = 11,
+        Level = LogLevel.Warning,
+        Message = "Delivery-status callback from provider {Provider} on channel {Channel} was rejected ({Outcome})."
+    )]
+    public static partial void LogCallbackRejected(
+        this ILogger logger,
+        string provider,
+        string channel,
+        NotificationCallbackOutcome outcome
+    );
+
+    [LoggerMessage(
+        EventId = 12,
+        Level = LogLevel.Warning,
+        Message = "Notification send observer {ObserverType} failed during {Milestone}; continuing after committed ledger write."
+    )]
+    public static partial void LogObserverFailed(
+        this ILogger logger,
+        Exception exception,
+        string observerType,
+        string milestone
+    );
+}

@@ -5,6 +5,8 @@
     <RootNamespace>Headless.Tus</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <!-- CloudflareR2 reuses TusS3Store, TusS3StoreOptionsValidator, and SetupTusS3.AddStoreCore. -->
+    <InternalsVisibleTo Include="Headless.Tus.CloudflareR2" />
     <InternalsVisibleTo Include="Headless.Tus.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.Tus.S3.Tests.Integration" />
   </ItemGroup>

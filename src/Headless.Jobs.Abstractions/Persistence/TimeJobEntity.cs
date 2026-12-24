@@ -29,6 +29,7 @@ public class TimeJobEntity<TTicker> : BaseJobEntity
         var clone = (TTicker)MemberwiseClone();
         clone.Request = Request?.ToArray();
         clone.RetryIntervals = RetryIntervals?.ToArray();
+        clone.DeclaredDecisionPaths = DeclaredDecisionPaths?.ToArray();
         clone.Children = [.. Children];
         return clone;
     }
@@ -79,6 +80,15 @@ public class TimeJobEntity<TTicker> : BaseJobEntity
     /// </summary>
     public virtual DateTime? ExecutionTime { get; set; }
 
+    /// <summary>
+    /// Frozen UTC execution instant explicitly authored on a workflow step via a timed builder overload, or
+    /// <see langword="null"/> when authored without an explicit instant. Never mutated after enqueue so forward
+    /// workflow retry can restore future timed boundaries and distinguish originally timed steps from untimed
+    /// descendants even after releases, backoffs, or deferred retries rewrite <see cref="ExecutionTime"/>.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual DateTime? AuthoredExecutionTime { get; set; }
+
     /// <summary>UTC timestamp when execution completed, or <see langword="null"/> if not yet completed.</summary>
     public virtual DateTimeOffset? ExecutedAt { get; internal set; }
 
@@ -87,6 +97,35 @@ public class TimeJobEntity<TTicker> : BaseJobEntity
     /// when an executing handler ignores its cancellation token and records its natural terminal result.
     /// </summary>
     public virtual bool CancelRequested { get; internal set; }
+
+    /// <summary>
+    /// Store-clock UTC instant when <see cref="CancelRequested"/> flipped from <see langword="false"/> to
+    /// <see langword="true"/>, used by the store to enforce workflow cancellation grace on lease renewal and reclaim.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can stamp and copy the column.</remarks>
+    public virtual DateTimeOffset? CancelRequestedAt { get; set; }
+
+    /// <summary>
+    /// Store-clock UTC instant when a workflow member (forward or undo; never waits, completion rows, standalone jobs,
+    /// or cron occurrences) became runnable, counted from by the workflow dispatch-grace sweep. <see langword="null"/>
+    /// while gated behind an unfinished parent, join, or wait.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can stamp and copy the column.</remarks>
+    public virtual DateTimeOffset? EligibleAt { get; set; }
+
+    /// <summary>
+    /// Separate store-clock UTC instant until which a workflow member is backed off after an incompatible host
+    /// encountered it, kept apart from retry backoff and without modifying <see cref="EligibleAt"/>.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can stamp and copy the column.</remarks>
+    public virtual DateTimeOffset? IncompatibleBackoffUntil { get; set; }
+
+    /// <summary>
+    /// Store-clock UTC instant when the current execution attempt was claimed/started, used by the store to enforce
+    /// bounded undo attempt lifetimes on lease renewal and reclaim.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can stamp and copy the column.</remarks>
+    public virtual DateTimeOffset? AttemptStartedAt { get; set; }
 
     /// <summary>
     /// Policy applied to a started run whose owning node dies or stops renewing its lease: it drives the dead-node
@@ -159,4 +198,144 @@ public class TimeJobEntity<TTicker> : BaseJobEntity
     /// <see langword="null"/> on root jobs; required on child jobs.
     /// </summary>
     public virtual RunCondition? RunCondition { get; set; }
+
+    /// <summary>
+    /// Identifier of the workflow instance this job belongs to (equal to the root job's identifier), or
+    /// <see langword="null"/> for standalone jobs and trees written directly through <see cref="ITimeJobManager{TTimeJob}"/>.
+    /// Stamped at enqueue and never changed afterward.
+    /// </summary>
+    public virtual Guid? WorkflowId { get; internal set; }
+
+    /// <summary>
+    /// Identifier of the join row this job is a fan-out branch of, or <see langword="null"/> when it is not a branch.
+    /// Derived at enqueue from the sibling that carries <see cref="JoinPolicy"/>, and never changed afterward.
+    /// </summary>
+    public virtual Guid? JoinId { get; internal set; }
+
+    /// <summary>
+    /// The join policy when this job is the join step of a fan-out, or <see langword="null"/> otherwise. Its
+    /// <see cref="RunCondition.OnSuccess"/> siblings are the branches it waits for.
+    /// </summary>
+    public virtual JoinPolicy? JoinPolicy { get; set; }
+
+    /// <summary>
+    /// Optional display label assigned to this workflow step (via <c>Named(string)</c>, or defaulted from
+    /// <see cref="ResultName"/>), or <see langword="null"/> for unlabeled or standalone jobs.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual string? StepName { get; set; }
+
+    /// <summary>
+    /// Bound step output name when this workflow step (or its typed fan-out group) may persist a durable result, or
+    /// <see langword="null"/> otherwise. Compared ordinally across stores.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual string? ResultName { get; set; }
+
+    /// <summary>
+    /// Bound step output schema version when <see cref="ResultName"/> is set, or <see langword="null"/> otherwise.
+    /// Compared ordinally across stores.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual string? ResultVersion { get; set; }
+
+    /// <summary>
+    /// Declared decision path name when this row is the root of a decision path (gated by
+    /// <see cref="RunCondition.OnDecision"/>), or <see langword="null"/> otherwise. Compared ordinally across stores.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual string? DecisionPath { get; set; }
+
+    /// <summary>
+    /// Frozen declared decision path names (empty paths included) when this row is a decider step, or
+    /// <see langword="null"/> otherwise. Compared ordinally across stores.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual string[]? DeclaredDecisionPaths { get; set; }
+
+    /// <summary>
+    /// Decision path name recorded when this decider step reached <see cref="JobStatus.Succeeded"/> or
+    /// <see cref="JobStatus.DueDone"/>, or <see langword="null"/> otherwise. Compared ordinally across stores.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can write and copy the column.</remarks>
+    public virtual string? SelectedDecisionPath { get; set; }
+
+    /// <summary>
+    /// Signal name declared on a durable workflow wait node, or <see langword="null"/> for ordinary jobs. Compared
+    /// ordinally across stores.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual string? SignalName { get; set; }
+
+    /// <summary>
+    /// Signal schema version declared on a durable workflow wait node, or <see langword="null"/> for ordinary jobs.
+    /// Compared ordinally across stores.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual string? SignalVersion { get; set; }
+
+    /// <summary>
+    /// Unique occurrence identity declared on a durable workflow wait node, or <see langword="null"/> for ordinary
+    /// jobs. Compared ordinally across stores.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual string? SignalOccurrence { get; set; }
+
+    /// <summary>
+    /// Wait timeout duration in <see cref="TimeSpan.Ticks"/> for a durable workflow wait node, or
+    /// <see langword="null"/> for ordinary jobs. Counted from the parent's stored terminal timestamp when armed.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual long? WaitTimeoutTicks { get; set; }
+
+    /// <summary>
+    /// Store-clock UTC instant when a durable workflow wait node was armed (matching its parent's stored terminal
+    /// stamp), or <see langword="null"/> before arming or for ordinary jobs.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can write and copy the column.</remarks>
+    public virtual DateTimeOffset? WaitArmedAt { get; set; }
+
+    /// <summary>
+    /// <see langword="true"/> when this workflow step has at least one direct durable wait child in the frozen
+    /// workflow graph, allowing wait-free steps to settle without probing the signal-key store.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual bool HasDirectWaitChild { get; set; }
+
+    /// <summary>
+    /// <see langword="true"/> when this forward workflow step has a static <c>CompensateWith</c> descriptor that must
+    /// be armed durably immediately before handler invocation.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual bool HasStaticCompensation { get; set; }
+
+    /// <summary>
+    /// Identifier of the forward workflow step this row compensates when this row is a materialized undo job, or
+    /// <see langword="null"/> for forward steps and ordinary jobs.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual Guid? CompensationForStepId { get; set; }
+
+    /// <summary>
+    /// Per-step descriptor ordinal when this row is a materialized undo job, or <see langword="null"/> otherwise.
+    /// Unique together with <see cref="CompensationForStepId"/>.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual int? CompensationOrdinal { get; set; }
+
+    /// <summary>
+    /// Rollback round number in which this undo job was published, or <see langword="null"/> for non-undo rows.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual int? CompensationRound { get; set; }
+
+    /// <summary>
+    /// Frozen per-attempt lifetime in <see cref="TimeSpan.Ticks"/> for a materialized undo job, enforced on the store
+    /// clock during claim, lease renewal, and reclaim.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual long? CompensationAttemptTimeoutTicks { get; set; }
+
+    /// <summary><see langword="true"/> when this row is a materialized workflow compensation undo job.</summary>
+    public bool IsCompensationJob => CompensationForStepId is not null;
 }

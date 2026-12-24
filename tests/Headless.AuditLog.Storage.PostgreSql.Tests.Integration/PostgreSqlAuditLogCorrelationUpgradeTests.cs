@@ -46,19 +46,22 @@ public sealed class PostgreSqlAuditLogCorrelationUpgradeTests(PostgreSqlAuditLog
     )
     {
         // given - a database as the earlier release left it: every earlier step recorded, the column at 128
-        await _ExecuteAsync($"""DROP SCHEMA IF EXISTS "{schema}" CASCADE;""");
+        await PostgreSqlTestDatabase.DropSchemaAsync(fixture.ConnectionString, schema, AbortToken);
 
+        string feature;
         using (var provisioner = _CreateHost(schema, partitioned))
         {
             await provisioner.Services.ProvisionResourcesAsync(AbortToken);
+            feature = provisioner.Services.GetRequiredService<SchemaRunner>().Contributions.Single().Feature;
         }
 
-        var feature = _Feature(schema, partitioned);
-        await _ExecuteAsync(
+        await PostgreSqlTestDatabase.ExecuteAsync(
+            fixture.ConnectionString,
             $"""
             DELETE FROM "{schema}".headless_schema_history WHERE feature = '{feature}' AND step_version = '{_WidenStep}';
             ALTER TABLE "{schema}"."{_Table}" ALTER COLUMN "correlation_id" TYPE character varying(128);
-            """
+            """,
+            AbortToken
         );
 
         (await _CorrelationWidthsAsync(schema)).Should().OnlyContain(width => width == "128");
@@ -76,8 +79,7 @@ public sealed class PostgreSqlAuditLogCorrelationUpgradeTests(PostgreSqlAuditLog
         using var deploy = _CreateHost(schema, partitioned);
         var applied = await deploy.Services.GetRequiredService<SchemaRunner>().ApplyAsync(AbortToken);
 
-        // then - only the new step ran, each released step kept the checksum it shipped with, and the column (and every
-        // partition) holds 200 characters
+        // then - only the new step ran, each released step kept its checksum, and the column (and every partition) holds 200 chars
         applied.AppliedSteps.Should().Equal(new SchemaAppliedStep(schema, feature, _WidenStep));
         var history = await _HistoryChecksumsAsync(schema, feature);
 
@@ -100,32 +102,21 @@ public sealed class PostgreSqlAuditLogCorrelationUpgradeTests(PostgreSqlAuditLog
         (await started.Services.GetRequiredService<SchemaRunner>().VerifyAsync(AbortToken)).Should().BeEmpty();
     }
 
-    private string _Feature(string schema, bool partitioned)
-    {
-        using var host = _CreateHost(schema, partitioned);
-
-        return host.Services.GetRequiredService<SchemaRunner>().Contributions.Single().Feature;
-    }
-
     private IHost _CreateHost(string schema, bool partitioned)
     {
-        var builder = Host.CreateApplicationBuilder();
-        builder.Services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
-        builder.Services.AddHeadlessAuditLog(setup =>
-        {
-            setup.ConfigureStorage(options =>
+        return PostgreSqlTestDatabase.CreateHost(
+            fixture.ConnectionString,
+            schema,
+            configureStorage: options =>
             {
-                options.Schema = schema;
-
                 if (partitioned)
                 {
                     options.Partitioning = AuditLogPartitioning.Monthly;
                 }
-            });
-            setup.UsePostgreSql(fixture.ConnectionString);
-        });
-
-        return builder.Build();
+            },
+            configureBuilder: builder => builder.Services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now)),
+            setupResources: false
+        );
     }
 
     // The parent table and every attached partition: widening the parent must reach each one.
@@ -159,10 +150,5 @@ public sealed class PostgreSqlAuditLogCorrelationUpgradeTests(PostgreSqlAuditLog
             """,
             AbortToken
         );
-    }
-
-    private Task _ExecuteAsync(string sql)
-    {
-        return PostgreSqlTestDatabase.ExecuteAsync(fixture.ConnectionString, sql, AbortToken);
     }
 }

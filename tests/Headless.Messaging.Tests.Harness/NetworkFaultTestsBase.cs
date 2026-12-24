@@ -81,6 +81,7 @@ public abstract class NetworkFaultTestsBase : TransportConsumerConformanceSessio
     /// publish again.
     /// </summary>
     [Guarantee("MSG-CONN-02")]
+    [Fact]
     public virtual async Task should_resume_delivery_once_after_the_connection_is_dropped()
     {
         RequireSupport(TransportConformanceScenario.ConnectionDropRecovery);
@@ -109,6 +110,7 @@ public abstract class NetworkFaultTestsBase : TransportConsumerConformanceSessio
     /// down with them: once the network is back, the same consumer receives without being rebuilt.
     /// </summary>
     [Guarantee("MSG-CONN-02")]
+    [Fact]
     public virtual async Task should_keep_consuming_after_publishes_during_an_outage()
     {
         RequireSupport(TransportConformanceScenario.PublishDuringOutage);

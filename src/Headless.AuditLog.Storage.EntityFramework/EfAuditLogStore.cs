@@ -6,7 +6,10 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Headless.AuditLog;
 
-internal sealed class EfAuditLogStore(IEnumerable<IAuditLogEntryEnricher> enrichers) : IAuditLogStore
+internal sealed class EfAuditLogStore(
+    IEnumerable<IAuditLogEntryEnricher> enrichers,
+    EfAuditLogCommittedRows committedRows
+) : IAuditLogStore
 {
     // Cache the empty-result task so the empty-entries fast path allocates nothing.
     private static readonly Task<IReadOnlyList<IAuditLogStoreEntry>> _EmptyResultTask = Task.FromResult<
@@ -135,6 +138,12 @@ internal sealed class EfAuditLogStore(IEnumerable<IAuditLogEntryEnricher> enrich
                 enrichers.Enrich(tracked);
                 _TrackEntry(context, auditEntity);
                 auditEntries.Add(new EfAuditLogStoreEntry(this, context, auditEntity));
+            }
+
+            // Counted once the save that writes them commits; a row the pipeline discards is detached and never is.
+            if (addedThisCall is not null)
+            {
+                committedRows.Track(context, addedThisCall);
             }
 
             // Do NOT call SaveChanges — entries commit atomically with the entity changes

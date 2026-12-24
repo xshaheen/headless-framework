@@ -18,18 +18,39 @@ namespace Headless.OpenApi;
 /// name. Authentication schemes are read on every call, because <see cref="IAuthenticationSchemeProvider"/> may add
 /// or remove them while the application runs.
 /// </remarks>
-internal static class SecuritySchemeCatalog
+internal sealed class SecuritySchemeCatalog
 {
-    public static async Task<IReadOnlyDictionary<string, OpenApiSecurityScheme>> GetAsync(IServiceProvider services)
+    private Dictionary<string, List<string>>? _credentials;
+
+    public required IReadOnlyDictionary<string, OpenApiSecurityScheme> Schemes { get; init; }
+
+    public IEnumerable<string> GetNames(IReadOnlyList<string> authenticationSchemes)
+    {
+        return authenticationSchemes.Count == 0 ? Schemes.Keys : authenticationSchemes.SelectMany(_NamesFor);
+    }
+
+    private IEnumerable<string> _NamesFor(string scheme)
+    {
+        // Only credentials discovered on this handler belong to it. A similar component name proves nothing.
+        if (_credentials?.TryGetValue(scheme, out var names) == true)
+        {
+            return names;
+        }
+
+        return Schemes.ContainsKey(scheme) ? [scheme] : [];
+    }
+
+    public static async Task<SecuritySchemeCatalog> GetAsync(IServiceProvider services)
     {
         var configured = services.GetRequiredService<IOptions<HeadlessOpenApiOptions>>().Value.GetSecuritySchemes();
 
         if (services.GetService<IAuthenticationSchemeProvider>() is not { } provider)
         {
-            return configured;
+            return new SecuritySchemeCatalog { Schemes = configured };
         }
 
         Dictionary<string, OpenApiSecurityScheme>? schemes = null;
+        Dictionary<string, List<string>>? byHandler = null;
 
         foreach (var scheme in await provider.GetAllSchemesAsync().ConfigureAwait(false))
         {
@@ -39,16 +60,23 @@ internal static class SecuritySchemeCatalog
             }
 
             schemes ??= new Dictionary<string, OpenApiSecurityScheme>(configured, StringComparer.Ordinal);
+            List<string>? names = credentials.Count > 1 ? [] : null;
 
             for (var i = 0; i < credentials.Count; i++)
             {
                 var credential = credentials[i];
                 var name = i == 0 ? scheme.Name : scheme.Name + credential.Location;
                 schemes.TryAdd(name, _ToSecurityScheme(credential));
+                names?.Add(name);
+            }
+
+            if (names is not null)
+            {
+                (byHandler ??= [with(StringComparer.Ordinal)])[scheme.Name] = names;
             }
         }
 
-        return schemes ?? configured;
+        return new SecuritySchemeCatalog { Schemes = schemes ?? configured, _credentials = byHandler };
     }
 
     private static IHttpCredentialSchemeOptions? _GetCredentialOptions(

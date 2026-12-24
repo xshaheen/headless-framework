@@ -34,10 +34,13 @@ internal static class MessagingModuleTestHost
         Action<MessagingSetupBuilder>? messaging = null
     )
     {
-        var builder = WebApplication.CreateSlimBuilder();
+        var builder = WebApplication.CreateSlimBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton(time);
+        builder.Services.AddSingleton<StopOnDispose>();
 
         if (addMessaging)
         {
@@ -79,6 +82,7 @@ internal static class MessagingModuleTestHost
         {
             app.MapHeadlessDashboard();
             await app.StartAsync(cancellationToken);
+            StopOnDispose.Attach(app);
         }
         catch
         {

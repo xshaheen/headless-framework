@@ -6,7 +6,7 @@ using Tests.Toxiproxy;
 
 namespace Tests;
 
-[Collection<RedisMessagingFixture>]
+[Collection("RedisFault")]
 public sealed class RedisNetworkFaultTests(RedisMessagingFixture fixture) : NetworkFaultTestsBase
 {
     protected override string ProviderName => "Redis";
@@ -15,9 +15,7 @@ public sealed class RedisNetworkFaultTests(RedisMessagingFixture fixture) : Netw
         CancellationToken cancellationToken
     )
     {
-#pragma warning disable CA2000 // Ownership moves to the returned session, or the catch disposes it.
         var toxiproxy = new ToxiproxyServer();
-#pragma warning restore CA2000
 
         try
         {
@@ -52,17 +50,5 @@ public sealed class RedisNetworkFaultTests(RedisMessagingFixture fixture) : Netw
     {
         var destination = $"conformance-{Guid.NewGuid():N}";
         return fixture.CreateSessionAsync(MessageLane.Queue, destination, destination, cancellationToken);
-    }
-
-    [Fact]
-    public override Task should_resume_delivery_once_after_the_connection_is_dropped()
-    {
-        return base.should_resume_delivery_once_after_the_connection_is_dropped();
-    }
-
-    [Fact]
-    public override Task should_keep_consuming_after_publishes_during_an_outage()
-    {
-        return base.should_keep_consuming_after_publishes_during_an_outage();
     }
 }

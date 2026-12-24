@@ -4,6 +4,8 @@ using System.Data;
 using System.Data.Common;
 using Headless;
 using Headless.Caching;
+using Headless.Context;
+using Headless.DistributedLocks;
 using Headless.Hosting;
 using Headless.Hosting.Schema;
 using Headless.Primitives;
@@ -166,6 +168,44 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
     }
 
     [Fact]
+    public async Task should_read_a_user_setting_from_host_scope_through_the_users_tenant()
+    {
+        // given a host-scope manager that can tell which tenant the user belongs to, and a value only that tenant holds
+        await fixture.DropSchemaAsync(_Schema, AbortToken);
+        var resolver = Substitute.For<IUserTenantResolver>();
+        resolver.GetTenantIdAsync("user-1", Arg.Any<CancellationToken>()).Returns("t1");
+        using var host = fixture.CreateHost(_Schema, configureServices: services =>
+        {
+            services.AddSettingDefinitionProvider<ThemeSettingDefinitionProvider>();
+            // The definition manager takes a lock only for the dynamic store, which these hosts leave off.
+            services.AddSingleton(Substitute.For<IDistributedLock>());
+            services.AddSingleton(Substitute.For<ICurrentUser>());
+            services.AddSingleton(resolver);
+        });
+        await host.StartAsync(AbortToken);
+        var manager = host.Services.GetRequiredService<ISettingManager>();
+        await manager.SetGlobalAsync(_ThemeSetting, "dark", AbortToken);
+        await manager.SetForTenantAsync("t1", _ThemeSetting, "light", cancellationToken: AbortToken);
+
+        // when
+        var value = await manager.GetForUserAsync("user-1", _ThemeSetting, cancellationToken: AbortToken);
+
+        // then the user sees the tenant's value, not the host's
+        value.Should().Be("light");
+    }
+
+    private const string _ThemeSetting = "App.Theme";
+
+    [UsedImplicitly]
+    private sealed class ThemeSettingDefinitionProvider : ISettingDefinitionProvider
+    {
+        public void Define(ISettingDefinitionContext context)
+        {
+            context.Add(new SettingDefinitionCreateOptions { Name = _ThemeSetting });
+        }
+    }
+
+    [Fact]
     public void should_leave_the_shared_json_serializer_to_the_host()
     {
         // given — the shared serializer carries the host's JSON options for caches and blob metadata; a storage that
@@ -230,9 +270,7 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
         var act = async () => await repository.SaveAsync([added], [validUpdate, failingUpdate], [], AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<DbException>())
-            .Which.Should()
-            .BeAssignableTo(fixture.ProviderExceptionType);
+        (await act.Should().ThrowAsync<DbException>()).Which.Should().BeAssignableTo(fixture.ProviderExceptionType);
         var stored = await repository.GetListAsync("Tenant", "t1", AbortToken);
         stored.Select(x => (x.Name, x.Value)).Should().BeEquivalentTo([("Theme", "old"), ("Font", "old")]);
     }
@@ -406,21 +444,19 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
     {
         // given — a distinct length per option, so a column wired to the wrong option shows
         await fixture.DropSchemaAsync(_LengthsSchema, AbortToken);
-        using var host = fixture.CreateHost(
-            _LengthsSchema,
-            configureServices: services =>
-                services.Configure<SettingsStorageOptions>(options =>
-                {
-                    options.SettingValuesNameMaxLength = 201;
-                    options.SettingValuesValueMaxLength = 202;
-                    options.SettingValuesProviderNameMaxLength = 203;
-                    options.SettingValuesProviderKeyMaxLength = 204;
-                    options.SettingDefinitionsNameMaxLength = 205;
-                    options.SettingDefinitionsDisplayNameMaxLength = 206;
-                    options.SettingDefinitionsDescriptionMaxLength = 207;
-                    options.SettingDefinitionsDefaultValueMaxLength = 208;
-                    options.SettingDefinitionsProvidersMaxLength = 209;
-                })
+        using var host = fixture.CreateHost(_LengthsSchema, configureServices: services =>
+            services.Configure<SettingsStorageOptions>(options =>
+            {
+                options.SettingValuesNameMaxLength = 201;
+                options.SettingValuesValueMaxLength = 202;
+                options.SettingValuesProviderNameMaxLength = 203;
+                options.SettingValuesProviderKeyMaxLength = 204;
+                options.SettingDefinitionsNameMaxLength = 205;
+                options.SettingDefinitionsDisplayNameMaxLength = 206;
+                options.SettingDefinitionsDescriptionMaxLength = 207;
+                options.SettingDefinitionsDefaultValueMaxLength = 208;
+                options.SettingDefinitionsProvidersMaxLength = 209;
+            })
         );
 
         // when
@@ -451,10 +487,8 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
     {
         // given
         await fixture.DropSchemaAsync(_LengthsSchema, AbortToken);
-        using var host = fixture.CreateHost(
-            _LengthsSchema,
-            configureServices: services =>
-                services.Configure<SettingsStorageOptions>(options => options.SettingValuesProviderKeyMaxLength = 128)
+        using var host = fixture.CreateHost(_LengthsSchema, configureServices: services =>
+            services.Configure<SettingsStorageOptions>(options => options.SettingValuesProviderKeyMaxLength = 128)
         );
         await host.StartAsync(AbortToken);
         var repository = host.Services.GetRequiredService<ISettingValueRecordRepository>();
@@ -489,9 +523,7 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
         var act = () => repository.InsertAsync(record, AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<Exception>())
-            .Which.Should()
-            .BeAssignableTo(fixture.ProviderExceptionType);
+        (await act.Should().ThrowAsync<Exception>()).Which.Should().BeAssignableTo(fixture.ProviderExceptionType);
     }
 
     [Fact]
@@ -706,6 +738,82 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
         );
         var current = await store.GetAllVersionedAsync(["Theme", "Font"], "Tenant", "t1", AbortToken);
         restored.Should().Be(current.Version);
+    }
+
+    [Fact]
+    public async Task should_batch_insert_update_and_delete_multiple_records_atomically()
+    {
+        // given — seed 4 records so we can batch-update 2, delete 2, and insert 2 in one SaveAsync
+        await fixture.DropSchemaAsync(_Schema, AbortToken);
+        using var host = fixture.CreateHost(_Schema);
+        await host.StartAsync(AbortToken);
+        var repository = host.Services.GetRequiredService<ISettingValueRecordRepository>();
+        var r1 = new SettingValueRecord(Guid.NewGuid(), "S1", "v1", "Tenant", "t-batch");
+        var r2 = new SettingValueRecord(Guid.NewGuid(), "S2", "v2", "Tenant", "t-batch");
+        var r3 = new SettingValueRecord(Guid.NewGuid(), "S3", "v3", "Tenant", "t-batch");
+        var r4 = new SettingValueRecord(Guid.NewGuid(), "S4", "v4", "Tenant", "t-batch");
+        await repository.SaveAsync([r1, r2, r3, r4], [], [], AbortToken);
+
+        // when — multi-row insert + multi-row update + multi-row delete in one call
+        var u1 = new SettingValueRecord(r1.Id, "S1", "v1-updated", "Tenant", "t-batch");
+        var u2 = new SettingValueRecord(r2.Id, "S2", "v2-updated", "Tenant", "t-batch");
+        var r5 = new SettingValueRecord(Guid.NewGuid(), "S5", "v5", "Tenant", "t-batch");
+        var r6 = new SettingValueRecord(Guid.NewGuid(), "S6", "v6", "Tenant", "t-batch");
+        await repository.SaveAsync([r5, r6], [u1, u2], [r3, r4], AbortToken);
+
+        // then
+        var rows = await repository.GetListAsync("Tenant", "t-batch", AbortToken);
+        rows.Select(x => (x.Name, x.Value))
+            .Should()
+            .BeEquivalentTo([("S1", "v1-updated"), ("S2", "v2-updated"), ("S5", "v5"), ("S6", "v6")]);
+    }
+
+    [Fact]
+    public async Task should_roll_back_whole_batch_when_any_updated_record_was_deleted_concurrently()
+    {
+        // given — two existing records, one of which is deleted before the batch update runs
+        await fixture.DropSchemaAsync(_Schema, AbortToken);
+        using var host = fixture.CreateHost(_Schema);
+        await host.StartAsync(AbortToken);
+        var repository = host.Services.GetRequiredService<ISettingValueRecordRepository>();
+        var kept = new SettingValueRecord(Guid.NewGuid(), "S1", "original", "Tenant", "t-race");
+        var deleted = new SettingValueRecord(Guid.NewGuid(), "S2", "gone", "Tenant", "t-race");
+        await repository.SaveAsync([kept, deleted], [], [], AbortToken);
+        await repository.DeleteAsync([deleted], AbortToken);
+
+        // when — a multi-row update batch contains both the live row and the deleted row
+        var updatedKept = new SettingValueRecord(kept.Id, "S1", "should-roll-back", "Tenant", "t-race");
+        var updatedDeleted = new SettingValueRecord(deleted.Id, "S2", "missing", "Tenant", "t-race");
+        var act = () => repository.SaveAsync([], [updatedKept, updatedDeleted], [], AbortToken);
+
+        // then — the concurrency failure rolls back the live row's update too
+        await act.Should().ThrowExactlyAsync<DBConcurrencyException>();
+        var stored = await repository.FindAsync("S1", "Tenant", "t-race", AbortToken);
+        stored.Should().NotBeNull();
+        stored!.Value.Should().Be("original");
+    }
+
+    [Fact]
+    public async Task should_delete_all_values_of_a_scope_in_one_call_without_touching_other_scopes()
+    {
+        // given
+        await fixture.DropSchemaAsync(_Schema, AbortToken);
+        using var host = fixture.CreateHost(_Schema);
+        await host.StartAsync(AbortToken);
+        var store = _CreateStore(host);
+        await store.SetAllAsync(_Values(("S1", "a"), ("S2", "b"), ("S3", "c")), "Tenant", "t1", AbortToken);
+        await store.SetAllAsync(_Values(("S1", "other")), "Tenant", "t2", AbortToken);
+        // warm cache for t1
+        (await store.GetOrDefaultAsync("S1", "Tenant", "t1", AbortToken)).Should().Be("a");
+
+        // when
+        var removed = await store.DeleteAsync("Tenant", "t1", AbortToken);
+
+        // then
+        removed.Should().BeEquivalentTo(["S1", "S2", "S3"]);
+        (await store.GetOrDefaultAsync("S1", "Tenant", "t1", AbortToken)).Should().BeNull();
+        (await store.GetOrDefaultAsync("S2", "Tenant", "t1", AbortToken)).Should().BeNull();
+        (await store.GetOrDefaultAsync("S1", "Tenant", "t2", AbortToken)).Should().Be("other");
     }
 
     private async Task<bool> _TrySaveAsync(SettingValueStore store, Dictionary<string, string?> values, string version)

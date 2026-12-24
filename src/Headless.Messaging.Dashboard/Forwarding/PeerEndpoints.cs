@@ -5,6 +5,7 @@ using Headless.Dashboard;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -36,74 +37,52 @@ internal static class PeerEndpoints
 {
     public static void Map(RouteGroupBuilder peer, MessagingModule module)
     {
-        peer.MapGet(
-            "/attention",
-            Task<IResult> (HttpContext context) =>
-                _AnswerAsync(
-                    context,
-                    async token => await module.LocalSources.GetAttentionAsync(token).ConfigureAwait(false)
-                )
+        peer.MapGet("/attention", Task<IResult> (HttpContext context) =>
+            _AnswerAsync(context, async token =>
+                await module.LocalSources.GetAttentionAsync(token).ConfigureAwait(false)
+            )
         );
         // A POST only so the looked-up text and the correlation id stay out of the URL; both read, so a view-only node
         // admits them.
         peer.MapPost("/resolve", Task<IResult> (HttpContext context) => _ResolveAsync(context, module))
-            .WithMetadata(MessagingReadEndpoint.Instance);
+            .WithMetadata(DashboardReadEndpoint.Instance);
         peer.MapPost("/trace", Task<IResult> (HttpContext context) => _TraceAsync(context, module))
-            .WithMetadata(MessagingReadEndpoint.Instance);
-        peer.MapGet(
-            "/payload",
-            (HttpContext context, string? kind, string? id) => _PayloadAsync(context, module, kind, id)
+            .WithMetadata(DashboardReadEndpoint.Instance);
+        peer.MapGet("/payload", (HttpContext context, string? kind, string? id) =>
+            _PayloadAsync(context, module, kind, id)
         );
-        peer.MapGet(
-            "/allowed",
-            (HttpContext context, string? kind, string[]? id) => _AllowedAsync(context, module, kind, id)
+        // Without the attribute the generated endpoint reads an array from the body or the query and accepts only JSON, so
+        // a GET with no content type falls through to the catch-all 404.
+        peer.MapGet("/allowed", (HttpContext context, string? kind, [FromQuery] string[]? id) =>
+            _AllowedAsync(context, module, kind, id)
         );
-        peer.MapGet(
-            "/changes/start",
-            Task<IResult> (HttpContext context) =>
-                _AnswerAsync(
-                    context,
-                    async token => new PeerCursor(
-                        await module.PeerChanges.GetStartCursorAsync(token).ConfigureAwait(false)
-                    )
-                )
+        peer.MapGet("/changes/start", Task<IResult> (HttpContext context) =>
+            _AnswerAsync(context, async token => new PeerCursor(
+                await module.PeerChanges.GetStartCursorAsync(token).ConfigureAwait(false)
+            ))
         );
         peer.MapGet("/changes", (HttpContext context, string? cursor) => _ChangesAsync(context, module, cursor));
-        peer.MapGet(
-            "/counts",
-            Task<IResult> (HttpContext context) =>
-                _AnswerAsync(
-                    context,
-                    async token => await module.LocalCounts.GetCountsAsync(token).ConfigureAwait(false)
-                )
+        peer.MapGet("/counts", Task<IResult> (HttpContext context) =>
+            _AnswerAsync(context, async token => await module.LocalCounts.GetCountsAsync(token).ConfigureAwait(false))
         );
-        peer.MapGet(
-            "/overview",
-            Task<IResult> (HttpContext context) =>
-                _AnswerAsync(
-                    context,
-                    async token => await module.LocalSources.GetOverviewAsync(token).ConfigureAwait(false)
-                )
+        peer.MapGet("/overview", Task<IResult> (HttpContext context) =>
+            _AnswerAsync(context, async token =>
+                await module.LocalSources.GetOverviewAsync(token).ConfigureAwait(false)
+            )
         );
-        peer.MapGet(
-            "/sequential",
-            (HttpContext context, string? resource, string? consumer) =>
-                _IntakeHoldAsync(context, module, resource, consumer)
+        peer.MapGet("/sequential", (HttpContext context, string? resource, string? consumer) =>
+            _IntakeHoldAsync(context, module, resource, consumer)
         );
         // A ping proves this node admits the calling node's signed call and answers; it reads nothing.
-        peer.MapGet(
-            "/ping",
-            Task<IResult> (HttpContext context) =>
-                _AnswerAsync(context, _ => Task.FromResult(new PeerPing(module.NodeName)))
+        peer.MapGet("/ping", Task<IResult> (HttpContext context) =>
+            _AnswerAsync(context, _ => Task.FromResult(new PeerPing(module.NodeName)))
         );
 #pragma warning disable ASP0018 // False positive: the handlers read commandId from the route values, not a bound parameter.
-        peer.MapPost(
-            "/operations/{commandId}/scope",
-            Task<IResult> (HttpContext context) => _ScopeAsync(context, module)
+        peer.MapPost("/operations/{commandId}/scope", Task<IResult> (HttpContext context) =>
+            _ScopeAsync(context, module)
         );
-        peer.MapPost(
-            "/operations/{commandId}/chunk",
-            Task<IResult> (HttpContext context) => _ChunkAsync(context, module)
+        peer.MapPost("/operations/{commandId}/chunk", Task<IResult> (HttpContext context) =>
+            _ChunkAsync(context, module)
         );
 #pragma warning restore ASP0018
         peer.ExcludeFromDescription();
@@ -141,6 +120,15 @@ internal static class PeerEndpoints
                 string.IsNullOrEmpty(kind) ? "kind" : "id",
                 DashboardValidation.RequiredRule,
                 "Send the kind and the id of the message."
+            );
+        }
+
+        // The calling node sends its user's payload permission; a call without it reads no payload here.
+        if (!DashboardForwarding.MayReadPayload(context.User))
+        {
+            return Results.Problem(
+                detail: "Needs payload permission: the calling node did not send it for this user.",
+                statusCode: StatusCodes.Status403Forbidden
             );
         }
 
@@ -351,6 +339,7 @@ internal static class PeerEndpoints
                         CountLimit = CommandRules.MaxRows,
                         SampleSize = CommandRules.SampleSize,
                         User = context.User,
+                        CanReadPayload = await MessagingModuleApi.CanReadPayloadAsync(context).ConfigureAwait(false),
                     },
                     context.RequestAborted
                 )
@@ -467,6 +456,7 @@ internal static class PeerEndpoints
                         Arguments = arguments,
                         Reason = reason,
                         User = context.User,
+                        CanReadPayload = await MessagingModuleApi.CanReadPayloadAsync(context).ConfigureAwait(false),
                     },
                     context.RequestAborted
                 )

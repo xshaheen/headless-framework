@@ -23,6 +23,27 @@ public static class SetupInfobip
 
     extension(HeadlessSmsSetupBuilder setup)
     {
+        /// <summary>
+        /// Selects Infobip, binding and validating <see cref="InfobipSmsOptions"/> from the
+        /// <see cref="InfobipSmsOptions.SectionPath"/> (<c>Headless:Sms:Infobip</c>) configuration section.
+        /// </summary>
+        /// <returns>The same builder, for chaining.</returns>
+        public HeadlessSmsSetupBuilder UseInfobip()
+        {
+            setup.RegisterDefaultProvider(services =>
+                AddInfobipSmsCore(
+                    services,
+                    name: null,
+                    static (s, n) =>
+                        s.Configure<InfobipSmsOptions, InfobipSmsOptionsValidator>(InfobipSmsOptions.SectionPath, n),
+                    configureClient: null,
+                    configureResilience: null
+                )
+            );
+
+            return setup;
+        }
+
         /// <summary>Selects Infobip, binding and validating <see cref="InfobipSmsOptions"/> from configuration.</summary>
         /// <remarks>
         /// HTTP retry is disabled by default because SMS sends are not idempotent. Pass
@@ -154,6 +175,30 @@ public static class SetupInfobipNamed
 {
     extension(HeadlessSmsInstanceBuilder instance)
     {
+        /// <summary>
+        /// Uses Infobip for this named instance, binding and validating <see cref="InfobipSmsOptions"/> from the
+        /// <c>Headless:Sms:Infobip:{name}</c> configuration section. Named instances read only their own
+        /// sub-section and never inherit values from the default section.
+        /// </summary>
+        /// <returns>The instance builder, for chaining.</returns>
+        public HeadlessSmsInstanceBuilder UseInfobip()
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(InfobipSmsOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+                SetupInfobip.AddInfobipSmsCore(
+                    services,
+                    name,
+                    (s, n) => s.Configure<InfobipSmsOptions, InfobipSmsOptionsValidator>(sectionPath, n),
+                    configureClient: null,
+                    configureResilience: null
+                )
+            );
+
+            return instance;
+        }
+
         /// <summary>Uses Infobip for this named instance, binding and validating <see cref="InfobipSmsOptions"/> from configuration.</summary>
         /// <remarks>
         /// HTTP retry is disabled by default because SMS sends are not idempotent. Pass

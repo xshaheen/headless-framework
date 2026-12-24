@@ -478,7 +478,6 @@ public sealed class JobsOrphanedOwnerSweepTests : TestBase
         );
 
         return new FallbackServiceHarness(
-#pragma warning disable CA2000 // FallbackServiceHarness takes ownership of the service and disposes it with the scheduler and provider.
             new JobsFallbackBackgroundService(
                 manager,
                 new SchedulerOptionsBuilder { FallbackIntervalChecker = TimeSpan.FromMilliseconds(20) },
@@ -492,7 +491,6 @@ public sealed class JobsOrphanedOwnerSweepTests : TestBase
                 NullLogger<JobsFallbackBackgroundService>.Instance,
                 membership
             ),
-#pragma warning restore CA2000
             taskScheduler,
             serviceProvider
         );

@@ -10,6 +10,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.EntityFrameworkCore.Migrations.Operations;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
@@ -22,6 +23,7 @@ public sealed class SqlServerEntityFrameworkAuditLogAppendOnlyTests(SqlServerAud
 {
     private const string _Schema = "audit_log_sql_ef_append_only";
     private static readonly DateTime _Expired = new(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _Now = new(2026, 6, 1, 0, 0, 0, TimeSpan.Zero);
 
     [Theory]
     [InlineData($"UPDATE [{_Schema}].[AuditLogEntries] SET [Action] = 'tampered';")]
@@ -36,9 +38,7 @@ public sealed class SqlServerEntityFrameworkAuditLogAppendOnlyTests(SqlServerAud
         var act = () => _ExecuteAsync(statement);
 
         // then
-        (await act.Should().ThrowAsync<SqlException>())
-            .Which.Message.Should()
-            .Contain("append-only");
+        (await act.Should().ThrowAsync<SqlException>()).Which.Message.Should().Contain("append-only");
         (await _ActionsAsync()).Should().Equal("entity.created");
     }
 
@@ -55,7 +55,7 @@ public sealed class SqlServerEntityFrameworkAuditLogAppendOnlyTests(SqlServerAud
             services,
             ("expired.first", _Expired),
             ("expired.second", _Expired.AddMinutes(1)),
-            ("recent", DateTime.UtcNow)
+            ("recent", _Now.UtcDateTime)
         );
         var retention = services.GetRequiredService<IAuditLogRetention<AuditDbContext>>();
 
@@ -77,18 +77,15 @@ public sealed class SqlServerEntityFrameworkAuditLogAppendOnlyTests(SqlServerAud
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
         services.AddDbContextFactory<AuditDbContext>(options =>
-            options.UseSqlServer(
-                fixture.ConnectionString,
-                sqlServer =>
+            options.UseSqlServer(fixture.ConnectionString, sqlServer =>
+            {
+                if (retryOnFailure)
                 {
-                    if (retryOnFailure)
-                    {
-                        sqlServer.EnableRetryOnFailure();
-                    }
+                    sqlServer.EnableRetryOnFailure();
                 }
-            )
+            })
         );
         services.AddHeadlessAuditLog(setup =>
         {

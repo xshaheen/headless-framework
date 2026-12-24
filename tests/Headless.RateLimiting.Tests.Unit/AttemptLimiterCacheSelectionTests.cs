@@ -35,6 +35,19 @@ public sealed class AttemptLimiterCacheSelectionTests : TestBase
         var fallback = provider.GetRequiredService<ICache>();
         (await named.ExistsAsync(result.ResetToken!, AbortToken)).Should().BeTrue();
         (await fallback.ExistsAsync(result.ResetToken!, AbortToken)).Should().BeFalse();
+
+        var store = provider.GetRequiredService<IAttemptLimiterStore>();
+        store.Cache.Should().BeSameAs(named);
+        store.KeyPrefix.Should().Be("custom-limits");
+        store.Fingerprinter.Should().BeSameAs(provider.GetRequiredService<AttemptSubjectFingerprinter>());
+        var key = store.GetKey("otp-delivery", "+201000000000");
+        key.Should()
+            .StartWith(store.KeyPrefix + ":")
+            .And.EndWith(store.Fingerprinter.Compute("otp-delivery", "+201000000000"));
+        key.Should().NotContain("+201000000000");
+        (await store.Cache.TryInsertAsync(key, "seen", _Quota.Window, AbortToken)).Should().BeTrue();
+        (await store.Cache.TryInsertAsync(key, "duplicate", _Quota.Window, AbortToken)).Should().BeFalse();
+        (await limiter.PeekAsync("otp-delivery", "+201000000000", _Quota, AbortToken)).Count.Should().Be(2);
     }
 
     [Fact]
@@ -123,9 +136,8 @@ public sealed class AttemptLimiterCacheSelectionTests : TestBase
     {
         // given - only a keyed cache: AddHeadlessCaching always registers a default, so register it directly
         var services = new ServiceCollection();
-        services.AddKeyedSingleton<ICache>(
-            _CacheName,
-            static (_, _) => new InMemoryCache(TimeProvider.System, new InMemoryCacheOptions())
+        services.AddKeyedSingleton<ICache>(_CacheName, static (_, _) =>
+            new InMemoryCache(TimeProvider.System, new InMemoryCacheOptions())
         );
         services.AddAttemptLimiter(options =>
         {
@@ -142,6 +154,117 @@ public sealed class AttemptLimiterCacheSelectionTests : TestBase
 
         // then
         result.Count.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_fail_startup_when_the_named_cache_is_multi_tier()
+    {
+        // given - a cache that is neither tier, the shape a named hybrid instance registers
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessCaching(setup => setup.UseInMemory());
+        services.AddKeyedSingleton(_CacheName, Substitute.For<ICache>());
+        services.AddAttemptLimiter(options =>
+        {
+            options.SubjectKey = _SubjectKey;
+            options.CacheName = _CacheName;
+        });
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => _StartAsync(provider);
+
+        // then
+        await act.Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*'limits'*single-tier*Set AttemptLimiterOptions.CacheName to the remote*");
+    }
+
+    [Fact]
+    public async Task should_fail_startup_when_the_default_cache_is_multi_tier_and_no_remote_tier_is_registered()
+    {
+        // given - a default hybrid whose remote tier is a named instance registers no unkeyed IRemoteCache
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(Substitute.For<ICache>());
+        services.AddAttemptLimiter(options => options.SubjectKey = _SubjectKey);
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => _StartAsync(provider);
+
+        // then
+        await act.Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("The default cache*single-tier*Set AttemptLimiterOptions.CacheName to the remote*");
+    }
+
+    [Fact]
+    public async Task should_refuse_a_multi_tier_cache_when_the_limiter_is_resolved_without_startup_checks()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddSingleton(Substitute.For<ICache>());
+        services.AddAttemptLimiter(options => options.SubjectKey = _SubjectKey);
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var resolve = () => provider.GetRequiredService<IAttemptLimiter>();
+
+        // then
+        resolve.Should().Throw<InvalidOperationException>().WithMessage("*single-tier*");
+    }
+
+    [Fact]
+    public async Task should_start_when_the_named_cache_is_a_remote_tier()
+    {
+        // given - the default is multi-tier, but the limiter never selects it
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(Substitute.For<ICache>());
+        services.AddKeyedSingleton<ICache>(_CacheName, Substitute.For<IRemoteCache>());
+        services.AddAttemptLimiter(options =>
+        {
+            options.SubjectKey = _SubjectKey;
+            options.CacheName = _CacheName;
+        });
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => _StartAsync(provider);
+
+        // then
+        await act.Should().NotThrowAsync();
+    }
+
+    [Fact]
+    public async Task should_start_with_only_a_remote_tier_registered()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(Substitute.For<IRemoteCache>());
+        services.AddAttemptLimiter(options => options.SubjectKey = _SubjectKey);
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => _StartAsync(provider);
+
+        // then
+        await act.Should().NotThrowAsync();
+    }
+
+    [Fact]
+    public async Task should_start_when_the_default_cache_is_in_memory()
+    {
+        // given
+        await using var provider = _Build(cacheName: null, addNamedCache: false);
+
+        // when
+        var act = () => _StartAsync(provider);
+
+        // then
+        await act.Should().NotThrowAsync();
     }
 
     [Theory]
@@ -176,6 +299,7 @@ public sealed class AttemptLimiterCacheSelectionTests : TestBase
         {
             options.SubjectKey = _SubjectKey;
             options.CacheName = cacheName;
+            options.KeyPrefix = "custom-limits";
         });
 
         return services.BuildServiceProvider();

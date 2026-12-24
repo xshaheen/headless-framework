@@ -136,8 +136,7 @@ internal static class ManifestMerger
         try
         {
             using var stream = file.CreateReadStream();
-            manifest =
-                JsonSerializer.Deserialize(stream, ModuleManifestJsonContext.Default.ModuleManifest)
+            manifest = JsonSerializer.Deserialize(stream, ModuleManifestJsonContext.Default.ModuleManifest)
                 ?? throw new InvalidOperationException(
                     $"Dashboard module '{module.Id}' has an empty {ModuleManifest.FileName}."
                 );

@@ -1,10 +1,10 @@
 # Headless.Search
 
-Defines the versioned Arabic search rules and a C# normalizer that applies them.
+Defines script-agnostic character-folding rule sets (`SearchRuleSet`, `SearchRuleSetBuilder`), the built-in versioned Arabic (+ Latin) preset (`ArabicSearchRuleSet`, `ArabicSearchNormalizer`), `SearchMatchMode`, and `AddHeadlessSearch`.
 
 ## Why use this package
 
-Provides `ArabicSearchNormalizer`, `ArabicSearchRuleSet`, and `AddHeadlessSearch`, so a database provider can build stored search keys with the same rules your code uses to highlight matches, without binding to a database.
+Provides a single deterministic rule table that compiles to both a fast C# normalizer (for highlighting and in-memory filtering) and database normalization functions without binding to a database.
 
 ## Install
 

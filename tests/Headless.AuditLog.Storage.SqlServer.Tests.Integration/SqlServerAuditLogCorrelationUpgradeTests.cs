@@ -1,10 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.AuditLog;
 using Headless.Hosting;
 using Headless.Hosting.Schema;
 using Headless.Testing.Tests;
-using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -34,26 +32,31 @@ public sealed class SqlServerAuditLogCorrelationUpgradeTests(SqlServerAuditLogFi
     public async Task should_widen_the_correlation_column_with_only_the_new_step_and_keep_its_index_when_upgrading()
     {
         // given - a database as the earlier release left it: every earlier step recorded, the column at 128
-        await _ExecuteAsync(
+        await SqlServerTestDatabase.ExecuteAsync(
+            fixture.ConnectionString,
             $"""
             IF OBJECT_ID(N'{_Schema}.{_Table}', N'U') IS NOT NULL DROP TABLE [{_Schema}].[{_Table}];
             IF OBJECT_ID(N'{_Schema}.headless_schema_history', N'U') IS NOT NULL DROP TABLE [{_Schema}].[headless_schema_history];
-            """
+            """,
+            AbortToken
         );
 
+        string feature;
         using (var provisioner = _CreateHost())
         {
             await provisioner.Services.ProvisionResourcesAsync(AbortToken);
+            feature = provisioner.Services.GetRequiredService<SchemaRunner>().Contributions.Single().Feature;
         }
 
-        var feature = _Feature();
-        await _ExecuteAsync(
+        await SqlServerTestDatabase.ExecuteAsync(
+            fixture.ConnectionString,
             $"""
             DELETE FROM [{_Schema}].[headless_schema_history] WHERE [Feature] = N'{feature}' AND [StepVersion] = N'{_WidenStep}';
             DROP INDEX [{_Index}] ON [{_Schema}].[{_Table}];
             ALTER TABLE [{_Schema}].[{_Table}] ALTER COLUMN [CorrelationId] nvarchar(128) NULL;
             CREATE NONCLUSTERED INDEX [{_Index}] ON [{_Schema}].[{_Table}] ([CorrelationId] ASC, [CreatedAt] ASC, [Id] ASC);
-            """
+            """,
+            AbortToken
         );
 
         (await _CorrelationCharactersAsync()).Should().Be(128);
@@ -71,8 +74,7 @@ public sealed class SqlServerAuditLogCorrelationUpgradeTests(SqlServerAuditLogFi
         using var deploy = _CreateHost();
         var applied = await deploy.Services.GetRequiredService<SchemaRunner>().ApplyAsync(AbortToken);
 
-        // then - only the new step ran, each released step kept the checksum it shipped with, the column holds 200
-        // characters, and the correlation index keys on the same columns
+        // then - only the new step ran, each released step kept its checksum, the column holds 200 chars, and the index keys match
         applied.AppliedSteps.Should().Equal(new SchemaAppliedStep(_Schema, feature, _WidenStep));
         (await _HistoryChecksumsAsync(feature)).Should().Contain(_ReleasedChecksums);
         (await _CorrelationCharactersAsync()).Should().Be(200);
@@ -83,29 +85,17 @@ public sealed class SqlServerAuditLogCorrelationUpgradeTests(SqlServerAuditLogFi
         (await started.Services.GetRequiredService<SchemaRunner>().VerifyAsync(AbortToken)).Should().BeEmpty();
     }
 
-    private string _Feature()
-    {
-        using var host = _CreateHost();
-
-        return host.Services.GetRequiredService<SchemaRunner>().Contributions.Single().Feature;
-    }
-
     private IHost _CreateHost()
     {
-        var builder = Host.CreateApplicationBuilder();
-        builder.Services.AddHeadlessAuditLog(setup =>
-        {
-            setup.ConfigureStorage(options => options.Schema = _Schema);
-            setup.UseSqlServer(fixture.ConnectionString);
-        });
-
-        return builder.Build();
+        return SqlServerTestDatabase.CreateHost(fixture.ConnectionString, _Schema, setupResources: false);
     }
 
     private async Task<int> _CorrelationCharactersAsync()
     {
-        var bytes = await _ScalarAsync<short>(
-            $"SELECT max_length FROM sys.columns WHERE object_id = OBJECT_ID(N'{_Schema}.{_Table}') AND name = N'CorrelationId';"
+        var bytes = await SqlServerTestDatabase.ScalarAsync<short>(
+            fixture.ConnectionString,
+            $"SELECT max_length FROM sys.columns WHERE object_id = OBJECT_ID(N'{_Schema}.{_Table}') AND name = N'CorrelationId';",
+            AbortToken
         );
 
         return bytes / 2;
@@ -113,7 +103,8 @@ public sealed class SqlServerAuditLogCorrelationUpgradeTests(SqlServerAuditLogFi
 
     private Task<List<string>> _IndexKeyColumnsAsync()
     {
-        return _ListAsync(
+        return SqlServerTestDatabase.ListAsync(
+            fixture.ConnectionString,
             $"""
             SELECT c.name
             FROM sys.indexes i
@@ -121,50 +112,20 @@ public sealed class SqlServerAuditLogCorrelationUpgradeTests(SqlServerAuditLogFi
             JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
             WHERE i.object_id = OBJECT_ID(N'{_Schema}.{_Table}') AND i.name = N'{_Index}' AND ic.is_included_column = 0
             ORDER BY ic.key_ordinal;
-            """
+            """,
+            AbortToken
         );
     }
 
     private Task<List<string>> _HistoryChecksumsAsync(string feature)
     {
-        return _ListAsync(
+        return SqlServerTestDatabase.ListAsync(
+            fixture.ConnectionString,
             $"""
             SELECT CONCAT([StepVersion] COLLATE DATABASE_DEFAULT, N' ', [Checksum] COLLATE DATABASE_DEFAULT) FROM [{_Schema}].[headless_schema_history]
             WHERE [Feature] = N'{feature}' ORDER BY [StepVersion];
-            """
+            """,
+            AbortToken
         );
-    }
-
-    private async Task _ExecuteAsync(string sql)
-    {
-        await using var connection = new SqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        await using var command = new SqlCommand(sql, connection);
-        await command.ExecuteNonQueryAsync(AbortToken);
-    }
-
-    private async Task<T> _ScalarAsync<T>(string sql)
-    {
-        await using var connection = new SqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        await using var command = new SqlCommand(sql, connection);
-
-        return (T)(await command.ExecuteScalarAsync(AbortToken))!;
-    }
-
-    private async Task<List<string>> _ListAsync(string sql)
-    {
-        await using var connection = new SqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        await using var command = new SqlCommand(sql, connection);
-        await using var reader = await command.ExecuteReaderAsync(AbortToken);
-        var values = new List<string>();
-
-        while (await reader.ReadAsync(AbortToken))
-        {
-            values.Add(reader.GetString(0));
-        }
-
-        return values;
     }
 }

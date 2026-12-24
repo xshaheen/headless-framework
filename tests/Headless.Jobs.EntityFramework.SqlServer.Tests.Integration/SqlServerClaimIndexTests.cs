@@ -2,32 +2,443 @@
 
 using System.Data.Common;
 using System.Text;
-using Headless.Sql;
-using Headless.Sql.SqlServer;
+using System.Xml.Linq;
+using Headless.Jobs;
+using Headless.Jobs.Infrastructure;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
 
 /// <summary>Runs the claimable-index plan suite against SQL Server.</summary>
-[Collection<SqlServerJobsCoordinationFixture>]
+[Collection<SqlServerJobsKeyedCollection>]
 public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fixture)
     : JobsClaimIndexConformanceTests<SqlServerJobsCoordinationFixture>(fixture)
 {
-    protected override ISqlDialect Dialect => SqlServerDialect.Instance;
+    private static readonly XNamespace _ShowPlanNs = "http://schemas.microsoft.com/sqlserver/2004/07/showplan";
+
+    // The fixture keeps its tables between tests and deletes their rows, which leaves emptied pages behind for a while.
+    // The optimizer counts pages, so each plan here is checked on rebuilt tables.
+    public override async ValueTask InitializeAsync()
+    {
+        await base.InitializeAsync();
+        await Fixture.ResetDatabaseAsync(AbortToken);
+    }
 
     [Fact]
-    public override Task time_job_peek_reads_the_claimable_index() => base.time_job_peek_reads_the_claimable_index();
+    public async Task direct_and_fallback_claims_seek_without_scanning_time_jobs()
+    {
+        var ct = AbortToken;
+        await using var host = await Fixture.StartHostAsync("claim-index-descendants", ct);
+
+        // Seed 101 three-level trees (303 rows, 202 idle descendants) so the optimizer sees the same multi-tree
+        // cardinality where an unpinned direct claim scans IX_TimeJobs_ExecutionTime_Id_Claimable from
+        // ExecutionTime IS NULL under UPDLOCK and an unpinned fallback claim can scan PK_TimeJobs.
+        var roots = Enumerable
+            .Range(0, 101)
+            .Select(_ =>
+            {
+                var grandchild = new TimeJobEntity
+                {
+                    Id = Guid.NewGuid(),
+                    Function = "desc-plan-gc",
+                    RunCondition = RunCondition.OnSuccess,
+                };
+                var child = new TimeJobEntity
+                {
+                    Id = Guid.NewGuid(),
+                    Function = "desc-plan-child",
+                    RunCondition = RunCondition.OnSuccess,
+                    Children = [grandchild],
+                };
+                return new TimeJobEntity
+                {
+                    Id = Guid.NewGuid(),
+                    Function = "desc-plan-root",
+                    ExecutionTime = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+                    Children = [child],
+                };
+            })
+            .ToArray();
+        await host.Persistence.AddTimeJobsAsync(roots, ct);
+
+        var candidates = (await host.Persistence.GetEarliestTimeJobsAsync(ct)).Jobs;
+        candidates.Should().HaveCount(roots.Length);
+
+        await Fixture.ExecuteSqlAsync(
+            $"UPDATE {Fixture.QualifiedTimeJobsTable} SET [ExecutionTime] = {Fixture.UtcNowOffsetSqlExpression(-10)} WHERE [ExecutionTime] IS NOT NULL;",
+            ct
+        );
+
+        // Claim half the roots so the remaining half stay Idle for the small-table fallback sweep below.
+        var half = candidates.Take(50).ToArray();
+        var claimed = await host.Persistence.QueueTimeJobsAsync(half, ct).ToArrayAsync(ct);
+        claimed.Should().HaveCount(half.Length);
+
+        await using var db = await host
+            .Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
+            .CreateDbContextAsync(ct);
+        var entityType = db.Model.FindEntityType(typeof(TimeJobEntity))!;
+        var parentIndexName = entityType
+            .GetIndexes()
+            .Single(index =>
+                index.GetFilter() is null
+                && index.Properties.Count == 1
+                && string.Equals(index.Properties[0].Name, nameof(TimeJobEntity.ParentId), StringComparison.Ordinal)
+            )
+            .GetDatabaseName()!;
+        var primaryKeyName = entityType.FindPrimaryKey()!.GetName()!;
+        var workflowPrimaryKeyName = db
+            .Model.FindEntityType(typeof(JobWorkflowInstanceEntity))!
+            .FindPrimaryKey()!
+            .GetName()!;
+        var joinIdIndexName = entityType
+            .GetIndexes()
+            .Single(index =>
+                index.Properties.Count == 1
+                && string.Equals(index.Properties[0].Name, nameof(TimeJobEntity.JoinId), StringComparison.Ordinal)
+            )
+            .GetDatabaseName()!;
+        var workflowIdIndexName = entityType
+            .GetIndexes()
+            .Single(index =>
+                index.Properties.Count == 1
+                && string.Equals(index.Properties[0].Name, nameof(TimeJobEntity.WorkflowId), StringComparison.Ordinal)
+            )
+            .GetDatabaseName()!;
+        var claimableIndexName = entityType
+            .GetIndexes()
+            .Single(index =>
+                index.GetFilter() is not null
+                && index
+                    .Properties.Select(p => p.Name)
+                    .SequenceEqual([nameof(TimeJobEntity.ExecutionTime), nameof(TimeJobEntity.Id)])
+            )
+            .GetDatabaseName()!;
+
+        var stampPlan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(
+            "%descendants (node_id, depth,%OPTION (MAXRECURSION%",
+            ct
+        );
+        stampPlan
+            .Should()
+            .NotBeNullOrWhiteSpace("the descendant stamp statement must produce a cached SQL Server plan");
+        ScansTable(stampPlan!)
+            .Should()
+            .BeFalse("scanning TimeJobs blocks on concurrent claimers' root locks; plan:\n{0}", stampPlan);
+
+        var stampReads = _ReadTimeJobsOperators(stampPlan!);
+        stampReads
+            .Count(x =>
+                string.Equals(x.Op, "Index Seek", StringComparison.Ordinal)
+                && string.Equals(x.Index, $"[{parentIndexName}]", StringComparison.OrdinalIgnoreCase)
+            )
+            .Should()
+            .BeGreaterThanOrEqualTo(
+                2,
+                "both the anchor and recursive CTE branches must seek {0}; ops: [{1}]; plan:\n{2}",
+                parentIndexName,
+                string.Join(", ", stampReads.Select(x => $"{x.Op}({x.Index})")),
+                stampPlan
+            );
+        stampReads
+            .Should()
+            .OnlyContain(
+                x =>
+                    (
+                        x.Op == "Index Seek"
+                        && string.Equals(x.Index, $"[{parentIndexName}]", StringComparison.OrdinalIgnoreCase)
+                    )
+                    || (
+                        x.Op == "Clustered Index Seek"
+                        && (
+                            string.Equals(x.Index, $"[{primaryKeyName}]", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(x.Index, $"[{workflowPrimaryKeyName}]", StringComparison.OrdinalIgnoreCase)
+                        )
+                    ),
+                "every read in _StampDescendantsAsync must seek {0}, {1}, or {2}; ops: [{3}]; plan:\n{4}",
+                parentIndexName,
+                primaryKeyName,
+                workflowPrimaryKeyName,
+                string.Join(", ", stampReads.Select(x => $"{x.Op}({x.Index})")),
+                stampPlan
+            );
+
+        // Direct root claims must seek PK_TimeJobs for @requested rather than walking the filtered claimable index
+        // from ExecutionTime IS NULL (which holds transaction-duration UPDLOCKs on non-matching descendants).
+        var directRootClaimPlan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(
+            "%OPENJSON(@requested)%UPDATE candidate%",
+            ct
+        );
+        directRootClaimPlan
+            .Should()
+            .NotBeNullOrWhiteSpace("the direct root claim must produce a cached SQL Server plan");
+        ScansTable(directRootClaimPlan!)
+            .Should()
+            .BeFalse("direct root claims must not scan TimeJobs; plan:\n{0}", directRootClaimPlan);
+
+        var directReads = _ReadTimeJobsOperators(directRootClaimPlan!);
+        directReads
+            .Should()
+            .Contain(
+                x =>
+                    x.Op == "Clustered Index Seek"
+                    && string.Equals(x.Index, $"[{primaryKeyName}]", StringComparison.OrdinalIgnoreCase),
+                "the direct root claim must seek {0} for @requested; ops: [{1}]; plan:\n{2}",
+                primaryKeyName,
+                string.Join(", ", directReads.Select(x => $"{x.Op}({x.Index})")),
+                directRootClaimPlan
+            );
+        directReads
+            .Should()
+            .OnlyContain(
+                x =>
+                    (
+                        x.Op == "Clustered Index Seek"
+                        && (
+                            string.Equals(x.Index, $"[{primaryKeyName}]", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(x.Index, $"[{workflowPrimaryKeyName}]", StringComparison.OrdinalIgnoreCase)
+                        )
+                    )
+                    || (
+                        x.Op == "Index Seek"
+                        && (
+                            string.Equals(x.Index, $"[{joinIdIndexName}]", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(x.Index, $"[{workflowIdIndexName}]", StringComparison.OrdinalIgnoreCase)
+                        )
+                    ),
+                "every read in the direct root claim must seek {0}, {1}, {2}, or {3} — never scan or seek the claimable or status indexes; ops: [{4}]; plan:\n{5}",
+                primaryKeyName,
+                workflowPrimaryKeyName,
+                joinIdIndexName,
+                workflowIdIndexName,
+                string.Join(", ", directReads.Select(x => $"{x.Op}({x.Index})")),
+                directRootClaimPlan
+            );
+
+        // Small-table fallback sweeps must seek the filtered claimable index past ExecutionTime IS NULL descendants
+        // rather than scanning PK_TimeJobs under UPDLOCK.
+        var fallbackClaimed = await host.Persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct);
+        fallbackClaimed.Should().NotBeEmpty();
+
+        var fallbackPlan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(
+            "%IN ('Idle', 'Queued')%UPDATE candidate%",
+            ct
+        );
+        fallbackPlan
+            .Should()
+            .NotBeNullOrWhiteSpace("the small-table fallback claim must produce a cached SQL Server plan");
+        ScansTable(fallbackPlan!)
+            .Should()
+            .BeFalse("fallback claims must not scan TimeJobs even on small tables; plan:\n{0}", fallbackPlan);
+
+        var fallbackReads = _ReadTimeJobsOperators(fallbackPlan!);
+        fallbackReads
+            .Should()
+            .Contain(
+                x =>
+                    x.Op == "Index Seek"
+                    && string.Equals(x.Index, $"[{claimableIndexName}]", StringComparison.OrdinalIgnoreCase),
+                "small-table fallback claims must seek {0} past ExecutionTime IS NULL descendants; ops: [{1}]; plan:\n{2}",
+                claimableIndexName,
+                string.Join(", ", fallbackReads.Select(x => $"{x.Op}({x.Index})")),
+                fallbackPlan
+            );
+        fallbackReads
+            .Should()
+            .OnlyContain(
+                x =>
+                    (
+                        x.Op == "Index Seek"
+                        && (
+                            string.Equals(x.Index, $"[{claimableIndexName}]", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(x.Index, $"[{joinIdIndexName}]", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(x.Index, $"[{workflowIdIndexName}]", StringComparison.OrdinalIgnoreCase)
+                        )
+                    )
+                    || (
+                        x.Op == "Clustered Index Seek"
+                        && (
+                            string.Equals(x.Index, $"[{primaryKeyName}]", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(x.Index, $"[{workflowPrimaryKeyName}]", StringComparison.OrdinalIgnoreCase)
+                        )
+                    ),
+                "small-table fallback claims must only seek {0}, {1}, {2}, {3}, or {4}; ops: [{5}]; plan:\n{6}",
+                claimableIndexName,
+                joinIdIndexName,
+                workflowIdIndexName,
+                primaryKeyName,
+                workflowPrimaryKeyName,
+                string.Join(", ", fallbackReads.Select(x => $"{x.Op}({x.Index})")),
+                fallbackPlan
+            );
+    }
 
     [Fact]
-    public override Task native_fallback_claim_reads_the_claimable_index() =>
-        base.native_fallback_claim_reads_the_claimable_index();
+    public async Task descendant_lease_slide_seeks_the_parent_index()
+    {
+        var ct = AbortToken;
+        await using var host = await Fixture.StartHostAsync("claim-index-slide", ct);
 
-    [Fact]
-    public override Task cron_job_last_run_read_takes_the_finished_history_in_order_from_the_last_run_index() =>
-        base.cron_job_last_run_read_takes_the_finished_history_in_order_from_the_last_run_index();
+        // Three-level chain so SlideClaimedDescendantsAsync executes both depth 1 (with jobs_root_fn) and depth 2.
+        var grandchild = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "slide-plan-gc",
+            RunCondition = RunCondition.OnSuccess,
+        };
+        var child = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "slide-plan-child",
+            RunCondition = RunCondition.OnSuccess,
+            Children = [grandchild],
+        };
+        var root = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "slide-plan-root",
+            Children = [child],
+        };
+        await host.Persistence.AddTimeJobsAsync([root], ct);
+        var acquired = (await host.Persistence.AcquireImmediateTimeJobsAsync([root.Id], ct)).Single();
 
-    [Fact]
-    public override Task native_fallback_claim_gates_a_due_chained_child_without_reading_the_finished_history() =>
-        base.native_fallback_claim_gates_a_due_chained_child_without_reading_the_finished_history();
+        var renewed = await host.Persistence.RenewTimeJobLeaseAsync(
+            JobsLeaseTables.TimeJob(acquired.Id, acquired.Lease.Generation),
+            acquired.Lease.Holder!,
+            slideDescendants: true,
+            ct
+        );
+        renewed.Should().Be(JobLeaseRenewalResult.Active);
+
+        await using var db = await host
+            .Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
+            .CreateDbContextAsync(ct);
+        var parentIndexName = db
+            .Model.FindEntityType(typeof(TimeJobEntity))!
+            .GetIndexes()
+            .Single(index =>
+                index.GetFilter() is null
+                && index.Properties.Count == 1
+                && string.Equals(index.Properties[0].Name, nameof(TimeJobEntity.ParentId), StringComparison.Ordinal)
+            )
+            .GetDatabaseName()!;
+
+        var depth1Plan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(
+            "%jobs_deadline%jobs_root_fn%jobs_node%",
+            excludePattern: null,
+            ct
+        );
+        var depth2Plan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(
+            "%jobs_deadline%jobs_node%",
+            excludePattern: "%jobs_root_fn%",
+            ct
+        );
+
+        _AssertSlidePlanSeeksIndex(depth1Plan, parentIndexName, "depth-1");
+        _AssertSlidePlanSeeksIndex(depth2Plan, parentIndexName, "depth-2");
+    }
+
+    private static (string Op, string Index)[] _ReadTimeJobsOperators(string plan)
+    {
+        var doc = XDocument.Parse(plan);
+        return
+        [
+            .. doc.Descendants(_ShowPlanNs + "RelOp")
+                .Where(rel =>
+                    rel.Attribute("PhysicalOp")?.Value
+                        is "Index Seek"
+                            or "Index Scan"
+                            or "Clustered Index Seek"
+                            or "Clustered Index Scan"
+                            or "Table Scan"
+                            or "Key Lookup"
+                )
+                .Select(rel =>
+                    (
+                        Op: rel.Attribute("PhysicalOp")?.Value ?? string.Empty,
+                        Index: rel.Element(_ShowPlanNs + "IndexScan")
+                            ?.Element(_ShowPlanNs + "Object")
+                            ?.Attribute("Index")
+                            ?.Value
+                            ?? string.Empty
+                    )
+                )
+                .Where(x => !string.IsNullOrEmpty(x.Index)),
+        ];
+    }
+
+    private void _AssertSlidePlanSeeksIndex(string? plan, string indexName, string label)
+    {
+        plan.Should()
+            .NotBeNullOrWhiteSpace("the {0} descendant lease slide must produce a cached SQL Server plan", label);
+        ScansTable(plan!)
+            .Should()
+            .BeFalse("the {0} descendant lease slide must not scan TimeJobs; plan:\n{1}", label, plan);
+
+        var reads = _ReadTimeJobsOperators(plan!);
+        reads
+            .Count(x =>
+                string.Equals(x.Op, "Index Seek", StringComparison.Ordinal)
+                && string.Equals(x.Index, $"[{indexName}]", StringComparison.OrdinalIgnoreCase)
+            )
+            .Should()
+            .BeGreaterThanOrEqualTo(
+                1,
+                "the {0} descendant lease slide must seek {1}; ops: [{2}]; plan:\n{3}",
+                label,
+                indexName,
+                string.Join(", ", reads.Select(x => $"{x.Op}({x.Index})")),
+                plan
+            );
+        reads
+            .Should()
+            .NotContain(
+                x => x.Op == "Index Scan" || x.Op == "Clustered Index Scan" || x.Op == "Table Scan",
+                "the {0} descendant lease slide must not scan any index; ops: [{1}]; plan:\n{2}",
+                label,
+                string.Join(", ", reads.Select(x => $"{x.Op}({x.Index})")),
+                plan
+            );
+    }
+
+    private async Task<string?> _ReadLatestCachedPlanForCurrentDatabaseAsync(
+        string sqlLikePattern,
+        string? excludePattern,
+        CancellationToken ct
+    )
+    {
+        await using var connection = Fixture.CreateConnection();
+        await connection.OpenAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT TOP (1) CAST(qp.query_plan AS nvarchar(max))
+            FROM sys.dm_exec_query_stats AS qs
+            CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) AS st
+            CROSS APPLY sys.dm_exec_query_plan(qs.plan_handle) AS qp
+            CROSS APPLY sys.dm_exec_plan_attributes(qs.plan_handle) AS pa
+            WHERE pa.attribute = 'dbid'
+              AND TRY_CAST(pa.value AS int) = DB_ID()
+              AND st.text LIKE @pattern
+              AND (@excludePattern IS NULL OR st.text NOT LIKE @excludePattern)
+              AND st.text NOT LIKE '%sys.dm_exec_query_stats%'
+            ORDER BY qs.last_execution_time DESC;
+            """;
+        var param = command.CreateParameter();
+        param.ParameterName = "@pattern";
+        param.Value = sqlLikePattern;
+        command.Parameters.Add(param);
+
+        var excludeParam = command.CreateParameter();
+        excludeParam.ParameterName = "@excludePattern";
+        excludeParam.Value = (object?)excludePattern ?? DBNull.Value;
+        command.Parameters.Add(excludeParam);
+
+        return await command.ExecuteScalarAsync(ct) as string;
+    }
+
+    private Task<string?> _ReadLatestCachedPlanForCurrentDatabaseAsync(string sqlLikePattern, CancellationToken ct) =>
+        _ReadLatestCachedPlanForCurrentDatabaseAsync(sqlLikePattern, excludePattern: null, ct);
 
     protected override bool Sorts(string plan) => plan.Contains("PhysicalOp=\"Sort\"", StringComparison.Ordinal);
 

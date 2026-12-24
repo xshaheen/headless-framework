@@ -74,9 +74,103 @@ internal static class PermissionGrantCacheInvalidation
     }
 
     /// <summary>
-    /// Runs <see cref="SyncAsync"/> after <paramref name="unitOfWork" /> commits, under the tenant that made the write.
-    /// A rolled-back unit touches nothing, so readers never cache a status the rollback discarded. A fault is logged,
-    /// not thrown: the commit is already durable, and the entry expires on its own.
+    /// Runs <see cref="SyncAsync"/> and, when it fails, removes the entries of <paramref name="names"/> so the next
+    /// check loads them from the repository instead of serving the status the write replaced until it expires. Call it
+    /// only after the write committed, under the tenant that made it: both faults are logged, not thrown, because the
+    /// write is already durable.
+    /// </summary>
+    /// <remarks>
+    /// Removing the entry gives up what a stored entry guarantees: a check already in flight across the commit, which
+    /// loaded the rows before it, can fill the old status back, and that fill then lasts until the entry expires. Only
+    /// a check that started before the commit and fills after the removal can do this; leaving the entry in place made
+    /// the old status certain.
+    /// </remarks>
+    public static async ValueTask SyncOrRemoveAsync(
+        ICache<PermissionGrantCacheItem> cache,
+        IPermissionGrantRepository repository,
+        IReadOnlyCollection<string> names,
+        string providerName,
+        string providerKey,
+        TimeSpan expiration,
+        ILogger logger
+    )
+    {
+        try
+        {
+            await SyncAsync(cache, repository, names, providerName, providerKey, expiration, CancellationToken.None)
+                .ConfigureAwait(false);
+
+            return;
+        }
+#pragma warning disable CA1031 // The commit is durable; a cache fault must not turn it into a reported failure.
+        catch (Exception exception)
+#pragma warning restore CA1031
+        {
+            logger.LogFailedToInvalidateGrantCache(exception, names.Count);
+        }
+
+        await _RemoveAsync(cache, names, providerName, providerKey, logger).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Runs <see cref="SyncAsync"/> and, when it fails or is cancelled, removes the entries of <paramref name="names"/>
+    /// before rethrowing, so a caller that asked for fresh statuses and sees the failure is not left with the stale ones
+    /// until they expire. A failed removal is logged and the sync fault is still the one thrown.
+    /// </summary>
+    /// <remarks>The fill window described on <see cref="SyncOrRemoveAsync"/> applies here too.</remarks>
+    public static async ValueTask SyncOrRemoveThenThrowAsync(
+        ICache<PermissionGrantCacheItem> cache,
+        IPermissionGrantRepository repository,
+        IReadOnlyCollection<string> names,
+        string providerName,
+        string providerKey,
+        TimeSpan expiration,
+        ILogger logger,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            await SyncAsync(cache, repository, names, providerName, providerKey, expiration, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            await _RemoveAsync(cache, names, providerName, providerKey, logger).ConfigureAwait(false);
+
+            throw;
+        }
+    }
+
+    private static async ValueTask _RemoveAsync(
+        ICache<PermissionGrantCacheItem> cache,
+        IReadOnlyCollection<string> names,
+        string providerName,
+        string providerKey,
+        ILogger logger
+    )
+    {
+        try
+        {
+            // Not the caller's token: a cancelled sync may have swapped some entries, and the rest must still go.
+            await cache
+                .RemoveAllAsync(
+                    names.Select(name => PermissionGrantCacheItem.CalculateCacheKey(name, providerName, providerKey)),
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // A removal fault must neither fail a durable write nor replace the fault being rethrown.
+        catch (Exception exception)
+#pragma warning restore CA1031
+        {
+            logger.LogFailedToRemoveGrantCache(exception, names.Count);
+        }
+    }
+
+    /// <summary>
+    /// Runs <see cref="SyncOrRemoveAsync"/> after <paramref name="unitOfWork" /> commits, under the tenant that made the
+    /// write. A rolled-back unit touches nothing, so readers never cache a status the rollback discarded.
     /// </summary>
     public static void SyncAfterCommit(
         IUnitOfWork unitOfWork,
@@ -100,29 +194,12 @@ internal static class PermissionGrantCacheInvalidation
 
         unitOfWork.OnCompleted(async () =>
         {
-            try
+            // The cache and the repository are tenant-scoped through the current tenant, which the code completing the
+            // unit may no longer hold.
+            using (currentTenant.Change(tenantId, tenantName))
             {
-                // The cache and the repository are tenant-scoped through the current tenant, which the code completing
-                // the unit may no longer hold.
-                using (currentTenant.Change(tenantId, tenantName))
-                {
-                    await SyncAsync(
-                            cache,
-                            repository,
-                            names,
-                            providerName,
-                            providerKey,
-                            expiration,
-                            CancellationToken.None
-                        )
-                        .ConfigureAwait(false);
-                }
-            }
-#pragma warning disable CA1031 // The commit is durable; a cache fault must not turn it into a reported failure.
-            catch (Exception ex)
-#pragma warning restore CA1031
-            {
-                logger.LogFailedToInvalidateGrantCache(ex, names.Count);
+                await SyncOrRemoveAsync(cache, repository, names, providerName, providerKey, expiration, logger)
+                    .ConfigureAwait(false);
             }
         });
     }
@@ -134,11 +211,19 @@ internal static partial class PermissionGrantCacheInvalidationLog
         EventId = 1,
         EventName = "FailedToInvalidateGrantCacheAfterCommit",
         Level = LogLevel.Warning,
-        Message = "Failed to update {KeyCount} permission grant cache entries after the unit of work committed; the write is durable and the entries expire on their own"
+        Message = "Failed to update {KeyCount} permission grant cache entries after the write committed; removing them so the next check loads them from the store"
     )]
     internal static partial void LogFailedToInvalidateGrantCache(
         this ILogger logger,
         Exception exception,
         int keyCount
     );
+
+    [LoggerMessage(
+        EventId = 2,
+        EventName = "FailedToRemoveGrantCacheAfterFailedSync",
+        Level = LogLevel.Error,
+        Message = "Failed to remove {KeyCount} permission grant cache entries after their update failed; they serve the status the committed write replaced until they expire"
+    )]
+    internal static partial void LogFailedToRemoveGrantCache(this ILogger logger, Exception exception, int keyCount);
 }

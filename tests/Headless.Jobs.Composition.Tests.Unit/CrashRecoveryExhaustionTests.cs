@@ -16,6 +16,8 @@ namespace Tests;
 /// </summary>
 public sealed class CrashRecoveryExhaustionTests : TestBase
 {
+    private static readonly DateTime _ScheduledAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
     [Fact]
     public async Task terminalizes_without_invoking_the_handler_when_recovery_exhausted_the_budget()
     {
@@ -34,15 +36,11 @@ public sealed class CrashRecoveryExhaustionTests : TestBase
         );
 
         var invoked = false;
-        var state = _Job(
-            retries: 2,
-            retryCount: 3,
-            (_, _, _) =>
-            {
-                invoked = true;
-                return Task.CompletedTask;
-            }
-        );
+        var state = _Job(retries: 2, retryCount: 3, (_, _, _) =>
+        {
+            invoked = true;
+            return Task.CompletedTask;
+        });
 
         await handler.ExecuteTaskAsync(state, isDue: false, cancellationToken: AbortToken);
 
@@ -61,15 +59,11 @@ public sealed class CrashRecoveryExhaustionTests : TestBase
         var handler = _Handler(manager, retryOptions: null);
 
         var invoked = false;
-        var state = _Job(
-            retries: 2,
-            retryCount: 2,
-            (_, _, _) =>
-            {
-                invoked = true;
-                return Task.CompletedTask;
-            }
-        );
+        var state = _Job(retries: 2, retryCount: 2, (_, _, _) =>
+        {
+            invoked = true;
+            return Task.CompletedTask;
+        });
 
         await handler.ExecuteTaskAsync(state, isDue: false, cancellationToken: AbortToken);
 
@@ -110,7 +104,9 @@ public sealed class CrashRecoveryExhaustionTests : TestBase
     private static IInternalJobManager _HealthyManager()
     {
         var manager = Substitute.For<IInternalJobManager>();
-        manager.RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(1));
+        manager
+            .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(JobLeaseRenewalResult.Active));
         manager
             .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(1));
@@ -146,7 +142,7 @@ public sealed class CrashRecoveryExhaustionTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = "fn",
             Type = JobType.TimeJob,
-            ExecutionTime = DateTime.UtcNow,
+            ExecutionTime = _ScheduledAt,
             Retries = retries,
             RetryCount = retryCount,
             RetryIntervals = [0],

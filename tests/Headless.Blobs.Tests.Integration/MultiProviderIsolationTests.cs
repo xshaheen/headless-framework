@@ -49,15 +49,13 @@ public sealed class MultiProviderIsolationTests : TestBase
         services.AddHeadlessBlobs(blobs =>
         {
             blobs.UseFileSystem(options => options.BaseDirectoryPath = defaultDir); // default, non-presigned
-            blobs.AddNamed("s3", instance => instance.UseAws(options => { }, _DummyAwsOptions()));
-            blobs.AddNamed(
-                "azure",
-                instance => instance.UseAzure(setupAction: options => { }, clientFactory: _ => _DummyAzureClient())
+            blobs.AddNamed("s3", instance => instance.UseS3(options => { }, _DummyAwsOptions()));
+            blobs.AddNamed("azure", instance =>
+                instance.UseAzure(setupAction: options => { }, clientFactory: _ => _DummyAzureClient())
             );
             blobs.AddNamed("r2", instance => instance.UseCloudflareR2(_ConfigureR2));
-            blobs.AddNamed(
-                "scratch",
-                instance => instance.UseFileSystem(options => options.BaseDirectoryPath = scratchDir)
+            blobs.AddNamed("scratch", instance =>
+                instance.UseFileSystem(options => options.BaseDirectoryPath = scratchDir)
             );
         });
 
@@ -124,9 +122,7 @@ public sealed class MultiProviderIsolationTests : TestBase
         await defaultStorage.UploadContentAsync(location, "hello", AbortToken);
 
         // then
-        (await defaultStorage.GetBlobContentAsync(location, AbortToken))
-            .Should()
-            .Be("hello");
+        (await defaultStorage.GetBlobContentAsync(location, AbortToken)).Should().Be("hello");
         (await scratch.GetBlobContentAsync(location, AbortToken)).Should().BeNull();
     }
 }

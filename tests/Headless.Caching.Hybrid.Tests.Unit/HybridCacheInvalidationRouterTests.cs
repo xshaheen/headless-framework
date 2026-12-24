@@ -122,9 +122,7 @@ public sealed class HybridCacheInvalidationRouterTests : TestBase
         await _CreateRouter(provider).OnSubscriptionEstablishedAsync(generation: 2, AbortToken);
 
         // then - both L1s are empty, while L2 keeps the entry as the source of truth
-        (await defaultL1.ExistsAsync("key", AbortToken))
-            .Should()
-            .BeFalse();
+        (await defaultL1.ExistsAsync("key", AbortToken)).Should().BeFalse();
         (await namedL1.ExistsAsync("key", AbortToken)).Should().BeFalse();
         (await l2.ExistsAsync("key", AbortToken)).Should().BeTrue();
     }
@@ -146,9 +144,7 @@ public sealed class HybridCacheInvalidationRouterTests : TestBase
         await _CreateRouter(provider).OnSubscriptionEstablishedAsync(generation: 1, AbortToken);
 
         // then - the first establishment flushes like a reconnect; L2 keeps the entry
-        (await l1.ExistsAsync("key", AbortToken))
-            .Should()
-            .BeFalse();
+        (await l1.ExistsAsync("key", AbortToken)).Should().BeFalse();
         (await l2.ExistsAsync("key", AbortToken)).Should().BeTrue();
     }
 

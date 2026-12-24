@@ -67,9 +67,13 @@ public interface IDataKeyManager
     /// </summary>
     /// <remarks>
     /// Retire only after the application's rehash job has rewritten every blind index of the version and
-    /// <c>EncryptionOptions.KeyCacheDuration</c> has passed since the rotation: until then, a host whose cached active key
-    /// is still the old version keeps writing hashes under it. A row still hashed under a retired version no longer
-    /// matches any query.
+    /// <c>EncryptionOptions.KeyCacheDuration</c> has passed since the rotation that superseded it: until then, a host
+    /// whose cached active key is still the old version keeps writing hashes under it. The manager and key store
+    /// enforce that wait on the store's clock from the superseding version's creation time and throw
+    /// <see cref="LookupKeyRetirementTooEarlyException" /> before the deadline, so a skewed host clock cannot bypass
+    /// it; the wait alone cannot exclude writes already in flight when the window ends. A row still hashed under a
+    /// retired version no longer matches any query. Register an <see cref="ILookupKeyRetirementGuard" /> so the call
+    /// refuses while rows still use the version, instead of relying on the operator to check first.
     /// </remarks>
     /// <param name="scope">The scope, such as a tenant id, or <see cref="FieldContext.HostScope" />.</param>
     /// <param name="kind">The kind of key; only <see cref="DataKeyKind.Lookup" /> is accepted.</param>
@@ -81,7 +85,21 @@ public interface IDataKeyManager
     /// <paramref name="scope" /> is too long or is not portable key text, <paramref name="kind" /> is not
     /// <see cref="DataKeyKind.Lookup" />, or <paramref name="version" /> is not positive.
     /// </exception>
-    /// <exception cref="InvalidOperationException"><paramref name="version" /> is the active version.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// <paramref name="version" /> is the active version, or an <see cref="ILookupKeyRetirementGuard" /> returned a
+    /// negative count.
+    /// </exception>
+    /// <exception cref="LookupKeyRetirementTooEarlyException">
+    /// <c>EncryptionOptions.KeyCacheDuration</c> has not yet elapsed since the rotation that superseded
+    /// <paramref name="version" />; nothing was deleted, and
+    /// <see cref="LookupKeyRetirementTooEarlyException.EarliestRetryAt" /> reports when to retry.
+    /// </exception>
+    /// <exception cref="LookupKeyInUseException">
+    /// An <see cref="ILookupKeyRetirementGuard" /> counts stored blind indexes that still use the version; nothing was deleted.
+    /// </exception>
+    /// <exception cref="AggregateException">
+    /// The version was deleted, but one or more <see cref="ILookupKeyRetirementGuard.RetiredAsync" /> calls failed.
+    /// </exception>
     Task<bool> RetireAsync(string scope, DataKeyKind kind, int version, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -107,4 +125,29 @@ public interface IDataKeyManager
     /// <exception cref="ArgumentNullException"><paramref name="scope" /> is <see langword="null" />.</exception>
     /// <exception cref="ArgumentException"><paramref name="scope" /> is too long or is not portable key text.</exception>
     Task<int> ShredAsync(string scope, CancellationToken cancellationToken = default);
+
+    /// <summary>Reads whether <paramref name="scope" /> is currently marked shredded.</summary>
+    /// <remarks>
+    /// Reads authoritative state directly from the key store without consulting the in-process key cache, so a shred or
+    /// reopen performed on another host is visible immediately.
+    /// </remarks>
+    /// <param name="scope">The scope, such as a tenant id, or <see cref="FieldContext.HostScope" />.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <returns>
+    /// <see langword="true" /> when the scope is marked shredded; <see langword="false" /> when it is live, unknown, or
+    /// was reopened via <see cref="EnsureAsync" />.
+    /// </returns>
+    /// <exception cref="ArgumentNullException"><paramref name="scope" /> is <see langword="null" />.</exception>
+    /// <exception cref="ArgumentException"><paramref name="scope" /> is too long or is not portable key text.</exception>
+    Task<bool> IsScopeShreddedAsync(string scope, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Reads every scope currently marked shredded, with no duplicates and in no particular order.
+    /// </summary>
+    /// <remarks>
+    /// Reads authoritative state directly from the key store without consulting the in-process key cache.
+    /// </remarks>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <returns>The shredded scopes; empty when none are marked shredded.</returns>
+    Task<IReadOnlyList<string>> ListShreddedScopesAsync(CancellationToken cancellationToken = default);
 }

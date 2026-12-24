@@ -31,6 +31,10 @@ export const runStatuses = [
 
 export type RunStatus = (typeof runStatuses)[number]
 
+export const joinPolicies = ['AllSucceeded', 'AllCompleted'] as const
+
+export type JoinPolicy = (typeof joinPolicies)[number]
+
 /** A time job or a cron occurrence, as the runs list, the run page, and a live change's projection carry it. */
 export interface Run {
   id: string
@@ -64,18 +68,52 @@ export interface Run {
   causationId?: string
   traceId?: string
   tenantId?: string
+  culture?: string
+  uiCulture?: string
   description?: string
   cronJobId?: string
   parentId?: string
+  workflowId?: string
+  /** Forward step identifier when this run is a workflow compensation undo job. */
+  compensationForStepId?: string
+  compensationOrdinal?: number
+  compensationRound?: number
+  /** The join a fan-out branch belongs to. */
+  joinId?: string
+  /** Set only on a fan-out join. */
+  joinPolicy?: JoinPolicy
+  /** Declared decision path when this step is the root of a decision path. */
+  decisionPath?: string
+  /** Selected decision path recorded on a decider when it succeeded. */
+  selectedDecisionPath?: string
+  /** Signal contract name on a workflow wait node. */
+  signalName?: string
+  /** Signal occurrence on a workflow wait node. */
+  signalOccurrence?: string
+  /** When the workflow wait was armed (its parent's terminal timestamp). */
+  waitArmedAt?: string
+  /** Immutable workflow wait deadline derived from WaitArmedAt + WaitTimeoutTicks. */
+  waitDueAt?: string
+  /** Current wait lifecycle outcome (Reserved, Armed, Delivered, Timed out, Cancelled, Skipped). */
+  waitOutcome?: string
   businessKey?: string
   cancelRequested?: boolean
   version: string
+}
+
+/** One branch of a fan-out join's group. */
+export interface JoinBranch {
+  id: string
+  function: string
+  status: RunStatus
 }
 
 export interface RunDetail {
   run: Run
   /** The chain steps that run after this one. */
   children: string[]
+  /** Each branch of a join's group; the server sends it only for a join. */
+  branches?: JoinBranch[]
 }
 
 export type AttemptOutcome = 'Succeeded' | 'Failed' | 'Cancelled' | 'Lost' | 'Skipped' | 'Released'
@@ -524,10 +562,67 @@ export async function fetchRuns(
  * One run with its chain children. The children sit beside the run's fields, so a live change's projection patches
  * the cached run in place and keeps them.
  */
-export async function fetchRun(api: DashboardApi, id: string): Promise<Run & { children: string[] }> {
+export async function fetchRun(
+  api: DashboardApi,
+  id: string,
+): Promise<Run & { children: string[]; branches?: JoinBranch[] }> {
   const detail = await api.request<RunDetail>({ method: 'GET', path: `jobs/runs/${encodeURIComponent(id)}` })
 
-  return { ...detail.run, children: detail.children }
+  return { ...detail.run, children: detail.children, ...(detail.branches ? { branches: detail.branches } : {}) }
+}
+
+const joinPolicyLabels: Record<JoinPolicy, string> = {
+  AllSucceeded: 'Runs when every branch succeeds',
+  AllCompleted: 'Runs when every branch ends',
+}
+
+export function joinPolicyLabel(policy: JoinPolicy) {
+  return joinPolicyLabels[policy] ?? policy
+}
+
+/**
+ * How far a join's group got: how many branches ended, then the count per status in the order statuses run, so the
+ * operator reads why a join still waits or why it failed.
+ */
+export function branchSummary(branches: readonly JoinBranch[]) {
+  const counts = new Map<RunStatus, number>()
+
+  for (const branch of branches) {
+    counts.set(branch.status, (counts.get(branch.status) ?? 0) + 1)
+  }
+
+  const ended = branches.filter((branch) => isFinished(branch.status)).length
+  const parts = runStatuses
+    .filter((status) => counts.has(status))
+    .map((status) => `${counts.get(status)} ${statusLabel(status)}`)
+
+  return `${ended} of ${branches.length} ended: ${parts.join(', ')}`
+}
+
+/** An unmatched early signal reply awaiting workflow enqueue; payloads stay hidden. */
+export interface UnmatchedSignalReply {
+  /** Deterministic opaque identifier used for selection so business and tenant values stay out of URLs. */
+  id: string
+  signalName: string
+  occurrence: string
+  version: string
+  tenantId?: string
+  receivedAt: string
+  expiresAt: string
+}
+
+export interface UnmatchedSignalPage {
+  items: UnmatchedSignalReply[]
+  nextCursor?: string
+  snapshotAt?: string
+}
+
+export async function fetchUnmatchedSignals(api: DashboardApi, limit = 100, after?: string) {
+  return await api.request<UnmatchedSignalPage>({
+    method: 'GET',
+    path: 'jobs/signals/unmatched',
+    query: after ? { limit: String(limit), after } : { limit: String(limit) },
+  })
 }
 
 export async function fetchAttempts(api: DashboardApi, id: string) {
@@ -571,6 +666,8 @@ export function useJobsCommands() {
     edit: find('edit'),
     duplicate: find('duplicate'),
     forceDelete: find('force-delete'),
+    stopScheduler: find('stop-scheduler'),
+    startScheduler: find('start-scheduler'),
   }
 }
 

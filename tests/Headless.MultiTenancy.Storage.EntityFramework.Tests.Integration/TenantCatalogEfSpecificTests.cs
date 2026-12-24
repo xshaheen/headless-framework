@@ -49,6 +49,9 @@ public abstract class TenantCatalogEfSpecificTests<TFixture>(TFixture fixture) :
 
     // An application that keeps the catalog in its own HeadlessDbContext, pooled or per scope: the catalog store's
     // singleton factory is the one the Headless registration provides.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public virtual async Task should_resolve_tenants_through_a_headless_catalog_context(bool pooled)
     {
         // given
@@ -60,7 +63,9 @@ public abstract class TenantCatalogEfSpecificTests<TFixture>(TFixture fixture) :
             await db.SaveChangesAsync(AbortToken);
         }
 
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Logging.ClearProviders();
 
         if (pooled)

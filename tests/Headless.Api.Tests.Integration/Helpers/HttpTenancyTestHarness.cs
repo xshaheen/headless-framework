@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections.Concurrent;
 using System.Security.Claims;
 using System.Text.Encodings.Web;
 using Headless.Security;
@@ -15,7 +14,7 @@ namespace Tests.Helpers;
 
 /// <summary>
 /// Shared scaffolding for HTTP tenancy integration tests:
-/// <see cref="TestAuthenticationHandler"/>, <see cref="CapturingLoggerProvider"/>, default in-memory security config,
+/// <see cref="TestAuthenticationHandler"/>, default in-memory security config,
 /// and request helpers used by SkipTenantResolutionTests, TenantResolutionMiddlewareTests, and TenantRequirementTests.
 /// </summary>
 internal static class HttpTenancyTestHarness
@@ -50,14 +49,12 @@ internal static class HttpTenancyTestHarness
     {
         // Redirect following has to be disabled for assertions on a scheme that forbids with a 302 —
         // otherwise the handler follows the redirect and the asserted response is the redirect target.
-#pragma warning disable CA2000 // HttpClient disposes its handler; the client is the caller's to dispose.
         return allowAutoRedirect
             ? new HttpClient { BaseAddress = new Uri(app.Urls.Single()) }
             : new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, CheckCertificateRevocationList = true })
             {
                 BaseAddress = new Uri(app.Urls.Single()),
             };
-#pragma warning restore CA2000
     }
 
     public static HttpRequestMessage CreateRequest(
@@ -92,47 +89,6 @@ internal static class HttpTenancyTestHarness
         }
 
         return request;
-    }
-}
-
-internal sealed record LogEntry(string Category, LogLevel Level, EventId EventId, string Message);
-
-internal sealed class CapturingLoggerProvider : ILoggerProvider
-{
-    private readonly ConcurrentQueue<LogEntry> _entries = new();
-
-    public IReadOnlyCollection<LogEntry> Entries => _entries.ToArray();
-
-    public ILogger CreateLogger(string categoryName)
-    {
-        return new CapturingLogger(categoryName, _entries);
-    }
-
-    public void Dispose() { }
-}
-
-internal sealed class CapturingLogger(string categoryName, ConcurrentQueue<LogEntry> entries) : ILogger
-{
-    public IDisposable? BeginScope<TState>(TState state)
-        where TState : notnull
-    {
-        return null;
-    }
-
-    public bool IsEnabled(LogLevel logLevel)
-    {
-        return true;
-    }
-
-    public void Log<TState>(
-        LogLevel logLevel,
-        EventId eventId,
-        TState state,
-        Exception? exception,
-        Func<TState, Exception?, string> formatter
-    )
-    {
-        entries.Enqueue(new LogEntry(categoryName, logLevel, eventId, formatter(state, exception)));
     }
 }
 

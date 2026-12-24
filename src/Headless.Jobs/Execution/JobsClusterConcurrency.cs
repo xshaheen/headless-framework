@@ -43,6 +43,16 @@ internal sealed class JobsClusterConcurrency
 
     public static JobsClusterConcurrency Create(IReadOnlyDictionary<string, JobFunctionRegistration> functions)
     {
+        foreach (var reservedName in new[] { JobContract.WorkflowCompletionFunction, JobContract.WorkflowWaitFunction })
+        {
+            if (functions.TryGetValue(reservedName, out var reserved) && reserved.ClusterMaxConcurrency > 0)
+            {
+                throw new InvalidOperationException(
+                    $"Cluster concurrency limits cannot be configured for the reserved function '{reservedName}'."
+                );
+            }
+        }
+
         var limits = functions
             .Where(x => x.Value.ClusterMaxConcurrency > 0)
             .ToFrozenDictionary(x => x.Key, x => x.Value.ClusterMaxConcurrency, StringComparer.Ordinal);

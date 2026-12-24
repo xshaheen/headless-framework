@@ -29,8 +29,8 @@ namespace Headless.Dashboard;
 public interface IDashboardPeerAccess
 {
     /// <summary>Gets the authentication scheme that signs peer calls in, such as a shared-key or mTLS scheme.</summary>
-    string PeerAuthenticationScheme { get; }
+    string PeerAuthenticationScheme => ForwardingProtocol.Scheme;
 
     /// <summary>Gets the authorization policy a peer principal must pass.</summary>
-    string PeerPolicy { get; }
+    string PeerPolicy => ForwardingProtocol.Scheme;
 }

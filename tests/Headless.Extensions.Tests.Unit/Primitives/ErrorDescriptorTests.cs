@@ -97,4 +97,27 @@ public sealed class ErrorDescriptorTests
         descriptor.Severity.Should().Be(ValidationSeverity.Warning);
         descriptor.Params.Should().ContainKey("email").WhoseValue.Should().Be("a@b.com");
     }
+
+    [Fact]
+    public void should_return_new_instance_on_with_param_and_with_params_without_mutating_original()
+    {
+        var original = new ErrorDescriptor("order:cancelled", "Order is cancelled.");
+        var withOne = original.WithParam("orderId", 10);
+        var withMany = withOne.WithParams(
+            new Dictionary<string, object?>(StringComparer.Ordinal) { ["OrderId"] = 20, ["Reason"] = "timeout" }
+        );
+        var unchanged = withMany.WithParams(new Dictionary<string, object?>(StringComparer.Ordinal));
+
+        original.Params.Should().BeNull();
+        withOne.Should().NotBeSameAs(original);
+        withOne.Params.Should().ContainSingle().Which.Should().Be(new KeyValuePair<string, object?>("orderId", 10));
+
+        withMany.Should().NotBeSameAs(withOne);
+        withMany.Params.Should().HaveCount(2);
+        withMany.Params!["orderId"].Should().Be(20);
+        withMany.Params!["reason"].Should().Be("timeout");
+        withOne.Params!["orderId"].Should().Be(10);
+
+        unchanged.Should().BeSameAs(withMany);
+    }
 }

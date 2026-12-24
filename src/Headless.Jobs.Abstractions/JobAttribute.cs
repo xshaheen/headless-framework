@@ -39,6 +39,19 @@ public sealed class JobAttribute(string identity) : Attribute
     /// </summary>
     public string? TimeZone { get; set; }
 
+    /// <summary>
+    /// Formatting culture tag (<c>CultureInfo.CurrentCulture</c>) restored for every occurrence of this cron job,
+    /// such as <c>"en-US"</c> or <c>"ar-EG"</c>. When set with <see cref="UICulture"/> omitted, both formatting and
+    /// UI culture use this value. Ignored for jobs without a cron expression.
+    /// </summary>
+    public string? Culture { get; set; }
+
+    /// <summary>
+    /// UI culture tag (<c>CultureInfo.CurrentUICulture</c>) restored for every occurrence of this cron job, such as
+    /// <c>"ar-EG"</c>. Ignored for jobs without a cron expression.
+    /// </summary>
+    public string? UICulture { get; set; }
+
     /// <summary>Scheduling priority for the job's runs.</summary>
     public JobPriority Priority { get; set; } = JobPriority.Normal;
 
@@ -126,6 +139,22 @@ public sealed class JobAttribute(string identity) : Attribute
         set => _onOverlap = value;
     }
 
+    /// <summary>
+    /// Maximum duration in seconds allowed for a single execution attempt of this job, or <c>0</c> to explicitly turn
+    /// off any host default timeout. Leave unset to inherit the host default (off by default).
+    /// </summary>
+    /// <remarks>
+    /// Counts from the moment the handler starts for each attempt; queue wait, retry delays, and earlier attempts do
+    /// not count. Each retry gets a full new timeout. May be overridden on a host with
+    /// <c>Tune(identity, j =&gt; j.Timeout(...))</c>, <c>j.NoTimeout()</c>, or
+    /// <c>Headless:Jobs:Jobs:{identity}:Timeout</c> configuration.
+    /// </remarks>
+    public int TimeoutSeconds
+    {
+        get => _timeoutSeconds ?? 0;
+        set => _timeoutSeconds = value;
+    }
+
     // Attribute arguments cannot be nullable value types, so "unset" is tracked separately from the public
     // non-nullable surface. The source generator reads these through the attribute's named arguments and emits only
     // the ones actually written, which lets an unset knob fall through to the scheduler-wide default rather than
@@ -133,4 +162,5 @@ public sealed class JobAttribute(string identity) : Attribute
     private MissedRunPolicy? _onMissedRun;
     private int? _missedRunGraceSeconds;
     private CronOverlapPolicy? _onOverlap;
+    private int? _timeoutSeconds;
 }

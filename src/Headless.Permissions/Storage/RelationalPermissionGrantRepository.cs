@@ -24,6 +24,9 @@ internal sealed class RelationalPermissionGrantRepository(
     TimeProvider timeProvider
 ) : IPermissionGrantRepository
 {
+    private const string _ReplayPreventedReason =
+        "A permission grant write joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (BeginAsync or RunAsync) to keep the save replayable.";
+
     private const string _VersionConflictMessage = "The permission grants changed after the version was read.";
 
     /// <summary>
@@ -124,6 +127,70 @@ internal sealed class RelationalPermissionGrantRepository(
             command => _AddScope(command, providerName, providerKey, tenantId),
             cancellationToken
         );
+    }
+
+    public Task<List<PermissionGrantRecord>> GetListAsync(
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var tenantId = _ValidateProviderKeysScope(providerName, providerKeys);
+
+        if (providerKeys.Count == 0)
+        {
+            return Task.FromResult(new List<PermissionGrantRecord>());
+        }
+
+        var (sql, bind) = _ByProviderKeys(providerName, providerKeys, tenantId);
+
+        return _ReadAsync(sql, bind, cancellationToken);
+    }
+
+    public Task<List<PermissionGrantRecord>> GetListEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        var tenantId = _ValidateProviderKeysScope(providerName, providerKeys);
+        var (connection, transaction) = _Enlist(unitOfWork);
+
+        if (providerKeys.Count == 0)
+        {
+            return Task.FromResult(new List<PermissionGrantRecord>());
+        }
+
+        var (sql, bind) = _ByProviderKeys(providerName, providerKeys, tenantId);
+
+        return _ReadAsync(connection, transaction, sql, bind, cancellationToken);
+    }
+
+    public Task<List<PermissionGrantRecord>> GetListByProviderKeyPrefixAsync(
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var tenantId = _ValidatePrefixScope(providerName, providerKeyPrefix);
+        var (sql, bind) = _ByProviderKeyPrefix(providerName, providerKeyPrefix, tenantId);
+
+        return _ReadAsync(sql, bind, cancellationToken);
+    }
+
+    public Task<List<PermissionGrantRecord>> GetListByProviderKeyPrefixEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken
+    )
+    {
+        var tenantId = _ValidatePrefixScope(providerName, providerKeyPrefix);
+        var (connection, transaction) = _Enlist(unitOfWork);
+        var (sql, bind) = _ByProviderKeyPrefix(providerName, providerKeyPrefix, tenantId);
+
+        return _ReadAsync(connection, transaction, sql, bind, cancellationToken);
     }
 
     public Task<List<PermissionGrantRecord>> GetListAsync(
@@ -480,7 +547,7 @@ internal sealed class RelationalPermissionGrantRepository(
         // checks passed, so a refused call leaves the unit replayable.
         if (unitOfWork.Resource is { IsOwned: false })
         {
-            unitOfWork.PreventRetry();
+            unitOfWork.PreventRetry(_ReplayPreventedReason);
         }
 
         return enlisted;
@@ -492,6 +559,71 @@ internal sealed class RelationalPermissionGrantRepository(
         Argument.IsPortableKey(providerKey);
 
         return _GetTenantId();
+    }
+
+    private string? _ValidateProviderKeysScope(string providerName, IReadOnlyCollection<string> providerKeys)
+    {
+        Argument.IsPortableKey(providerName);
+        Argument.IsNotNull(providerKeys);
+
+        foreach (var providerKey in providerKeys)
+        {
+            Argument.IsNotNullOrEmpty(providerKey, paramName: nameof(providerKeys));
+            Argument.IsPortableKey(providerKey, paramName: nameof(providerKeys));
+        }
+
+        return _GetTenantId();
+    }
+
+    private string? _ValidatePrefixScope(string providerName, string providerKeyPrefix)
+    {
+        Argument.IsPortableKey(providerName);
+        Argument.IsNotNullOrWhiteSpace(providerKeyPrefix);
+        Argument.IsPortableKey(providerKeyPrefix);
+
+        return _GetTenantId();
+    }
+
+    private (string Sql, Action<DbCommand> Bind) _ByProviderKeys(
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        string? tenantId
+    )
+    {
+        var keyList = SqlColumnType.LookupText(_lengths.PermissionGrantsProviderKeyMaxLength, providerKeys);
+        var providerKeyColumn = tables.Column("ProviderKey");
+        var sql =
+            $"{_select} WHERE {tables.Column("ProviderName")} = @ProviderName"
+            + $" AND {_dialect.InList(providerKeyColumn, "ProviderKeys", keyList)}"
+            + $" AND {_byTenant};";
+
+        return (sql, command =>
+        {
+            _dialect.AddListParameter(command, "ProviderKeys", keyList, providerKeys);
+            _AddFilter(command, "ProviderName", _lengths.PermissionGrantsProviderNameMaxLength, providerName);
+            _AddTenant(command, tenantId);
+        });
+    }
+
+    private (string Sql, Action<DbCommand> Bind) _ByProviderKeyPrefix(
+        string providerName,
+        string providerKeyPrefix,
+        string? tenantId
+    )
+    {
+        // Plain LIKE (not ILIKE), matching the exact ProviderKey comparison semantics on each engine.
+        var pattern = SqlLikePattern.StartsWith(providerKeyPrefix);
+        var sql =
+            $"{_select} WHERE {tables.Column("ProviderName")} = @ProviderName"
+            + $" AND {tables.Column("ProviderKey")} LIKE @ProviderKeyPrefix ESCAPE '{SqlLikePattern.EscapeCharacter}'"
+            + $" AND {_byTenant};";
+
+        return (sql, command =>
+        {
+            _AddFilter(command, "ProviderName", _lengths.PermissionGrantsProviderNameMaxLength, providerName);
+            _AddFilter(command, "ProviderKeyPrefix", _lengths.PermissionGrantsProviderKeyMaxLength, pattern);
+            _AddTenant(command, tenantId);
+        });
     }
 
     private string? _GetTenantId() =>
@@ -548,14 +680,11 @@ internal sealed class RelationalPermissionGrantRepository(
 
         var sql = $"{_select} WHERE {_dialect.InList(_name, "Names", nameList)} AND {_byScope} AND {_byTenant};";
 
-        return (
-            sql,
-            command =>
-            {
-                _dialect.AddListParameter(command, "Names", nameList, names);
-                _AddScope(command, providerName, providerKey, tenantId);
-            }
-        );
+        return (sql, command =>
+        {
+            _dialect.AddListParameter(command, "Names", nameList, names);
+            _AddScope(command, providerName, providerKey, tenantId);
+        });
     }
 
     private async Task<List<PermissionGrantRecord>> _ReadAsync(

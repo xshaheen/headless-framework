@@ -1,0 +1,12 @@
+{
+  "errors": {
+    "setting_version_mismatch": "تغيّرت الإعدادات بعد قراءتها. اقرأها مرة أخرى ثم أعد المحاولة.",
+    "setting_not_defined": "لا يوجد تعريف للإعداد {@settingName}.",
+    "setting_provider_not_found": "لا يوجد مزوّد إعدادات باسم {@providerName}.",
+    "setting_provider_readonly": "مزوّد الإعدادات {@providerKey} للقراءة فقط ولا يمكن تعديله.",
+    "setting_provider_not_allowed": "الإعداد {@settingName} لا يسمح للمزوّد {@providerName}.",
+    "setting_user_not_available": "لا يوجد مستخدم متاح للاستخدام مع مزوّد الإعدادات.",
+    "setting_tenant_not_available": "لا توجد جهة متاحة للاستخدام مع مزوّد الإعدادات.",
+    "setting_decryption_failed": "تعذّر فك تشفير قيمة الإعداد {@settingName}."
+  }
+}

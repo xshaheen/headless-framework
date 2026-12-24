@@ -159,6 +159,14 @@ public sealed class SqliteDialect : ISqlDialect
         return $"{expression} LIKE @{patternParameter} ESCAPE '\\'";
     }
 
+    public string JsonText(string jsonExpression, string keyParameter)
+    {
+        Argument.IsNotNullOrWhiteSpace(jsonExpression);
+        Argument.IsNotNullOrWhiteSpace(keyParameter);
+
+        return $"json_extract({jsonExpression}, '$.\"' || replace(replace(@{keyParameter}, '\\', '\\\\'), '\"', '\\\"') || '\"')";
+    }
+
     /// <inheritdoc />
     /// <remarks>
     /// A plain read outside a transaction takes no write lock, so it reads the last committed rows while a writer
@@ -322,6 +330,25 @@ public sealed class SqliteDialect : ISqlDialect
                 SELECT 1 FROM {statement.Table} WHERE {_Key(statement.Key, alias: null)}{_And(statement.KeyPredicate)}
             );
             {_AppliedAndReturning(statement.Table, statement.Key, statement.Returning, statement.KeyPredicate)}
+            """;
+    }
+
+    public string Render(SqlInsertListIfAbsent statement)
+    {
+        _EnsureListable(statement.ListType);
+        var columns = string.Join(
+            ", ",
+            statement.SharedKey.Select(static k => k.Column).Append(statement.ListKey.Column)
+        );
+        var shared = string.Concat(statement.SharedKey.Select(static k => $"@{k.Parameter}, "));
+
+        // Without a WHERE clause, SQLite parses the ON of an upsert after a SELECT as a join constraint.
+        return $"""
+            INSERT INTO {statement.Table} ({columns})
+            SELECT {shared}item.value
+            FROM json_each(@{statement.ListKey.Parameter}) AS item
+            WHERE 1
+            ON CONFLICT ({columns}) DO NOTHING;
             """;
     }
 

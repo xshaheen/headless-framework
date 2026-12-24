@@ -17,8 +17,9 @@ public static class SetupIdempotencyDashboard
     {
         /// <summary>
         /// Adds the Idempotency module to the unified dashboard under <see cref="IdempotencyDashboardOptions.ModuleId"/>,
-        /// in the Platform product: the idempotency store's settings and a read-only lookup of one key's record
-        /// metadata in an operator-chosen tenant.
+        /// in the Platform product, binding <see cref="IdempotencyDashboardOptions"/> from the canonical
+        /// <see cref="IdempotencyDashboardOptions.SectionPath"/> (<c>Headless:Idempotency:Dashboard</c>) configuration
+        /// section when <see cref="IConfiguration"/> is registered (using defaults otherwise).
         /// </summary>
         /// <remarks>
         /// The module reads through the <see cref="IIdempotencyInspector"/> <c>AddHeadlessIdempotency</c> registers. A host
@@ -29,7 +30,12 @@ public static class SetupIdempotencyDashboard
         /// <exception cref="InvalidOperationException">A module with the id <c>idempotency</c> is already added.</exception>
         public HeadlessDashboardSetupBuilder AddIdempotency()
         {
-            return dashboard.AddIdempotency(static _ => { });
+            dashboard.Services.BindOptionalIdempotencySection<
+                IdempotencyDashboardOptions,
+                IdempotencyDashboardOptionsValidator
+            >(IdempotencyDashboardOptions.SectionPath);
+
+            return _AddIdempotencyModule(dashboard);
         }
 
         /// <summary>Adds the Idempotency module configured by <paramref name="setupAction"/>.</summary>

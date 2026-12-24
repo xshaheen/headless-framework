@@ -26,23 +26,19 @@ public sealed class ConcurrencyTests(LocalStackTestFixture fixture) : TestBase
         var results = new OperateResult[parallelCount];
 
         // when
-        await Parallel.ForEachAsync(
-            Enumerable.Range(0, parallelCount),
-            AbortToken,
-            async (messageId, _) =>
-            {
-                var message = new TransportMessage(
-                    new Dictionary<string, string?>(StringComparer.Ordinal)
-                    {
-                        [MessagingHeaders.MessageName] = topicName,
-                        [MessagingHeaders.MessageId] = messageId.ToString(CultureInfo.InvariantCulture),
-                    },
-                    Encoding.UTF8.GetBytes($"{{\"id\":{messageId}}}")
-                );
+        await Parallel.ForEachAsync(Enumerable.Range(0, parallelCount), AbortToken, async (messageId, _) =>
+        {
+            var message = new TransportMessage(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    [MessagingHeaders.MessageName] = topicName,
+                    [MessagingHeaders.MessageId] = messageId.ToString(CultureInfo.InvariantCulture),
+                },
+                Encoding.UTF8.GetBytes($"{{\"id\":{messageId}}}")
+            );
 
-                results[messageId] = await transport.SendAsync(message, AbortToken);
-            }
-        );
+            results[messageId] = await transport.SendAsync(message, AbortToken);
+        });
 
         // then
         results.Should().HaveCount(parallelCount);
@@ -50,34 +46,32 @@ public sealed class ConcurrencyTests(LocalStackTestFixture fixture) : TestBase
     }
 
     [Fact]
-    public async Task should_auto_create_topics_for_all_messages()
+    public async Task should_publish_to_many_provisioned_topics_concurrently()
     {
-        // given - The transport auto-creates topics, so all messages should succeed
+        // given - the deployment created every topic; the publisher only looks each up once
         await using var transport = _CreateTransport();
+
+        for (var topic = 0; topic < 10; topic++)
+        {
+            await _CreateTopicAsync($"auto-topic-{topic}");
+        }
 
         const int parallelCount = 20;
         var results = new OperateResult[parallelCount];
 
-        // when - Send messages to different topics (some pre-existing, some new)
-        await Parallel.ForEachAsync(
-            Enumerable.Range(0, parallelCount),
-            AbortToken,
-            async (messageId, _) =>
-            {
-                var topicName = $"auto-topic-{messageId % 10}";
-                var message = new TransportMessage(
-                    new Dictionary<string, string?>(StringComparer.Ordinal)
-                    {
-                        [MessagingHeaders.MessageName] = topicName,
-                    },
-                    Encoding.UTF8.GetBytes($"{{\"index\":{messageId}}}")
-                );
+        // when - send to ten topics at once, two messages each
+        await Parallel.ForEachAsync(Enumerable.Range(0, parallelCount), AbortToken, async (messageId, _) =>
+        {
+            var topicName = $"auto-topic-{messageId % 10}";
+            var message = new TransportMessage(
+                new Dictionary<string, string?>(StringComparer.Ordinal) { [MessagingHeaders.MessageName] = topicName },
+                Encoding.UTF8.GetBytes($"{{\"index\":{messageId}}}")
+            );
 
-                results[messageId] = await transport.SendAsync(message, AbortToken);
-            }
-        );
+            results[messageId] = await transport.SendAsync(message, AbortToken);
+        });
 
-        // then - All should succeed since topics are auto-created
+        // then
         results.Should().HaveCount(parallelCount);
         results.Should().AllSatisfy(r => r.Succeeded.Should().BeTrue("the send failed with {0}", r.Exception));
     }
@@ -89,7 +83,7 @@ public sealed class ConcurrencyTests(LocalStackTestFixture fixture) : TestBase
         var options = Options.Create(
             new AmazonSqsMessagingOptions
             {
-                Region = Amazon.RegionEndpoint.USEast1,
+                Region = "us-east-1",
                 SnsServiceUrl = container.GetConnectionString(),
                 SqsServiceUrl = container.GetConnectionString(),
                 Credentials = new Amazon.Runtime.BasicAWSCredentials("test", "test"),
@@ -106,6 +100,6 @@ public sealed class ConcurrencyTests(LocalStackTestFixture fixture) : TestBase
             new AmazonSimpleNotificationServiceConfig { ServiceURL = fixture.Container.GetConnectionString() }
         );
 
-        await snsClient.CreateTopicAsync(topicName.NormalizeForAws(), AbortToken);
+        await snsClient.CreateTopicAsync(AwsPhysicalAddress.BusTopic("", topicName), AbortToken);
     }
 }

@@ -46,7 +46,7 @@ public readonly partial struct FloatPrimitive : global::System.IEquatable<FloatP
     public Type GetUnderlyingPrimitiveType() => typeof(float);
 
     /// <inheritdoc/>
-    public float GetUnderlyingPrimitiveValue() => this;
+    public float GetUnderlyingPrimitiveValue() => _valueOrThrow;
 
     private float _valueOrThrow => _isInitialized ? _value : throw new InvalidPrimitiveValueException("The domain value has not been initialized", this);
 
@@ -177,7 +177,7 @@ public readonly partial struct FloatPrimitive : global::System.IEquatable<FloatP
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static FloatPrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => float.Parse(s, provider);
+    public static FloatPrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => new(float.Parse(s, provider));
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -295,25 +295,25 @@ public readonly partial struct FloatPrimitive : global::System.IEquatable<FloatP
 
     #endregion
 
-    #region Implicit Operators
+    #region Conversion Operators
 
-    /// <summary>Implicit conversion from <see cref = "float"/> to <see cref = "FloatPrimitive"/></summary>
+    /// <summary>Explicit conversion from <see cref = "float"/> to <see cref = "FloatPrimitive"/></summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator FloatPrimitive(float value) => new(value);
+    public static explicit operator FloatPrimitive(float value) => new(value);
 
-    /// <summary>Implicit conversion from <see cref = "float"/> (nullable) to <see cref = "FloatPrimitive"/> (nullable)</summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator FloatPrimitive?(float? value) => value is null ? null : new(value.Value);
-
-    /// <summary>Implicit conversion from <see cref = "FloatPrimitive"/> to <see cref = "float"/></summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator float(FloatPrimitive value) => (float)value._valueOrThrow;
-
-    /// <summary>Implicit conversion from <see cref = "FloatPrimitive"/> (nullable) to <see cref = "float"/> (nullable)</summary>
+    /// <summary>Explicit conversion from <see cref = "float"/> (nullable) to <see cref = "FloatPrimitive"/> (nullable)</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator float?(FloatPrimitive? value) => value is null ? null : (float?)value.Value._valueOrThrow;
+    public static explicit operator FloatPrimitive?(float? value) => value is null ? null : new(value.Value);
+
+    /// <summary>Explicit conversion from <see cref = "FloatPrimitive"/> to <see cref = "float"/></summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static explicit operator float(FloatPrimitive value) => (float)value._valueOrThrow;
+
+    /// <summary>Explicit conversion from <see cref = "FloatPrimitive"/> (nullable) to <see cref = "float"/> (nullable)</summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    [return: NotNullIfNotNull(nameof(value))]
+    public static explicit operator float?(FloatPrimitive? value) => value is null ? null : (float?)value.Value._valueOrThrow;
 
     #endregion
 

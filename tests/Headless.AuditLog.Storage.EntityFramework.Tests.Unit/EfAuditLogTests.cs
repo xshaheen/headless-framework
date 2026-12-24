@@ -34,6 +34,7 @@ public sealed class EfAuditLogTests : TestBase
             timeProvider,
             options ?? Options.Create(new AuditLogOptions()),
             enrichers ?? [],
+            TestAuditLogMetrics.CommittedRows(),
             clientInfo
         );
     }
@@ -290,6 +291,122 @@ public sealed class EfAuditLogTests : TestBase
         }
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("Order")]
+    public async Task should_transform_only_matching_json_values_before_enrichment(string? entityType)
+    {
+        var (db, conn) = AuditStoreDbContext.Create();
+        await using var connection = conn;
+        await using var context = db;
+        var seen = new List<SensitiveValueContext>();
+        var options = new AuditLogOptions
+        {
+            SensitiveDataKeys = { "email" },
+            SensitiveDataStrategy = SensitiveDataStrategy.Transform,
+            SensitiveValueTransformer = value =>
+            {
+                seen.Add(value);
+                return "masked";
+            },
+        };
+        var sut = _CreateSut(db, Options.Create(options));
+        var data = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["Email"] = "original",
+            ["emailCount"] = 2,
+        };
+
+        await sut.LogAsync(
+            new()
+            {
+                Action = "order.read",
+                EntityType = entityType,
+                Data = data,
+            },
+            AbortToken
+        );
+
+        var value = seen.Should().ContainSingle().Which;
+        value.EntityType.Should().Be(entityType ?? "order.read");
+        value.PropertyName.Should().Be("Email");
+        value.PropertyClrType.Should().Be<JsonElement>();
+        value.Value.Should().BeOfType<JsonElement>().Which.GetString().Should().Be("original");
+        data["Email"].Should().Be("original");
+        var values = db.ChangeTracker.Entries<AuditLogEntry>().Single().Entity.NewValues!;
+        values["Email"].Should().Be("masked");
+        values["emailCount"].Should().BeOfType<JsonElement>().Which.GetInt32().Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_exclude_sensitive_subtrees_without_mutating_or_retaining_the_input()
+    {
+        var (db, conn) = AuditStoreDbContext.Create();
+        await using var connection = conn;
+        await using var context = db;
+        var options = new AuditLogOptions
+        {
+            SensitiveDataKeys = { "contact" },
+            SensitiveDataStrategy = SensitiveDataStrategy.Exclude,
+        };
+        var sut = _CreateSut(db, Options.Create(options));
+        var nested = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["Contact"] = new { Email = "private" },
+            ["id"] = 7,
+        };
+        await sut.LogAsync(
+            new()
+            {
+                Action = "order.read",
+                Data = new(StringComparer.Ordinal)
+                {
+                    ["contact"] = null,
+                    ["items"] = new[] { nested },
+                    ["optional"] = null,
+                },
+            },
+            AbortToken
+        );
+        nested.Should().ContainKey("Contact");
+        nested["id"] = 8;
+        nested["contact"] = "late";
+
+        var values = db.ChangeTracker.Entries<AuditLogEntry>().Single().Entity.NewValues;
+        JsonSerializer
+            .Serialize(values, AuditLogJson.SerializerOptions)
+            .Should()
+            .Be("""{"items":[{"id":7}],"optional":null}""");
+    }
+
+    [Fact]
+    public async Task should_leave_no_pending_row_when_the_transformer_throws()
+    {
+        var (db, conn) = AuditStoreDbContext.Create();
+        await using var connection = conn;
+        await using var context = db;
+        var options = new AuditLogOptions
+        {
+            SensitiveDataKeys = { "contact" },
+            SensitiveDataStrategy = SensitiveDataStrategy.Transform,
+            SensitiveValueTransformer = _ => throw new InvalidOperationException("mask failed"),
+        };
+        var sut = _CreateSut(db, Options.Create(options));
+
+        var log = () =>
+            sut.LogAsync(
+                new()
+                {
+                    Action = "order.read",
+                    Data = new(StringComparer.Ordinal) { ["customer"] = new { Contact = "private" } },
+                },
+                AbortToken
+            );
+
+        await log.Should().ThrowAsync<InvalidOperationException>().WithMessage("mask failed");
+        db.ChangeTracker.Entries<AuditLogEntry>().Should().BeEmpty();
+    }
+
     [Fact]
     public void should_not_include_audit_payload_in_request_string()
     {
@@ -298,8 +415,155 @@ public sealed class EfAuditLogTests : TestBase
             Action = "pii.revealed",
             EntityId = "customer-secret",
             Data = new(StringComparer.Ordinal) { ["email"] = "private@example.com" },
+            Properties = new Dictionary<string, object?>(StringComparer.Ordinal) { ["reason"] = "internal" },
         };
 
         request.ToString().Should().Be(nameof(AuditLogWriteRequest));
+    }
+
+    [Theory]
+    [InlineData(AuditLogSortDirection.NewestFirst, "<=")]
+    [InlineData(AuditLogSortDirection.OldestFirst, ">=")]
+    public async Task should_emit_leading_created_at_bound_and_page_across_tied_timestamps(
+        AuditLogSortDirection direction,
+        string expectedLeadingBound
+    )
+    {
+        // given - three rows sharing the exact same CreatedAt plus two at distinct timestamps
+        var (seedDb, conn) = AuditStoreDbContext.Create();
+        await using var connection = conn;
+        await using (seedDb)
+        {
+            var t1 = new DateTime(2025, 1, 1, 10, 0, 0, DateTimeKind.Utc);
+            var t2 = new DateTime(2025, 1, 1, 11, 0, 0, DateTimeKind.Utc);
+            var t3 = new DateTime(2025, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+            seedDb.AddRange(
+                new AuditLogEntry { Action = "a1", CreatedAt = t1 },
+                new AuditLogEntry { Action = "a2", CreatedAt = t2 },
+                new AuditLogEntry { Action = "a3", CreatedAt = t2 },
+                new AuditLogEntry { Action = "a4", CreatedAt = t2 },
+                new AuditLogEntry { Action = "a5", CreatedAt = t3 }
+            );
+            await seedDb.SaveChangesAsync(AbortToken);
+        }
+
+        var executedSql = new List<string>();
+        var options = new DbContextOptionsBuilder<AuditStoreDbContext>()
+            .UseSqlite(connection)
+            .LogTo(
+                (id, _) => id == Microsoft.EntityFrameworkCore.Diagnostics.RelationalEventId.CommandExecuted,
+                eventData =>
+                {
+                    if (eventData is Microsoft.EntityFrameworkCore.Diagnostics.CommandExecutedEventData cmd)
+                    {
+                        executedSql.Add(cmd.Command.CommandText);
+                    }
+                }
+            )
+            .Options;
+
+        var dbFactory = Substitute.For<IDbContextFactory<AuditStoreDbContext>>();
+        dbFactory.CreateDbContextAsync(Arg.Any<CancellationToken>()).Returns(_ => new AuditStoreDbContext(options));
+        var sut = new EfReadAuditLog<AuditStoreDbContext>(dbFactory);
+
+        // when - walk all pages of size 2
+        var actions = new List<string>();
+        string? token = null;
+
+        do
+        {
+            var page = await sut.QueryAsync(
+                new()
+                {
+                    Size = 2,
+                    Direction = direction,
+                    ContinuationToken = token,
+                },
+                AbortToken
+            );
+            actions.AddRange(page.Items.Select(x => x.Action));
+            token = page.ContinuationToken;
+        } while (token is not null);
+
+        // then - every row is returned once in exact keyset order and continuation SQL has the leading bound
+        string[] expectedOrder =
+            direction == AuditLogSortDirection.NewestFirst
+                ? ["a5", "a4", "a3", "a2", "a1"]
+                : ["a1", "a2", "a3", "a4", "a5"];
+        actions.Should().Equal(expectedOrder);
+        executedSql.Should().HaveCountGreaterThan(1);
+        executedSql[1].Should().Contain($"\"CreatedAt\" {expectedLeadingBound}");
+    }
+
+    [Fact]
+    public async Task should_save_writer_entry_with_accept_all_changes_false()
+    {
+        // given
+        var (_, conn) = AuditStoreDbContext.Create();
+        await using var connection = conn;
+        var options = new DbContextOptionsBuilder<RecordingSaveDbContext>().UseSqlite(connection).Options;
+        var recordedAcceptAllChanges = new List<bool>();
+
+        var dbFactory = new RecordingSaveDbContextFactory(options, recordedAcceptAllChanges);
+
+        var sut = new EfAuditLogWriter<RecordingSaveDbContext>(
+            dbFactory,
+            Substitute.For<ICurrentUser>(),
+            Substitute.For<ICurrentTenant>(),
+            Substitute.For<ICorrelationIdProvider>(),
+            new FakeTimeProvider(_Timestamp),
+            Options.Create(new AuditLogOptions()),
+            [],
+            new AuditLogMetrics(new TestMeterFactory())
+        );
+
+        // when
+        await sut.WriteAsync(new() { Action = "user.login" }, AbortToken);
+
+        // then
+        recordedAcceptAllChanges.Should().Equal(false);
+        await using var verifyDb = new AuditStoreDbContext(
+            new DbContextOptionsBuilder<AuditStoreDbContext>().UseSqlite(connection).Options
+        );
+        (await verifyDb.Set<AuditLogEntry>().AsNoTracking().SingleAsync(AbortToken)).Action.Should().Be("user.login");
+    }
+
+    private sealed class RecordingSaveDbContextFactory(
+        DbContextOptions<RecordingSaveDbContext> options,
+        List<bool> recordedAcceptAllChanges
+    ) : IDbContextFactory<RecordingSaveDbContext>
+    {
+        public RecordingSaveDbContext CreateDbContext() => new(options, recordedAcceptAllChanges);
+    }
+
+    private sealed class RecordingSaveDbContext(
+        DbContextOptions<RecordingSaveDbContext> options,
+        List<bool> recordedAcceptAllChanges
+    ) : DbContext(options)
+    {
+        public override Task<int> SaveChangesAsync(
+            bool acceptAllChangesOnSuccess,
+            CancellationToken cancellationToken = default
+        )
+        {
+            recordedAcceptAllChanges.Add(acceptAllChangesOnSuccess);
+            return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ConfigureHeadlessAuditLog(
+                new AuditLogStorageOptions(),
+                Headless.Hosting.StorageNamingStyle.PascalCase
+            );
+            modelBuilder.Entity<AuditLogEntry>().HasKey(e => e.Id);
+        }
+    }
+
+    private sealed class TestMeterFactory : System.Diagnostics.Metrics.IMeterFactory
+    {
+        public System.Diagnostics.Metrics.Meter Create(System.Diagnostics.Metrics.MeterOptions options) => new(options);
+
+        public void Dispose() { }
     }
 }

@@ -1,6 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Checks;
+using Headless.Encryption.Internal;
 
 namespace Headless.Encryption;
 
@@ -17,7 +17,9 @@ namespace Headless.Encryption;
 /// A stable name of what the value is, such as <c>Beneficiary.NationalId</c>. Renaming it makes every value encrypted
 /// under the old name unreadable.
 /// </param>
-/// <exception cref="ArgumentException"><paramref name="purpose" /> is <see langword="null" /> or white space.</exception>
+/// <exception cref="ArgumentException">
+/// <paramref name="purpose" /> is <see langword="null" />, white space, or contains a lone surrogate.
+/// </exception>
 [PublicAPI]
 public sealed class FieldContext(string purpose)
 {
@@ -25,7 +27,7 @@ public sealed class FieldContext(string purpose)
     public const string HostScope = "";
 
     /// <summary>Gets the stable name of what the value is. It selects the subkey that encrypts it.</summary>
-    public string Purpose { get; } = Argument.IsNotNullOrWhiteSpace(purpose);
+    public string Purpose { get; } = ContextPurpose.Validate(purpose);
 
     /// <summary>
     /// Gets the scope whose data key encrypts the value: <see langword="null" /> (the default) for the current tenant,
@@ -47,6 +49,8 @@ public sealed class FieldContext(string purpose)
     /// <summary>Creates a context for host-level data, which belongs to no tenant.</summary>
     /// <param name="purpose">A stable name of what the value is.</param>
     /// <returns>A context whose <see cref="Scope" /> is <see cref="HostScope" />.</returns>
-    /// <exception cref="ArgumentException"><paramref name="purpose" /> is <see langword="null" /> or white space.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="purpose" /> is <see langword="null" />, white space, or contains a lone surrogate.
+    /// </exception>
     public static FieldContext Host(string purpose) => new(purpose) { Scope = HostScope };
 }

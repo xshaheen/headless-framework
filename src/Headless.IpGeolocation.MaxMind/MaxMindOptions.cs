@@ -1,13 +1,18 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.IpGeolocation;
 
 /// <summary>Configures the MaxMind IP geolocation provider.</summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class MaxMindOptions
 {
+    /// <summary>The canonical configuration section path for MaxMind IP geolocation options (<c>Headless:IpGeolocation:MaxMind</c>).</summary>
+    public const string SectionPath = "Headless:IpGeolocation:MaxMind";
+
     /// <summary>The name of the <see cref="HttpClient" /> that downloads database updates.</summary>
     public const string HttpClientName = "Headless.IpGeolocation.MaxMind";
 

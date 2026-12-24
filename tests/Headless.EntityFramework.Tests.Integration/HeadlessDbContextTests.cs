@@ -1,3 +1,4 @@
+using Headless.Context;
 using Headless.Domain;
 using Headless.EntityFramework;
 using Headless.Testing.Order;
@@ -81,7 +82,7 @@ public sealed class HeadlessDbContextTests(HeadlessDbContextTestFixture fixture)
     }
 
     [Fact]
-    public async Task should_commit_null_creator_for_skipped_entity_and_stamp_user_for_others_when_unit_of_work_commits()
+    public async Task should_commit_null_creator_for_entity_stamped_as_none_and_stamp_user_for_others_when_unit_of_work_commits()
     {
         // given
         await using var scope = fixture.ServiceProvider.CreateAsyncScope();
@@ -95,7 +96,7 @@ public sealed class HeadlessDbContextTests(HeadlessDbContextTestFixture fixture)
             db,
             async (_, ct) =>
             {
-                db.Tests.Add(imported).SkipCreatedByIdStamp();
+                db.Tests.Add(imported).StampAs(StampActor.None);
                 db.Tests.Add(authored);
                 await db.SaveChangesAsync(ct);
             },
@@ -115,11 +116,58 @@ public sealed class HeadlessDbContextTests(HeadlessDbContextTestFixture fixture)
         rows["authored"].CreatedById.Should().Be(fixture.UserId);
     }
 
-    public static TheoryData<string> ActorSkips => ["update", "delete", "restore"];
+    [Fact]
+    public async Task should_commit_null_creators_when_unit_of_work_runs_inside_a_stamp_actor_scope()
+    {
+        // given
+        await using var scope = fixture.ServiceProvider.CreateAsyncScope();
+        await using var db = scope.ServiceProvider.GetRequiredService<TestHeadlessDbContext>();
+        var unitOfWorkFactory = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
+        var stampActor = scope.ServiceProvider.GetRequiredService<ICurrentStampActor>();
+
+        // when
+        using (stampActor.Change(StampActor.None))
+        {
+            await unitOfWorkFactory.RunAsync(
+                db,
+                async (_, ct) =>
+                {
+                    db.Tests.Add(new TestEntity { Name = "imported-1", TenantId = "T1" });
+                    db.Tests.Add(new TestEntity { Name = "imported-2", TenantId = "T1" });
+                    await db.SaveChangesAsync(ct);
+                },
+                cancellationToken: AbortToken
+            );
+        }
+
+        await unitOfWorkFactory.RunAsync(
+            db,
+            async (_, ct) =>
+            {
+                db.Tests.Add(new TestEntity { Name = "authored", TenantId = "T1" });
+                await db.SaveChangesAsync(ct);
+            },
+            cancellationToken: AbortToken
+        );
+
+        // then
+        await using var readScope = fixture.ServiceProvider.CreateAsyncScope();
+        await using var readDb = readScope.ServiceProvider.GetRequiredService<TestHeadlessDbContext>();
+        var rows = await readDb
+            .Tests.IgnoreQueryFilters()
+            .AsNoTracking()
+            .ToDictionaryAsync(x => x.Name, StringComparer.Ordinal, AbortToken);
+        rows["imported-1"].CreatedById.Should().BeNull();
+        rows["imported-2"].CreatedById.Should().BeNull();
+        rows["imported-1"].CreatedAt.Should().BeCloseTo(fixture.Now, TimeSpan.FromMilliseconds(1));
+        rows["authored"].CreatedById.Should().Be(fixture.UserId, "the scope ended before this unit ran");
+    }
+
+    public static TheoryData<string> ActorChanges => ["update", "delete", "restore"];
 
     [Theory]
-    [MemberData(nameof(ActorSkips))]
-    public async Task should_commit_null_actor_once_when_actor_stamp_skipped_in_unit_of_work(string change)
+    [MemberData(nameof(ActorChanges))]
+    public async Task should_commit_null_actor_once_when_entry_stamped_as_none_in_unit_of_work(string change)
     {
         // given
         await using var scope = fixture.ServiceProvider.CreateAsyncScope();
@@ -132,7 +180,7 @@ public sealed class HeadlessDbContextTests(HeadlessDbContextTestFixture fixture)
             db,
             async (_, ct) =>
             {
-                _ApplyChange(db, entity, change, skipActor: true);
+                _ApplyChange(db, entity, change, stampAsNone: true);
                 await db.SaveChangesAsync(ct);
             },
             cancellationToken: AbortToken
@@ -152,12 +200,14 @@ public sealed class HeadlessDbContextTests(HeadlessDbContextTestFixture fixture)
         // then
         _ActorOf(skipped, change).Should().BeNull();
         _TimestampOf(skipped, change).Should().NotBeNull("the timestamp is stamped as usual");
-        _ActorOf(next, change).Should().Be(fixture.UserId, "the committed save used up the mark");
+        _ActorOf(next, change).Should().Be(fixture.UserId, "the committed save ended the override");
     }
 
     [Theory]
-    [MemberData(nameof(ActorSkips))]
-    public async Task should_stamp_user_on_resave_when_actor_stamp_skipped_save_failed_in_unit_of_work(string change)
+    [MemberData(nameof(ActorChanges))]
+    public async Task should_keep_null_actor_on_resave_when_entry_stamped_as_none_save_failed_in_unit_of_work(
+        string change
+    )
     {
         // given
         await using var scope = fixture.ServiceProvider.CreateAsyncScope();
@@ -181,7 +231,7 @@ public sealed class HeadlessDbContextTests(HeadlessDbContextTestFixture fixture)
             db,
             async (_, ct) =>
             {
-                _ApplyChange(db, entity, change, skipActor: true);
+                _ApplyChange(db, entity, change, stampAsNone: true);
                 var conflicted = async () => await db.SaveChangesAsync(ct);
                 await conflicted.Should().ThrowAsync<DbUpdateConcurrencyException>();
 
@@ -194,7 +244,7 @@ public sealed class HeadlessDbContextTests(HeadlessDbContextTestFixture fixture)
         // then
         var saved = await _ReadAsync(entity.Id);
         _TimestampOf(saved, change).Should().NotBeNull();
-        _ActorOf(saved, change).Should().Be(fixture.UserId, "the failed save used up the mark");
+        _ActorOf(saved, change).Should().BeNull("a failed save keeps the override for the retry");
     }
 
     private static async Task<TestEntity> _SeedForChangeAsync(TestHeadlessDbContext db, string change)
@@ -212,7 +262,7 @@ public sealed class HeadlessDbContextTests(HeadlessDbContextTestFixture fixture)
         return entity;
     }
 
-    private static void _ApplyChange(TestHeadlessDbContext db, TestEntity entity, string change, bool skipActor)
+    private static void _ApplyChange(TestHeadlessDbContext db, TestEntity entity, string change, bool stampAsNone)
     {
         var entry = db.Entry(entity);
 
@@ -220,28 +270,18 @@ public sealed class HeadlessDbContextTests(HeadlessDbContextTestFixture fixture)
         {
             case "update":
                 entity.Name = "imported";
-                if (skipActor)
-                {
-                    entry.SkipUpdatedByIdStamp();
-                }
-
                 break;
             case "delete":
                 entity.MarkDeleted();
-                if (skipActor)
-                {
-                    entry.SkipDeletedByIdStamp();
-                }
-
                 break;
             case "restore":
                 entry.Property(x => x.IsDeleted).CurrentValue = false;
-                if (skipActor)
-                {
-                    entry.SkipRestoredByIdStamp();
-                }
-
                 break;
+        }
+
+        if (stampAsNone)
+        {
+            entry.StampAs(StampActor.None);
         }
     }
 

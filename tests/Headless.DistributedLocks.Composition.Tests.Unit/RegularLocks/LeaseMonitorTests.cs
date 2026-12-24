@@ -243,9 +243,7 @@ public sealed class LeaseMonitorTests : TestBase
         // Helper isolates the strong-reference scope so the JIT cannot keep the LeaseMonitor
         // alive in a local on the caller's stack frame across GC.Collect.
         // CA2000: intentionally not disposed — this test verifies GC reclaims an abandoned monitor.
-#pragma warning disable CA2000 // CA2000: intentional — this test verifies GC reclaims an abandoned (undisposed) monitor; disposing defeats it.
         var monitor = new LeaseMonitor(handle, timeProvider, LoggerFactory.CreateLogger(nameof(LeaseMonitor)));
-#pragma warning restore CA2000
         var task = monitor.MonitoringTask;
         monitor = null;
         _ = monitor; // suppress "unused" — intent is to overwrite the local.
@@ -472,6 +470,30 @@ public sealed class LeaseMonitorTests : TestBase
         // then
         // Synchronous callback disposal should complete without hanging/deadlocking.
         await callbackCompleted.Task.WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
+        sut.MonitoringTask.IsCompleted.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_not_deadlock_when_callback_disposes_monitor_while_probe_is_in_flight()
+    {
+        // given - the store has not answered the probe, so the monitoring loop is still running when the deadline passes
+        var handle = new BlockingLeaseHandle(_timeProvider.GetTimestamp(), AbortToken);
+        await using var sut = _CreateMonitor(handle);
+        var callbackCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        sut.LostToken.Register(() =>
+        {
+            // Dispose has to wait for that loop, so it resumes on another thread than this callback's.
+            sut.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            callbackCompleted.TrySetResult();
+        });
+        sut.TriggerImmediateValidation();
+        await handle.Blocking.Bounded();
+
+        // when - the loss deadline is 9s: the 10s lease less its 1s margin
+        _timeProvider.Advance(TimeSpan.FromSeconds(9));
+
+        // then
+        await callbackCompleted.Task.Bounded();
         sut.MonitoringTask.IsCompleted.Should().BeTrue();
     }
 }

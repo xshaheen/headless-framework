@@ -139,7 +139,7 @@ public sealed class StrictTenancyPublishGuardTests : TestBase
     {
         // given - simulates an IHostedService that wraps publish in ICurrentTenant.Change(...)
         var accessor = AsyncLocalCurrentTenantAccessor.Instance;
-        accessor.Current = null;
+        using var notSet = accessor.Change(tenant: null);
         var currentTenant = new CurrentTenant(accessor);
         var factory = _CreateFactory(tenantContextRequired: true, currentTenant: currentTenant);
 
@@ -159,7 +159,7 @@ public sealed class StrictTenancyPublishGuardTests : TestBase
     {
         // given - background context with no Change scope and no PublishOptions.TenantId
         var accessor = AsyncLocalCurrentTenantAccessor.Instance;
-        accessor.Current = null;
+        using var notSet = accessor.Change(tenant: null);
         var currentTenant = new CurrentTenant(accessor);
         var factory = _CreateFactory(tenantContextRequired: true, currentTenant: currentTenant);
 

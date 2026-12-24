@@ -140,10 +140,15 @@ public interface IPermissionManager
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="grants"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="grants"/> is empty, or <paramref name="version"/> is empty or white space.</exception>
+    /// <exception cref="Headless.VersionMismatchException">
+    /// The group changed after <paramref name="version"/> was read (subclass of <see cref="Headless.ConflictException"/>
+    /// with error code <c>g:permission_version_mismatch</c>, also raised when the names differ from the ones read). The
+    /// Headless API exception handler maps this to 412 (<c>g:precondition_failed</c>) when the endpoint accepted an
+    /// <c>If-Match</c> tag, and to 409 otherwise.
+    /// </exception>
     /// <exception cref="Headless.ConflictException">
-    /// The group changed after <paramref name="version"/> was read (error code <c>g:permission_version_mismatch</c>,
-    /// also raised when the names differ from the ones read), or a permission is not defined, is disabled, or does not
-    /// allow <paramref name="providerName"/>, or no grant provider with that name is registered.
+    /// A permission is not defined, is disabled, or does not allow <paramref name="providerName"/>, or no grant provider
+    /// with that name is registered.
     /// </exception>
     /// <exception cref="NotSupportedException">The provider's storage cannot version its grants.</exception>
     Task<string> SetVersionedAsync(
@@ -155,11 +160,105 @@ public interface IPermissionManager
     );
 
     /// <summary>
+    /// Removes the grant or explicit prohibition recorded for a single permission on the given provider target,
+    /// returning it to its undefined (inherited) state.
+    /// </summary>
+    /// <remarks>
+    /// A name that is no longer defined is accepted, so an application can remove the grant of a permission it retired;
+    /// unsetting a name with no grant does nothing. <see cref="SetAsync(string, string, string, bool, CancellationToken)"/>
+    /// still refuses an undefined name.
+    /// </remarks>
+    /// <exception cref="Headless.ConflictException">
+    /// No grant provider with <paramref name="providerName"/> is registered, or the permission is defined but disabled or
+    /// does not allow <paramref name="providerName"/>.
+    /// </exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="providerName"/> or <paramref name="providerKey"/> is text some provider would not keep unchanged as a key.
+    /// </exception>
+    Task UnsetAsync(
+        string permissionName,
+        string providerName,
+        string providerKey,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Removes the grants or explicit prohibitions recorded for <paramref name="permissionNames"/> on the given
+    /// provider target, returning only those permissions to their undefined (inherited) state while leaving other
+    /// grants intact.
+    /// </summary>
+    /// <remarks>
+    /// Names that are no longer defined are accepted, so an application can remove the grants of permissions it retired;
+    /// a name with no grant is skipped.
+    /// </remarks>
+    /// <exception cref="Headless.ConflictException">
+    /// No grant provider with <paramref name="providerName"/> is registered, or a defined permission is disabled or does
+    /// not allow <paramref name="providerName"/>.
+    /// </exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="permissionNames"/> is empty, or <paramref name="providerName"/> or <paramref name="providerKey"/>
+    /// is text some provider would not keep unchanged as a key.
+    /// </exception>
+    Task UnsetAsync(
+        IReadOnlyCollection<string> permissionNames,
+        string providerName,
+        string providerKey,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
     /// Removes every permission grant (both grants and explicit prohibitions) recorded for the given provider
     /// target. Typically called when a user or role itself is deleted.
     /// </summary>
+    /// <remarks>
+    /// The provider registered under <paramref name="providerName"/> deletes its own records. For a name no provider is
+    /// registered under, the records left in the grant store are deleted, so an application can clean up after a provider
+    /// it retired. The other bulk deletes follow the same rule.
+    /// </remarks>
     /// <exception cref="ArgumentException">
     /// <paramref name="providerName"/> or <paramref name="providerKey"/> is text some provider would not keep unchanged as a key.
     /// </exception>
     Task DeleteAsync(string providerName, string providerKey, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Removes every permission grant (both grants and explicit prohibitions) recorded for all specified
+    /// <paramref name="providerKeys"/> of <paramref name="providerName"/> in the current tenant, updating the grant
+    /// cache and announcing each affected subject.
+    /// </summary>
+    /// <param name="providerName">The grant provider name.</param>
+    /// <param name="providerKeys">The provider-specific subject keys to delete. An empty collection does nothing.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="providerName"/> or <paramref name="providerKeys"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="providerName"/> or any key in <paramref name="providerKeys"/> is empty or text some provider
+    /// would not keep unchanged as a key.
+    /// </exception>
+    Task DeleteAsync(
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Removes every permission grant (both grants and explicit prohibitions) whose provider key starts with
+    /// <paramref name="providerKeyPrefix"/> for <paramref name="providerName"/> in the current tenant, updating the
+    /// grant cache and announcing each affected subject. Typically used for composite provider keys such as
+    /// <c>"{workspaceId}:{userId}"</c> when the owning scope is deleted.
+    /// </summary>
+    /// <param name="providerName">The grant provider name.</param>
+    /// <param name="providerKeyPrefix">
+    /// The literal provider-key prefix to match. SQL <c>LIKE</c> wildcard characters (<c>%</c>, <c>_</c>, <c>[</c>,
+    /// <c>\</c>) are matched literally. Must not be empty or whitespace.
+    /// </param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="providerName"/> or <paramref name="providerKeyPrefix"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="providerName"/> or <paramref name="providerKeyPrefix"/> is empty, whitespace, or text some
+    /// provider would not keep unchanged as a key.
+    /// </exception>
+    Task DeleteByProviderKeyPrefixAsync(
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken = default
+    );
 }

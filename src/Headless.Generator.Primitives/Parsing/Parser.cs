@@ -101,7 +101,14 @@ internal static class Parser
         }
 
         // Extract all data needed for emission
-        var info = _ExtractPrimitiveTypeInfo(symbol, primitiveInterface, location, diagnostics, ct);
+        var info = _ExtractPrimitiveTypeInfo(
+            symbol,
+            primitiveInterface,
+            location,
+            diagnostics,
+            out var idPrefixLocation,
+            ct
+        );
 
         if (info is not null)
         {
@@ -112,7 +119,61 @@ internal static class Parser
             return null;
         }
 
-        return new PrimitiveParseResult(info, diagnostics.ToEquatableArray());
+        var idPrefix = info?.IdPrefix is { } prefix
+            ? new IdPrefixDeclaration(info.Value.FullyQualifiedName, prefix, LocationInfo.From(idPrefixLocation))
+            : null;
+
+        return new PrimitiveParseResult(info, diagnostics.ToEquatableArray(), idPrefix);
+    }
+
+    /// <summary>
+    /// Finds IDs whose prefix equals or starts with another ID's prefix. The shorter prefix would accept the other ID's
+    /// values, which is the mix-up a prefix exists to refuse.
+    /// </summary>
+    internal static EquatableArray<DiagnosticInfo> FindOverlappingIdPrefixes(
+        ImmutableArray<PrimitiveParseResult> results
+    )
+    {
+        // A partial primitive whose parts each carry a base list is discovered once per part.
+        var declarations = results
+            .Where(x => x.IdPrefix is not null)
+            .Select(x => x.IdPrefix!)
+            .GroupBy(x => x.TypeName, StringComparer.Ordinal)
+            .Select(x => x.First())
+            .OrderBy(x => x.Prefix, StringComparer.Ordinal)
+            .ThenBy(x => x.TypeName, StringComparer.Ordinal)
+            .ToArray();
+
+        var diagnostics = new List<DiagnosticInfo>();
+
+        for (var i = 1; i < declarations.Length; i++)
+        {
+            var current = declarations[i];
+
+            // The order is ordinal, so every prefix the current one starts with comes before it.
+            var overlapped = declarations
+                .Take(i)
+                .FirstOrDefault(x => current.Prefix.StartsWith(x.Prefix, StringComparison.Ordinal));
+
+            if (overlapped is not null)
+            {
+                diagnostics.Add(
+                    new DiagnosticInfo(
+                        DiagnosticDescriptors.IdPrefixOverlaps,
+                        current.Location,
+                        new[]
+                        {
+                            current.TypeName,
+                            current.Prefix,
+                            overlapped.TypeName,
+                            overlapped.Prefix,
+                        }.ToEquatableArray()
+                    )
+                );
+            }
+        }
+
+        return diagnostics.ToEquatableArray();
     }
 
     /// <summary>
@@ -162,10 +223,13 @@ internal static class Parser
         INamedTypeSymbol primitiveInterface,
         Location location,
         List<DiagnosticInfo> diagnostics,
+        out Location? idPrefixLocation,
         CancellationToken ct
     )
     {
         ct.ThrowIfCancellationRequested();
+
+        idPrefixLocation = null;
 
         var wrappedType = primitiveInterface.TypeArguments[0];
 
@@ -204,13 +268,14 @@ internal static class Parser
 
         // Extract parent primitives info
         var parentPrimitives = parentSymbols
-            .Select(p => new ParentPrimitiveInfo(p.Name, _NamespaceOf(p), p.GetFriendlyName(), p.IsValueType))
+            .Select(p => new ParentPrimitiveInfo(p.Name.EscapeIdentifier(), _NamespaceOf(p), p.IsValueType))
             .ToEquatableArray();
 
         // Extract all needed attributes in single pass using cheap Name property
         AttributeData? supportedOpsAttr = null;
         AttributeData? serializationAttr = null;
         AttributeData? stringLengthAttr = null;
+        AttributeData? idPrefixAttr = null;
 
         foreach (var attr in typeSymbol.GetAttributes())
         {
@@ -226,6 +291,9 @@ internal static class Parser
                     break;
                 case "StringLengthAttribute":
                     stringLengthAttr = attr;
+                    break;
+                case "IdPrefixAttribute":
+                    idPrefixAttr = attr;
                     break;
             }
         }
@@ -284,6 +352,53 @@ internal static class Parser
             stringLengthInfo = new StringLengthInfo(minValue, maxValue, validate);
         }
 
+        // IdPrefixAttribute
+        string? idPrefix = null;
+
+        if (idPrefixAttr is not null)
+        {
+            idPrefixLocation = _AttributeLocation(idPrefixAttr, location);
+            var declared = idPrefixAttr.ConstructorArguments.FirstOrDefault().Value as string;
+
+            if (underlyingType != PrimitiveUnderlyingType.String || parentSymbols.Count != 0)
+            {
+                diagnostics.Add(
+                    DiagnosticInfo.Create(
+                        DiagnosticDescriptors.IdPrefixRequiresString,
+                        idPrefixLocation,
+                        typeSymbol.Name,
+                        wrappedType.ToDisplayString()
+                    )
+                );
+            }
+            else if (string.IsNullOrEmpty(declared) || declared!.Any(char.IsWhiteSpace))
+            {
+                diagnostics.Add(
+                    DiagnosticInfo.Create(DiagnosticDescriptors.IdPrefixIsInvalid, idPrefixLocation, typeSymbol.Name)
+                );
+            }
+            else
+            {
+                idPrefix = declared;
+            }
+        }
+
+        // An explicit implementation counts as declared, so the generated call to Validate fails to compile, as it does
+        // for a primitive without a prefix, instead of the generator adding a Validate that never runs the declared one.
+        var declaresValidate = typeSymbol
+            .GetMembers()
+            .OfType<IMethodSymbol>()
+            .Any(x =>
+                x is { IsStatic: true, Parameters.Length: 1 }
+                && (
+                    string.Equals(x.Name, "Validate", StringComparison.Ordinal)
+                    || x.ExplicitInterfaceImplementations.Any(m =>
+                        string.Equals(m.Name, "Validate", StringComparison.Ordinal)
+                    )
+                )
+                && x.Parameters[0].Type.Equals(wrappedType, SymbolEqualityComparer.Default)
+            );
+
         // Check interface implementations in single pass
         var (
             implementsIParsable,
@@ -315,9 +430,14 @@ internal static class Parser
         }
 #pragma warning restore ERP022
 
+        var typeNamespace = _NamespaceOf(typeSymbol);
+        var escapedName = typeSymbol.Name.EscapeIdentifier();
+
         return new PrimitiveTypeInfo(
-            FullyQualifiedName: typeSymbol.ToDisplayString(_SourceNameFormat),
-            Namespace: _NamespaceOf(typeSymbol),
+            // The display format escapes only reserved keywords, and a member that returns a type written as "partial"
+            // reads as a partial member.
+            FullyQualifiedName: typeNamespace.Length == 0 ? escapedName : $"{typeNamespace}.{escapedName}",
+            Namespace: typeNamespace,
             ClassName: typeSymbol.Name,
             IsValueType: typeSymbol.IsValueType,
             IsRecord: typeSymbol.IsRecord,
@@ -332,6 +452,8 @@ internal static class Parser
             SupportedOperations: supportedOps,
             SerializationFormat: serializationFormat,
             StringLengthValidation: stringLengthInfo,
+            IdPrefix: idPrefix,
+            DeclaresValidate: declaresValidate,
             ImplementsIParsable: implementsIParsable,
             ImplementsIAdditionOperators: implementsIAdditionOperators,
             ImplementsISubtractionOperators: implementsISubtractionOperators,
@@ -528,7 +650,7 @@ internal static class Parser
 
         return new PrimitiveGlobalOptions
         {
-            GenerateJsonConverters = parseBool(provider, "PrimitiveJsonConverters"),
+            GenerateJsonConverters = parseBool(provider, "PrimitiveJsonConverters", defaultValue: true),
             GenerateTypeConverters = parseBool(provider, "PrimitiveTypeConverters"),
             GenerateXmlConverters = parseBool(provider, "PrimitiveXmlConverters"),
             GenerateEntityFrameworkValueConverters = parseBool(provider, "PrimitiveEntityFrameworkValueConverters"),
@@ -536,11 +658,14 @@ internal static class Parser
             GenerateMessagePackFormatters = parseBool(provider, "PrimitiveMessagePackFormatters"),
         };
 
-        static bool parseBool(AnalyzerConfigOptionsProvider p, string key)
+        // A property the project leaves unset arrives as an empty string, or not at all.
+        static bool parseBool(AnalyzerConfigOptionsProvider p, string key, bool defaultValue = false)
         {
-            return p.GlobalOptions.TryGetValue($"build_property.{key}", out var value)
+            return
+                p.GlobalOptions.TryGetValue($"build_property.{key}", out var value)
                 && bool.TryParse(value, out var result)
-                && result;
+                ? result
+                : defaultValue;
         }
     }
 

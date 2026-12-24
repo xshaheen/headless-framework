@@ -50,6 +50,31 @@ internal static class TestHelpers
         );
     }
 
+    /// <summary>Sets only <c>PrimitiveJsonConverters</c>, and leaves it unset when the value is null.</summary>
+    internal sealed class JsonPropertyOptionsProvider(string? value) : AnalyzerConfigOptionsProvider
+    {
+        public override AnalyzerConfigOptions GetOptions(SyntaxTree tree)
+        {
+            throw new NotSupportedException("Source generators do not need this");
+        }
+
+        public override AnalyzerConfigOptions GetOptions(AdditionalText textFile)
+        {
+            throw new NotSupportedException("Source generators do not need this");
+        }
+
+        public override AnalyzerConfigOptions GlobalOptions { get; } = new JsonPropertyOptions(value);
+
+        private sealed class JsonPropertyOptions(string? json) : AnalyzerConfigOptions
+        {
+            public override bool TryGetValue(string key, [NotNullWhen(true)] out string? value)
+            {
+                value = key is "build_property.PrimitiveJsonConverters" ? json : null;
+                return value is not null;
+            }
+        }
+    }
+
     internal sealed class PrimitiveConfigOptionsProvider(PrimitiveGlobalOptions options) : AnalyzerConfigOptionsProvider
     {
         public override AnalyzerConfigOptions GetOptions(SyntaxTree tree)

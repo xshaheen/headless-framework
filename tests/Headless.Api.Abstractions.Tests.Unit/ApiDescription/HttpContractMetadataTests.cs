@@ -15,6 +15,8 @@ public sealed class HttpContractMetadataTests : TestBase
         contract.RequestHeaders.Should().BeEmpty();
         contract.Responses.Should().BeEmpty();
         contract.ResponseHeaders.Should().BeEmpty();
+        contract.IdempotencyKey.Should().BeNull();
+        new HttpResponseDescription(409, "A conflict.").ErrorCodes.Should().BeEmpty();
     }
 
     [Fact]

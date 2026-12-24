@@ -62,9 +62,9 @@ internal sealed class UserAgentParser : IUserAgentParser, IDisposable
 
     private static UserAgentInfo? _Parse(string userAgent)
     {
-        // A new DeviceDetector per parse keeps mutable detector state isolated between concurrent callers. The
+        // A new detector per parse keeps mutable detector state isolated between concurrent callers. The
         // allocation is amortized by the memo above.
-        var detector = new DeviceDetector(userAgent);
+        var detector = new InterpretedDeviceDetector(userAgent);
         detector.Parse();
 
         if (!detector.IsParsed())

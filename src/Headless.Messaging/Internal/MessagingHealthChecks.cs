@@ -140,16 +140,14 @@ internal static class MessagingHealthChecks
         // Degraded rather than Unhealthy: a paused consumer or an unavailable additional outbox leaves the host able to
         // do the rest of its work, so it stays in rotation. A package default, so configuration and an application's
         // ConfigureHeadlessHealthCheck call override it.
-        services.ConfigureHeadlessHealthCheckDefault(
-            ConsumersCheckName,
-            static options => options.FailureStatus = HealthStatus.Degraded
+        services.ConfigureHeadlessHealthCheckDefault(ConsumersCheckName, static options =>
+            options.FailureStatus = HealthStatus.Degraded
         );
 
         if (hasAdditionalOutboxes)
         {
-            services.ConfigureHeadlessHealthCheckDefault(
-                OutboxesCheckName,
-                static options => options.FailureStatus = HealthStatus.Degraded
+            services.ConfigureHeadlessHealthCheckDefault(OutboxesCheckName, static options =>
+                options.FailureStatus = HealthStatus.Degraded
             );
         }
     }

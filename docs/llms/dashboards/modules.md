@@ -7,7 +7,7 @@ packages:
 
 > Part of [Dashboards](../dashboards.md). The .NET contract of a dashboard module: `IDashboardModule`, its capability interfaces, the live stream, peer calls, and operator commands and Operations.
 
-A module is one feature's data and UI under the shell. `Headless.Jobs.Dashboard`, `Headless.Messaging.Dashboard`, and `Headless.Cluster.Dashboard` ship the three built-in modules. The front-end SDK a module's UI is built with (`@headless/dashboard-sdk` and `@headless/dashboard-vite`) is not published to npm in this release. A module without a readable embedded `manifest.json`, which that SDK's build writes, fails the host's start. Read this page to understand what the built-in modules do, or to implement the server side of a module.
+A module is one feature's data and UI under the shell. `Headless.Jobs.Dashboard`, `Headless.Messaging.Dashboard`, `Headless.RateLimiting.Dashboard`, `Headless.Cluster.Dashboard`, and `Headless.Leases.Dashboard` ship the built-in modules. The front-end SDK a module's UI is built with (`@headless/dashboard-sdk` and `@headless/dashboard-vite`) is not published to npm in this release. A module without a readable embedded `manifest.json`, which that SDK's build writes, fails the host's start. Read this page to understand what the built-in modules do, or to implement the server side of a module.
 
 ## Implement `IDashboardModule`
 
@@ -77,12 +77,12 @@ Everything beyond `IDashboardModule` is an optional capability interface on the 
 | Capability | The shell uses it for |
 | --- | --- |
 | `IDashboardAttentionSource` | The Attention popover and each product tab's dot: the items that need an operator, grouped by `GroupKey`. Called when the shell loads and whenever the module's attention changes, so keep it to one cheap query. |
-| `IDashboardOverviewSource` | `GET {base}/api/overview`, which a product dashboard reads: up to three `DashboardFigure`s per module, each with its comparison, and, through the default member `GetScheduleAsync`, the module's `DashboardScheduleTrack`s on the Overview's schedule strip. A comparison whose `Value` is `null` means the earlier period has nothing to compare; the shell shows its `Label` alone, so make the label say why (`no runs finished in the previous 24 h`). |
+| `IDashboardOverviewSource` | `GET {base}/api/overview`, which a product dashboard reads: up to three `DashboardFigure`s per module, each with its comparison, and, through the default member `GetScheduleAsync`, the module's `DashboardScheduleTrack`s on the Overview's schedule strip. A `DashboardFigureComparison` is data, never words: set `Period` to the earlier period's length (served as `periodMilliseconds`), `Value` to the figure over that period, and `HigherIsBetter` to the good direction. The dashboard shows the change in a `TrendChip`, as a ratio for a count (`+15%`) and as a point change for a figure whose `Unit` is `%` (`-1.1 pt`), and writes the period in the reader's locale (`vs previous 24 hr`). Set `Value` to `null` when the earlier period has nothing to compare; the dashboard then says so instead of showing a change. Do not put a sentence in `Label` or `Unit` to describe the comparison. |
 | `IDashboardCountSource` | The counts beside sidebar entries: a `DashboardCount` (`Count`, `Capped`) per `countKey` the module's sidebar declares. `GET {base}/api/counts?product=` asks every module of one product and answers `{ product, counts: { key: { count, capped } }, stale }`; when two modules answer one key, the first registered wins. The shell refetches on live changes, so keep each count to one cheap, capped query. |
 | `IDashboardObjectResolver` | The palette's pasted-id lookup (`POST {base}/api/resolve` with `{ "query": "<id>" }`, trimmed, at most 256 characters). Answer with an exact-id lookup, never a text search. A `GET` answers `405`. |
 | `IDashboardTraceSource` | The trace page: every object that carries one correlation id, drawn as one tree across modules; see [Traces](#traces). Match the id exactly and ordinally through an index, return at most the module's own limit of items oldest first, and set `Limited` when more existed. |
 | `IDashboardRelatedSource` | Related objects of any module's object, drawn as labelled groups (`GET {base}/api/related?module=&kind=&id=`). `GroupIds` declares every group id up front, because each is a contribution the host can disable or reorder. |
-| `IDashboardPayloadSource` | One object's payload (`GET {base}/api/payload?module=&kind=&id=`). |
+| `IDashboardPayloadSource` | One object's payload (`GET {base}/api/payload?module=&kind=&id=`). The shell serves it only to a user with the module's view permission; the Jobs and Messaging modules also require their `PayloadPolicy`. |
 | `IDashboardPayloadFormatter` | Redacts and formats payloads of its `ObjectKinds` on the server, in responses and stream events, before they reach the browser. Without one, JSON goes out as it is. Keep it free of I/O. |
 | `IDashboardChangeSource` | The live stream's cross-node change reads; see [Live stream](#live-stream). |
 | `IDashboardCommandSource` | Operator commands; see [Commands and Operations](#commands-and-operations). |
@@ -238,7 +238,7 @@ A command over a filter runs as an **Operation**, through the module's `IDashboa
 
 ### Operator log
 
-Every command call the shell runs, every Operation confirm, and every chunk writes an `OperatorLogEntry`: time, actor, channel, module, command, action, ids or scope, count, reason, done, skipped, failed, Operation id, and the cursor a chunk started from. A refused call writes none.
+Every command call the shell runs, every Operation confirm, and every chunk writes an `OperatorLogEntry`: time, actor, channel, module, command, action, ids or scope, count, reason, done, skipped, failed, Operation id, and the cursor a chunk started from. A refused call writes none. The actor is the signed-in user's name, else its `NameIdentifier` claim, else its JWT `sub` claim, else `anonymous`, the order the Messaging module records its operator in.
 
 The default sink writes each entry as a structured `ILogger` event in the `Headless.Dashboard.OperatorLog` category. That event is an audit record: it carries the operator's identity (often an email) and the reason they typed, in plain text and not classified for log redaction. A host that must keep personal data out of its log store routes the operator log to its own sink instead.
 

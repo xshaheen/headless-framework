@@ -1,10 +1,13 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using Headless.Checks;
 using Headless.Context;
 using Headless.Tus.Internal;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.HttpLogging;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -96,8 +99,9 @@ public static class TusEndpointRouteBuilderExtensions
         /// </exception>
         /// <exception cref="InvalidOperationException">
         /// Thrown when <c>AddHeadlessTus</c> was not called, when it declared no upload endpoint named
-        /// <paramref name="name"/>, or when the endpoint has no <c>OwnedBy</c> function and no <c>ICurrentUser</c>
-        /// is registered.
+        /// <paramref name="name"/>, when the endpoint has no <c>OwnedBy</c> function and no <c>ICurrentUser</c>
+        /// is registered, or when the endpoint sets <c>FinishedUploadRetention</c> and the upload store does not
+        /// implement <see cref="ITusUploadLifecycleStore"/>.
         /// </exception>
         public IEndpointConventionBuilder MapHeadlessTus([StringSyntax("Route")] string pattern, string name)
         {
@@ -110,8 +114,7 @@ public static class TusEndpointRouteBuilderExtensions
 
     private static IEndpointConventionBuilder _Map(IEndpointRouteBuilder endpoints, string pattern, string name)
     {
-        var registry =
-            endpoints.ServiceProvider.GetService<TusEndpointRegistry>()
+        var registry = endpoints.ServiceProvider.GetService<TusEndpointRegistry>()
             ?? throw new InvalidOperationException(
                 "Headless TUS is not registered. Call services.AddHeadlessTus(tus => …) before mapping an upload "
                     + "endpoint."
@@ -137,9 +140,108 @@ public static class TusEndpointRouteBuilderExtensions
             );
         }
 
-        var factory = endpoints.ServiceProvider.GetRequiredService<TusConfigurationFactory>();
+        endpoints.ServiceProvider.GetRequiredService<TusUploadLifecycle>().EnsureRetentionSupported(endpoint);
 
-        return endpoints.MapTus(pattern, context => factory.CreateAsync(context, endpoint));
+        var factory = endpoints.ServiceProvider.GetRequiredService<TusConfigurationFactory>();
+        var binding = endpoints.ServiceProvider.GetRequiredService<TusUploadBinding>();
+        var tenantScope = endpoints.ServiceProvider.GetRequiredService<TusTenantScope>();
+        var metrics = endpoints.ServiceProvider.GetRequiredService<TusMetrics>();
+
+        // One tusdotnet route handles PATCH, creation with upload, and the Location header carrying the id.
+        var conventionBuilder = endpoints
+            .MapTus(pattern, context => factory.CreateAsync(context, endpoint))
+            .WithMetadata(endpoint)
+            .WithHttpLogging(HttpLoggingFields.None);
+
+        conventionBuilder.Add(builder =>
+        {
+            if (builder.RequestDelegate is { } next)
+            {
+                builder.RequestDelegate = context =>
+                    _HandleRequestAsync(context, next, endpoint, binding, tenantScope, metrics);
+            }
+        });
+
+        return conventionBuilder;
+    }
+
+    /// <summary>Serves the request and, when a listener takes it, records how long it took.</summary>
+    private static async Task _HandleRequestAsync(
+        HttpContext context,
+        RequestDelegate next,
+        TusEndpointRegistration endpoint,
+        TusUploadBinding binding,
+        TusTenantScope tenantScope,
+        TusMetrics metrics
+    )
+    {
+        if (!metrics.RecordsRequestDuration)
+        {
+            await _HandleRequestCoreAsync(context, next, endpoint, binding, tenantScope).ConfigureAwait(false);
+
+            return;
+        }
+
+        var started = Stopwatch.GetTimestamp();
+        var failed = true;
+
+        try
+        {
+            await _HandleRequestCoreAsync(context, next, endpoint, binding, tenantScope).ConfigureAwait(false);
+            failed = false;
+        }
+        finally
+        {
+            // An exception that escapes becomes a 500 further out, whatever status the response held so far.
+            metrics.RequestCompleted(
+                endpoint.Name,
+                context.Request.Method,
+                failed ? StatusCodes.Status500InternalServerError : context.Response.StatusCode,
+                Stopwatch.GetElapsedTime(started)
+            );
+        }
+    }
+
+    /// <summary>
+    /// Resolves the request's caller once and names the caller's tenant to the store for the whole request, so the
+    /// stamp an upload carries and the location it is stored under come from the same read of the tenant.
+    /// </summary>
+    private static async Task _HandleRequestCoreAsync(
+        HttpContext context,
+        RequestDelegate next,
+        TusEndpointRegistration endpoint,
+        TusUploadBinding binding,
+        TusTenantScope tenantScope
+    )
+    {
+        var caller = await TusUploadBinding.ResolveCallerAsync(context, endpoint).ConfigureAwait(false);
+
+        TusUploadBinding.RememberCaller(context, caller);
+
+        // A caller who can have no upload is refused before the store is asked, so nothing is bound for one: a
+        // store call that happened anyway would still be refused, not sent to the wrong location.
+        using (
+            caller is not null && binding.CanHaveUploads(caller, endpoint.AllowsTenantless)
+                ? tenantScope.Bind(caller.TenantId)
+                : default
+        )
+        {
+            try
+            {
+                await next(context).ConfigureAwait(false);
+            }
+            catch (TusFinishHandlerException) when (!context.Response.HasStarted)
+            {
+                // The handler's failure is already logged. The bytes are stored, so the client's retry finds the
+                // upload complete; the answer only has to look like the server error a tus client retries.
+                context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+                context.Response.Headers[TusProtocol.ResumableHeader] = TusProtocol.Version;
+                context.Response.ContentType = "text/plain";
+                await context
+                    .Response.WriteAsync("The upload is stored, but the server could not finish processing it.")
+                    .ConfigureAwait(false);
+            }
+        }
     }
 
     /// <summary>

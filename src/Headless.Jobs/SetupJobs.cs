@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Diagnostics.Metrics;
 using Headless.Checks;
 using Headless.Coordination;
 using Headless.DistributedLocks;
@@ -50,6 +51,26 @@ public static class SetupJobs
     }
 
     /// <summary>
+    /// Registers an in-memory <see cref="JobStateObserver"/> as both itself and an <see cref="IJobStateObserver"/>,
+    /// enabling tests to await committed job status transitions without polling the backing store.
+    /// </summary>
+    /// <param name="services">The service collection to register into.</param>
+    /// <returns>The same <paramref name="services"/> for chaining.</returns>
+    public static IServiceCollection AddJobStateObserver(this IServiceCollection services)
+    {
+        Argument.IsNotNull(services);
+
+        services.TryAddSingleton<JobStateObserver>();
+        services.TryAddEnumerable(
+            ServiceDescriptor.Singleton<IJobStateObserver, JobStateObserver>(static sp =>
+                sp.GetRequiredService<JobStateObserver>()
+            )
+        );
+
+        return services;
+    }
+
+    /// <summary>
     /// Registers the Jobs subsystem with application-specific time and cron job entity types: managers,
     /// the <c>IJobScheduler</c> facade, background services (unless disabled), the in-memory persistence
     /// default (replaced by durable providers such as <c>UseEntityFramework</c>), and the per-host
@@ -84,6 +105,7 @@ public static class SetupJobs
         var schedulingPolicies = optionInstance.FreezeSchedulingPolicies();
         var runOnly = optionInstance.FreezeRunOnly();
         var defaultFailurePolicy = optionInstance.FreezeDefaultFailurePolicy();
+        var defaultTimeout = optionInstance.FreezeDefaultTimeout();
         services.AddSingleton(provider =>
         {
             var registry = provider.GetRequiredService<JobFunctionRegistry>();
@@ -162,15 +184,71 @@ public static class SetupJobs
                 + "TimeZoneInfo.FindSystemTimeZoneById(\"Africa/Cairo\"); Windows ids, custom zones, and a non-IANA "
                 + "TimeZoneInfo.Local are rejected."
         );
-        // The structural bound JobChainBuilder.Build() enforces doubles as the configuration ceiling, so the enqueue
+        // The structural bound JobWorkflowBuilder.Build() enforces doubles as the configuration ceiling, so the enqueue
         // guard and the structural guard can never contradict (and SqlServer's recursive-CTE MAXRECURSION stays reachable).
         Ensure.True(
             schedulerOptionsBuilder.MaxChainDepth >= 1,
             "SchedulerOptionsBuilder.MaxChainDepth must be at least 1."
         );
         Ensure.True(
-            schedulerOptionsBuilder.MaxChainDepth <= JobChain.MaxStructuralDepth,
-            $"SchedulerOptionsBuilder.MaxChainDepth must not exceed the structural ceiling of {JobChain.MaxStructuralDepth}."
+            schedulerOptionsBuilder.MaxChainDepth <= JobWorkflow.MaxStructuralDepth,
+            $"SchedulerOptionsBuilder.MaxChainDepth must not exceed the structural ceiling of {JobWorkflow.MaxStructuralDepth}."
+        );
+        Ensure.True(
+            schedulerOptionsBuilder.MaxFanOutWidth >= 1,
+            "SchedulerOptionsBuilder.MaxFanOutWidth must be at least 1."
+        );
+        Ensure.True(
+            schedulerOptionsBuilder.MaxWorkflowNodes >= 1,
+            "SchedulerOptionsBuilder.MaxWorkflowNodes must be at least 1."
+        );
+        Ensure.True(
+            schedulerOptionsBuilder.MaxDecisionPaths >= 1,
+            "SchedulerOptionsBuilder.MaxDecisionPaths must be at least 1."
+        );
+        Ensure.True(
+            schedulerOptionsBuilder.MaxUnmatchedSignalReplies >= 1,
+            "SchedulerOptionsBuilder.MaxUnmatchedSignalReplies must be at least 1."
+        );
+        Ensure.True(
+            schedulerOptionsBuilder.MaxCompensationsPerStep >= 1,
+            "SchedulerOptionsBuilder.MaxCompensationsPerStep must be at least 1."
+        );
+        Ensure.True(
+            schedulerOptionsBuilder.MaxCompensationsPerWorkflow >= 1,
+            "SchedulerOptionsBuilder.MaxCompensationsPerWorkflow must be at least 1."
+        );
+        Ensure.True(
+            schedulerOptionsBuilder.MaxCompensationPayloadBytes >= 1,
+            "SchedulerOptionsBuilder.MaxCompensationPayloadBytes must be at least 1."
+        );
+        Ensure.True(
+            schedulerOptionsBuilder.MaxWorkflowCompensationBytes >= 1,
+            "SchedulerOptionsBuilder.MaxWorkflowCompensationBytes must be at least 1."
+        );
+        JobContract.ValidateWaitTimeout(
+            schedulerOptionsBuilder.SignalEarlyReplyLifetime,
+            nameof(schedulerOptionsBuilder.SignalEarlyReplyLifetime)
+        );
+        JobContract.ValidateWaitTimeout(
+            schedulerOptionsBuilder.SignalTombstoneRetention,
+            nameof(schedulerOptionsBuilder.SignalTombstoneRetention)
+        );
+        JobContract.ValidateWaitTimeout(
+            schedulerOptionsBuilder.DefaultCompensationAttemptTimeout,
+            nameof(schedulerOptionsBuilder.DefaultCompensationAttemptTimeout)
+        );
+        JobContract.ValidateWaitTimeout(
+            schedulerOptionsBuilder.WorkflowCancellationGrace,
+            nameof(schedulerOptionsBuilder.WorkflowCancellationGrace)
+        );
+        JobContract.ValidateWaitTimeout(
+            schedulerOptionsBuilder.WorkflowDispatchGrace,
+            nameof(schedulerOptionsBuilder.WorkflowDispatchGrace)
+        );
+        Ensure.True(
+            schedulerOptionsBuilder.MaxJobValueBytes >= 1,
+            "JobsOptionsBuilder.SetMaxJobValueBytes must be at least 1 byte."
         );
         var retryOptions = optionInstance.RetryOptions;
         services.Configure<JobsRetryOptions, JobsRetryOptionsValidator>(configured =>
@@ -178,6 +256,9 @@ public static class SetupJobs
             configured.OnExhausted = retryOptions.OnExhausted;
             configured.OnExhaustedTimeout = retryOptions.OnExhaustedTimeout;
         });
+
+        // The builder's ConfigureRetention calls registered their callbacks already; this adds the validation.
+        services.AddOptions<JobsRetentionOptions, JobsRetentionOptionsValidator>();
 
         // The soft lease/fallback ordering warning (LeaseDuration < FallbackIntervalChecker) is emitted at startup by
         // JobsInitializationHostedService, where an ILogger is available.
@@ -206,6 +287,9 @@ public static class SetupJobs
         services.AddSingleton<ITimeJobManager<TTimeJob>>(provider => new JobsManagerFacade<TTimeJob, TCronJob>(
             provider.GetRequiredService<JobsManager<TTimeJob, TCronJob>>()
         ));
+        services.AddSingleton<IWorkflowTimeJobManager<TTimeJob>>(provider => new JobsManagerFacade<TTimeJob, TCronJob>(
+            provider.GetRequiredService<JobsManager<TTimeJob, TCronJob>>()
+        ));
         services.AddSingleton<ICronJobManager<TCronJob>>(provider => new JobsManagerFacade<TTimeJob, TCronJob>(
             provider.GetRequiredService<JobsManager<TTimeJob, TCronJob>>()
         ));
@@ -219,6 +303,18 @@ public static class SetupJobs
             IJobPersistenceProvider<TTimeJob, TCronJob>,
             JobsInMemoryPersistenceProvider<TTimeJob, TCronJob>
         >();
+        // A durable provider adds its registration after this default instead of removing it, so the rule asks which
+        // registration resolves when the host starts, not whether the in-memory one was ever added.
+        services.AddProductionGuardRule(
+            ProductionGuardRules.JobsInMemoryPersistence,
+            "Jobs keep their schedule and run history in this process's memory, so a restart loses every pending job and each replica runs its own copy. Configure a durable operational store in Production.",
+            static services =>
+                services
+                    .LastOrDefault(descriptor =>
+                        descriptor.ServiceType == typeof(IJobPersistenceProvider<TTimeJob, TCronJob>)
+                    )
+                    ?.ImplementationType == typeof(JobsInMemoryPersistenceProvider<TTimeJob, TCronJob>)
+        );
         // TryAdd, so a dashboard registered before AddHeadlessJobs keeps its own sender.
         services.TryAddSingleton<IJobsNotificationHubSender, NoOpJobsNotificationHubSender>();
         // The dashboard module takes no entity type arguments; this seam carries the host's types to it. One instance
@@ -232,8 +328,9 @@ public static class SetupJobs
         );
         services.TryAddSingleton(TimeProvider.System);
 
-        // Per-host tenancy DI (see _AddTenancyServices).
+        // Per-host tenancy and culture DI (see _AddTenancyServices / _AddCultureServices).
         _AddTenancyServices(services);
+        _AddCultureServices(services);
 
         // Jobs-scoped distributed lock. The Core-layer UseDistributedLock extension stashed a single deferred keyed
         // registration on the builder (last-wins), replayed here; the NullDistributedLock fallback is always present
@@ -289,6 +386,8 @@ public static class SetupJobs
         // Only register background services if enabled (default is true)
         if (optionInstance.RegisterBackgroundServices)
         {
+            // Registered under the exact key so an app clock registered for any key cannot take the stop budget over.
+            services.TryAddKeyedSingleton(JobsKeys.StopClock, TimeProvider.System);
             services.AddSingleton<JobsSchedulerBackgroundService>();
             services.AddSingleton<IJobsHostScheduler>(provider =>
                 provider.GetRequiredService<JobsSchedulerBackgroundService>()
@@ -296,6 +395,9 @@ public static class SetupJobs
             services.AddHostedService(provider => provider.GetRequiredService<JobsSchedulerBackgroundService>());
             services.AddHostedService(provider => provider.GetRequiredService<JobsFallbackBackgroundService>());
             services.AddSingleton<JobsFallbackBackgroundService>();
+
+            // Every host sweeps until AddHeadlessCoordination replaces this with the cluster-wide election.
+            services.TryAddSingleton<IClusterDutyElection, LocalClusterDutyElection>();
             services.AddSingleton<JobsFallbackWake>();
             // Its own service, because it selects on staleness — the opposite criterion from dispatch.
             services.AddHostedService<JobsFingerprintSweepBackgroundService>();
@@ -328,6 +430,7 @@ public static class SetupJobs
         }
 
         services.AddSingleton<IJobFunctionConcurrencyGate, JobFunctionConcurrencyGate>();
+        services.TryAddSingleton(sp => JobsMetrics.Create(sp.GetService<IMeterFactory>()));
         services.AddSingleton<IJobsInstrumentation, LoggerInstrumentation>();
         // The host's catalog is built and frozen here, when the registry is first resolved, rather than when this call
         // returns: a ConfigureJobs contribution recorded after AddHeadlessJobs must still count, and building per
@@ -338,7 +441,8 @@ public static class SetupJobs
                 provider.GetServices<JobsTuningContribution>(),
                 runOnly,
                 provider.GetService<IConfiguration>(),
-                defaultFailurePolicy
+                defaultFailurePolicy,
+                defaultTimeout
             )
         );
         services.TryAddSingleton(provider => new JobsFunctionTagBound(
@@ -387,6 +491,12 @@ public static class SetupJobs
     private const string _TenancyExecuteMiddlewareIdentity =
         JobsCatalogBuilder.FrameworkSource + ":Headless.Jobs.TenantRestoreExecuteMiddleware";
 
+    private const string _CultureScheduleMiddlewareIdentity =
+        JobsCatalogBuilder.FrameworkSource + ":Headless.Jobs.CulturePropagationScheduleMiddleware";
+
+    private const string _CultureExecuteMiddlewareIdentity =
+        JobsCatalogBuilder.FrameworkSource + ":Headless.Jobs.CultureRestoreExecuteMiddleware";
+
     // Hand-written dispatch: resolve the middleware from the bounded scope and no-op (call next) when it is absent, so
     // JobsManager's EmptyServiceProvider unit path and any host that never registered the middleware type stay a no-op.
     private static readonly JobScheduleMiddlewareDispatch _TenancyScheduleDispatch = static async (
@@ -423,12 +533,47 @@ public static class SetupJobs
         await middleware.InvokeAsync(context, next, cancellationToken).ConfigureAwait(false);
     };
 
+    private static readonly JobScheduleMiddlewareDispatch _CultureScheduleDispatch = static async (
+        context,
+        next,
+        cancellationToken
+    ) =>
+    {
+        var middleware = context.Services.GetService<CulturePropagationScheduleMiddleware>();
+        if (middleware is null)
+        {
+            await next(cancellationToken).ConfigureAwait(false);
+
+            return;
+        }
+
+        await middleware.InvokeAsync(context, next, cancellationToken).ConfigureAwait(false);
+    };
+
+    private static readonly JobExecuteMiddlewareDispatch _CultureExecuteDispatch = static async (
+        context,
+        next,
+        cancellationToken
+    ) =>
+    {
+        var middleware = context.Services.GetService<CultureRestoreExecuteMiddleware>();
+        if (middleware is null)
+        {
+            await next(cancellationToken).ConfigureAwait(false);
+
+            return;
+        }
+
+        await middleware.InvokeAsync(context, next, cancellationToken).ConfigureAwait(false);
+    };
+
     private static JobFunctionRegistry _BuildRegistry(
         IEnumerable<JobsModuleContribution> modules,
         IEnumerable<JobsTuningContribution> tunings,
         IReadOnlyCollection<string> runOnly,
         IConfiguration? configuration,
-        FailurePolicyDefinition? defaultFailurePolicy
+        FailurePolicyDefinition? defaultFailurePolicy,
+        TimeSpan? defaultExecutionTimeout
     )
     {
         var catalog = new JobsCatalogBuilder();
@@ -443,8 +588,15 @@ public static class SetupJobs
         }
 
         _AddTenancyMiddleware(catalog);
+        _AddCultureMiddleware(catalog);
 
-        return catalog.Build(tunings.Select(x => x.Tuning), runOnly, configuration, defaultFailurePolicy);
+        return catalog.Build(
+            tunings.Select(x => x.Tuning),
+            runOnly,
+            configuration,
+            defaultFailurePolicy,
+            defaultExecutionTimeout
+        );
     }
 
     // Every host's catalog carries the framework tenancy middleware pair exactly once.
@@ -462,6 +614,28 @@ public static class SetupJobs
             JobMiddlewarePriority.Tenancy,
             _TenancyExecuteDispatch
         );
+    }
+
+    private static void _AddCultureMiddleware(JobsCatalogBuilder catalog)
+    {
+        catalog.AddScheduleMiddleware(
+            _CultureScheduleMiddlewareIdentity,
+            function: null,
+            JobMiddlewarePriority.Early,
+            _CultureScheduleDispatch
+        );
+        catalog.AddExecuteMiddleware(
+            _CultureExecuteMiddlewareIdentity,
+            function: null,
+            JobMiddlewarePriority.Early,
+            _CultureExecuteDispatch
+        );
+    }
+
+    private static void _AddCultureServices(IServiceCollection services)
+    {
+        services.TryAddSingleton<CulturePropagationScheduleMiddleware>();
+        services.TryAddSingleton<CultureRestoreExecuteMiddleware>();
     }
 
     // Per-host DI: the middleware types plus the tenant-context primitives, mirroring Headless.Messaging's

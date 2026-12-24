@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using Headless;
 using Headless.Fencing;
 using Headless.Jobs;
 
@@ -12,6 +13,7 @@ namespace Tests.Cluster;
 /// </summary>
 public sealed class ClusterStoreReader(ClusterStoreFixture store, string connectionString)
 {
+    private const int _MaxDeadlockAttempts = 5;
     private int _observationFailures;
 
     /// <summary>The harness view of this run's database.</summary>
@@ -22,6 +24,25 @@ public sealed class ClusterStoreReader(ClusterStoreFixture store, string connect
 
     /// <summary>Every time-job row.</summary>
     public async Task<IReadOnlyList<StoreRow>> ReadRowsAsync(CancellationToken cancellationToken)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await _ReadRowsOnceAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (DbException ex) when (attempt < _MaxDeadlockAttempts && _IsSqlServerDeadlock(ex))
+            {
+                // Under SQL Server's default pessimistic READ COMMITTED (READ_COMMITTED_SNAPSHOT off), this observer's
+                // table scan can be chosen as deadlock victim (1205) against active node claims/updates. Retry cleanly.
+            }
+        }
+    }
+
+    private static bool _IsSqlServerDeadlock(DbException exception) =>
+        RelationalFaults.GetSqlServerErrorNumbers(exception).Contains(SqlErrorCodes.SqlServer.DeadlockVictim);
+
+    private async Task<IReadOnlyList<StoreRow>> _ReadRowsOnceAsync(CancellationToken cancellationToken)
     {
         await using var connection = store.CreateConnection(connectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);

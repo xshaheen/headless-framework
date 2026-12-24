@@ -88,8 +88,8 @@ public sealed class MessagingHostManifestTests : TestBase
             configureServices: services =>
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<DescribedOrderPlaced>(_OrderPlaced, "2");
-                    messaging.Message<DescribedOrderCancelled>(_OrderCancelled, "1");
+                    messaging.Message<DescribedOrderPlaced>(_OrderPlaced, MessageLanes.Bus, "2");
+                    messaging.Message<DescribedOrderCancelled>(_OrderCancelled, MessageLanes.Bus, "1");
                 })
         );
 
@@ -158,16 +158,14 @@ public sealed class MessagingHostManifestTests : TestBase
             setup =>
                 setup
                     .AddModule<DescribedOrdersModule>()
-                    .Tune(
-                        _Orders,
-                        consumer =>
-                            consumer
-                                .FailurePolicy(policy =>
-                                    policy.Immediate(2).Delayed(3, TimeSpan.FromSeconds(5), TimeSpan.FromMinutes(1))
-                                )
-                                .InboxRetention(TimeSpan.FromDays(7))
-                                .CircuitBreaker(breaker => breaker.FailureThreshold = 4)
-                                .UseMiddleware<AuditMiddleware>()
+                    .Tune(_Orders, consumer =>
+                        consumer
+                            .FailurePolicy(policy =>
+                                policy.Immediate(2).Delayed(3, TimeSpan.FromSeconds(5), TimeSpan.FromMinutes(1))
+                            )
+                            .InboxRetention(TimeSpan.FromDays(7))
+                            .CircuitBreaker(breaker => breaker.FailureThreshold = 4)
+                            .UseMiddleware<AuditMiddleware>()
                     ),
             ($"Headless:Messaging:Consumers:{_Orders}:FailurePolicy:ImmediateRetries", "5")
         );
@@ -243,9 +241,8 @@ public sealed class MessagingHostManifestTests : TestBase
         using var provider = _BuildProvider(setup =>
             setup
                 .AddModule<BillingModule>()
-                .Tune(
-                    TestConsumers.InvoiceProjection,
-                    consumer => consumer.RateLimit(ConsumerRateLimit.FixedWindow(100, TimeSpan.FromSeconds(10)))
+                .Tune(TestConsumers.InvoiceProjection, consumer =>
+                    consumer.RateLimit(ConsumerRateLimit.FixedWindow(100, TimeSpan.FromSeconds(10)))
                 )
         );
 
@@ -316,12 +313,10 @@ public sealed class MessagingHostManifestTests : TestBase
         using var provider = _BuildProvider(setup =>
             setup
                 .AddModule<BillingModule>()
-                .Tune(
-                    TestConsumers.InvoiceProjection,
-                    consumer =>
-                        ((IConsumerProviderConfigBuilder)consumer).SetConsumerProviderConfig(
-                            new SecretProviderConfig("amqp://user:hunter2@broker")
-                        )
+                .Tune(TestConsumers.InvoiceProjection, consumer =>
+                    ((IConsumerProviderConfigBuilder)consumer).SetConsumerProviderConfig(
+                        new SecretProviderConfig("amqp://user:hunter2@broker")
+                    )
                 )
         );
 
@@ -339,7 +334,7 @@ public sealed class MessagingHostManifestTests : TestBase
             configureServices: services =>
                 services.ConfigureMessaging(messaging =>
                     messaging
-                        .Message<DescribedOrderPlaced>(_OrderPlaced, "2")
+                        .Message<DescribedOrderPlaced>(_OrderPlaced, MessageLanes.Both, "2")
                         .OnBus(bus => bus.WithDeliveryMode(DeliveryMode.Direct))
                 )
         );
@@ -359,6 +354,57 @@ public sealed class MessagingHostManifestTests : TestBase
 
         section.GetProperty("transports").GetProperty("bus").GetString().Should().NotBeNullOrEmpty();
         section.GetProperty("outboxes").GetArrayLength().Should().Be(0, "a host without storage has no outbox");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_describe_exact_active_lanes_for_queue_only_bus_only_and_unrestricted_contracts(
+        bool useInlineSingleLanes
+    )
+    {
+        // given — Queue-only, Bus-only publisher (zero consumers), and Both contracts
+        await using var provider = _BuildProvider(
+            setup => setup.UseInMemory(),
+            configureServices: services =>
+                services.ConfigureMessaging(messaging =>
+                {
+                    if (useInlineSingleLanes)
+                    {
+                        messaging.Message<DescribedShipOrder>("workers.ship", MessageLanes.Queue, "1");
+                        messaging.Message<DescribedOrderCancelled>("events.cancelled", MessageLanes.Bus, "2");
+                    }
+                    else
+                    {
+                        messaging.Message<DescribedShipOrder>("workers.ship", MessageLanes.Both, "1");
+                        messaging.RestrictTo<DescribedShipOrder>(MessageLane.Queue);
+
+                        messaging.Message<DescribedOrderCancelled>("events.cancelled", MessageLanes.Both, "2");
+                        messaging.RestrictTo<DescribedOrderCancelled>(MessageLane.Bus);
+                    }
+
+                    messaging.Message<DescribedOrderPlaced>(_OrderPlaced, MessageLanes.Both, "3");
+                })
+        );
+
+        // when
+        var messages = _Describe(provider)
+            .GetProperty("messages")
+            .EnumerateArray()
+            .ToDictionary(
+                static x => x.GetProperty("name").GetString()!,
+                static x =>
+                    x.GetProperty("lanes")
+                        .EnumerateArray()
+                        .Select(static l => l.GetProperty("lane").GetString()!)
+                        .ToArray(),
+                StringComparer.Ordinal
+            );
+
+        // then
+        messages["workers.ship"].Should().Equal("queue");
+        messages["events.cancelled"].Should().Equal("bus");
+        messages[_OrderPlaced].Should().Equal("bus", "queue");
     }
 
     private static JsonElement _Describe(IServiceProvider provider)

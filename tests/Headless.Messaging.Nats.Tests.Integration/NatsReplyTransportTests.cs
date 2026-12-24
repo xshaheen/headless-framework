@@ -174,18 +174,13 @@ public sealed class NatsReplyTransportTests(NatsFixture fixture) : TestBase
         services.ConfigureMessaging(messaging =>
         {
             // A stream key of its own, so no stream another test provisioned on the shared server matches it.
-            messaging.Message<UncapturedRequest>($"uncaptured-{run}.request");
-            messaging.Message<UncapturedResponse>($"uncaptured-{run}.response");
+            messaging.Message<UncapturedRequest>($"uncaptured-{run}.request", MessageLanes.Queue);
+            messaging.Message<UncapturedResponse>($"uncaptured-{run}.response", MessageLanes.Queue);
         });
         services.AddHeadlessMessaging(setup =>
         {
-            // Only a host that provisions no streams can publish to a subject nothing captures: any other host creates
-            // the stream before the first publish.
-            setup.UseNats(options =>
-            {
-                options.Servers = fixture.ConnectionString;
-                options.StreamProvisioning = NatsStreamProvisioning.Disabled;
-            });
+            // Nothing ran 'resources provision' for these names, so no stream captures their subjects.
+            setup.UseNats(options => options.Servers = fixture.ConnectionString);
             setup.UseInMemoryStorage();
             setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
             setup.AddRequestReply();
@@ -193,24 +188,26 @@ public sealed class NatsReplyTransportTests(NatsFixture fixture) : TestBase
         await using var caller = services.BuildServiceProvider();
         await caller.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         var timeout = TimeSpan.FromSeconds(60);
-        var stopwatch = Stopwatch.StartNew();
 
         // when
         var act = () =>
-            caller
-                .GetRequiredService<IRequestClient>()
-                .RequestAsync<UncapturedRequest, UncapturedResponse>(
-                    new UncapturedRequest("sku-1"),
-                    new RequestOptions { Timeout = timeout },
+            Task.Run(
+                    () =>
+                        caller
+                            .GetRequiredService<IRequestClient>()
+                            .RequestAsync<UncapturedRequest, UncapturedResponse>(
+                                new UncapturedRequest("sku-1"),
+                                new RequestOptions { Timeout = timeout },
+                                AbortToken
+                            ),
                     AbortToken
-                );
+                )
+                // JetStream answers at once when no stream captures a subject, so waiting out the request timeout fails.
+                .WaitAsync(timeout / 4, AbortToken);
 
         // then — JetStream refused the send, so the request never left: not sent, with the transport's failure inside
         var thrown = await act.Should().ThrowAsync<RequestNotSentException>();
         thrown.Which.InnerException.Should().BeOfType<PublisherSentFailedException>();
-        stopwatch
-            .Elapsed.Should()
-            .BeLessThan(timeout / 4, "JetStream answers at once when no stream captures a subject");
     }
 
     [Fact]

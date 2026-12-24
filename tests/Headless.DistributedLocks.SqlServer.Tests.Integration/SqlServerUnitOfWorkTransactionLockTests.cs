@@ -3,10 +3,14 @@
 using System.Diagnostics;
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.SqlServer;
+using Headless.Sql;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Tests;
 
@@ -76,14 +80,14 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
         await holder.TransactionLocks.AcquireAsync(resource, cancellationToken: AbortToken);
         await using var contender = await factory.BeginAsync(contenderConnection, AbortToken);
 
-        // when
-        var stopwatch = Stopwatch.StartNew();
+        // when — the guard fails a wait that ignores the 300 ms bound, whatever longer limit ends it
         var act = async () =>
-            await contender.TransactionLocks.AcquireAsync(resource, TimeSpan.FromMilliseconds(300), AbortToken);
+            await contender
+                .TransactionLocks.AcquireAsync(resource, TimeSpan.FromMilliseconds(300), AbortToken)
+                .Bounded(TimeSpan.FromSeconds(10));
 
         // then
         await act.Should().ThrowAsync<LockAcquisitionTimeoutException>();
-        stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(10));
         (await contender.TransactionLocks.TryAcquireAsync(_CreateResourceName(), cancellationToken: AbortToken))
             .Should()
             .NotBeNull();
@@ -163,9 +167,7 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
         }
 
         // then
-        (await _TryContendAsync(resource))
-            .Should()
-            .BeTrue();
+        (await _TryContendAsync(resource)).Should().BeTrue();
     }
 
     [Fact]
@@ -243,9 +245,7 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
         (await _TryContendAsync(earlier)).Should().BeFalse();
 
         // and the unit's transaction is still usable, and its commit releases the earlier hold exactly once
-        (await contender.TransactionLocks.TryAcquireAsync(free, cancellationToken: AbortToken))
-            .Should()
-            .NotBeNull();
+        (await contender.TransactionLocks.TryAcquireAsync(free, cancellationToken: AbortToken)).Should().NotBeNull();
         await contender.CompleteAsync(AbortToken);
         (await _TryContendAsync(earlier)).Should().BeTrue();
     }
@@ -264,16 +264,16 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
         await holder.TransactionLocks.AcquireAllAsync([first, second], cancellationToken: AbortToken);
         await using var contender = await factory.BeginAsync(contenderConnection, AbortToken);
 
-        // when
-        var stopwatch = Stopwatch.StartNew();
+        // when — the guard fails a wait that ignores the 1 s budget, whatever longer limit ends it
         var act = async () =>
-            await contender.TransactionLocks.AcquireAllAsync([second, first], TimeSpan.FromSeconds(1), AbortToken);
+            await contender
+                .TransactionLocks.AcquireAllAsync([second, first], TimeSpan.FromSeconds(1), AbortToken)
+                .Bounded(TimeSpan.FromSeconds(10));
 
         // then
         (await act.Should().ThrowAsync<LockAcquisitionTimeoutException>())
             .Which.Resource.Should()
             .Be(first + "+" + second);
-        stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(10));
     }
 
     [Fact]
@@ -343,9 +343,7 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
         await _WaitUntilWaitingOnApplicationLockAsync(contenderConnection);
 
         // then — while it waits on the first, it has not taken the second
-        (await _TryContendAsync(second))
-            .Should()
-            .BeTrue();
+        (await _TryContendAsync(second)).Should().BeTrue();
 
         await holder.CompleteAsync(AbortToken);
         var handles = await acquire;
@@ -444,6 +442,467 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
         lease.Should().BeNull();
     }
 
+    [Fact]
+    public async Task should_allow_concurrent_units_to_hold_the_same_resource_shared_and_release_when_they_end()
+    {
+        // given
+        await using var provider = _BuildProvider();
+        var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+        var resource = _CreateResourceName();
+
+        await using var firstConnection = new SqlConnection(fixture.ConnectionString);
+        await using var secondConnection = new SqlConnection(fixture.ConnectionString);
+
+        // when — two concurrent units acquire the same resource shared
+        await using (var first = await factory.BeginAsync(firstConnection, AbortToken))
+        await using (var second = await factory.BeginAsync(secondConnection, AbortToken))
+        {
+            var firstHandle = await first.TransactionLocks.AcquireSharedAsync(resource, cancellationToken: AbortToken);
+            var secondHandle = await second.TransactionLocks.TryAcquireSharedAsync(
+                resource,
+                cancellationToken: AbortToken
+            );
+
+            // then — both hold it at once, blocking an exclusive contender
+            firstHandle.Should().Be(new TransactionLockHandle(resource));
+            secondHandle.Should().Be(new TransactionLockHandle(resource));
+            (await _TryContendAsync(resource)).Should().BeFalse();
+
+            await first.CompleteAsync(AbortToken);
+            // second still holds shared, so exclusive still contends
+            (await _TryContendAsync(resource)).Should().BeFalse();
+            // second disposes without complete (implicit rollback)
+        }
+
+        (await _TryContendAsync(resource)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_make_exclusive_wait_for_every_shared_holder_and_shared_wait_for_exclusive()
+    {
+        // given — two shared holders on one resource
+        await using var provider = _BuildProvider();
+        var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+        var resource = _CreateResourceName();
+
+        await using var readerOneConnection = new SqlConnection(fixture.ConnectionString);
+        await using var readerTwoConnection = new SqlConnection(fixture.ConnectionString);
+        await using var writerConnection = new SqlConnection(fixture.ConnectionString);
+        await using var waitingReaderConnection = new SqlConnection(fixture.ConnectionString);
+
+        await using var readerOne = await factory.BeginAsync(readerOneConnection, AbortToken);
+        await using var readerTwo = await factory.BeginAsync(readerTwoConnection, AbortToken);
+        await readerOne.TransactionLocks.AcquireSharedAsync(resource, cancellationToken: AbortToken);
+        await readerTwo.TransactionLocks.AcquireSharedAsync(resource, cancellationToken: AbortToken);
+
+        await using var writer = await factory.BeginAsync(writerConnection, AbortToken);
+
+        // when — exclusive waits while both readers hold it
+        var writerAcquire = writer
+            .TransactionLocks.AcquireAsync(resource, TimeSpan.FromSeconds(10), AbortToken)
+            .AsTask();
+        await _WaitUntilWaitingOnApplicationLockAsync(writerConnection);
+
+        // releasing only the first reader leaves the writer waiting on the second
+        await readerOne.CompleteAsync(AbortToken);
+        (await _TryContendAsync(resource)).Should().BeFalse();
+        writerAcquire.IsCompleted.Should().BeFalse();
+
+        // releasing the last reader grants the writer
+        await readerTwo.RollbackAsync();
+        var writerHandle = await writerAcquire;
+        writerHandle.Should().Be(new TransactionLockHandle(resource));
+
+        // now a shared acquirer waits while the exclusive holder holds it
+        await using var waitingReader = await factory.BeginAsync(waitingReaderConnection, AbortToken);
+        var readerAcquire = waitingReader
+            .TransactionLocks.AcquireSharedAsync(resource, TimeSpan.FromSeconds(10), AbortToken)
+            .AsTask();
+        await _WaitUntilWaitingOnApplicationLockAsync(waitingReaderConnection);
+        readerAcquire.IsCompleted.Should().BeFalse();
+
+        await writer.CompleteAsync(AbortToken);
+        var readerHandle = await readerAcquire;
+        readerHandle.Should().Be(new TransactionLockHandle(resource));
+        await waitingReader.CompleteAsync(AbortToken);
+    }
+
+    [Fact]
+    public async Task should_make_shared_and_exclusive_acquires_contend_on_the_same_resource()
+    {
+        // given — a unit holds a shared transaction lock
+        await using var provider = _BuildProvider();
+        var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+        var lockProvider = provider.GetRequiredService<IDistributedLock>();
+        var readWriteLockProvider = provider.GetRequiredService<IDistributedReadWriteLock>();
+        var resource = LockKey.For<SqlServerUnitOfWorkTransactionLockTests>(Guid.NewGuid());
+
+        await using var sharedConnection = new SqlConnection(fixture.ConnectionString);
+        await using var exclusiveConnection = new SqlConnection(fixture.ConnectionString);
+        await using var sharedContenderConnection = new SqlConnection(fixture.ConnectionString);
+
+        await using var sharedHolder = await factory.BeginAsync(sharedConnection, AbortToken);
+        await sharedHolder.TransactionLocks.AcquireSharedAsync(resource, cancellationToken: AbortToken);
+
+        await using var exclusiveContender = await factory.BeginAsync(exclusiveConnection, AbortToken);
+
+        // then — exclusive transaction lock and session mutex both contend; session read lock coexists
+        (await exclusiveContender.TransactionLocks.TryAcquireAsync(resource, cancellationToken: AbortToken))
+            .Should()
+            .BeNull();
+
+        var sessionExclusive = await lockProvider.TryAcquireAsync(
+            resource,
+            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
+            AbortToken
+        );
+        sessionExclusive.Should().BeNull();
+
+        await using var sessionRead = await readWriteLockProvider.TryAcquireReadLockAsync(
+            resource,
+            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
+            AbortToken
+        );
+        sessionRead.Should().NotBeNull();
+        await sessionRead!.ReleaseAsync();
+
+        await sharedHolder.CompleteAsync(AbortToken);
+
+        // and once an exclusive holder takes it, a shared acquirer contends
+        await exclusiveContender.TransactionLocks.AcquireAsync(resource, cancellationToken: AbortToken);
+        await using var sharedContender = await factory.BeginAsync(sharedContenderConnection, AbortToken);
+        (await sharedContender.TransactionLocks.TryAcquireSharedAsync(resource, cancellationToken: AbortToken))
+            .Should()
+            .BeNull();
+        await exclusiveContender.CompleteAsync(AbortToken);
+    }
+
+    [Fact]
+    public async Task should_take_nothing_from_a_contended_mixed_set_and_keep_prior_holds_and_usability()
+    {
+        // given — contender already holds a shared lock and an exclusive lock; another unit holds "blocked" shared
+        await using var provider = _BuildProvider();
+        var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+        var prefix = "uow-transaction-lock-mixed:" + Guid.NewGuid() + ":";
+        var earlierShared = prefix + "a";
+        var earlierExclusive = prefix + "b";
+        var freeShared = prefix + "c";
+        var freeExclusive = prefix + "d";
+        var blocked = prefix + "e";
+
+        await using var holderConnection = new SqlConnection(fixture.ConnectionString);
+        await using var contenderConnection = new SqlConnection(fixture.ConnectionString);
+        await using var holder = await factory.BeginAsync(holderConnection, AbortToken);
+        await holder.TransactionLocks.AcquireSharedAsync(blocked, cancellationToken: AbortToken);
+
+        await using var contender = await factory.BeginAsync(contenderConnection, AbortToken);
+        await contender.TransactionLocks.AcquireSharedAsync(earlierShared, cancellationToken: AbortToken);
+        await contender.TransactionLocks.AcquireAsync(earlierExclusive, cancellationToken: AbortToken);
+
+        // when — mixed set requests blocked exclusively (conflicts with holder's shared lock)
+        DistributedReadWriteLockRequest[] requests =
+        [
+            new(blocked, DistributedLockMode.Write),
+            new(freeExclusive, DistributedLockMode.Write),
+            new(freeShared, DistributedLockMode.Read),
+            new(earlierShared, DistributedLockMode.Read),
+            new(earlierExclusive, DistributedLockMode.Write),
+        ];
+
+        var handles = await contender.TransactionLocks.TryAcquireAllAsync(
+            requests,
+            TimeSpan.FromMilliseconds(300),
+            AbortToken
+        );
+
+        // then — refused all-or-nothing: neither new lock remains held, prior holds survive in their original modes,
+        // and the unit stays usable
+        handles.Should().BeNull();
+        (await _TryContendAsync(freeShared)).Should().BeTrue();
+        (await _TryContendAsync(freeExclusive)).Should().BeTrue();
+        (await _TryContendAsync(earlierShared)).Should().BeFalse();
+        (await _TryContendAsync(earlierExclusive)).Should().BeFalse();
+
+        await using (var probeConnection = new SqlConnection(fixture.ConnectionString))
+        await using (var probe = await factory.BeginAsync(probeConnection, AbortToken))
+        {
+            (await probe.TransactionLocks.TryAcquireAsync(earlierShared, cancellationToken: AbortToken))
+                .Should()
+                .BeNull();
+            (await probe.TransactionLocks.TryAcquireSharedAsync(earlierShared, cancellationToken: AbortToken))
+                .Should()
+                .NotBeNull();
+            (await probe.TransactionLocks.TryAcquireSharedAsync(earlierExclusive, cancellationToken: AbortToken))
+                .Should()
+                .BeNull();
+            await probe.CompleteAsync(AbortToken);
+        }
+
+        // throwing AcquireAllAsync also rolls back new locks and leaves the transaction usable
+        var act = async () =>
+            await contender.TransactionLocks.AcquireAllAsync(
+                [
+                    new DistributedReadWriteLockRequest(freeShared, DistributedLockMode.Read),
+                    new DistributedReadWriteLockRequest(blocked, DistributedLockMode.Write),
+                ],
+                TimeSpan.FromMilliseconds(300),
+                AbortToken
+            );
+
+        (await act.Should().ThrowAsync<LockAcquisitionTimeoutException>())
+            .Which.Resource.Should()
+            .Be($"r:{freeShared}+w:{blocked}");
+        (await _TryContendAsync(freeShared)).Should().BeTrue();
+        (await contender.TransactionLocks.TryAcquireSharedAsync(freeShared, cancellationToken: AbortToken))
+            .Should()
+            .NotBeNull();
+        await contender.CompleteAsync(AbortToken);
+        (await _TryContendAsync(earlierShared)).Should().BeTrue();
+        (await _TryContendAsync(earlierExclusive)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_deduplicate_mixed_set_with_exclusive_winning_over_shared()
+    {
+        // given
+        await using var provider = _BuildProvider();
+        var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+        var (first, second) = _CreateOrderedPair();
+
+        await using var holderConnection = new SqlConnection(fixture.ConnectionString);
+        await using var otherConnection = new SqlConnection(fixture.ConnectionString);
+        await using var holder = await factory.BeginAsync(holderConnection, AbortToken);
+
+        // when — first appears as both Read and Write; Write must win
+        var handles = await holder.TransactionLocks.AcquireAllAsync(
+            [
+                new DistributedReadWriteLockRequest(second, DistributedLockMode.Read),
+                new DistributedReadWriteLockRequest(first, DistributedLockMode.Read),
+                new DistributedReadWriteLockRequest(first, DistributedLockMode.Write),
+            ],
+            cancellationToken: AbortToken
+        );
+
+        // then — first is held exclusively (blocks another reader), second is held shared (admits another reader)
+        handles.Select(h => h.Resource).Should().Equal(first, second);
+        await using var other = await factory.BeginAsync(otherConnection, AbortToken);
+        (await other.TransactionLocks.TryAcquireSharedAsync(first, cancellationToken: AbortToken)).Should().BeNull();
+        (await other.TransactionLocks.TryAcquireSharedAsync(second, cancellationToken: AbortToken))
+            .Should()
+            .Be(new TransactionLockHandle(second));
+        await other.CompleteAsync(AbortToken);
+        await holder.CompleteAsync(AbortToken);
+    }
+
+    [Fact]
+    public async Task should_allow_same_or_weaker_reentry_and_refuse_shared_to_exclusive_upgrade()
+    {
+        // given — a unit holds one resource shared and another exclusive
+        await using var provider = _BuildProvider();
+        var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+        var (heldShared, free) = _CreateOrderedPair();
+        var heldExclusive = _CreateResourceName();
+
+        await using var unitConnection = new SqlConnection(fixture.ConnectionString);
+        await using var unit = await factory.BeginAsync(unitConnection, AbortToken);
+        await unit.TransactionLocks.AcquireSharedAsync(heldShared, cancellationToken: AbortToken);
+        await unit.TransactionLocks.AcquireAsync(heldExclusive, cancellationToken: AbortToken);
+
+        // same-mode and weaker-mode re-entry succeed immediately
+        (await unit.TransactionLocks.TryAcquireSharedAsync(heldShared, cancellationToken: AbortToken))
+            .Should()
+            .Be(new TransactionLockHandle(heldShared));
+        (await unit.TransactionLocks.TryAcquireSharedAsync(heldExclusive, cancellationToken: AbortToken))
+            .Should()
+            .Be(new TransactionLockHandle(heldExclusive));
+        (await unit.TransactionLocks.TryAcquireAsync(heldExclusive, cancellationToken: AbortToken))
+            .Should()
+            .Be(new TransactionLockHandle(heldExclusive));
+
+        // when — attempting to upgrade heldShared from shared to exclusive (single or in a mixed set, async or sync)
+        var singleUpgrade = async () =>
+            await unit.TransactionLocks.AcquireAsync(heldShared, cancellationToken: AbortToken);
+        var setUpgrade = async () =>
+            await unit.TransactionLocks.TryAcquireAllAsync(
+                [
+                    new DistributedReadWriteLockRequest(free, DistributedLockMode.Write),
+                    new DistributedReadWriteLockRequest(heldShared, DistributedLockMode.Write),
+                ],
+                cancellationToken: AbortToken
+            );
+        var syncUpgrade = () => unit.TransactionLocks.TryAcquire(heldShared);
+
+        // then — refused before acquiring anything; free is untouched and heldShared remains Shared (not Exclusive)
+        await singleUpgrade.Should().ThrowAsync<InvalidOperationException>().WithMessage($"*{heldShared}*");
+        await setUpgrade.Should().ThrowAsync<InvalidOperationException>().WithMessage($"*{heldShared}*");
+        syncUpgrade.Should().Throw<InvalidOperationException>().WithMessage($"*{heldShared}*");
+        (await _TryContendAsync(free)).Should().BeTrue();
+
+        await using (var otherConnection = new SqlConnection(fixture.ConnectionString))
+        await using (var other = await factory.BeginAsync(otherConnection, AbortToken))
+        {
+            (await other.TransactionLocks.TryAcquireAsync(free, cancellationToken: AbortToken)).Should().NotBeNull();
+            (await other.TransactionLocks.TryAcquireAsync(heldShared, cancellationToken: AbortToken)).Should().BeNull();
+            (await other.TransactionLocks.TryAcquireSharedAsync(heldShared, cancellationToken: AbortToken))
+                .Should()
+                .NotBeNull();
+            await other.CompleteAsync(AbortToken);
+        }
+
+        // transaction remains usable and releases its locks on complete
+        (await unit.TransactionLocks.TryAcquireAsync(free, cancellationToken: AbortToken)).Should().NotBeNull();
+        await unit.CompleteAsync(AbortToken);
+        (await _TryContendAsync(heldShared)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_acquire_shared_and_mixed_sets_synchronously()
+    {
+        // given
+        await using var provider = _BuildProvider();
+        var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+        var prefix = "uow-transaction-lock-sync-mixed:" + Guid.NewGuid() + ":";
+        var first = prefix + "a";
+        var second = prefix + "b";
+        var third = prefix + "c";
+        var contended = _CreateResourceName();
+
+        await using var holderConnection = new SqlConnection(fixture.ConnectionString);
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await using var holder = await factory.BeginAsync(holderConnection, AbortToken);
+        await holder.TransactionLocks.AcquireAsync(contended, cancellationToken: AbortToken);
+        await using var unit = await factory.BeginAsync(connection, AbortToken);
+        var locks = unit.TransactionLocks;
+
+        // when
+        var singleShared = locks.AcquireShared(first);
+        var sharedSet = locks.AcquireAllShared([second, first], TimeSpan.FromSeconds(5));
+        var mixedSet = locks.AcquireAll(
+            [
+                new DistributedReadWriteLockRequest(first, DistributedLockMode.Read),
+                new DistributedReadWriteLockRequest(third, DistributedLockMode.Write),
+            ],
+            TimeSpan.FromSeconds(5)
+        );
+        var contendedShared = locks.TryAcquireShared(contended, TimeSpan.FromMilliseconds(200));
+        var contendedSharedSet = locks.TryAcquireAllShared([first, contended], TimeSpan.FromMilliseconds(200));
+        var contendedMixed = locks.TryAcquireAll(
+            [
+                new DistributedReadWriteLockRequest(first, DistributedLockMode.Read),
+                new DistributedReadWriteLockRequest(contended, DistributedLockMode.Read),
+            ],
+            TimeSpan.FromMilliseconds(200)
+        );
+
+        // then
+        singleShared.Should().Be(new TransactionLockHandle(first));
+        sharedSet.Select(h => h.Resource).Should().Equal(first, second);
+        mixedSet.Select(h => h.Resource).Should().Equal(first, third);
+        contendedShared.Should().BeNull();
+        contendedSharedSet.Should().BeNull();
+        contendedMixed.Should().BeNull();
+
+        await unit.CompleteAsync(AbortToken);
+        (await _TryContendAsync(first)).Should().BeTrue();
+        (await _TryContendAsync(second)).Should().BeTrue();
+        (await _TryContendAsync(third)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_enforce_transaction_locks_when_registered_standalone_alongside_in_memory_lease_provider()
+    {
+        // given — InMemory owns IDistributedLock; SQL Server provides only unit.TransactionLocks
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessDistributedLocks(setup => setup.UseInMemory());
+        services.AddHeadlessSqlServerTransactionLocks();
+        services.AddUnitOfWork();
+
+        await using var provider = services.BuildServiceProvider();
+        var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+        var leaseLock = provider.GetRequiredService<IDistributedLock>();
+        var resource = _CreateResourceName();
+
+        // IDistributedLock still resolves to the InMemory provider, not SQL Server's connection-scoped provider
+        leaseLock.Should().BeOfType<DistributedLock>();
+
+        await using var readerConnection = new SqlConnection(fixture.ConnectionString);
+        await using var writerConnection = new SqlConnection(fixture.ConnectionString);
+        await using var reader = await factory.BeginAsync(readerConnection, AbortToken);
+        await using var writer = await factory.BeginAsync(writerConnection, AbortToken);
+
+        // when — a Read holder in one unit blocks a Write acquirer in a second unit until the first commits
+        await reader.TransactionLocks.AcquireSharedAsync(resource, cancellationToken: AbortToken);
+        var writerAcquire = writer
+            .TransactionLocks.AcquireAsync(resource, TimeSpan.FromSeconds(10), AbortToken)
+            .AsTask();
+        await _WaitUntilWaitingOnApplicationLockAsync(writerConnection);
+
+        // then
+        writerAcquire.IsCompleted.Should().BeFalse();
+
+        await reader.CompleteAsync(AbortToken);
+        var writerHandle = await writerAcquire;
+        writerHandle.Should().Be(new TransactionLockHandle(resource));
+        await writer.CompleteAsync(AbortToken);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("rolling:")]
+    public async Task should_interoperate_between_use_sql_server_host_and_standalone_transaction_locks_host(
+        string? keyPrefix
+    )
+    {
+        // Only the full provider needs a connection string. Both hosts must derive the same key.
+        using var configuration = new ConfigurationManager();
+        if (keyPrefix is not null)
+        {
+            configuration[$"{SqlServerDistributedLockOptions.SectionPath}:KeyPrefix"] = keyPrefix;
+        }
+
+        var fullServices = new ServiceCollection();
+        fullServices.AddLogging();
+        fullServices.AddSingleton<IConfiguration>(configuration);
+        fullServices.AddSqlServerSql(fixture.ConnectionString);
+        fullServices.AddHeadlessDistributedLocks(setup => setup.UseSqlServer());
+        fullServices.AddUnitOfWork();
+        await using var fullProvider = fullServices.BuildServiceProvider();
+        var fullFactory = fullProvider.GetRequiredService<IUnitOfWorkFactory>();
+        fullProvider
+            .GetRequiredService<IOptions<SqlServerDistributedLockOptions>>()
+            .Value.KeyPrefix.Should()
+            .Be(keyPrefix ?? DistributedLockOptions.DefaultKeyPrefix);
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddHeadlessDistributedLocks(setup => setup.UseInMemory());
+        services.AddHeadlessSqlServerTransactionLocks();
+        services.AddUnitOfWork();
+
+        await using var standaloneProvider = services.BuildServiceProvider();
+        var standaloneFactory = standaloneProvider.GetRequiredService<IUnitOfWorkFactory>();
+        var resource = _CreateResourceName();
+
+        await using var holderConnection = new SqlConnection(fixture.ConnectionString);
+        await using var holder = await fullFactory.BeginAsync(holderConnection, AbortToken);
+        await holder.TransactionLocks.AcquireSharedAsync(resource, cancellationToken: AbortToken);
+
+        await using var contenderConnection = new SqlConnection(fixture.ConnectionString);
+        await using var contender = await standaloneFactory.BeginAsync(contenderConnection, AbortToken);
+
+        // when / then — standalone host contends on the exact same key until the UseSqlServer host rolls back
+        (await contender.TransactionLocks.TryAcquireAsync(resource, cancellationToken: AbortToken)).Should().BeNull();
+
+        await holder.RollbackAsync();
+
+        (await contender.TransactionLocks.TryAcquireAsync(resource, cancellationToken: AbortToken))
+            .Should()
+            .Be(new TransactionLockHandle(resource));
+        await contender.CompleteAsync(AbortToken);
+    }
+
     private static (string First, string Second) _CreateOrderedPair()
     {
         var prefix = "uow-transaction-lock-set:" + Guid.NewGuid() + ":";
@@ -458,24 +917,21 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
 
-        for (var attempt = 0; attempt < 200; attempt++)
-        {
-            await using var command = connection.CreateCommand();
-            command.CommandText = """
-                SELECT COUNT(*) FROM sys.dm_tran_locks
-                WHERE resource_type = N'APPLICATION' AND request_status = N'WAIT' AND request_session_id = @sessionId
-                """;
-            command.Parameters.AddWithValue("sessionId", sessionId);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT COUNT(*) FROM sys.dm_tran_locks
+            WHERE resource_type = N'APPLICATION' AND request_status = N'WAIT' AND request_session_id = @sessionId
+            """;
+        command.Parameters.AddWithValue("sessionId", sessionId);
 
-            if (Convert.ToInt32(await command.ExecuteScalarAsync(AbortToken), CultureInfo.InvariantCulture) > 0)
-            {
-                return;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(25), AbortToken);
-        }
-
-        throw new TimeoutException("The contender never started waiting on an application lock.");
+        // 200 probes 25 ms apart was the old bound; the contender must start waiting on an application lock within it.
+        await Eventually.UntilAsync(
+            async cancellationToken =>
+                Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture),
+            waitingApplicationLocks => waitingApplicationLocks > 0,
+            TimeSpan.FromSeconds(5),
+            TimeSpan.FromMilliseconds(25)
+        );
     }
 
     private ServiceProvider _BuildProvider()

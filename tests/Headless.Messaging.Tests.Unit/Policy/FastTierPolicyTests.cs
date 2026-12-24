@@ -18,17 +18,20 @@ public sealed partial class FastTierPolicyTests : TestBase
     [Fact]
     public void should_keep_testcontainers_and_sockets_out_of_messaging_unit_projects()
     {
-        // given
-        var unitProjects = Directory.EnumerateDirectories(
-            Path.Combine(_FindRepositoryRoot(), "tests"),
-            "Headless.Messaging*.Tests.Unit"
-        );
-
         // when
-        var violations = unitProjects.SelectMany(_FindIsolationViolations).ToList();
+        var projectViolations = RepositoryFiles
+            .Scan("tests/Headless.Messaging*.Tests.Unit/*.csproj")
+            .SelectMany(file => _FindProjectViolations(file, _Read(file)));
+
+        // This file holds sample socket calls as test inputs; scanning it would count them.
+        var sourceViolations = RepositoryFiles
+            .Scan("tests/Headless.Messaging*.Tests.Unit/**/*.cs")
+            .Where(file => !file.EndsWith($"/{_SelfFileName}", StringComparison.Ordinal))
+            .SelectMany(file => _FindSourceViolations(file, _Read(file)));
 
         // then
-        violations
+        projectViolations
+            .Concat(sourceViolations)
             .Should()
             .BeEmpty("a unit project runs in the fast tier, which starts no container and opens no socket");
     }
@@ -69,17 +72,7 @@ public sealed partial class FastTierPolicyTests : TestBase
         _FindSourceViolations("SampleTests.cs", source).Should().BeEmpty();
     }
 
-    private static IEnumerable<string> _FindIsolationViolations(string projectDirectory)
-    {
-        var projectViolations = Directory
-            .EnumerateFiles(projectDirectory, "*.csproj")
-            .SelectMany(path => _FindProjectViolations(path, File.ReadAllText(path)));
-
-        var sourceViolations = _EnumerateSources(projectDirectory)
-            .SelectMany(path => _FindSourceViolations(path, File.ReadAllText(path)));
-
-        return projectViolations.Concat(sourceViolations);
-    }
+    private static string _Read(string file) => File.ReadAllText(RepositoryFiles.FullPath(file));
 
     private static IEnumerable<string> _FindProjectViolations(string path, string projectXml)
     {
@@ -97,34 +90,6 @@ public sealed partial class FastTierPolicyTests : TestBase
         return _SocketOrContainer
             .Matches(_LineComment.Replace(source, string.Empty))
             .Select(match => $"{path} uses {match.Value.Trim()}");
-    }
-
-    private static IEnumerable<string> _EnumerateSources(string directory)
-    {
-        // This file holds sample socket calls as test inputs; scanning it would count them.
-        return Directory
-            .EnumerateFiles(directory, "*.cs", SearchOption.AllDirectories)
-            .Where(path =>
-            {
-                var relative = Path.GetRelativePath(directory, path).Replace('\\', '/');
-
-                return !relative.StartsWith("bin/", StringComparison.Ordinal)
-                    && !relative.StartsWith("obj/", StringComparison.Ordinal)
-                    && !string.Equals(Path.GetFileName(path), _SelfFileName, StringComparison.Ordinal);
-            });
-    }
-
-    private static string _FindRepositoryRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "headless-framework.slnx")))
-        {
-            directory = directory.Parent;
-        }
-
-        return directory?.FullName
-            ?? throw new InvalidOperationException("Could not locate repository root from test output directory.");
     }
 
     // The look-behind keeps a URL scheme such as http:// from reading as the start of a comment.

@@ -9,6 +9,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Tests;
 
@@ -20,6 +21,50 @@ namespace Tests;
 /// </summary>
 public sealed class EfUnitOfWorkRunAsyncTests : TestBase
 {
+    [Fact]
+    public async Task should_return_a_validation_result_after_rolling_back_saved_changes_and_release_the_context()
+    {
+        await using var host = await EfUnitOfWorkHost.CreateAsync();
+        await using var session = host.CreateSession();
+        var rejected = new { Accepted = false, Reason = "Out of stock" };
+
+        var result = await session.Factory.RunAsync(
+            session.Db,
+            async (unit, ct) =>
+            {
+                await session.Db.Probes.AddAsync(new ProbeRow { Name = "tentative" }, ct);
+                await session.Db.SaveChangesAsync(ct);
+                await unit.RollbackAsync();
+
+                return rejected;
+            },
+            UnitOfWorkScopeOption.RejectAmbient,
+            System.Data.IsolationLevel.Serializable,
+            EntityFrameworkConflictRetry.Create(),
+            AbortToken
+        );
+
+        result.Should().BeSameAs(rejected);
+        session.Db.Database.CurrentTransaction.Should().BeNull();
+        session.Db.UnitOfWork().Should().BeNull();
+        (await host.CountProbeRowsAsync()).Should().Be(0);
+
+        // The database can reuse the rolled-back key. Discard this attempt's tracked copy before reusing the context.
+        session.Db.ChangeTracker.Clear();
+        await session.Factory.RunAsync(
+            session.Db,
+            async (_, ct) =>
+            {
+                await session.Db.Probes.AddAsync(new ProbeRow { Name = "accepted" }, ct);
+                await session.Db.SaveChangesAsync(ct);
+            },
+            UnitOfWorkScopeOption.RejectAmbient,
+            AbortToken
+        );
+
+        (await host.CountProbeRowsAsync()).Should().Be(1);
+    }
+
     [Fact]
     public async Task should_replay_the_block_when_a_transient_failure_occurs_before_commit()
     {
@@ -206,6 +251,63 @@ public sealed class EfUnitOfWorkRunAsyncTests : TestBase
 
         operationCalls.Should().Be(2);
         (await _ReadCounterAsync(host, id)).Should().Be(5, "the replayed save must not be skipped as already applied");
+    }
+
+    [Fact]
+    public async Task should_warn_naming_the_tracked_entities_when_a_pre_tracked_context_surfaces_a_transient_database_fault()
+    {
+        await using var host = await EfUnitOfWorkHost.CreateAsync(configureOptions: options =>
+            options.ReplaceService<IExecutionStrategyFactory, RetryExecutionStrategyFactory>()
+        );
+        var id = await _SeedProbeAsync(host, counter: 100);
+        await using var session = host.CreateSession();
+        var row = await session.Db.Probes.SingleAsync(x => x.Id == id, AbortToken);
+        var operationCalls = 0;
+
+        var act = () =>
+            session.Factory.RunAsync(
+                session.Db,
+                async (_, ct) =>
+                {
+                    operationCalls++;
+                    row.Counter -= 10;
+                    await session.Db.SaveChangesAsync(ct);
+
+                    throw new TransientDatabaseException();
+                },
+                cancellationToken: AbortToken
+            );
+
+        await act.Should().ThrowAsync<TransientDatabaseException>();
+        operationCalls.Should().Be(1);
+        session
+            .Logs.Should()
+            .ContainSingle(entry => entry.EventId.Id == 14)
+            .Which.Should()
+            .Match<LogEntry>(entry =>
+                entry.Level == LogLevel.Warning
+                && entry.Message.Contains("ProbeDbContext tracked 1 entity (ProbeRow)", StringComparison.Ordinal)
+            );
+    }
+
+    [Fact]
+    public async Task should_not_warn_when_a_pre_tracked_context_surfaces_a_fault_the_strategy_would_not_replay()
+    {
+        await using var host = await EfUnitOfWorkHost.CreateAsync(configureOptions: options =>
+            options.ReplaceService<IExecutionStrategyFactory, RetryExecutionStrategyFactory>()
+        );
+        await using var session = host.CreateSession();
+        session.Db.Probes.Add(new ProbeRow { Name = "tracked-before-the-block" });
+
+        var act = () =>
+            session.Factory.RunAsync(
+                session.Db,
+                (_, _) => throw new InvalidOperationException("A business rule refused the request."),
+                cancellationToken: AbortToken
+            );
+
+        await act.Should().ThrowAsync<InvalidOperationException>();
+        session.Logs.Should().NotContain(entry => entry.EventId.Id == 14);
     }
 
     [Fact]

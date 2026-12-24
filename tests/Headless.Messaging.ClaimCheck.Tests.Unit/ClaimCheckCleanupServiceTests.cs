@@ -1,0 +1,257 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using Headless.Coordination;
+using Headless.Messaging.ClaimCheck.Internal;
+using Headless.Testing.Tests;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+
+namespace Tests;
+
+/// <summary>
+/// The cleanup pass on a fake clock: which blobs it deletes, which it keeps, when it runs, and that one failed pass does
+/// not stop the next.
+/// </summary>
+public sealed class ClaimCheckCleanupServiceTests : TestBase
+{
+    private static readonly DateTimeOffset _Unknown = DateTimeOffset.MinValue;
+
+    private readonly ClaimCheckTestKit _kit = new();
+
+    public ClaimCheckCleanupServiceTests()
+    {
+        _kit.Options.Retention = TimeSpan.FromDays(7);
+    }
+
+    [Fact]
+    public async Task should_delete_only_the_body_older_than_the_retention_and_keep_one_of_unknown_age()
+    {
+        // given: bodies aged 6 days, 8 days, and one whose store reports no time at all
+        var now = _kit.Clock.GetUtcNow();
+        var young = _Seed("orders.created", now.AddDays(-6));
+        var old = _Seed("orders.created", now.AddDays(-8));
+        var unknown = _Seed("orders.created", _Unknown, _Unknown);
+
+        // when
+        using var sweeper = _Service();
+        var sweep = await sweeper.SweepAsync(AbortToken);
+
+        // then
+        sweep.Deleted.Should().Be(1);
+        _kit.Storage.Keys.Select(static key => key.Path).Should().BeEquivalentTo([young, unknown]);
+        _kit.Storage.Keys.Select(static key => key.Path).Should().NotContain(old);
+    }
+
+    [Fact]
+    public async Task should_age_a_body_by_its_last_write_when_the_store_reports_no_creation_time()
+    {
+        // given
+        var now = _kit.Clock.GetUtcNow();
+        _Seed("orders.created", _Unknown, now.AddDays(-8));
+
+        // when
+        using var sweeper = _Service();
+        var sweep = await sweeper.SweepAsync(AbortToken);
+
+        // then
+        sweep.Deleted.Should().Be(1);
+        _kit.Storage.Keys.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_keep_old_blobs_outside_the_claim_layout()
+    {
+        // given: other data in the same container, and a malformed key under the prefix, all long expired
+        var old = _kit.Clock.GetUtcNow().AddDays(-30);
+        _kit.Storage.Seed(ClaimCheckTestKit.Container, "invoices/2025/january.pdf", old, old);
+        _kit.Storage.Seed(ClaimCheckTestKit.Container, "headless-claim-check/orders.created/not-an-id", old, old);
+
+        // when
+        using var sweeper = _Service();
+        var sweep = await sweeper.SweepAsync(AbortToken);
+
+        // then
+        sweep.Deleted.Should().Be(0);
+        _kit.Storage.Keys.Should().HaveCount(2);
+    }
+
+    [Fact]
+    public async Task should_delete_expired_bodies_on_every_page_of_the_listing()
+    {
+        // given: more expired bodies than one listing page holds
+        var old = _kit.Clock.GetUtcNow().AddDays(-8);
+        for (var i = 0; i < 1_201; i++)
+        {
+            _Seed("orders.created", old);
+        }
+
+        // when
+        using var sweeper = _Service();
+        var sweep = await sweeper.SweepAsync(AbortToken);
+
+        // then
+        sweep.Deleted.Should().Be(1_201);
+        _kit.Storage.Keys.Should().BeEmpty();
+        _kit.Storage.ListCalls.Should().BeGreaterThan(1);
+    }
+
+    [Fact]
+    public async Task should_list_nothing_on_a_host_that_does_not_hold_the_duty()
+    {
+        // given
+        _Seed("orders.created", _kit.Clock.GetUtcNow().AddDays(-8));
+        var duty = Substitute.For<IClusterDuty>();
+        duty.ShouldRun().Returns(false);
+
+        // when
+        using var service = _Service();
+        await service.RunPassAsync(duty, AbortToken);
+
+        // then
+        _kit.Storage.ListCalls.Should().Be(0);
+        _kit.Storage.Keys.Should().ContainSingle();
+        duty.DidNotReceive().RecordProgress();
+    }
+
+    [Fact]
+    public async Task should_record_no_progress_on_a_failed_pass_and_delete_on_the_next()
+    {
+        // given: the first listing fails
+        _Seed("orders.created", _kit.Clock.GetUtcNow().AddDays(-8));
+        _kit.Storage.ListFault = static call => call == 1 ? new TimeoutException("The store timed out.") : null;
+        var duty = Substitute.For<IClusterDuty>();
+        duty.ShouldRun().Returns(true);
+        using var service = _Service();
+
+        // when
+        await service.RunPassAsync(duty, AbortToken);
+
+        // then
+        duty.DidNotReceive().RecordProgress();
+        _kit.Storage.Keys.Should().ContainSingle();
+
+        // when
+        await service.RunPassAsync(duty, AbortToken);
+
+        // then
+        duty.Received(1).RecordProgress();
+        _kit.Storage.Keys.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_count_the_deletes_the_store_refused_and_keep_those_bodies()
+    {
+        // given: two expired bodies, one of which the store refuses to delete
+        var old = _kit.Clock.GetUtcNow().AddDays(-8);
+        var refused = _Seed("orders.created", old);
+        _Seed("orders.created", old);
+        var failure = new IOException("Access denied.");
+        _kit.Storage.DeleteFault = path => string.Equals(path, refused, StringComparison.Ordinal) ? failure : null;
+
+        // when
+        using var sweeper = _Service();
+        var sweep = await sweeper.SweepAsync(AbortToken);
+
+        // then
+        sweep.Should().Be(new ClaimCheckSweep(Deleted: 1, Failed: 1, FirstFailure: failure));
+        _kit.Storage.Keys.Select(static key => key.Path).Should().ContainSingle().Which.Should().Be(refused);
+    }
+
+    [Fact]
+    public async Task should_record_no_progress_when_the_store_refused_every_delete()
+    {
+        // given
+        _Seed("orders.created", _kit.Clock.GetUtcNow().AddDays(-8));
+        _kit.Storage.DeleteFault = static _ => new IOException("Access denied.");
+        var duty = Substitute.For<IClusterDuty>();
+        duty.ShouldRun().Returns(true);
+        using var service = _Service();
+
+        // when
+        await service.RunPassAsync(duty, AbortToken);
+
+        // then
+        duty.DidNotReceive().RecordProgress();
+        _kit.Storage.Keys.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task should_record_progress_when_some_deletes_succeeded()
+    {
+        // given
+        var old = _kit.Clock.GetUtcNow().AddDays(-8);
+        var refused = _Seed("orders.created", old);
+        _Seed("orders.created", old);
+        _kit.Storage.DeleteFault = path =>
+            string.Equals(path, refused, StringComparison.Ordinal) ? new IOException("Access denied.") : null;
+        var duty = Substitute.For<IClusterDuty>();
+        duty.ShouldRun().Returns(true);
+        using var service = _Service();
+
+        // when
+        await service.RunPassAsync(duty, AbortToken);
+
+        // then
+        duty.Received(1).RecordProgress();
+        _kit.Storage.Keys.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task should_delete_once_an_interval_has_passed_and_not_at_start()
+    {
+        // given
+        _Seed("orders.created", _kit.Clock.GetUtcNow().AddDays(-8));
+        using var service = _Service();
+
+        // when: the host starts, and its loop waits on the interval timer
+        await service.StartAsync(AbortToken);
+        await _kit.Clock.WhenTimerCreated(_kit.Options.Cleanup.Interval).WaitAsync(AbortToken);
+
+        // then: nothing ran at start
+        _kit.Storage.ListCalls.Should().Be(0);
+
+        // when: one interval passes
+        var deletedOnce = _kit.Storage.WhenBulkDeletedAsync();
+        _kit.Clock.Advance(_kit.Options.Cleanup.Interval);
+        await deletedOnce.WaitAsync(AbortToken);
+
+        // then
+        await service.StopAsync(AbortToken);
+        _kit.Storage.Keys.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_never_list_when_cleanup_is_disabled()
+    {
+        // given
+        _Seed("orders.created", _kit.Clock.GetUtcNow().AddDays(-8));
+        _kit.Options.Cleanup.Enabled = false;
+        using var service = _Service();
+
+        // when: several intervals pass
+        await service.StartAsync(AbortToken);
+        await service.ExecuteTask!;
+        _kit.Clock.Advance(_kit.Options.Cleanup.Interval * 5);
+        await service.StopAsync(AbortToken);
+
+        // then
+        _kit.Storage.ListCalls.Should().Be(0);
+        _kit.Storage.Keys.Should().ContainSingle();
+    }
+
+    private ClaimCheckCleanupService _Service() =>
+        new(
+            _kit.ClaimCheck(),
+            Options.Create(_kit.Options),
+            _kit.Clock,
+            NullLogger<ClaimCheckCleanupService>.Instance,
+            new LocalClusterDutyElection()
+        );
+
+    private string _Seed(string messageName, DateTimeOffset created, DateTimeOffset? modified = null)
+    {
+        var path = ClaimCheckBlobPath.NewPath(messageName, Guid.CreateVersion7(_kit.Clock.GetUtcNow()));
+        _kit.Storage.Seed(ClaimCheckTestKit.Container, path, created, modified ?? created);
+        return path;
+    }
+}

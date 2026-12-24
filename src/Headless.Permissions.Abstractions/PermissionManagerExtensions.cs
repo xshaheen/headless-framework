@@ -9,7 +9,8 @@ namespace Headless.Permissions;
 /// User/Role grant operations. The <c>Set</c>/<c>Grant</c>/<c>Revoke</c> helpers delegate to
 /// <see cref="IPermissionManager.SetAsync(string, string, string, bool, CancellationToken)"/> and therefore
 /// surface its <see cref="Headless.ConflictException"/> for undefined or disabled permissions and
-/// unknown providers.
+/// unknown providers. The <c>Unset</c> helpers accept a permission name that is no longer defined, so an
+/// application can remove the grant of a permission it retired.
 /// </summary>
 public static class PermissionManagerExtensions
 {
@@ -69,6 +70,24 @@ public static class PermissionManagerExtensions
         );
     }
 
+    /// <summary>Grants or prohibits several permissions for a specific user as one all-or-nothing batch.</summary>
+    public static Task SetToUserAsync(
+        this IPermissionManager permissionManager,
+        IReadOnlyCollection<string> permissionNames,
+        string userId,
+        bool isGranted,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return permissionManager.SetAsync(
+            permissionNames,
+            PermissionGrantProviderNames.User,
+            userId,
+            isGranted,
+            cancellationToken
+        );
+    }
+
     /// <summary>Grants a permission to a specific user.</summary>
     public static Task GrantToUserAsync(
         this IPermissionManager permissionManager,
@@ -79,6 +98,23 @@ public static class PermissionManagerExtensions
     {
         return permissionManager.SetAsync(
             permissionName,
+            PermissionGrantProviderNames.User,
+            userId,
+            isGranted: true,
+            cancellationToken
+        );
+    }
+
+    /// <summary>Grants several permissions to a specific user as one all-or-nothing batch.</summary>
+    public static Task GrantToUserAsync(
+        this IPermissionManager permissionManager,
+        IReadOnlyCollection<string> permissionNames,
+        string userId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return permissionManager.SetAsync(
+            permissionNames,
             PermissionGrantProviderNames.User,
             userId,
             isGranted: true,
@@ -106,6 +142,26 @@ public static class PermissionManagerExtensions
         );
     }
 
+    /// <summary>
+    /// Explicitly prohibits several permissions for a specific user as one all-or-nothing batch. This writes denials
+    /// that override grants from other providers during resolution.
+    /// </summary>
+    public static Task RevokeFromUserAsync(
+        this IPermissionManager permissionManager,
+        IReadOnlyCollection<string> permissionNames,
+        string userId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return permissionManager.SetAsync(
+            permissionNames,
+            PermissionGrantProviderNames.User,
+            userId,
+            isGranted: false,
+            cancellationToken
+        );
+    }
+
     /// <summary>Grants or prohibits a permission for a specific role (sets the <see cref="PermissionGrantProviderNames.Role"/> grant).</summary>
     public static Task SetToRoleAsync(
         this IPermissionManager permissionManager,
@@ -117,6 +173,24 @@ public static class PermissionManagerExtensions
     {
         return permissionManager.SetAsync(
             permissionName,
+            PermissionGrantProviderNames.Role,
+            roleName,
+            isGranted,
+            cancellationToken
+        );
+    }
+
+    /// <summary>Grants or prohibits several permissions for a specific role as one all-or-nothing batch.</summary>
+    public static Task SetToRoleAsync(
+        this IPermissionManager permissionManager,
+        IReadOnlyCollection<string> permissionNames,
+        string roleName,
+        bool isGranted,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return permissionManager.SetAsync(
+            permissionNames,
             PermissionGrantProviderNames.Role,
             roleName,
             isGranted,
@@ -141,6 +215,23 @@ public static class PermissionManagerExtensions
         );
     }
 
+    /// <summary>Grants several permissions to a specific role as one all-or-nothing batch.</summary>
+    public static Task GrantToRoleAsync(
+        this IPermissionManager permissionManager,
+        IReadOnlyCollection<string> permissionNames,
+        string roleName,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return permissionManager.SetAsync(
+            permissionNames,
+            PermissionGrantProviderNames.Role,
+            roleName,
+            isGranted: true,
+            cancellationToken
+        );
+    }
+
     /// <summary>
     /// Explicitly prohibits a permission for a specific role. This writes a denial that overrides grants from
     /// other providers during resolution.
@@ -157,6 +248,102 @@ public static class PermissionManagerExtensions
             PermissionGrantProviderNames.Role,
             roleName,
             isGranted: false,
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// Explicitly prohibits several permissions for a specific role as one all-or-nothing batch. This writes denials
+    /// that override grants from other providers during resolution.
+    /// </summary>
+    public static Task RevokeFromRoleAsync(
+        this IPermissionManager permissionManager,
+        IReadOnlyCollection<string> permissionNames,
+        string roleName,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return permissionManager.SetAsync(
+            permissionNames,
+            PermissionGrantProviderNames.Role,
+            roleName,
+            isGranted: false,
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// Removes a user's own grant or prohibition of a permission, so the user inherits it again from its other
+    /// providers. Other permissions of the user stay as they are.
+    /// </summary>
+    public static Task UnsetForUserAsync(
+        this IPermissionManager permissionManager,
+        string permissionName,
+        string userId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return permissionManager.UnsetAsync(
+            permissionName,
+            PermissionGrantProviderNames.User,
+            userId,
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// Removes a user's own grants or prohibitions for <paramref name="permissionNames"/>, returning only those
+    /// permissions to their undefined (inherited) state while leaving other permissions of the user intact.
+    /// </summary>
+    public static Task UnsetForUserAsync(
+        this IPermissionManager permissionManager,
+        IReadOnlyCollection<string> permissionNames,
+        string userId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return permissionManager.UnsetAsync(
+            permissionNames,
+            PermissionGrantProviderNames.User,
+            userId,
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// Removes a role's own grant or prohibition of a permission, returning it to undefined for that role. Other
+    /// permissions of the role stay as they are.
+    /// </summary>
+    public static Task UnsetForRoleAsync(
+        this IPermissionManager permissionManager,
+        string permissionName,
+        string roleName,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return permissionManager.UnsetAsync(
+            permissionName,
+            PermissionGrantProviderNames.Role,
+            roleName,
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// Removes a role's own grants or prohibitions for <paramref name="permissionNames"/>, returning only those
+    /// permissions to undefined for that role while leaving other permissions of the role intact.
+    /// </summary>
+    public static Task UnsetForRoleAsync(
+        this IPermissionManager permissionManager,
+        IReadOnlyCollection<string> permissionNames,
+        string roleName,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return permissionManager.UnsetAsync(
+            permissionNames,
+            PermissionGrantProviderNames.Role,
+            roleName,
             cancellationToken
         );
     }

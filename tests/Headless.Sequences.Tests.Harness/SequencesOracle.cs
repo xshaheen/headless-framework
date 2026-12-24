@@ -281,6 +281,7 @@ public abstract class SequencesOracleTests : Headless.Testing.Tests.TestBase
 {
     protected abstract ISequencesFixture Fixture { get; }
 
+    [Fact]
     public virtual void should_generate_the_same_history_for_one_seed()
     {
         var first = SequencesOracleGenerator.Generate(42, "run");
@@ -290,6 +291,7 @@ public abstract class SequencesOracleTests : Headless.Testing.Tests.TestBase
         second.Steps.Select(static s => s.ToString()).Should().Equal(first.Steps.Select(static s => s.ToString()));
     }
 
+    [Fact]
     public virtual async Task should_match_the_model_at_every_step_of_generated_histories()
     {
         await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);

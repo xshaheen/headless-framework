@@ -2,7 +2,7 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { restoreRealTimers } from '@headless/dashboard-sdk/testing/timers'
 import { DashboardApiError } from '@headless/dashboard-sdk/data'
-import { node, nodeChange, now, open, summary, user, type FakeServer } from './fake-server.ts'
+import { duty, node, nodeChange, now, open, summary, user, type FakeServer } from './fake-server.ts'
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -84,6 +84,209 @@ const fake: FakeServer = {
 function reads(view: ReturnType<typeof open>, path: string) {
   return view.requests.filter((request) => request.path === path).length
 }
+
+describe('cluster duties', () => {
+  // The clock advances while a test runs, so these times sit mid-minute, where a slow run reads the same text.
+  const holding = duty('jobs.stall-reclaim', [
+    { id: 'orders-api-0@14', isHolder: true, lastProgressAt: '2026-11-27T09:57:30Z' },
+    { id: 'orders-api-1@2', lastProgressAt: '2026-11-25T10:00:00Z' },
+  ])
+  const takenOver = duty('messaging.collector', [
+    { id: 'orders-api-0@14', lastProgressAt: '2026-11-27T09:55:30Z' },
+    { id: 'orders-api-1@2', isHolder: true, lastProgressAt: '2026-11-27T09:50:00Z' },
+  ])
+
+  async function dutiesTable() {
+    return within(await screen.findByRole('grid', { name: 'Duties' }))
+  }
+
+  it('names each duty’s holder and the node that last made progress, and marks one that is not the holder', async () => {
+    open({ ...fake, duties: [holding, takenOver] })
+
+    const table = await dutiesTable()
+    const steady = table.getByRole('row', { name: /jobs\.stall-reclaim/ })
+    expect(within(steady).getAllByRole('link', { name: 'orders-api-0@14' })).toHaveLength(2)
+    expect(steady.textContent).toContain('2 min. ago')
+    expect(steady.textContent).toContain('On the holder')
+
+    const covered = table.getByRole('row', { name: /messaging\.collector/ })
+    expect(
+      within(covered)
+        .getAllByRole('link')
+        .map((link) => link.textContent),
+    ).toEqual(['orders-api-1@2', 'orders-api-0@14'])
+    expect(covered.textContent).toContain('Not the holder')
+    expect(covered.textContent).toContain('4 min. ago')
+  })
+
+  it('says no alive node holds a duty only dead nodes declare', async () => {
+    open({
+      ...fake,
+      duties: [
+        duty('jobs.reservations', [{ id: 'orders-worker-2@3', state: 'Dead', lastProgressAt: '2026-11-27T09:57:00Z' }]),
+      ],
+    })
+
+    const row = (await dutiesTable()).getByRole('row', { name: /jobs\.reservations/ })
+    expect(row.textContent).toContain('No alive node')
+    expect(row.textContent).not.toContain('Not the holder')
+  })
+
+  it('opens the node a duty names and keeps the list’s filter', async () => {
+    const actor = user()
+    const view = open({ ...fake, duties: [takenOver] }, { path: '?state=Suspected' })
+
+    const row = (await dutiesTable()).getByRole('row', { name: /messaging\.collector/ })
+    await actor.click(within(row).getByRole('link', { name: 'orders-api-0@14' }))
+
+    expect(await screen.findByRole('region', { name: 'Node orders-api-0@14' })).toBeTruthy()
+    expect(reads(view, 'cluster/nodes')).toBeGreaterThan(0)
+    expect(view.requests.filter((request) => request.path === 'cluster/nodes').at(-1)?.query?.state).toBe('Suspected')
+  })
+
+  it('opens a duty’s holder on Enter, and its last node when no alive one holds it', async () => {
+    const actor = user()
+    const orphaned = duty('jobs.reservations', [
+      { id: 'orders-worker-2@3', state: 'Dead', lastProgressAt: '2026-11-27T09:57:00Z' },
+    ])
+    open({ ...fake, duties: [orphaned, takenOver] })
+
+    const table = await dutiesTable()
+    act(() => table.getByRole('row', { name: /messaging\.collector/ }).focus())
+    await actor.keyboard('{Enter}')
+    expect(await screen.findByRole('region', { name: 'Node orders-api-1@2' })).toBeTruthy()
+
+    act(() => table.getByRole('row', { name: /jobs\.reservations/ }).focus())
+    await actor.keyboard('{Enter}')
+    expect(await screen.findByRole('region', { name: 'Node orders-worker-2@3' })).toBeTruthy()
+  })
+
+  it('leaves J and K to the node list', async () => {
+    const actor = user()
+    open({ ...fake, duties: [holding, takenOver] })
+    await dutiesTable()
+
+    await actor.keyboard('j')
+
+    const nodes = within(screen.getByRole('grid', { name: 'Nodes' }))
+    expect(document.activeElement).toBe(nodes.getAllByRole('row')[1])
+  })
+
+  it('lists the open node’s own duties, each as holder or standby with its own progress', async () => {
+    const actor = user()
+    open({ ...fake, duties: [holding, takenOver] }, { path: '?open=orders-api-1%402' })
+
+    const panel = within(await screen.findByRole('region', { name: 'Node orders-api-1@2' }))
+    await actor.click(await panel.findByRole('tab', { name: 'Duties' }))
+    const own = within(panel.getByRole('region', { name: 'Declared duties' }))
+    expect(own.getAllByRole('term').map((term) => term.textContent)).toEqual([
+      'jobs.stall-reclaim',
+      'messaging.collector',
+    ])
+    const [standby, holder] = own.getAllByRole('definition')
+    expect(standby!.textContent).toContain('Standby')
+    expect(standby!.textContent).toContain('2 days ago')
+    expect(holder!.textContent).toContain('Holder')
+    expect(holder!.textContent).toContain('10 min. ago')
+    expect(panel.getByText(/one that never ran shows a starting age, not a run/)).toBeTruthy()
+  })
+
+  it('shows a dead node’s state instead of calling it a standby', async () => {
+    const actor = user()
+    open(
+      {
+        ...fake,
+        duties: [
+          duty('jobs.stall-reclaim', [
+            { id: 'orders-api-0@14', isHolder: true, lastProgressAt: '2026-11-27T09:59:48Z' },
+            { id: 'orders-worker-2@3', state: 'Dead', lastProgressAt: '2026-11-27T09:57:00Z' },
+          ]),
+        ],
+      },
+      { path: '?open=orders-worker-2%403' },
+    )
+
+    const panel = within(await screen.findByRole('region', { name: 'Node orders-worker-2@3' }))
+    await actor.click(await panel.findByRole('tab', { name: 'Duties' }))
+    const value = panel.getByRole('definition')
+    expect(value.textContent).toContain('Dead')
+    expect(value.textContent).not.toContain('Standby')
+  })
+
+  it('leaves the Duties tab out for a node that declares none, and says so when no node does', async () => {
+    open(fake, { path: '?open=orders-worker-0%407' })
+
+    const panel = within(await screen.findByRole('region', { name: 'Node orders-worker-0@7' }))
+    expect(await screen.findByText('No duties')).toBeTruthy()
+    expect(panel.queryByRole('tab', { name: 'Duties' })).toBeNull()
+  })
+
+  it('adds no Duties tab for a node that declares none when a refresh fails', async () => {
+    let isFailing = false
+    const view = open(
+      {
+        ...fake,
+        duties: [holding],
+        extra: (request) => {
+          if (isFailing && request.path === 'cluster/duties') {
+            throw new Error('The membership store did not answer.')
+          }
+
+          return undefined
+        },
+      },
+      { path: '?open=orders-worker-0%407' },
+    )
+    const panel = within(await screen.findByRole('region', { name: 'Node orders-worker-0@7' }))
+    await dutiesTable()
+
+    isFailing = true
+    act(() => view.stream.push('change', nodeChange('orders-api-1@2')))
+
+    const section = within(screen.getByRole('region', { name: 'Duties' }))
+    expect((await section.findByRole('alert')).textContent).toContain('The membership store did not answer.')
+    expect(panel.queryByRole('tab', { name: 'Duties' })).toBeNull()
+  })
+
+  it('reads the duties again every heartbeat and on a node change, and not while the stream is paused', async () => {
+    const view = open({ ...fake, duties: [holding] })
+    await dutiesTable()
+    const first = reads(view, 'cluster/duties')
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000)
+    })
+    await waitFor(() => expect(reads(view, 'cluster/duties')).toBe(first + 1))
+
+    act(() => view.stream.push('change', nodeChange('orders-api-1@2')))
+    await waitFor(() => expect(reads(view, 'cluster/duties')).toBe(first + 2))
+
+    view.stream.setPaused(true)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000)
+    })
+    expect(reads(view, 'cluster/duties')).toBe(first + 2)
+  })
+
+  it('shows a failed duties read as an error with Retry beside the nodes, not as no duties', async () => {
+    open({
+      ...fake,
+      extra: (request) => {
+        if (request.path === 'cluster/duties') {
+          throw new Error('The membership store did not answer.')
+        }
+
+        return undefined
+      },
+    })
+
+    const section = within(await screen.findByRole('region', { name: 'Duties' }))
+    expect((await section.findByRole('alert')).textContent).toContain('The membership store did not answer.')
+    expect(section.getByRole('button', { name: /Retry/ })).toBeTruthy()
+    expect(section.queryByText('No duties')).toBeNull()
+    expect(await screen.findByRole('row', { name: /orders-worker-0@7/ })).toBeTruthy()
+  })
+})
 
 describe('cluster nodes', () => {
   it('lists every incarnation with its role, state word, and last heartbeat, and no column the server does not serve', async () => {
@@ -168,7 +371,9 @@ describe('cluster nodes', () => {
     open({ ...fake, goneNodes: ['orders-worker-2@3'] }, { path: '?open=orders-worker-2%403' })
 
     const panel = await screen.findByRole('region', { name: 'Node orders-worker-2@3' })
-    await waitFor(() => expect(panel.textContent).toContain('This node is no longer in the membership store.'))
+    await waitFor(() =>
+      expect(within(panel).getByRole('alert').textContent).toContain('This node is no longer in the membership store.'),
+    )
   })
 
   it('reads the nodes and the open panel again on a node change', async () => {
@@ -202,6 +407,34 @@ describe('cluster nodes', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5_000)
     })
+
+    await waitFor(() => expect(reads(view, 'cluster/nodes')).toBe(before + 1))
+  })
+
+  it('pauses heartbeat polling while the stream is paused and resumes when unpaused', async () => {
+    const view = open(fake)
+    await screen.findByRole('grid', { name: 'Nodes' })
+    view.stream.setPaused(true)
+    const pausedReads = reads(view, 'cluster/nodes')
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000)
+    })
+    expect(reads(view, 'cluster/nodes')).toBe(pausedReads)
+
+    view.stream.setPaused(false)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000)
+    })
+    await waitFor(() => expect(reads(view, 'cluster/nodes')).toBeGreaterThan(pausedReads))
+  })
+
+  it('refetches nodes when cluster.node is added on a subscribed stream event', async () => {
+    const view = open(fake)
+    await screen.findByRole('grid', { name: 'Nodes' })
+    const before = reads(view, 'cluster/nodes')
+
+    act(() => view.stream.push('subscribed', { topics: ['cluster.node'], added: ['cluster.node'] }))
 
     await waitFor(() => expect(reads(view, 'cluster/nodes')).toBe(before + 1))
   })
@@ -401,6 +634,7 @@ describe('cluster nodes', () => {
     expect(document.body.textContent).toContain('AddHeadlessCoordination')
     expect(screen.queryByRole('grid')).toBeNull()
     expect(reads(view, 'cluster/nodes')).toBe(0)
+    expect(reads(view, 'cluster/duties')).toBe(0)
   })
 
   it('shows a failed first read as an error with Retry, not as an empty list', async () => {

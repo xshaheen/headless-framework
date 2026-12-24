@@ -115,8 +115,7 @@ public static class SetupApiTenancy
     {
         Argument.IsNotNull(application);
 
-        var manifest =
-            application.ApplicationServices.GetService<TenantPostureManifest>()
+        var manifest = application.ApplicationServices.GetService<TenantPostureManifest>()
             ?? throw new InvalidOperationException(
                 "UseHeadlessTenancy() requires AddHeadlessTenancy(...). Configure HTTP tenancy with "
                     + "builder.AddHeadlessTenancy(tenancy => tenancy.Http(http => http.ResolveFromClaims()))."
@@ -173,8 +172,7 @@ public static class SetupApiTenancy
     {
         Argument.IsNotNull(application);
 
-        var manifest =
-            application.ApplicationServices.GetService<TenantPostureManifest>()
+        var manifest = application.ApplicationServices.GetService<TenantPostureManifest>()
             ?? throw new InvalidOperationException(
                 "UseHeadlessTenantCatalogResolution() requires AddHeadlessTenancy(...). Configure catalog "
                     + "resolution with builder.AddHeadlessTenancy(tenancy => tenancy"
@@ -427,6 +425,23 @@ public sealed class HeadlessTenantCatalogResolutionBuilder
         return this;
     }
 
+    /// <summary>
+    /// Registers the built-in host tenant identifier source, binding its options from the
+    /// <see cref="HostTenantIdentifierSourceOptions.SectionPath"/> (<c>Headless:Api:MultiTenancy:Host</c>)
+    /// configuration section.
+    /// </summary>
+    /// <returns>The same builder, to allow chaining.</returns>
+    public HeadlessTenantCatalogResolutionBuilder AddHostSource()
+    {
+        _AddSourceCore<
+            HostTenantIdentifierSourceOptions,
+            HostTenantIdentifierSourceOptionsValidator,
+            HostTenantIdentifierSource
+        >(static options => options.BindSection(HostTenantIdentifierSourceOptions.SectionPath));
+
+        return this;
+    }
+
     /// <summary>Registers the built-in host tenant identifier source with one host template.</summary>
     /// <param name="template">
     /// The host template to append to <see cref="HostTenantIdentifierSourceOptions.Templates"/> — for
@@ -490,7 +505,7 @@ public sealed class HeadlessTenantCatalogResolutionBuilder
             HostTenantIdentifierSourceOptions,
             HostTenantIdentifierSourceOptionsValidator,
             HostTenantIdentifierSource
-        >(options => options.Bind(configuration));
+        >(options => options.BindSection(configuration));
 
         return this;
     }
@@ -504,10 +519,14 @@ public sealed class HeadlessTenantCatalogResolutionBuilder
         >(options => options.Configure(configure));
     }
 
-    /// <summary>Registers the built-in route tenant identifier source with the default route value name.</summary>
+    /// <summary>
+    /// Registers the built-in route tenant identifier source, binding its options from the
+    /// <see cref="RouteTenantIdentifierSourceOptions.SectionPath"/> (<c>Headless:Api:MultiTenancy:Route</c>)
+    /// configuration section when <see cref="IConfiguration"/> is registered, or using the default route value name.
+    /// </summary>
     /// <returns>The same builder, to allow chaining.</returns>
     /// <remarks>
-    /// Reads the <c>tenant</c> route value (see
+    /// Reads the <c>tenant</c> route value by default (see
     /// <see cref="RouteTenantIdentifierSourceOptions.DefaultRouteValueName"/>). Repeat registrations of
     /// the source type deduplicate while options contributions accumulate. Requires
     /// <see cref="SetupApiTenancy.UseHeadlessTenantCatalogResolution"/> to run after
@@ -517,7 +536,9 @@ public sealed class HeadlessTenantCatalogResolutionBuilder
     /// </remarks>
     public HeadlessTenantCatalogResolutionBuilder AddRouteSource()
     {
-        _AddRouteSourceCore();
+        _AddRouteSourceCore(static options =>
+            options.BindOptionalSection(RouteTenantIdentifierSourceOptions.SectionPath)
+        );
 
         return this;
     }
@@ -578,7 +599,7 @@ public sealed class HeadlessTenantCatalogResolutionBuilder
     {
         Argument.IsNotNull(configuration);
 
-        _AddRouteSourceCore(options => options.Bind(configuration));
+        _AddRouteSourceCore(options => options.BindSection(configuration));
 
         return this;
     }
@@ -642,10 +663,14 @@ public sealed class HeadlessTenantCatalogResolutionBuilder
         }
     }
 
-    /// <summary>Registers the built-in header tenant identifier source with the default header name.</summary>
+    /// <summary>
+    /// Registers the built-in header tenant identifier source, binding its options from the
+    /// <see cref="HeaderTenantIdentifierSourceOptions.SectionPath"/> (<c>Headless:Api:MultiTenancy:Header</c>)
+    /// configuration section when <see cref="IConfiguration"/> is registered, or using the default header name.
+    /// </summary>
     /// <returns>The same builder, to allow chaining.</returns>
     /// <remarks>
-    /// Reads the <c>X-Tenant</c> header (see
+    /// Reads the <c>X-Tenant</c> header by default (see
     /// <see cref="HeaderTenantIdentifierSourceOptions.DefaultHeaderName"/>). Repeat registrations of
     /// the source type deduplicate while options contributions accumulate. A header can only
     /// select an existing enabled tenant through the catalog and mapping-integrity enforcement still applies to authenticated
@@ -654,7 +679,27 @@ public sealed class HeadlessTenantCatalogResolutionBuilder
     /// </remarks>
     public HeadlessTenantCatalogResolutionBuilder AddHeaderSource()
     {
-        _AddHeaderSourceCore();
+        _AddHeaderSourceCore(static options =>
+            options
+                .Configure<IServiceProvider>(
+                    static (o, serviceProvider) =>
+                    {
+                        var configuration = serviceProvider.GetService<IConfiguration>();
+                        if (
+                            o.HasUntouchedDefaultHeaderNames
+                            && configuration is not null
+                            && configuration
+                                .GetSection(HeaderTenantIdentifierSourceOptions.SectionPath)
+                                .GetSection(nameof(HeaderTenantIdentifierSourceOptions.HeaderNames))
+                                .Exists()
+                        )
+                        {
+                            o.HeaderNames = [];
+                        }
+                    }
+                )
+                .BindOptionalSection(HeaderTenantIdentifierSourceOptions.SectionPath)
+        );
 
         return this;
     }
@@ -734,7 +779,7 @@ public sealed class HeadlessTenantCatalogResolutionBuilder
                         o.HeaderNames = [];
                     }
                 })
-                .Bind(configuration)
+                .BindSection(configuration)
         );
 
         return this;

@@ -61,4 +61,56 @@ public static class JobFailureFingerprints
     /// budget on interrupted attempts.
     /// </summary>
     public const string RetryBudgetExhaustedByRecovery = VersionPrefix + "retry-budget-exhausted-by-recovery";
+
+    /// <summary>
+    /// The executor failed a fan-out's join without running it, because its policy is <c>AllSucceeded</c> and at least
+    /// one branch did not succeed.
+    /// </summary>
+    public const string JoinBranchesNotSucceeded = VersionPrefix + "join-branches-not-succeeded";
+
+    /// <summary>
+    /// The handler intentionally ended the run without retries via <see cref="JobContext.Fail(string)"/>.
+    /// </summary>
+    public const string IntentionalFailure = VersionPrefix + "intentional-failure";
+
+    /// <summary>
+    /// The handler attempted an invalid <see cref="JobContext.SetResult{T}"/> call (wrong key, unbound step, duplicate
+    /// assignment, oversized payload, or outside a forward workflow step).
+    /// </summary>
+    public const string InvalidStepOutput = VersionPrefix + "invalid-step-output";
+
+    /// <summary>
+    /// The handler attempted an invalid <see cref="JobContext.Decide(JobDecisionPath)"/> call (unknown path,
+    /// conflicting choices, non-decider step, or outside a forward workflow step) or a decider step succeeded without
+    /// choosing a declared path.
+    /// </summary>
+    public const string InvalidDecision = VersionPrefix + "invalid-decision";
+
+    /// <summary>
+    /// A durable workflow wait reached its due time on the store clock without receiving a matching signal.
+    /// </summary>
+    public const string WaitTimedOut = VersionPrefix + "wait-timed-out";
+
+    /// <summary>
+    /// A compensation undo attempt exceeded its bounded <c>AttemptTimeout</c> on the store clock and spent its retry
+    /// budget on reclaim.
+    /// </summary>
+    public const string CompensationAttemptTimedOut = VersionPrefix + "compensation-attempt-timed-out";
+
+    /// <summary>
+    /// A runnable workflow member (forward step or undo job) went unclaimed past the configured workflow dispatch
+    /// grace, indicating no compatible host claimed it in time.
+    /// </summary>
+    public const string DispatchGraceExpired = VersionPrefix + "dispatch-grace-expired";
+
+    /// <summary>
+    /// Pending armed compensation descriptors existed, but reverse-graph traversal could not schedule any next round.
+    /// </summary>
+    public const string CompensationInvariantViolation = VersionPrefix + "compensation-invariant-violation";
+
+    /// <summary>
+    /// A job attempt exceeded its configured per-job execution timeout and was terminated with
+    /// <see cref="JobTimeoutException"/>.
+    /// </summary>
+    public const string ExecutionTimedOut = VersionPrefix + "execution-timed-out";
 }

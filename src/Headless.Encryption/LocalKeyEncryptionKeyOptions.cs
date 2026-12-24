@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Encryption;
 
@@ -14,8 +15,12 @@ namespace Headless.Encryption;
 /// so keep them out of source control and out of the database.
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class LocalKeyEncryptionKeyOptions
 {
+    /// <summary>The canonical configuration section path for local key-encryption key options (<c>Headless:Encryption:LocalKey</c>).</summary>
+    public const string SectionPath = "Headless:Encryption:LocalKey";
+
     /// <summary>Gets the keys by id: each value is a 32-byte key in base64. Generate one with <c>openssl rand -base64 32</c>.</summary>
     public IDictionary<string, string> Keys { get; } = new Dictionary<string, string>(StringComparer.Ordinal);
 

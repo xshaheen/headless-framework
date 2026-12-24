@@ -2,6 +2,7 @@
 
 using System.Net;
 using Headless.Checks;
+using Headless.Context;
 using Headless.Hosting;
 using Headless.Messaging.Redis;
 using Headless.Messaging.Transport;
@@ -26,17 +27,36 @@ namespace Headless.Messaging;
 /// </remarks>
 public static class SetupMessagingRedis
 {
+    /// <summary>
+    /// The <see cref="IResourceProvisioner.Kind" /> of the Redis Streams topology (the streams and their consumer
+    /// groups), which <c>resources provision -k</c> selects and a provisioner that needs the topology selects in its
+    /// <c>DependsOn</c>.
+    /// </summary>
+    public const string TopologyResourceKind = "RedisStreams";
+
     extension(MessagingSetupBuilder setup)
     {
         /// <summary>
-        /// Registers Redis Streams as the Bus and Queue transport on the <see cref="IConnectionMultiplexer"/> registered
-        /// in the service collection, or on localhost at the default Redis port when none is registered, with all other
-        /// options at their defaults.
+        /// Registers Redis Streams as the Bus and Queue transport, binding <see cref="RedisMessagingOptions"/> from
+        /// the <see cref="RedisMessagingOptions.SectionPath"/> (<c>Headless:Messaging:Redis</c>) configuration section
+        /// when <see cref="IConfiguration"/> is registered, and sharing the <see cref="IConnectionMultiplexer"/>
+        /// registered in the service collection (or falling back to localhost at the default Redis port).
         /// </summary>
         /// <returns>The same <paramref name="setup"/> builder for chaining.</returns>
         public MessagingSetupBuilder UseRedis()
         {
-            return setup.UseRedis(_ => { });
+            return _RegisterRedis(setup, static services =>
+                services
+                    .AddOptions<RedisMessagingOptions, RedisMessagingOptionsValidator>()
+                    .Configure<IServiceProvider>(
+                        static (options, serviceProvider) =>
+                            serviceProvider
+                                .GetService<IConfiguration>()
+                                ?.GetSection(RedisMessagingOptions.SectionPath)
+                                .Bind(options)
+                    )
+                    .TrackConfigurationSection(RedisMessagingOptions.SectionPath)
+            );
         }
 
         /// <summary>
@@ -64,9 +84,8 @@ public static class SetupMessagingRedis
         {
             Argument.IsNotNull(config);
 
-            return _RegisterRedis(
-                setup,
-                services => services.Configure<RedisMessagingOptions, RedisMessagingOptionsValidator>(config)
+            return _RegisterRedis(setup, services =>
+                services.Configure<RedisMessagingOptions, RedisMessagingOptionsValidator>(config)
             );
         }
 
@@ -80,9 +99,8 @@ public static class SetupMessagingRedis
         {
             Argument.IsNotNull(configure);
 
-            return _RegisterRedis(
-                setup,
-                services => services.Configure<RedisMessagingOptions, RedisMessagingOptionsValidator>(configure)
+            return _RegisterRedis(setup, services =>
+                services.Configure<RedisMessagingOptions, RedisMessagingOptionsValidator>(configure)
             );
         }
 
@@ -100,9 +118,8 @@ public static class SetupMessagingRedis
         {
             Argument.IsNotNull(configure);
 
-            return _RegisterRedis(
-                setup,
-                services => services.Configure<RedisMessagingOptions, RedisMessagingOptionsValidator>(configure)
+            return _RegisterRedis(setup, services =>
+                services.Configure<RedisMessagingOptions, RedisMessagingOptionsValidator>(configure)
             );
         }
     }
@@ -135,12 +152,21 @@ public static class SetupMessagingRedis
                 )
             );
             services.AddSingleton<IRedisStreamManager, RedisStreamManager>();
+            // Consumer names carry the host name, so processes on one machine read a group apart once each sets its
+            // own HostIdentityOptions.HostName. TryAdd inside, so the host's own call keeps its options.
+            services.AddHeadlessHostIdentity();
             services.AddSingleton<IConsumerClientFactory, RedisConsumerClientFactory>();
             services.AddSingleton<RedisBusTransport>();
             services.AddSingleton<IBusTransport>(sp => sp.GetRequiredService<RedisBusTransport>());
             services.AddSingleton<IQueueTransport, RedisTransport>();
             services.AddSingleton<IReplyTransport, RedisReplyTransport>();
             services.AddSingleton<IRedisConnectionPool, RedisConnectionPool>();
+
+            // The consumer groups are the deployment's: resources provision creates them, and the transport only reads
+            // them.
+            services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<ITransportTopologyProvisioner, RedisTopologyProvisioner>()
+            );
             services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<
                     IPostConfigureOptions<RedisMessagingOptions>,

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using System.Data.Common;
 using Headless.Hosting;
 using Headless.Sequences;
@@ -13,11 +14,13 @@ namespace Tests;
 
 /// <summary>
 /// SQL Server leaf fixture for the sequences conformance suite: the fixture's own database holds the counters, and a
-/// second, empty database derived from it proves that a unit on another database is refused. Tests run serially
-/// because the blocking scenarios measure how long a call waits.
+/// second, empty database derived from it proves that a unit on another database is refused. The tests of one
+/// collection run one at a time, because the blocking scenarios hold key-range locks on the counter table that a test
+/// beside them in the same database would wait on. Every collection gets its own instance of this fixture, and so its
+/// own pair of databases on the shared server, which lets the collections in this file run beside each other.
 /// </summary>
 [UsedImplicitly]
-[CollectionDefinition(DisableParallelization = true)]
+[CollectionDefinition]
 public sealed class SqlServerSequencesFixture
     : HeadlessSqlServerFixture,
         ICollectionFixture<SqlServerSequencesFixture>,
@@ -128,6 +131,46 @@ public sealed class SqlServerSequencesFixture
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    public Type CommandCancelledExceptionType => typeof(SqlException);
+
+    public Task WaitUntilBlockedAsync(SequencesUnit waiter, SequencesUnit holder, CancellationToken cancellationToken)
+    {
+        return WaitUntilBlockedAsync(
+            ((SqlConnection)waiter.Connection).ServerProcessId,
+            ((SqlConnection)holder.Connection).ServerProcessId,
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// Returns once the server shows a request of session <paramref name="waitingSession" />, or of any session when it
+    /// is <see langword="null" />, blocked by session <paramref name="blockingSession" />. The loop runs on the server,
+    /// so the wait is one command; its timeout fails the test when nothing ever blocks.
+    /// </summary>
+    public async Task WaitUntilBlockedAsync(
+        int? waitingSession,
+        int blockingSession,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var monitor = new SqlConnection(CountersConnectionString);
+        await monitor.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(
+            """
+            WHILE NOT EXISTS (
+                SELECT 1 FROM sys.dm_exec_requests
+                WHERE blocking_session_id = @blocking AND (@waiting IS NULL OR session_id = @waiting)
+            )
+                WAITFOR DELAY '00:00:00.010';
+            """,
+            monitor
+        );
+        command.CommandTimeout = 30;
+        command.Parameters.Add("blocking", SqlDbType.Int).Value = blockingSession;
+        command.Parameters.Add("waiting", SqlDbType.Int).Value = (object?)waitingSession ?? DBNull.Value;
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     /// <summary>
     /// Drops <paramref name="table" />, the schema runner's history, and then the schema, when they exist. The history
     /// goes too: the runner trusts it, so a history that outlived its table would stop the table being recreated.
@@ -141,3 +184,7 @@ public sealed class SqlServerSequencesFixture
             """;
     }
 }
+
+/// <summary>The differential oracle, the longest suite here, on databases of its own.</summary>
+[CollectionDefinition]
+public sealed class SqlServerSequencesOracleCollection : ICollectionFixture<SqlServerSequencesFixture>;

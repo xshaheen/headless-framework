@@ -75,7 +75,7 @@ public sealed class HeadlessBlobsSetupBuilder
         {
             throw new InvalidOperationException(
                 $"Named blob storage instance '{name}' requires exactly one provider. "
-                    + "Call one of `UseFileSystem`, `UseRedis`, `UseAws`, `UseCloudflareR2`, `UseAzure`, or `UseSsh`."
+                    + "Call one of `UseFileSystem`, `UseRedis`, `UseS3`, `UseCloudflareR2`, `UseAzure`, or `UseSsh`."
             );
         }
 

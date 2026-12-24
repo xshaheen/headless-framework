@@ -45,13 +45,13 @@ public sealed partial class R2BlobNamingNormalizer : IBlobNamingNormalizer
 
     #region Helpers
 
-    [GeneratedRegex("[^a-z0-9-]", RegexOptions.None, 100)]
+    [GeneratedRegex("[^a-z0-9-]", RegexOptions.None, RegexPatterns.MatchTimeoutMilliseconds)]
     private static partial Regex NotAllowedCharactersRegex { get; }
 
-    [GeneratedRegex("^-+", RegexOptions.None, 100)]
+    [GeneratedRegex("^-+", RegexOptions.None, RegexPatterns.MatchTimeoutMilliseconds)]
     private static partial Regex LeadingHyphensRegex { get; }
 
-    [GeneratedRegex("-+$", RegexOptions.None, 100)]
+    [GeneratedRegex("-+$", RegexOptions.None, RegexPatterns.MatchTimeoutMilliseconds)]
     private static partial Regex TrailingHyphensRegex { get; }
 
     #endregion

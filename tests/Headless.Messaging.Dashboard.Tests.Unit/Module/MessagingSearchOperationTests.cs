@@ -5,6 +5,7 @@ using Headless.Dashboard;
 using Headless.Messaging;
 using Headless.Messaging.Dashboard;
 using Headless.Messaging.Persistence;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -32,13 +33,9 @@ public sealed class MessagingSearchOperationTests : TestBase
     {
         // given: two failures for good, one holding the order number; every log line of the host is captured
         const string searched = "ord-secret-991";
-        using var logs = new CapturingLoggerProvider();
-        await using var app = await MessagingCommandHost.StartAsync(
-            _time,
-            _log,
-            AbortToken,
-            configure: services =>
-                services.AddLogging(logging => logging.SetMinimumLevel(LogLevel.Trace).AddProvider(logs))
+        using var logs = new RecordingLoggerProvider();
+        await using var app = await MessagingCommandHost.StartAsync(_time, _log, AbortToken, configure: services =>
+            services.AddLogging(logging => logging.SetMinimumLevel(LogLevel.Trace).AddProvider(logs))
         );
         var storage = app.Services.GetRequiredService<IDataStorage>();
         var match = await MessagingCommandHost.InboxFailureAsync(
@@ -106,8 +103,8 @@ public sealed class MessagingSearchOperationTests : TestBase
                 && !_Mentions(entry.Scope, searched)
                 && !_Mentions(entry.Reason, searched)
             );
-        logs.Lines.Should().NotBeEmpty();
-        logs.Lines.Should().NotContain(line => _Mentions(line, searched));
+        logs.Entries.Should().NotBeEmpty();
+        logs.Entries.Select(static e => e.Rendered).Should().NotContain(line => _Mentions(line, searched));
         confirmBody.Should().NotContainEquivalentOf(searched);
     }
 
@@ -255,25 +252,20 @@ public sealed class MessagingSearchOperationTests : TestBase
         var outbox = _QuietOutbox();
         outbox.GetPublishedOperationsApi().Returns(operations);
 
-        return MessagingCommandHost.StartAsync(
-            _time,
-            _log,
-            AbortToken,
-            configure: services =>
-            {
-                services.Configure<MessagingDashboardOptions>(options =>
-                    options.SearchTimeout = TimeSpan.FromMilliseconds(300)
-                );
-                services.AddSingleton(provider => new MessagingStores(
-                    "node-a",
-                    [
-                        new("primary", provider.GetRequiredService<IDataStorage>(), HoldsReceived: true),
-                        new(_Outbox, outbox, HoldsReceived: false),
-                    ],
-                    TimeSpan.FromMilliseconds(200)
-                ));
-            }
-        );
+        return MessagingCommandHost.StartAsync(_time, _log, AbortToken, configure: services =>
+        {
+            services.Configure<MessagingDashboardOptions>(options =>
+                options.SearchTimeout = TimeSpan.FromMilliseconds(300)
+            );
+            services.AddSingleton(provider => new MessagingStores(
+                "node-a",
+                [
+                    new("primary", provider.GetRequiredService<IDataStorage>(), HoldsReceived: true),
+                    new(_Outbox, outbox, HoldsReceived: false),
+                ],
+                TimeSpan.FromMilliseconds(200)
+            ));
+        });
     }
 
     // The change publisher polls every store in the background; an outbox that refuses those reads stays out of it.

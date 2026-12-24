@@ -71,30 +71,24 @@ public static class Async
     public static Task Using<TResource>(TResource resource, Action body)
         where TResource : IAsyncDisposable
     {
-        return Using(
-            resource,
-            _ =>
-            {
-                body();
+        return Using(resource, _ =>
+        {
+            body();
 
-                return Task.CompletedTask;
-            }
-        );
+            return Task.CompletedTask;
+        });
     }
 
     /// <inheritdoc cref="Using{TResource,TReturn}(TResource,Func{TResource, Task{TReturn}})"/>
     public static Task Using<TResource>(TResource resource, Func<TResource, Task> body)
         where TResource : IAsyncDisposable
     {
-        return Using(
-            resource,
-            async _ =>
-            {
-                await body(resource).ConfigureAwait(false);
+        return Using(resource, async _ =>
+        {
+            await body(resource).ConfigureAwait(false);
 
-                return 0;
-            }
-        );
+            return 0;
+        });
     }
 
     /// <inheritdoc cref="Using{TResource,TReturn}(TResource,Func{TResource, Task{TReturn}})"/>

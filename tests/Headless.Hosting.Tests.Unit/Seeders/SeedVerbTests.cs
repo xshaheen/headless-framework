@@ -156,7 +156,9 @@ public sealed class SeedOnStartupTests : TestBase
     {
         // given
         var log = new List<string>();
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Services.AddHostedService(_ => new StartLogger(log));
         builder.Services.AddSingleton(log);
         builder.Services.AddSeeder<ListSeeder>();
@@ -178,7 +180,9 @@ public sealed class SeedOnStartupTests : TestBase
     {
         // given
         var log = new List<string>();
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Services.AddSeeder<FailingSeeder>();
         builder.Services.AddDeployStepsOnStartup(o => o.Resources = ResourceStartupAction.None);
         builder.Services.AddHostedService(_ => new StartLogger(log));
@@ -245,7 +249,9 @@ public sealed class SeedOnStartupTests : TestBase
         // given — a host that seeds on startup but never provisioned its tables
         using var db = new Tests.Initialization.SqliteSchemaDatabase();
         var log = new List<string>();
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Services.AddSingleton(log);
         builder.Services.AddSeeder<ListSeeder>();
         builder.Services.AddDeployStepsOnStartup(o => o.Resources = ResourceStartupAction.None);

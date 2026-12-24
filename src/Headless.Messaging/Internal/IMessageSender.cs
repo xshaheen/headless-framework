@@ -77,13 +77,14 @@ internal sealed class MessageSender : IMessageSender
         _retryPolicy = opts.RetryPolicy;
         _retryPipeline = new MessagingPublishRetryPipeline(_retryPolicy, _timeProvider, logger);
         _connectivity = serviceProvider.GetRequiredService<TransportConnectivity>();
-        _stateObservers = new MessageStateObservers(serviceProvider);
+        _stateObservers = serviceProvider.GetService<MessageStateObservers>()
+            ?? new MessageStateObservers(serviceProvider);
 
         // IHostApplicationLifetime is optional so MessageSender remains usable in test contexts
         // (and non-hosted scenarios). When absent, shutdown cancellation cannot be observed and
         // exceptions are treated as failures rather than cancellations — the pre-existing behavior.
-        _shutdownToken =
-            serviceProvider.GetService<IHostApplicationLifetime>()?.ApplicationStopping ?? CancellationToken.None;
+        _shutdownToken = serviceProvider.GetService<IHostApplicationLifetime>()?.ApplicationStopping
+            ?? CancellationToken.None;
     }
 
     public Task<OperateResult> SendAsync(MediumMessage message)
@@ -118,13 +119,12 @@ internal sealed class MessageSender : IMessageSender
             // Persisted envelopes may outlive their original topology configuration. Revalidate before reserving
             // an attempt or resolving a native client so a deployment cannot silently degrade keyed backlog.
             // A row bound to a named transport is checked against that broker's mapping, not the default one's.
-            var capabilities =
-                (
-                    message.TransportName is { } transportName
-                    && _transports.Value?.TryGet(transportName, out var named) == true
-                        ? named.Capabilities
-                        : null
-                )
+            var capabilities = (
+                message.TransportName is { } transportName
+                && _transports.Value?.TryGet(transportName, out var named) == true
+                    ? named.Capabilities
+                    : null
+            )
                 ?? _serviceProvider.GetService<IMessageCapabilityGate>()
                 ?? throw new MessagingConfigurationException(
                     "Stored routing affinity requires a frozen capability mapping."
@@ -220,11 +220,12 @@ internal sealed class MessageSender : IMessageSender
             return await _EndDeliverByExceededAsync(message, dispatchServices, executionState).ConfigureAwait(false);
         }
 
-        var transportMsg =
-            _TryReusePreparedTransport(message)
-            ?? await _serializer
-                .SerializeToTransportMessageAsync(message.Origin, cancellationToken)
-                .ConfigureAwait(false);
+        var transportMsg = _TryReusePreparedTransport(message)
+            ?? ClaimCheckEnvelope.WithPlaceholder(
+                await _serializer
+                    .SerializeToTransportMessageAsync(message.Origin, cancellationToken)
+                    .ConfigureAwait(false)
+            );
         var selected = await _ResolveTransportAsync(message, dispatchServices, executionState).ConfigureAwait(false);
         if (selected.Result is { } failure)
         {
@@ -265,7 +266,7 @@ internal sealed class MessageSender : IMessageSender
             // Another node may own the row now, so the attempt writes nothing: any write would carry a lease identity
             // the row no longer has. The broker may still have taken the send, so the row's next dispatch can duplicate
             // it, as after a crash at this point.
-            MessagingTelemetry.PublishAmbiguous(
+            _telemetry.PublishAmbiguous(
                 traceHandle.Activity,
                 transportMsg,
                 brokerAddress,
@@ -287,7 +288,7 @@ internal sealed class MessageSender : IMessageSender
             }
 
             // Timeout or shutdown can race broker acceptance; record the at-least-once duplicate window either way.
-            MessagingTelemetry.PublishAmbiguous(
+            _telemetry.PublishAmbiguous(
                 traceHandle.Activity,
                 transportMsg,
                 brokerAddress,
@@ -342,7 +343,7 @@ internal sealed class MessageSender : IMessageSender
             {
                 // Broker acceptance is known, but durable success-state persistence is not. A retry can
                 // therefore duplicate delivery, so surface the ambiguity before preserving the storage failure.
-                MessagingTelemetry.PublishAmbiguous(
+                _telemetry.PublishAmbiguous(
                     traceHandle.Activity,
                     transportMsg,
                     brokerAddress,
@@ -367,7 +368,10 @@ internal sealed class MessageSender : IMessageSender
 
         _TracingError(traceHandle, transportMsg, message.Lane, brokerAddress, result);
 
-        return MessagingRetryAttempt.Retryable(OperateResult.Failed(result.Exception!));
+        // A refusal the transport marked permanent ends the row now: resending the same message cannot succeed.
+        return result.IsPermanent
+            ? MessagingRetryAttempt.Permanent(OperateResult.Permanent(result.Exception!))
+            : MessagingRetryAttempt.Retryable(OperateResult.Failed(result.Exception!));
     }
 
     // Serialization and storage failures happen outside the transport call, so only what the transport itself failed
@@ -530,7 +534,7 @@ internal sealed class MessageSender : IMessageSender
     )
     {
         var originalInlineAttempts = message.InlineAttempts;
-        message.ExceptionInfo = ex.ExpandMessage();
+        message.ExceptionInfo = _telemetry.ExceptionInfoOf(ex);
         message.FailureFingerprint = MessagingFailureFingerprints.Of(ex);
         message.ExpiresAt = _timeProvider.GetUtcNow().AddSeconds(_options.FailedMessageExpiredAfter);
         message.NextRetryAt = null;
@@ -554,14 +558,14 @@ internal sealed class MessageSender : IMessageSender
 
         if (affected)
         {
-            _stateObservers.Notify(MessageType.Publish, message);
+            _stateObservers.Notify(MessageType.Publish, message, StatusName.Failed, isTerminal: true);
         }
 
         _logger.StoredMessageMissingLaneTransport(ex, message.StorageId, message.Lane.ToString("D"));
 
         if (affected)
         {
-            MessagingMetrics.RecordOutboxTerminal(
+            _telemetry.Metrics.RecordOutboxTerminal(
                 message.Origin.Name,
                 message.Lane,
                 MessagingTelemetry.ErrorTypeOf(ex)
@@ -590,7 +594,7 @@ internal sealed class MessageSender : IMessageSender
         // (instead of Failed-with-reason) is a change to this one method.
         var originalInlineAttempts = message.InlineAttempts;
         message.Origin.AddOrUpdateException(expired);
-        message.ExceptionInfo = expired.ExpandMessage();
+        message.ExceptionInfo = _telemetry.ExceptionInfoOf(expired);
         message.FailureFingerprint = MessagingFailureFingerprints.Expired;
         message.ExpiresAt = _timeProvider.GetUtcNow().AddSeconds(_options.FailedMessageExpiredAfter);
         message.NextRetryAt = null;
@@ -613,15 +617,15 @@ internal sealed class MessageSender : IMessageSender
 
         if (affected)
         {
-            _stateObservers.Notify(MessageType.Publish, message);
+            _stateObservers.Notify(MessageType.Publish, message, StatusName.Failed, isTerminal: true);
         }
 
         // A write the storage guard refused means another worker already settled the row, so this drop is not ours to
         // count; the attempt still ends without sending.
         if (affected)
         {
-            MessagingMetrics.RecordSendExpired(message.Lane);
-            MessagingMetrics.RecordOutboxTerminal(
+            _telemetry.Metrics.RecordSendExpired(message.Lane);
+            _telemetry.Metrics.RecordOutboxTerminal(
                 message.Origin.Name,
                 message.Lane,
                 MessagingTelemetry.ErrorTypeOf(expired)
@@ -668,7 +672,7 @@ internal sealed class MessageSender : IMessageSender
 
         if (updated)
         {
-            _stateObservers.Notify(MessageType.Publish, message);
+            _stateObservers.Notify(MessageType.Publish, message, StatusName.Succeeded, isTerminal: true);
         }
         else
         {
@@ -794,7 +798,7 @@ internal sealed class MessageSender : IMessageSender
 
         message.Origin.AddOrUpdateException(ex);
         // The fingerprint comes from the live exception: the stored text keeps too little of it to derive one later.
-        message.ExceptionInfo = ex.ExpandMessage();
+        message.ExceptionInfo = _telemetry.ExceptionInfoOf(ex);
         message.FailureFingerprint = MessagingFailureFingerprints.Of(ex);
         message.ExpiresAt = _timeProvider.GetUtcNow().AddSeconds(_options.FailedMessageExpiredAfter);
 
@@ -876,14 +880,19 @@ internal sealed class MessageSender : IMessageSender
 
         if (affected)
         {
-            _stateObservers.Notify(MessageType.Publish, message);
+            _stateObservers.Notify(
+                MessageType.Publish,
+                message,
+                state.NextStatus,
+                isTerminal: decision.Outcome != MessagingRetryDecision.Kind.Continue
+            );
         }
 
         // Stop and Exhausted both end the row; counting only a write that landed counts each message once, whichever
         // replica's terminal write won.
         if (affected && decision.Outcome != MessagingRetryDecision.Kind.Continue)
         {
-            MessagingMetrics.RecordOutboxTerminal(
+            _telemetry.Metrics.RecordOutboxTerminal(
                 message.Origin.Name,
                 message.Lane,
                 MessagingTelemetry.ErrorTypeOf(ex)
@@ -1008,7 +1017,7 @@ internal sealed class MessageSender : IMessageSender
     {
         MessageEventCounterSource.Log.WritePublishMetrics();
 
-        if (!MessagingDiagnostics.IsEnabled)
+        if (!_telemetry.IsEnabled)
         {
             return default;
         }
@@ -1032,14 +1041,7 @@ internal sealed class MessageSender : IMessageSender
         }
 
         var now = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-        MessagingTelemetry.PublishStop(
-            traceHandle.Activity,
-            message,
-            broker,
-            traceHandle.StartTimestampMs!.Value,
-            now,
-            lane
-        );
+        _telemetry.PublishStop(traceHandle.Activity, message, broker, traceHandle.StartTimestampMs!.Value, now, lane);
     }
 
     private void _TracingError(
@@ -1056,7 +1058,7 @@ internal sealed class MessageSender : IMessageSender
         }
 
         var ex = new PublisherSentFailedException(result.ToString(), result.Exception);
-        MessagingTelemetry.PublishError(
+        _telemetry.PublishError(
             traceHandle.Activity,
             message,
             broker,

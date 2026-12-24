@@ -17,6 +17,24 @@ public static class SetupFileSystemBlob
 {
     extension(HeadlessBlobsSetupBuilder setup)
     {
+        /// <summary>
+        /// Uses the file system as the default (unkeyed) <see cref="IBlobStorage"/>, binding
+        /// <see cref="FileSystemBlobStorageOptions"/> from the <see cref="FileSystemBlobStorageOptions.SectionPath"/>
+        /// (<c>Headless:Blobs:FileSystem</c>) configuration section.
+        /// </summary>
+        public HeadlessBlobsSetupBuilder UseFileSystem()
+        {
+            setup.RegisterDefaultProvider(services =>
+            {
+                services.Configure<FileSystemBlobStorageOptions, FileSystemBlobStorageOptionsValidator>(
+                    FileSystemBlobStorageOptions.SectionPath
+                );
+                _AddBlobsDefaultCore(services);
+            });
+
+            return setup;
+        }
+
         /// <summary>Uses the file system as the default (unkeyed) <see cref="IBlobStorage"/>.</summary>
         public HeadlessBlobsSetupBuilder UseFileSystem(Action<FileSystemBlobStorageOptions> setupAction)
         {
@@ -66,10 +84,13 @@ public static class SetupFileSystemBlob
     {
         _AddBlobsCoreShared(services);
 
+        var normalizer = new CrossOsNamingNormalizer();
+        services.AddSingleton(new BlobNamingNormalizerRegistration(normalizer));
+
         services.AddSingleton<IBlobStorage>(serviceProvider => new FileSystemBlobStorage(
             serviceProvider.GetRequiredService<IOptions<FileSystemBlobStorageOptions>>(),
             serviceProvider.GetRequiredService<IJsonSerializer>(),
-            new CrossOsNamingNormalizer(),
+            normalizer,
             serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System,
             serviceProvider.GetService<ILogger<FileSystemBlobStorage>>()
         ));
@@ -78,7 +99,7 @@ public static class SetupFileSystemBlob
         // its own per-store options + normalizer to mirror the storage's isolation.
         services.AddSingleton<IBlobContainerManager>(serviceProvider => new FileSystemBlobContainerManager(
             serviceProvider.GetRequiredService<IOptions<FileSystemBlobStorageOptions>>(),
-            new CrossOsNamingNormalizer()
+            normalizer
         ));
 
         return services;
@@ -88,30 +109,29 @@ public static class SetupFileSystemBlob
     {
         _AddBlobsCoreShared(services);
 
-        services.AddKeyedSingleton<IBlobStorage>(
-            name,
-            (serviceProvider, _) =>
-                new FileSystemBlobStorage(
-                    Options.Create(
-                        serviceProvider.GetRequiredService<IOptionsMonitor<FileSystemBlobStorageOptions>>().Get(name)
-                    ),
-                    serviceProvider.GetRequiredService<IJsonSerializer>(),
-                    new CrossOsNamingNormalizer(),
-                    serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System,
-                    serviceProvider.GetService<ILogger<FileSystemBlobStorage>>()
-                )
+        var normalizer = new CrossOsNamingNormalizer();
+        services.AddKeyedSingleton(name, new BlobNamingNormalizerRegistration(normalizer));
+
+        services.AddKeyedSingleton<IBlobStorage>(name, (serviceProvider, _) =>
+            new FileSystemBlobStorage(
+                Options.Create(
+                    serviceProvider.GetRequiredService<IOptionsMonitor<FileSystemBlobStorageOptions>>().Get(name)
+                ),
+                serviceProvider.GetRequiredService<IJsonSerializer>(),
+                normalizer,
+                serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System,
+                serviceProvider.GetService<ILogger<FileSystemBlobStorage>>()
+            )
         );
 
         // Keyed container-management capability for this named instance (separate registration, not a cast).
-        services.AddKeyedSingleton<IBlobContainerManager>(
-            name,
-            (serviceProvider, _) =>
-                new FileSystemBlobContainerManager(
-                    Options.Create(
-                        serviceProvider.GetRequiredService<IOptionsMonitor<FileSystemBlobStorageOptions>>().Get(name)
-                    ),
-                    new CrossOsNamingNormalizer()
-                )
+        services.AddKeyedSingleton<IBlobContainerManager>(name, (serviceProvider, _) =>
+            new FileSystemBlobContainerManager(
+                Options.Create(
+                    serviceProvider.GetRequiredService<IOptionsMonitor<FileSystemBlobStorageOptions>>().Get(name)
+                ),
+                normalizer
+            )
         );
 
         return services;
@@ -135,6 +155,28 @@ public static class SetupFileSystemBlobNamed
 {
     extension(HeadlessBlobInstanceBuilder instance)
     {
+        /// <summary>
+        /// Uses the file system for this named instance, binding <see cref="FileSystemBlobStorageOptions"/> from the
+        /// <c>Headless:Blobs:FileSystem:{name}</c> configuration section. Named instances read only their own
+        /// sub-section and never inherit values from the default section.
+        /// </summary>
+        public HeadlessBlobInstanceBuilder UseFileSystem()
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(FileSystemBlobStorageOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+            {
+                services.Configure<FileSystemBlobStorageOptions, FileSystemBlobStorageOptionsValidator>(
+                    sectionPath,
+                    name
+                );
+                SetupFileSystemBlob.AddBlobsNamedCore(services, name);
+            });
+
+            return instance;
+        }
+
         /// <summary>Uses the file system for this named instance, resolvable as a keyed <see cref="IBlobStorage"/> or through <see cref="IBlobStorageProvider"/>.</summary>
         public HeadlessBlobInstanceBuilder UseFileSystem(Action<FileSystemBlobStorageOptions> setupAction)
         {

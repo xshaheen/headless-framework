@@ -1,13 +1,14 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging.Internal;
+using Headless.Messaging.Persistence;
 using Microsoft.Extensions.Logging;
 
 namespace Headless.Messaging.Retry;
 
 /// <summary>
-/// Slides a message's dispatch lease forward while one publish or consume attempt runs, and cancels the attempt when
-/// the lease is lost.
+/// Slides the dispatch lease of a message, or of every message of a batch, forward while one publish or consume attempt
+/// runs, and cancels the attempt when a lease is lost.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -35,8 +36,8 @@ namespace Headless.Messaging.Retry;
 /// </remarks>
 internal sealed class MessageLeaseRenewal : IAsyncDisposable
 {
-    private readonly MediumMessage _message;
-    private readonly Func<MediumMessage, TimeSpan, CancellationToken, ValueTask<bool>> _renew;
+    private readonly Guid _storageId;
+    private readonly Func<TimeSpan, CancellationToken, ValueTask<Guid?>> _renew;
     private readonly TimeSpan _leaseDuration;
     private readonly TimeSpan _interval;
     private readonly TimeProvider _clock;
@@ -48,10 +49,11 @@ internal sealed class MessageLeaseRenewal : IAsyncDisposable
     private long _lastConfirmedAt;
     private int _lost;
     private int _stopped;
+    private Guid _lostStorageId;
 
     private MessageLeaseRenewal(
-        MediumMessage message,
-        Func<MediumMessage, TimeSpan, CancellationToken, ValueTask<bool>> renew,
+        Guid storageId,
+        Func<TimeSpan, CancellationToken, ValueTask<Guid?>> renew,
         TimeSpan leaseDuration,
         TimeSpan interval,
         TimeProvider clock,
@@ -60,7 +62,8 @@ internal sealed class MessageLeaseRenewal : IAsyncDisposable
         CancellationToken attemptToken
     )
     {
-        _message = message;
+        _storageId = storageId;
+        _lostStorageId = storageId;
         _renew = renew;
         _leaseDuration = leaseDuration;
         _interval = interval;
@@ -93,8 +96,53 @@ internal sealed class MessageLeaseRenewal : IAsyncDisposable
     )
     {
         return new MessageLeaseRenewal(
-            message,
-            renew,
+            message.StorageId,
+            async (leaseDuration, cancellationToken) =>
+                await renew(message, leaseDuration, cancellationToken).ConfigureAwait(false) ? null : message.StorageId,
+            policy.DispatchTimeout,
+            policy.ResolveLeaseRenewalInterval(),
+            clock,
+            backoffClock,
+            logger,
+            attemptToken
+        );
+    }
+
+    /// <summary>
+    /// Starts renewing the leases of every message of a batch in one bulk call per tick. The batch runs as one attempt,
+    /// so losing any one row's lease cancels it: the rows are written together, and a write for the lost row would carry
+    /// an identity the row no longer has.
+    /// </summary>
+    public static MessageLeaseRenewal StartMany(
+        IReadOnlyList<MediumMessage> messages,
+        Func<
+            IReadOnlyList<MediumMessage>,
+            TimeSpan,
+            CancellationToken,
+            ValueTask<IReadOnlyList<ReceivedRowResult>>
+        > renew,
+        RetryPolicyOptions policy,
+        TimeProvider clock,
+        TimeProvider backoffClock,
+        ILogger logger,
+        CancellationToken attemptToken
+    )
+    {
+        return new MessageLeaseRenewal(
+            messages[0].StorageId,
+            async (leaseDuration, cancellationToken) =>
+            {
+                var results = await renew(messages, leaseDuration, cancellationToken).ConfigureAwait(false);
+                foreach (var result in results)
+                {
+                    if (!result.IsApplied)
+                    {
+                        return result.StorageId;
+                    }
+                }
+
+                return null;
+            },
             policy.DispatchTimeout,
             policy.ResolveLeaseRenewalInterval(),
             clock,
@@ -123,7 +171,7 @@ internal sealed class MessageLeaseRenewal : IAsyncDisposable
     {
         if (IsLost)
         {
-            throw new MessageLeaseLostException(_message.StorageId);
+            throw new MessageLeaseLostException(_lostStorageId);
         }
     }
 
@@ -149,13 +197,13 @@ internal sealed class MessageLeaseRenewal : IAsyncDisposable
             }
 
             var renewalStartedAt = _clock.GetTimestamp();
-            bool renewed;
+            Guid? lost;
             try
             {
                 // Bounded by one interval, not by the stop signal; see the remarks. The bound runs on the back-off
                 // clock: on an app clock that a test host fakes and never advances, a hung store call would never end.
                 using var timeout = new CancellationTokenSource(_interval, _backoffClock);
-                renewed = await _renew(_message, _leaseDuration, timeout.Token).ConfigureAwait(false);
+                lost = await _renew(_leaseDuration, timeout.Token).ConfigureAwait(false);
             }
             catch (NotSupportedException)
             {
@@ -167,22 +215,23 @@ internal sealed class MessageLeaseRenewal : IAsyncDisposable
                 // Lost only once the last confirmed lease could lapse before the next tick; until then, try again.
                 if (_clock.GetElapsedTime(_lastConfirmedAt) + _interval < _leaseDuration)
                 {
-                    _logger.MessageLeaseRenewalFailed(exception, _message.StorageId);
+                    _logger.MessageLeaseRenewalFailed(exception, _storageId);
                     continue;
                 }
 
-                _logger.MessageLeaseRenewalFailedPastLease(exception, _message.StorageId);
-                renewed = false;
+                _logger.MessageLeaseRenewalFailedPastLease(exception, _storageId);
+                lost = _storageId;
             }
 
-            if (renewed)
+            if (lost is not { } lostStorageId)
             {
                 _lastConfirmedAt = renewalStartedAt;
             }
             else
             {
+                _lostStorageId = lostStorageId;
                 Volatile.Write(ref _lost, 1);
-                _logger.MessageLeaseLost(_message.StorageId);
+                _logger.MessageLeaseLost(lostStorageId);
                 await _attempt.CancelAsync().ConfigureAwait(false);
                 return;
             }

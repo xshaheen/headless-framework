@@ -14,7 +14,7 @@ using Microsoft.Extensions.Options;
 
 namespace Tests;
 
-[Collection<SqlServerTestFixture>]
+[Collection<SqlServerServerWideStateCollection>]
 public sealed class SqlServerPooledIsolationTests(SqlServerTestFixture fixture) : TestBase
 {
     [Theory]
@@ -38,23 +38,18 @@ public sealed class SqlServerPooledIsolationTests(SqlServerTestFixture fixture) 
         {
             if (useSnapshot)
             {
-                await master.ExecuteAsync(
-                    new CommandDefinition(
-                        $"ALTER DATABASE [{databaseName}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE;",
-                        cancellationToken: AbortToken
-                    )
+                await _ExecAsync(
+                    master,
+                    $"ALTER DATABASE [{databaseName}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE;"
                 );
             }
 
             var messagingOptions = Options.Create(new MessagingOptions { Version = "v1", SchedulerBatchSize = 10 });
-            var sqlOptions = Options.Create(
-                new SqlServerOptions { ConnectionString = connectionOptions.ConnectionString }
-            );
             var tableNames = TestStorageOptions.TableNames();
-            await TestMessagingSchema.ApplyAsync(sqlOptions.Value, cancellationToken: AbortToken);
+            await TestMessagingSchema.ApplyAsync(connectionOptions.ConnectionString, cancellationToken: AbortToken);
             var serializer = new JsonUtf8Serializer(messagingOptions);
             var storage = new RelationalDataStorage(
-                sqlOptions.Value.ToStorage(),
+                new SqlServerOptions { ConnectionString = connectionOptions.ConnectionString }.ToStorage(),
                 messagingOptions,
                 TestStorageOptions.For(),
                 tableNames,
@@ -65,22 +60,26 @@ public sealed class SqlServerPooledIsolationTests(SqlServerTestFixture fixture) 
                 NullLogger<RelationalDataStorage>.Instance
             );
             var monitoring = storage.GetMonitoringApi();
-            var expiredId = Guid.NewGuid();
-            var lockedId = Guid.NewGuid();
-            var delayedId = Guid.NewGuid();
-            var queuedId = Guid.NewGuid();
-            var now = DateTimeOffset.UtcNow;
+            var (expiredId, lockedId, delayedId, queuedId) = (
+                Guid.NewGuid(),
+                Guid.NewGuid(),
+                Guid.NewGuid(),
+                Guid.NewGuid()
+            );
+            DateTimeOffset now;
             int sessionId;
             await using (var connection = new SqlConnection(connectionOptions.ConnectionString))
             {
                 await connection.OpenAsync(AbortToken);
                 sessionId = connection.ServerProcessId;
+                now = new DateTimeOffset(
+                    await _ScalarAsync<DateTime>(connection, "SELECT SYSUTCDATETIME();"),
+                    TimeSpan.Zero
+                );
                 (
-                    await connection.ExecuteScalarAsync<bool>(
-                        new CommandDefinition(
-                            "SELECT is_read_committed_snapshot_on FROM sys.databases WHERE name=DB_NAME();",
-                            cancellationToken: AbortToken
-                        )
+                    await _ScalarAsync<bool>(
+                        connection,
+                        "SELECT is_read_committed_snapshot_on FROM sys.databases WHERE name=DB_NAME();"
                     )
                 )
                     .Should()
@@ -107,13 +106,11 @@ public sealed class SqlServerPooledIsolationTests(SqlServerTestFixture fixture) 
                     IsolationLevel.ReadCommitted,
                     AbortToken
                 );
-                await locker.ExecuteAsync(
-                    new CommandDefinition(
-                        "UPDATE headless.MessagingPublished WITH (ROWLOCK) SET Content=Content WHERE Id=@Id;",
-                        new { Id = lockedId },
-                        transaction: lockedTransaction,
-                        cancellationToken: AbortToken
-                    )
+                await _ExecAsync(
+                    locker,
+                    "UPDATE headless.MessagingPublished WITH (ROWLOCK) SET Content=Content WHERE Id=@Id;",
+                    new { Id = lockedId },
+                    lockedTransaction
                 );
                 (await monitoring.GetPublishedMessageAsync(expiredId, AbortToken))!.StorageId.Should().Be(expiredId);
                 (await monitoring.GetPublishedMessageAsync(lockedId, AbortToken)).Should().BeNull();
@@ -136,12 +133,10 @@ public sealed class SqlServerPooledIsolationTests(SqlServerTestFixture fixture) 
             await _AdmitOnPooledSessionAsync(storage, connectionOptions.ConnectionString, sessionId);
             await using (var connection = new SqlConnection(connectionOptions.ConnectionString))
             {
-                await connection.ExecuteAsync(
-                    new CommandDefinition(
-                        "UPDATE headless.MessagingReceived SET StatusName=N'Succeeded',NextRetryAt=NULL,EffectiveExpiresAt=DATEADD(minute,-1,SYSUTCDATETIME()) WHERE Id=@Id;",
-                        new { Id = received.Message.StorageId },
-                        cancellationToken: AbortToken
-                    )
+                await _ExecAsync(
+                    connection,
+                    "UPDATE headless.MessagingReceived SET StatusName=N'Succeeded',NextRetryAt=NULL,EffectiveExpiresAt=DATEADD(minute,-1,SYSUTCDATETIME()) WHERE Id=@Id;",
+                    new { Id = received.Message.StorageId }
                 );
             }
 
@@ -149,7 +144,7 @@ public sealed class SqlServerPooledIsolationTests(SqlServerTestFixture fixture) 
             (await monitoring.GetReceivedMessageAsync(received.Message.StorageId, AbortToken)).Should().BeNull();
 
             await _AdmitOnPooledSessionAsync(storage, connectionOptions.ConnectionString, sessionId);
-            var scheduled = new List<MediumMessage>();
+            List<MediumMessage> scheduled = [];
             await storage.ScheduleMessagesOfDelayedAsync(
                 (_, messages) =>
                 {
@@ -169,11 +164,9 @@ public sealed class SqlServerPooledIsolationTests(SqlServerTestFixture fixture) 
         {
             await using var pool = new SqlConnection(connectionOptions.ConnectionString);
             SqlConnection.ClearPool(pool);
-            await master.ExecuteAsync(
-                new CommandDefinition(
-                    $"ALTER DATABASE [{databaseName}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{databaseName}];",
-                    cancellationToken: AbortToken
-                )
+            await _ExecAsync(
+                master,
+                $"ALTER DATABASE [{databaseName}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{databaseName}];"
             );
         }
     }
@@ -201,17 +194,12 @@ public sealed class SqlServerPooledIsolationTests(SqlServerTestFixture fixture) 
         await using var connection = new SqlConnection(connectionString);
         await connection.OpenAsync(AbortToken);
         connection.ServerProcessId.Should().Be(sessionId, "the pool has exactly one physical connection");
-        // Any code sharing the pool can leave a stricter level on the session, and SQL Server keeps it when the
-        // connection is reused; the storage must still skip locked rows on that session.
-        await connection.ExecuteAsync(
-            new CommandDefinition("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;", cancellationToken: AbortToken)
-        );
+        // SQL Server keeps the stricter isolation level when the connection is reused; storage must still skip locks.
+        await _ExecAsync(connection, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;");
         (
-            await connection.ExecuteScalarAsync<int>(
-                new CommandDefinition(
-                    "SELECT transaction_isolation_level FROM sys.dm_exec_sessions WHERE session_id=@@SPID;",
-                    cancellationToken: AbortToken
-                )
+            await _ScalarAsync<int>(
+                connection,
+                "SELECT transaction_isolation_level FROM sys.dm_exec_sessions WHERE session_id=@@SPID;"
             )
         )
             .Should()
@@ -226,24 +214,32 @@ public sealed class SqlServerPooledIsolationTests(SqlServerTestFixture fixture) 
         StatusName status,
         DateTimeOffset expiresAt
     ) =>
-        connection.ExecuteAsync(
-            new CommandDefinition(
-                """
-                INSERT INTO headless.MessagingPublished
-                    (Id,Version,Name,Content,IntentType,Retries,Added,ExpiresAt,NextRetryAt,StatusName,MessageId)
-                VALUES (@Id,'v1','isolation.message',@Content,0,0,SYSUTCDATETIME(),@ExpiresAt,NULL,@StatusName,@MessageId);
-                """,
-                new
-                {
-                    Id = id,
-                    Content = serializer.Serialize(_Message(id)),
-                    ExpiresAt = expiresAt,
-                    StatusName = status.ToString(),
-                    MessageId = id.ToString(),
-                },
-                cancellationToken: AbortToken
-            )
+        _ExecAsync(
+            connection,
+            """
+            INSERT INTO headless.MessagingPublished
+                (Id,Version,Name,Content,IntentType,Retries,Added,ExpiresAt,NextRetryAt,StatusName,MessageId)
+            VALUES (@Id,'v1','isolation.message',@Content,0,0,SYSUTCDATETIME(),@ExpiresAt,NULL,@StatusName,@MessageId);
+            """,
+            new
+            {
+                Id = id,
+                Content = serializer.Serialize(_Message(id)),
+                ExpiresAt = expiresAt,
+                StatusName = status.ToString(),
+                MessageId = id.ToString(),
+            }
         );
+
+    private static Task _ExecAsync(
+        SqlConnection connection,
+        string sql,
+        object? param = null,
+        IDbTransaction? transaction = null
+    ) => connection.ExecuteAsync(new CommandDefinition(sql, param, transaction, cancellationToken: AbortToken));
+
+    private static Task<T> _ScalarAsync<T>(SqlConnection connection, string sql)
+        where T : struct => connection.ExecuteScalarAsync<T>(new CommandDefinition(sql, cancellationToken: AbortToken));
 
     private static Message _Message(Guid id) =>
         new(

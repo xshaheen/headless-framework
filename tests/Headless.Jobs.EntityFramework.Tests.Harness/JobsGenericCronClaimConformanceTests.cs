@@ -12,13 +12,19 @@ namespace Tests;
 public abstract class JobsGenericCronClaimConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : class, IJobsCoordinationFixture
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public virtual async Task existing_cron_claim_returns_confirmed_state_and_preserves_snapshot(
         bool reclaimExpiredOwner
     )
     {
         var ct = AbortToken;
         await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("generic-cron-claim", useNativeClaims: false, fastMembership: true);
+        // Steady membership: the expired owner is a row stamp, not a node, so nothing here waits for a node to die, and
+        // the second-scale profile would let one heartbeat stalled by a loaded database fence this node, after which
+        // the claim has no owner identity and returns nothing.
+        using var host = fixture.BuildHost("generic-cron-claim", useNativeClaims: false);
         await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
         await host.StartAsync(ct);
 
@@ -50,13 +56,7 @@ public abstract class JobsGenericCronClaimConformanceTests<TFixture>(TFixture fi
             var previousStatus = reclaimExpiredOwner ? JobStatus.Queued : JobStatus.Idle;
             // An expired owner's claim is an active lease that lapsed; otherwise the row was never leased.
             var previousLease = reclaimExpiredOwner
-                ? new RowLeaseSnapshot(
-                    1,
-                    RowLeaseState.Active,
-                    DateTimeOffset.UtcNow.AddHours(-1),
-                    "expired-owner@1",
-                    0
-                )
+                ? new RowLeaseSnapshot(1, RowLeaseState.Active, FixedInstants.LongPast, "expired-owner@1", 0)
                 : default;
             await db.Set<CronJobOccurrenceEntity<CronJobEntity>>()
                 .Where(x => x.Id == occurrence.Id)

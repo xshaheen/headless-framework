@@ -133,4 +133,85 @@ internal static partial class LoggerExtensions
         TimeSpan effective,
         TimeSpan deadRetentionWindow
     );
+
+    [LoggerMessage(
+        EventId = 15,
+        EventName = "MembershipRegistrationRefusedAfterLoss",
+        Level = LogLevel.Critical,
+        Message = "Coordination membership registration was refused because local membership was lost; restart the process to register a new incarnation."
+    )]
+    internal static partial void MembershipRegistrationRefusedAfterLoss(this ILogger logger, Exception exception);
+
+    [LoggerMessage(
+        EventId = 16,
+        EventName = "ClusterDutyTakenOver",
+        Level = LogLevel.Warning,
+        Message = "Taking over cluster duty {Duty} at rank {Rank}: the freshest published progress above this host is {FreshestAge} old, so the hosts ranked above this one have stalled."
+    )]
+    internal static partial void ClusterDutyTakenOver(this ILogger logger, string duty, int rank, TimeSpan freshestAge);
+
+    [LoggerMessage(
+        EventId = 17,
+        EventName = "ClusterDutyHandedBack",
+        Level = LogLevel.Information,
+        Message = "Stopped taking over cluster duty {Duty} at rank {Rank}: a higher-ranked host published progress {FreshestAge} ago."
+    )]
+    internal static partial void ClusterDutyHandedBack(
+        this ILogger logger,
+        string duty,
+        int rank,
+        TimeSpan freshestAge
+    );
+
+    [LoggerMessage(
+        EventId = 18,
+        EventName = "ClusterDutySkipped",
+        Level = LogLevel.Debug,
+        Message = "Skipped cluster duty {Duty}: a host ranked above this one (rank {Rank}) holds it."
+    )]
+    internal static partial void ClusterDutySkipped(this ILogger logger, string duty, int rank);
+
+    [LoggerMessage(
+        EventId = 19,
+        EventName = "ClusterDutyNotCandidate",
+        Level = LogLevel.Debug,
+        Message = "Skipped cluster duty {Duty}: this host is not yet a live candidate for it in the latest liveness snapshot."
+    )]
+    internal static partial void ClusterDutyNotCandidate(this ILogger logger, string duty);
+
+    [LoggerMessage(
+        EventId = 20,
+        EventName = "MembershipLostCallbackFailed",
+        Level = LogLevel.Error,
+        Message = "A callback registered on the membership-lost token of {Identity} failed; the token is cancelled and the loss is handled as configured."
+    )]
+    internal static partial void MembershipLostCallbackFailed(
+        this ILogger logger,
+        Exception exception,
+        NodeIdentity identity
+    );
+
+    [LoggerMessage(
+        EventId = 21,
+        EventName = "MembershipRejoined",
+        Level = LogLevel.Warning,
+        Message = "Coordination membership rejoined as {Identity}; the lost incarnation stays dead and its work is reclaimed."
+    )]
+    internal static partial void MembershipRejoined(this ILogger logger, NodeIdentity identity);
+
+    [LoggerMessage(
+        EventId = 22,
+        EventName = "MembershipRejoinFailed",
+        Level = LogLevel.Warning,
+        Message = "Coordination membership could not rejoin; retrying in {Delay}."
+    )]
+    internal static partial void MembershipRejoinFailed(this ILogger logger, Exception exception, TimeSpan delay);
+
+    [LoggerMessage(
+        EventId = 23,
+        EventName = "MembershipRejoinBlocked",
+        Level = LogLevel.Error,
+        Message = "Coordination membership cannot rejoin because another process holds this node id; give each process its own node id. Checking again in {Delay}."
+    )]
+    internal static partial void MembershipRejoinBlocked(this ILogger logger, TimeSpan delay);
 }

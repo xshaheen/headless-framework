@@ -26,6 +26,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     private JobOptions _jobDefaults = new();
     private readonly Dictionary<Type, JobOptions> _jobOptionsByRequest = [];
     private FailurePolicyDefinition? _defaultFailurePolicy;
+    private TimeSpan? _defaultTimeout;
 
     /// <summary>
     /// Adds one assembly's generated job functions and middleware, for example
@@ -131,6 +132,26 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     }
 
     /// <summary>
+    /// Sets the host default execution timeout for every job that neither declares <c>[Job(TimeoutSeconds = ...)]</c>
+    /// nor tunes its timeout. Off (<see langword="null"/>) by default. Pass <see langword="null"/> to clear an earlier
+    /// default.
+    /// </summary>
+    /// <remarks>
+    /// A single job can opt out of the host default with <c>[Job(..., TimeoutSeconds = 0)]</c>,
+    /// <c>Tune(identity, j =&gt; j.NoTimeout())</c>, or <c>Headless:Jobs:Jobs:{identity}:Timeout = "None"</c>.
+    /// </remarks>
+    /// <param name="timeout">Positive finite duration up to 30 days, or <see langword="null"/> to disable.</param>
+    /// <returns>This builder, for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="timeout"/> is zero, negative, infinite, or exceeds 30 days.
+    /// </exception>
+    public JobsOptionsBuilder<TTimeJob, TCronJob> DefaultTimeout(TimeSpan? timeout)
+    {
+        _defaultTimeout = timeout is { } value ? JobContract.ValidateExecutionTimeout(value) : null;
+        return this;
+    }
+
+    /// <summary>
     /// Sets the node-death default for this host. Retries are not accepted: a job's failure policy owns them, so use
     /// <see cref="DefaultFailurePolicy{TPolicy}"/> instead. Invocation metadata is not accepted.
     /// </summary>
@@ -201,8 +222,127 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
 
     internal JobSchedulingPolicies FreezeSchedulingPolicies() => new(_jobDefaults, _jobOptionsByRequest, []);
 
+    /// <summary>
+    /// Enables workflow retention for workflows enqueued by this host: each enqueued workflow instance records
+    /// <paramref name="retention"/> as whole seconds in <c>RetentionSeconds</c>, its completion handler stamps
+    /// <c>PurgeAfter</c> on the store clock when the workflow finishes in a final status, and the fallback retention
+    /// sweep deletes expired workflows automatically in bounded batches. Off by default.
+    /// </summary>
+    /// <param name="retention">A positive whole-second retention duration (up to <see cref="int.MaxValue"/> seconds).</param>
+    /// <returns>This builder for method chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="retention"/> is not positive or exceeds <see cref="int.MaxValue"/> seconds.</exception>
+    /// <exception cref="ArgumentException"><paramref name="retention"/> contains fractional seconds.</exception>
+    public JobsOptionsBuilder<TTimeJob, TCronJob> SetWorkflowRetention(TimeSpan retention)
+    {
+        if (
+            retention <= TimeSpan.Zero
+            || retention == Timeout.InfiniteTimeSpan
+            || retention.TotalSeconds > int.MaxValue
+        )
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(retention),
+                retention,
+                "Workflow retention must be a positive duration not exceeding int.MaxValue seconds."
+            );
+        }
+
+        if (retention.Ticks % TimeSpan.TicksPerSecond != 0)
+        {
+            throw new ArgumentException("Workflow retention must be a whole number of seconds.", nameof(retention));
+        }
+
+        SchedulerOptions.WorkflowRetentionSeconds = checked((int)(retention.Ticks / TimeSpan.TicksPerSecond));
+        return this;
+    }
+
+    /// <summary>
+    /// Sets the maximum uncompressed UTF-8 JSON size in bytes for any single workflow step result or per-job checkpoint.
+    /// Defaults to 64 KiB (<c>65536</c> bytes).
+    /// </summary>
+    /// <param name="maxBytes">Positive maximum size in bytes before optional compression.</param>
+    /// <returns>This builder for method chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxBytes"/> is not positive.</exception>
+    public JobsOptionsBuilder<TTimeJob, TCronJob> SetMaxJobValueBytes(int maxBytes)
+    {
+        SchedulerOptions.MaxJobValueBytes = Argument.IsPositive(maxBytes);
+        return this;
+    }
+
+    /// <summary>
+    /// Sets how long an unmatched early workflow signal reply is kept before expiry. Applies only to replies no wait
+    /// has claimed yet; once workflow enqueue attaches a reply to a wait, it lives as long as the wait. Defaults to
+    /// 24 hours.
+    /// </summary>
+    /// <param name="lifetime">Positive, finite, non-overflowing lifetime.</param>
+    /// <returns>This builder for method chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="lifetime"/> is not positive, finite, or overflows.</exception>
+    public JobsOptionsBuilder<TTimeJob, TCronJob> SetSignalEarlyReplyLifetime(TimeSpan lifetime)
+    {
+        SchedulerOptions.SignalEarlyReplyLifetime = JobContract.ValidateWaitTimeout(lifetime, nameof(lifetime));
+        return this;
+    }
+
+    /// <summary>
+    /// Sets how long a detached closed or consumed workflow signal key tombstone is retained after workflow deletion
+    /// (measured from the later of closing and workflow deletion). Defaults to 30 days.
+    /// </summary>
+    /// <param name="retention">Positive, finite, non-overflowing retention duration.</param>
+    /// <returns>This builder for method chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="retention"/> is not positive, finite, or overflows.</exception>
+    public JobsOptionsBuilder<TTimeJob, TCronJob> SetSignalTombstoneRetention(TimeSpan retention)
+    {
+        SchedulerOptions.SignalTombstoneRetention = JobContract.ValidateWaitTimeout(retention, nameof(retention));
+        return this;
+    }
+
+    /// <summary>
+    /// Sets the default maximum lifetime of a single compensation undo execution attempt when a registration does not
+    /// specify <see cref="JobCompensationOptions.AttemptTimeout"/>. Enforced on the store clock during claim, lease
+    /// renewal, and reclaim. Defaults to 5 minutes.
+    /// </summary>
+    /// <param name="timeout">Positive, finite, non-overflowing timeout duration.</param>
+    /// <returns>This builder for method chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is not positive, finite, or overflows.</exception>
+    public JobsOptionsBuilder<TTimeJob, TCronJob> SetDefaultCompensationAttemptTimeout(TimeSpan timeout)
+    {
+        SchedulerOptions.DefaultCompensationAttemptTimeout = JobContract.ValidateWaitTimeout(timeout, nameof(timeout));
+        return this;
+    }
+
+    /// <summary>
+    /// Sets the grace period an active workflow step has after durable cancellation is stamped
+    /// (<c>CancelRequestedAt</c>) before the store refuses lease renewals and reclaims the attempt as
+    /// <see cref="JobStatus.Cancelled"/>. Defaults to 2 minutes.
+    /// </summary>
+    /// <param name="grace">Positive, finite, non-overflowing grace duration.</param>
+    /// <returns>This builder for method chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="grace"/> is not positive, finite, or overflows.</exception>
+    public JobsOptionsBuilder<TTimeJob, TCronJob> SetWorkflowCancellationGrace(TimeSpan grace)
+    {
+        SchedulerOptions.WorkflowCancellationGrace = JobContract.ValidateWaitTimeout(grace, nameof(grace));
+        return this;
+    }
+
+    /// <summary>
+    /// Sets how long an un-gated, unclaimed workflow member (forward step or undo job; waits and standalone jobs are
+    /// exempt) may remain unleased past its stored <c>EligibleAt</c> before the dispatch-grace sweep fails it with a
+    /// dispatch diagnostic. Defaults to 10 minutes.
+    /// </summary>
+    /// <param name="grace">Positive, finite, non-overflowing grace duration.</param>
+    /// <returns>This builder for method chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="grace"/> is not positive, finite, or overflows.</exception>
+    public JobsOptionsBuilder<TTimeJob, TCronJob> SetWorkflowDispatchGrace(TimeSpan grace)
+    {
+        SchedulerOptions.WorkflowDispatchGrace = JobContract.ValidateWaitTimeout(grace, nameof(grace));
+        return this;
+    }
+
     /// <summary>The <c>DefaultFailurePolicy</c> authored so far, captured when <c>AddHeadlessJobs</c> returns.</summary>
     internal FailurePolicyDefinition? FreezeDefaultFailurePolicy() => _defaultFailurePolicy;
+
+    /// <summary>The <c>DefaultTimeout</c> authored so far, captured when <c>AddHeadlessJobs</c> returns.</summary>
+    internal TimeSpan? FreezeDefaultTimeout() => _defaultTimeout;
 
     /// <summary>The <c>RunOnly</c> entries authored so far, snapshotted when <c>AddHeadlessJobs</c> returns.</summary>
     internal string[] FreezeRunOnly() => [.. _runOnly];
@@ -245,6 +385,40 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     {
         Argument.IsNotNull(configuration);
         Services.Configure<JobsStorageOptions>(configuration);
+        Services.TrackOptionsConfigurationSection<JobsStorageOptions>(configuration);
+        return this;
+    }
+
+    /// <summary>
+    /// Turns on deletion of finished time jobs and cron occurrences by applying <paramref name="configure"/> to
+    /// <see cref="JobsRetentionOptions"/>. Off by default: a run whose window is not set is kept forever.
+    /// </summary>
+    /// <remarks>Composes with the configuration overload as last call wins.</remarks>
+    /// <param name="configure">A delegate that mutates the retention options.</param>
+    /// <returns>This builder for method chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configure"/> is null.</exception>
+    public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureRetention(Action<JobsRetentionOptions> configure)
+    {
+        Argument.IsNotNull(configure);
+        Services.Configure(configure);
+        return this;
+    }
+
+    /// <summary>
+    /// Binds <paramref name="configuration"/> to <see cref="JobsRetentionOptions"/>. Pass the
+    /// <c>Headless:Jobs:Retention</c> section itself — the section is bound directly, so its keys are the option's
+    /// property names (<c>Succeeded</c>, <c>Failed</c>, <c>CronOccurrenceSucceeded</c>, <c>CronOccurrenceFailed</c>),
+    /// not a further nested path.
+    /// </summary>
+    /// <remarks>Composes with the callback overload as last call wins.</remarks>
+    /// <param name="configuration">The <c>Headless:Jobs:Retention</c> configuration section.</param>
+    /// <returns>This builder for method chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configuration"/> is null.</exception>
+    public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureRetention(IConfiguration configuration)
+    {
+        Argument.IsNotNull(configuration);
+        Services.Configure<JobsRetentionOptions>(configuration);
+        Services.TrackOptionsConfigurationSection<JobsRetentionOptions>(configuration);
         return this;
     }
 
@@ -848,14 +1022,137 @@ public sealed class SchedulerOptionsBuilder
     public const int DefaultMaxChainDepth = 10;
 
     /// <summary>
-    /// The maximum number of nodes allowed on any single root-to-leaf path of an enqueued <c>JobChain</c>
-    /// (on-success and on-failure edges both count). Enforced by <c>IJobScheduler.EnqueueAsync(JobChain, …)</c>
+    /// The maximum number of nodes allowed on any single root-to-leaf path of an enqueued <c>JobWorkflow</c>
+    /// (on-success and on-failure edges both count). Enforced by <c>IJobScheduler.EnqueueAsync(JobWorkflow, …)</c>
     /// before persistence — an over-deep chain is rejected naming this limit. Must be at least <c>1</c> and no more
-    /// than <c>JobChain.MaxStructuralDepth</c> (the structural ceiling <c>JobChainBuilder.Build()</c> enforces); the
+    /// than <c>JobWorkflow.MaxStructuralDepth</c> (the structural ceiling <c>JobWorkflowBuilder.Build()</c> enforces); the
     /// registration guard rejects an out-of-range value so the two limits can never contradict. Defaults to
     /// <see cref="DefaultMaxChainDepth"/>.
     /// </summary>
     public int MaxChainDepth { get; set; } = DefaultMaxChainDepth;
+
+    /// <summary>The default value for <see cref="MaxFanOutWidth"/> (100).</summary>
+    public const int DefaultMaxFanOutWidth = 100;
+
+    /// <summary>
+    /// The maximum number of branches one fan-out of an enqueued <c>JobWorkflow</c> may have. Enforced by
+    /// <c>IJobScheduler.EnqueueAsync(JobWorkflow, …)</c> before persistence; a wider fan-out is rejected naming this
+    /// limit. Every branch is a row the join's claim checks, so the limit bounds that check. Must be at least <c>1</c>.
+    /// Defaults to <see cref="DefaultMaxFanOutWidth"/>.
+    /// </summary>
+    public int MaxFanOutWidth { get; set; } = DefaultMaxFanOutWidth;
+
+    /// <summary>The default value for <see cref="MaxWorkflowNodes"/> (512).</summary>
+    public const int DefaultMaxWorkflowNodes = JobValueLimits.DefaultMaxWorkflowNodes;
+
+    /// <summary>
+    /// The maximum total number of step nodes allowed in a single enqueued <see cref="JobWorkflow"/>. Enforced before
+    /// entity allocation and payload serialization. Must be at least <c>1</c>. Defaults to
+    /// <see cref="DefaultMaxWorkflowNodes"/>.
+    /// </summary>
+    public int MaxWorkflowNodes { get; set; } = DefaultMaxWorkflowNodes;
+
+    /// <summary>The default value for <see cref="MaxDecisionPaths"/> (64).</summary>
+    public const int DefaultMaxDecisionPaths = JobValueLimits.DefaultMaxDecisionPaths;
+
+    /// <summary>
+    /// The maximum number of declared paths (empty paths included) allowed on a single decider node of an enqueued
+    /// <see cref="JobWorkflow"/>. Enforced before entity allocation. Must be at least <c>1</c>. Defaults to
+    /// <see cref="DefaultMaxDecisionPaths"/>.
+    /// </summary>
+    public int MaxDecisionPaths { get; set; } = DefaultMaxDecisionPaths;
+
+    /// <summary>The default value for <see cref="MaxUnmatchedSignalReplies"/> (1,000).</summary>
+    public const int DefaultMaxUnmatchedSignalReplies = JobValueLimits.DefaultMaxUnmatchedSignalReplies;
+
+    /// <summary>
+    /// Maximum number of active unmatched early signal replies stored per scope and signal name before additional
+    /// unmatched sends fail prior to writing. Must be at least <c>1</c>. Defaults to
+    /// <see cref="DefaultMaxUnmatchedSignalReplies"/>.
+    /// </summary>
+    public int MaxUnmatchedSignalReplies { get; set; } = DefaultMaxUnmatchedSignalReplies;
+
+    /// <summary>The default value for <see cref="MaxCompensationsPerStep"/> (32).</summary>
+    public const int DefaultMaxCompensationsPerStep = JobValueLimits.DefaultMaxCompensationsPerStep;
+
+    /// <summary>
+    /// Maximum number of distinct compensation descriptors (static + dynamic) allowed per workflow step. Must be at
+    /// least <c>1</c>. Defaults to <see cref="DefaultMaxCompensationsPerStep"/>.
+    /// </summary>
+    public int MaxCompensationsPerStep { get; set; } = DefaultMaxCompensationsPerStep;
+
+    /// <summary>The default value for <see cref="MaxCompensationsPerWorkflow"/> (512).</summary>
+    public const int DefaultMaxCompensationsPerWorkflow = JobValueLimits.DefaultMaxCompensationsPerWorkflow;
+
+    /// <summary>
+    /// Maximum total number of compensation descriptors allowed across one workflow instance. Must be at least
+    /// <c>1</c>. Defaults to <see cref="DefaultMaxCompensationsPerWorkflow"/>.
+    /// </summary>
+    public int MaxCompensationsPerWorkflow { get; set; } = DefaultMaxCompensationsPerWorkflow;
+
+    /// <summary>The default value for <see cref="MaxCompensationPayloadBytes"/> (64 KiB).</summary>
+    public const int DefaultMaxCompensationPayloadBytes = JobValueLimits.DefaultMaxCompensationPayloadBytes;
+
+    /// <summary>
+    /// Maximum uncompressed UTF-8 request payload bytes allowed for a single compensation descriptor. Must be at least
+    /// <c>1</c>. Defaults to <see cref="DefaultMaxCompensationPayloadBytes"/>.
+    /// </summary>
+    public int MaxCompensationPayloadBytes { get; set; } = DefaultMaxCompensationPayloadBytes;
+
+    /// <summary>The default value for <see cref="MaxWorkflowCompensationBytes"/> (8 MiB).</summary>
+    public const int DefaultMaxWorkflowCompensationBytes = JobValueLimits.DefaultMaxWorkflowCompensationBytes;
+
+    /// <summary>
+    /// Maximum total uncompressed UTF-8 payload bytes allowed across all compensation descriptors in one workflow. Must
+    /// be at least <c>1</c>. Defaults to <see cref="DefaultMaxWorkflowCompensationBytes"/>.
+    /// </summary>
+    public int MaxWorkflowCompensationBytes { get; set; } = DefaultMaxWorkflowCompensationBytes;
+
+    /// <summary>
+    /// Default bounded lifetime for a single compensation undo attempt. Defaults to 5 minutes. Configured through
+    /// <see cref="JobsOptionsBuilder{TTimeJob,TCronJob}.SetDefaultCompensationAttemptTimeout"/>.
+    /// </summary>
+    internal TimeSpan DefaultCompensationAttemptTimeout { get; set; } =
+        JobValueLimits.DefaultCompensationAttemptTimeout;
+
+    /// <summary>
+    /// Grace period enforced on the store clock after <c>CancelRequestedAt</c> before lease renewal is refused and the
+    /// attempt is reclaimed as <see cref="JobStatus.Cancelled"/>. Defaults to 2 minutes. Configured through
+    /// <see cref="JobsOptionsBuilder{TTimeJob,TCronJob}.SetWorkflowCancellationGrace"/>.
+    /// </summary>
+    internal TimeSpan WorkflowCancellationGrace { get; set; } = JobValueLimits.DefaultWorkflowCancellationGrace;
+
+    /// <summary>
+    /// Dispatch grace enforced on the store clock after <c>EligibleAt</c> for unclaimed workflow members (forward and
+    /// undo; waits exempt). Defaults to 10 minutes. Configured through
+    /// <see cref="JobsOptionsBuilder{TTimeJob,TCronJob}.SetWorkflowDispatchGrace"/>.
+    /// </summary>
+    internal TimeSpan WorkflowDispatchGrace { get; set; } = JobValueLimits.DefaultWorkflowDispatchGrace;
+
+    /// <summary>
+    /// Lifetime of an unmatched early signal reply before expiry. Defaults to 24 hours. Configured through
+    /// <see cref="JobsOptionsBuilder{TTimeJob,TCronJob}.SetSignalEarlyReplyLifetime"/>.
+    /// </summary>
+    internal TimeSpan SignalEarlyReplyLifetime { get; set; } = JobValueLimits.DefaultSignalEarlyReplyLifetime;
+
+    /// <summary>
+    /// Retention duration for a detached closed or consumed signal key tombstone after workflow deletion. Defaults to
+    /// 30 days. Configured through <see cref="JobsOptionsBuilder{TTimeJob,TCronJob}.SetSignalTombstoneRetention"/>.
+    /// </summary>
+    internal TimeSpan SignalTombstoneRetention { get; set; } = JobValueLimits.DefaultSignalTombstoneRetention;
+
+    /// <summary>
+    /// Maximum uncompressed UTF-8 JSON size in bytes for any single step result or checkpoint. Defaults to 64 KiB
+    /// (<c>65536</c> bytes). Configured through <see cref="JobsOptionsBuilder{TTimeJob,TCronJob}.SetMaxJobValueBytes"/>.
+    /// </summary>
+    internal int MaxJobValueBytes { get; set; } = JobValueLimits.DefaultMaxJobValueBytes;
+
+    /// <summary>
+    /// Configured workflow retention duration in whole seconds stamped on workflows enqueued by this host, or
+    /// <see langword="null"/> when retention purging is disabled. Configured through
+    /// <see cref="JobsOptionsBuilder{TTimeJob,TCronJob}.SetWorkflowRetention"/>.
+    /// </summary>
+    internal int? WorkflowRetentionSeconds { get; set; }
 
     /// <summary>
     /// Whether the Jobs-scoped distributed lock coarse-gates startup cron-seed migration. Enabled only via the
@@ -867,6 +1164,20 @@ public sealed class SchedulerOptionsBuilder
     /// job-execution correctness boundary.
     /// </summary>
     public bool UseStorageLock { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets whether scheduling a one-shot job captures the ambient
+    /// <see cref="System.Globalization.CultureInfo.CurrentCulture"/> and
+    /// <see cref="System.Globalization.CultureInfo.CurrentUICulture"/> when no explicit culture override is supplied.
+    /// Defaults to <see langword="true"/>.
+    /// </summary>
+    /// <remarks>
+    /// Setting this to <see langword="false"/> disables automatic ambient capture at schedule time; explicit
+    /// <see cref="JobOptions.Culture"/> / <see cref="JobOptions.UICulture"/> overrides still apply, and jobs carrying
+    /// stored culture tags are still restored when executed. Cron definitions never capture ambient culture regardless
+    /// of this setting.
+    /// </remarks>
+    public bool PropagateCulture { get; set; } = true;
 
     /// <summary>
     /// Resolves the effective lease-renewal cadence (#316): an explicit <see cref="LeaseRenewalInterval"/> when

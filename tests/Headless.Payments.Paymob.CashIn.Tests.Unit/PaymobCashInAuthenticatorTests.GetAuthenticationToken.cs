@@ -14,7 +14,7 @@ public sealed partial class PaymobCashInAuthenticatorTests
     public async Task should_request_new_token_when_cache_token_expired()
     {
         // given
-        var timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var timeProvider = new FakeTimeProvider(_ClockStart);
         _SetupRandomResponse();
 
         // when
@@ -28,14 +28,14 @@ public sealed partial class PaymobCashInAuthenticatorTests
         var result2 = await authenticator.GetAuthenticationTokenAsync(AbortToken);
 
         // then
-        result1.Should().NotBe(result2);
+        result1.Value.Should().NotBe(result2.Value);
     }
 
     [Fact]
     public async Task should_cache_token_fo_an_hour_when_success()
     {
         // given
-        var timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var timeProvider = new FakeTimeProvider(_ClockStart);
         _SetupRandomResponse();
 
         // when
@@ -49,7 +49,7 @@ public sealed partial class PaymobCashInAuthenticatorTests
         var result2 = await authenticator.GetAuthenticationTokenAsync(AbortToken);
 
         // then
-        result1.Should().Be(result2);
+        result1.Value.Should().Be(result2.Value);
     }
 
     private void _SetupRandomResponse()

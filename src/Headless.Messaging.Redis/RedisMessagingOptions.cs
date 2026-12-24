@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 using Headless.Messaging.Transport;
 using StackExchange.Redis;
 
@@ -13,8 +14,22 @@ namespace Headless.Messaging.Redis;
 /// When <see cref="Configuration"/> is <see langword="null"/> and no endpoints are specified,
 /// a post-configure step defaults the connection to <c>localhost</c> on the standard Redis port.
 /// </remarks>
+[ConfigurationSchema(
+    SectionPath,
+    ExclusionPaths = [
+        nameof(Configuration),
+        nameof(ConnectionMultiplexer),
+        nameof(CustomHeadersBuilder),
+        nameof(OnConsumeError),
+    ]
+)]
 public sealed class RedisMessagingOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for Redis Streams messaging options (<c>Headless:Messaging:Redis</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Messaging:Redis";
+
     /// <summary>
     /// The native StackExchange.Redis connection options for a connection the transport opens and owns. Leave it
     /// <see langword="null"/> to share <see cref="ConnectionMultiplexer"/> or the <see cref="IConnectionMultiplexer"/>
@@ -75,6 +90,24 @@ public sealed class RedisMessagingOptions
     /// longest run, or its entries are delivered twice.
     /// </remarks>
     public TimeSpan PendingClaimMinIdleTime { get; set; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// The most times a consumer group hands one stream entry to this host's consumers. An entry that a claim, or a
+    /// restarted consumer's read of its own pending entries, would hand out once more is acknowledged instead, logged
+    /// as a warning, and reported through <see cref="OnConsumeError"/> with its id; no handler runs.
+    /// <see langword="null"/> keeps redelivering until <see cref="StreamMaxAge"/> trims the entry. Must be greater than
+    /// <c>0</c> when set. Defaults to <c>10</c>.
+    /// </summary>
+    /// <remarks>
+    /// The count is the group's own delivery counter, which every read and claim raises, so a delivery the core could
+    /// not take in, such as one whose inbox write failed, spends the budget too. Deliveries are spaced by
+    /// <see cref="PendingClaimMinIdleTime"/>, so at the defaults an entry that keeps failing is given up on after about
+    /// ten minutes. Acknowledging does not delete the entry: <c>XRANGE &lt;stream&gt; &lt;id&gt; &lt;id&gt;</c> still
+    /// reads it until <see cref="StreamMaxAge"/> trims it, so the reported id is enough to inspect or republish it.
+    /// Group-less, every-instance reads keep no pending entry and are never redelivered, so the budget does not apply
+    /// to them.
+    /// </remarks>
+    public int? MaxDeliveryCount { get; set; } = 10;
 
     /// <summary>
     /// How long a consumer of a group must stay idle, with no pending entries, before the transport deletes it from
@@ -160,10 +193,9 @@ public sealed class RedisMessagingOptions
     /// transport stamps <c>headless-transport-address</c> after the callback, so the callback cannot choose it. An
     /// exception from the callback does not settle the entry: it is logged and reported through
     /// <see cref="OnConsumeError"/>, no handler runs, and the entry stays pending, so another read claims it again after
-    /// <see cref="PendingClaimMinIdleTime"/>. A builder whose lookup is briefly down therefore costs no entry, but Redis
-    /// has no delivery limit: an entry whose builder keeps failing is handed out again until
-    /// <see cref="StreamMaxAge"/> trims it. A group-less, every-instance subscription keeps no pending entry, so its
-    /// delivery is dropped.
+    /// <see cref="PendingClaimMinIdleTime"/>. A builder whose lookup is briefly down therefore costs no entry, and an
+    /// entry whose builder keeps failing is given up on after <see cref="MaxDeliveryCount"/> deliveries. A group-less,
+    /// every-instance subscription keeps no pending entry, so its delivery is dropped.
     /// </remarks>
     public Func<StreamEntry, IServiceProvider, List<KeyValuePair<string, string>>>? CustomHeadersBuilder { get; set; }
 
@@ -171,8 +203,8 @@ public sealed class RedisMessagingOptions
     /// Optional callback invoked when an error occurs during message consumption. Use this to
     /// log or alert on failed entries.
     /// When <see langword="null"/>, consume errors are only logged. The callback reports an error and never decides the
-    /// entry's settlement: a malformed entry is acknowledged, and a <see cref="CustomHeadersBuilder"/> failure leaves it
-    /// pending.
+    /// entry's settlement: a malformed entry is acknowledged, a <see cref="CustomHeadersBuilder"/> failure leaves it
+    /// pending, and an entry past <see cref="MaxDeliveryCount"/> is acknowledged.
     /// The callback receives a sanitized exception and an entry containing only its identifier;
     /// raw headers and message bodies are never exposed through this diagnostic surface.
     /// </summary>
@@ -193,6 +225,7 @@ internal sealed class RedisMessagingOptionsValidator : AbstractValidator<RedisMe
         RuleFor(x => x.ConnectionPoolSize).GreaterThan(0);
         RuleFor(x => x.PendingClaimMinIdleTime).GreaterThan(TimeSpan.Zero);
         RuleFor(x => x.IdleConsumerDeleteAfter).GreaterThanOrEqualTo(TimeSpan.Zero);
+        RuleFor(x => x.MaxDeliveryCount).GreaterThan(0).When(x => x.MaxDeliveryCount.HasValue);
 
         // A reader polls at most 30 seconds apart and raises the reconnect signal after a read gap of half this age, so a
         // shorter age would flush every-instance state on an ordinary poll gap.

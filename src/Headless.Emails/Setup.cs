@@ -17,7 +17,7 @@ public static class SetupEmailsCore
         /// <summary>
         /// Registers Headless email senders from a single setup builder. Provider packages contribute the
         /// default (unkeyed) sender through the <c>Use*</c> extensions on <see cref="HeadlessEmailsSetupBuilder"/>
-        /// (for example <c>UseAzure</c>, <c>UseAwsSes</c>, <c>UseMailkit</c>, <c>UseDevelopment</c>,
+        /// (for example <c>UseAzure</c>, <c>UseAwsSes</c>, <c>UseMailkit</c>, <c>UseResend</c>, <c>UseDevelopment</c>,
         /// <c>UseNoop</c>) and named senders through <c>setup.AddNamed(name, i =&gt; i.Use*(…))</c>. A default
         /// sender is optional (at most one); named senders are optional and unbounded. Contributions are
         /// queued and do not run until the setup gates pass, so a setup that fails a gate leaves the service

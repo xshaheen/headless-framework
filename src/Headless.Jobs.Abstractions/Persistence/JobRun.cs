@@ -195,6 +195,12 @@ public sealed record JobRunSummary
     /// <summary>Gets the run's tenant.</summary>
     public string? TenantId { get; init; }
 
+    /// <summary>Gets the run's formatting culture tag, or <see langword="null"/> when none was recorded.</summary>
+    public string? Culture { get; init; }
+
+    /// <summary>Gets the run's UI culture tag, or <see langword="null"/> when none was recorded.</summary>
+    public string? UICulture { get; init; }
+
     /// <summary>Gets a time job's description.</summary>
     public string? Description { get; init; }
 
@@ -204,11 +210,50 @@ public sealed record JobRunSummary
     /// <summary>Gets a chain member's parent.</summary>
     public Guid? ParentId { get; init; }
 
+    /// <summary>Gets the workflow instance identifier this run belongs to, or <see langword="null"/>.</summary>
+    public Guid? WorkflowId { get; init; }
+
+    /// <summary>Gets the join a fan-out branch belongs to.</summary>
+    public Guid? JoinId { get; init; }
+
+    /// <summary>Gets a fan-out join's policy; <see langword="null"/> for every row that is not a join.</summary>
+    public JoinPolicy? JoinPolicy { get; init; }
+
+    /// <summary>Gets the declared decision path name when this run is a decision path root, or <see langword="null"/>.</summary>
+    public string? DecisionPath { get; init; }
+
+    /// <summary>Gets the selected decision path recorded on a decider when it succeeded, or <see langword="null"/>.</summary>
+    public string? SelectedDecisionPath { get; init; }
+
+    /// <summary>Gets the declared signal name when this run is a durable workflow wait, or <see langword="null"/>.</summary>
+    public string? SignalName { get; init; }
+
+    /// <summary>Gets the declared signal occurrence when this run is a durable workflow wait, or <see langword="null"/>.</summary>
+    public string? SignalOccurrence { get; init; }
+
+    /// <summary>Gets the declared wait timeout in ticks when this run is a durable workflow wait, or <see langword="null"/>.</summary>
+    public long? WaitTimeoutTicks { get; init; }
+
+    /// <summary>Gets when this workflow wait was armed on the store clock, or <see langword="null"/>.</summary>
+    public DateTimeOffset? WaitArmedAt { get; init; }
+
     /// <summary>Gets a keyed time job's business key.</summary>
     public string? BusinessKey { get; init; }
 
     /// <summary>Gets a value indicating whether cancellation of a time job was requested.</summary>
     public bool CancelRequested { get; init; }
+
+    /// <summary>Gets the compensated forward step identifier when this run is an undo job, or <see langword="null"/>.</summary>
+    public Guid? CompensationForStepId { get; init; }
+
+    /// <summary>Gets the per-step descriptor ordinal when this run is an undo job, or <see langword="null"/>.</summary>
+    public int? CompensationOrdinal { get; init; }
+
+    /// <summary>Gets the rollback round number when this run is an undo job, or <see langword="null"/>.</summary>
+    public int? CompensationRound { get; init; }
+
+    /// <summary>Gets a value indicating whether this run is a materialized workflow compensation undo job.</summary>
+    public bool IsCompensationJob => CompensationForStepId is not null;
 }
 
 /// <summary>One run that carries a correlation id, as the correlation read returns it.</summary>

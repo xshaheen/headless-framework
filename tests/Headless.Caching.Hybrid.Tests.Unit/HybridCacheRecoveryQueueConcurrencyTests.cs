@@ -55,16 +55,11 @@ public sealed class HybridCacheRecoveryQueueConcurrencyTests : TestBase
     {
         using var queue = _CreateQueue();
         var attempts = 0;
-        queue.Enqueue(
-            "key",
-            HybridCacheRecoveryKind.Remove,
-            _timeProvider.GetUtcNow() + TimeSpan.FromMinutes(5),
-            _ =>
-            {
-                Interlocked.Increment(ref attempts);
-                return new ValueTask<HybridCacheRecoveryReplayOutcome>(HybridCacheRecoveryReplayOutcome.Replayed);
-            }
-        );
+        queue.Enqueue("key", HybridCacheRecoveryKind.Remove, _timeProvider.GetUtcNow() + TimeSpan.FromMinutes(5), _ =>
+        {
+            Interlocked.Increment(ref attempts);
+            return new ValueTask<HybridCacheRecoveryReplayOutcome>(HybridCacheRecoveryReplayOutcome.Replayed);
+        });
         using var cancellation = new CancellationTokenSource();
         await cancellation.CancelAsync();
 

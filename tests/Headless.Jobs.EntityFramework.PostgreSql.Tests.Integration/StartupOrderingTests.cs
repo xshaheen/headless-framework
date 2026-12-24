@@ -2,6 +2,7 @@
 
 using Headless.Coordination;
 using Headless.Jobs;
+using Headless.Sql.PostgreSql;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -24,7 +25,8 @@ public sealed class StartupOrderingTests
         var act = () =>
             services.AddHeadlessJobs(options =>
                 options.UseEntityFramework(ef =>
-                    ef.UseJobsDbContext<JobsDbContext>(db => db.UseNpgsql(_DummyConnectionString))
+                    ef.UsePortableClaims(PostgreSqlDialect.Instance)
+                        .UseJobsDbContext<JobsDbContext>(db => db.UseNpgsql(_DummyConnectionString))
                 )
             );
 
@@ -41,7 +43,8 @@ public sealed class StartupOrderingTests
         var act = () =>
             services.AddHeadlessJobs(options =>
                 options.UseEntityFramework(ef =>
-                    ef.UseJobsDbContext<JobsDbContext>(db => db.UseNpgsql(_DummyConnectionString))
+                    ef.UsePortableClaims(PostgreSqlDialect.Instance)
+                        .UseJobsDbContext<JobsDbContext>(db => db.UseNpgsql(_DummyConnectionString))
                 )
             );
 

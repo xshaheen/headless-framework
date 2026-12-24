@@ -7,7 +7,8 @@ using Microsoft.OpenApi;
 namespace Headless.OpenApi;
 
 /// <summary>
-/// Renders each <see cref="HttpContractMetadata"/> on the endpoint: its request headers as header parameters, its
+/// Renders each <see cref="HttpContractMetadata"/> on the endpoint: its request headers and idempotency key as header
+/// parameters, its
 /// responses as operation responses, and its response headers on every documented response in their status range.
 /// </summary>
 /// <remarks>
@@ -38,7 +39,10 @@ internal sealed class HttpContractTransformer : IOpenApiOperationTransformer
     /// </summary>
     public static void Apply(OpenApiOperation operation, HttpContractMetadata contract)
     {
-        _AddRequestHeaders(operation, contract.RequestHeaders);
+        _AddRequestHeaders(
+            operation,
+            contract.IdempotencyKey is { } key ? [key, .. contract.RequestHeaders] : contract.RequestHeaders
+        );
         _AddResponses(operation, contract.Responses);
         _AddResponseHeaders(operation, contract.ResponseHeaders);
     }

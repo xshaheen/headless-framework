@@ -26,7 +26,7 @@ public sealed class DateTimePrimitiveJsonConverter : JsonConverter<DateTimePrimi
     {
         try
         {
-            return JsonInternalConverters.DateTimeConverter.Read(ref reader, typeToConvert, options);
+            return (DateTimePrimitive)JsonInternalConverters.DateTimeConverter.Read(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {
@@ -45,7 +45,7 @@ public sealed class DateTimePrimitiveJsonConverter : JsonConverter<DateTimePrimi
     {
         try
         {
-            return JsonInternalConverters.DateTimeConverter.ReadAsPropertyName(ref reader, typeToConvert, options);
+            return (DateTimePrimitive)JsonInternalConverters.DateTimeConverter.ReadAsPropertyName(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {

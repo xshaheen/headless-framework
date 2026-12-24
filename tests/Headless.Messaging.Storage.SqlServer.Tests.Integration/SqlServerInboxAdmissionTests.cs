@@ -7,6 +7,7 @@ using Headless.Coordination;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Storage.SqlServer;
+using Headless.Testing.Testcontainers;
 using Headless.Testing.Tests;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -14,7 +15,7 @@ using Microsoft.Extensions.Options;
 
 namespace Tests;
 
-[Collection<SqlServerTestFixture>]
+[Collection<SqlServerServerWideStateCollection>]
 public sealed class SqlServerInboxAdmissionTests(SqlServerTestFixture fixture, ITestOutputHelper output) : TestBase
 {
     [Fact]
@@ -30,6 +31,11 @@ public sealed class SqlServerInboxAdmissionTests(SqlServerTestFixture fixture, I
 
         try
         {
+            // The plans are read from this database's Query Store, not the server's plan cache: a read of the plan
+            // cache walks every database's plans on the shared server and fails while another test's database is in
+            // transition.
+            await SqlServerQueryStore.EnableAsync(connection, AbortToken);
+
             var storage = new RelationalDataStorage(
                 sqlOptions.Value.ToStorage(),
                 messagingOptions,
@@ -91,28 +97,19 @@ public sealed class SqlServerInboxAdmissionTests(SqlServerTestFixture fixture, I
                 .Be(retainedCount + concurrentCount);
 
             // Inspect the plan compiled for the provider's actual read, so a copied test query cannot hide a regression.
+            // Only a duplicate reads its generation back, with the payload as the last column; a winner's insert
+            // returns the row itself.
+            var tableName = tableNames.GetReceivedTableName();
             var plans = (
-                await connection.QueryAsync<(string Sql, string Plan)>(
-                    new CommandDefinition(
-                        """
-                        SELECT sqlText.text AS [Sql], CONVERT(nvarchar(max), queryPlan.query_plan) AS [Plan]
-                        FROM sys.dm_exec_cached_plans AS cached
-                        CROSS APPLY sys.dm_exec_sql_text(cached.plan_handle) AS sqlText
-                        CROSS APPLY sys.dm_exec_query_plan(cached.plan_handle) AS queryPlan
-                        WHERE CHARINDEX(@ReadPrefix, sqlText.text) > 0
-                          AND CHARINDEX(@TableName, sqlText.text) > 0;
-                        """,
-                        new
-                        {
-                            // Only a duplicate reads its generation back, with the payload as the last column; a
-                            // winner's insert returns the row itself.
-                            ReadPrefix = "SELECT [Id],[IntentType],[Retries],[InlineAttempts]",
-                            TableName = tableNames.GetReceivedTableName(),
-                        },
-                        cancellationToken: AbortToken
-                    )
+                await SqlServerQueryStore.ReadAsync(
+                    connection,
+                    "SELECT [Id],[IntentType],[Retries],[InlineAttempts]",
+                    AbortToken
                 )
-            ).ToList();
+            )
+                .Where(entry => entry.QueryText.Contains(tableName, StringComparison.Ordinal))
+                .Select(entry => (Sql: entry.QueryText, entry.Plan))
+                .ToList();
             plans.Should().NotBeEmpty();
             plans
                 .Should()
@@ -158,9 +155,17 @@ public sealed class SqlServerInboxAdmissionTests(SqlServerTestFixture fixture, I
         }
         finally
         {
-            await connection.ExecuteAsync(
-                new CommandDefinition(TestMessagingSchema.DropSql(schema), cancellationToken: AbortToken)
-            );
+            try
+            {
+                // The test's token may already be cancelled; the disable is bounded by its own command timeout.
+                await SqlServerQueryStore.DisableAsync(connection, CancellationToken.None);
+            }
+            finally
+            {
+                await connection.ExecuteAsync(
+                    new CommandDefinition(TestMessagingSchema.DropSql(schema), cancellationToken: AbortToken)
+                );
+            }
         }
     }
 

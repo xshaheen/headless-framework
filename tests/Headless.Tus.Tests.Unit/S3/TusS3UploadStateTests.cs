@@ -104,6 +104,32 @@ public sealed class TusS3UploadStateTests : TestBase
     }
 
     [Fact]
+    public void should_round_trip_a_completed_records_deadline_and_write_nothing_for_an_upload_without_one()
+    {
+        // given
+        var deadline = new DateTimeOffset(2026, 10, 28, 12, 0, 0, TimeSpan.Zero);
+        var record = new TusS3CompletedRecord
+        {
+            UploadLength = 5,
+            ExpiresAt = deadline,
+            RemovalClaimedAt = deadline.AddMinutes(3),
+        };
+
+        // when
+        var read = TusS3CompletedRecord.FromJson(record.ToJson());
+
+        // then
+        read.ExpiresAt.Should().Be(deadline);
+        read.RemovalClaimedAt.Should().Be(deadline.AddMinutes(3));
+
+        // and a record with neither is the record a build without them wrote and reads
+        var plain = JsonNode.Parse(new TusS3CompletedRecord { UploadLength = 5 }.ToJson())!.AsObject();
+        plain.Should().NotContainKey("expiresAt");
+        plain.Should().NotContainKey("removalClaimedAt");
+        TusS3CompletedRecord.FromJson(Encoding.UTF8.GetBytes(plain.ToJsonString())).ExpiresAt.Should().BeNull();
+    }
+
+    [Fact]
     public void should_round_trip_a_completed_record()
     {
         // given

@@ -7,8 +7,7 @@ namespace Headless.Idempotency;
 public enum IdempotencyRecordStatus
 {
     /// <summary>
-    /// No result is stored: the key was just inserted, an attempt is admitted or ended without a result, or it was
-    /// released.
+    /// No result is stored: an attempt is admitted or ended without a result, or the record was released.
     /// </summary>
     Pending = 0,
 

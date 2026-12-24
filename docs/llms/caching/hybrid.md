@@ -105,6 +105,8 @@ A named hybrid binds named tiers the same way: `setup.AddNamed("hot", i => i.Use
 
 ### Configuration
 
+Canonical section `Headless:Caching:Hybrid` (`HybridCacheOptions.SectionPath`; named instances bind `Headless:Caching:Hybrid:{name}` via parameterless `UseHybrid()`). Ships a generated `ConfigurationSchema.json` for IDE completion.
+
 | Option | Default | Description |
 | --- | --- | --- |
 | `KeyPrefix` | `""` | Prefix for all cache keys. |
@@ -131,13 +133,13 @@ At startup the hybrid logs warnings, never failures, for valid but questionable 
 - A read checks L1, then L2. A fresh L2 value fills L1, unless a local write, removal, or invalidation of that key landed after the L2 read began; then the fill is dropped, so an older value never lands in L1 after a peer's newer invalidation.
 - A logically stale L2 entry does not fill L1 on a plain read. Fail-safe activation and background refresh still write through both tiers.
 - A Redis sliding hit without a current idle deadline is served from L2. Hybrid caches it in L1 only when both expiry deadlines are known.
-- An L1 miss on `GetSetAsync` serves straight from L2 without filling L1, so a paged read never replaces a full local set. Sets enter L1 only through the hybrid's `SetAddAsync`.
+- An L1 miss on `GetSetAsync` or `GetAllSetMembersAsync` serves straight from L2 without filling L1, so a paged read never replaces a full local set. Sets enter L1 only through the hybrid's `SetAddAsync`.
 - A sliding L1 hit is checked against L2 before the re-arm, so L2 keeps `Duration` as the absolute cap. With L2 unreachable, a fresh L1 sliding value still returns but is not re-armed.
 - Fail-safe, factory timeouts, eager refresh, and conditional refresh behave as in [Factory-backed reads](factory.md); a stale reserve can come from L1 or L2, and every refresh writes both tiers.
 
 ### Writes and invalidation
 
-- A write updates L2, then L1, then publishes an invalidation. A successful `TryInsertAsync` publishes too, because L2 can lose a key (eviction, a manual delete) while a peer still holds it in L1.
+- A write updates L2, then L1, then publishes an invalidation. A successful `TryInsertAsync` or `TryInsertAllAsync` publishes too, because L2 can lose a key (eviction, a manual delete) while a peer still holds it in L1. When `TryInsertAllAsync` partially succeeds (`0 < count < keys.Count`), L1 drops all keys in the batch instead of populating them, because the aggregate count does not identify which subset won in L2.
 - Factory value writes publish like explicit upserts: cold-miss writes, soft-timeout background writes, eager refreshes, and conditional `Modified` writes. Metadata-only restamps (`NotModified`, the fail-safe throttle) publish nothing, because peers' cached bytes stay identical.
 - A publish failure never fails an upsert. It is logged, and replayed under `EnableAutoRecovery`. Until then, peers keep their L1 copy until its TTL or the next successful invalidation.
 - `ExpireAsync` expires both tiers and, when the key existed, publishes an `Expire` invalidation, so peers logically expire their L1 copy and keep its reserve instead of removing it.

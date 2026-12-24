@@ -17,7 +17,7 @@
 [![GitHub Stars](https://img.shields.io/github/stars/xshaheen/headless-framework?style=social)](https://github.com/xshaheen/headless-framework)
 [![English](https://img.shields.io/badge/lang-English-2563EB?style=flat-square)](README.md)
 
-224 package &bull; نفس الـ setup في كل حتة &bull; بدّل أي provider بسطر واحد
+268 package &bull; نفس الـ setup في كل حتة &bull; بدّل أي provider بسطر واحد
 
 [ليه Headless](#ليه-headless) &bull; [ابدأ في 60 ثانية](#ابدأ-في-60-ثانية) &bull; [Setup واحد لكل المجالات](#setup-واحد-لكل-المجالات) &bull; [إيه اللي في الصندوق](#إيه-اللي-في-الصندوق) &bull; [فهرس الحزم](#فهرس-الحزم)
 
@@ -53,13 +53,13 @@ builder.Services.AddHeadlessCaching(setup => setup.UseRedis(...)); // production
 
 أي service أو repository أو handler بياخد `ICache` مش هيتأثر بالتعديل دا. ونفس الكلام على `IBlobStorage` بين S3 و Azure و Cloudflare R2 و FileSystem و Redis و SFTP، وعلى `IEmailSender` بين SES و Azure Communication Services و SMTP، وعلى الـ messaging بين 7 transports.
 
-**هتركّب 3 packages، مش 224.** الفهرس كبير عشان عدد الـ providers كبير. الخدمة اللي محتاجة caching بتركّب `Headless.Caching.Abstractions` و `Headless.Caching` وprovider واحد. والـ libraries بتاعة الـ domain والـ application بتعتمد على الـ Abstractions package لوحدها: `Headless.Caching.Abstractions` بتجرّ وراها package-ين بس، ومفيش فيهم أي dependency خارجية: `Headless.Checks` و `Headless.Primitives`.
+**هتركّب 3 packages، مش 268.** الفهرس كبير عشان عدد الـ providers كبير. الخدمة اللي محتاجة caching بتركّب `Headless.Caching.Abstractions` و `Headless.Caching` وprovider واحد. والـ libraries بتاعة الـ domain والـ application بتعتمد على الـ Abstractions package لوحدها: `Headless.Caching.Abstractions` بتجرّ وراها package-ين بس، ومفيش فيهم أي dependency خارجية: `Headless.Checks` و `Headless.Primitives`.
 
-**الـ tests مش محتاجة Docker عشان تبقى سريعة.** الـ caching والـ distributed locks والـ messaging فيهم in-memory providers؛ والـ emails والـ SMS والـ push notifications فيهم dev providers مش بتبعت حاجة؛ والـ blob storage بيشتغل على الـ file system المحلي. يعني الـ unit tests بتجرّب نفس الـ contract الحقيقي من غير containers. ولما تحتاج الـ backend الحقيقي، `Headless.Testing.Testcontainers` بتجهّزلك الـ fixtures. الـ repo نفسه ماشي على التقسيمة دي: 122 مشروع unit tests و 63 مشروع integration tests.
+**الـ tests مش محتاجة Docker عشان تبقى سريعة.** الـ caching والـ distributed locks والـ messaging فيهم in-memory providers؛ والـ emails والـ SMS والـ push notifications فيهم dev providers مش بتبعت حاجة؛ والـ blob storage بيشتغل على الـ file system المحلي. يعني الـ unit tests بتجرّب نفس الـ contract الحقيقي من غير containers. ولما تحتاج الـ backend الحقيقي، `Headless.Testing.Testcontainers` بتجهّزلك الـ fixtures. الـ repo نفسه ماشي على التقسيمة دي: 123 مشروع unit tests و 63 مشروع integration tests.
 
 **الحاجات الصعبة متكتوبة خلاص.** الـ background jobs بتعمل claim للشغل بشكل atomic عن طريق `FOR UPDATE SKIP LOCKED` في PostgreSQL و `UPDLOCK, READPAST, ROWLOCK` في SQL Server. والـ messaging بتكتب في transactional outbox جوه نفس الـ save بتاع EF Core. والـ distributed locks بتستخدم advisory locks في PostgreSQL و application locks في SQL Server، مش `SET NX` مرتجل. والـ node membership بتقرا الـ liveness من ساعة الـ server، مش من ساعة الـ node نفسها. كل نقطة من دول مكان بتضيع فيه messages أو بيتنفّذ فيه job مرتين بسبب implementation شكله سليم وهو مش سليم.
 
-**Dashboards جايين معاه.** `Headless.Dashboard` بيعرض الـ feature modules تحت base path واحد، بـ sign-in واحد وlive updates بتوصل لكل الـ nodes. و `Headless.Jobs.Dashboard` بيضيف له الـ Jobs module، تتابع بيه الـ runs والـ failures متجمعة حسب السبب والـ cron schedules، و `Headless.Messaging.Dashboard` بيضيف الـ Messaging module، للـ messages من كل outbox والـ failures متجمعة حسب السبب، والـ nodes اللي بتتكشف عن طريق Kubernetes أو Consul. و `Headless.Cluster.Dashboard` بيضيف الـ Cluster module، تشوف بيه حالة الـ nodes والـ metadata اللي مختلفة بينهم، والـ health checks بتاعة الـ host وتعمل لها probe وقت ما تحب.
+**Dashboards جايين معاه.** `Headless.Dashboard` بيعرض الـ feature modules تحت base path واحد، بـ sign-in واحد وlive updates بتوصل لكل الـ nodes. و `Headless.Jobs.Dashboard` بيضيف له الـ Jobs module، تتابع بيه الـ runs والـ failures متجمعة حسب السبب والـ cron schedules، و `Headless.Messaging.Dashboard` بيضيف الـ Messaging module، للـ messages من كل outbox والـ failures متجمعة حسب السبب، والـ nodes اللي بتتكشف عن طريق Kubernetes أو Consul. و `Headless.Cluster.Dashboard` بيضيف الـ Cluster module، تشوف بيه حالة الـ nodes والـ metadata اللي مختلفة بينهم، والـ health checks بتاعة الـ host وتعمل لها probe وقت ما تحب. و `Headless.Leases.Dashboard` بيضيف الـ Leases module، تشوف بيه الـ fenced leases بكل حالاتها والـ distributed locks اللي ماسكينها دلوقتي، من غير ما تغيّر فيهم حاجة.
 
 **توثيق مظبوط لوكلاء الـ AI.** [`docs/llms/`](docs/llms/) فيه docs لكل domain، متكتوبة عشان الـ agents تجيبها وقت الحاجة. شوف [استخدام Headless مع وكلاء الـ AI](#استخدام-headless-مع-وكلاء-الـ-ai).
 
@@ -89,7 +89,7 @@ builder.AddHeadless();
 var app = builder.Build();
 
 // Applies the Headless middleware order: forwarded headers, compression,
-// status-code/problem-details handling, exceptions, HTTPS/HSTS, and no-cache defaults.
+// status-code/problem-details handling, exceptions, HTTPS/HSTS, no-cache defaults, and security headers.
 app.UseHeadless();
 
 // Maps Headless operational endpoints such as health, liveness, OpenAPI JSON,
@@ -185,25 +185,28 @@ services.AddHeadless<Feature>(setup => setup.Use<Provider>(options => { ... }));
 | الـ Feature | نقطة الدخول | الـ Providers المتاحة |
 |------------|------------|---------------------|
 | Caching | `AddHeadlessCaching` | `UseInMemory`، `UseRedis`، `UseHybrid` (L1+L2، مع `UseRedisBackplane` أو `UseMessagingBackplane` أو `UseSingleInstanceBackplane`) |
-| Blob storage | `AddHeadlessBlobs` | `UseAws`، `UseAzure`، `UseCloudflareR2`، `UseFileSystem`، `UseRedis`، `UseSsh` |
-| Resumable uploads (TUS) | `AddHeadlessTus` | `UseAzure`، `UseS3`، `UseStore` (لأي `ITusStore` تاني) |
-| Emails | `AddHeadlessEmails` | `UseAwsSes`، `UseAzure`، `UseMailkit`، `UseDevelopment`، `UseNoop` |
+| Blob storage | `AddHeadlessBlobs` | `UseS3`، `UseS3Compatible`، `UseAzure`، `UseCloudflareR2`، `UseFileSystem`، `UseRedis`، `UseSsh` (تقدر تضيف `AddS3BucketProvisioner` مع S3 وR2) |
+| Resumable uploads (TUS) | `AddHeadlessTus` | `UseAzure`، `UseCloudflareR2`، `UseS3`، `UseFileSystem`، `UseStore` (لأي `ITusStore` تاني) |
+| Emails | `AddHeadlessEmails` | `UseAwsSes`، `UseAzure`، `UseMailkit`، `UseResend`، `UseDevelopment`، `UseNoop` |
 | SMS | `AddHeadlessSms` | `UseTwilio`، `UseAwsSns`، `UseInfobip`، `UseCequens`، `UseConnekio`، `UseVictoryLink`، `UseVodafone`، `UseDevelopment` |
-| Push notifications | `AddHeadlessPushNotifications` | `UseFirebase`، `UseApns`، `UseDevelopment`، `UseNoop` |
-| Distributed locks | `AddHeadlessDistributedLocks` | `UseInMemory`، `UseRedis`، `UsePostgreSql`، `UseSqlServer` |
+| Push notifications | `AddHeadlessPushNotifications` | `UseFirebase`، `UseApns`، `UseWebPush`، `UseDevelopment`، `UseNoop` |
+| Notifications | `AddHeadlessNotifications` | `UsePostgreSql`، `UseSqlServer`، `UseInMemory` |
+| Distributed locks | `AddHeadlessDistributedLocks` | `UseInMemory`، `UseRedis`، `UsePostgreSql`، `UseSqlServer` (أو للـ `unit.TransactionLocks` لوحده: `AddHeadlessPostgreSqlTransactionLocks`، `AddHeadlessSqlServerTransactionLocks`) |
 | Node membership | `AddHeadlessCoordination` | `UseRedis`، `UsePostgreSql`، `UseSqlServer` |
 | Sequences | `AddHeadlessSequences` | `UsePostgreSql`، `UseSqlServer` |
 | Arabic search | `AddHeadlessSearch` | `UsePostgreSql` |
 | Fencing (durable leases) | `AddHeadlessFencing` | `UsePostgreSql`، `UseSqlServer`، `UseInMemory` |
 | Idempotency | `AddHeadlessIdempotency` | `UsePostgreSql`، `UseSqlServer`، `UseInMemory`، `UseCache` |
+| Tabular formats & workbooks | `AddHeadlessTabular` | CSV و`.xlsx` وmulti-sheet workbooks وtemplates من غير database |
+| Tabular import pipeline | `AddHeadlessTabularImports` | `UsePostgreSql`، `UseSqlServer`، `UseInMemory` (+ `UseJobsConfirm` و`UseOutboxConfirm`) |
 | Feature flags | `AddHeadlessFeatures` | `UseEntityFramework<TContext>`، `UsePostgreSql`، `UseSqlServer` |
-| Field encryption | `AddHeadlessEncryption` | Key store: `UsePostgreSql`، `UseSqlServer`. Key-encryption key: `UseLocalKey`، `UseAzureKeyVault` |
+| Field encryption | `AddHeadlessEncryption` | Key store: `UsePostgreSql`، `UseSqlServer`. Key-encryption key: `UseLocalKey`، `UseAzureKeyVault`، `UseAzureKeyVaultAesKey` |
 | Dynamic settings | `AddHeadlessSettings` | `UseEntityFramework<TContext>`، `UsePostgreSql`، `UseSqlServer` |
 | Permissions | `AddHeadlessPermissions` | `UseEntityFramework<TContext>`، `UsePostgreSql`، `UseSqlServer` |
 | Audit log | `AddHeadlessAuditLog` | `UsePostgreSqlEntityFramework<TContext>`، `UseSqlServerEntityFramework<TContext>`، `UseEntityFramework<TContext>`، `UsePostgreSql`، `UseSqlServer` |
 | CAPTCHA | `AddHeadlessCaptcha` | `UseReCaptchaV2`، `UseReCaptchaV3`، `UseTurnstile` |
-| Messaging | `AddHeadlessMessaging` | Transport: `UseRabbitMq`، `UseKafka`، `UseAws`، `UseAzureServiceBus`، `UseNats`، `UseRedis`، `UseInMemory`. Named transport: `AddTransport(name)` مع `UseRabbitMq` أو `UseInMemory`. Storage: `UsePostgreSql`، `UseSqlServer`، `UseInMemoryStorage` |
-| Background jobs | `AddHeadlessJobs` | Storage على EF Core مع atomic claims في PostgreSQL أو SQL Server |
+| Messaging | `AddHeadlessMessaging` | Transport: `UseRabbitMq`، `UseKafka`، `UseAws`، `UseAzureServiceBus`، `UseNats`، `UseRedis`، `UseInMemory`. Named transport: `AddTransport(name)` مع `UseRabbitMq` أو `UseInMemory`. Storage: `UsePostgreSql`، `UseSqlServer`، `UseInMemoryStorage`. Claim check: `UseClaimCheck` |
+| Background jobs | `AddHeadlessJobs` | `UsePostgreSql<TContext>` أو `UseSqlServer<TContext>` أو `UseEntityFramework` مع `UsePortableClaims(dialect)` |
 
 وقاعدتين بتيجوا مع الشكل دا:
 
@@ -267,23 +270,23 @@ Headless.<Feature>.Testing       -> test helpers, where the domain has them
 </div>
 
 ```markdown
-## Headless Framework
+## Headless
 
-This project uses [Headless .NET Framework](https://github.com/xshaheen/headless-framework).
+This project uses [Headless](https://github.com/xshaheen/headless-framework).
 
-For any task touching a `Headless.*` package or `Headless.NET.Sdk*` SDK:
+For any task touching a `Headless.*` package, a `Headless.NET.Sdk*` SDK, or an `@xshaheen/headless-*` npm package:
 
 1. Resolve the exact package IDs and versions used by this project.
-2. Before planning, editing, or reviewing, read the [Headless agent-docs index](https://raw.githubusercontent.com/xshaheen/headless-framework/main/docs/llms/index.md).
-3. Use the index as a router: load every affected domain guide, resolve its links relative to the index URL, and follow its `Agent Rules`.
-4. Match the docs to the installed version by replacing `main` in their URLs with the corresponding Git tag. If no matching docs ref exists, inspect the installed package and report the mismatch.
+2. Before planning, editing, or reviewing, read the [Headless agent-docs index](https://raw.githubusercontent.com/xshaheen/headless-framework/main/docs/llms/index.md). It is the one index for every Headless repository.
+3. Use the index as a router: load every affected guide, resolve links relative to the file that contains them, and follow its agent rules.
+4. Match the docs to the installed version. For NuGet packages, replace `main` in the URL with that repository's Git tag; the framework and the SDK have separate versions. npm packages carry their own docs in `node_modules`. If no matching docs exist, inspect the installed package and report the mismatch.
 
 Package READMEs are discovery pages. Verify APIs against installed packages; do not guess them from memory.
 ```
 
 <div dir="rtl" align="right">
 
-المقطع المنسوخ صغير لأنه router بس. الـ index هو اللي بيملك rules الـ framework العامة والـ links للـ canonical domain guides تحت [`docs/llms/`](docs/llms/).
+المقطع المنسوخ صغير لأنه router بس. ومقطع واحد بيغطي عيلة Headless كلها: الـ index فيه links للـ domain guides تحت [`docs/llms/`](docs/llms/)، ولـ [build SDK guide](https://github.com/xshaheen/headless-sdk/blob/main/docs/llms/index.md)، وللـ docs اللي الـ web packages شايلاها معاها.
 
 ## توسيع Headless
 
@@ -294,7 +297,7 @@ packages الـ providers دي packages عادية على NuGet. عشان تضي
 </div>
 
 <details dir="rtl" align="right">
-<summary><strong>كل الـ 224 package، مرتّبة حسب الـ domain</strong> — اضغط للعرض</summary>
+<summary><strong>كل الـ 268 package، مرتّبة حسب الـ domain</strong> — اضغط للعرض</summary>
 
 ### API & Web
 
@@ -346,6 +349,20 @@ Audit logging على مستوى الـ property لتتبّع تغييرات ال
 | [Headless.AuditLog.Storage.SqlServer](src/Headless.AuditLog.Storage.SqlServer/README.md) | تخزين الـ audit log في SQL Server |
 | [Headless.AuditLog.Storage.SqlServer.EntityFramework](src/Headless.AuditLog.Storage.SqlServer.EntityFramework/README.md) | تخزين الـ audit log على EF Core في SQL Server، مع migration helper للـ append-only |
 
+### Authentication
+
+بنية تسجيل الدخول: purpose-bound challenges متشفّرة بالـ HMAC، وcredential verifiers، وsessions بدورة تحديث صف واحد وrefresh tokens بالعداد، وRFC 8693 impersonation، وإصدار JWT وJWKS، وstep-up gates للـ MVC والـ Minimal API.
+
+| Package | الوصف |
+|---------|-------|
+| [Headless.Authentication.Abstractions](src/Headless.Authentication.Abstractions/README.md) | الـ contracts بتاعة الـ challenges، والـ credential verifiers، والـ sessions، والـ impersonation، والـ JWT/JWKS، والـ flow policy |
+| [Headless.Authentication](src/Headless.Authentication/README.md) | المحرّك الأساسي، وverifiers للـ OTP والـ magic links، وتدوير الـ sessions، وإصدار JWT/JWKS، والـ relational SQL store المشترك |
+| [Headless.Authentication.InMemory](src/Headless.Authentication.InMemory/README.md) | تخزين challenges وsessions في الذاكرة للتطوير والـ tests |
+| [Headless.Authentication.PostgreSql](src/Headless.Authentication.PostgreSql/README.md) | تخزين challenges وsessions في PostgreSQL مع schema provisioning |
+| [Headless.Authentication.SqlServer](src/Headless.Authentication.SqlServer/README.md) | تخزين challenges وsessions في SQL Server مع schema provisioning |
+| [Headless.Authentication.Identity](src/Headless.Authentication.Identity/README.md) | Verifiers مبنية على ASP.NET Core Identity: password، وTOTP محمي من الـ replay، وpasskeys |
+| [Headless.Authentication.AspNetCore](src/Headless.Authentication.AspNetCore/README.md) | ربط JWT bearer مع فحص impersonation liveness تلقائي، وJWKS endpoint، وstep-up gates للـ MVC والـ Minimal API |
+
 ### Blob Storage
 
 Interface واحدة لتخزين الملفات، وproviders لكل cloud وprotocol رئيسي.
@@ -354,7 +371,7 @@ Interface واحدة لتخزين الملفات، وproviders لكل cloud وpr
 |---------|-------|
 | [Headless.Blobs.Abstractions](src/Headless.Blobs.Abstractions/README.md) | الـ interfaces بتاعة الـ blob storage |
 | [Headless.Blobs](src/Headless.Blobs/README.md) | Setup builder للـ default store وللـ named stores |
-| [Headless.Blobs.Aws](src/Headless.Blobs.Aws/README.md) | Provider لـ AWS S3 |
+| [Headless.Blobs.S3](src/Headless.Blobs.S3/README.md) | Provider لـ Amazon S3 وأي storage متوافق مع S3 |
 | [Headless.Blobs.Azure](src/Headless.Blobs.Azure/README.md) | Provider لـ Azure Blob Storage |
 | [Headless.Blobs.CloudflareR2](src/Headless.Blobs.CloudflareR2/README.md) | Provider لـ Cloudflare R2 (متوافق مع S3) |
 | [Headless.Blobs.FileSystem](src/Headless.Blobs.FileSystem/README.md) | تخزين على الـ file system المحلي |
@@ -381,7 +398,7 @@ Cache متعدد الـ tiers خلف abstraction واحدة: in-memory، وRedis
 
 ### Captcha
 
-تحقّق من الـ CAPTCHA tokens خلف abstraction واحدة بتنجح أو تفشل. ركّب Google reCAPTCHA v2/v3 و Cloudflare Turnstile من نفس الـ builder.
+تحقّق من الـ CAPTCHA tokens خلف abstraction واحدة بتنجح أو تفشل. ركّب Google reCAPTCHA v2/v3 و Cloudflare Turnstile من نفس الـ builder، واحمي الـ endpoints بـ filters لـ Minimal API وMVC.
 
 | Package | الوصف |
 |---------|-------|
@@ -389,6 +406,16 @@ Cache متعدد الـ tiers خلف abstraction واحدة: in-memory، وRedis
 | [Headless.Captcha](src/Headless.Captcha/README.md) | الـ setup وpipeline الـ validation |
 | [Headless.Captcha.ReCaptcha](src/Headless.Captcha.ReCaptcha/README.md) | Provider لـ Google reCAPTCHA v2/v3 |
 | [Headless.Captcha.Turnstile](src/Headless.Captcha.Turnstile/README.md) | Provider لـ Cloudflare Turnstile |
+| [Headless.Captcha.AspNetCore](src/Headless.Captcha.AspNetCore/README.md) | Filters لـ Minimal API وMVC بتتحقق من الـ CAPTCHA token قبل الـ model binding |
+
+### Cloudflare
+
+أسماء الـ headers بتاعة Cloudflare، والـ IP ranges بتاعة الـ edge عشان تثق في الـ headers اللي بيبعتها، ومسح الـ cache بتاع الـ zone، والجزء بتاع ASP.NET Core: عنوان الزائر وموقعه من request متأكدين إنه جاي من Cloudflare، والـ Origin Lock، والـ cache headers بتاعة Cloudflare، وتسجيل الدخول من Cloudflare Access.
+
+| Package | الوصف |
+|---------|-------|
+| [Headless.Cloudflare](src/Headless.Cloudflare/README.md) | الـ headers بتاعة Cloudflare، والتحقق من الـ edge IP ranges مع تحديث اختياري، ومسح الـ cache بتاع الـ zone |
+| [Headless.Cloudflare.AspNetCore](src/Headless.Cloudflare.AspNetCore/README.md) | عنوان الزائر والـ scheme والـ Ray ID والموقع من الـ requests اللي اتأكدنا إنها جاية من Cloudflare، والـ Origin Lock، والـ tags في الـ traces والـ logs، وhelpers لـ `Cloudflare-CDN-Cache-Control` و `Cache-Tag`، والـ authentication scheme بتاع Cloudflare Access، وموقع الـ request كـ `ICloudflareIpLocation` |
 
 ### Email
 
@@ -402,6 +429,8 @@ Cache متعدد الـ tiers خلف abstraction واحدة: in-memory، وRedis
 | [Headless.Emails.Azure](src/Headless.Emails.Azure/README.md) | Provider لـ Azure Communication Services |
 | [Headless.Emails.Dev](src/Headless.Emails.Dev/README.md) | Dev provider مش بيبعت حاجة |
 | [Headless.Emails.Mailkit](src/Headless.Emails.Mailkit/README.md) | إرسال SMTP عن طريق MailKit |
+| [Headless.Emails.Resend](src/Headless.Emails.Resend/README.md) | Provider لـ Resend REST API |
+| [Headless.Emails.Testing](src/Headless.Emails.Testing/README.md) | بتسجل محاولات إرسال الـ email وبتخليك تحدد نتيجة كل محاولة لكل عنوان في الـ tests |
 
 ### Encryption
 
@@ -411,7 +440,7 @@ Cache متعدد الـ tiers خلف abstraction واحدة: in-memory، وRedis
 |---------|-------|
 | [Headless.Encryption.Abstractions](src/Headless.Encryption.Abstractions/README.md) | `IFieldEncryptor` والـ frame بتاع `EncryptedValue` و`IDataKeyManager` والـ provider interfaces |
 | [Headless.Encryption](src/Headless.Encryption/README.md) | الـ registration، وAES-256-GCM تحت HKDF subkeys، والـ key cache، والـ local key-encryption key |
-| [Headless.Encryption.AzureKeyVault](src/Headless.Encryption.AzureKeyVault/README.md) | Key-encryption key في Azure Key Vault بـ RSA-OAEP-256 |
+| [Headless.Encryption.AzureKeyVault](src/Headless.Encryption.AzureKeyVault/README.md) | Key-encryption key في Azure Key Vault بـ RSA-OAEP-256، أو بـ AES key wrap في Premium vault أو Managed HSM |
 | [Headless.Encryption.EntityFramework](src/Headless.Encryption.EntityFramework/README.md) | بيربط خصايص `EncryptedValue` بأعمدة binary في EF Core |
 | [Headless.Encryption.PostgreSql](src/Headless.Encryption.PostgreSql/README.md) | Store في PostgreSQL للـ wrapped data keys |
 | [Headless.Encryption.SqlServer](src/Headless.Encryption.SqlServer/README.md) | Store في SQL Server للـ wrapped data keys |
@@ -427,6 +456,16 @@ Feature flags وقت الـ runtime مدعومة بـ storage دائم. بدّل
 | [Headless.Features.Storage.EntityFramework](src/Headless.Features.Storage.EntityFramework/README.md) | Storage على EF Core |
 | [Headless.Features.Storage.PostgreSql](src/Headless.Features.Storage.PostgreSql/README.md) | Storage خام في PostgreSQL |
 | [Headless.Features.Storage.SqlServer](src/Headless.Features.Storage.SqlServer/README.md) | Storage خام في SQL Server |
+
+### HTML Rendering
+
+توليد HTML typed وHTML-encoded وculture-aware لصفحات الطباعة وتصميمات الـ emails (RTL وLTR) بـ Razor components من غير الحاجة لـ web host.
+
+| Package | الوصف |
+|---------|-------|
+| [Headless.HtmlRendering.Abstractions](src/Headless.HtmlRendering.Abstractions/README.md) | `IHtmlRenderer` و `IHtmlTemplate<TModel>` و `HtmlTemplateBase<TModel>` و `HtmlRenderOptions` و `HtmlRenderContext` |
+| [Headless.HtmlRendering](src/Headless.HtmlRendering/README.md) | `HtmlRenderer` على ASP.NET Core Razor و`AddHeadlessHtmlRendering`، وlayouts للطباعة والـ email بدعم RTL، وcomponents للـ bidi والـ email |
+| [Headless.HtmlRendering.Testing](src/Headless.HtmlRendering.Testing/README.md) | `HtmlTestRenderer` مستقل وsnapshot normalizer للـ unit والـ snapshot tests |
 
 ### Identity
 
@@ -486,9 +525,11 @@ Message bus موزّع بـ transactional outbox، وretries، وdelayed deliver
 | [Headless.Messaging.Queue.Abstractions](src/Headless.Messaging.Queue.Abstractions/README.md) | الـ contracts بتاعة الـ publisher والـ request client بنمط point-to-point |
 | [Headless.Messaging](src/Headless.Messaging/README.md) | الـ runtime engine: outbox، وretries، وdelayed delivery، وorchestration للـ consumers |
 | [Headless.Messaging.SourceGenerator](src/Headless.Messaging.SourceGenerator/README.md) | تسجيل وtyped dispatch وقت الـ compile للـ classes المعلّمة بـ `[BusConsumer]` و `[QueueConsumer]` |
+| [Headless.Messaging.ClaimCheck](src/Headless.Messaging.ClaimCheck/README.md) | بتخزّن الـ message body اللي أكبر من الـ threshold بتاع الـ lane في blob storage وبتبعت reference بس |
 | [Headless.Messaging.Dashboard](src/Headless.Messaging.Dashboard/README.md) | الـ Messaging module في الـ dashboard: الـ messages من كل outbox والـ failures والـ commands |
-| [Headless.Messaging.Dashboard.Consul](src/Headless.Messaging.Dashboard.Consul/README.md) | اكتشاف الـ nodes وتسجيلها في Consul |
-| [Headless.Messaging.Dashboard.K8s](src/Headless.Messaging.Dashboard.K8s/README.md) | اكتشاف الـ nodes أوتوماتيك جوه Kubernetes |
+| [Headless.Dashboard.Consul](src/Headless.Dashboard.Consul/README.md) | اكتشاف الـ nodes وتسجيلها في Consul |
+| [Headless.Dashboard.Coordination](src/Headless.Dashboard.Coordination/README.md) | اكتشاف الـ nodes عن طريق عضوية Coordination للـ dashboard |
+| [Headless.Dashboard.K8s](src/Headless.Dashboard.K8s/README.md) | اكتشاف الـ nodes أوتوماتيك جوه Kubernetes |
 | [Headless.Messaging.Testing](src/Headless.Messaging.Testing/README.md) | Test harness جوه الـ process للتحقق من الـ published والـ consumed والـ faulted messages |
 
 **الـ Transports:**
@@ -526,6 +567,7 @@ Message bus موزّع بـ transactional outbox، وretries، وdelayed deliver
 | [Headless.Jobs.EntityFramework](src/Headless.Jobs.EntityFramework/README.md) | تخزين حالة الـ jobs على EF Core؛ بيستخدم `Headless.Caching.ICache` اختيارياً لـ caching الـ cron expressions |
 | [Headless.Jobs.EntityFramework.PostgreSql](src/Headless.Jobs.EntityFramework.PostgreSql/README.md) | Atomic claims في PostgreSQL بـ `FOR UPDATE SKIP LOCKED` |
 | [Headless.Jobs.EntityFramework.SqlServer](src/Headless.Jobs.EntityFramework.SqlServer/README.md) | Atomic claims في SQL Server بـ `UPDLOCK` و `READPAST` و `ROWLOCK` |
+| [Headless.Jobs.Testing](src/Headless.Jobs.Testing/README.md) | Test harness للـ workflows في الـ memory مع clock قابل للتحكم وstubs للخطوات وعدّاد للـ invocations |
 
 ### Reliability
 
@@ -552,6 +594,8 @@ Message bus موزّع بـ transactional outbox، وretries، وdelayed deliver
 |---------|-------|
 | [Headless.EntityFramework](src/Headless.EntityFramework/README.md) | أدوات لـ Entity Framework Core |
 | [Headless.EntityFramework.Primitives](src/Headless.EntityFramework.Primitives/README.md) | EF converters وprimitive mappings وquery helpers من غير `HeadlessDbContext` |
+| [Headless.EntityFramework.PostgreSql](src/Headless.EntityFramework.PostgreSql/README.md) | Row-lock queries على PostgreSQL (`FOR UPDATE` و`FOR SHARE` وskip locked وno wait) لأي EF Core context |
+| [Headless.EntityFramework.SqlServer](src/Headless.EntityFramework.SqlServer/README.md) | Row-lock queries على SQL Server (`UPDLOCK` وskip locked وno wait) لأي EF Core context |
 | [Headless.EntityFramework.Messaging](src/Headless.EntityFramework.Messaging/README.md) | Outbox dispatcher للـ EF Core: كتابة الـ integration events بشكل atomic مع الـ save |
 | [Headless.Couchbase](src/Headless.Couchbase/README.md) | أدوات للوصول لبيانات Couchbase |
 
@@ -573,14 +617,14 @@ Permission system مدعوم بـ database. عرّف الـ permissions في ا�
 |---------|-------|
 | [Headless.Permissions.Abstractions](src/Headless.Permissions.Abstractions/README.md) | الـ interfaces بتاعة الـ permission system |
 | [Headless.Permissions](src/Headless.Permissions/README.md) | الـ implementation بتاعة الـ permission system |
-| [Headless.Permissions.Testing](src/Headless.Permissions.Testing/README.md) | Doubles للـ tests بترجّع allow دايماً |
+| [Headless.Permissions.Testing](src/Headless.Permissions.Testing/README.md) | Doubles للـ tests بترجّع allow دايماً، و assertion بيتأكد إن كل endpoint عليه permission، و seeding للـ grants بالجملة |
 | [Headless.Permissions.Storage.EntityFramework](src/Headless.Permissions.Storage.EntityFramework/README.md) | تخزين الـ permissions على EF Core |
 | [Headless.Permissions.Storage.PostgreSql](src/Headless.Permissions.Storage.PostgreSql/README.md) | تخزين الـ permissions في PostgreSQL |
 | [Headless.Permissions.Storage.SqlServer](src/Headless.Permissions.Storage.SqlServer/README.md) | تخزين الـ permissions في SQL Server |
 
 ### Push Notifications
 
-Firebase Cloud Messaging خلف abstraction واضحة، ومعاه dev provider مش بيبعت حاجة.
+Firebase Cloud Messaging وApple Push Notification service وWeb Push (VAPID) خلف abstraction واضحة، ومعاهم dev provider مش بيبعت حاجة.
 
 | Package | الوصف |
 |---------|-------|
@@ -589,6 +633,22 @@ Firebase Cloud Messaging خلف abstraction واضحة، ومعاه dev provider
 | [Headless.PushNotifications](src/Headless.PushNotifications/README.md) | Setup builder للـ services المسماة |
 | [Headless.PushNotifications.Dev](src/Headless.PushNotifications.Dev/README.md) | Dev provider للـ push |
 | [Headless.PushNotifications.Firebase](src/Headless.PushNotifications.Firebase/README.md) | Provider لـ Firebase Cloud Messaging |
+| [Headless.PushNotifications.WebPush](src/Headless.PushNotifications.WebPush/README.md) | Provider لـ Web Push (VAPID / RFC 8291) |
+
+### Notifications
+
+طبقة إرسال إشعارات at-most-once فوق Email وSMS وPush مع send ledger محمي بـ FencedRows، وoutbox fan-out، وتفضيلات القنوات، وsweep للصفوف المهملة، وdelivery-status webhooks، وفحص الـ ledger.
+
+| Package | الوصف |
+|---------|-------|
+| [Headless.Notifications.Abstractions](src/Headless.Notifications.Abstractions/README.md) | الـ contracts بتاعة الـ dispatch والسياسات والـ rendering والـ callbacks والـ inspection |
+| [Headless.Notifications](src/Headless.Notifications/README.md) | الـ runtime الأساسي، وMessaging consumer، وJobs sweep، وsenders القنوات، والـ relational store |
+| [Headless.Notifications.InMemory](src/Headless.Notifications.InMemory/README.md) | مزوّد in-memory للـ send ledger للتطوير والـ tests |
+| [Headless.Notifications.PostgreSql](src/Headless.Notifications.PostgreSql/README.md) | مزوّد PostgreSQL للـ send ledger |
+| [Headless.Notifications.SqlServer](src/Headless.Notifications.SqlServer/README.md) | مزوّد SQL Server للـ send ledger |
+| [Headless.Notifications.AspNetCore](src/Headless.Notifications.AspNetCore/README.md) | مساعدات Minimal API وMVC لـ delivery-status webhooks |
+| [Headless.Notifications.Dashboard](src/Headless.Notifications.Dashboard/README.md) | الـ Notifications module في الـ dashboard: عرض للقراءة فقط للـ send ledger وإحصائيات الحالات |
+| [Headless.Notifications.Testing](src/Headless.Notifications.Testing/README.md) | Test harness وassertions للـ notification dispatch والـ ledger |
 
 ### Distributed Locking
 
@@ -611,7 +671,7 @@ Firebase Cloud Messaging خلف abstraction واضحة، ومعاه dev provider
 
 | Package | الوصف |
 |---------|-------|
-| [Headless.RateLimiting](src/Headless.RateLimiting/README.md) | Attempt limiter بـ fixed window فوق `ICache`، ومفاتيح الـ subject متخزّنة pseudonymised |
+| [Headless.RateLimiting](src/Headless.RateLimiting/README.md) | بيدعم fixed windows وrolling lockouts باستخدام `ICache` وبيخفي هوية الـ subject في المفاتيح |
 | [Headless.RateLimiting.Dashboard](src/Headless.RateLimiting.Dashboard/README.md) | الـ Rate limits module بتاع الـ Headless dashboard: تشوف محاولات subject واحد وتعمل reset للـ lockout |
 
 ### Coordination
@@ -637,6 +697,7 @@ Cluster membership وliveness tracking: اعرف مين من الـ nodes شغّ
 |---------|-------|
 | [Headless.Sequences.Abstractions](src/Headless.Sequences.Abstractions/README.md) | `ISequenceGenerator` و`SequenceRange` والـ accessor `unit.Sequences` |
 | [Headless.Sequences](src/Headless.Sequences/README.md) | الـ registration وسياسات الترقيم وتحديد مفتاح الـ tenant |
+| [Headless.Sequences.Dashboard](src/Headless.Sequences.Dashboard/README.md) | الـ Sequences module في الـ dashboard: تشوف كل الـ counters المتخزنة والـ partitions بتاعتها من غير ما تاخد رقم |
 | [Headless.Sequences.Sql](src/Headless.Sequences.Sql/README.md) | Counter store relational مشترك لـ providers الـ SQL |
 | [Headless.Sequences.PostgreSql](src/Headless.Sequences.PostgreSql/README.md) | Counters في PostgreSQL بـ upsert-increment واحد |
 | [Headless.Sequences.SqlServer](src/Headless.Sequences.SqlServer/README.md) | Counters في SQL Server بـ upsert محمي بـ range lock |
@@ -656,6 +717,7 @@ Leases دائمة بين الـ processes بتوقف الـ writes بتاعة at
 | [Headless.Fencing.SqlServer](src/Headless.Fencing.SqlServer/README.md) | Leases في SQL Server بـ sweep بيستخدم `READPAST` |
 | [Headless.Fencing.Sqlite](src/Headless.Fencing.Sqlite/README.md) | Leases في SQLite، والـ grant بيعمل commit لوحده |
 | [Headless.Fencing.EntityFramework](src/Headless.Fencing.EntityFramework/README.md) | Mapping في EF Core لـ lease على الـ row بتاع الـ entity نفسه، والـ descriptor بتاعه، وqueries للـ leases بساعة الـ database |
+| [Headless.Leases.Dashboard](src/Headless.Leases.Dashboard/README.md) | الـ Leases module في الـ dashboard: الـ fenced leases حسب الحالة والـ distributed locks المحجوزة، للقراية بس |
 
 ### Idempotency
 
@@ -672,6 +734,21 @@ Idempotent admission دائم ومتقسّم حسب الـ tenant: اقبل ال
 | [Headless.Idempotency.ResponseReplay](src/Headless.Idempotency.ResponseReplay/README.md) | HTTP idempotency middleware بأسلوب Stripe: بيـ cache الـ response ويرجّعه عند الـ retry |
 | [Headless.Idempotency.SqlServer](src/Headless.Idempotency.SqlServer/README.md) | Records الـ idempotency في SQL Server |
 | [Headless.Idempotency.Sqlite](src/Headless.Idempotency.Sqlite/README.md) | Records الـ idempotency في SQLite، والـ admission بيعمل commit لوحده |
+
+### Tabular Import and Export
+
+قراءة وكتابة streaming لملفات CSV و`.xlsx` بحدود حماية، وexport متقسّم لأجزاء على Blobs، وpipeline للاستيراد بنظام preview-then-confirm مع chunked resume بـ fenced row leases على Blobs و`IUnitOfWork` وJobs وMessaging outbox.
+
+| Package | الوصف |
+|---------|-------|
+| [Headless.Tabular.Abstractions](src/Headless.Tabular.Abstractions/README.md) | Contracts من غير database للـ formats والـ workbooks (`ITabularReader` و`ITabularWriter` و`ITabularWorkbookReader` و`IXlsxWorkbookWriter` و`ITabularExportService` و`TabularErrors`) |
+| [Headless.Tabular](src/Headless.Tabular/README.md) | قراءة CsvHelper وSylvan `.xlsx` من غير database مع multi-sheet workbook reader وinflated-byte zip guard وstreaming `.xlsx` table وtemplate writers |
+| [Headless.Tabular.Imports.Abstractions](src/Headless.Tabular.Imports.Abstractions/README.md) | Contracts للـ preview-then-confirm import pipeline (`ITabularImportPipeline` و`ITabularImportInspector` و`ITabularBlobExportService` و`unit.Tabular` و`TabularImportsErrors`) |
+| [Headless.Tabular.Imports](src/Headless.Tabular.Imports/README.md) | الـ preview-then-confirm import pipeline والـ multi-part blob export والـ expiry sweep وadapters للـ Jobs وOutbox |
+| [Headless.Tabular.Imports.Sql](src/Headless.Tabular.Imports.Sql/README.md) | طبقة التخزين المشتركة للـ PostgreSQL وSQL Server مبنية على `Headless.Sql` و`FencedRows` |
+| [Headless.Tabular.Imports.InMemory](src/Headless.Tabular.Imports.InMemory/README.md) | Ledger جوه الـ process للـ tests وللـ hosts اللي شغالة بـ instance واحدة من غير أي SQL dependencies |
+| [Headless.Tabular.Imports.PostgreSql](src/Headless.Tabular.Imports.PostgreSql/README.md) | Ledger في PostgreSQL مع fenced row leases وcheckpoints ذرّية عبر `unit.Tabular` |
+| [Headless.Tabular.Imports.SqlServer](src/Headless.Tabular.Imports.SqlServer/README.md) | Ledger في SQL Server مع fenced row leases وcheckpoints ذرّية عبر `unit.Tabular` |
 
 ### Unit of Work
 
@@ -722,6 +799,7 @@ Application settings ديناميكية متخزّنة في database. غيّر �
 | [Headless.Sms.Connekio](src/Headless.Sms.Connekio/README.md) | Provider لـ Connekio |
 | [Headless.Sms.Dev](src/Headless.Sms.Dev/README.md) | Dev provider مش بيبعت حاجة |
 | [Headless.Sms.Infobip](src/Headless.Sms.Infobip/README.md) | Provider لـ Infobip |
+| [Headless.Sms.Testing](src/Headless.Sms.Testing/README.md) | بتسجل محاولات إرسال الـ SMS وبتخليك تحدد نتيجة كل محاولة لكل رقم في الـ tests |
 | [Headless.Sms.Twilio](src/Headless.Sms.Twilio/README.md) | Provider لـ Twilio |
 | [Headless.Sms.VictoryLink](src/Headless.Sms.VictoryLink/README.md) | Provider لـ VictoryLink |
 | [Headless.Sms.Vodafone](src/Headless.Sms.Vodafone/README.md) | Provider لـ Vodafone |
@@ -755,6 +833,7 @@ Base classes وbuilders وfixtures وتكامل Testcontainers لـ integration 
 | Package | الوصف |
 |---------|-------|
 | [Headless.Testing](src/Headless.Testing/README.md) | أدوات وbase classes للـ tests |
+| [Headless.Testing.Database](src/Headless.Testing.Database/README.md) | Resetter سريع للـ database لـ PostgreSQL وSQL Server وSQLite |
 | [Headless.Testing.AspNetCore](src/Headless.Testing.AspNetCore/README.md) | Integration-test server لـ ASP.NET Core مع تحكم في الوقت وreset للـ database |
 | [Headless.Testing.Testcontainers](src/Headless.Testing.Testcontainers/README.md) | Fixtures على Testcontainers |
 | [Headless.EntityFramework.Testing](src/Headless.EntityFramework.Testing/README.md) | Assertions لعزل الـ tenants في EF Core: القراءة من tenant تاني بترجع فاضية، والكتابة فيه مرفوضة |
@@ -767,7 +846,9 @@ Base classes وbuilders وfixtures وتكامل Testcontainers لـ integration 
 |---------|-------|
 | [Headless.Tus](src/Headless.Tus/README.md) | Setup الـ TUS والـ upload endpoints: isolation، وvalidation، وfinished-upload lookup، وCORS defaults، وتنظيف الـ uploads المنتهية |
 | [Headless.Tus.Azure](src/Headless.Tus.Azure/README.md) | TUS store على Azure Blob |
+| [Headless.Tus.CloudflareR2](src/Headless.Tus.CloudflareR2/README.md) | TUS store على Cloudflare R2 (بـ R2 client مستقل فوق `Headless.Tus.S3`) |
 | [Headless.Tus.S3](src/Headless.Tus.S3/README.md) | TUS store على Cloudflare R2 وAmazon S3 وأي storage متوافق مع S3 |
+| [Headless.Tus.FileSystem](src/Headless.Tus.FileSystem/README.md) | TUS store على folder محلي أو volume متركّب |
 | [Headless.Tus.DistributedLocks](src/Headless.Tus.DistributedLocks/README.md) | Locking لملفات الـ TUS |
 
 ### Utilities
@@ -781,6 +862,7 @@ Base classes وbuilders وfixtures وتكامل Testcontainers لـ integration 
 | [Headless.FluentValidation](src/Headless.FluentValidation/README.md) | Extensions لـ FluentValidation |
 | [Headless.Generator.Primitives](src/Headless.Generator.Primitives/README.md) | Source generator للـ primitive types |
 | [Headless.Generator.Primitives.Abstractions](src/Headless.Generator.Primitives.Abstractions/README.md) | الـ abstractions بتاعة الـ generator |
+| [Headless.Generator.Resources](src/Headless.Generator.Resources/README.md) | Source generator لكتالوجات الأخطاء والرسائل والنصوص المترجمة من ملفات JSON |
 | [Headless.Hosting](src/Headless.Hosting/README.md) | أدوات للـ .NET hosting |
 | [Headless.Http.Resilience](src/Headless.Http.Resilience/README.md) | الـ side-effect classes المعلنة للـ outbound HTTP calls |
 | [Headless.NetTopologySuite](src/Headless.NetTopologySuite/README.md) | أدوات geospatial |

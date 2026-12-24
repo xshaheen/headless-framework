@@ -17,49 +17,147 @@ using Npgsql;
 namespace Headless.DistributedLocks;
 
 /// <summary>
-/// Provides extension members on <see cref="HeadlessDistributedLocksSetupBuilder"/> to configure the
-/// PostgreSQL advisory-lock distributed-lock provider.
+/// Provides extension members to configure the PostgreSQL advisory-lock distributed-lock provider
+/// (<see cref="HeadlessDistributedLocksSetupBuilder"/>) and standalone transaction-scoped unit-of-work locks
+/// (<see cref="IServiceCollection"/>).
 /// </summary>
 [PublicAPI]
+[SuppressMessage(
+    "Naming",
+    "CA1708:Identifiers should differ by more than case",
+    Justification = "C# 14 extension member blocks emit compiler-generated marker members differing only by case."
+)]
 public static class SetupDistributedLocksPostgreSql
 {
+    private static readonly ServiceDescriptor _StandaloneBinding = ServiceDescriptor.Singleton<
+        IConfigureOptions<PostgreSqlDistributedLockOptions>
+    >(static sp => new ConfigureNamedOptions<PostgreSqlDistributedLockOptions>(Options.DefaultName, options =>
+        sp.GetService<IConfiguration>()?.GetSection(PostgreSqlDistributedLockOptions.SectionPath).Bind(options)
+    ));
+
+    extension(IServiceCollection services)
+    {
+        /// <summary>
+        /// Registers the PostgreSQL <c>unit.TransactionLocks</c> feature (<see cref="IUnitOfWorkTransactionLocks"/>)
+        /// without making PostgreSQL the host's <see cref="IDistributedLock"/> provider.
+        /// </summary>
+        /// <remarks>
+        /// Standalone registration binds <see cref="PostgreSqlDistributedLockOptions.SectionPath"/> when present.
+        /// The unit supplies the connection, so no connection string is required.
+        /// Use this when the host runs another <see cref="IDistributedLock"/> provider (such as Redis or InMemory) or
+        /// none at all, and needs transaction-scoped PostgreSQL advisory locks on its units of work. It registers no
+        /// connection pool, no release signal, and no fence-sequence schema contribution. Safe to call alongside
+        /// <c>UsePostgreSql</c> in either order (keeps one singleton feature and shares any
+        /// <see cref="PostgreSqlDistributedLockOptions.KeyPrefix"/> configured on the provider). Throws
+        /// <see cref="InvalidOperationException"/> if another <see cref="IUnitOfWorkTransactionLocks"/> provider (such
+        /// as SQL Server) is already registered.
+        /// </remarks>
+        /// <returns>The same <see cref="IServiceCollection"/> for chaining.</returns>
+        /// <exception cref="ArgumentNullException">
+        /// Thrown when <paramref name="services"/> is <see langword="null"/>.
+        /// </exception>
+        /// <exception cref="InvalidOperationException">
+        /// Thrown when a different <see cref="IUnitOfWorkTransactionLocks"/> implementation is already registered.
+        /// </exception>
+        public IServiceCollection AddHeadlessPostgreSqlTransactionLocks()
+        {
+            Argument.IsNotNull(services);
+
+            var existing = services.FirstOrDefault(static descriptor =>
+                !descriptor.IsKeyedService && descriptor.ServiceType == typeof(IUnitOfWorkTransactionLocks)
+            );
+
+            if (existing is not null)
+            {
+                if (existing.ImplementationType == typeof(PostgreSqlUnitOfWorkTransactionLocks))
+                {
+                    return services;
+                }
+
+                var registered = existing.ImplementationType?.Name
+                    ?? existing.ImplementationInstance?.GetType().Name
+                    ?? "a custom provider";
+
+                throw new InvalidOperationException(
+                    $"A transaction-scoped lock provider ({registered}) is already registered. Register only one "
+                        + "provider for unit.TransactionLocks."
+                );
+            }
+
+            services.Add(_StandaloneBinding);
+
+            // Validate the transaction-lock subset without adding PostgreSqlDistributedLockOptionsValidator, which
+            // requires a ConnectionString or DataSource that standalone transaction locks do not use.
+            services
+                .AddOptions<PostgreSqlDistributedLockOptions>()
+                .Validate(
+                    static options => !string.IsNullOrWhiteSpace(options.KeyPrefix),
+                    $"{nameof(PostgreSqlDistributedLockOptions)}.{nameof(PostgreSqlDistributedLockOptions.KeyPrefix)} must not be empty."
+                )
+                .ValidateOnStart();
+
+            services.AddSingleton<IUnitOfWorkTransactionLocks, PostgreSqlUnitOfWorkTransactionLocks>();
+
+            return services;
+        }
+    }
+
     extension(HeadlessDistributedLocksSetupBuilder setup)
     {
         /// <summary>
-        /// Configures PostgreSQL storage on the application's connection: the container's
-        /// <see cref="NpgsqlDataSource"/> when one is registered, otherwise the connection registered by
-        /// <c>AddPostgreSqlSql</c>, so locks share the pool every other feature on that database uses.
+        /// Configures PostgreSQL storage by binding <see cref="PostgreSqlDistributedLockOptions"/> from the canonical
+        /// <see cref="PostgreSqlDistributedLockOptions.SectionPath"/> (<c>Headless:DistributedLocks:PostgreSql</c>)
+        /// section when present, and falling back to the container's <see cref="NpgsqlDataSource"/> or the connection
+        /// registered by <c>AddPostgreSqlSql</c> when no connection string is configured there.
         /// </summary>
         /// <returns>The setup builder for chaining.</returns>
         /// <remarks>
         /// <para>
-        /// Neither path builds a provider-owned pool or applies <see cref="PostgreSqlDistributedLockOptions.KeepAlive"/>:
-        /// set <c>Keepalive</c> on the application's connection string or data source to have a silently dropped lock
+        /// When falling back to the application's data source or shared connection, neither path builds a
+        /// provider-owned pool or applies <see cref="PostgreSqlDistributedLockOptions.KeepAlive"/>: set
+        /// <c>Keepalive</c> on the application's connection string or data source to have a silently dropped lock
         /// holder surface faster. The active connection monitor detects a dead holder either way.
         /// </para>
         /// <para>
-        /// Options resolution throws <see cref="InvalidOperationException"/> when no <see cref="NpgsqlDataSource"/> is
-        /// registered and <c>AddPostgreSqlSql</c> was not called or registered another provider's connection.
+        /// Options resolution throws <see cref="InvalidOperationException"/> when no configuration section is present,
+        /// no <see cref="NpgsqlDataSource"/> is registered, and <c>AddPostgreSqlSql</c> was not called or registered
+        /// another provider's connection.
         /// </para>
         /// </remarks>
         public HeadlessDistributedLocksSetupBuilder UsePostgreSql()
         {
-            return setup.UsePostgreSql(
-                static (options, services) =>
-                {
-                    // The application's own data source wins, so locks draw from the pool (and the settings) the
-                    // application already configured instead of opening a second one against the same server.
-                    if (services.GetService<NpgsqlDataSource>() is { } dataSource)
-                    {
-                        options.DataSource = dataSource;
+            setup.RegisterExtension(
+                new PostgreSqlDistributedLocksOptionsExtension(
+                    static (options, services) =>
+                        services.BindSectionOrSharedPostgreSqlConnection(
+                            options,
+                            PostgreSqlDistributedLockOptions.SectionPath,
+                            static o => o.DataSource is not null || !string.IsNullOrWhiteSpace(o.ConnectionString),
+                            static (o, connectionString) =>
+                            {
+                                o.ConnectionString = connectionString;
+                                o.UseSharedConnectionPool = true;
+                            },
+                            static (o, sp) =>
+                            {
+                                // The application's own data source wins, so locks draw from the pool (and the
+                                // settings) the application already configured instead of opening a second one against
+                                // the same server.
+                                if (sp.GetService<NpgsqlDataSource>() is not { } dataSource)
+                                {
+                                    return false;
+                                }
 
-                        return;
-                    }
+                                o.DataSource = dataSource;
 
-                    options.ConnectionString = services.GetPostgreSqlConnectionString();
-                    options.UseSharedConnectionPool = true;
-                }
+                                return true;
+                            }
+                        ),
+                    PostgreSqlDistributedLockOptions.SectionPath
+                )
             );
+
+            return setup;
         }
 
         /// <summary>
@@ -155,6 +253,7 @@ public static class SetupDistributedLocksPostgreSql
         private readonly IConfiguration? _configuration;
         private readonly Action<PostgreSqlDistributedLockOptions>? _configure;
         private readonly Action<PostgreSqlDistributedLockOptions, IServiceProvider>? _configureWithServices;
+        private readonly string? _sectionPath;
 
         public PostgreSqlDistributedLocksOptionsExtension(IConfiguration configuration)
         {
@@ -167,10 +266,12 @@ public static class SetupDistributedLocksPostgreSql
         }
 
         public PostgreSqlDistributedLocksOptionsExtension(
-            Action<PostgreSqlDistributedLockOptions, IServiceProvider> configure
+            Action<PostgreSqlDistributedLockOptions, IServiceProvider> configure,
+            string? sectionPath = null
         )
         {
             _configureWithServices = configure;
+            _sectionPath = sectionPath;
         }
 
         public void AddServices(IServiceCollection services)
@@ -192,6 +293,11 @@ public static class SetupDistributedLocksPostgreSql
                 services.Configure<PostgreSqlDistributedLockOptions, PostgreSqlDistributedLockOptionsValidator>(
                     _configureWithServices
                 );
+
+                if (_sectionPath is not null)
+                {
+                    services.TrackOptionsConfigurationSection<PostgreSqlDistributedLockOptions>(_sectionPath);
+                }
             }
 
             _AddPostgreSqlDistributedLocksCore(services);
@@ -226,7 +332,9 @@ public static class SetupDistributedLocksPostgreSql
         );
         // The unit-of-work feature behind unit.TransactionLocks; resolved by GetFeature on a host that also registered
         // a unit-of-work provider, inert otherwise.
-        services.TryAddSingleton<IUnitOfWorkTransactionLocks, PostgreSqlUnitOfWorkTransactionLocks>();
+        services.AddHeadlessPostgreSqlTransactionLocks();
+        // UsePostgreSql owns the options in either registration order. Its explicit overloads skip the section.
+        services.Remove(_StandaloneBinding);
         // Resolve from IOptions so any configuration binding of DistributedLockOptions (the
         // shared guardrail knobs) flows through to the provider rather than constructor defaults.
         services.TryAddSingleton<DistributedLockOptions>(sp =>

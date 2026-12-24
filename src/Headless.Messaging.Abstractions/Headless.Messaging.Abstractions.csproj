@@ -6,6 +6,9 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Messaging" />
+    <InternalsVisibleTo Include="Headless.Features" />
+    <InternalsVisibleTo Include="Headless.Permissions" />
+    <InternalsVisibleTo Include="Headless.Settings" />
     <InternalsVisibleTo Include="Headless.EntityFramework.Messaging" />
     <InternalsVisibleTo Include="Headless.EntityFramework.Messaging.Tests.Unit" />
     <!-- Grants Tests.Unit access to internal ConsumeContext.Response/ResponseType/ResponseCallbackName and MarkCompleted() for callback-capture unit assertions. -->

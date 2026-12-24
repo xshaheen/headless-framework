@@ -2,6 +2,7 @@ using Headless.Coordination;
 using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Jobs.Console.Demo;
+using Headless.Sql.PostgreSql;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -26,12 +27,13 @@ var host = Host.CreateDefaultBuilder(args)
                 options.AddModule<Headless.Jobs.Console.Demo.JobsModule>();
                 options.UseEntityFramework(efOptions =>
                 {
-                    efOptions.UseJobsDbContext<JobsDbContext>(dbOptions =>
-                        dbOptions.UseNpgsql(
-                            connectionString,
-                            npgsql => npgsql.MigrationsAssembly("Headless.Jobs.Console.Demo")
-                        )
-                    );
+                    efOptions
+                        .UsePortableClaims(PostgreSqlDialect.Instance)
+                        .UseJobsDbContext<JobsDbContext>(dbOptions =>
+                            dbOptions.UseNpgsql(connectionString, npgsql =>
+                                npgsql.MigrationsAssembly("Headless.Jobs.Console.Demo")
+                            )
+                        );
                 });
             });
 

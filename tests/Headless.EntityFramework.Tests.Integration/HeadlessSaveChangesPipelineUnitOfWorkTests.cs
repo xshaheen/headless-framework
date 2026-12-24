@@ -453,9 +453,7 @@ public sealed class HeadlessSaveChangesPipelineUnitOfWorkTests(HeadlessDbContext
         await _SaveAsync(db, sync, AbortToken);
 
         // then
-        (await _CountProbesAsync(provider))
-            .Should()
-            .Be(2);
+        (await _CountProbesAsync(provider)).Should().Be(2);
     }
 
     #region Setup

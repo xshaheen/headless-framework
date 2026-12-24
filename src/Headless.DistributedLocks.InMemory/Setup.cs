@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.DistributedLocks.InMemory;
+using Headless.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Headless.DistributedLocks;
@@ -49,6 +50,10 @@ public static class SetupDistributedLocksInMemory
     {
         public void AddServices(IServiceCollection services)
         {
+            services.AddProductionGuardRule(
+                ProductionGuardRules.DistributedLocksInMemory,
+                "In-memory locks coordinate only the callers in this process, so two replicas can hold the same lock at once. Use a distributed lock provider in Production."
+            );
             _AddInMemoryDistributedLocksCore(services);
         }
     }

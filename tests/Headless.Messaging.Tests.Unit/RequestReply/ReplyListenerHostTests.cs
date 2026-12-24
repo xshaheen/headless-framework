@@ -52,9 +52,7 @@ public sealed class ReplyListenerHostTests : TestBase
         var wait = () => _host.WaitForAddressAsync(AbortToken).AsTask();
 
         // then — bootstrap sees the cause itself, and a call sees it as the reason the request was not sent
-        (await start.Should().ThrowAsync<InvalidOperationException>())
-            .Which.Should()
-            .BeSameAs(cause);
+        (await start.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(cause);
         var notSent = await wait.Should().ThrowAsync<RequestNotSentException>();
         notSent.Which.InnerException.Should().BeSameAs(cause);
         notSent.Which.Message.Should().NotContain("stopping");

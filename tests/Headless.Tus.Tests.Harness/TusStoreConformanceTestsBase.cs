@@ -21,10 +21,15 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
         ITusReadableStore,
         ITusConcatenationStore
 {
+    // The store judges expiry by its own clock, so these instants are due and not due whenever the test runs.
+    private static readonly DateTimeOffset _FarPast = new(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset _FarFuture = new(3000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
     /* Creation Store */
 
     // -- GetUploadMetadata
 
+    [Fact]
     public virtual async Task should_get_upload_metadata()
     {
         // given
@@ -41,6 +46,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
         retrievedMetadata.Should().Be(metadata);
     }
 
+    [Fact]
     public virtual async Task should_round_trip_metadata_with_non_ascii_values_and_mixed_case_keys()
     {
         // given - a non-ASCII filename and keys tusdotnet clients legitimately send; the spec
@@ -66,6 +72,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
 
     /* Creation Defer Length Store */
 
+    [Fact]
     public virtual async Task should_upload_data_before_upload_length_is_known()
     {
         // given - the standard tus defer-length flow: data PATCHes arrive BEFORE the client
@@ -80,20 +87,17 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
         }
 
         // then - the data is accepted and the offset advances
-        (await Store.GetUploadOffsetAsync(fileId, AbortToken))
-            .Should()
-            .Be(content.Length);
+        (await Store.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(content.Length);
 
         // and when - the client declares the final length on a later request
         await Store.SetUploadLengthAsync(fileId, content.Length, AbortToken);
 
         // then - the upload reads as complete
-        (await Store.GetUploadLengthAsync(fileId, AbortToken))
-            .Should()
-            .Be(content.Length);
+        (await Store.GetUploadLengthAsync(fileId, AbortToken)).Should().Be(content.Length);
         (await Store.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(content.Length);
     }
 
+    [Fact]
     public virtual async Task should_refuse_a_different_upload_length_once_one_is_set()
     {
         // given - a deferred-length upload whose length was declared
@@ -110,6 +114,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
         (await Store.GetUploadLengthAsync(fileId, AbortToken)).Should().Be(1_000);
     }
 
+    [Fact]
     public virtual async Task should_reject_upload_length_below_uploaded_bytes()
     {
         // given - a deferred-length upload that already holds 100 bytes
@@ -134,9 +139,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
         await Store.SetUploadLengthAsync(fileId, content.Length, AbortToken);
 
         // then - the upload reads as complete
-        (await Store.GetUploadLengthAsync(fileId, AbortToken))
-            .Should()
-            .Be(content.Length);
+        (await Store.GetUploadLengthAsync(fileId, AbortToken)).Should().Be(content.Length);
         (await Store.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(content.Length);
     }
 
@@ -144,6 +147,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
 
     // -- FileExist
 
+    [Fact]
     public virtual async Task should_check_file_existence()
     {
         // given
@@ -162,6 +166,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
 
     // -- GetUploadLength
 
+    [Fact]
     public virtual async Task should_get_upload_length()
     {
         // given
@@ -182,6 +187,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
 
     // -- GetFile
 
+    [Fact]
     public virtual async Task should_get_file()
     {
         // given
@@ -208,6 +214,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
 
     // -- AppendData
 
+    [Fact]
     public virtual async Task should_append_data_when_file_exists()
     {
         // given
@@ -229,6 +236,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
         uploadOffset.Should().Be(dataToAppend.Length);
     }
 
+    [Fact]
     public virtual async Task should_throw_when_append_data_to_nonexistent_file()
     {
         // given
@@ -249,6 +257,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
 
     // -- AppendData
 
+    [Fact]
     public virtual async Task should_append_data_using_pipe_when_file_exists()
     {
         // given
@@ -281,6 +290,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
         return PipeReader.Create(memoryStream);
     }
 
+    [Fact]
     public virtual async Task should_throw_when_append_data_using_pipe_to_nonexistent_file()
     {
         // given
@@ -300,6 +310,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
 
     // -- AppendData: client disconnect must persist received bytes
 
+    [Fact]
     public virtual async Task should_persist_received_bytes_when_client_disconnects_mid_stream()
     {
         // given - a body that serves 1000 bytes, then simulates a disconnect: tusdotnet cancels the
@@ -319,6 +330,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
         (await Store.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(content.Length);
     }
 
+    [Fact]
     public virtual async Task should_persist_received_bytes_when_pipe_read_is_cancelled()
     {
         // given - 1000 bytes buffered in the pipe, then the pending read is cancelled (the pipe
@@ -380,6 +392,12 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
             return count;
         }
 
+        // A request body serves the array overload too, which a store that reads into its own buffer calls.
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            return ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+        }
+
         public override int Read(byte[] buffer, int offset, int count)
         {
             throw new NotSupportedException();
@@ -410,6 +428,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
 
     // -- GetExpiration
 
+    [Fact]
     public virtual async Task should_get_expiration()
     {
         // given
@@ -417,8 +436,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
         var fileName = Faker.System.FileName();
         var metadata = $"filename {fileName.ToBase64()}";
         var fileId = await Store.CreateFileAsync(uploadLength, metadata, CancellationToken.None);
-        var expiration = TimeSpan.FromHours(1);
-        var expectedExpirationTime = DateTimeOffset.UtcNow.Add(expiration);
+        var expectedExpirationTime = _FarFuture;
         await Store.SetExpirationAsync(fileId, expectedExpirationTime, CancellationToken.None);
         // when
         var retrievedExpiration = await Store.GetExpirationAsync(fileId, CancellationToken.None);
@@ -431,6 +449,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
 
     // -- GetExpiredFiles
 
+    [Fact]
     public virtual async Task should_get_expired_files()
     {
         // given
@@ -438,19 +457,19 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
         var fileName1 = Faker.System.FileName();
         var metadata1 = $"filename {fileName1.ToBase64()}";
         var fileId1 = await Store.CreateFileAsync(uploadLength, metadata1, CancellationToken.None);
-        var expiration1 = DateTimeOffset.UtcNow.AddMinutes(-10); // Expired 10 minutes ago
+        var expiration1 = _FarPast;
         await Store.SetExpirationAsync(fileId1, expiration1, CancellationToken.None);
 
         var fileName2 = Faker.System.FileName();
         var metadata2 = $"filename {fileName2.ToBase64()}";
         var fileId2 = await Store.CreateFileAsync(uploadLength, metadata2, CancellationToken.None);
-        var expiration2 = DateTimeOffset.UtcNow.AddMinutes(10); // Expires in 10 minutes
+        var expiration2 = _FarFuture;
         await Store.SetExpirationAsync(fileId2, expiration2, CancellationToken.None);
 
         var fileName3 = Faker.System.FileName();
         var metadata3 = $"filename {fileName3.ToBase64()}";
         var fileId3 = await Store.CreateFileAsync(uploadLength, metadata3, CancellationToken.None);
-        var expiration3 = DateTimeOffset.UtcNow.AddMinutes(-5); // Expired 5 minutes ago
+        var expiration3 = _FarPast;
         await Store.SetExpirationAsync(fileId3, expiration3, CancellationToken.None);
 
         // when

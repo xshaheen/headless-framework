@@ -1,10 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using FluentValidation;
 using Headless.Checks;
-using Headless.MultiTenancy;
 using Headless.Primitives;
-using Microsoft.AspNetCore.Http;
 
 namespace Headless.Api;
 
@@ -28,33 +25,6 @@ namespace Headless.Api;
 [PublicAPI]
 public sealed class HeadlessProblemDetailsOptions
 {
-    // The exceptions HeadlessApiExceptionHandler maps before it reads these options, so a registration for one of
-    // them (or a type derived from one) could never take effect.
-    private static readonly Type[] _FrameworkExceptions =
-    [
-        typeof(OperationCanceledException),
-        typeof(MissingTenantContextException),
-        typeof(UnauthorizedException),
-        typeof(ForbiddenException),
-        typeof(ConflictException),
-        typeof(TooManyRequestsException),
-        typeof(ValidationException),
-        typeof(EntityNotFoundException),
-        typeof(CrossTenantWriteException),
-        typeof(TenantMismatchException),
-        typeof(ServiceUnavailableException),
-        typeof(TimeoutException),
-        typeof(NotImplementedException),
-        typeof(BadHttpRequestException),
-    ];
-
-    // Matched by full name in the handler, because this package references neither EF Core nor the lock package.
-    private static readonly string[] _FrameworkExceptionNames =
-    [
-        "Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException",
-        "Headless.DistributedLocks.LockAcquisitionTimeoutException",
-    ];
-
     private static readonly Type[] _FrameworkErrors =
     [
         typeof(NotFoundError),
@@ -62,6 +32,9 @@ public sealed class HeadlessProblemDetailsOptions
         typeof(ForbiddenError),
         typeof(UnauthorizedError),
         typeof(ConflictError),
+        typeof(PreconditionFailedError),
+        typeof(TooManyRequestsError),
+        typeof(ServiceUnavailableError),
         typeof(AggregateError),
     ];
 
@@ -90,7 +63,7 @@ public sealed class HeadlessProblemDetailsOptions
         _EnsureErrorStatus(statusCode);
 
         var type = typeof(TException);
-        if (_IsFrameworkException(type))
+        if (FrameworkMappedExceptions.IsFrameworkMapped(type))
         {
             throw new InvalidOperationException(
                 $"'{type.FullName}' is a failure the framework already maps, so a mapping for it would never apply."
@@ -161,29 +134,6 @@ public sealed class HeadlessProblemDetailsOptions
         }
 
         statusCode = 0;
-        return false;
-    }
-
-    private static bool _IsFrameworkException(Type type)
-    {
-        if (Array.Exists(_FrameworkExceptions, known => known.IsAssignableFrom(type)))
-        {
-            return true;
-        }
-
-        for (var current = type; current is not null && current != typeof(Exception); current = current.BaseType)
-        {
-            if (
-                Array.Exists(
-                    _FrameworkExceptionNames,
-                    name => string.Equals(current.FullName, name, StringComparison.Ordinal)
-                )
-            )
-            {
-                return true;
-            }
-        }
-
         return false;
     }
 

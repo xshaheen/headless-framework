@@ -2,6 +2,7 @@
 
 using Headless.Hosting;
 using Headless.MultiTenancy;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -15,7 +16,8 @@ public sealed class HeadlessTenancyStartupValidatorTests : TestBase
     public async Task should_complete_startup_when_validators_return_only_warning_and_information_diagnostics()
     {
         // Only Error severity blocks startup; Warning/Information must be logged and let the host start.
-        var logger = new CapturingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger<HeadlessTenancyStartupValidator>();
         await using var provider = new ServiceCollection().BuildServiceProvider();
         var validator = new HeadlessTenancyStartupValidator(
             [new WarnInfoValidator()],
@@ -27,9 +29,9 @@ public sealed class HeadlessTenancyStartupValidatorTests : TestBase
         var act = () => validator.ValidateAsync(AbortToken);
 
         await act.Should().NotThrowAsync();
-        logger.Entries.Should().ContainSingle(entry => entry.Level == LogLevel.Warning);
-        logger.Entries.Should().ContainSingle(entry => entry.Level == LogLevel.Information);
-        logger.Entries.Should().NotContain(entry => entry.Level == LogLevel.Error);
+        logs.Entries.Should().ContainSingle(entry => entry.Level == LogLevel.Warning);
+        logs.Entries.Should().ContainSingle(entry => entry.Level == LogLevel.Information);
+        logs.Entries.Should().NotContain(entry => entry.Level == LogLevel.Error);
     }
 
     [Fact]
@@ -39,7 +41,8 @@ public sealed class HeadlessTenancyStartupValidatorTests : TestBase
         // without converting the cancellation into a synthetic VALIDATOR_THREW diagnostic.
         using var cts = new CancellationTokenSource();
         var second = new CountingValidator();
-        var logger = new CapturingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger<HeadlessTenancyStartupValidator>();
         await using var provider = new ServiceCollection().BuildServiceProvider();
         var validator = new HeadlessTenancyStartupValidator(
             [new CancelSourceValidator(cts), second],
@@ -52,7 +55,7 @@ public sealed class HeadlessTenancyStartupValidatorTests : TestBase
 
         await act.Should().ThrowAsync<OperationCanceledException>();
         second.Calls.Should().Be(0);
-        logger.Entries.Should().NotContain(entry => entry.Level == LogLevel.Error);
+        logs.Entries.Should().NotContain(entry => entry.Level == LogLevel.Error);
     }
 
     [Fact]
@@ -126,47 +129,6 @@ public sealed class HeadlessTenancyStartupValidatorTests : TestBase
             SeenManifest = context.Manifest;
 
             return [];
-        }
-    }
-
-    private sealed class CapturingLogger : ILogger<HeadlessTenancyStartupValidator>
-    {
-        private readonly List<(LogLevel Level, string Message)> _entries = [];
-
-        public IReadOnlyList<(LogLevel Level, string Message)> Entries
-        {
-            get
-            {
-                lock (_entries)
-                {
-                    return [.. _entries];
-                }
-            }
-        }
-
-        public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull
-        {
-            return null;
-        }
-
-        public bool IsEnabled(LogLevel logLevel)
-        {
-            return true;
-        }
-
-        public void Log<TState>(
-            LogLevel logLevel,
-            EventId eventId,
-            TState state,
-            Exception? exception,
-            Func<TState, Exception?, string> formatter
-        )
-        {
-            lock (_entries)
-            {
-                _entries.Add((logLevel, formatter(state, exception)));
-            }
         }
     }
 }

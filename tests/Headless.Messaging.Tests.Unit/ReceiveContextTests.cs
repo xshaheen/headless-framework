@@ -109,6 +109,7 @@ public sealed class ReceiveContextTests
     [InlineData(Headers.ConsumerIdentity)]
     [InlineData(Headers.Exception)]
     [InlineData(Headers.TransportAddress)]
+    [InlineData(Headers.ClaimCheck)]
     public void should_throw_when_writing_an_identity_header_before_completion(string key)
     {
         // given
@@ -129,6 +130,7 @@ public sealed class ReceiveContextTests
     [InlineData(Headers.ConsumerIdentity)]
     [InlineData(Headers.Exception)]
     [InlineData(Headers.TransportAddress)]
+    [InlineData(Headers.ClaimCheck)]
     public void should_throw_when_writing_an_identity_header_after_completion(string key)
     {
         // given

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
 using Headless.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -42,7 +43,7 @@ public interface IDbContextTestFixture<out TContext>
     /// <summary>
     /// Fixed user ID string for audit assertions.
     /// </summary>
-    string UserId { get; }
+    UserId UserId { get; }
 
     /// <summary>
     /// Creates a new context instance within a service scope.

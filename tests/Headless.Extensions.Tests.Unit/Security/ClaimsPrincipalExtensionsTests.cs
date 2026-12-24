@@ -89,8 +89,8 @@ public sealed class ClaimsPrincipalExtensionsTests
     public void should_extract_claim_value()
     {
         // given
-        UserId userId = "user-123";
-        var claims = new[] { new Claim(UserClaimTypes.UserId, userId) };
+        var userId = new UserId("user-123");
+        var claims = new[] { new Claim(UserClaimTypes.UserId, userId.ToString()) };
         var identity = new ClaimsIdentity(claims);
         var principal = new ClaimsPrincipal(identity);
 
@@ -133,12 +133,12 @@ public sealed class ClaimsPrincipalExtensionsTests
     public void should_extract_first_claim_when_multiple_exist()
     {
         // given
-        UserId firstUserId = "user-first";
-        UserId secondUserId = "user-second";
+        var firstUserId = new UserId("user-first");
+        var secondUserId = new UserId("user-second");
         var claims = new[]
         {
-            new Claim(UserClaimTypes.UserId, firstUserId),
-            new Claim(UserClaimTypes.UserId, secondUserId),
+            new Claim(UserClaimTypes.UserId, firstUserId.ToString()),
+            new Claim(UserClaimTypes.UserId, secondUserId.ToString()),
         };
         var identity = new ClaimsIdentity(claims);
         var principal = new ClaimsPrincipal(identity);

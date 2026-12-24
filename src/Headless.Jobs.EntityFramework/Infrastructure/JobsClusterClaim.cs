@@ -10,7 +10,12 @@ namespace Headless.Jobs.Infrastructure;
 /// One claim statement of a cluster-gated claim: an extra <c>WHERE</c> fragment over the function column, its
 /// parameters, and the most rows the statement may lease.
 /// </summary>
-internal readonly record struct JobsClusterClaimPart(string Filter, Func<DbParameter[]> Parameters, int BatchSize);
+internal readonly record struct JobsClusterClaimPart(
+    string Filter,
+    Func<DbParameter[]> Parameters,
+    int BatchSize,
+    Func<string, bool>? MatchesFunction = null
+);
 
 /// <summary>
 /// Splits a native claim so no cluster-limited function is leased past its free slots. Runs inside the claim's
@@ -69,11 +74,13 @@ internal static class JobsClusterClaim
         var parts = new List<JobsClusterClaimPart>(limited.Length + 1);
         if (includeUnlimited)
         {
+            var limitedSet = limited.ToHashSet(StringComparer.Ordinal);
             parts.Add(
                 new(
                     $" AND NOT ({dialect.InList(functionColumn, "clusterLimited", _FunctionType)})",
                     () => [dialect.CreateListParameter("clusterLimited", _FunctionType, limited)],
-                    batchSize
+                    batchSize,
+                    MatchesFunction: fn => !limitedSet.Contains(fn)
                 )
             );
         }
@@ -82,11 +89,14 @@ internal static class JobsClusterClaim
         {
             if (free[function] is var slots and > 0)
             {
+                var limitedFunction = function;
                 parts.Add(
                     new(
                         $" AND {dialect.InList(functionColumn, "clusterFunction", _FunctionType)}",
-                        () => [dialect.CreateListParameter("clusterFunction", _FunctionType, new[] { function })],
-                        Math.Min(batchSize, slots)
+                        () =>
+                            [dialect.CreateListParameter("clusterFunction", _FunctionType, new[] { limitedFunction })],
+                        Math.Min(batchSize, slots),
+                        MatchesFunction: fn => string.Equals(fn, limitedFunction, StringComparison.Ordinal)
                     )
                 );
             }

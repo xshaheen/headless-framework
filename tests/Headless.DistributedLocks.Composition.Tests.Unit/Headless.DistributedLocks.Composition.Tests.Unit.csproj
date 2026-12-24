@@ -6,6 +6,7 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+    <PackageReference Include="NJsonSchema" />
     <PackageReference Include="xunit.v3.mtp-v2" />
   </ItemGroup>
   <ItemGroup>
@@ -13,7 +14,23 @@
     <ProjectReference Include="..\..\src\Headless.DistributedLocks\Headless.DistributedLocks.csproj" />
     <ProjectReference Include="..\..\src\Headless.DistributedLocks.InMemory\Headless.DistributedLocks.InMemory.csproj" />
     <ProjectReference Include="..\..\src\Headless.DistributedLocks.Database\Headless.DistributedLocks.Database.csproj" />
+    <ProjectReference Include="..\..\src\Headless.DistributedLocks.PostgreSql\Headless.DistributedLocks.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.DistributedLocks.SqlServer\Headless.DistributedLocks.SqlServer.csproj" />
     <ProjectReference Include="..\..\src\Headless.Fencing.Abstractions\Headless.Fencing.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None
+      Include="..\..\src\Headless.DistributedLocks\ConfigurationSchema.json"
+      Link="Schemas\Headless.DistributedLocks.ConfigurationSchema.json"
+    />
+    <None
+      Include="..\..\src\Headless.DistributedLocks.PostgreSql\ConfigurationSchema.json"
+      Link="Schemas\Headless.DistributedLocks.PostgreSql.ConfigurationSchema.json"
+    />
+    <None
+      Include="..\..\src\Headless.DistributedLocks.SqlServer\ConfigurationSchema.json"
+      Link="Schemas\Headless.DistributedLocks.SqlServer.ConfigurationSchema.json"
+    />
   </ItemGroup>
 </Project>

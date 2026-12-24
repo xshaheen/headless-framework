@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Idempotency.SqlServer;
 
@@ -11,7 +12,15 @@ namespace Headless.Idempotency.SqlServer;
 /// table is shared by every idempotency provider and configured through <see cref="IdempotencyStorageOptions" />.
 /// </remarks>
 [PublicAPI]
-public sealed class SqlServerIdempotencyOptions : RelationalIdempotencyOptions;
+[ConfigurationSchema(SectionPath)]
+public sealed class SqlServerIdempotencyOptions : RelationalIdempotencyOptions
+{
+    /// <summary>
+    /// The canonical configuration section path for SQL Server idempotency options
+    /// (<c>Headless:Idempotency:SqlServer</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Idempotency:SqlServer";
+}
 
 internal sealed class SqlServerIdempotencyOptionsValidator()
     : RelationalIdempotencyOptionsValidator<SqlServerIdempotencyOptions>("SQL Server");

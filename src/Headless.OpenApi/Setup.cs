@@ -40,7 +40,7 @@ public static class SetupHeadlessOpenApi
     /// </param>
     /// <returns>The same <paramref name="services"/> instance for chaining.</returns>
     /// <remarks>
-    /// Call it once per document, for example once per API version with a <c>ShouldInclude</c> predicate on
+    /// Call it once per document, for example once per audience with a <c>ShouldInclude</c> predicate on
     /// <c>ApiDescription.GroupName</c>. Serve the documents with <c>app.MapOpenApi()</c>, which maps an endpoint, so
     /// it follows the authorization pipeline like any other endpoint.
     /// </remarks>
@@ -54,14 +54,11 @@ public static class SetupHeadlessOpenApi
         Argument.IsNotNullOrWhiteSpace(documentName);
 
         _AddOptions(services);
-        services.AddOpenApi(
-            documentName,
-            options =>
-            {
-                options.AddHeadlessTransformers();
-                configure?.Invoke(options);
-            }
-        );
+        services.AddOpenApi(documentName, options =>
+        {
+            options.AddHeadlessTransformers();
+            configure?.Invoke(options);
+        });
 
         return services;
     }
@@ -223,12 +220,16 @@ public static class SetupHeadlessOpenApi
                 : id;
         };
 
+        var fluentValidation = new FluentValidationSchemaTransformer();
         // Schema transformers each walk the whole schema tree in turn, so a later one sees the earlier ones' output.
         options.AddSchemaTransformer(new PrimitiveSchemaTransformer());
+        options.AddSchemaTransformer(new LocalizedTextSchemaTransformer());
         options.AddSchemaTransformer(_XmlComments);
         options.AddSchemaTransformer(new NumberSchemaTransformer());
-        options.AddSchemaTransformer(new FluentValidationSchemaTransformer());
+        options.AddSchemaTransformer(fluentValidation);
         options.AddSchemaTransformer(new RequiredSchemaTransformer());
+        var fileResponse = new FileResponseTransformer();
+        options.AddSchemaTransformer(fileResponse);
 
         var genericNullability = new GenericNullabilityTransformer();
         // First, so every later operation transformer sees the components each use resolves to.
@@ -236,14 +237,21 @@ public static class SetupHeadlessOpenApi
         // The response transformers must precede ProblemDetails, which types every error response that exists then.
         options.AddOperationTransformer(new OperationIdTransformer());
         options.AddOperationTransformer(_XmlComments);
+        options.AddOperationTransformer(fluentValidation);
         options.AddOperationTransformer(new ApiExtraInformationTransformer());
         options.AddOperationTransformer(new CamelCaseQueryParameterTransformer());
         options.AddOperationTransformer(new UnauthorizedResponseTransformer());
         options.AddOperationTransformer(new ForbiddenResponseTransformer());
         options.AddOperationTransformer(new IfMatchTransformer());
         options.AddOperationTransformer(new RateLimitingResponseTransformer());
+        options.AddOperationTransformer(fileResponse);
         options.AddOperationTransformer(new EntityTagResponseTransformer());
+        var entityTagSource = new EntityTagSourceTransformer();
+        options.AddOperationTransformer(entityTagSource);
         options.AddOperationTransformer(new HttpContractTransformer());
+        // After the If-Match and contract transformers, from the same metadata; before the problem types, which type the
+        // responses a declared error code adds.
+        options.AddOperationTransformer(new ClientSemanticsTransformer());
         // After the feature contracts, so a feature's own description of a 400 or 413 wins over the generic one.
         options.AddOperationTransformer(new RequestReadingResponseTransformer());
         // Before the file rules, which write a part's encoding only into the multipart body.
@@ -260,11 +268,16 @@ public static class SetupHeadlessOpenApi
         options.AddOperationTransformer(new TenantResolutionTransformer());
         // Last, so every exact status is already in place and the ranges cover only what the operation does not list.
         options.AddOperationTransformer(new ProblemResponseRangeTransformer());
+        // Last among the operation transformers, so it also types the headers the earlier ones declared.
+        options.AddOperationTransformer(new HeaderParameterSchemaTransformer());
 
         options.AddDocumentTransformer(new DocumentInfoTransformer());
         options.AddDocumentTransformer(new SecuritySchemesTransformer());
         options.AddDocumentTransformer(new TenantServersTransformer());
         options.AddDocumentTransformer(new OperationIdDeduplicationTransformer());
+        // After the deduplication, so the tag source names the operation id the document publishes.
+        options.AddDocumentTransformer(entityTagSource);
+        options.AddDocumentTransformer(new WireContractTransformer());
         // Before the null ordering, which then also orders the nullable members of the variants it added.
         options.AddDocumentTransformer(genericNullability);
         options.AddDocumentTransformer(new NullAlternativeLastTransformer());

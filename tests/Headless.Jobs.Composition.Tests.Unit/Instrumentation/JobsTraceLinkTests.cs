@@ -69,9 +69,7 @@ public sealed class JobsTraceLinkTests : TestBase
         var jobId = await harness.Scheduler.ScheduleAsync<TraceJob>(harness.Now.AddMinutes(1), AbortToken);
 
         // then
-        (await harness.TimeJobAsync(jobId))
-            .TraceParent.Should()
-            .BeNull("a context is never invented");
+        (await harness.TimeJobAsync(jobId)).TraceParent.Should().BeNull("a context is never invented");
 
         // when the run is traced
         using var recorder = SpanRecorder.All();
@@ -251,7 +249,7 @@ public sealed class JobsTraceLinkTests : TestBase
         // given
         using var recorder = SpanRecorder.All();
         await using var harness = Harness.Create();
-        var chain = JobChain.Start<TraceJob>();
+        var chain = JobWorkflow.Start<TraceJob>();
         chain.Root.Then<TraceJob>();
 
         using (_Requests.StartActivity("request"))
@@ -343,15 +341,11 @@ public sealed class JobsTraceLinkTests : TestBase
     {
         private TraceJobsModule() { }
 
-        static void IJobsModule.Register(JobsCatalogBuilder catalog) =>
-            _Register(
-                catalog,
-                static (_, _, _) =>
-                {
-                    TraceJob.Observed.Enqueue((CausalScope.CausationTraceId, Activity.Current?.TraceId ?? default));
-                    return Task.CompletedTask;
-                }
-            );
+        static void IJobsModule.Register(JobsCatalogBuilder catalog) => _Register(catalog, static (_, _, _) =>
+            {
+                TraceJob.Observed.Enqueue((CausalScope.CausationTraceId, Activity.Current?.TraceId ?? default));
+                return Task.CompletedTask;
+            });
     }
 
     public sealed class FailingTraceJobsModule : IJobsModule

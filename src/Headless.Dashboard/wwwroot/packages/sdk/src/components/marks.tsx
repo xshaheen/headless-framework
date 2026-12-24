@@ -41,10 +41,26 @@ export function Kbd({ children }: { children: ReactNode }) {
   return <kbd dir="ltr" className="rounded-sm border border-b-2 border-border bg-card px-1 type-tag-mono text-faint">{children}</kbd>
 }
 
-/** An identifier: mono, left-to-right, bidi-isolated. */
-export function Mono({ children }: { children: ReactNode }) {
+/**
+ * An identifier: mono, left-to-right, bidi-isolated. `isPath` wraps a long path or key at any character, as it fills
+ * the line, so a break after a hyphen inside it does not read as a hyphenated word. `preserveWhitespace` keeps
+ * repeated or trailing spaces visible so ordinally distinct identifiers do not render identically.
+ */
+export function Mono({
+  children,
+  isPath = false,
+  preserveWhitespace = false,
+}: {
+  children: ReactNode
+  isPath?: boolean
+  preserveWhitespace?: boolean
+}) {
   return (
-    <bdi className="hd-mono" dir="ltr">
+    <bdi
+      className={isPath ? 'hd-mono break-all' : 'hd-mono'}
+      dir="ltr"
+      style={preserveWhitespace ? { whiteSpace: 'break-spaces' } : undefined}
+    >
       {children}
     </bdi>
   )

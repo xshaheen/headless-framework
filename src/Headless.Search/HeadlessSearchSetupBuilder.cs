@@ -21,6 +21,8 @@ public sealed class HeadlessSearchSetupBuilder
 
     internal IList<ISearchProviderOptionsExtension> Extensions { get; } = [];
 
+    internal IList<Action<IServiceCollection>> PostProviderActions { get; } = [];
+
     /// <summary>
     /// Registers a provider extension whose services are added when setup completes. Called by provider packages'
     /// <c>Use…</c> members rather than by application code.
@@ -31,5 +33,17 @@ public sealed class HeadlessSearchSetupBuilder
     {
         Argument.IsNotNull(extension);
         Extensions.Add(extension);
+    }
+
+    /// <summary>
+    /// Registers an additional service-registration callback executed after the chosen provider has been validated and
+    /// registered (for example, registering optional SQL normalization function schema contributions).
+    /// </summary>
+    /// <param name="configure">The service-registration callback.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="configure" /> is <see langword="null" />.</exception>
+    public void RegisterPostProviderAction(Action<IServiceCollection> configure)
+    {
+        Argument.IsNotNull(configure);
+        PostProviderActions.Add(configure);
     }
 }

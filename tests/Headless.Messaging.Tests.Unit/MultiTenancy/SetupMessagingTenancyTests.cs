@@ -20,7 +20,9 @@ public sealed class SetupMessagingTenancyTests : TestBase
     public void should_register_tenant_propagation_middleware_from_headless_tenancy_root()
     {
         // given
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
 
         // when
         builder.AddHeadlessTenancy(tenancy => tenancy.Messaging(messaging => messaging.PropagateTenant()));
@@ -56,7 +58,9 @@ public sealed class SetupMessagingTenancyTests : TestBase
     public void should_register_tenant_propagation_middleware_on_both_lanes()
     {
         // given
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
 
         // when
         builder.AddHeadlessTenancy(tenancy => tenancy.Messaging(messaging => messaging.PropagateTenant()));
@@ -84,7 +88,9 @@ public sealed class SetupMessagingTenancyTests : TestBase
     )
     {
         // given
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Services.AddLogging();
         builder.Services.AddSingleton(Substitute.For<ICurrentTenant>());
 
@@ -121,7 +127,9 @@ public sealed class SetupMessagingTenancyTests : TestBase
     public void should_not_duplicate_tenant_propagation_middleware_when_root_called_twice()
     {
         // given
-        var rootBuilder = Host.CreateApplicationBuilder();
+        var rootBuilder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
 
         // when — repeated root configuration must not double-register either middleware type.
         rootBuilder.AddHeadlessTenancy(tenancy => tenancy.Messaging(messaging => messaging.PropagateTenant()));
@@ -161,7 +169,9 @@ public sealed class SetupMessagingTenancyTests : TestBase
         // given — only Messaging propagation is wired: no HTTP / EF / Mediator seam contributes,
         // and the consumer did not supply an ICurrentTenant override. The default CurrentTenant
         // is registered (AsyncLocal-backed) but no one populates the accessor.
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Services.AddLogging();
         builder.AddHeadlessTenancy(tenancy => tenancy.Messaging(messaging => messaging.PropagateTenant()));
 
@@ -192,7 +202,9 @@ public sealed class SetupMessagingTenancyTests : TestBase
         // given — a consumer-supplied (non-CurrentTenant, non-NullCurrentTenant) ICurrentTenant
         // is registered before tenancy root configures messaging propagation. The validator should
         // recognize the override as a real tenant source and emit no diagnostic.
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Services.AddLogging();
         builder.Services.AddSingleton(Substitute.For<ICurrentTenant>());
         builder.AddHeadlessTenancy(tenancy => tenancy.Messaging(messaging => messaging.PropagateTenant()));

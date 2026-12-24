@@ -89,6 +89,7 @@ public sealed class SqlServerSequencesLockingTests(SqlServerSequencesFixture fix
             );
             var first = await Task.WhenAny(
                 pending,
+                // real-wait: a call blocked on a database lock raises no signal; staying pending is the check
                 Task.Delay(SequencesFixtureExtensions.BlockedObservationWindow, AbortToken)
             );
 

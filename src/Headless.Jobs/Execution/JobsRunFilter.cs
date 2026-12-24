@@ -41,8 +41,13 @@ internal sealed class JobsRunFilter
     /// <summary>Whether this host restricts what it runs.</summary>
     public bool IsFiltered => _runnable is not null;
 
-    /// <summary>Whether this host claims and executes <paramref name="function"/>.</summary>
-    public bool Allows(string function) => _runnable?.Contains(function) != false;
+    /// <summary>
+    /// Whether this host claims and executes <paramref name="function"/>. The internal workflow completion and wait
+    /// functions are always allowed on every host regardless of <c>RunOnly</c> filters, without being listed in
+    /// <see cref="RunnableFunctions"/> or node metadata.
+    /// </summary>
+    public bool Allows(string function) =>
+        JobContract.IsReservedWorkflowFunction(function) || _runnable?.Contains(function) != false;
 
     /// <summary>
     /// Resolves <c>RunOnly</c> entries against the registered job identities. An entry is an exact identity or an
@@ -97,6 +102,14 @@ internal sealed class JobsRunFilter
         {
             throw new ArgumentException(
                 "A RunOnly entry must be a job identity or an 'owner.*' pattern without surrounding whitespace.",
+                nameof(entry)
+            );
+        }
+
+        if (JobContract.IsReservedWorkflowFunction(entry))
+        {
+            throw new ArgumentException(
+                $"RunOnly entry '{entry}' names a reserved internal workflow function.",
                 nameof(entry)
             );
         }

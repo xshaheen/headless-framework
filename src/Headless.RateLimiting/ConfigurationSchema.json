@@ -1,0 +1,119 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Headless.RateLimiting.AttemptLimiterOptions": {
+      "type": "object",
+      "description": "Options for IAttemptLimiter.",
+      "properties": {
+        "CacheName": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The named cache instance (setup.AddNamed(name, ...)) that holds the counters, or null for the default ICache. Use a store that does not evict and survives restarts: a lost counter reopens its budget. The host refuses to start when no cache is registered under this name, or when the selected cache is neither an IRemoteCache nor an IInMemoryCache (a hybrid). On a hybrid host whose remote tier is a named instance, set this to that instance."
+        },
+        "KeyPrefix": {
+          "type": "string",
+          "description": "The leading segment of every counter key. Defaults to \"attempts\"; change it to separate applications that share one cache.",
+          "default": "attempts"
+        },
+        "Purposes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "description": "A budget admitting at most Limit attempts per Window.",
+            "properties": {
+              "Limit": {
+                "type": "integer",
+                "description": "The number of attempts admitted per window."
+              },
+              "Lockout": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                "description": "When set, the window starts with the first attempt. The last allowed attempt starts this lockout, replacing the window's remaining time. Refused attempts do not extend it."
+              },
+              "Window": {
+                "type": "string",
+                "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                "description": "The window length."
+              }
+            },
+            "additionalProperties": false
+          },
+          "description": "The purposes the application acquires with and the quota each one uses, keyed by purpose with ordinal comparison. Informational: the limiter accepts any purpose, declared or not. Declare each flow here so an operator screen or a diagnostic can list the purposes and look a subject up with the right quota."
+        },
+        "SubjectKey": {
+          "type": "string",
+          "description": "Base64-encoded secret, at least AttemptLimiterOptions.MinSubjectKeyBytes bytes, used to HMAC subjects into cache keys. A keyed hash rather than a plain one, because phone numbers and email addresses are low-entropy enough to enumerate offline from a bare digest. Keep it out of source control. Rotating it starts every budget over.",
+          "default": ""
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "RateLimiting": {
+          "type": "object",
+          "description": "Options for IAttemptLimiter.",
+          "properties": {
+            "CacheName": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The named cache instance (setup.AddNamed(name, ...)) that holds the counters, or null for the default ICache. Use a store that does not evict and survives restarts: a lost counter reopens its budget. The host refuses to start when no cache is registered under this name, or when the selected cache is neither an IRemoteCache nor an IInMemoryCache (a hybrid). On a hybrid host whose remote tier is a named instance, set this to that instance."
+            },
+            "KeyPrefix": {
+              "type": "string",
+              "description": "The leading segment of every counter key. Defaults to \"attempts\"; change it to separate applications that share one cache.",
+              "default": "attempts"
+            },
+            "Purposes": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "description": "A budget admitting at most Limit attempts per Window.",
+                "properties": {
+                  "Limit": {
+                    "type": "integer",
+                    "description": "The number of attempts admitted per window."
+                  },
+                  "Lockout": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                    "description": "When set, the window starts with the first attempt. The last allowed attempt starts this lockout, replacing the window's remaining time. Refused attempts do not extend it."
+                  },
+                  "Window": {
+                    "type": "string",
+                    "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                    "description": "The window length."
+                  }
+                },
+                "additionalProperties": false
+              },
+              "description": "The purposes the application acquires with and the quota each one uses, keyed by purpose with ordinal comparison. Informational: the limiter accepts any purpose, declared or not. Declare each flow here so an operator screen or a diagnostic can list the purposes and look a subject up with the right quota."
+            },
+            "SubjectKey": {
+              "type": "string",
+              "description": "Base64-encoded secret, at least AttemptLimiterOptions.MinSubjectKeyBytes bytes, used to HMAC subjects into cache keys. A keyed hash rather than a plain one, because phone numbers and email addresses are low-entropy enough to enumerate offline from a bare digest. Keep it out of source control. Rotating it starts every budget over.",
+              "default": ""
+            }
+          },
+          "additionalProperties": {
+            "$ref": "#/definitions/Headless.RateLimiting.AttemptLimiterOptions"
+          }
+        }
+      }
+    }
+  }
+}

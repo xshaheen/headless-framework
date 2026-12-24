@@ -145,6 +145,82 @@ describe('emails view', () => {
     expect(screen.queryByRole('link', { name: 'Download scan.tiff' })).toBeNull()
   })
 
+  it('shows reply-to, idempotency key, custom headers, tags, and inline attachment content ids when present', async () => {
+    const actor = user()
+    const message = email({
+      subject: 'Order confirmed',
+      hasHtml: true,
+      replyTo: [{ address: 'support@example.com', displayName: 'Support' }],
+      idempotencyKey: 'order-42-email',
+      headers: { 'X-Campaign': 'receipt-v2' },
+      tags: { template: 'receipt', env: 'dev' },
+      attachments: [
+        {
+          index: 0,
+          fileName: 'logo.png',
+          contentType: 'image/png',
+          sizeBytes: 128,
+          isOmitted: false,
+          contentId: 'brand-logo',
+        },
+        {
+          index: 1,
+          fileName: 'receipt.pdf',
+          contentType: 'application/pdf',
+          sizeBytes: 4096,
+          isOmitted: false,
+        },
+      ],
+    })
+    open({ emails: [message] }, { path: `emails?open=${message.id}` })
+
+    await screen.findByTitle('Order confirmed')
+    const facts = screen.getByRole('region', { name: 'Message' })
+    expect(within(facts).getByText('Reply-To')).toBeTruthy()
+    expect(within(facts).getByText('Support <support@example.com>')).toBeTruthy()
+    expect(within(facts).getByText('Idempotency key')).toBeTruthy()
+    expect(within(facts).getByText('order-42-email')).toBeTruthy()
+    expect(within(facts).getByText('template=receipt, env=dev')).toBeTruthy()
+
+    await actor.click(screen.getByRole('tab', { name: 'Headers' }))
+    expect(await screen.findByRole('heading', { name: 'Custom headers' })).toBeTruthy()
+    expect(screen.getByText('X-Campaign')).toBeTruthy()
+    expect(screen.getByText('receipt-v2')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Tags' })).toBeTruthy()
+
+    await actor.click(screen.getByRole('tab', { name: 'Attachments' }))
+    expect(await screen.findByRole('columnheader', { name: 'Content id' })).toBeTruthy()
+    expect(screen.getByText('cid:brand-logo')).toBeTruthy()
+    const pdfRow = screen.getByRole('row', { name: /receipt\.pdf/ })
+    expect(within(pdfRow).queryByText(/^cid:/)).toBeNull()
+  })
+
+  it('omits custom headers, tags, and the attachment content id column when absent', async () => {
+    const actor = user()
+    const message = email({
+      attachments: [{ index: 0, fileName: 'note.txt', contentType: 'text/plain', sizeBytes: 16, isOmitted: false }],
+    })
+    open({ emails: [message] }, { path: `emails?open=${message.id}` })
+
+    await actor.click(await screen.findByRole('tab', { name: 'Headers' }))
+    await screen.findByText('Captured at')
+    expect(screen.queryByRole('heading', { name: 'Custom headers' })).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'Tags' })).toBeNull()
+
+    await actor.click(screen.getByRole('tab', { name: 'Attachments' }))
+    await screen.findByText('note.txt')
+    expect(screen.queryByRole('columnheader', { name: 'Content id' })).toBeNull()
+  })
+
+  it('shows an empty state on the Attachments tab when an email has no attachments', async () => {
+    const actor = user()
+    const message = email({ attachments: [] })
+    open({ emails: [message] }, { path: `emails?open=${message.id}` })
+
+    await actor.click(await screen.findByRole('tab', { name: 'Attachments' }))
+    expect(await screen.findByText('This email has no attachments.')).toBeTruthy()
+  })
+
   it('offers the .eml download of the open email', async () => {
     const message = email()
     open({ emails: [message] }, { path: `emails?open=${message.id}` })
@@ -215,6 +291,25 @@ describe('emails view', () => {
     )
     expect(await screen.findByRole('button', { name: '1 new' })).toBeTruthy()
     expect(view.requests.filter((request) => request.path === 'dev-inbox/emails').length).toBe(lists)
+  })
+
+  it('still shows the new-rows control when a live email arrives while a search is active', async () => {
+    const view = open({ emails: [email({ subject: 'Your invoice' })] }, { path: 'emails?search=invoice' })
+    await screen.findByRole('row', { name: /Your invoice/ })
+    const arrived = email({ subject: 'Invoice reminder' })
+
+    act(() =>
+      view.stream.push('change', {
+        module: 'dev-inbox',
+        kind: 'email',
+        id: arrived.id,
+        topic: 'dev-inbox.email',
+        version: String(arrived.sequence),
+        projection: emailRow(arrived),
+      }),
+    )
+
+    expect(await screen.findByRole('button', { name: '1 new' })).toBeTruthy()
   })
 
   it('says an email that is gone no longer exists', async () => {

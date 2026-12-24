@@ -31,10 +31,27 @@ internal static class FcmFailureClassifier
         {
             Response = unregistered
                 ? PushNotificationResponse.Unregistered(target)
-                : PushNotificationResponse.Failed(target, Describe(failure)),
+                : PushNotificationResponse.Failed(target, Describe(failure), _ToPushFailureKind(kind, failure)),
             ErrorCode = errorCode,
             FailureKind = kind,
             RetryAfter = _RetryAfter(failure, kind, timeProvider),
+        };
+    }
+
+    private static PushFailureKind _ToPushFailureKind(FcmFailureKind kind, Exception? failure)
+    {
+        return kind switch
+        {
+            FcmFailureKind.TokenInvalid => PushFailureKind.InvalidToken,
+            FcmFailureKind.Throttled => PushFailureKind.RateLimited,
+            FcmFailureKind.ServerError => PushFailureKind.Transient,
+            FcmFailureKind.Authentication => PushFailureKind.AuthFailure,
+            FcmFailureKind.Configuration => PushFailureKind.Configuration,
+            FcmFailureKind.Payload => PushFailureKind.InvalidPayload,
+            FcmFailureKind.Transport => failure is not null
+                ? PushFailureKinds.FromException(failure)
+                : PushFailureKind.Unknown,
+            _ => PushFailureKind.Unknown,
         };
     }
 

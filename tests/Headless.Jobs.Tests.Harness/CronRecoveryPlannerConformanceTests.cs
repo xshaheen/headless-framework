@@ -23,6 +23,7 @@ public abstract class CronRecoveryPlannerConformanceTests : TestBase
     /// Which instant the coalesce walk materializes at, which row it repurposes, which it steps past, and which
     /// residual rows it retires.
     /// </summary>
+    [Fact]
     public virtual Task the_recovery_walk_resolves_the_backlog_identically_on_every_provider()
     {
         return _RunAsync(CronRecoveryScenarios.All.Where(x => !x.EvaluationSaturated));
@@ -32,6 +33,7 @@ public abstract class CronRecoveryPlannerConformanceTests : TestBase
     /// Where the resolution window ends when the evaluation saturated: confined to the examined prefix while the
     /// backlog is still owed a run, and extended over the full recovery span once that run is established.
     /// </summary>
+    [Fact]
     public virtual Task the_saturated_resolution_window_holds_identically_on_every_provider()
     {
         return _RunAsync(CronRecoveryScenarios.All.Where(x => x.EvaluationSaturated));

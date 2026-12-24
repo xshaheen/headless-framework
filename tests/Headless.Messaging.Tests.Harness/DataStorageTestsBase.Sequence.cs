@@ -62,9 +62,7 @@ public abstract partial class DataStorageTestsBase
         await _EndSequencedAttemptAsync(storage, earlier, StatusName.Succeeded, retryDelay: null);
 
         // then
-        (await storage.GetSequenceBlockAsync(later, AbortToken))
-            .Should()
-            .BeNull();
+        (await storage.GetSequenceBlockAsync(later, AbortToken)).Should().BeNull();
     }
 
     [Fact]
@@ -80,9 +78,7 @@ public abstract partial class DataStorageTestsBase
         await _EndSequencedAttemptAsync(storage, earlier, StatusName.Failed, retryDelay: null);
 
         // then
-        (await storage.GetSequenceBlockAsync(later, AbortToken))
-            .Should()
-            .BeNull();
+        (await storage.GetSequenceBlockAsync(later, AbortToken)).Should().BeNull();
     }
 
     [Fact]
@@ -98,16 +94,34 @@ public abstract partial class DataStorageTestsBase
         // when
         var before = await _StorageNowAsync();
         await _EndSequencedAttemptAsync(storage, earlier, StatusName.Failed, RetryDelay.Exactly(retryDelay));
-        var after = await _StorageNowAsync();
         var block = await storage.GetSequenceBlockAsync(later, AbortToken);
+        var after = await _StorageNowAsync();
+        var elapsed = after > before ? after - before : TimeSpan.Zero;
 
-        // then: the block reports when the earlier row is due again, by the store's clock
+        // then: the block reports the remaining wait until the earlier row is due again, on the store's own clock
         block.Should().NotBeNull();
         block!
-            .Value.DueAt.Should()
-            .NotBeNull()
-            .And.BeOnOrAfter(before.Add(retryDelay))
-            .And.BeOnOrBefore(after.Add(retryDelay));
+            .Value.Wait.Should()
+            .BeGreaterThanOrEqualTo(retryDelay - elapsed - TimeSpan.FromSeconds(1))
+            .And.BeLessThanOrEqualTo(retryDelay);
+    }
+
+    [Fact]
+    public async Task should_report_zero_wait_when_the_blocking_row_is_already_due()
+    {
+        // given: an earlier row whose next retry is due now
+        var storage = GetStorage();
+        var consumer = _SequenceConsumer();
+        var earlier = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyA);
+        var later = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyA);
+        await _EndSequencedAttemptAsync(storage, earlier, StatusName.Failed, RetryDelay.Exactly(TimeSpan.Zero));
+
+        // when
+        var block = await storage.GetSequenceBlockAsync(later, AbortToken);
+
+        // then: still blocked, with no remaining wait on the store's clock
+        block.Should().NotBeNull();
+        block!.Value.Wait.Should().Be(TimeSpan.Zero);
     }
 
     [Fact]
@@ -123,9 +137,7 @@ public abstract partial class DataStorageTestsBase
         var otherKey = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyB);
 
         // then
-        (await storage.GetSequenceBlockAsync(otherConsumer, AbortToken))
-            .Should()
-            .BeNull();
+        (await storage.GetSequenceBlockAsync(otherConsumer, AbortToken)).Should().BeNull();
         (await storage.GetSequenceBlockAsync(otherKey, AbortToken)).Should().BeNull();
     }
 
@@ -143,14 +155,84 @@ public abstract partial class DataStorageTestsBase
         await _EndSequencedAttemptAsync(storage, later, StatusName.Succeeded, retryDelay: null);
 
         // then: the terminal row holds no key, so nothing can block it, and it blocks nothing after it
-        (await storage.GetSequenceBlockAsync(later, AbortToken))
-            .Should()
-            .BeNull();
+        (await storage.GetSequenceBlockAsync(later, AbortToken)).Should().BeNull();
         var next = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyA);
         var nextBlock = await storage.GetSequenceBlockAsync(next, AbortToken);
         nextBlock.Should().NotBeNull("the earlier row is still unfinished");
         await _EndSequencedAttemptAsync(storage, earlier, StatusName.Succeeded, retryDelay: null);
         (await storage.GetSequenceBlockAsync(next, AbortToken)).Should().BeNull();
+    }
+
+    /// <summary>
+    /// Verifies that keyed admission and <see cref="IDataStorage.GetSequenceBlockAsync"/> serialize per
+    /// <c>(version, consumer identity, sequence key)</c>, so an earlier uncommitted admission cannot be overtaken by a
+    /// concurrent admission or skipped by a concurrent block check.
+    /// </summary>
+    protected async Task VerifyKeyedAdmissionSerializesWithBlockReadsAsync(
+        Func<CancellationToken, Task> waitForSequenceLockWaiterAsync
+    )
+    {
+        var (storage, options) = CreateSchedulingTestStorage(TimeProvider);
+        var relational = storage.Should().BeOfType<RelationalDataStorage>().Subject;
+        var consumer = _SequenceConsumer();
+
+        // First commit baseline rows for the target key, an unrelated key, and another messaging version so we can
+        // verify both lock contention on the same (version, consumer, key) and non-blocking reads on other keys/versions
+        // without hitting SQL Server's serializable range lock on an empty inbox-root-key index during concurrent INSERTs.
+        options.Version = "v1";
+        var baseline = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyA);
+        var otherKeyRow = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyB);
+        options.Version = "v2";
+        var otherVersionRow = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyA);
+        options.Version = "v1";
+
+        var firstInserted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirstCommit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        relational.OnAfterKeyedAdmissionInsertForTest = async ct =>
+        {
+            firstInserted.TrySetResult();
+            await releaseFirstCommit.Task.WaitAsync(ct).ConfigureAwait(false);
+        };
+
+        try
+        {
+            // Start admitting a new keyed row and pause it right after INSERT, before COMMIT.
+            var admitFirstTask = _AdmitSequencedAsync(storage, consumer, _SequenceKeyA);
+            await firstInserted.Task.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+            relational.OnAfterKeyedAdmissionInsertForTest = null;
+
+            // Unrelated keys and other versions take distinct sequence locks and do not wait on this in-flight admission.
+            (await storage.GetSequenceBlockAsync(otherKeyRow, AbortToken)).Should().BeNull();
+            (await storage.GetSequenceBlockAsync(otherVersionRow, AbortToken)).Should().BeNull();
+
+            // A concurrent admission of the same (version, consumer, key) must wait on the sequence transaction lock
+            // instead of allocating a higher sequence_no and committing ahead of the first admission.
+            var admitSecondTask = _AdmitSequencedAsync(storage, consumer, _SequenceKeyA);
+            var blockCheckTask = storage.GetSequenceBlockAsync(baseline, AbortToken).AsTask();
+            await waitForSequenceLockWaiterAsync(AbortToken);
+
+            admitSecondTask.IsCompleted.Should().BeFalse("concurrent keyed admission must wait for the earlier commit");
+            blockCheckTask.IsCompleted.Should().BeFalse("block check must wait out an uncommitted keyed admission");
+
+            // Release the first admission's commit; both waiters finish in admission order.
+            releaseFirstCommit.TrySetResult();
+            var first = await admitFirstTask;
+            var second = await admitSecondTask;
+            (await blockCheckTask).Should().BeNull("baseline is the earliest row of the key");
+
+            // Complete baseline so first is now the sole blocker of second.
+            await _EndSequencedAttemptAsync(storage, baseline, StatusName.Succeeded, retryDelay: null);
+            (await storage.GetSequenceBlockAsync(first, AbortToken)).Should().BeNull();
+            (await storage.GetSequenceBlockAsync(second, AbortToken))
+                .Should()
+                .NotBeNull("second committed strictly after first and must remain blocked behind it");
+        }
+        finally
+        {
+            relational.OnAfterKeyedAdmissionInsertForTest = null;
+            releaseFirstCommit.TrySetResult();
+        }
     }
 
     private static string _SequenceConsumer() => $"orders.sequential-{Guid.NewGuid():N}";

@@ -48,9 +48,16 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
     // True once a registration or factory bound the context. An adopted or private scope is a fallback that an explicit
     // binding replaces, because something (such as a derived constructor) may read ServiceProvider before binding.
     private bool _explicitlyBound;
+
+    // The unit last found over the context's connection by the replay registration, and the binding generation
+    // at the last check. While the unit stays active or no new EF unit has been bound since the last check, a
+    // later tracked entity skips the EF DI connection lookup and weak-table probe.
+    private IUnitOfWork? _replayUnit;
+    private long _checkedBindGeneration;
     private IHeadlessSaveChangesPipeline? _pipeline;
     private ICurrentTenant? _currentTenant;
     private TenantGuardOptions? _guardOptions;
+    private ITenantWriteGuardBypass? _tenantWriteGuardBypass;
 
     /// <summary>
     /// Attaches the change-tracker handlers. Called once from the context constructor, after the runtime field is
@@ -62,6 +69,13 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
         // Attached in the constructor so EF's pool snapshot captures them and SetLease restores them on every lease;
         // handlers attached later would be dropped by the next lease. That makes this the one place to decide, and
         // the decision holds for the instance's life: its options, and so its model and guard setting, never change.
+        // Only a relational context can share a unit of work's connection; another provider has no connection to read.
+        if (_db.Database.IsRelational())
+        {
+            _db.ChangeTracker.Tracked += _OnTrackedForReplay;
+            _db.ChangeTracker.StateChanged += _OnStateChangedForReplay;
+        }
+
         if (!_TenantStampCanApply())
         {
             return;
@@ -103,8 +117,9 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
     private IServiceProvider _SingletonServices() => _boundServices ?? _GetApplicationServices();
 
     private IServiceProvider _GetApplicationServices() =>
-        _applicationServices ??=
-            _db.GetService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider
+        _applicationServices ??= _db.GetService<IDbContextOptions>()
+            .FindExtension<CoreOptionsExtension>()
+            ?.ApplicationServiceProvider
             ?? throw new InvalidOperationException(
                 $"'{_db.GetType().Name}' has no service provider. Resolve it from DI, create it through "
                     + "IDbContextFactory, or build its options with UseApplicationServiceProvider(...)."
@@ -134,6 +149,7 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
         _pipeline = null;
         _currentTenant = null;
         _guardOptions = null;
+        _tenantWriteGuardBypass = null;
         EndOwnedScope(fallbackScope);
 
         _boundServices = services;
@@ -194,10 +210,13 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
         _ownedScope = null;
         IsScopeLeased = false;
         _explicitlyBound = false;
+        _replayUnit = null;
+        _checkedBindGeneration = 0;
         _boundServices = null;
         _pipeline = null;
         _currentTenant = null;
         _guardOptions = null;
+        _tenantWriteGuardBypass = null;
 
         return ownedScope;
     }
@@ -266,6 +285,32 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
         }
     }
 
+    // A replayed RunAsync block runs over this context's tracker as the failed attempt left it, so a context that
+    // tracks anything inside an active unit's attempt must be known to that unit even when it never looked the unit
+    // up: the unit then refuses the replay instead of saving the attempt's rows a second time. StateChanged also
+    // covers an entity tracked before the unit began and changed inside it, once EF detects the change.
+    private void _OnTrackedForReplay(object? sender, EntityTrackedEventArgs e) => _RegisterWithActiveUnit();
+
+    private void _OnStateChangedForReplay(object? sender, EntityStateChangedEventArgs e) => _RegisterWithActiveUnit();
+
+    private void _RegisterWithActiveUnit()
+    {
+        if (_replayUnit is { State: UnitOfWorkState.Active })
+        {
+            return;
+        }
+
+        var generation = DbContextUnitOfWorkBinding.BindGeneration;
+
+        if (_checkedBindGeneration == generation)
+        {
+            return;
+        }
+
+        _replayUnit = DbContextUnitOfWorkBinding.RegisterTrackingContext(_db);
+        _checkedBindGeneration = generation;
+    }
+
     private void _StampTenantOnAdded(EntityEntry entry)
     {
         var plan = HeadlessTenantPlan.For(entry.Metadata);
@@ -274,15 +319,14 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
             plan.IsOwnedType
             || !plan.IsTenantOwned
             || !_GetGuardOptions().GuardWrites
-            || _SingletonServices().GetRequiredService<ITenantWriteGuardBypass>().IsActive
+            || (_tenantWriteGuardBypass ??= _SingletonServices().GetRequiredService<ITenantWriteGuardBypass>()).IsActive
         )
         {
             return;
         }
 
         var property = entry.Property(plan.TenantProperty!);
-        var suppliedTenantId = (string?)property.CurrentValue;
-        if (!string.IsNullOrWhiteSpace(suppliedTenantId))
+        if (!string.IsNullOrWhiteSpace(plan.TenantKey!.ToTenantId(property.CurrentValue)))
         {
             return;
         }
@@ -296,7 +340,7 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
         }
 
         // Required alternate keys enter EF's identity map during tracking, before Tracked/StateChanged fire.
-        property.CurrentValue = tenantId;
+        property.CurrentValue = plan.TenantKey.ToKey(tenantId);
     }
 
     // Retry classification: CrossTenantWriteException is non-transient. Callers wrapping
@@ -420,6 +464,7 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
     public void ConfigureConventions(ModelConfigurationBuilder builder)
     {
         builder.AddBuildingBlocksPrimitivesConvertersMappings();
+        builder.Conventions.Add(_ => new HeadlessLocalizedTextModelConvention(_db.Database.ProviderName));
         // The entity mapping runs first: the tenant convention validates the finished mapping of each root.
         builder.Conventions.Add(services => new HeadlessEntityModelConvention(
             services.GetService<ILoggerFactory>()?.CreateLogger<HeadlessEntityModelConvention>()

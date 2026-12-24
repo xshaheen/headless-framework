@@ -9,7 +9,9 @@ namespace Headless.Messaging.Processor;
 internal sealed class TransportCheckProcessor(ILogger<TransportCheckProcessor> logger, IConsumerRegister register)
     : IProcessor
 {
-    private readonly TimeSpan _waitingInterval = TimeSpan.FromSeconds(30);
+    // How long the processor waits after one check of the consumers before the next. Settable so a test of recovery
+    // behavior can shorten the wait for the check that rebuilds a consumer; the default is the production cadence.
+    internal TimeSpan CheckInterval { get; set; } = TimeSpan.FromSeconds(30);
 
     public async Task ProcessAsync(ProcessingContext context)
     {
@@ -30,6 +32,6 @@ internal sealed class TransportCheckProcessor(ILogger<TransportCheckProcessor> l
             logger.TransportHealthy();
         }
 
-        await context.WaitAsync(_waitingInterval).ConfigureAwait(false);
+        await context.WaitAsync(CheckInterval).ConfigureAwait(false);
     }
 }

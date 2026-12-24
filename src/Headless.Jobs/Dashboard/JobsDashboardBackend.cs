@@ -2,6 +2,7 @@
 
 using Headless.Checks;
 using Headless.Coordination;
+using Headless.Hosting;
 using Headless.Jobs.Internal;
 using Headless.Jobs.Temps;
 using Microsoft.Extensions.DependencyInjection;
@@ -50,7 +51,10 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
                     descriptor.Priority,
                     descriptor.MaxConcurrency,
                     Registry.RequestTypes.TryGetValue(descriptor.FunctionName, out var request) ? request.Item1 : null,
-                    string.IsNullOrWhiteSpace(descriptor.CronExpression) ? null : descriptor.CronExpression
+                    string.IsNullOrWhiteSpace(descriptor.CronExpression) ? null : descriptor.CronExpression,
+                    Registry.GetExecutionTimeout(descriptor.FunctionName) is { } timeout
+                        ? Math.Max(1L, (long)Math.Ceiling(timeout.TotalMilliseconds))
+                        : null
                 )),
         ];
 
@@ -93,12 +97,104 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
         return Store.GetJobRunAsync(id, cancellationToken);
     }
 
+    public Task<IReadOnlyDictionary<Guid, JobRunSummary>> GetRunsAsync(
+        JobRunKind kind,
+        IReadOnlyCollection<Guid> ids,
+        CancellationToken cancellationToken
+    )
+    {
+        return Store.GetJobRunsAsync(kind, ids, cancellationToken);
+    }
+
     public async Task<IReadOnlyList<Guid>> GetChildIdsAsync(Guid timeJobId, CancellationToken cancellationToken)
+    {
+        var children = await GetChildrenAsync(timeJobId, cancellationToken).ConfigureAwait(false);
+
+        return [.. children.Select(static child => child.Id)];
+    }
+
+    public async Task<IReadOnlyList<JobsChildRun>> GetChildrenAsync(Guid timeJobId, CancellationToken cancellationToken)
     {
         var job = await Store.GetTimeJobByIdAsync(timeJobId, cancellationToken).ConfigureAwait(false);
 
-        return job is null ? [] : [.. job.Children.Select(static child => child.Id)];
+        return job is null
+            ? []
+            :
+            [
+                .. job.Children.Select(static child => new JobsChildRun(
+                    child.Id,
+                    child.Function,
+                    child.Status,
+                    child.TraceParent
+                )),
+            ];
     }
+
+    public async Task<IReadOnlyList<JobJoinBranch>> GetJoinBranchesAsync(
+        Guid joinId,
+        CancellationToken cancellationToken
+    )
+    {
+        return await Store.GetJoinBranchesAsync(joinId, cancellationToken).ConfigureAwait(false);
+    }
+
+    public Task<JobWorkflowStatus?> GetWorkflowStatusAsync(Guid workflowId, CancellationToken cancellationToken) =>
+        Store.GetWorkflowStatusAsync(workflowId, cancellationToken);
+
+    public Task<JobWorkflowRun?> GetWorkflowAsync(Guid workflowId, CancellationToken cancellationToken) =>
+        Store.GetWorkflowAsync(workflowId, cancellationToken);
+
+    public Task<IReadOnlyList<JobWorkflowListItem>> ListWorkflowsAsync(
+        JobWorkflowStatus? status,
+        int limit,
+        DateTimeOffset? afterCreatedAt,
+        Guid? afterId,
+        CancellationToken cancellationToken
+    ) => Store.GetWorkflowsAsync(status, limit, afterCreatedAt, afterId, cancellationToken);
+
+    public Task<JobRunCount> CountWorkflowsByStatusAsync(
+        JobWorkflowStatus status,
+        int cap,
+        CancellationToken cancellationToken
+    ) => Store.CountWorkflowsByStatusAsync(status, cap, cancellationToken);
+
+    public Task<IReadOnlyList<JobWorkflowCompensationItem>> GetWorkflowCompensationsAsync(
+        Guid workflowId,
+        bool failedOnly,
+        int limit,
+        Guid? afterStepId,
+        int? afterOrdinal,
+        CancellationToken cancellationToken
+    ) =>
+        Store.GetWorkflowCompensationsAsync(
+            workflowId,
+            failedOnly,
+            limit,
+            afterStepId,
+            afterOrdinal,
+            cancellationToken
+        );
+
+    public Task<IReadOnlyList<JobWorkflowEvent>?> GetWorkflowEventsAsync(
+        Guid workflowId,
+        long? afterRevision,
+        int limit,
+        CancellationToken cancellationToken
+    ) =>
+        Store.GetWorkflowEventsAsync(
+            workflowId,
+            afterRevision,
+            limit,
+            callerTenantId: null,
+            rejectCrossTenant: false,
+            cancellationToken
+        );
+
+    public Task<IReadOnlyList<JobUnmatchedSignalReply>> GetUnmatchedSignalRepliesAsync(
+        int limit,
+        JobUnmatchedSignalCursor? after,
+        CancellationToken cancellationToken
+    ) => Store.GetUnmatchedSignalRepliesAsync(limit, after, cancellationToken);
 
     public async Task<IReadOnlyList<JobAttemptEntity>> GetAttemptsAsync(
         JobRunKind kind,
@@ -125,7 +221,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
         {
             var job = await Store.GetTimeJobByIdAsync(id, cancellationToken).ConfigureAwait(false);
 
-            if (job is null)
+            if (job is null || JobContract.IsWorkflowWaitFunction(job.Function))
             {
                 return null;
             }
@@ -186,6 +282,40 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
     public async Task<CronJobEntity?> GetCronJobAsync(Guid id, CancellationToken cancellationToken)
     {
         return await Store.GetCronJobByIdAsync(id, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyDictionary<Guid, CronJobEntity>> GetCronJobsByIdsAsync(
+        IReadOnlyCollection<Guid> ids,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(ids);
+
+        if (ids.Count == 0)
+        {
+            return new Dictionary<Guid, CronJobEntity>();
+        }
+
+        Guid[] distinctIds = [.. ids.Distinct()];
+        var result = new Dictionary<Guid, CronJobEntity>(distinctIds.Length);
+
+        const int chunkSize = 500;
+        for (var offset = 0; offset < distinctIds.Length; offset += chunkSize)
+        {
+            var chunk =
+                offset == 0 && distinctIds.Length <= chunkSize
+                    ? distinctIds
+                    : distinctIds[offset..Math.Min(offset + chunkSize, distinctIds.Length)];
+
+            var rows = await Store.GetCronJobsAsync(x => chunk.Contains(x.Id), cancellationToken).ConfigureAwait(false);
+
+            foreach (var row in rows)
+            {
+                result[row.Id] = row;
+            }
+        }
+
+        return result;
     }
 
     public async Task<IReadOnlyList<CronJobEntity>> GetCronJobsAsync(CancellationToken cancellationToken)
@@ -335,6 +465,110 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
         return Scheduling.CancelAsync(id, cancellationToken);
     }
 
+    public async Task<bool> ResumeWorkflowCompensationAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken
+    )
+    {
+        var result = await Store
+            .ResumeWorkflowCompensationAsync(
+                workflowId,
+                repair,
+                callerTenantId: null,
+                rejectCrossTenant: false,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        if (result.Accepted && result.WakeScheduler)
+        {
+            HostScheduler.Restart();
+        }
+
+        return result.Accepted;
+    }
+
+    public async Task<bool> SkipWorkflowCompensationAsync(
+        Guid workflowId,
+        Guid compensationJobId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken
+    )
+    {
+        var result = await Store
+            .SkipWorkflowCompensationAsync(
+                workflowId,
+                compensationJobId,
+                repair,
+                callerTenantId: null,
+                rejectCrossTenant: false,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        if (result.Accepted && result.WakeScheduler)
+        {
+            HostScheduler.Restart();
+        }
+
+        return result.Accepted;
+    }
+
+    public async Task<bool> ResolveWorkflowAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken
+    )
+    {
+        var result = await Store
+            .ResolveWorkflowAsync(workflowId, repair, callerTenantId: null, rejectCrossTenant: false, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (
+            result.Accepted
+            && result.FinalStatus is { } finalStatus
+            && result.RootFunction is { } rootFunction
+            && _services.GetService<JobsMetrics>() is { } metrics
+            && _services.GetService<JobsFunctionTagBound>() is { } tagBound
+        )
+        {
+            metrics.WorkflowCompleted(tagBound, rootFunction, finalStatus);
+        }
+
+        return result.Accepted;
+    }
+
+    public async Task<bool> RetryWorkflowAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken
+    )
+    {
+        var result = await Store
+            .RetryWorkflowAsync(workflowId, repair, callerTenantId: null, rejectCrossTenant: false, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (result.Accepted)
+        {
+            if (
+                result.RootFunction is { } rootFunction
+                && _services.GetService<JobsMetrics>() is { } metrics
+                && _services.GetService<JobsFunctionTagBound>() is { } tagBound
+            )
+            {
+                metrics.WorkflowRetried(tagBound, rootFunction);
+            }
+
+            if (result.WakeScheduler)
+            {
+                HostScheduler.Restart();
+            }
+        }
+
+        return result.Accepted;
+    }
+
     public async Task<bool> DeleteAsync(
         JobRunKind kind,
         Guid id,
@@ -420,7 +654,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
         // case an operator meets.
         return result.Exception is InvalidOperationException
             ? "Started since it was read — it can no longer be edited"
-            : result.Exception.Message;
+            : _MaskedMessage(result.Exception);
     }
 
     public async Task<Guid?> DuplicateTimeJobAsync(
@@ -448,6 +682,8 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
             Retries = source.Retries,
             RetryIntervals = source.RetryIntervals?.ToArray(),
             TenantId = source.TenantId,
+            Culture = source.Culture,
+            UICulture = source.UICulture,
             OnNodeDeath = source.OnNodeDeath,
         };
 
@@ -547,6 +783,8 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
                 CausationId = claimed.CausationId,
                 TraceParent = claimed.TraceParent,
                 TenantId = claimed.TenantId,
+                Culture = claimed.Culture,
+                UICulture = claimed.UICulture,
                 JobId = claimed.Id,
                 Type = JobType.CronJobOccurrence,
                 Retries = claimed.CronJob.Retries,
@@ -592,7 +830,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
             .UpdateAsync(cronJob, cancellationToken)
             .ConfigureAwait(false);
 
-        return result.IsSucceeded ? null : result.Exception.Message;
+        return result.IsSucceeded ? null : _MaskedMessage(result.Exception);
     }
 
     public async Task<Guid> AddTimeJobAsync(JobsDashboardTimeJobDraft draft, CancellationToken cancellationToken)
@@ -643,6 +881,15 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
     public Task<IReadOnlyDictionary<string, JobRunCount>> CountRunningByOwnerAsync(CancellationToken cancellationToken)
     {
         return Store.CountInProgressJobRunsByOwnerAsync(cancellationToken: cancellationToken);
+    }
+
+    // A manager's failure can come from the store, and its message reaches the operator's browser, so it is masked
+    // like a log entry's.
+    private string _MaskedMessage(Exception exception)
+    {
+        var message = exception.Message;
+
+        return _services.GetService<ILogTextMasker>()?.Mask(message) ?? message;
     }
 
     private TTimeJob _BuildTimeJob(JobsDashboardTimeJobDraft draft, bool isRoot)

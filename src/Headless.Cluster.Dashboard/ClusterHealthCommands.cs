@@ -67,8 +67,7 @@ internal sealed class ClusterHealthCommands(
 
             if (commandId is not null)
             {
-                var reason =
-                    missing
+                var reason = missing
                     ?? (
                         string.Equals(commandId, ProbeAllId, StringComparison.Ordinal)
                         && !string.Equals(target.Id, host, StringComparison.Ordinal)

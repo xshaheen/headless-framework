@@ -256,6 +256,51 @@ public sealed class MessagingCommandRuleTests : TestBase
     }
 
     [Fact]
+    public async Task should_refuse_a_content_operation_scope_and_chunk_and_change_no_row_when_the_user_may_not_read_payloads()
+    {
+        // given: a failed row whose body holds the searched text
+        await using var main = _MainStore(out var primary);
+        await MessagingRows.PublishedAsync(primary, "invoice-1", StatusName.Failed, AbortToken);
+        await using var services = new ServiceCollection().BuildServiceProvider();
+        var module = _Module(_Stores(primary), services);
+        using var filter = JsonDocument.Parse("""{ "status": "Failed", "content": "amount" }""");
+
+        // when
+        var scope = () =>
+            module.PrepareAsync(
+                new DashboardOperationScopeRequest
+                {
+                    CommandId = MessagingCommands.ResendId,
+                    Filter = filter.RootElement,
+                    CountLimit = 100,
+                    SampleSize = 5,
+                    User = _Operator(),
+                    CanReadPayload = false,
+                },
+                AbortToken
+            );
+        var chunk = () =>
+            module.RunChunkAsync(
+                new DashboardOperationChunkRequest
+                {
+                    CommandId = MessagingCommands.ResendId,
+                    Filter = filter.RootElement,
+                    HighWaterMark = "0",
+                    ChunkSize = 500,
+                    Reason = "billing broker recovered",
+                    User = _Operator(),
+                    CanReadPayload = false,
+                },
+                AbortToken
+            );
+
+        // then
+        await scope.Should().ThrowAsync<ArgumentException>().WithMessage("Needs payload permission*");
+        await chunk.Should().ThrowAsync<ArgumentException>().WithMessage("Needs payload permission*");
+        (await _PublishedReceiptsAsync(primary)).Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task should_run_a_re_send_operation_over_the_outbox_with_receipts_in_the_main_store_when_the_filter_names_the_outbox()
     {
         // given
@@ -276,6 +321,7 @@ public sealed class MessagingCommandRuleTests : TestBase
                 CountLimit = 100,
                 SampleSize = 5,
                 User = _Operator(),
+                CanReadPayload = true,
             },
             AbortToken
         );
@@ -288,6 +334,7 @@ public sealed class MessagingCommandRuleTests : TestBase
                 ChunkSize = 500,
                 Reason = "billing broker recovered",
                 User = _Operator(),
+                CanReadPayload = true,
             },
             AbortToken
         );
@@ -328,6 +375,7 @@ public sealed class MessagingCommandRuleTests : TestBase
                     CountLimit = 100,
                     SampleSize = 5,
                     User = _Operator(),
+                    CanReadPayload = true,
                 },
                 AbortToken
             );
@@ -391,6 +439,7 @@ public sealed class MessagingCommandRuleTests : TestBase
                 CountLimit = 100,
                 SampleSize = 5,
                 User = _Operator(),
+                CanReadPayload = true,
             },
             AbortToken
         );

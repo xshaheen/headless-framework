@@ -72,7 +72,11 @@ public static partial class TransportNaming
         return pattern;
     }
 
-    [GeneratedRegex("[\\>\\.\\ \\*]", RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture, 100)]
+    [GeneratedRegex(
+        "[\\>\\.\\ \\*]",
+        RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture,
+        RegexPatterns.MatchTimeoutMilliseconds
+    )]
     private static partial Regex _NormalizeRegex { get; }
 
     /// <summary>

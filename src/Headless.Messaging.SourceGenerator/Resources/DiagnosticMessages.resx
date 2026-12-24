@@ -25,10 +25,10 @@
     <value>The {0} consumer identity '{1}' is already used by another consumer class in this assembly</value>
   </data>
   <data name="MissingConsumeInterfaceTitle" xml:space="preserve">
-    <value>Consumer class implements neither IConsume&lt;T&gt; nor IRespond&lt;TRequest, TResponse&gt;</value>
+    <value>Consumer class implements none of IConsume&lt;T&gt;, IConsumeBatch&lt;T&gt;, or IRespond&lt;TRequest, TResponse&gt;</value>
   </data>
   <data name="MissingConsumeInterfaceMessage" xml:space="preserve">
-    <value>The consumer class '{0}' must implement at least one IConsume&lt;T&gt; or IRespond&lt;TRequest, TResponse&gt;; the messages a consumer handles are the IConsume&lt;T&gt; and IRespond&lt;TRequest, TResponse&gt; interfaces it implements</value>
+    <value>The consumer class '{0}' must implement at least one IConsume&lt;T&gt;, IConsumeBatch&lt;T&gt;, or IRespond&lt;TRequest, TResponse&gt;; the messages a consumer handles are the IConsume&lt;T&gt;, IConsumeBatch&lt;T&gt;, and IRespond&lt;TRequest, TResponse&gt; interfaces it implements</value>
   </data>
   <data name="DuplicateQueueConsumerTitle" xml:space="preserve">
     <value>Second Queue consumer for one message</value>
@@ -95,5 +95,11 @@
   </data>
   <data name="ResponseTypeMismatchMessage" xml:space="preserve">
     <value>This call expects '{2}' for '{0}', but the responders this project can see answer '{0}' with {1}; the call fails with ResponseContractMismatchException unless '{2}' is registered under the same message contract as the response</value>
+  </data>
+  <data name="MixedConsumeAndConsumeBatchTitle" xml:space="preserve">
+    <value>Consumer class implements both IConsume&lt;T&gt; and IConsumeBatch&lt;T&gt;</value>
+  </data>
+  <data name="MixedConsumeAndConsumeBatchMessage" xml:space="preserve">
+    <value>The consumer class '{0}' implements both IConsume&lt;T&gt; and IConsumeBatch&lt;T&gt;; a consumer identity handles either one message or one batch per call, because its concurrency, circuit breaker, and rate limiter apply to the identity as a whole, so move the batch handling to its own class with its own identity</value>
   </data>
 </root>

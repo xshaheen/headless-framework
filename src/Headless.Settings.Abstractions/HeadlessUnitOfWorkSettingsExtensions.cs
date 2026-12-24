@@ -37,8 +37,7 @@ public static class HeadlessUnitOfWorkSettingsExtensions
             {
                 Argument.IsNotNull(unitOfWork);
 
-                var feature =
-                    unitOfWork.GetFeature<IUnitOfWorkSettings>()
+                var feature = unitOfWork.GetFeature<IUnitOfWorkSettings>()
                     ?? throw new InvalidOperationException(_NotRegisteredMessage);
 
                 return unitOfWork.GetOrAdd(feature, static (unit, settings) => new UnitOfWorkSettings(settings, unit));

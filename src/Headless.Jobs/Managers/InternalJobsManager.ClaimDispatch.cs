@@ -19,6 +19,21 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>
             {
                 results.Add(_BuildQueuedTimeJobContext(updatedTimeJob));
 
+                if (JobContract.IsWorkflowCompletionFunction(updatedTimeJob.Function))
+                {
+                    continue;
+                }
+
+                _NotifyStateChanged(
+                    updatedTimeJob.Id,
+                    JobType.TimeJob,
+                    updatedTimeJob.Status,
+                    updatedTimeJob.ParentId,
+                    updatedTimeJob.Function,
+                    updatedTimeJob.RetryCount,
+                    updatedTimeJob.ExceptionMessage
+                );
+
                 await _NotifyBestEffortAsync(
                         () => notificationHubSender.UpdateTimeJobNotifyAsync(updatedTimeJob),
                         updatedTimeJob.Id
@@ -60,6 +75,8 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>
                         CausationId = occurrence.CausationId,
                         TraceParent = occurrence.TraceParent,
                         TenantId = occurrence.TenantId,
+                        Culture = occurrence.Culture,
+                        UICulture = occurrence.UICulture,
                         JobId = occurrence.Id,
                         Type = JobType.CronJobOccurrence,
                         Retries = occurrence.CronJob.Retries,
@@ -70,6 +87,16 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>
                         ClaimOwner = occurrence.Lease.Holder,
                         ClaimGeneration = occurrence.Lease.Generation,
                     }
+                );
+
+                _NotifyStateChanged(
+                    occurrence.Id,
+                    JobType.CronJobOccurrence,
+                    occurrence.Status,
+                    occurrence.CronJobId,
+                    occurrence.Function,
+                    occurrence.RetryCount,
+                    occurrence.ExceptionMessage
                 );
 
                 await _NotifyBestEffortAsync(
@@ -91,9 +118,38 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>
         return [.. results];
     }
 
+    private const int _ExpiredWorkflowDeadlineBatchSize = 100;
+
+    private async Task<JobExecutionState[]> _ClaimExpiredWorkflowCompletionsAsync(
+        CancellationToken cancellationToken = default
+    )
+    {
+        var results = new List<JobExecutionState>();
+
+        try
+        {
+            await foreach (
+                var completionRow in persistenceProvider
+                    .ClaimExpiredWorkflowCompletionsAsync(_ExpiredWorkflowDeadlineBatchSize, cancellationToken)
+                    .ConfigureAwait(false)
+            )
+            {
+                results.Add(_BuildQueuedTimeJobContext(completionRow));
+            }
+        }
+        catch (Exception)
+        {
+            await _ReleaseAbandonedClaimsAsync(results).ConfigureAwait(false);
+            throw;
+        }
+
+        return [.. results];
+    }
+
     public async Task<JobExecutionState[]> RunTimedOutTickers(CancellationToken cancellationToken = default)
     {
         var results = new List<JobExecutionState>();
+        HashSet<Guid>? seenTimeJobIds = null;
 
         try
         {
@@ -103,13 +159,57 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>
                     .ConfigureAwait(false)
             )
             {
+                seenTimeJobIds ??= [];
+                if (!seenTimeJobIds.Add(timedOutTimeJob.Id))
+                {
+                    continue;
+                }
+
                 results.Add(_BuildQueuedTimeJobContext(timedOutTimeJob));
+
+                if (JobContract.IsWorkflowCompletionFunction(timedOutTimeJob.Function))
+                {
+                    continue;
+                }
+
+                _NotifyStateChanged(
+                    timedOutTimeJob.Id,
+                    JobType.TimeJob,
+                    timedOutTimeJob.Status,
+                    timedOutTimeJob.ParentId,
+                    timedOutTimeJob.Function,
+                    timedOutTimeJob.RetryCount,
+                    timedOutTimeJob.ExceptionMessage
+                );
 
                 await _NotifyBestEffortAsync(
                         () => notificationHubSender.UpdateTimeJobNotifyAsync(timedOutTimeJob),
                         timedOutTimeJob.Id
                     )
                     .ConfigureAwait(false);
+            }
+
+            await foreach (
+                var expiredCompletion in persistenceProvider
+                    .ClaimExpiredWorkflowCompletionsAsync(_ExpiredWorkflowDeadlineBatchSize, cancellationToken)
+                    .ConfigureAwait(false)
+            )
+            {
+                seenTimeJobIds ??= [];
+                if (seenTimeJobIds.Add(expiredCompletion.Id))
+                {
+                    results.Add(_BuildQueuedTimeJobContext(expiredCompletion));
+                }
+            }
+
+            // Wake this node's sleeping scheduler if another process enqueued a workflow whose deadline falls
+            // before our next planned wake, without waiting for another full fallback interval after expiry.
+            var upcomingDeadline = await persistenceProvider
+                .GetNextWorkflowDeadlineAsync(cancellationToken)
+                .ConfigureAwait(false);
+            if (upcomingDeadline.NextWakeUtc is { } nextDeadlineWake)
+            {
+                _WakeSchedulerFor(nextDeadlineWake);
             }
 
             await foreach (
@@ -126,6 +226,8 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>
                     CausationId = timedOutCronJob.CausationId,
                     TraceParent = timedOutCronJob.TraceParent,
                     TenantId = timedOutCronJob.TenantId,
+                    Culture = timedOutCronJob.Culture,
+                    UICulture = timedOutCronJob.UICulture,
                     JobId = timedOutCronJob.Id,
                     Type = JobType.CronJobOccurrence,
                     Retries = timedOutCronJob.CronJob.Retries,
@@ -139,6 +241,16 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>
                 };
 
                 results.Add(functionContext);
+
+                _NotifyStateChanged(
+                    timedOutCronJob.Id,
+                    JobType.CronJobOccurrence,
+                    timedOutCronJob.Status,
+                    timedOutCronJob.CronJobId,
+                    timedOutCronJob.Function,
+                    timedOutCronJob.RetryCount,
+                    timedOutCronJob.ExceptionMessage
+                );
 
                 await _NotifyBestEffortAsync(
                         () => notificationHubSender.UpdateCronOccurrenceFromExecutionState<TCronJob>(functionContext),

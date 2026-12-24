@@ -11,6 +11,7 @@ namespace Tests;
 // assertions.
 public abstract partial class DataStorageTestsBase
 {
+    [Fact]
     public virtual async Task should_record_a_published_receipt_with_a_null_reason_for_a_single_resend()
     {
         // given: two published rows that failed for good
@@ -23,24 +24,14 @@ public abstract partial class DataStorageTestsBase
 
         // when: an operator re-sends each without a reason
         var firstResult = await published.ResendAsync(
-            new PublishedOperationRequest(Guid.NewGuid(), first.StorageId, null, Reason: null, _Operator(actor)),
+            _PublishedOpRequest(first.StorageId, actor, reason: null),
             AbortToken
         );
         var secondResult = await published.ResendAsync(
-            new PublishedOperationRequest(Guid.NewGuid(), second.StorageId, null, Reason: "  ", _Operator(actor)),
+            _PublishedOpRequest(second.StorageId, actor, reason: "  "),
             AbortToken
         );
-        var ledger = await storage
-            .GetInboxOperationsApi()
-            .QueryReceiptsAsync(
-                new MessagingOperationReceiptQuery
-                {
-                    Actor = actor,
-                    TargetKind = MessagingOperationTargetKind.Published,
-                },
-                _Viewer(),
-                AbortToken
-            );
+        var ledger = await _PublishedLedgerAsync(storage, actor);
         var inboxOnly = await storage
             .GetInboxOperationsApi()
             .QueryReceiptsAsync(
@@ -79,37 +70,18 @@ public abstract partial class DataStorageTestsBase
         inboxOnly.Items.Should().BeEmpty();
     }
 
+    [Fact]
     public virtual async Task should_delete_a_published_row_with_a_receipt_and_record_a_refused_delete_of_a_missing_row()
     {
         // given: a published row that succeeded
         var storage = GetStorage();
         var published = storage.GetPublishedOperationsApi();
         var actor = $"purge-{Guid.NewGuid():N}";
-        var message = await storage.StoreMessageAsync(
-            $"purge-{Guid.NewGuid():N}",
-            CreateMessage(),
-            cancellationToken: AbortToken
-        );
-        (
-            await storage.ChangePublishStateAsync(
-                message,
-                StatusName.Succeeded,
-                retryDelay: null,
-                cancellationToken: AbortToken
-            )
-        )
-            .Should()
-            .BeTrue();
+        var message = await _SucceedPublishedAsync(storage, $"purge-{Guid.NewGuid():N}");
 
         // when: one operator deletes it, then another delete of it arrives under a new operation id
-        var deleted = await published.PurgeAsync(
-            new PublishedOperationRequest(Guid.NewGuid(), message.StorageId, null, "clean up", _Operator(actor)),
-            AbortToken
-        );
-        var refused = await published.PurgeAsync(
-            new PublishedOperationRequest(Guid.NewGuid(), message.StorageId, null, "clean up", _Operator(actor)),
-            AbortToken
-        );
+        var deleted = await published.PurgeAsync(_PublishedOpRequest(message.StorageId, actor, "clean up"), AbortToken);
+        var refused = await published.PurgeAsync(_PublishedOpRequest(message.StorageId, actor, "clean up"), AbortToken);
         var ledger = await storage
             .GetInboxOperationsApi()
             .QueryReceiptsAsync(new MessagingOperationReceiptQuery { Actor = actor }, _Viewer(), AbortToken);
@@ -136,6 +108,7 @@ public abstract partial class DataStorageTestsBase
             .Be(InboxOperationOutcome.NotFound);
     }
 
+    [Fact]
     public virtual async Task should_leave_a_failure_written_after_confirm_out_of_a_published_scope()
     {
         // given: two failures for good and one still waiting for a retry, then the mark, then a late failure
@@ -147,12 +120,7 @@ public abstract partial class DataStorageTestsBase
         await _FailPublishedAsync(storage, name, RetryDelay.Exactly(TimeSpan.FromHours(1)));
         var mark = await _SeedMarkerBeforeNowAsync(published: true, first.StorageId, second.StorageId);
         var late = await _FailPublishedAsync(storage, name);
-        var scope = new MessageOperationScope
-        {
-            Kind = MessageOperationKind.Resend,
-            Query = new MessageListQuery { MessageType = MessageType.Publish, Name = name },
-            HighWaterMark = mark,
-        };
+        var scope = _PublishedScope(MessageOperationKind.Resend, name, mark);
 
         // when
         var count = await published.CountOperationScopeAsync(scope, cancellationToken: AbortToken);
@@ -176,6 +144,7 @@ public abstract partial class DataStorageTestsBase
             .BeEquivalentTo([first.StorageId, second.StorageId, late.StorageId]);
     }
 
+    [Fact]
     public virtual async Task should_refuse_a_published_chunk_write_over_a_row_re_sent_and_failed_again_after_the_read()
     {
         // given: two failures for good in a confirmed re-send scope, and a chunk one node read
@@ -188,12 +157,11 @@ public abstract partial class DataStorageTestsBase
         var other = await _FailPublishedAsync(storage, name);
         // The re-send and the second failure below run within the same store clock tick as the confirm, so a mark read
         // from the store's latest marker can be at or after the raced row's later markers.
-        var scope = new MessageOperationScope
-        {
-            Kind = MessageOperationKind.Resend,
-            Query = new MessageListQuery { MessageType = MessageType.Publish, Name = name },
-            HighWaterMark = await _SeedMarkerBeforeNowAsync(published: true, raced.StorageId, other.StorageId),
-        };
+        var scope = _PublishedScope(
+            MessageOperationKind.Resend,
+            name,
+            await _SeedMarkerBeforeNowAsync(published: true, raced.StorageId, other.StorageId)
+        );
         var staleChunk = await _ReadWholePublishedScopeAsync(nodeB, scope, chunkSize: 10);
         staleChunk.Should().HaveCount(2);
 
@@ -213,24 +181,14 @@ public abstract partial class DataStorageTestsBase
             .Should()
             .BeTrue();
 
-        var staleResults = new List<PublishedOperationResult>();
+        List<PublishedOperationResult> staleResults = [];
         foreach (var target in staleChunk)
         {
             staleResults.Add(await nodeB.ResendAsync(_PublishedRequest(target, actor), AbortToken));
         }
 
         var rerun = await _ReadWholePublishedScopeAsync(nodeA, scope, chunkSize: 10);
-        var ledger = await storage
-            .GetInboxOperationsApi()
-            .QueryReceiptsAsync(
-                new MessagingOperationReceiptQuery
-                {
-                    Actor = actor,
-                    TargetKind = MessagingOperationTargetKind.Published,
-                },
-                _Viewer(),
-                AbortToken
-            );
+        var ledger = await _PublishedLedgerAsync(storage, actor);
 
         // then: the stale write over the raced row is a refusal, the other row is re-sent, running the Operation again
         // finds nothing, and no row was re-sent twice
@@ -253,6 +211,7 @@ public abstract partial class DataStorageTestsBase
         ledger.Items.Should().HaveCount(3);
     }
 
+    [Fact]
     public virtual async Task should_refuse_a_published_write_without_a_named_operator()
     {
         // given: a published row that failed for good, and a viewer authenticated without an operator name
@@ -261,12 +220,11 @@ public abstract partial class DataStorageTestsBase
         var name = $"published-viewer-{Guid.NewGuid():N}";
         var message = await _FailPublishedAsync(storage, name);
         var viewer = _Viewer();
-        var scope = new MessageOperationScope
-        {
-            Kind = MessageOperationKind.Delete,
-            Query = new MessageListQuery { MessageType = MessageType.Publish, Name = name },
-            HighWaterMark = (await storage.GetLatestMessageChangeMarkerAsync(AbortToken))!.Value,
-        };
+        var scope = _PublishedScope(
+            MessageOperationKind.Delete,
+            name,
+            (await storage.GetLatestMessageChangeMarkerAsync(AbortToken))!.Value
+        );
 
         // when
         var count = await published.CountOperationScopeAsync(scope, cancellationToken: AbortToken);
@@ -300,61 +258,34 @@ public abstract partial class DataStorageTestsBase
         throw new NotSupportedException("This storage cannot seed a published send lease.");
     }
 
+    [Fact]
     public virtual async Task should_leave_a_published_row_with_a_pending_retry_untouched()
     {
         // given: a published row that failed with a retry still pending
         var storage = GetStorage();
-        var published = storage.GetPublishedOperationsApi();
-        var actor = $"published-pending-{Guid.NewGuid():N}";
         var message = await _FailPublishedAsync(
             storage,
             $"published-pending-{Guid.NewGuid():N}",
             RetryDelay.Exactly(TimeSpan.FromHours(1))
         );
-        var before = await _PublishedSnapshotAsync(storage, message.StorageId);
 
-        // when: an operator re-sends it, then deletes it
-        var resend = await published.ResendAsync(
-            new PublishedOperationRequest(Guid.NewGuid(), message.StorageId, null, "re-send", _Operator(actor)),
-            AbortToken
-        );
-        var purge = await published.PurgeAsync(
-            new PublishedOperationRequest(Guid.NewGuid(), message.StorageId, null, "delete", _Operator(actor)),
-            AbortToken
-        );
-
-        // then: the pipeline still owns the row, so both are refused as active and the row is as it was
-        resend.Outcome.Should().Be(InboxOperationOutcome.Active);
-        purge.Outcome.Should().Be(InboxOperationOutcome.Active);
-        (await _PublishedSnapshotAsync(storage, message.StorageId)).Should().Be(before);
+        // when / then: the pipeline still owns the row, so both are refused as active and the row is as it was
+        await _AssertActivePublishedRefusedAsync(storage, message.StorageId, $"published-pending-{Guid.NewGuid():N}");
     }
 
+    [Fact]
     public virtual async Task should_leave_a_published_row_with_a_live_send_lease_untouched()
     {
         // given: a published row that failed for good while a sender still holds its lease
         var storage = GetStorage();
-        var published = storage.GetPublishedOperationsApi();
-        var actor = $"published-leased-{Guid.NewGuid():N}";
         var message = await _FailPublishedAsync(storage, $"published-leased-{Guid.NewGuid():N}");
         await SetPublishedLeaseAsync(message.StorageId, TimeSpan.FromHours(1), AbortToken);
-        var before = await _PublishedSnapshotAsync(storage, message.StorageId);
 
-        // when: an operator re-sends it, then deletes it
-        var resend = await published.ResendAsync(
-            new PublishedOperationRequest(Guid.NewGuid(), message.StorageId, null, "re-send", _Operator(actor)),
-            AbortToken
-        );
-        var purge = await published.PurgeAsync(
-            new PublishedOperationRequest(Guid.NewGuid(), message.StorageId, null, "delete", _Operator(actor)),
-            AbortToken
-        );
-
-        // then: a send is in flight, so both are refused as active and the row is as it was
-        resend.Outcome.Should().Be(InboxOperationOutcome.Active);
-        purge.Outcome.Should().Be(InboxOperationOutcome.Active);
-        (await _PublishedSnapshotAsync(storage, message.StorageId)).Should().Be(before);
+        // when / then: a send is in flight, so both are refused as active and the row is as it was
+        await _AssertActivePublishedRefusedAsync(storage, message.StorageId, $"published-leased-{Guid.NewGuid():N}");
     }
 
+    [Fact]
     public virtual async Task should_refuse_to_resend_a_published_row_that_succeeded()
     {
         // given: a published row that succeeded
@@ -365,10 +296,7 @@ public abstract partial class DataStorageTestsBase
         var before = await _PublishedSnapshotAsync(storage, message.StorageId);
 
         // when
-        var result = await published.ResendAsync(
-            new PublishedOperationRequest(Guid.NewGuid(), message.StorageId, null, "re-send", _Operator(actor)),
-            AbortToken
-        );
+        var result = await published.ResendAsync(_PublishedOpRequest(message.StorageId, actor, "re-send"), AbortToken);
         var ledger = await _PublishedLedgerAsync(storage, actor);
 
         // then: only a failure is re-sent; the refusal is in the ledger and the row is as it was
@@ -377,6 +305,7 @@ public abstract partial class DataStorageTestsBase
         ledger.Items.Should().ContainSingle().Which.Outcome.Should().Be(InboxOperationOutcome.StateConflict);
     }
 
+    [Fact]
     public virtual async Task should_replay_a_repeated_published_request_with_one_receipt()
     {
         // given: a published row that failed for good
@@ -384,13 +313,7 @@ public abstract partial class DataStorageTestsBase
         var published = storage.GetPublishedOperationsApi();
         var actor = $"published-replay-{Guid.NewGuid():N}";
         var message = await _FailPublishedAsync(storage, $"published-replay-{Guid.NewGuid():N}");
-        var request = new PublishedOperationRequest(
-            Guid.NewGuid(),
-            message.StorageId,
-            null,
-            "re-send after repair",
-            _Operator(actor)
-        );
+        var request = _PublishedOpRequest(message.StorageId, actor, "re-send after repair");
 
         // when: the same request arrives twice
         var first = await published.ResendAsync(request, AbortToken);
@@ -404,6 +327,7 @@ public abstract partial class DataStorageTestsBase
         ledger.Items.Should().ContainSingle().Which.OperationId.Should().Be(request.OperationId);
     }
 
+    [Fact]
     public virtual async Task should_refuse_a_published_operation_id_reused_by_a_different_request()
     {
         // given: one failed row re-sent under an operation id, and another failed row
@@ -413,13 +337,7 @@ public abstract partial class DataStorageTestsBase
         var name = $"published-conflict-{Guid.NewGuid():N}";
         var message = await _FailPublishedAsync(storage, name);
         var other = await _FailPublishedAsync(storage, name);
-        var request = new PublishedOperationRequest(
-            Guid.NewGuid(),
-            message.StorageId,
-            null,
-            "re-send after repair",
-            _Operator(actor)
-        );
+        var request = _PublishedOpRequest(message.StorageId, actor, "re-send after repair");
         var first = await published.ResendAsync(request, AbortToken);
         var otherBefore = await _PublishedSnapshotAsync(storage, other.StorageId);
 
@@ -431,7 +349,7 @@ public abstract partial class DataStorageTestsBase
 
         // then: each is a refused conflict that changes nothing, and the ledger keeps the first receipt alone
         first.Outcome.Should().Be(InboxOperationOutcome.Applied);
-        foreach (var conflict in new[] { otherRow, otherReason, otherType })
+        foreach (var conflict in (PublishedOperationResult[])[otherRow, otherReason, otherType])
         {
             conflict.Outcome.Should().Be(InboxOperationOutcome.OperationConflict);
             conflict.IsReplay.Should().BeTrue();
@@ -453,6 +371,7 @@ public abstract partial class DataStorageTestsBase
         receipt.Outcome.Should().Be(InboxOperationOutcome.Applied);
     }
 
+    [Fact]
     public virtual async Task should_record_an_additional_outbox_receipt_once_and_refuse_its_operation_id_for_another_outbox()
     {
         // given: a change an additional outbox applied to a row this ledger does not hold
@@ -469,7 +388,7 @@ public abstract partial class DataStorageTestsBase
             MessageLane.Bus,
             actor,
             "billing broker recovered",
-            DateTimeOffset.UtcNow
+            new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)
         );
 
         // when: the receipt is recorded, recorded again, and then recorded under the same id for another outbox
@@ -493,18 +412,17 @@ public abstract partial class DataStorageTestsBase
         receipt.OutboxName.Should().Be("billing");
     }
 
+    [Fact]
     public virtual async Task should_refuse_a_published_write_without_a_receipt_on_the_store_that_holds_the_ledger()
     {
         // given: a failed row on the store that holds the operator ledger
         var storage = GetStorage();
         var message = await _FailPublishedAsync(storage, $"outbox-apply-{Guid.NewGuid():N}");
         var before = await _PublishedSnapshotAsync(storage, message.StorageId);
-        var request = new PublishedOperationRequest(
-            Guid.NewGuid(),
+        var request = _PublishedOpRequest(
             message.StorageId,
-            null,
-            "re-send after repair",
-            _Operator($"outbox-apply-{Guid.NewGuid():N}")
+            $"outbox-apply-{Guid.NewGuid():N}",
+            "re-send after repair"
         );
 
         // when
@@ -520,6 +438,7 @@ public abstract partial class DataStorageTestsBase
         (await _PublishedSnapshotAsync(storage, message.StorageId)).Should().Be(before);
     }
 
+    [Fact]
     public virtual async Task should_scope_a_published_delete_to_both_terminal_statuses_and_a_resend_to_failures()
     {
         // given: a success, a failure for good, and a failure still waiting for a retry
@@ -529,12 +448,11 @@ public abstract partial class DataStorageTestsBase
         var succeeded = await _SucceedPublishedAsync(storage, name);
         var failed = await _FailPublishedAsync(storage, name);
         await _FailPublishedAsync(storage, name, RetryDelay.Exactly(TimeSpan.FromHours(1)));
-        var delete = new MessageOperationScope
-        {
-            Kind = MessageOperationKind.Delete,
-            Query = new MessageListQuery { MessageType = MessageType.Publish, Name = name },
-            HighWaterMark = (await storage.GetLatestMessageChangeMarkerAsync(AbortToken))!.Value,
-        };
+        var delete = _PublishedScope(
+            MessageOperationKind.Delete,
+            name,
+            (await storage.GetLatestMessageChangeMarkerAsync(AbortToken))!.Value
+        );
         var resend = delete with { Kind = MessageOperationKind.Resend };
 
         // when
@@ -558,6 +476,7 @@ public abstract partial class DataStorageTestsBase
         resendTargets.Should().OnlyContain(static target => target.Status == StatusName.Failed);
     }
 
+    [Fact]
     public virtual async Task should_scope_a_published_operation_by_lane_message_id_and_added_time()
     {
         // given: failures for good under one name, one of them on the queue lane
@@ -576,12 +495,11 @@ public abstract partial class DataStorageTestsBase
         );
         var from = rows.Items.Min(static row => row.Added);
         var before = rows.Items.Max(static row => row.Added);
-        var scope = new MessageOperationScope
-        {
-            Kind = MessageOperationKind.Delete,
-            Query = new MessageListQuery { MessageType = MessageType.Publish, Name = name },
-            HighWaterMark = (await storage.GetLatestMessageChangeMarkerAsync(AbortToken))!.Value,
-        };
+        var scope = _PublishedScope(
+            MessageOperationKind.Delete,
+            name,
+            (await storage.GetLatestMessageChangeMarkerAsync(AbortToken))!.Value
+        );
 
         // when: each narrower filter scopes an Operation as it filters the list
         var byLane = await _ReadWholePublishedScopeAsync(
@@ -615,22 +533,36 @@ public abstract partial class DataStorageTestsBase
         rangeCount.Should().Be(new MessageCount(expected.Count, Capped: false));
     }
 
-    private static async Task<MediumMessage> _SucceedPublishedAsync(IDataStorage storage, string name)
+    private static async Task _AssertActivePublishedRefusedAsync(IDataStorage storage, Guid storageId, string actor)
     {
-        var message = await storage.StoreMessageAsync(name, CreateMessage(), cancellationToken: AbortToken);
-        (
-            await storage.ChangePublishStateAsync(
-                message,
-                StatusName.Succeeded,
-                retryDelay: null,
-                cancellationToken: AbortToken
-            )
-        )
-            .Should()
-            .BeTrue();
+        var published = storage.GetPublishedOperationsApi();
+        var before = await _PublishedSnapshotAsync(storage, storageId);
 
-        return message;
+        var resend = await published.ResendAsync(_PublishedOpRequest(storageId, actor, "re-send"), AbortToken);
+        var purge = await published.PurgeAsync(_PublishedOpRequest(storageId, actor, "delete"), AbortToken);
+
+        resend.Outcome.Should().Be(InboxOperationOutcome.Active);
+        purge.Outcome.Should().Be(InboxOperationOutcome.Active);
+        (await _PublishedSnapshotAsync(storage, storageId)).Should().Be(before);
     }
+
+    private static MessageOperationScope _PublishedScope(
+        MessageOperationKind kind,
+        string name,
+        DateTimeOffset highWaterMark
+    ) =>
+        new()
+        {
+            Kind = kind,
+            Query = new MessageListQuery { MessageType = MessageType.Publish, Name = name },
+            HighWaterMark = highWaterMark,
+        };
+
+    private static PublishedOperationRequest _PublishedOpRequest(Guid storageId, string actor, string? reason) =>
+        new(Guid.NewGuid(), storageId, null, reason, _Operator(actor));
+
+    private static Task<MediumMessage> _SucceedPublishedAsync(IDataStorage storage, string name) =>
+        _StorePublishedWithStatusAsync(storage, name, StatusName.Succeeded);
 
     /// <summary>The fields of a published row an operator write would change.</summary>
     private static async Task<PublishedRowSnapshot> _PublishedSnapshotAsync(IDataStorage storage, Guid storageId)
@@ -681,7 +613,7 @@ public abstract partial class DataStorageTestsBase
     /// </remarks>
     private async Task<DateTimeOffset> _SeedMarkerBeforeNowAsync(bool published, params Guid[] storageIds)
     {
-        var past = DateTimeOffset.UtcNow.AddHours(-1);
+        var past = (await _StorageNowAsync()).AddHours(-1);
         var mark = new DateTimeOffset(past.Ticks - (past.Ticks % TimeSpan.TicksPerMillisecond), TimeSpan.Zero);
         foreach (var storageId in storageIds)
         {
@@ -691,9 +623,18 @@ public abstract partial class DataStorageTestsBase
         return mark;
     }
 
-    private static async Task<MediumMessage> _FailPublishedAsync(
+    private static Task<MediumMessage> _FailPublishedAsync(
         IDataStorage storage,
         string name,
+        RetryDelay? retryDelay = null,
+        string? messageId = null,
+        MessageLane lane = MessageLane.Bus
+    ) => _StorePublishedWithStatusAsync(storage, name, StatusName.Failed, retryDelay, messageId, lane);
+
+    private static async Task<MediumMessage> _StorePublishedWithStatusAsync(
+        IDataStorage storage,
+        string name,
+        StatusName status,
         RetryDelay? retryDelay = null,
         string? messageId = null,
         MessageLane lane = MessageLane.Bus
@@ -710,42 +651,18 @@ public abstract partial class DataStorageTestsBase
             },
             cancellationToken: AbortToken
         );
-        (
-            await storage.ChangePublishStateAsync(
-                message,
-                StatusName.Failed,
-                retryDelay: retryDelay,
-                cancellationToken: AbortToken
-            )
-        )
+        (await storage.ChangePublishStateAsync(message, status, retryDelay: retryDelay, cancellationToken: AbortToken))
             .Should()
             .BeTrue();
 
         return message;
     }
 
-    private static async Task<List<MessageOperationTarget>> _ReadWholePublishedScopeAsync(
+    private static Task<List<MessageOperationTarget>> _ReadWholePublishedScopeAsync(
         IPublishedOperationsApi operations,
         MessageOperationScope scope,
         int chunkSize
-    )
-    {
-        var targets = new List<MessageOperationTarget>();
-        Guid? after = null;
-        for (var chunks = 0; chunks < 50; chunks++)
-        {
-            var chunk = await operations.ReadOperationScopeAsync(scope, after, chunkSize, AbortToken);
-            targets.AddRange(chunk.Targets);
-            if (chunk.Next is not { } next)
-            {
-                break;
-            }
-
-            after = next;
-        }
-
-        return targets;
-    }
+    ) => _ReadWholeChunksAsync(after => operations.ReadOperationScopeAsync(scope, after, chunkSize, AbortToken));
 
     private static PublishedOperationRequest _PublishedRequest(MessageOperationTarget target, string actor) =>
         new(Guid.NewGuid(), target.StorageId, target.ChangedAt, "bulk re-send", _Operator(actor));

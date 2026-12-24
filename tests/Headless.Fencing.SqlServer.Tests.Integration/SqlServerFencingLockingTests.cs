@@ -34,6 +34,7 @@ public sealed class SqlServerFencingLockingTests(SqlServerFencingFixture fixture
         var pending = waiting.Unit.Leases.GrantAsync(kind, resource, _LongDuration, AbortToken).AsTask();
         var first = await Task.WhenAny(
             pending,
+            // real-wait: a call blocked on a database lock raises no signal; staying pending is the check
             Task.Delay(LeasesFixtureExtensions.BlockedObservationWindow, AbortToken)
         );
 
@@ -67,6 +68,7 @@ public sealed class SqlServerFencingLockingTests(SqlServerFencingFixture fixture
         var pending = second.Unit.Leases.GrantAsync(kind, resource, _LongDuration, AbortToken).AsTask();
         var blocked = await Task.WhenAny(
             pending,
+            // real-wait: a call blocked on a database lock raises no signal; staying pending is the check
             Task.Delay(LeasesFixtureExtensions.BlockedObservationWindow, AbortToken)
         );
 
@@ -166,9 +168,7 @@ public sealed class SqlServerFencingLockingTests(SqlServerFencingFixture fixture
 
     private async Task<XactAbortUnit> _BeginXactAbortAsync(LeasesHost host)
     {
-#pragma warning disable CA2000 // False positive: the returned XactAbortUnit owns the connection and disposes it; the catch disposes it on failure.
         var connection = new SqlConnection(fixture.LeaseConnectionString);
-#pragma warning restore CA2000
 
         try
         {

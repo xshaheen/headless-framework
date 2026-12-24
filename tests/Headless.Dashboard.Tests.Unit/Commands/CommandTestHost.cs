@@ -62,17 +62,14 @@ internal static class CommandTestHost
                         .AddScheme<AuthenticationSchemeOptions, PeerKeyHandler>(PeerKeyHandler.SchemeName, _ => { });
                     services
                         .AddAuthorizationBuilder()
-                        .AddPolicy(
-                            LiveOperatorsPolicy,
-                            policy => policy.RequireAssertion(context => options.Gate.Operate && _IsOperator(context))
+                        .AddPolicy(LiveOperatorsPolicy, policy =>
+                            policy.RequireAssertion(context => options.Gate.Operate && _IsOperator(context))
                         )
-                        .AddPolicy(
-                            FakeCommandModule.PeersPolicy,
-                            policy => policy.RequireClaim(PeerKeyHandler.PeerClaim, TrustedPeer)
+                        .AddPolicy(FakeCommandModule.PeersPolicy, policy =>
+                            policy.RequireClaim(PeerKeyHandler.PeerClaim, TrustedPeer)
                         )
-                        .AddPolicy(
-                            FakeCommandModule.Purge,
-                            policy => policy.RequireAssertion(context => options.Gate.Purge && _IsOperator(context))
+                        .AddPolicy(FakeCommandModule.Purge, policy =>
+                            policy.RequireAssertion(context => options.Gate.Purge && _IsOperator(context))
                         );
                     services.Configure<FakeCommandModuleOptions>(module =>
                     {

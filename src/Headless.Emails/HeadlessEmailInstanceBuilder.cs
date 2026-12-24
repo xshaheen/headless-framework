@@ -10,7 +10,7 @@ namespace Headless.Emails;
 /// Configures a single named email sender instance inside <c>AddHeadlessEmails</c>. Provider packages
 /// contribute exactly one provider per instance through <see cref="RegisterProvider"/>, which each
 /// instance-scoped <c>Use*</c> extension calls (for example <c>UseAzure</c>, <c>UseAwsSes</c>,
-/// <c>UseMailkit</c>, <c>UseDevelopment</c>, <c>UseNoop</c>).
+/// <c>UseMailkit</c>, <c>UseResend</c>, <c>UseDevelopment</c>, <c>UseNoop</c>).
 /// </summary>
 [PublicAPI]
 public sealed class HeadlessEmailInstanceBuilder

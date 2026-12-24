@@ -78,6 +78,22 @@ public interface IFeatureManager
         CancellationToken cancellationToken = default
     );
 
+    /// <summary>Gets the values of a set of named features for the given provider and key.</summary>
+    /// <param name="featureNames">The feature names to resolve. Duplicate names resolve once.</param>
+    /// <param name="providerName">The provider to query.</param>
+    /// <param name="providerKey">Provider-specific key. When <see langword="null"/>, the provider uses its default logic.</param>
+    /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers for features with no value in <paramref name="providerName"/>.</param>
+    /// <param name="cancellationToken">The abort token.</param>
+    /// <returns>A read-only list of <see cref="FeatureValue"/> instances for the requested features that resolved.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="featureNames"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
+    Task<IReadOnlyList<FeatureValue>> GetAllAsync(
+        IReadOnlyCollection<string> featureNames,
+        string providerName,
+        string? providerKey = null,
+        bool fallback = true,
+        CancellationToken cancellationToken = default
+    );
+
     /// <summary>Sets the value of a feature for the given provider and key.</summary>
     /// <param name="name">The feature name.</param>
     /// <param name="value">The value to store, or <see langword="null"/> to clear it.</param>
@@ -200,10 +216,14 @@ public interface IFeatureManager
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="values"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="values"/> is empty, or <paramref name="version"/> is empty or white space.</exception>
+    /// <exception cref="Headless.VersionMismatchException">
+    /// The group changed after <paramref name="version"/> was read (subclass of <see cref="Headless.ConflictException"/>
+    /// with error code <c>g:feature_version_mismatch</c>, also raised when the names differ from the ones read). The
+    /// Headless API exception handler maps this to 412 (<c>g:precondition_failed</c>) when the endpoint accepted an
+    /// <c>If-Match</c> tag, and to 409 otherwise.
+    /// </exception>
     /// <exception cref="Headless.ConflictException">
-    /// The group changed after <paramref name="version"/> was read (error code <c>g:feature_version_mismatch</c>, also
-    /// raised when the names differ from the ones read), or a feature is not defined or does not allow the provider, or
-    /// the provider is not registered or is read-only.
+    /// A feature is not defined or does not allow the provider, or the provider is not registered or is read-only.
     /// </exception>
     /// <exception cref="NotSupportedException">
     /// The provider's storage cannot version its values, or more than one provider is registered under the name.
@@ -218,10 +238,9 @@ public interface IFeatureManager
     );
 
     /// <summary>Deletes all feature values for the given provider and key.</summary>
+    /// <remarks>A provider name that is not registered, or whose provider is read-only, deletes nothing.</remarks>
     /// <param name="providerName">The provider whose values should be deleted.</param>
     /// <param name="providerKey">The provider-specific key identifying the scope to clear (e.g., a tenant ID).</param>
     /// <param name="cancellationToken">The abort token.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="providerName"/> or <paramref name="providerKey"/> is <see langword="null"/>.</exception>
-    /// <exception cref="Headless.ConflictException">The specified provider is not registered or is read-only.</exception>
     Task DeleteAsync(string providerName, string providerKey, CancellationToken cancellationToken = default);
 }

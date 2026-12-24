@@ -41,7 +41,7 @@ public readonly partial struct TimeSpanPrimitive : global::System.IEquatable<Tim
     public Type GetUnderlyingPrimitiveType() => typeof(TimeSpan);
 
     /// <inheritdoc/>
-    public TimeSpan GetUnderlyingPrimitiveValue() => this;
+    public TimeSpan GetUnderlyingPrimitiveValue() => _valueOrThrow;
 
     private TimeSpan _valueOrThrow => _isInitialized ? _value : throw new InvalidPrimitiveValueException("The domain value has not been initialized", this);
 
@@ -172,7 +172,7 @@ public readonly partial struct TimeSpanPrimitive : global::System.IEquatable<Tim
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static TimeSpanPrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => TimeSpan.Parse(s, provider);
+    public static TimeSpanPrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => new(TimeSpan.Parse(s, provider));
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -249,25 +249,25 @@ public readonly partial struct TimeSpanPrimitive : global::System.IEquatable<Tim
 
     #endregion
 
-    #region Implicit Operators
+    #region Conversion Operators
 
-    /// <summary>Implicit conversion from <see cref = "TimeSpan"/> to <see cref = "TimeSpanPrimitive"/></summary>
+    /// <summary>Explicit conversion from <see cref = "TimeSpan"/> to <see cref = "TimeSpanPrimitive"/></summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator TimeSpanPrimitive(TimeSpan value) => new(value);
+    public static explicit operator TimeSpanPrimitive(TimeSpan value) => new(value);
 
-    /// <summary>Implicit conversion from <see cref = "TimeSpan"/> (nullable) to <see cref = "TimeSpanPrimitive"/> (nullable)</summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator TimeSpanPrimitive?(TimeSpan? value) => value is null ? null : new(value.Value);
-
-    /// <summary>Implicit conversion from <see cref = "TimeSpanPrimitive"/> to <see cref = "TimeSpan"/></summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator TimeSpan(TimeSpanPrimitive value) => (TimeSpan)value._valueOrThrow;
-
-    /// <summary>Implicit conversion from <see cref = "TimeSpanPrimitive"/> (nullable) to <see cref = "TimeSpan"/> (nullable)</summary>
+    /// <summary>Explicit conversion from <see cref = "TimeSpan"/> (nullable) to <see cref = "TimeSpanPrimitive"/> (nullable)</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator TimeSpan?(TimeSpanPrimitive? value) => value is null ? null : (TimeSpan?)value.Value._valueOrThrow;
+    public static explicit operator TimeSpanPrimitive?(TimeSpan? value) => value is null ? null : new(value.Value);
+
+    /// <summary>Explicit conversion from <see cref = "TimeSpanPrimitive"/> to <see cref = "TimeSpan"/></summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static explicit operator TimeSpan(TimeSpanPrimitive value) => (TimeSpan)value._valueOrThrow;
+
+    /// <summary>Explicit conversion from <see cref = "TimeSpanPrimitive"/> (nullable) to <see cref = "TimeSpan"/> (nullable)</summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    [return: NotNullIfNotNull(nameof(value))]
+    public static explicit operator TimeSpan?(TimeSpanPrimitive? value) => value is null ? null : (TimeSpan?)value.Value._valueOrThrow;
 
     #endregion
 

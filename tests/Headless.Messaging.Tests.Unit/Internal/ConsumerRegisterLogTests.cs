@@ -3,8 +3,8 @@
 using System.Text;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Testing;
 using Headless.Testing.Tests;
-using Microsoft.Extensions.Logging;
 
 namespace Tests.Internal;
 
@@ -14,7 +14,8 @@ public sealed class ConsumerRegisterLogTests : TestBase
     public void should_log_message_identity_and_never_the_body_when_processing_fails()
     {
         // given
-        var logger = new CapturingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger<ConsumerRegisterLogTests>();
         var message = new TransportMessage(
             new Dictionary<string, string?>(StringComparer.Ordinal)
             {
@@ -29,7 +30,7 @@ public sealed class ConsumerRegisterLogTests : TestBase
         logger.LogProcessReceivedMessageFailed(new InvalidOperationException("boom"), message);
 
         // then
-        var entry = logger.Messages.Should().ContainSingle().Subject;
+        var entry = logs.Entries.Should().ContainSingle().Subject.Message;
         entry.Should().Contain("msg-42").And.Contain("orders.placed");
         entry.Should().NotContain("4111111111111111").And.NotContain("alice@example.com");
     }
@@ -38,7 +39,8 @@ public sealed class ConsumerRegisterLogTests : TestBase
     public void should_log_without_throwing_when_the_failed_message_has_no_identity_headers()
     {
         // given
-        var logger = new CapturingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger<ConsumerRegisterLogTests>();
         var message = new TransportMessage(
             new Dictionary<string, string?>(StringComparer.Ordinal),
             ReadOnlyMemory<byte>.Empty
@@ -49,14 +51,15 @@ public sealed class ConsumerRegisterLogTests : TestBase
 
         // then
         act.Should().NotThrow();
-        logger.Messages.Should().ContainSingle();
+        logs.Entries.Should().ContainSingle();
     }
 
     [Fact]
     public void should_strip_line_breaks_from_broker_supplied_identity_headers()
     {
         // given
-        var logger = new CapturingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger<ConsumerRegisterLogTests>();
         var message = new TransportMessage(
             new Dictionary<string, string?>(StringComparer.Ordinal)
             {
@@ -70,24 +73,6 @@ public sealed class ConsumerRegisterLogTests : TestBase
         logger.LogProcessReceivedMessageFailed(new InvalidOperationException("boom"), message);
 
         // then
-        logger.Messages.Should().ContainSingle().Which.Should().NotContain("\n");
-    }
-
-    private sealed class CapturingLogger : ILogger
-    {
-        public List<string> Messages { get; } = [];
-
-        public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull => null;
-
-        public bool IsEnabled(LogLevel logLevel) => true;
-
-        public void Log<TState>(
-            LogLevel logLevel,
-            EventId eventId,
-            TState state,
-            Exception? exception,
-            Func<TState, Exception?, string> formatter
-        ) => Messages.Add(formatter(state, exception));
+        logs.Entries.Should().ContainSingle().Which.Message.Should().NotContain("\n");
     }
 }

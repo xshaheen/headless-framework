@@ -9,14 +9,32 @@ namespace Headless.Jobs.Internal;
 internal static class JobsSeedDrift
 {
     /// <summary>
-    /// Whether the seed must restore <paramref name="stored"/> to <paramref name="entry"/>: its schedule differs (see
-    /// <see cref="ScheduleDiffers"/>), its payload drifted (see <see cref="PayloadDiffers"/>), or it was retired.
+    /// Whether the seed must update <paramref name="stored"/> to match <paramref name="entry"/>: either a full
+    /// schedule/payload/retirement restore (<see cref="RequiresScheduleReset"/>) or a metadata-only culture update
+    /// (<see cref="CultureDiffers"/>).
     /// </summary>
     public static bool Differs(CronJobEntity stored, in CronSeedDefinition entry)
+    {
+        return RequiresScheduleReset(stored, entry) || CultureDiffers(stored, entry);
+    }
+
+    /// <summary>
+    /// Whether the seed must bump <see cref="CronJobEntity.ScheduleRevision"/> and reset the schedule position of
+    /// <paramref name="stored"/>: its schedule differs (see <see cref="ScheduleDiffers"/>), its payload drifted (see
+    /// <see cref="PayloadDiffers"/>), or it was retired.
+    /// </summary>
+    public static bool RequiresScheduleReset(CronJobEntity stored, in CronSeedDefinition entry)
     {
         return ScheduleDiffers(stored, entry)
             || PayloadDiffers(stored, entry)
             || JobsSeedId.IsRetiredMarkerOf(stored.InitIdentifier, entry.Marker);
+    }
+
+    /// <summary>Whether the stored culture tags of <paramref name="stored"/> differ from <paramref name="entry"/>'s.</summary>
+    public static bool CultureDiffers(CronJobEntity stored, in CronSeedDefinition entry)
+    {
+        return !string.Equals(stored.Culture, entry.Culture, StringComparison.Ordinal)
+            || !string.Equals(stored.UICulture, entry.UICulture, StringComparison.Ordinal);
     }
 
     /// <summary>

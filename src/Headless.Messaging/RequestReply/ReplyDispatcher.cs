@@ -16,9 +16,12 @@ namespace Headless.Messaging.RequestReply;
 internal sealed class ReplyDispatcher(
     PendingRequests pending,
     IMessageSerializer serializer,
-    ILogger<ReplyDispatcher> logger
+    ILogger<ReplyDispatcher> logger,
+    MessagingMetrics? metrics = null
 )
 {
+    private readonly MessagingMetrics _metrics = metrics ?? MessagingMetrics.Default;
+
     public async ValueTask DispatchAsync(TransportMessage reply, CancellationToken cancellationToken)
     {
         reply.Headers.TryGetValue(Headers.InReplyTo, out var requestId);
@@ -44,7 +47,7 @@ internal sealed class ReplyDispatcher(
         if (!string.Equals(_Normalize(replyTenantId), request.TenantId, StringComparison.Ordinal))
         {
             logger.ReplyTenantMismatch(ReplyProtocol.SanitizeRequestId(requestId));
-            MessagingMetrics.RecordDroppedReply(MessagingMetrics.DropReasonTenantMismatch);
+            _metrics.RecordDroppedReply(MessagingMetrics.DropReasonTenantMismatch);
             return;
         }
 
@@ -122,8 +125,8 @@ internal sealed class ReplyDispatcher(
 
         // A responder that returns null sends a null_response fault instead, so an empty ok reply breaks the protocol;
         // it still surfaces as that fault rather than as a null response.
-        var response =
-            message.Value ?? throw new RequestFaultedException(request.RequestId, RequestFaultCodes.NullResponse);
+        var response = message.Value
+            ?? throw new RequestFaultedException(request.RequestId, RequestFaultCodes.NullResponse);
 
         return ReceivedReply.From(response, reply.Headers);
     }
@@ -145,7 +148,7 @@ internal sealed class ReplyDispatcher(
             logger.ReplyDropped(ReplyProtocol.SanitizeRequestId(requestId), reason);
         }
 
-        MessagingMetrics.RecordDroppedReply(reason);
+        _metrics.RecordDroppedReply(reason);
     }
 
     private static string? _Normalize(string? tenantId)

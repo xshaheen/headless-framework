@@ -54,8 +54,7 @@ public sealed partial class TusAzureStore
         var blobClient = _GetBlobClient(fileId);
         var blockBlobClient = _GetBlockBlobClient(fileId);
 
-        var azureFile =
-            await _LoadFileAsync(blobClient, fileId, cancellationToken).ConfigureAwait(false)
+        var azureFile = await _LoadFileAsync(blobClient, fileId, cancellationToken).ConfigureAwait(false)
             ?? throw new TusStoreException($"File {fileId} does not exist");
 
         await _DiscardUnverifiedChunkAsync(blockBlobClient, azureFile).ConfigureAwait(false);

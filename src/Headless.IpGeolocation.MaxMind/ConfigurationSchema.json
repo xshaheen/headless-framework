@@ -1,0 +1,88 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "IpGeolocation": {
+          "type": "object",
+          "properties": {
+            "MaxMind": {
+              "type": "object",
+              "description": "Configures the MaxMind IP geolocation provider.",
+              "properties": {
+                "AccountId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The MaxMind account ID. Set it with LicenseKey to keep the databases current."
+                },
+                "AsnEditionId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The autonomous system edition, GeoLite2-ASN by default. null or empty leaves the autonomous system fields empty.",
+                  "default": "GeoLite2-ASN"
+                },
+                "DatabaseDirectory": {
+                  "type": "string",
+                  "description": "The directory that holds the databases, one <EditionId>.mmdb file per edition. The updater creates it when missing. A relative path resolves against the host's content root when an IHostEnvironment is registered.",
+                  "default": ""
+                },
+                "DownloadEndpoint": {
+                  "type": "string",
+                  "description": "The MaxMind download server.",
+                  "default": "https://download.maxmind.com/"
+                },
+                "DownloadTimeout": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "The time limit for downloading one database.",
+                  "default": "00:10:00"
+                },
+                "LicenseKey": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "A MaxMind license key. Without one the provider only reads the files already in DatabaseDirectory."
+                },
+                "Locales": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "The locales to read names in, in order of preference. Left empty, it becomes [\"en\"]."
+                },
+                "LocationEditionId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The location edition: GeoLite2-City (the default), GeoLite2-Country, or a paid GeoIP2-* City or Country edition. null or empty leaves the location fields empty.",
+                  "default": "GeoLite2-City"
+                },
+                "RetryDelay": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "How long to wait before checking again after a failed check or download. Defaults to 30 minutes.",
+                  "default": "00:30:00"
+                },
+                "UpdateCheckInterval": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "How often to ask MaxMind whether a newer database exists. Defaults to 12 hours.",
+                  "default": "12:00:00"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

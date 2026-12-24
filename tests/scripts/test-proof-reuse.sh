@@ -155,7 +155,7 @@ lock() { # project directory, then the package ids its lock file resolves
   local dir=$1; shift
   python3 - "$dir/packages.lock.json" "$@" <<'PY'
 import json, sys
-json.dump({"version": 1, "dependencies": {"net10.0": {name: {"type": "Direct"} for name in sys.argv[2:]}}}, open(sys.argv[1], "w"))
+json.dump({"version": 1, "dependencies": {"net11.0": {name: {"type": "Direct"} for name in sys.argv[2:]}}}, open(sys.argv[1], "w"))
 PY
 }
 setup_shared() {
@@ -212,6 +212,19 @@ git checkout -q -- src/Headless.Base/packages.lock.json
 on_main 'bump the unused package again' replace Directory.Packages.props 'Pkg.Unused" Version="2.0.0"' 'Pkg.Unused" Version="3.0.0"'
 [ "$no_lock_key" != "$(key)" ] || fail "deleting a lock file kept the key"
 
+# The lock check restores every project, so once the branch changes a project file its key follows every lock file.
+lock_key() { key > /dev/null; python3 scripts/project-graph.py input-key --dir "$scratch/run" --lock-files --salt verify; }
+source_only_key=$(lock_key)
+on_main 'lock an unrelated project' lock src/Headless.Other Pkg.Unused
+[ "$(lock_key)" = "$source_only_key" ] || fail "an unrelated lock file changed the key of a branch that changes no project file"
+printf '<!-- branch -->\n' >> src/Headless.Feature/Headless.Feature.csproj
+git commit -q -am 'branch changes a project file'
+project_lock_key=$(lock_key)
+project_key=$(key)
+on_main 'relock the unrelated project' lock src/Headless.Other Pkg.Used
+[ "$(lock_key)" != "$project_lock_key" ] || fail "a lock file outside the closure kept the key of a gate that checks it"
+[ "$(key)" = "$project_key" ] || fail "a lock file outside the closure changed the key of a gate that does not check it"
+
 # Unit-test modules get their own keys: a change one module does not compile leaves its key, so verify-affected
 # reuses its earlier pass and reruns only the module the change reaches.
 add_unit_tests() {
@@ -234,5 +247,22 @@ on_main 'main touches the feature' sh -c 'echo "// main" > src/Headless.Feature/
 key > /dev/null
 [ "$(module_key "$base_tests")" = "$base_module" ] || fail "a change outside a unit module's closure changed its key"
 [ "$(module_key "$feature_tests")" != "$feature_module" ] || fail "a change inside a unit module's closure kept its key"
+
+# A module that scans the repository reads files outside its closure, so its key covers what it declares it scans:
+# without that, a pass from before a catalog changed would stand in for a run that fails.
+add_scan() {
+  add_unit_tests
+  sed 's|</Project>|<PropertyGroup><RepositoryScans>src/**/*.ar.res.json</RepositoryScans></PropertyGroup></Project>|' "$base_tests" > "$base_tests.new"
+  mv "$base_tests.new" "$base_tests"
+  sed -n 1p "$base_tests" | grep -q 'ar.res.json' || fail "the scan was not written"
+}
+on_main 'scan the catalogs' add_scan
+key > /dev/null
+scan_module=$(module_key "$base_tests")
+other_module=$(module_key "$feature_tests")
+on_main 'add a catalog elsewhere' sh -c 'echo "{}" > src/Headless.Other/Other.ar.res.json'
+key > /dev/null
+[ "$(module_key "$base_tests")" != "$scan_module" ] || fail "a file a module scans kept its key"
+[ "$(module_key "$feature_tests")" = "$other_module" ] || fail "a file another module scans changed this module's key"
 
 echo "test-proof-reuse: all cases passed"

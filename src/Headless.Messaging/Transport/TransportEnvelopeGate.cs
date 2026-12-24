@@ -137,6 +137,15 @@ public sealed class TransportEnvelopeGate
 
         if (raw is not null)
         {
+            // Startup refuses a raw route with a claim check, so this host never claims one. A claim-check header here
+            // would make the core read a blob the producer named in place of the body it sent.
+            if (headers.ContainsKey(Headers.ClaimCheck))
+            {
+                throw new InvalidDataException(
+                    $"The {arrival.Transport} delivery of raw message '{raw.Name}' carries a claim-check header, which a raw route does not accept."
+                );
+            }
+
             _Complete(headers, raw, arrival.Transport, state, facts);
         }
 
@@ -177,8 +186,7 @@ public sealed class TransportEnvelopeGate
         if (messageId is null)
         {
             facts ??= readFacts(state);
-            messageId =
-                _NonBlankValue(facts.Value.ProducerMessageId)
+            messageId = _NonBlankValue(facts.Value.ProducerMessageId)
                 ?? _NonBlankValue(facts.Value.PositionId)
                 ?? throw new InvalidDataException(
                     $"The {transport} delivery of raw message '{route.Name}' has no message id, and the broker gives it no stable identity."

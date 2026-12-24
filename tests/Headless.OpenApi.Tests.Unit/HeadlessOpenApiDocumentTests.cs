@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Text.Json.Nodes;
+using Headless.Api;
 using Headless.Idempotency;
 using Headless.OpenApi;
 using Headless.Testing.Tests;
@@ -14,17 +15,7 @@ namespace Tests;
 
 public sealed class HeadlessOpenApiDocumentTests : TestBase
 {
-    private static Task<JsonNode> _GetDocumentAsync() =>
-        OpenApiTestHost.GetDocumentAsync(
-            builder =>
-            {
-                SampleApi.AddServices(builder);
-                builder.Services.AddHeadlessOpenApi();
-            },
-            SampleApi.Map,
-            "v1",
-            AbortToken
-        );
+    private static Task<JsonNode> _GetDocumentAsync() => SampleApi.Documents.ReadAsync("v1", AbortToken);
 
     [Fact]
     public async Task should_emit_openapi_32_with_the_product_title_and_response_conventions()
@@ -34,6 +25,20 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
         ((string?)document["openapi"]).Should().StartWith("3.2.");
         ((string?)document["info"]?["title"]).Should().Be("Headless OpenApi Tests Unit API");
         ((string?)document["info"]?["description"]).Should().Contain("## Success Response");
+    }
+
+    [Fact]
+    public async Task should_title_the_document_after_the_hosted_product_under_a_test_runner()
+    {
+        var documents = await OpenApiTestHost.GetDocumentsAsync(
+            builder => builder.Services.AddHeadlessOpenApi(),
+            app => app.MapGet("/", () => "ok"),
+            ["v1"],
+            AbortToken,
+            applicationName: typeof(SetupHeadlessOpenApi).Assembly.GetName().Name
+        );
+
+        ((string?)documents["v1"]["info"]?["title"]).Should().Be("Headless Framework API");
     }
 
     [Fact]
@@ -155,10 +160,82 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
         ((string?)document.Operation("/orders/{id}", "get")["operationId"]).Should().Be("GetOrder");
         ((string?)document.Operation("/unnamed/items/{id}", "get")["operationId"]).Should().Be("GetUnnamedItemsById");
         // A parameter sharing a segment with literal text contributes nothing, so no brace reaches the id.
-        ((string?)document.Operation("/v{version}/things", "get")["operationId"])
-            .Should()
-            .Be("GetVThings");
+        ((string?)document.Operation("/v{version}/things", "get")["operationId"]).Should().Be("GetVThings");
     }
+
+    [Fact]
+    public async Task should_take_an_explicit_operation_id_over_the_endpoint_and_route_name()
+    {
+        var document = await _GetDocumentAsync();
+
+        ((string?)document.Operation("/explicit/named", "get")["operationId"]).Should().Be("Explicit_Named");
+        ((string?)document.Operation("/explicit/attributed", "get")["operationId"]).Should().Be("Explicit_Attributed");
+        ((string?)document.Operation("/api/products/search", "get")["operationId"]).Should().Be("Products_Search");
+    }
+
+    [Fact]
+    public async Task should_take_the_innermost_explicit_operation_id()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder => builder.Services.AddHeadlessOpenApi(),
+            app =>
+            {
+                var orders = app.MapGroup("/orders").WithOperationId("Orders_Group");
+                orders.MapGet("/own", () => TypedResults.Ok("own")).WithOperationId("Orders_Own");
+                orders.MapGet("/attributed", _GetAttributedOrder);
+                orders.MapGet("/inherited", () => TypedResults.Ok("inherited"));
+            },
+            "v1",
+            AbortToken
+        );
+
+        ((string?)document.Operation("/orders/own", "get")["operationId"]).Should().Be("Orders_Own");
+        ((string?)document.Operation("/orders/attributed", "get")["operationId"]).Should().Be("Orders_Attributed");
+        ((string?)document.Operation("/orders/inherited", "get")["operationId"]).Should().Be("Orders_Group");
+    }
+
+    [Fact]
+    public async Task should_keep_an_explicit_operation_id_and_number_the_derived_id_it_collides_with()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder => builder.Services.AddHeadlessOpenApi(),
+            app =>
+            {
+                // Mapped first, so path order alone would let the derived id keep the name.
+                app.MapGet("/orders", () => TypedResults.Ok("derived"));
+                app.MapGet("/legacy/orders", () => TypedResults.Ok("explicit")).WithOperationId("GetOrders");
+            },
+            "v1",
+            AbortToken
+        );
+
+        ((string?)document.Operation("/legacy/orders", "get")["operationId"]).Should().Be("GetOrders");
+        ((string?)document.Operation("/orders", "get")["operationId"]).Should().Be("GetOrders2");
+    }
+
+    [Fact]
+    public async Task should_fail_the_document_when_two_operations_in_it_share_an_explicit_operation_id()
+    {
+        var act = () =>
+            OpenApiTestHost.GetDocumentAsync(
+                builder => builder.Services.AddHeadlessOpenApi(),
+                app =>
+                {
+                    var orders = app.MapGroup("/orders").WithOperationId("Orders_Group");
+                    orders.MapGet("/first", () => TypedResults.Ok("first"));
+                    orders.MapGet("/second", () => TypedResults.Ok("second"));
+                },
+                "v1",
+                AbortToken
+            );
+
+        var thrown = await act.Should().ThrowAsync<InvalidOperationException>();
+        thrown.Which.Message.Should().Contain("'v1'").And.Contain("'Orders_Group'");
+        thrown.Which.Message.Should().Contain("GET /orders/first").And.Contain("GET /orders/second");
+    }
+
+    [OperationId("Orders_Attributed")]
+    private static Ok<string> _GetAttributedOrder() => TypedResults.Ok("attributed");
 
     [Theory]
     [InlineData(false)]
@@ -180,9 +257,8 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
                     _MapThingById(app);
                 }
 
-                app.MapGet(
-                        "/orders/{orderId:guid}/items/{itemId?}",
-                        (Guid orderId, string? itemId) => TypedResults.Ok()
+                app.MapGet("/orders/{orderId:guid}/items/{itemId?}", (Guid orderId, string? itemId) =>
+                        TypedResults.Ok()
                     )
                     .AllowAnonymous();
                 app.MapGet("/files/{**path}", (string path) => TypedResults.Ok(path)).AllowAnonymous();
@@ -266,7 +342,12 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
         _ProblemSchemaRef(responses["422"]!).Should().Be("#/components/schemas/UnprocessableEntityProblemDetails");
         ((int?)responses["422"]!["content"]!["application/problem+json"]!["example"]!["status"]).Should().Be(422);
         _ProblemSchemaRef(responses["429"]!).Should().Be("#/components/schemas/TooManyRequestsProblemDetails");
-        document.Schema("TooManyRequestsProblemDetails").Required().Should().Contain("retryAfter");
+        var tooMany = document.Schema("TooManyRequestsProblemDetails");
+        tooMany.Required().Should().Contain("retryAfter").And.NotContain(["limit", "windowSeconds", "error"]);
+        tooMany["properties"]!["limit"]!["type"]!.ToJsonString().Should().Be("""["null","integer"]""");
+        ((string?)tooMany["properties"]!["limit"]!["format"]).Should().Be("int32");
+        tooMany["properties"]!["windowSeconds"]!["type"]!.ToJsonString().Should().Be("""["null","integer"]""");
+        ((string?)tooMany["properties"]!["windowSeconds"]!["format"]).Should().Be("int32");
 
         var authorized = document.Operation("/orders/{id}", "get")["responses"]!;
         _ProblemSchemaRef(authorized["401"]!).Should().Be("#/components/schemas/UnauthorizedProblemDetails");
@@ -368,7 +449,7 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
             }
         }
 
-        problems.Should().HaveCount(15);
+        problems.Should().HaveCount(16);
 
         foreach (var (name, schema) in problems)
         {
@@ -396,9 +477,7 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
         var tenantRequired = required["examples"]!["tenantRequired"]!["value"]!;
         ((int?)permissionDenied["status"]).Should().Be(403);
         // The tenant example differs from the permission-denied one only in its detail and descriptor.
-        ((string?)tenantRequired["instance"])
-            .Should()
-            .Be((string?)permissionDenied["instance"]);
+        ((string?)tenantRequired["instance"]).Should().Be((string?)permissionDenied["instance"]);
         ((string?)tenantRequired["timestamp"]).Should().Be((string?)permissionDenied["timestamp"]);
         ((string?)tenantRequired["detail"]).Should().NotBe((string?)permissionDenied["detail"]);
 
@@ -457,13 +536,11 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
     }
 
     [Fact]
-    public async Task should_mark_obsolete_endpoints_and_deprecated_api_versions_deprecated()
+    public async Task should_mark_only_obsolete_endpoints_deprecated()
     {
         var document = await _GetDocumentAsync();
 
         ((bool?)document.Operation("/legacy", "get")["deprecated"]).Should().BeTrue();
-        ((bool?)document.Operation("/versioned/old", "get")["deprecated"]).Should().BeTrue();
-        document.Operation("/versioned/current", "get")["deprecated"].Should().BeNull();
         document.Operation("/orders", "get")["deprecated"].Should().BeNull();
     }
 
@@ -502,9 +579,7 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
         ((int?)properties["password"]!["minLength"]).Should().Be(8);
         properties["password"]!["maxLength"].Should().BeNull();
         // A minimum-length rule overrides the minLength: 1 that NotEmpty wrote before it.
-        ((int?)properties["code"]!["minLength"])
-            .Should()
-            .Be(4);
+        ((int?)properties["code"]!["minLength"]).Should().Be(4);
     }
 
     [Fact]
@@ -516,16 +591,15 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
         ((string?)operation.Parameter("term")["description"]).Should().Be("Text to search for.");
         ((bool?)operation.Parameter("term")["required"]).Should().NotBe(true);
         // [BindRequired] reaches the document through the native generator, which reads the same API Explorer flag.
-        ((bool?)operation.Parameter("page")["required"])
-            .Should()
-            .BeTrue();
+        ((bool?)operation.Parameter("page")["required"]).Should().BeTrue();
     }
 
     [Fact]
     public async Task should_skip_numbered_operation_ids_that_are_already_taken()
     {
-        var first = await _GetDocumentAsync();
-        var second = await _GetDocumentAsync();
+        // Two builds, because the numbers have to come out the same in each.
+        var first = (await SampleApi.Documents.BuildAsync(AbortToken))["v1"];
+        var second = (await SampleApi.Documents.BuildAsync(AbortToken))["v1"];
 
         foreach (var document in new[] { first, second })
         {
@@ -658,16 +732,21 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
     }
 
     [Fact]
-    public async Task should_document_the_if_match_conflict_and_the_entity_tag_header()
+    public async Task should_document_the_if_match_precondition_failure_and_the_entity_tag_header()
     {
         var document = await _GetDocumentAsync();
 
         var update = document.Operation("/orders/{id}", "put");
-        _ResponseCodes(update).Should().BeEquivalentTo(["204", "400", "401", "404", "409", "422", "428"]);
-        _ProblemSchemaRef(update["responses"]!["409"]!).Should().Be("#/components/schemas/ConflictProblemDetails");
+        _ResponseCodes(update).Should().BeEquivalentTo(["204", "400", "401", "404", "409", "412", "422", "428"]);
+        _ProblemSchemaRef(update["responses"]!["412"]!)
+            .Should()
+            .Be("#/components/schemas/PreconditionFailedProblemDetails");
+        ((string?)update["responses"]!["412"]!["description"])
+            .Should()
+            .Be("The If-Match entity tag no longer matches the resource (g:precondition_failed).");
         ((string?)update["responses"]!["409"]!["description"])
             .Should()
-            .Be("The If-Match entity tag no longer matches the resource (g:concurrency_failure).");
+            .Be("Conflict - The request conflicts with the current state of the resource.");
         update["responses"]!["204"]!["headers"].Should().BeNull();
 
         document.Operation("/orders/{id}", "get")["responses"]!["200"]!["headers"]!
@@ -677,6 +756,56 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
                 """{"ETag":{"description":"The strong entity tag of the returned representation. Send it back in If-Match to update it.","schema":{"type":"string"}}}"""
             );
         document.Operation("/orders", "get")["responses"]!["200"]!["headers"].Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("/envelopes/tagged")]
+    [InlineData("/envelopes/tagged-value")]
+    [InlineData("/envelopes/tagged-operations")]
+    public async Task should_document_the_entity_tag_header_of_the_value_an_envelope_wraps(string path)
+    {
+        var document = await _GetDocumentAsync();
+
+        document.Operation(path, "get")["responses"]!["200"]!["headers"]!.AsObject().Should().ContainKey("ETag");
+    }
+
+    [Fact]
+    public async Task should_not_document_an_entity_tag_for_an_envelope_of_an_untagged_value()
+    {
+        var document = await _GetDocumentAsync();
+
+        document.Operation("/envelopes/untagged", "get")["responses"]!["200"]!["headers"].Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_document_if_none_match_beside_an_optional_if_match_on_a_create_only_write()
+    {
+        var document = await _GetDocumentAsync();
+        var operation = document.Operation("/orders/{id}/create-only", "put");
+
+        var ifMatch = operation.Parameter("If-Match");
+        ((string?)ifMatch["in"]).Should().Be("header");
+        ((bool?)ifMatch["required"] ?? false).Should().BeFalse();
+        var ifNoneMatch = operation.Parameter("If-None-Match");
+        ((string?)ifNoneMatch["in"]).Should().Be("header");
+        ((bool?)ifNoneMatch["required"] ?? false).Should().BeFalse();
+        ((string?)ifNoneMatch["description"]).Should().Contain("*");
+        ((string?)operation["responses"]!["428"]!["description"])
+            .Should()
+            .Be("Neither If-Match nor If-None-Match: * was supplied.");
+        _ProblemSchemaRef(operation["responses"]!["412"]!)
+            .Should()
+            .Be("#/components/schemas/PreconditionFailedProblemDetails");
+        ((string?)operation["responses"]!["412"]!["description"])
+            .Should()
+            .Be(
+                "The If-Match entity tag no longer matches the resource, or If-None-Match: * was sent and the resource already exists (g:precondition_failed)."
+            );
+        document.Operation("/orders/{id}", "put")["parameters"]!
+            .AsArray()
+            .Select(parameter => (string?)parameter!["name"])
+            .Should()
+            .NotContain("If-None-Match");
     }
 
     [Fact]

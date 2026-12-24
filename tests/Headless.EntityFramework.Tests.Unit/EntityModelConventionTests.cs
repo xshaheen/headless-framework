@@ -113,6 +113,43 @@ public sealed class EntityModelConventionTests : TestBase
     }
 
     [Fact]
+    public async Task should_fail_the_model_build_naming_the_entity_when_the_app_declares_its_own_not_deleted_filter()
+    {
+        // given
+        await using var connection = await _OpenAsync();
+
+        // when: the context builds its model when it is constructed
+        var build = async () =>
+        {
+            await using var db = new OwnNotDeletedFilterDbContext(_Options<OwnNotDeletedFilterDbContext>(connection));
+            _ = db.Model;
+        };
+
+        // then
+        await build
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage($"*{nameof(LateNote)}*{HeadlessQueryFilters.NotDeletedFilter}*");
+    }
+
+    [Fact]
+    public async Task should_keep_the_framework_filter_when_the_convention_runs_twice_on_one_model()
+    {
+        // given
+        await using var connection = await _OpenAsync();
+        await using var db = new TwiceConventionDbContext(_Options<TwiceConventionDbContext>(connection));
+
+        // when
+        var filter = db
+            .Model.FindEntityType(typeof(LateNote))!
+            .FindDeclaredQueryFilter(HeadlessQueryFilters.NotDeletedFilter);
+
+        // then
+        filter.Should().NotBeNull();
+        filter!.Expression!.Body.ToString().Should().Contain(nameof(LateNote.IsDeleted));
+    }
+
+    [Fact]
     public async Task should_map_actor_references_when_the_actor_exposes_an_inverse_collection()
     {
         // given: two references to the same actor type and one inverse collection on it, which relationship
@@ -250,6 +287,33 @@ public sealed class EntityModelConventionTests : TestBase
             base.OnModelCreating(modelBuilder);
             modelBuilder.Entity<LateNote>().Property(x => x.CreatedAt).HasColumnName("created_at");
             modelBuilder.Entity<LateAccount>().Property(x => x.Id).ValueGeneratedOnAdd();
+        }
+    }
+
+    private sealed class OwnNotDeletedFilterDbContext(DbContextOptions options) : HeadlessDbContext(options)
+    {
+        public override string DefaultSchema => "";
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder
+                .Entity<LateNote>()
+                .HasQueryFilter(HeadlessQueryFilters.NotDeletedFilter, x => x.HappenedAt > DateTime.MinValue);
+            base.OnModelCreating(modelBuilder);
+        }
+    }
+
+    // Registering the Headless conventions twice runs the entity convention twice on the same model.
+    private sealed class TwiceConventionDbContext(DbContextOptions options) : HeadlessDbContext(options)
+    {
+        public override string DefaultSchema => "";
+
+        public DbSet<LateNote> Notes => Set<LateNote>();
+
+        protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+        {
+            base.ConfigureConventions(configurationBuilder);
+            base.ConfigureConventions(configurationBuilder);
         }
     }
 }

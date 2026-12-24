@@ -4,6 +4,7 @@ using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Jobs.Instrumentation;
 using Headless.Jobs.JobsThreadPool;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -19,6 +20,7 @@ namespace Tests;
 /// </summary>
 public sealed class JobsDurableRetryTests : TestBase
 {
+    private static readonly DateTimeOffset _Now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private const string _Function = "durable.retry";
     private const string _OtherFunction = "durable.retry.other";
     private static readonly TimeSpan _RunBound = TimeSpan.FromSeconds(20);
@@ -98,9 +100,7 @@ public sealed class JobsDurableRetryTests : TestBase
         }
 
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-#pragma warning disable AsyncFixer04 // False positive: the run is awaited below, before the token source is disposed.
         var execution = fixture.Handler.ExecuteTaskAsync(context, isDue: false, cancellationToken: stop.Token);
-#pragma warning restore AsyncFixer04
 
         // when: the failure was observed, which happens only once the in-process wait was planned
         await fixture.Observed.Task.WaitAsync(_RunBound, AbortToken);
@@ -129,7 +129,6 @@ public sealed class JobsDurableRetryTests : TestBase
         {
             var scheduler = host.Services.GetRequiredService<IJobScheduler>();
             var store = _Store(host);
-            var beforeEnqueue = DateTime.UtcNow;
             var id = await scheduler.EnqueueAsync<RetryJob>(
                 o => o.WithRetries(2).WithRetryIntervals(5).WithNodeDeathPolicy(policy),
                 AbortToken
@@ -141,7 +140,8 @@ public sealed class JobsDurableRetryTests : TestBase
             // then the row waits in the store, by none of the node-death policies, with its attempt's lease released
             waiting.Status.Should().Be(JobStatus.Idle);
             waiting.Lease.State.Should().NotBe(RowLeaseState.Active);
-            waiting.ExecutionTime.Should().BeOnOrAfter(beforeEnqueue.AddSeconds(5));
+            // The store stamps both from one read of its clock, so the delay is exact.
+            waiting.ExecutionTime.Should().Be(waiting.UpdatedAt.UtcDateTime.AddSeconds(5));
 
             // and the only worker runs other work meanwhile
             await scheduler.EnqueueAsync<OtherJob>(o => o.WithRetries(0), AbortToken);
@@ -204,14 +204,11 @@ public sealed class JobsDurableRetryTests : TestBase
         var probe = new RetryProbe(failures: int.MaxValue);
         var exhausted = 0;
         var exhaustedOnce = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var host = _BuildHost(
-            probe,
-            onExhausted: () =>
-            {
-                Interlocked.Increment(ref exhausted);
-                exhaustedOnce.TrySetResult();
-            }
-        );
+        using var host = _BuildHost(probe, onExhausted: () =>
+        {
+            Interlocked.Increment(ref exhausted);
+            exhaustedOnce.TrySetResult();
+        });
         await host.StartAsync(AbortToken);
         try
         {
@@ -307,6 +304,7 @@ public sealed class JobsDurableRetryTests : TestBase
     )
     {
         return new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 services.AddSingleton(probe);
@@ -358,21 +356,15 @@ public sealed class JobsDurableRetryTests : TestBase
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
         Guid id,
         Func<TimeJobEntity, bool> condition
-    )
-    {
-        using var budget = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        budget.CancelAfter(_RunBound);
-
-        while (true)
-        {
-            if (await store.GetTimeJobByIdAsync(id, budget.Token) is { } row && condition(row))
-            {
-                return row;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(20), budget.Token);
-        }
-    }
+    ) =>
+        (
+            await Eventually.UntilAsync(
+                cancellationToken => store.GetTimeJobByIdAsync(id, cancellationToken),
+                row => row is not null && condition(row),
+                _RunBound,
+                TimeSpan.FromMilliseconds(20)
+            )
+        )!;
 
     private sealed class HandlerFixture : IAsyncDisposable
     {
@@ -415,7 +407,7 @@ public sealed class JobsDurableRetryTests : TestBase
             var manager = Substitute.For<IInternalJobManager>();
             manager
                 .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-                .Returns(Task.FromResult(1));
+                .Returns(Task.FromResult(JobLeaseRenewalResult.Active));
             manager
                 .IsTimeJobCancellationRequestedAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
                 .Returns(Task.FromResult<bool?>(false));
@@ -428,7 +420,7 @@ public sealed class JobsDurableRetryTests : TestBase
                     Arg.Any<TimeSpan?>(),
                     Arg.Any<CancellationToken>()
                 )
-                .Returns(Task.FromResult(1));
+                .Returns(Task.FromResult<JobStatus?>(JobStatus.Idle));
             manager
                 .RescheduleRetryAsync(
                     Arg.Any<JobExecutionState>(),
@@ -438,8 +430,8 @@ public sealed class JobsDurableRetryTests : TestBase
                 )
                 .Returns(
                     rescheduled is { } count
-                        ? Task.FromResult(count)
-                        : Task.FromException<int>(new TimeoutException("store unreachable"))
+                        ? Task.FromResult<JobStatus?>(count > 0 ? JobStatus.Idle : null)
+                        : Task.FromException<JobStatus?>(new TimeoutException("store unreachable"))
                 );
 
             var observed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -473,7 +465,7 @@ public sealed class JobsDurableRetryTests : TestBase
                 });
 
             // A frozen clock: a retry that waits in process never reaches its next attempt during a test.
-            var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+            var clock = new FakeTimeProvider(_Now);
             var scheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
             var registry = JobFunctionRegistryBuilder.Build([], [], []);
             var handler = new JobsExecutionTaskHandler(
@@ -500,7 +492,7 @@ public sealed class JobsDurableRetryTests : TestBase
                 JobId = Guid.NewGuid(),
                 FunctionName = _Function,
                 Type = type,
-                ExecutionTime = DateTime.UtcNow,
+                ExecutionTime = _Now.UtcDateTime,
                 RetryIntervals = retryIntervals,
                 Retries = 3,
                 RetryCount = 0,

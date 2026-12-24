@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.Globalization;
 using Headless.Messaging;
 using Headless.Messaging.Transport;
@@ -74,6 +73,7 @@ public sealed class TransportConsumerConformanceSession(
     private Task? _listeningTask;
     private int _stopped;
     private int _disposed;
+    private int _listeningEndObserved;
 
     public string Destination { get; } = destination;
 
@@ -127,10 +127,8 @@ public sealed class TransportConsumerConformanceSession(
         await Consumer.WaitUntilReadyAsync(readinessCts.Token).ConfigureAwait(false);
     }
 
-    public Task<OperateResult> PublishAsync(TransportMessage message, CancellationToken cancellationToken = default)
-    {
-        return producer.SendAsync(message, cancellationToken);
-    }
+    public Task<OperateResult> PublishAsync(TransportMessage message, CancellationToken cancellationToken = default) =>
+        producer.SendAsync(message, cancellationToken);
 
     /// <summary>
     /// Publishes until the producer succeeds. The first publishes after a connection loss can fail while the client
@@ -200,14 +198,41 @@ public sealed class TransportConsumerConformanceSession(
         throw new TimeoutException($"The producer did not recover within {window}.", lastFailure);
     }
 
+    /// <summary>
+    /// Waits up to <paramref name="timeout"/> for <see cref="IConsumerClient.ListeningAsync"/> to end while nothing
+    /// stopped it, and reports whether it did. A listener may end by returning or by throwing its fault; a fault seen
+    /// here is the one the test asked for, so the session does not raise it again when it stops.
+    /// </summary>
+    public async Task<bool> WaitForListeningToEndAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        var listening = _listeningTask
+            ?? throw new InvalidOperationException("The conformance session has not started.");
+
+        try
+        {
+            await listening.WaitAsync(timeout, TimeProvider, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException) when (!listening.IsCompleted)
+        {
+            return false;
+        }
+#pragma warning disable CA1031 // The listener's own fault is the outcome under test, whatever its type.
+        catch (Exception) when (listening.IsCompleted)
+#pragma warning restore CA1031
+        {
+            // Ended with its fault.
+        }
+
+        Volatile.Write(ref _listeningEndObserved, 1);
+        return true;
+    }
+
     public ValueTask<TransportConsumerConformanceSession> CreateReplacementAsync(
         CancellationToken cancellationToken = default
-    )
-    {
-        return createReplacementSession is not null
+    ) =>
+        createReplacementSession is not null
             ? createReplacementSession(cancellationToken)
             : throw new InvalidOperationException("The conformance session does not provide a replacement consumer.");
-    }
 
     public async Task<TransportConformanceDelivery> ReceiveAsync(
         TimeSpan timeout,
@@ -215,21 +240,14 @@ public sealed class TransportConsumerConformanceSession(
     )
     {
         var delivery = await _inbox.TakeAsync(timeout, cancellationToken).ConfigureAwait(false);
-        if (delivery is not null)
-        {
-            return delivery;
-        }
-
-        var diagnostics = string.Join(Environment.NewLine, _logs.Select(log => $"{log.LogType}: {log.Reason}"));
-        throw new TimeoutException(
-            $"No broker delivery arrived within {timeout}. Consumer diagnostics:{Environment.NewLine}{diagnostics}"
-        );
+        return delivery
+            ?? throw new TimeoutException(
+                $"No broker delivery arrived within {timeout}. Consumer diagnostics:{Environment.NewLine}{_FormatDiagnostics()}"
+            );
     }
 
-    public async Task<bool> RemainsEmptyAsync(TimeSpan window, CancellationToken cancellationToken = default)
-    {
-        return await _inbox.TakeAsync(window, cancellationToken).ConfigureAwait(false) is null;
-    }
+    public async Task<bool> RemainsEmptyAsync(TimeSpan window, CancellationToken cancellationToken = default) =>
+        await _inbox.TakeAsync(window, cancellationToken).ConfigureAwait(false) is null;
 
     public async Task StopAsync(TimeSpan timeout)
     {
@@ -262,18 +280,26 @@ public sealed class TransportConsumerConformanceSession(
             {
                 // Expected when this session stops its listener.
             }
+#pragma warning disable CA1031 // A fault the test already took through WaitForListeningToEndAsync is not a stop failure.
+            catch (Exception) when (_listeningTask.IsCompleted && Volatile.Read(ref _listeningEndObserved) != 0)
+#pragma warning restore CA1031
+            {
+                // Already observed.
+            }
             catch (TimeoutException ex)
             {
-                var diagnostics = string.Join(Environment.NewLine, _logs.Select(log => $"{log.LogType}: {log.Reason}"));
                 throw new TimeoutException(
                     $"Consumer listener did not stop within {timeout}. "
                         + $"Cancellation requested: {_listeningCts?.IsCancellationRequested}; task status: {_listeningTask.Status}. "
-                        + $"Diagnostics:{Environment.NewLine}{diagnostics}",
+                        + $"Diagnostics:{Environment.NewLine}{_FormatDiagnostics()}",
                     ex
                 );
             }
         }
     }
+
+    private string _FormatDiagnostics() =>
+        string.Join(Environment.NewLine, _logs.Select(log => $"{log.LogType}: {log.Reason}"));
 
     public async ValueTask DisposeAsync()
     {
@@ -517,6 +543,7 @@ public abstract class TransportConsumerConformanceSessionTestsBase : TestBase
         }
 
         var evidence = support.IssueUrl is null ? support.Rationale : $"{support.Rationale} {support.IssueUrl}";
+        // skip: the conformance manifest marks the scenario unsupported, with a rationale or issue
         Assert.Skip($"{ProviderName} {scenario}: {support.Status}. {evidence}");
     }
 }
@@ -581,6 +608,14 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
     protected virtual int MaximumBodySize =>
         throw new NotSupportedException($"{GetType().Name} does not declare a maximum body size.");
 
+    /// <summary>
+    /// The destination time-to-live the expiry scenario asks for. The destination expires the scenario's fresh message
+    /// after it as well, so a leaf whose consumer can take longer than one second to get its first message overrides it
+    /// with a time-to-live that covers that.
+    /// </summary>
+    protected virtual TimeSpan MessageTimeToLive => TimeSpan.FromSeconds(1);
+
+    [Fact]
     public virtual async Task should_match_production_runtime_capabilities()
     {
         var services = new ServiceCollection();
@@ -602,6 +637,7 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
             .BeEmpty("the broker-backed manifest must describe the shipped provider descriptor exactly");
     }
 
+    [Fact]
     public virtual async Task should_round_trip_queue_message_body_and_headers()
     {
         RequireSupport(TransportConformanceScenario.QueueRoundTrip);
@@ -610,16 +646,10 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
         await using var session = await CreateSessionAsync(AbortToken);
         await session.StartAsync(cancellationToken: AbortToken);
 
-        var expectedId = Guid.NewGuid().ToString("N");
         var expectedBody = "broker-observed-body"u8.ToArray();
-        var message = _CreateMessage(session.Destination, expectedId, expectedBody);
-
-        var result = await session.PublishAsync(message, AbortToken);
-        result.Succeeded.Should().BeTrue();
-
-        var delivery = await session.ReceiveAsync(TimeSpan.FromSeconds(10), AbortToken);
+        var (message, delivery) = await _PublishAndReceiveAsync(session, expectedBody);
         delivery.Message.Body.ToArray().Should().Equal(expectedBody);
-        delivery.Message.Id.Should().Be(expectedId);
+        delivery.Message.Id.Should().Be(message.Id);
         delivery.Message.Name.Should().Be(session.Destination);
         delivery.Message.Headers[MessagingHeaders.Intent].Should().Be(nameof(MessageLane.Queue));
         delivery.Message.Headers["x-headless-conformance"].Should().Be("round-trip");
@@ -628,6 +658,7 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
         await session.Consumer.CommitAsync(delivery.SettlementValue, AbortToken);
     }
 
+    [Fact]
     public virtual async Task should_dispatch_empty_message_body()
     {
         RequireSupport(TransportConformanceScenario.EmptyBodyDispatch);
@@ -635,16 +666,13 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
         await using var session = await CreateSessionAsync(AbortToken);
         await session.StartAsync(cancellationToken: AbortToken);
 
-        var message = _CreateMessage(session.Destination, Guid.NewGuid().ToString("N"), ReadOnlyMemory<byte>.Empty);
-        var result = await session.PublishAsync(message, AbortToken);
-        result.Succeeded.Should().BeTrue();
-
-        var delivery = await session.ReceiveAsync(TimeSpan.FromSeconds(10), AbortToken);
+        var (_, delivery) = await _PublishAndReceiveAsync(session, ReadOnlyMemory<byte>.Empty);
         delivery.Message.Body.Length.Should().Be(0);
         await session.Consumer.CommitAsync(delivery.SettlementValue, AbortToken);
     }
 
     [Guarantee("MSG-SETTLE-03")]
+    [Fact]
     public virtual async Task should_commit_real_delivery_and_prevent_redelivery()
     {
         RequireSupport(TransportConformanceScenario.CommitSettlement);
@@ -652,40 +680,27 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
         await using var session = await CreateSessionAsync(AbortToken);
         await session.StartAsync(cancellationToken: AbortToken);
 
-        var message = _CreateMessage(
-            session.Destination,
-            Guid.NewGuid().ToString("N"),
-            "commit-conformance"u8.ToArray()
-        );
-        var result = await session.PublishAsync(message, AbortToken);
-        result.Succeeded.Should().BeTrue();
-
-        var delivery = await session.ReceiveAsync(TimeSpan.FromSeconds(10), AbortToken);
+        var (_, delivery) = await _PublishAndReceiveAsync(session, "commit-conformance"u8.ToArray());
         delivery.SettlementValue.Should().NotBeNull();
         await session.Consumer.CommitAsync(delivery.SettlementValue, AbortToken);
-
         await session.StopAsync(TimeSpan.FromSeconds(2));
 
         await using var replacement = await session.CreateReplacementAsync(AbortToken);
         await replacement.StartAsync(cancellationToken: AbortToken);
+        (await replacement.RemainsEmptyAsync(replacement.NoRedeliveryWindow, AbortToken))
+            .Should()
+            .BeTrue("a replacement consumer must not receive a committed broker delivery");
 
-        var remainedSettled = await replacement.RemainsEmptyAsync(replacement.NoRedeliveryWindow, AbortToken);
-        remainedSettled.Should().BeTrue("a replacement consumer must not receive a committed broker delivery");
-
-        var replacementProbe = _CreateMessage(
-            replacement.Destination,
-            Guid.NewGuid().ToString("N"),
+        var (replacementProbe, probeDelivery) = await _PublishAndReceiveAsync(
+            replacement,
             "replacement-consumer-live"u8.ToArray()
         );
-        var probeResult = await replacement.PublishAsync(replacementProbe, AbortToken);
-        probeResult.Succeeded.Should().BeTrue();
-
-        var probeDelivery = await replacement.ReceiveAsync(TimeSpan.FromSeconds(10), AbortToken);
         probeDelivery.Message.Id.Should().Be(replacementProbe.Id);
         await replacement.Consumer.CommitAsync(probeDelivery.SettlementValue, AbortToken);
     }
 
     [Guarantee("MSG-SETTLE-03")]
+    [Fact]
     public virtual async Task should_reject_real_delivery_and_observe_redelivery()
     {
         RequireSupport(TransportConformanceScenario.RejectRedelivery);
@@ -693,17 +708,12 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
         await using var session = await CreateSessionAsync(AbortToken);
         await session.StartAsync(cancellationToken: AbortToken);
 
-        var expectedId = Guid.NewGuid().ToString("N");
-        var message = _CreateMessage(session.Destination, expectedId, "reject-conformance"u8.ToArray());
-        var result = await session.PublishAsync(message, AbortToken);
-        result.Succeeded.Should().BeTrue();
-
-        var first = await session.ReceiveAsync(TimeSpan.FromSeconds(10), AbortToken);
+        var (message, first) = await _PublishAndReceiveAsync(session, "reject-conformance"u8.ToArray());
         first.SettlementValue.Should().NotBeNull();
         await session.Consumer.RejectAsync(first.SettlementValue, AbortToken);
 
         var redelivery = await session.ReceiveAsync(TimeSpan.FromSeconds(10), AbortToken);
-        redelivery.Message.Id.Should().Be(expectedId);
+        redelivery.Message.Id.Should().Be(message.Id);
         redelivery.SettlementValue.Should().NotBeNull();
         ReferenceEquals(first.SettlementValue, redelivery.SettlementValue).Should().BeFalse();
         await session.Consumer.CommitAsync(redelivery.SettlementValue, AbortToken);
@@ -714,6 +724,7 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
     /// delivery tag or offset can otherwise acknowledge a different in-flight delivery when the stale value is replayed.
     /// </summary>
     [Guarantee("MSG-SETTLE-04")]
+    [Fact]
     public virtual async Task should_not_settle_another_delivery_when_a_settled_value_is_used_again()
     {
         RequireSupport(TransportConformanceScenario.StaleSettlement);
@@ -721,14 +732,10 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
         await using var session = await CreateSessionAsync(AbortToken);
         await session.StartAsync(cancellationToken: AbortToken);
 
-        var first = _CreateMessage(session.Destination, Guid.NewGuid().ToString("N"), "stale-first"u8.ToArray());
-        (await session.PublishAsync(first, AbortToken)).Succeeded.Should().BeTrue();
-        var firstDelivery = await session.ReceiveAsync(TimeSpan.FromSeconds(10), AbortToken);
+        var (_, firstDelivery) = await _PublishAndReceiveAsync(session, "stale-first"u8.ToArray());
         await session.Consumer.CommitAsync(firstDelivery.SettlementValue, AbortToken);
 
-        var second = _CreateMessage(session.Destination, Guid.NewGuid().ToString("N"), "stale-second"u8.ToArray());
-        (await session.PublishAsync(second, AbortToken)).Succeeded.Should().BeTrue();
-        var secondDelivery = await session.ReceiveAsync(TimeSpan.FromSeconds(10), AbortToken);
+        var (second, secondDelivery) = await _PublishAndReceiveAsync(session, "stale-second"u8.ToArray());
         secondDelivery.Message.Id.Should().Be(second.Id);
 
         try
@@ -758,6 +765,7 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
     /// listener must keep consuming; a lost delivery or a dead receive loop shows only as silence.
     /// </summary>
     [Guarantee("MSG-SETTLE-05")]
+    [Fact]
     public virtual async Task should_keep_the_delivery_and_the_listener_when_the_callback_throws()
     {
         RequireSupport(TransportConformanceScenario.HandlerFailureRedelivery);
@@ -772,10 +780,7 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
             cancellationToken: AbortToken
         );
 
-        var message = _CreateMessage(session.Destination, Guid.NewGuid().ToString("N"), "callback-fails"u8.ToArray());
-        (await session.PublishAsync(message, AbortToken)).Succeeded.Should().BeTrue();
-
-        var first = await session.ReceiveAsync(TimeSpan.FromSeconds(10), AbortToken);
+        var (message, first) = await _PublishAndReceiveAsync(session, "callback-fails"u8.ToArray());
         first.Message.Id.Should().Be(message.Id);
 
         // The failed delivery is never settled by the test: only the client may make it available again.
@@ -783,13 +788,12 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
         again.Message.Id.Should().Be(message.Id, "a delivery whose callback threw must not be lost");
         await session.Consumer.CommitAsync(again.SettlementValue, AbortToken);
 
-        var probe = _CreateMessage(session.Destination, Guid.NewGuid().ToString("N"), "after-failure"u8.ToArray());
-        (await session.PublishAsync(probe, AbortToken)).Succeeded.Should().BeTrue();
-        var probeDelivery = await session.ReceiveAsync(TimeSpan.FromSeconds(10), AbortToken);
+        var (probe, probeDelivery) = await _PublishAndReceiveAsync(session, "after-failure"u8.ToArray());
         probeDelivery.Message.Id.Should().Be(probe.Id, "the listener must survive a callback failure");
         await session.Consumer.CommitAsync(probeDelivery.SettlementValue, AbortToken);
     }
 
+    [Fact]
     public virtual async Task should_isolate_unique_destinations()
     {
         RequireSupport(TransportConformanceScenario.QueueRoundTrip);
@@ -799,33 +803,26 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
         await firstSession.StartAsync(cancellationToken: AbortToken);
         await secondSession.StartAsync(cancellationToken: AbortToken);
 
-        var message = _CreateMessage(
-            firstSession.Destination,
-            Guid.NewGuid().ToString("N"),
-            "isolated-destination"u8.ToArray()
-        );
-        var result = await firstSession.PublishAsync(message, AbortToken);
-        result.Succeeded.Should().BeTrue();
-
-        var delivery = await firstSession.ReceiveAsync(TimeSpan.FromSeconds(10), AbortToken);
+        var (_, delivery) = await _PublishAndReceiveAsync(firstSession, "isolated-destination"u8.ToArray());
         await firstSession.Consumer.CommitAsync(delivery.SettlementValue, AbortToken);
 
-        var secondStayedEmpty = await secondSession.RemainsEmptyAsync(TimeSpan.FromSeconds(1), AbortToken);
-        secondStayedEmpty.Should().BeTrue("providers must isolate independently provisioned destinations");
+        (await secondSession.RemainsEmptyAsync(TimeSpan.FromSeconds(1), AbortToken))
+            .Should()
+            .BeTrue("providers must isolate independently provisioned destinations");
     }
 
     [Guarantee("MSG-SHUT-03")]
+    [Fact]
     public virtual async Task should_shutdown_idle_consumer_within_bound()
     {
         RequireSupport(TransportConformanceScenario.BoundedGracefulShutdown);
 
         await using var session = await CreateSessionAsync(AbortToken);
         await session.StartAsync(cancellationToken: AbortToken);
-        var stopwatch = Stopwatch.StartNew();
 
-        await session.StopAsync(TimeSpan.FromSeconds(2));
-
-        stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(3));
+        // On the pool, so a shutdown that blocks its caller also runs into the bound.
+        await Task.Run(() => session.StopAsync(TimeSpan.FromSeconds(2)), AbortToken)
+            .WaitAsync(TimeSpan.FromSeconds(3), AbortToken);
     }
 
     /// <summary>
@@ -848,6 +845,7 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
     }
 
     [Guarantee("MSG-SHUT-03")]
+    [Fact]
     public virtual async Task should_bound_shutdown_while_handler_is_active()
     {
         RequireSupport(TransportConformanceScenario.BoundedGracefulShutdown);
@@ -865,22 +863,19 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
             cancellationToken: AbortToken
         );
 
-        var message = _CreateMessage(session.Destination, Guid.NewGuid().ToString("N"), "active-shutdown"u8.ToArray());
-        var result = await session.PublishAsync(message, AbortToken);
-        result.Succeeded.Should().BeTrue();
+        await _PublishAsync(session, "active-shutdown"u8.ToArray());
         await handlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
 
-        var stopwatch = Stopwatch.StartNew();
         try
         {
-            await session.StopAsync(TimeSpan.FromMilliseconds(500));
+            // On the pool, so a shutdown that blocks its caller also runs into the bound.
+            await Task.Run(() => session.StopAsync(TimeSpan.FromMilliseconds(500)), AbortToken)
+                .WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
         }
         finally
         {
             releaseHandler.TrySetResult();
         }
-
-        stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(2));
     }
 
     /// <summary>
@@ -920,28 +915,18 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
         );
         await session.StartAsync(cancellationToken: AbortToken);
 
-        (
-            await session.PublishAsync(
-                _CreateMessage(session.Destination, recovering, "recovers"u8.ToArray()),
-                AbortToken
-            )
-        )
-            .Succeeded.Should()
-            .BeTrue();
-        var delivery = await session.ReceiveAsync(TimeSpan.FromSeconds(30), AbortToken);
+        var (_, delivery) = await _PublishAndReceiveAsync(
+            session,
+            "recovers"u8.ToArray(),
+            receiveTimeout: TimeSpan.FromSeconds(30),
+            messageId: recovering
+        );
         delivery.Message.Id.Should().Be(recovering, "a transient builder failure must lead to redelivery, not loss");
         attempts[recovering].Should().Be(2);
         await session.Consumer.CommitAsync(delivery.SettlementValue, AbortToken);
 
-        (
-            await session.PublishAsync(
-                _CreateMessage(session.Destination, poisoned, "keeps-failing"u8.ToArray()),
-                AbortToken
-            )
-        )
-            .Succeeded.Should()
-            .BeTrue();
-        var deadLettered = new List<string>();
+        await _PublishAsync(session, "keeps-failing"u8.ToArray(), messageId: poisoned);
+        List<string> deadLettered = [];
         await _WaitUntilAsync(
             session,
             async token =>
@@ -1001,9 +986,7 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
         );
         await session.StartAsync(cancellationToken: AbortToken);
 
-        var message = _CreateMessage(session.Destination, Guid.NewGuid().ToString("N"), "poisoned"u8.ToArray());
-        (await session.PublishAsync(message, AbortToken)).Succeeded.Should().BeTrue();
-        var delivery = await session.ReceiveAsync(TimeSpan.FromSeconds(10), AbortToken);
+        var (message, delivery) = await _PublishAndReceiveAsync(session, "poisoned"u8.ToArray());
         delivery.Message.Id.Should().Be(message.Id);
 
         await session.Consumer.DeadLetterAsync(
@@ -1013,7 +996,7 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
             AbortToken
         );
 
-        var deadLettered = new List<string>();
+        List<string> deadLettered = [];
         await _WaitUntilAsync(
             session,
             async token =>
@@ -1058,17 +1041,15 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
                 CultureInfo.InvariantCulture
             ),
             [MessagingHeaders.TenantId] = "tenant-42",
+            [MessagingHeaders.Culture] = "fr-FR",
+            [MessagingHeaders.UICulture] = "ar-EG",
             [MessagingHeaders.TraceParent] = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
         };
-        var message = _CreateMessage(
-            session.Destination,
-            Guid.NewGuid().ToString("N"),
+        var (message, delivery) = await _PublishAndReceiveAsync(
+            session,
             "standard-headers"u8.ToArray(),
-            expected
+            extraHeaders: expected
         );
-
-        (await session.PublishAsync(message, AbortToken)).Succeeded.Should().BeTrue();
-        var delivery = await session.ReceiveAsync(TimeSpan.FromSeconds(10), AbortToken);
 
         delivery.Message.Id.Should().Be(message.Id);
         foreach (var (name, value) in expected)
@@ -1144,15 +1125,13 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
             cancellationToken: AbortToken
         );
 
-        var published = new List<string>();
+        List<string> published = [];
         for (var i = 0; i < messageCount; i++)
         {
-            var message = _CreateMessage(session.Destination, Guid.NewGuid().ToString("N"), "concurrency"u8.ToArray());
-            (await session.PublishAsync(message, AbortToken)).Succeeded.Should().BeTrue();
-            published.Add(message.Id);
+            published.Add((await _PublishAsync(session, "concurrency"u8.ToArray())).Id);
         }
 
-        var received = new List<string>();
+        List<string> received = [];
         for (var i = 0; i < messageCount; i++)
         {
             received.Add((await session.ReceiveAsync(TimeSpan.FromSeconds(30), AbortToken)).Message.Id);
@@ -1186,16 +1165,14 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
         {
             foreach (var key in keys)
             {
-                var message = _CreateMessage(
-                    session.Destination,
-                    Guid.NewGuid().ToString("N"),
+                var message = await _PublishAsync(
+                    session,
                     "ordered"u8.ToArray(),
-                    new Dictionary<string, string>(StringComparer.Ordinal)
+                    extraHeaders: new Dictionary<string, string>(StringComparer.Ordinal)
                     {
                         [MessagingHeaders.RoutingAffinityKey] = key,
                     }
                 );
-                (await session.PublishAsync(message, AbortToken)).Succeeded.Should().BeTrue();
                 published[key].Add(message.Id);
             }
         }
@@ -1237,19 +1214,12 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
         await session.Consumer.CommitAsync(delivery.SettlementValue, AbortToken);
 
         var overLimit = _CreateMessage(session.Destination, Guid.NewGuid().ToString("N"), _PatternBody(limit + 1));
-        bool refused;
-        try
-        {
-            refused = !(await session.PublishAsync(overLimit, AbortToken)).Succeeded;
-        }
-#pragma warning disable CA1031 // A provider may report the refusal by throwing or by a failed result; both are refusals.
-        catch (Exception exception) when (exception is not OperationCanceledException)
-#pragma warning restore CA1031
-        {
-            refused = true;
-        }
-
-        refused.Should().BeTrue("a body one byte over the limit must fail at publish");
+        var refusal = await session.PublishAsync(overLimit, AbortToken);
+        refusal.Succeeded.Should().BeFalse("a body one byte over the limit must fail at publish");
+        refusal
+            .IsPermanent.Should()
+            .BeTrue($"no resend makes an oversized body fit, so the outbox must not retry it: {refusal.Exception}");
+        refusal.IsBrokerUnreachable.Should().BeFalse("the broker answered the publish");
 
         // A publish reported as failed must also have left nothing behind: an oversized message the broker kept anyway
         // would reach the consumer, or break it, instead of the next message.
@@ -1273,24 +1243,55 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
     {
         RequireSupport(TransportConformanceScenario.MessageExpiry);
 
-        var timeToLive = TimeSpan.FromSeconds(1);
+        var timeToLive = MessageTimeToLive;
         await using var session = await CreateSessionAsync(
             new TransportConformanceSessionOptions { TimeToLive = timeToLive },
             AbortToken
         );
 
-        var expiring = _CreateMessage(session.Destination, Guid.NewGuid().ToString("N"), "expires"u8.ToArray());
-        (await session.PublishAsync(expiring, AbortToken)).Succeeded.Should().BeTrue();
+        await _PublishAsync(session, "expires"u8.ToArray());
         await session.TimeProvider.Delay(timeToLive * 3, AbortToken);
 
         await session.StartAsync(cancellationToken: AbortToken);
-        var fresh = _CreateMessage(session.Destination, Guid.NewGuid().ToString("N"), "fresh"u8.ToArray());
-        (await session.PublishAsync(fresh, AbortToken)).Succeeded.Should().BeTrue();
-
-        var delivery = await session.ReceiveAsync(TimeSpan.FromSeconds(10), AbortToken);
+        // The destination's time-to-live covers the fresh message too, so the consumer must take it within
+        // MessageTimeToLive of this publish, or it expires and the receive below times out.
+        var (fresh, delivery) = await _PublishAndReceiveAsync(session, "fresh"u8.ToArray());
         delivery.Message.Id.Should().Be(fresh.Id, "the expired message must not be delivered");
         await session.Consumer.CommitAsync(delivery.SettlementValue, AbortToken);
         (await session.RemainsEmptyAsync(session.NoRedeliveryWindow, AbortToken)).Should().BeTrue();
+    }
+
+    private static async Task<TransportMessage> _PublishAsync(
+        TransportConsumerConformanceSession session,
+        ReadOnlyMemory<byte> body,
+        string? messageId = null,
+        IReadOnlyDictionary<string, string>? extraHeaders = null
+    )
+    {
+        var message = _CreateMessage(
+            session.Destination,
+            messageId ?? Guid.NewGuid().ToString("N"),
+            body,
+            extraHeaders
+        );
+        (await session.PublishAsync(message, AbortToken)).Succeeded.Should().BeTrue();
+        return message;
+    }
+
+    private static async Task<(
+        TransportMessage Message,
+        TransportConformanceDelivery Delivery
+    )> _PublishAndReceiveAsync(
+        TransportConsumerConformanceSession session,
+        ReadOnlyMemory<byte> body,
+        TimeSpan? receiveTimeout = null,
+        string? messageId = null,
+        IReadOnlyDictionary<string, string>? extraHeaders = null
+    )
+    {
+        var message = await _PublishAsync(session, body, messageId, extraHeaders);
+        var delivery = await session.ReceiveAsync(receiveTimeout ?? TimeSpan.FromSeconds(10), AbortToken);
+        return (message, delivery);
     }
 
     /// <summary>Polls <paramref name="condition"/> on the session clock until it holds, or fails with <paramref name="because"/>.</summary>
@@ -1359,9 +1360,12 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
             ["x-headless-conformance"] = "round-trip",
         };
 
-        foreach (var (name, value) in extraHeaders ?? new Dictionary<string, string>(StringComparer.Ordinal))
+        if (extraHeaders is not null)
         {
-            headers[name] = value;
+            foreach (var (name, value) in extraHeaders)
+            {
+                headers[name] = value;
+            }
         }
 
         return new TransportMessage(headers, body);

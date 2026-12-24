@@ -2,6 +2,7 @@
 
 using Headless.Hosting;
 using Headless.Sequences;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.DependencyInjection;
@@ -30,7 +31,7 @@ public sealed class SqlServerSequenceDeadlockRetryTests(SqlServerSequencesFixtur
     public async Task should_wait_on_the_clock_before_retrying_a_deadlock_victim_then_succeed()
     {
         // given: a counter row the store's next increment will update
-        var clock = new TimerArmedFakeTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
         await using var services = await _CreateServicesAsync(clock);
         var store = services.GetRequiredService<ISequenceStore>();
         var key = new SequenceKey("", "deadlock", "");
@@ -56,7 +57,8 @@ public sealed class SqlServerSequenceDeadlockRetryTests(SqlServerSequencesFixtur
 
         // when: the store's update takes the counter row and its trigger waits on the gate
         var increment = store.IncrementAsync(key, 1, 1, AbortToken).AsTask();
-        await _WaitUntilBlockedByAsync(holderSession);
+        // The store's session comes from its own pool, so the probe accepts any request the test's session blocks.
+        await fixture.WaitUntilBlockedAsync(waitingSession: null, holderSession, AbortToken);
 
         // and: the test's session closes the cycle by waiting on the counter row, and survives as the higher priority
         await _ScalarAsync<long>(
@@ -69,7 +71,7 @@ public sealed class SqlServerSequenceDeadlockRetryTests(SqlServerSequencesFixtur
         await holderTransaction.CommitAsync(AbortToken);
 
         // then: the victim arms its back-off timer on the frozen clock instead of retrying at once
-        var armed = clock.WaitForArmedTimerAsync(AbortToken);
+        var armed = clock.WaitForTimerAsync(AbortToken);
         var first = await Task.WhenAny(armed, increment).Bounded();
         first.Should().BeSameAs(armed, "the deadlock victim waits on the clock instead of retrying at once");
         increment.IsCompleted.Should().BeFalse();
@@ -80,7 +82,7 @@ public sealed class SqlServerSequenceDeadlockRetryTests(SqlServerSequencesFixtur
         (await increment.Bounded()).Should().Be(2);
     }
 
-    private async Task<ServiceProvider> _CreateServicesAsync(TimerArmedFakeTimeProvider clock)
+    private async Task<ServiceProvider> _CreateServicesAsync(TimerSignalingFakeTimeProvider clock)
     {
         await fixture.ExecuteAsync(
             $"IF OBJECT_ID(N'{_Schema}.deadlock_gate', N'U') IS NOT NULL DROP TABLE {_Gate};"
@@ -131,27 +133,6 @@ public sealed class SqlServerSequenceDeadlockRetryTests(SqlServerSequencesFixtur
             """,
             AbortToken
         );
-    }
-
-    private async Task _WaitUntilBlockedByAsync(short session)
-    {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(30));
-
-        await using var monitor = new SqlConnection(fixture.CountersConnectionString);
-        await monitor.OpenAsync(timeout.Token);
-
-        while (
-            await _ScalarAsync<int>(
-                monitor,
-                null,
-                $"SELECT COUNT(*) FROM sys.dm_exec_requests WHERE blocking_session_id = {session};",
-                timeout.Token
-            ) == 0
-        )
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(10), timeout.Token);
-        }
     }
 
     private async Task<T> _ScalarAsync<T>(

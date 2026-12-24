@@ -22,7 +22,10 @@ public sealed class EntityTagEndpointFilterTests : TestBase
     {
         var (context, _) = _CreateContext();
 
-        var result = await new IfMatchEndpointFilter().InvokeAsync(context, _UnexpectedNext);
+        var result = await new IfMatchEndpointFilter(new RequireIfMatchAttribute()).InvokeAsync(
+            context,
+            _UnexpectedNext
+        );
 
         result.Should().BeAssignableTo<IStatusCodeHttpResult>().Which.StatusCode.Should().Be(428);
     }
@@ -33,9 +36,8 @@ public sealed class EntityTagEndpointFilterTests : TestBase
         var (context, ifMatch) = _CreateContext("\"revision-42\"");
         var expected = new object();
 
-        var result = await new IfMatchEndpointFilter().InvokeAsync(
-            context,
-            _ => ValueTask.FromResult<object?>(expected)
+        var result = await new IfMatchEndpointFilter(new RequireIfMatchAttribute()).InvokeAsync(context, _ =>
+            ValueTask.FromResult<object?>(expected)
         );
 
         result.Should().BeSameAs(expected);
@@ -45,12 +47,14 @@ public sealed class EntityTagEndpointFilterTests : TestBase
     [Fact]
     public async Task should_return_400_when_configured_if_match_validator_rejects_tag()
     {
-        var (context, _) = _CreateContext(
-            "\"revision-42\"",
-            configure: options => options.IfMatchValidator = static tag => tag.TryGetUInt32(out _)
+        var (context, _) = _CreateContext("\"revision-42\"", configure: options =>
+            options.IfMatchValidator = static tag => tag.TryGetUInt32(out _)
         );
 
-        var result = await new IfMatchEndpointFilter().InvokeAsync(context, _UnexpectedNext);
+        var result = await new IfMatchEndpointFilter(new RequireIfMatchAttribute()).InvokeAsync(
+            context,
+            _UnexpectedNext
+        );
 
         result.Should().BeAssignableTo<IStatusCodeHttpResult>().Which.StatusCode.Should().Be(400);
         context
@@ -58,7 +62,7 @@ public sealed class EntityTagEndpointFilterTests : TestBase
             .Received(1)
             .BadRequest(
                 Arg.Any<string>(),
-                Arg.Is<ErrorDescriptor>(descriptor => descriptor.Code == GeneralErrorCodes.IfMatchInvalid)
+                Arg.Is<ErrorDescriptor>(descriptor => descriptor.Code == GeneralErrors.Codes.IfMatchInvalid)
             );
     }
 
@@ -66,12 +70,13 @@ public sealed class EntityTagEndpointFilterTests : TestBase
     public async Task should_accept_tag_when_configured_if_match_validator_accepts_it()
     {
         var expected = EntityTag.FromUInt32(42);
-        var (context, ifMatch) = _CreateContext(
-            expected.HeaderValue,
-            configure: options => options.IfMatchValidator = static tag => tag.TryGetUInt32(out _)
+        var (context, ifMatch) = _CreateContext(expected.HeaderValue, configure: options =>
+            options.IfMatchValidator = static tag => tag.TryGetUInt32(out _)
         );
 
-        _ = await new IfMatchEndpointFilter().InvokeAsync(context, _ => ValueTask.FromResult<object?>(new object()));
+        _ = await new IfMatchEndpointFilter(new RequireIfMatchAttribute()).InvokeAsync(context, _ =>
+            ValueTask.FromResult<object?>(new object())
+        );
 
         ifMatch.EntityTag.Should().Be(expected);
     }
@@ -84,7 +89,10 @@ public sealed class EntityTagEndpointFilterTests : TestBase
     {
         var (context, _) = _CreateContext(value);
 
-        var result = await new IfMatchEndpointFilter().InvokeAsync(context, _UnexpectedNext);
+        var result = await new IfMatchEndpointFilter(new RequireIfMatchAttribute()).InvokeAsync(
+            context,
+            _UnexpectedNext
+        );
 
         result.Should().BeAssignableTo<IStatusCodeHttpResult>().Which.StatusCode.Should().Be(400);
     }
@@ -95,7 +103,10 @@ public sealed class EntityTagEndpointFilterTests : TestBase
         var (context, _) = _CreateContext();
         context.HttpContext.Request.Headers.IfMatch = new StringValues(["\"one\"", "\"two\""]);
 
-        var result = await new IfMatchEndpointFilter().InvokeAsync(context, _UnexpectedNext);
+        var result = await new IfMatchEndpointFilter(new RequireIfMatchAttribute()).InvokeAsync(
+            context,
+            _UnexpectedNext
+        );
 
         result.Should().BeAssignableTo<IStatusCodeHttpResult>().Which.StatusCode.Should().Be(400);
     }
@@ -107,9 +118,23 @@ public sealed class EntityTagEndpointFilterTests : TestBase
         var expected = EntityTag.FromUInt32(0x01020304);
         var result = TypedResults.Ok(new EntityTaggedResource(expected));
 
-        _ = await new EntityTagResponseEndpointFilter().InvokeAsync(
-            context,
-            _ => ValueTask.FromResult<object?>(result)
+        _ = await new EntityTagResponseEndpointFilter().InvokeAsync(context, _ =>
+            ValueTask.FromResult<object?>(result)
+        );
+        await _StartResponseAsync(context.HttpContext);
+
+        context.HttpContext.Response.Headers.ETag.ToString().Should().Be(expected.HeaderValue);
+    }
+
+    [Fact]
+    public async Task should_emit_the_entity_tag_of_an_envelope_the_handler_returns_directly()
+    {
+        var (context, _) = _CreateContext();
+        var expected = EntityTag.FromUInt32(0x01020304);
+        var envelope = new DataEnvelope<EntityTaggedResource>(new EntityTaggedResource(expected));
+
+        _ = await new EntityTagResponseEndpointFilter().InvokeAsync(context, _ =>
+            ValueTask.FromResult<object?>(envelope)
         );
         await _StartResponseAsync(context.HttpContext);
 
@@ -123,9 +148,8 @@ public sealed class EntityTagEndpointFilterTests : TestBase
         var expected = EntityTag.FromUInt32(0x01020304);
         Results<Ok<EntityTaggedResource>, NotFound> result = TypedResults.Ok(new EntityTaggedResource(expected));
 
-        _ = await new EntityTagResponseEndpointFilter().InvokeAsync(
-            context,
-            _ => ValueTask.FromResult<object?>(result)
+        _ = await new EntityTagResponseEndpointFilter().InvokeAsync(context, _ =>
+            ValueTask.FromResult<object?>(result)
         );
         await _StartResponseAsync(context.HttpContext);
 
@@ -139,9 +163,8 @@ public sealed class EntityTagEndpointFilterTests : TestBase
         var expected = EntityTag.FromUInt32(0x01020304);
         var result = ApiResult<EntityTaggedResource>.Ok(new EntityTaggedResource(expected)).ToHttpResult();
 
-        _ = await new EntityTagResponseEndpointFilter().InvokeAsync(
-            context,
-            _ => ValueTask.FromResult<object?>(result)
+        _ = await new EntityTagResponseEndpointFilter().InvokeAsync(context, _ =>
+            ValueTask.FromResult<object?>(result)
         );
         await _StartResponseAsync(context.HttpContext);
 
@@ -155,9 +178,8 @@ public sealed class EntityTagEndpointFilterTests : TestBase
         context.HttpContext.Response.Headers.ETag = "\"explicit\"";
         var result = TypedResults.Ok(new EntityTaggedResource(EntityTag.CreateStrong("automatic")));
 
-        _ = await new EntityTagResponseEndpointFilter().InvokeAsync(
-            context,
-            _ => ValueTask.FromResult<object?>(result)
+        _ = await new EntityTagResponseEndpointFilter().InvokeAsync(context, _ =>
+            ValueTask.FromResult<object?>(result)
         );
         await _StartResponseAsync(context.HttpContext);
 
@@ -171,9 +193,8 @@ public sealed class EntityTagEndpointFilterTests : TestBase
         context.HttpContext.Response.StatusCode = StatusCodes.Status400BadRequest;
         var result = new EntityTaggedResource(EntityTag.CreateStrong("revision-42"));
 
-        _ = await new EntityTagResponseEndpointFilter().InvokeAsync(
-            context,
-            _ => ValueTask.FromResult<object?>(result)
+        _ = await new EntityTagResponseEndpointFilter().InvokeAsync(context, _ =>
+            ValueTask.FromResult<object?>(result)
         );
         await _StartResponseAsync(context.HttpContext);
 
@@ -189,6 +210,47 @@ public sealed class EntityTagEndpointFilterTests : TestBase
 
         var endpoints = ((IEndpointRouteBuilder)app).DataSources.SelectMany(static source => source.Endpoints);
         endpoints.Should().ContainSingle().Which.Metadata.GetMetadata<RequireIfMatchAttribute>().Should().NotBeNull();
+    }
+
+    // Each RequireIfMatch(...) call adds a filter built with its own requirement; every filter must enforce the last
+    // one, which is also the one the OpenAPI document shows.
+    [Theory]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, false)]
+    public async Task should_enforce_the_last_requirement_when_the_endpoint_calls_require_if_match_twice(
+        bool firstAllowsCreateOnly,
+        bool lastAllowsCreateOnly,
+        bool expectedCreateOnly
+    )
+    {
+        var (context, ifMatch) = _CreateContext();
+        context.HttpContext.Request.Headers.IfNoneMatch = "*";
+        context.HttpContext.SetEndpoint(
+            new Endpoint(
+                _ => Task.CompletedTask,
+                new EndpointMetadataCollection(
+                    new RequireIfMatchAttribute { AllowCreateOnly = firstAllowsCreateOnly },
+                    new RequireIfMatchAttribute { AllowCreateOnly = lastAllowsCreateOnly }
+                ),
+                "PUT"
+            )
+        );
+        var called = false;
+
+        var result = await new IfMatchEndpointFilter(
+            new RequireIfMatchAttribute { AllowCreateOnly = firstAllowsCreateOnly }
+        ).InvokeAsync(context, _ =>
+        {
+            called = true;
+            return ValueTask.FromResult<object?>(null);
+        });
+
+        called.Should().Be(expectedCreateOnly);
+        ifMatch.IsCreateOnly.Should().Be(expectedCreateOnly);
+        if (!expectedCreateOnly)
+        {
+            result.Should().BeAssignableTo<IStatusCodeHttpResult>().Which.StatusCode.Should().Be(428);
+        }
     }
 
     private static (EndpointFilterInvocationContext Context, IIfMatchContext IfMatch) _CreateContext(
@@ -219,8 +281,19 @@ public sealed class EntityTagEndpointFilterTests : TestBase
     {
         var creator = Substitute.For<IProblemDetailsCreator>();
         creator
-            .BadRequest(Arg.Any<string>(), Arg.Any<ErrorDescriptor>())
-            .Returns(new ProblemDetails { Status = StatusCodes.Status400BadRequest });
+            .BadRequest(Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>())
+            .Returns(call => new ProblemDetails
+            {
+                Status = StatusCodes.Status400BadRequest,
+                Extensions = { ["error"] = call.ArgAt<ErrorDescriptor?>(1) },
+            });
+        creator
+            .PreconditionRequired(Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>())
+            .Returns(call => new ProblemDetails
+            {
+                Status = StatusCodes.Status428PreconditionRequired,
+                Extensions = { ["error"] = call.ArgAt<ErrorDescriptor?>(1) },
+            });
         return creator;
     }
 

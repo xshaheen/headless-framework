@@ -113,6 +113,33 @@ public sealed class PostgreSqlEntityFrameworkAuditLogSetupTests : TestBase
             .And.Contain("UseEntityFramework<TContext>()");
     }
 
+    [Fact]
+    public async Task should_support_add_audit_context_alongside_postgresql_ef_without_duplicating_partitions_or_retention()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(TimeProvider.System);
+        services.AddDbContextFactory<AuditDbContext>(_UseNpgsql);
+        services.AddDbContextFactory<SecondaryAuditDbContext>(_UseNpgsql);
+
+        // when
+        services.AddHeadlessAuditLog(setup =>
+        {
+            setup.UsePostgreSqlEntityFramework<AuditDbContext>();
+            setup.AddAuditContext<SecondaryAuditDbContext>();
+        });
+        await using var provider = services.BuildServiceProvider();
+
+        // then
+        provider.GetService<IReadAuditLog<SecondaryAuditDbContext>>().Should().NotBeNull();
+        provider.GetService<IAuditLogRetention<SecondaryAuditDbContext>>().Should().BeNull();
+        provider.GetService<IAuditLogPartitions<SecondaryAuditDbContext>>().Should().BeNull();
+
+        var failures = await _RunStartupValidatorsAsync(services);
+        failures.Should().NotContain(failure => failure is InvalidOperationException);
+    }
+
     private static void _UseNpgsql(DbContextOptionsBuilder options)
     {
         // Never opened: the checks read the provider name from the options.
@@ -140,6 +167,17 @@ public sealed class PostgreSqlEntityFrameworkAuditLogSetupTests : TestBase
     }
 
     private sealed class AuditDbContext(DbContextOptions<AuditDbContext> options) : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ConfigureHeadlessAuditLog(
+                new AuditLogStorageOptions(),
+                HeadlessStorageNaming.ForProvider(Database.ProviderName)
+            );
+        }
+    }
+
+    private sealed class SecondaryAuditDbContext(DbContextOptions<SecondaryAuditDbContext> options) : DbContext(options)
     {
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {

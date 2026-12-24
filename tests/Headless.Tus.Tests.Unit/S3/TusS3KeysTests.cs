@@ -102,6 +102,64 @@ public sealed class TusS3KeysTests : TestBase
     }
 
     [Fact]
+    public void should_place_every_tenants_markers_in_one_folder_ordered_by_deadline()
+    {
+        // given - a deadline in another offset, with a fraction of a second
+        var deadline = new DateTimeOffset(2026, 10, 28, 14, 30, 5, 900, TimeSpan.FromHours(2));
+
+        // then - the key names it in UTC, to the second, before the tenant
+        _keys.ExpiringMarker(_FileId, deadline).Should().Be($"uploads/.tus-expiring/20261028123005/{_FileId}");
+        _acmeKeys
+            .ExpiringMarker(_FileId, deadline)
+            .Should()
+            .Be($"uploads/.tus-expiring/20261028123005/.tenants/acme/{_FileId}");
+        _acmeKeys.ExpiringRoot.Should().Be("uploads/.tus-expiring/");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("acme")]
+    public void should_read_back_the_deadline_tenant_and_file_id_of_a_marker(string? tenant)
+    {
+        // given
+        var deadline = new DateTimeOffset(2026, 10, 28, 12, 30, 5, TimeSpan.Zero);
+        var keys = tenant is null ? _keys : _keys.ForTenant(tenant);
+        var key = keys.ExpiringMarker(_FileId, deadline);
+
+        // when
+        var parsed = TusS3Keys.TryParseExpiringMarker(
+            _keys.ExpiringRoot,
+            key,
+            out var markerTime,
+            out var expiresAt,
+            out var parsedTenant,
+            out var fileId
+        );
+
+        // then
+        parsed.Should().BeTrue();
+        markerTime.Should().Be(TusS3Keys.MarkerTime(deadline));
+        expiresAt.Should().Be(deadline);
+        parsedTenant.Should().Be(tenant);
+        fileId.Should().Be(_FileId);
+    }
+
+    [Theory]
+    [InlineData("other/.tus-expiring/20261028123005/" + _FileId)]
+    [InlineData("uploads/.tus-expiring/" + _FileId)]
+    [InlineData("uploads/.tus-expiring/2026102812300/" + _FileId)]
+    [InlineData("uploads/.tus-expiring/2026102812300x/" + _FileId)]
+    [InlineData("uploads/.tus-expiring/20261028123005/")]
+    [InlineData("uploads/.tus-expiring/20261028123005/nested/" + _FileId)]
+    [InlineData("uploads/.tus-expiring/20261028123005/.tenants/" + _FileId)]
+    [InlineData("uploads/.tus-expiring/20261028123005/.tenants//" + _FileId)]
+    [InlineData("uploads/.tus-expiring/20261028123005/.tenants/Not A Tenant/" + _FileId)]
+    public void should_not_read_a_key_the_store_could_not_have_built_as_a_marker(string key)
+    {
+        TusS3Keys.TryParseExpiringMarker("uploads/.tus-expiring/", key, out _, out _, out _, out _).Should().BeFalse();
+    }
+
+    [Fact]
     public void should_reject_a_null_file_id()
     {
         var act = () => TusS3Keys.EnsureValid(null);

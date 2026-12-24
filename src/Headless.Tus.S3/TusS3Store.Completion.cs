@@ -18,12 +18,15 @@ public sealed partial class TusS3Store
     /// <remarks>
     /// <para>
     /// Once the finished object is written, the state moves to <see cref="TusS3UploadStatus.Committing"/> with
-    /// <c>If-Match</c> on the ETag this request holds, before the record is written. The expiry sweep claims an
-    /// abandoned completing upload with <c>If-Match</c> on the same state, so at most one of the two writes lands: a
-    /// sweep that claimed first makes this write fail and nothing is recorded, and a sweep that comes later leaves a
-    /// committing upload alone until it is old enough that its completion must have died. A completion that finds the
-    /// upload already committing only records it. A completion whose write fails because the upload is gone deletes
-    /// the finished object again, since its own object write may have landed after the sweep deleted that key.
+    /// <c>If-Match</c> on the ETag this request holds, before the record is published. Record publication copies that
+    /// exact committing state to the completed record with <c>x-amz-copy-source-if-match</c> and moves the state to
+    /// <see cref="TusS3UploadStatus.Committed"/> with <c>If-Match</c> on the same ETag before deleting it. The expiry
+    /// sweep claims an abandoned completing or committing upload with <c>If-Match</c> on the state, so at most one
+    /// side wins even if a completion stalls past the abandoned-commit grace: a sweep that claimed first makes the
+    /// completion fail without leaving a completed record, and a completion that moved to committed first keeps the
+    /// sweep from touching its objects. A completion that finds the upload already committing or committed only
+    /// finishes recording it. A completion whose committing write fails because the upload is gone deletes the
+    /// finished object again, since its own object write may have landed after the sweep deleted that key.
     /// </para>
     /// <para>
     /// Storage calls take no request token. The bytes are durable before this starts, and a client that disconnects
@@ -41,7 +44,7 @@ public sealed partial class TusS3Store
         var state = upload.State ?? throw new InvalidOperationException("A completed upload needs no completion.");
         var length = state.UploadLength ?? throw new InvalidDataException("A completing upload has no length.");
 
-        if (state.Status != TusS3UploadStatus.Committing)
+        if (state.Status is not (TusS3UploadStatus.Committing or TusS3UploadStatus.Committed))
         {
             var parts = state.Parts.OrderBy(part => part.Number).ToList();
 
@@ -58,10 +61,17 @@ public sealed partial class TusS3Store
 
             state.Status = TusS3UploadStatus.Committing;
             state.CommittingAt = _timeProvider.GetUtcNow();
+            // CommitCompletionAsync copies this committing state directly into the completed record, so drop the
+            // incomplete upload's expiry (which would otherwise deserialize as a finished retention deadline) and
+            // the already-assembled part list.
+            state.ExpiresAt = null;
+            state.Parts.Clear();
 
             try
             {
-                await _stateStore.UpdateAsync(keys, fileId, upload, CancellationToken.None).ConfigureAwait(false);
+                upload = await _stateStore
+                    .UpdateAsync(keys, fileId, upload, CancellationToken.None)
+                    .ConfigureAwait(false);
             }
             catch (AmazonS3Exception e) when (TusS3StateStore.IsStaleWrite(e))
             {
@@ -78,7 +88,9 @@ public sealed partial class TusS3Store
             Concat = state.Concat,
         };
 
-        await _stateStore.CommitCompletionAsync(keys, fileId, record, CancellationToken.None).ConfigureAwait(false);
+        await _stateStore
+            .CommitCompletionAsync(keys, fileId, upload, record, CancellationToken.None)
+            .ConfigureAwait(false);
         await TusS3PartWriter
             .DeleteSegmentsAsync(_appendServices, fileId, state.Segments, CancellationToken.None)
             .ConfigureAwait(false);
@@ -412,7 +424,7 @@ public sealed partial class TusS3Store
         };
 
         _ApplyHeaders(await _GetObjectHeadersAsync(metadata).ConfigureAwait(false), request.Headers);
-        TusS3RequestPresets.Apply(request, _options.Provider);
+        TusS3RequestPresets.Apply(request, _options.Provider, _s3.Config?.ServiceURL);
 
         await _s3.PutObjectAsync(request, cancellationToken).ConfigureAwait(false);
     }

@@ -18,6 +18,7 @@ internal static class PostgreSqlMessagingSchemaContribution
     public const string PickupIndexesStepVersion = "2";
     public const string ContentSearchStepVersion = "3";
     public const string CorrelationStepVersion = "4";
+    public const string SequenceIndexStepVersion = "5";
 
     /// <summary>Creates the contribution of the primary storage: the inbox, its history, and the published table.</summary>
     public static SchemaContribution Create(PostgreSqlOptions options, MessagingStorageOptions storageOptions)
@@ -64,43 +65,90 @@ internal static class PostgreSqlMessagingSchemaContribution
             ]
             : [SchemaObject.Table(_TableName("MessagingPublished"))];
 
+        var pickupIndexes = _PickupIndexesSql(schema, inbox);
+        List<SchemaStep> steps =
+        [
+            new SchemaStep(
+                TablesStepVersion,
+                inbox
+                    ? "Create the published, received, inbox receipt, and inbox audit tables with their constraints and indexes."
+                    : "Create the published table and its indexes.",
+                tables
+            ),
+            new SchemaStep(
+                PickupIndexesStepVersion,
+                inbox
+                    ? "Create the retry-pickup, lease-holder, and history-selection indexes."
+                    : "Create the published retry-pickup and lease-holder indexes.",
+                pickupIndexes,
+                // Every release from 0.65.0 until this step was restored shipped this step with the sequence index led
+                // by "version", an edit made in place, and databases they provisioned recorded that text. The
+                // sequence-index step builds that index everywhere else.
+                inbox
+                    ? [SchemaRunnerChecksum.ForSql(_PickupIndexesSql(schema, inbox, versionLeadsSequenceIndex: true))]
+                    : null
+            ),
+            new SchemaStep(
+                ContentSearchStepVersion,
+                "Ensure pg_trgm when permitted and create the dashboard content trigram indexes when it is installed.",
+                _ContentSearchSql(schema, inbox)
+            ),
+            new SchemaStep(
+                CorrelationStepVersion,
+                inbox
+                    ? "Add the correlation and causation id columns to the published and received tables, with an index on the correlation id of each."
+                    : "Add the correlation and causation id columns to the published table, with an index on the correlation id.",
+                _CorrelationSql(schema, inbox)
+            ),
+        ];
+
+        if (inbox)
+        {
+            steps.Add(
+                new SchemaStep(
+                    SequenceIndexStepVersion,
+                    "Lead the received sequence index with the version column.",
+                    _SequenceIndexSql(schema)
+                )
+            );
+        }
+
         return new SchemaContribution(
             feature: inbox ? Feature : OutboxFeature,
             dialect: PostgreSqlSchemaDialect.Instance,
             createConnection: options.CreateConnection,
             schema: schema,
-            steps:
-            [
-                new SchemaStep(
-                    TablesStepVersion,
-                    inbox
-                        ? "Create the published, received, inbox receipt, and inbox audit tables with their constraints and indexes."
-                        : "Create the published table and its indexes.",
-                    tables
-                ),
-                new SchemaStep(
-                    PickupIndexesStepVersion,
-                    inbox
-                        ? "Create the retry-pickup, lease-holder, and history-selection indexes."
-                        : "Create the published retry-pickup and lease-holder indexes.",
-                    _PickupIndexesSql(schema, inbox)
-                ),
-                new SchemaStep(
-                    ContentSearchStepVersion,
-                    "Ensure pg_trgm when permitted and create the dashboard content trigram indexes when it is installed.",
-                    _ContentSearchSql(schema, inbox)
-                ),
-                new SchemaStep(
-                    CorrelationStepVersion,
-                    inbox
-                        ? "Add the correlation and causation id columns to the published and received tables, with an index on the correlation id of each."
-                        : "Add the correlation and causation id columns to the published table, with an index on the correlation id.",
-                    _CorrelationSql(schema, inbox)
-                ),
-            ],
+            steps: steps,
             exportOnly: exportOnly,
             objects: objects
         );
+    }
+
+    private static string _SequenceIndexSql(string schema)
+    {
+        var received = _Table(schema, "MessagingReceived");
+        var index = PostgreSqlDialect.Instance.Qualify(schema, "idx_messaging_received_sequence");
+        var rebuilt = PostgreSqlDialect.Instance.Qualify(schema, "idx_messaging_received_sequence_rebuilt");
+
+        // The sequence lookup filters on the consumer's version first. The catalog check keeps a database whose index
+        // already leads with it (one an edited pickup-index step built) from rebuilding the index on a large table.
+        // The new index is built before the old one is dropped: the build only blocks writes, while dropping first
+        // would hold the drop's exclusive lock, which also blocks reads, for the whole build.
+        return $"""
+            DO $headless_sequence_index$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_index i
+                    JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+                    WHERE i.indexrelid = to_regclass('{index}') AND a.attname = 'version'
+                ) THEN
+                    CREATE INDEX "idx_messaging_received_sequence_rebuilt" ON {received} ("version","consumer_identity","sequence_key","sequence_no") INCLUDE ("status_name","next_retry_at") WHERE "sequence_key" IS NOT NULL;
+                    DROP INDEX IF EXISTS {index};
+                    ALTER INDEX {rebuilt} RENAME TO "idx_messaging_received_sequence";
+                END IF;
+            END
+            $headless_sequence_index$;
+            """;
     }
 
     private static string _InboxTablesSql(string schema, int leaseHolderMaxLength)
@@ -415,8 +463,11 @@ internal static class PostgreSqlMessagingSchemaContribution
         return PostgreSqlDialect.Instance.Name(pascalName);
     }
 
-    private static string _PickupIndexesSql(string schema, bool inbox)
+    private static string _PickupIndexesSql(string schema, bool inbox, bool versionLeadsSequenceIndex = false)
     {
+        var sequenceColumns = versionLeadsSequenceIndex
+            ? "\"version\",\"consumer_identity\",\"sequence_key\",\"sequence_no\""
+            : "\"consumer_identity\",\"sequence_key\",\"sequence_no\"";
         var received = _Table(schema, "MessagingReceived");
         var published = _Table(schema, "MessagingPublished");
 
@@ -440,7 +491,7 @@ internal static class PostgreSqlMessagingSchemaContribution
                 CREATE INDEX IF NOT EXISTS "idx_messaging_received_version_next_retry_at" ON {received} ("version","intent_type","next_retry_at") INCLUDE ("retries","lease_state","lease_expires_at") WHERE "next_retry_at" IS NOT NULL;
                 CREATE INDEX IF NOT EXISTS "idx_messaging_received_lease_holder_active" ON {received} ("lease_holder") WHERE "lease_state" = 1;
                 -- A sequential consumer looks up the earliest unfinished row of its key before it runs a keyed row.
-                CREATE INDEX IF NOT EXISTS "idx_messaging_received_sequence" ON {received} ("consumer_identity","sequence_key","sequence_no") INCLUDE ("status_name","next_retry_at") WHERE "sequence_key" IS NOT NULL;
+                CREATE INDEX IF NOT EXISTS "idx_messaging_received_sequence" ON {received} ({sequenceColumns}) INCLUDE ("status_name","next_retry_at") WHERE "sequence_key" IS NOT NULL;
 
                 CREATE INDEX IF NOT EXISTS "idx_messaging_inbox_receipts_type_created" ON "{schema}"."{_ReceiptsTable}" ("operation_type","created_at");
                 -- The operator ledger reads receipts newest first by (created_at, operation_id).

@@ -64,10 +64,9 @@ internal static class RedactingLoggerFactoryRegistration
         LogPropertyRedactors propertyRedactors
     )
     {
-        var descriptor =
-            services.LastOrDefault(static d =>
-                !d.IsKeyedService && d.ServiceType == typeof(ILoggerFactory) && !_IsRedacting(d)
-            )
+        var descriptor = services.LastOrDefault(static d =>
+            !d.IsKeyedService && d.ServiceType == typeof(ILoggerFactory) && !_IsRedacting(d)
+        )
             ?? throw new InvalidOperationException(
                 "AddHeadlessRedaction found no ILoggerFactory to wrap. Register logging (AddLogging) first."
             );

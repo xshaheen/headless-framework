@@ -40,6 +40,8 @@ public sealed class CredentialSessionTests : TestBase
         info.GetProperty("authenticated").GetBoolean().Should().BeTrue();
         info.GetProperty("name").GetString().Should().Be("ops");
         info.GetProperty("modules").GetProperty("diag").GetProperty("canOperate").GetBoolean().Should().BeTrue();
+        // Without host policies, a signed-in user may read payloads exactly as they may view.
+        info.GetProperty("modules").GetProperty("diag").GetProperty("canReadPayload").GetBoolean().Should().BeTrue();
         (await ShellTestHost.InfoAsync(client, cookie: null, AbortToken))
             .GetProperty("authenticated")
             .GetBoolean()

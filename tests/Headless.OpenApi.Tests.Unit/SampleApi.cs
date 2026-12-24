@@ -2,10 +2,10 @@
 
 using System.ComponentModel.DataAnnotations;
 using System.Text.Json.Serialization;
-using Asp.Versioning;
 using FluentValidation;
 using Headless.Api;
 using Headless.Idempotency;
+using Headless.OpenApi;
 using Headless.Primitives;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
@@ -23,6 +23,21 @@ namespace Tests;
 /// <summary>A small Minimal API and MVC surface exercising every Headless enrichment.</summary>
 internal static class SampleApi
 {
+    /// <summary>The document of this API under the default Headless options.</summary>
+    public static SharedDocuments Documents { get; } =
+        new(cancellationToken =>
+            OpenApiTestHost.GetDocumentsAsync(
+                builder =>
+                {
+                    AddServices(builder);
+                    builder.Services.AddHeadlessOpenApi();
+                },
+                Map,
+                ["v1"],
+                cancellationToken
+            )
+        );
+
     public static void AddServices(WebApplicationBuilder builder)
     {
         builder
@@ -56,10 +71,8 @@ internal static class SampleApi
             .WithMetadata(new RequireIfMatchAttribute())
             .RequireAuthorization();
 
-        app.MapPut(
-                "/orders/{id:int}/bound",
-                (int id, [FromHeader(Name = "If-Match")] string? ifMatch) =>
-                    TypedResults.Ok(ifMatch ?? id.ToString(CultureInfo.InvariantCulture))
+        app.MapPut("/orders/{id:int}/bound", (int id, [FromHeader(Name = "If-Match")] string? ifMatch) =>
+                TypedResults.Ok(ifMatch ?? id.ToString(CultureInfo.InvariantCulture))
             )
             .WithMetadata(new RequireIfMatchAttribute());
 
@@ -75,6 +88,10 @@ internal static class SampleApi
 
         app.MapGet("/unnamed/items/{id}", (string id) => TypedResults.Ok(id));
         app.MapGet("/v{version}/things", (string version) => TypedResults.Ok(version));
+        app.MapGet("/explicit/named", () => TypedResults.Ok("named"))
+            .WithName("ExplicitNamed")
+            .WithOperationId("Explicit_Named");
+        app.MapGet("/explicit/attributed", _GetAttributed);
 
         app.MapGet("/legacy", () => TypedResults.Ok("legacy")).WithMetadata(new ObsoleteAttribute());
 
@@ -92,13 +109,6 @@ internal static class SampleApi
         // The authorization middleware also enforces a policy attached as bare metadata, with no IAuthorizeData beside it.
         app.MapGet("/policies/metadata-only", () => TypedResults.Ok("metadata-only"))
             .WithMetadata(new AuthorizationPolicyBuilder().RequireClaim("scope", "orders.audit").Build());
-
-        var v1 = new ApiVersion(1, 0);
-        var v2 = new ApiVersion(2, 0);
-        app.MapGet("/versioned/old", () => TypedResults.Ok("old"))
-            .WithMetadata(new ApiVersionMetadata(ApiVersionModel.Empty, new ApiVersionModel([v2], [v1])));
-        app.MapGet("/versioned/current", () => TypedResults.Ok("current"))
-            .WithMetadata(new ApiVersionMetadata(ApiVersionModel.Empty, new ApiVersionModel([v2], [])));
 
         app.MapGet("/limited", () => TypedResults.Ok("limited")).RequireRateLimiting("fixed").AllowAnonymous();
         app.MapGet("/limited/disabled", () => TypedResults.Ok("disabled"))
@@ -129,9 +139,8 @@ internal static class SampleApi
         app.MapPost("/payments", (CreateOrderRequest request) => TypedResults.Ok(request.Name))
             .RequireIdempotencyKey()
             .AllowAnonymous();
-        app.MapPut(
-                "/payments/{id:int}",
-                (int id, [FromHeader(Name = "Idempotency-Key")] string? key) => TypedResults.NoContent()
+        app.MapPut("/payments/{id:int}", (int id, [FromHeader(Name = "Idempotency-Key")] string? key) =>
+                TypedResults.NoContent()
             )
             .WithIdempotency(options =>
             {
@@ -147,9 +156,8 @@ internal static class SampleApi
             .WithIdempotency(options => options.MismatchStatusCode = StatusCodes.Status409Conflict)
             .AllowAnonymous();
 
-        app.MapGet(
-                "/contract",
-                ([FromHeader(Name = "X-Request-Source")] string? source) => TypedResults.Ok(source ?? "")
+        app.MapGet("/contract", ([FromHeader(Name = "X-Request-Source")] string? source) =>
+                TypedResults.Ok(source ?? "")
             )
             .WithMetadata(
                 new HttpContractMetadata
@@ -173,12 +181,29 @@ internal static class SampleApi
             .AllowAnonymous();
 
         // The return type is declared because the compiler emits no nullable annotations for an inferred one.
-        app.MapGet(
-            "/envelopes/nullable",
-            Ok<DataEnvelope<string?>> () => TypedResults.Ok(new DataEnvelope<string?>(null))
+        app.MapGet("/envelopes/nullable", Ok<DataEnvelope<string?>> () =>
+            TypedResults.Ok(new DataEnvelope<string?>(null))
         );
         app.MapGet("/envelopes/plain", () => TypedResults.Ok(new DataEnvelope<string>("x")));
+
+        // The framework envelopes, named in full because this file declares its own DataEnvelope<T>.
+        app.MapGet("/envelopes/tagged", () =>
+            TypedResults.Ok(new Headless.Primitives.DataEnvelope<OrderView>(new OrderView()))
+        );
+        app.MapGet("/envelopes/tagged-value", () => TypedResults.Ok(new ValueEnvelope<OrderView>(new OrderView())));
+        app.MapGet("/envelopes/tagged-operations", () =>
+            TypedResults.Ok(new OperationsDataEnvelope<OrderView>(new OrderView()))
+        );
+        app.MapGet("/envelopes/untagged", () =>
+            TypedResults.Ok(new Headless.Primitives.DataEnvelope<CreateOrderRequest>(new CreateOrderRequest()))
+        );
+
+        app.MapPut("/orders/{id:int}/create-only", (int id) => TypedResults.NoContent())
+            .WithMetadata(new RequireIfMatchAttribute { AllowCreateOnly = true });
     }
+
+    [OperationId("Explicit_Attributed")]
+    private static Ok<string> _GetAttributed() => TypedResults.Ok("attributed");
 }
 
 public enum OrderStatus
@@ -327,6 +352,10 @@ public sealed class ProductsController : ControllerBase
     [HttpGet("find/by-code")]
     [ActionName("Find")]
     public Ok<string> FindByCode(string code) => TypedResults.Ok(code);
+
+    [HttpGet("search", Name = "SearchProducts")]
+    [OperationId("Products_Search")]
+    public Ok<string> Search(string term) => TypedResults.Ok(term);
 }
 
 /// <summary>Returns <see cref="ApiResult"/> outcomes, so its whole response contract comes from the return types.</summary>

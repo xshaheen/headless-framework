@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Jobs.Internal;
 using Headless.Jobs.Managers;
 using Headless.UnitOfWork;
 
@@ -11,6 +12,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
     where TCronJob : CronJobEntity, new()
 {
     private readonly ITimeJobManager<TTimeJob> _timeJobManager;
+    private readonly IWorkflowTimeJobManager<TTimeJob>? _workflowTimeJobManager;
     private readonly ICronJobManager<TCronJob> _cronJobManager;
     private readonly IInternalJobManager _internalJobManager;
     private readonly IJobsHostScheduler _jobsHostScheduler;
@@ -19,6 +21,14 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
     private readonly Func<Type, JobFunctionDescriptor?> _descriptorByJobType;
     private readonly JobsRequestSerializationOptions _serializationOptions;
     private readonly int _maxChainDepth;
+    private readonly int _maxFanOutWidth;
+    private readonly int _maxWorkflowNodes;
+    private readonly int _maxDecisionPaths;
+    private readonly int _maxJobValueBytes;
+    private readonly TimeSpan _defaultCompensationAttemptTimeout;
+    private readonly int _maxCompensationsPerWorkflow;
+    private readonly int _maxCompensationPayloadBytes;
+    private readonly int _maxWorkflowCompensationBytes;
     private readonly JobSchedulingPolicies _policies;
 
     public JobScheduler(
@@ -29,7 +39,8 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         IJobsHostScheduler jobsHostScheduler,
         JobsRequestSerializationOptions serializationOptions,
         JobSchedulingPolicies policies,
-        SchedulerOptionsBuilder? schedulerOptions = null
+        SchedulerOptionsBuilder? schedulerOptions = null,
+        IWorkflowTimeJobManager<TTimeJob>? workflowTimeJobManager = null
     )
         : this(
             timeJobManager,
@@ -41,7 +52,17 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
             functionRegistry.DescriptorsByJobType.GetValueOrDefault,
             serializationOptions,
             schedulerOptions?.MaxChainDepth ?? SchedulerOptionsBuilder.DefaultMaxChainDepth,
-            policies
+            policies,
+            schedulerOptions?.MaxFanOutWidth ?? SchedulerOptionsBuilder.DefaultMaxFanOutWidth,
+            workflowTimeJobManager,
+            schedulerOptions?.MaxWorkflowNodes ?? SchedulerOptionsBuilder.DefaultMaxWorkflowNodes,
+            schedulerOptions?.MaxDecisionPaths ?? SchedulerOptionsBuilder.DefaultMaxDecisionPaths,
+            schedulerOptions?.MaxJobValueBytes ?? JobValueLimits.DefaultMaxJobValueBytes,
+            schedulerOptions?.DefaultCompensationAttemptTimeout ?? JobValueLimits.DefaultCompensationAttemptTimeout,
+            schedulerOptions?.MaxCompensationsPerWorkflow ?? SchedulerOptionsBuilder.DefaultMaxCompensationsPerWorkflow,
+            schedulerOptions?.MaxCompensationPayloadBytes ?? SchedulerOptionsBuilder.DefaultMaxCompensationPayloadBytes,
+            schedulerOptions?.MaxWorkflowCompensationBytes
+                ?? SchedulerOptionsBuilder.DefaultMaxWorkflowCompensationBytes
         ) { }
 
     internal JobScheduler(
@@ -54,10 +75,20 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         Func<Type, JobFunctionDescriptor?>? descriptorByJobType = null,
         JobsRequestSerializationOptions? serializationOptions = null,
         int maxChainDepth = SchedulerOptionsBuilder.DefaultMaxChainDepth,
-        JobSchedulingPolicies? policies = null
+        JobSchedulingPolicies? policies = null,
+        int maxFanOutWidth = SchedulerOptionsBuilder.DefaultMaxFanOutWidth,
+        IWorkflowTimeJobManager<TTimeJob>? workflowTimeJobManager = null,
+        int maxWorkflowNodes = SchedulerOptionsBuilder.DefaultMaxWorkflowNodes,
+        int maxDecisionPaths = SchedulerOptionsBuilder.DefaultMaxDecisionPaths,
+        int maxJobValueBytes = JobValueLimits.DefaultMaxJobValueBytes,
+        TimeSpan? defaultCompensationAttemptTimeout = null,
+        int maxCompensationsPerWorkflow = SchedulerOptionsBuilder.DefaultMaxCompensationsPerWorkflow,
+        int maxCompensationPayloadBytes = SchedulerOptionsBuilder.DefaultMaxCompensationPayloadBytes,
+        int maxWorkflowCompensationBytes = SchedulerOptionsBuilder.DefaultMaxWorkflowCompensationBytes
     )
     {
         _timeJobManager = Argument.IsNotNull(timeJobManager);
+        _workflowTimeJobManager = workflowTimeJobManager ?? (timeJobManager as IWorkflowTimeJobManager<TTimeJob>);
         _cronJobManager = Argument.IsNotNull(cronJobManager);
         _internalJobManager = Argument.IsNotNull(internalJobManager);
         _jobsHostScheduler = Argument.IsNotNull(jobsHostScheduler);
@@ -66,6 +97,15 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         _descriptorByJobType = descriptorByJobType ?? (static _ => null);
         _serializationOptions = serializationOptions ?? JobsRequestSerializationOptions.Default;
         _maxChainDepth = Argument.IsPositive(maxChainDepth);
+        _maxFanOutWidth = Argument.IsPositive(maxFanOutWidth);
+        _maxWorkflowNodes = Argument.IsPositive(maxWorkflowNodes);
+        _maxDecisionPaths = Argument.IsPositive(maxDecisionPaths);
+        _maxJobValueBytes = JobValueLimits.ResolveMaxJobValueBytes(maxJobValueBytes);
+        _defaultCompensationAttemptTimeout = defaultCompensationAttemptTimeout
+            ?? JobValueLimits.DefaultCompensationAttemptTimeout;
+        _maxCompensationsPerWorkflow = Argument.IsPositive(maxCompensationsPerWorkflow);
+        _maxCompensationPayloadBytes = Argument.IsPositive(maxCompensationPayloadBytes);
+        _maxWorkflowCompensationBytes = Argument.IsPositive(maxWorkflowCompensationBytes);
         _policies = policies ?? JobSchedulingPolicies.Empty;
     }
 
@@ -80,6 +120,32 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         }
 
         return accepted;
+    }
+
+    public async Task<bool> CancelWorkflowAsync(Guid workflowId, CancellationToken cancellationToken = default)
+    {
+        if (_workflowTimeJobManager is not { } workflowManager)
+        {
+            throw new InvalidOperationException("Workflow cancellation requires a workflow-capable time-job manager.");
+        }
+
+        var accepted = await workflowManager.CancelWorkflowAsync(workflowId, cancellationToken).ConfigureAwait(false);
+        if (accepted)
+        {
+            _jobsHostScheduler.Restart();
+        }
+
+        return accepted;
+    }
+
+    public Task<JobWorkflowRun?> GetWorkflowAsync(Guid workflowId, CancellationToken cancellationToken = default)
+    {
+        if (_workflowTimeJobManager is not { } workflowManager)
+        {
+            throw new InvalidOperationException("Workflow status reads require a workflow-capable time-job manager.");
+        }
+
+        return workflowManager.GetWorkflowAsync(workflowId, cancellationToken);
     }
 
     public async Task<bool> PauseCronAsync(Guid cronJobId, CancellationToken cancellationToken = default)
@@ -166,13 +232,13 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         );
     }
 
-    public async Task<Guid> EnqueueAsync(JobChain chain, CancellationToken cancellationToken = default)
+    public async Task<Guid> EnqueueAsync(JobWorkflow chain, CancellationToken cancellationToken = default)
     {
         Argument.IsNotNull(chain);
 
         // Validate the whole tree first (depth, then per-node descriptor resolution) so nothing is persisted when any
         // node is invalid — the manager's add path validates only the root, so per-node resolution closes that gap.
-        // Depth was computed once when the builder froze the chain (JobChainBuilder.Build); read it instead of walking.
+        // Depth was computed once when the builder froze the chain (JobWorkflowBuilder.Build); read it instead of walking.
         var depth = chain.Depth;
         if (depth > _maxChainDepth)
         {
@@ -184,12 +250,176 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
             );
         }
 
+        _EnsureWorkflowBounds(chain.Root);
+
         // Map to a fresh TTimeJob tree on every call so re-enqueueing the same built chain yields independent trees;
-        // one manager add persists the whole graph atomically via the existing tree-stamping + insert path.
-        var root = _BuildChainEntity(chain.Root, runCondition: null);
-        var persisted = await _timeJobManager.AddAsync(root, cancellationToken).ConfigureAwait(false);
+        // workflow-capable managers persist the instance, tree, static descriptors, and completion row atomically.
+        var staticCompensations = new List<PendingStaticCompensation<TTimeJob>>();
+        var totalCompensationBytes = 0L;
+        var root = _BuildChainEntity(chain.Root, runCondition: null, staticCompensations, ref totalCompensationBytes);
+        var persisted = _workflowTimeJobManager is { } workflowManager
+            ? await workflowManager
+                .AddWorkflowAsync(
+                    root,
+                    chain.Name,
+                    staticCompensations,
+                    chain.DeadlineDuration,
+                    chain.DeadlineAt,
+                    cancellationToken
+                )
+                .ConfigureAwait(false)
+            : await _timeJobManager.AddAsync(root, cancellationToken).ConfigureAwait(false);
 
         return persisted.Id;
+    }
+
+    public Task<IReadOnlyList<JobWorkflowEvent>?> GetWorkflowEventsAsync(
+        Guid workflowId,
+        long? afterRevision = null,
+        int limit = JobValueLimits.DefaultWorkflowEventPageLimit,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (afterRevision is < 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(afterRevision),
+                afterRevision,
+                "afterRevision must be non-negative."
+            );
+        }
+
+        if (limit is < 1 or > JobValueLimits.MaxWorkflowEventPageLimit)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(limit),
+                limit,
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"limit must be between 1 and {JobValueLimits.MaxWorkflowEventPageLimit}."
+                )
+            );
+        }
+
+        if (_workflowTimeJobManager is not { } workflowManager)
+        {
+            return Task.FromResult<IReadOnlyList<JobWorkflowEvent>?>(null);
+        }
+
+        return workflowManager.GetWorkflowEventsAsync(workflowId, afterRevision, limit, cancellationToken);
+    }
+
+    public Task<bool> ResumeCompensationAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(repair);
+        repair.Validate();
+
+        if (_workflowTimeJobManager is not { } workflowManager)
+        {
+            return Task.FromResult(false);
+        }
+
+        return workflowManager.ResumeCompensationAsync(workflowId, repair, cancellationToken);
+    }
+
+    public Task<bool> SkipCompensationAsync(
+        Guid workflowId,
+        Guid compensationJobId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(repair);
+        repair.Validate();
+
+        if (_workflowTimeJobManager is not { } workflowManager)
+        {
+            return Task.FromResult(false);
+        }
+
+        return workflowManager.SkipCompensationAsync(workflowId, compensationJobId, repair, cancellationToken);
+    }
+
+    public Task<bool> ResolveWorkflowAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(repair);
+        repair.Validate();
+
+        if (_workflowTimeJobManager is not { } workflowManager)
+        {
+            return Task.FromResult(false);
+        }
+
+        return workflowManager.ResolveWorkflowAsync(workflowId, repair, cancellationToken);
+    }
+
+    public Task<bool> RetryWorkflowAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(repair);
+        repair.Validate();
+
+        if (_workflowTimeJobManager is not { } workflowManager)
+        {
+            return Task.FromResult(false);
+        }
+
+        return workflowManager.RetryWorkflowAsync(workflowId, repair, cancellationToken);
+    }
+
+    public Task<JobSignalOutcome> SignalAsync<T>(
+        JobSignalKey<T> key,
+        string occurrence,
+        T payload,
+        CancellationToken cancellationToken = default
+    )
+        where T : notnull => SignalAsync(key, occurrence, payload, options: null, cancellationToken);
+
+    public Task<JobSignalOutcome> SignalAsync<T>(
+        JobSignalKey<T> key,
+        string occurrence,
+        T payload,
+        JobSignalOptions? options,
+        CancellationToken cancellationToken = default
+    )
+        where T : notnull
+    {
+        Argument.IsNotNull(key);
+        Argument.IsNotNull(payload);
+        var validatedOccurrence = JobContract.ValidateName(occurrence);
+
+        if (_workflowTimeJobManager is not { } workflowManager)
+        {
+            throw new InvalidOperationException("Workflow signals require a workflow-capable time-job manager.");
+        }
+
+        var (storedPayload, digest) = JobsValueSerialization.SerializeWithDigest(
+            payload,
+            typeof(T),
+            _serializationOptions,
+            _maxJobValueBytes
+        );
+
+        return workflowManager.SendWorkflowSignalAsync(
+            key.Name,
+            key.Version,
+            validatedOccurrence,
+            digest,
+            storedPayload,
+            options,
+            cancellationToken
+        );
     }
 
     public Task<Guid> ScheduleAsync<TArgs>(
@@ -351,6 +581,8 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
             RetryIntervals = resolved.RetryIntervals,
             OnNodeDeath = resolved.OnNodeDeath ?? NodeDeathPolicy.Retry,
             TenantId = resolved.TenantId,
+            Culture = resolved.Culture,
+            UICulture = resolved.UICulture,
             IsSystemJob = resolved.IsSystemJob,
         };
 
@@ -402,6 +634,8 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
             Expression = cronExpression,
             Description = options?.Description,
             TimeZoneId = options?.TimeZoneId,
+            Culture = options?.Culture,
+            UICulture = options?.UICulture,
             Retries = policy.Retries ?? 0,
             RetryIntervals = policy.RetryIntervals,
             OnNodeDeath = policy.OnNodeDeath ?? NodeDeathPolicy.Retry,
@@ -411,53 +645,279 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         return persisted.Id;
     }
 
-    private TTimeJob _BuildChainEntity(JobChainNode node, RunCondition? runCondition)
+    private TTimeJob _BuildChainEntity(
+        JobWorkflowNode node,
+        RunCondition? runCondition,
+        List<PendingStaticCompensation<TTimeJob>> staticCompensations,
+        ref long totalCompensationBytes
+    )
     {
-        var descriptor = _ResolveNodeDescriptor(node);
-        var options = _policies.Resolve(descriptor, node.Options);
-        // A chain is one atomic multi-node tree with a single root identity; per-node idempotency windows would
-        // dedup arbitrary subtrees against the root's all-or-nothing insert. Reject before any entity is built.
-        if (options.IdempotencyKey is not null)
+        TTimeJob entity;
+
+        if (node.IsWait)
         {
-            throw new ArgumentException(
-                "Chain nodes do not accept idempotency keys; the chain insert is already atomic.",
-                nameof(node)
+            entity = new TTimeJob
+            {
+                Function = JobContract.WorkflowWaitFunction,
+                ContractVersion = JobContract.InitialVersion,
+                ExecutionTime = null,
+                Retries = 0,
+                OnNodeDeath = NodeDeathPolicy.Retry,
+                RunCondition = runCondition,
+                StepName = node.StepName,
+                DecisionPath = node.DecisionPath,
+                SignalName = node.SignalName,
+                SignalVersion = node.SignalVersion,
+                SignalOccurrence = node.SignalOccurrence,
+                WaitTimeoutTicks = node.WaitTimeout!.Value.Ticks,
+            };
+        }
+        else
+        {
+            var descriptor = _ResolveNodeDescriptor(node);
+            var options = _policies.Resolve(descriptor, node.Options);
+            // A chain is one atomic multi-node tree with a single root identity; per-node idempotency windows would
+            // dedup arbitrary subtrees against the root's all-or-nothing insert. Reject before any entity is built.
+            if (options.IdempotencyKey is not null)
+            {
+                throw new ArgumentException(
+                    "Chain nodes do not accept idempotency keys; the chain insert is already atomic.",
+                    nameof(node)
+                );
+            }
+
+            entity = new TTimeJob
+            {
+                Function = descriptor.FunctionName,
+                ContractVersion = descriptor.ContractVersion,
+                CorrelationId = options.CorrelationId,
+                CausationId = options.CausationId,
+                Request = descriptor.RequestType is null
+                    ? null
+                    : JobsHelper.CreateBoundedJobRequest(
+                        node.Payload!,
+                        descriptor.RequestType,
+                        _serializationOptions,
+                        _serializationOptions.MaxDecompressedRequestBytes
+                    ),
+                ExecutionTime = node.ExecutionTime?.UtcDateTime,
+                AuthoredExecutionTime = node.ExecutionTime?.UtcDateTime,
+                Description = options.Description,
+                Retries = options.Retries ?? 0,
+                RetryIntervals = options.RetryIntervals,
+                OnNodeDeath = options.OnNodeDeath ?? NodeDeathPolicy.Retry,
+                TenantId = options.TenantId,
+                Culture = options.Culture,
+                UICulture = options.UICulture,
+                IsSystemJob = options.IsSystemJob,
+                RunCondition = runCondition,
+                StepName = node.StepName,
+                ResultName = node.ResultName,
+                ResultVersion = node.ResultVersion,
+                DecisionPath = node.DecisionPath,
+                DeclaredDecisionPaths =
+                    node.DecisionPaths.Count == 0 ? null : [.. node.DecisionPaths.Select(static p => p.Path.Name)],
+                HasStaticCompensation = node.StaticCompensation is not null,
+            };
+
+            if (node.StaticCompensation is { } staticComp)
+            {
+                if (staticCompensations.Count >= _maxCompensationsPerWorkflow)
+                {
+                    throw new InvalidOperationException(
+                        string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"The job workflow exceeds the configured maximum of {_maxCompensationsPerWorkflow} compensation descriptors."
+                        )
+                    );
+                }
+
+                var undoDescriptor = _ResolveCompensationDescriptor(staticComp);
+                var undoOptions = _policies.ResolveCompensation(undoDescriptor, staticComp.Options);
+                byte[]? undoPayload = null;
+                string undoDigest = JobValueLimits.EmptyCompensationRequestDigest;
+                var undoBytes = 0;
+
+                if (undoDescriptor.RequestType is not null)
+                {
+                    (undoPayload, undoDigest, undoBytes) = JobsValueSerialization.SerializeWithDigestAndLength(
+                        staticComp.Payload!,
+                        undoDescriptor.RequestType,
+                        _serializationOptions,
+                        _maxCompensationPayloadBytes
+                    );
+                }
+
+                totalCompensationBytes += undoBytes;
+                if (totalCompensationBytes > _maxWorkflowCompensationBytes)
+                {
+                    throw new InvalidOperationException(
+                        string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"Total workflow compensation payload bytes ({totalCompensationBytes}) exceed the configured maximum of {_maxWorkflowCompensationBytes} bytes."
+                        )
+                    );
+                }
+
+                var explicitKey = staticComp.Options?.OperationKey;
+                var timeout = staticComp.Options?.AttemptTimeout ?? _defaultCompensationAttemptTimeout;
+
+                staticCompensations.Add(
+                    new PendingStaticCompensation<TTimeJob>(
+                        entity,
+                        new JobCompensationDescriptorEntity
+                        {
+                            Ordinal = 0,
+                            IsStatic = true,
+                            IsArmed = false,
+                            Function = undoDescriptor.FunctionName,
+                            ContractVersion = undoDescriptor.ContractVersion,
+                            HasExplicitOperationKey = explicitKey is not null,
+                            OperationKey = explicitKey ?? undoDigest,
+                            Request = undoPayload,
+                            RequestDigest = undoDigest,
+                            RequestPayloadBytes = undoBytes,
+                            Description = undoOptions.Description,
+                            Retries = undoOptions.Retries ?? 0,
+                            RetryIntervals = undoOptions.RetryIntervals,
+                            Culture = undoOptions.Culture,
+                            UICulture = undoOptions.UICulture,
+                            AttemptTimeoutTicks = timeout.Ticks,
+                            State = JobCompensationDescriptorState.Pending,
+                        }
+                    )
+                );
+            }
+        }
+
+        foreach (var branch in node.Branches)
+        {
+            entity.Children.Add(
+                _BuildChainEntity(branch, RunCondition.OnSuccess, staticCompensations, ref totalCompensationBytes)
             );
         }
 
-        var entity = new TTimeJob
+        foreach (var decisionPath in node.DecisionPaths)
         {
-            Function = descriptor.FunctionName,
-            ContractVersion = descriptor.ContractVersion,
-            CorrelationId = options.CorrelationId,
-            CausationId = options.CausationId,
-            Request = descriptor.RequestType is null
-                ? null
-                : JobsHelper.CreateJobRequest(node.Payload!, descriptor.RequestType, _serializationOptions),
-            ExecutionTime = node.ExecutionTime?.UtcDateTime,
-            Description = options.Description,
-            Retries = options.Retries ?? 0,
-            RetryIntervals = options.RetryIntervals,
-            OnNodeDeath = options.OnNodeDeath ?? NodeDeathPolicy.Retry,
-            TenantId = options.TenantId,
-            IsSystemJob = options.IsSystemJob,
-            RunCondition = runCondition,
-        };
+            if (decisionPath.Root is { } pathRoot)
+            {
+                var pathEntity = _BuildChainEntity(
+                    pathRoot,
+                    RunCondition.OnDecision,
+                    staticCompensations,
+                    ref totalCompensationBytes
+                );
+                pathEntity.DecisionPath = decisionPath.Path.Name;
+                entity.Children.Add(pathEntity);
+            }
+        }
 
         if (node.OnSuccess is not null)
         {
-            entity.Children.Add(_BuildChainEntity(node.OnSuccess, RunCondition.OnSuccess));
+            var onSuccess = _BuildChainEntity(
+                node.OnSuccess,
+                RunCondition.OnSuccess,
+                staticCompensations,
+                ref totalCompensationBytes
+            );
+            onSuccess.JoinPolicy = node.OnSuccess.JoinPolicy;
+            entity.Children.Add(onSuccess);
         }
 
         if (node.OnFailure is not null)
         {
-            entity.Children.Add(_BuildChainEntity(node.OnFailure, RunCondition.OnFailure));
+            entity.Children.Add(
+                _BuildChainEntity(
+                    node.OnFailure,
+                    RunCondition.OnFailure,
+                    staticCompensations,
+                    ref totalCompensationBytes
+                )
+            );
         }
 
         return entity;
     }
 
-    private JobFunctionDescriptor _ResolveNodeDescriptor(JobChainNode node)
+    private JobFunctionDescriptor _ResolveCompensationDescriptor(JobWorkflowStaticCompensation compensation)
+    {
+        if (compensation.JobType is { } jobType)
+        {
+            return _GetJobDescriptor(jobType);
+        }
+
+        var payloadType = compensation.PayloadType!;
+        return _descriptorByRequestType(payloadType)
+            ?? throw new JobFunctionNotFoundException(
+                $"No registered job handles compensation request type '{payloadType.FullName ?? payloadType.Name}'."
+            );
+    }
+
+    private void _EnsureWorkflowBounds(JobWorkflowNode root)
+    {
+        var totalNodes = 0;
+        var pending = new Stack<JobWorkflowNode>();
+        pending.Push(root);
+
+        while (pending.TryPop(out var node))
+        {
+            totalNodes++;
+            if (totalNodes > _maxWorkflowNodes)
+            {
+                throw new InvalidOperationException(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"The job workflow has more than the configured maximum of {_maxWorkflowNodes} nodes."
+                    )
+                );
+            }
+
+            if (node.Branches.Count > _maxFanOutWidth)
+            {
+                throw new InvalidOperationException(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"A fan-out has {node.Branches.Count} branches, which exceeds the configured maximum fan-out width of {_maxFanOutWidth} branches."
+                    )
+                );
+            }
+
+            if (node.DecisionPaths.Count > _maxDecisionPaths)
+            {
+                throw new InvalidOperationException(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"A decider has {node.DecisionPaths.Count} declared paths, which exceeds the configured maximum of {_maxDecisionPaths} decision paths."
+                    )
+                );
+            }
+
+            foreach (var branch in node.Branches)
+            {
+                pending.Push(branch);
+            }
+
+            foreach (var decisionPath in node.DecisionPaths)
+            {
+                if (decisionPath.Root is { } pathRoot)
+                {
+                    pending.Push(pathRoot);
+                }
+            }
+
+            if (node.OnSuccess is not null)
+            {
+                pending.Push(node.OnSuccess);
+            }
+
+            if (node.OnFailure is not null)
+            {
+                pending.Push(node.OnFailure);
+            }
+        }
+    }
+
+    private JobFunctionDescriptor _ResolveNodeDescriptor(JobWorkflowNode node)
     {
         if (node.JobType is not null)
         {

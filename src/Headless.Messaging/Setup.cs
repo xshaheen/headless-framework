@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
 using System.Globalization;
 using Headless.Checks;
 using Headless.Coordination;
@@ -155,11 +156,13 @@ public static class SetupMessaging
                 ).AttributeName
                 : null
         ));
+        services.TryAddSingleton(sp => MessagingMetrics.Create(sp.GetService<IMeterFactory>()));
         services.TryAddSingleton(sp => new MessagingTelemetry(
             messagingEnrichers,
             sp.GetService<ILogger<MessagingTelemetry>>(),
             sp.GetService<IOptions<TenantTelemetryOptions>>()?.Value,
-            sp.GetService<ILogTextMasker>()
+            sp.GetService<ILogTextMasker>(),
+            sp.GetRequiredService<MessagingMetrics>()
         ));
 
         // Resolving it validates the primary storage and every AddOutbox(name) registration together, so the
@@ -174,6 +177,7 @@ public static class SetupMessaging
 
         services.TryAddSingleton<IConsumerServiceSelector, ConsumerServiceSelector>();
         services.TryAddSingleton<IConsumeMiddlewarePipeline, ConsumeMiddlewarePipeline>();
+        services.TryAddSingleton<IConsumeBatchMiddlewarePipeline, ConsumeBatchMiddlewarePipeline>();
         // Singleton-with-internal-AsyncScope, mirroring IConsumeMiddlewarePipeline above. Both publishers
         // it serves are Singleton too, so a Scoped pipeline would be a captive dependency. Per-publish
         // scope is created inside ExecuteAsync so scoped publish middleware instances resolve fresh per call.
@@ -197,6 +201,9 @@ public static class SetupMessaging
         // MessagingBuilder.UseDistributedLock(…), not an unrelated app registration.
         services.TryAddKeyedSingleton<IDistributedLock, NullDistributedLock>(MessagingKeys.LockProvider);
         services.TryAddSingleton<INodeMembership, NullNodeMembership>();
+
+        // Every host cleans every store until AddHeadlessCoordination replaces this with the cluster-wide election.
+        services.TryAddSingleton<IClusterDutyElection, LocalClusterDutyElection>();
 
         //Processors
         services.TryAddEnumerable(
@@ -226,6 +233,7 @@ public static class SetupMessaging
         services.TryAddSingleton<BacklogSamplingProcessor>();
 
         //Sender
+        services.TryAddSingleton<MessageStateObservers>();
         services.TryAddSingleton<IMessageSender, MessageSender>();
 
         // Resolved only by a responder host, which bootstrap admits only on a transport that registers IReplyTransport.
@@ -241,6 +249,7 @@ public static class SetupMessaging
 
         // Warning: IPublishMessageSender need to inject at extension project.
         services.TryAddSingleton<ISubscribeExecutor, SubscribeExecutor>();
+        services.TryAddSingleton<IConsumeBatchExecutor, BatchSubscribeExecutor>();
 
         // One limiter per rate-limited consumer identity, shared by its deliveries and disposed with the host.
         services.TryAddSingleton<ConsumerRateLimiters>();
@@ -307,7 +316,9 @@ public static class SetupMessaging
                 sp.GetRequiredService<IOptions<MessagingOptions>>().Value.DefaultDeliveryMode,
                 sp.GetRequiredService<ConsumerRegistry>().DeclaredRoutes,
                 sp.GetService<ILogger<MessagePublisher>>(),
-                ResolveNamedTarget
+                ResolveNamedTarget,
+                BackoffClock.Resolve(sp),
+                sp.GetService<IMessageClaimCheck>()
             );
         });
         // Singleton: these facades are autonomous, so they hold no scope-bound state and framework singletons
@@ -315,27 +326,26 @@ public static class SetupMessaging
         // active unit of work is the unit-of-work outbox's job, reached from the unit itself.
         services.TryAddSingleton<IBus>(sp => new Bus(sp.GetRequiredService<MessagePublisher>()));
         services.TryAddSingleton<IQueue>(sp => new Queue(sp.GetRequiredService<MessagePublisher>()));
+        // Optional framework announcements check this gate before resolving IBus so a Queue-only default transport
+        // skips sends without opening broker connections or pulling a named Bus transport into default announcements.
+        services.TryAddSingleton<IOptionalBusAnnouncementGate>(static sp => new OptionalBusAnnouncementGate(sp));
 
         // A named transport's IBus and IQueue are keyed by its name, so [FromKeyedServices("partner")] picks the broker;
         // the unkeyed ones above stay the default transport's.
         foreach (var transport in setup.TransportBuilders)
         {
             var name = transport.Name;
-            services.AddKeyedSingleton<IBus>(
-                name,
-                (sp, _) =>
-                    new Bus(
-                        sp.GetRequiredService<MessagePublisher>(),
-                        PublishTarget.For(sp.GetRequiredService<MessagingTransports>().Get(name))
-                    )
+            services.AddKeyedSingleton<IBus>(name, (sp, _) =>
+                new Bus(
+                    sp.GetRequiredService<MessagePublisher>(),
+                    PublishTarget.For(sp.GetRequiredService<MessagingTransports>().Get(name))
+                )
             );
-            services.AddKeyedSingleton<IQueue>(
-                name,
-                (sp, _) =>
-                    new Queue(
-                        sp.GetRequiredService<MessagePublisher>(),
-                        PublishTarget.For(sp.GetRequiredService<MessagingTransports>().Get(name))
-                    )
+            services.AddKeyedSingleton<IQueue>(name, (sp, _) =>
+                new Queue(
+                    sp.GetRequiredService<MessagePublisher>(),
+                    PublishTarget.For(sp.GetRequiredService<MessagingTransports>().Get(name))
+                )
             );
         }
 
@@ -398,6 +408,8 @@ public static class SetupMessaging
     {
         var options = provider.GetRequiredService<IOptions<MessagingOptions>>().Value;
         var declarations = MessageDeclarationFold.Create(provider.GetServices<MessageDeclaration>());
+        var lanePolicy = MessageLanePolicy.Create(declarations, options);
+        registry.SetLanePolicy(lanePolicy);
 
         foreach (var mapping in declarations.NameMappings)
         {
@@ -427,8 +439,28 @@ public static class SetupMessaging
             .GetServices<MessagingTransportRegistration>()
             .Select(static registration => registration.Name)
             .ToArray();
-        var consumeFilter = _RegisterConsumers(registrations, options, registry, controls, transportNames);
-        registry.Complete(declarations, consumeFilter);
+        // Read from the descriptors recorded while configuring services, so the check needs no middleware instance.
+        var middleware = provider.GetService<IMiddlewareDescriptorRegistry>()?.Descriptors ?? [];
+        var consumeFilter = _RegisterConsumers(
+            registrations,
+            options,
+            registry,
+            controls,
+            transportNames,
+            middleware,
+            lanePolicy
+        );
+        // Keep the name, version and lane policy for consumers and keyed sends, but don't advertise a default
+        // announcement route to providers with no Bus. Their capability factories may themselves read this registry.
+        if (!_HasDefaultBusTransport(provider) && declarations.Routes.Any(static r => r.IsOptional))
+        {
+            declarations = declarations with
+            {
+                Routes = [.. declarations.Routes.Where(static r => !r.IsOptional || r.Lane != MessageLane.Bus)],
+            };
+        }
+
+        registry.Complete(declarations, consumeFilter, lanePolicy);
 
         return registry;
     }
@@ -439,8 +471,8 @@ public static class SetupMessaging
     /// </summary>
     /// <remarks>
     /// A generated consumer carries no message-level settings, so it takes its message's contract version from the
-    /// registration that declares the message on that lane, such as a <c>Message&lt;T&gt;(name, version)</c> contract,
-    /// and the initial version when nothing declares it.
+    /// registration that declares the message on that lane, such as a <c>Message&lt;T&gt;(name, lanes, version)</c>
+    /// contract, and the initial version when nothing declares it.
     /// </remarks>
     internal static IEnumerable<MessageRegistration> CreateModuleRegistrations(
         IEnumerable<MessagingModuleContribution> modules,
@@ -486,6 +518,7 @@ public static class SetupMessaging
                     OnSubscriptionEstablished = consumer.OnSubscriptionEstablished,
                     ResponseType = consumer.ResponseType,
                     FailurePolicyFactory = consumer.FailurePolicyFactory,
+                    BatchDispatch = consumer.BatchDispatch,
                 },
                 contractVersions.GetValueOrDefault(
                     (consumer.MessageType, consumer.Lane),
@@ -505,7 +538,9 @@ public static class SetupMessaging
         MessagingOptions options,
         ConsumerRegistry registry,
         MessagingHostControls controls,
-        IReadOnlyList<string> transportNames
+        IReadOnlyList<string> transportNames,
+        IReadOnlyList<MiddlewareDescriptor> middleware,
+        MessageLanePolicy lanePolicy
     )
     {
         var registeredKeys =
@@ -517,6 +552,22 @@ public static class SetupMessaging
         {
             foreach (var consumer in registration.Consumers)
             {
+                if (
+                    lanePolicy.TryGetAllowedLane(registration.MessageType, out var allowedLane)
+                    && allowedLane != registration.Lane
+                )
+                {
+                    throw new InvalidOperationException(
+                        $"Consumer '{consumer.ConsumerIdentity}' "
+                            + $"({consumer.ConsumerType.FullName ?? consumer.ConsumerType.Name} in "
+                            + $"{_DescribeSource(consumer.DeclaringModule)}) consumes message type "
+                            + $"{registration.MessageType.FullName ?? registration.MessageType.Name} on lane "
+                            + $"{registration.Lane}, but this host allows it only on lane {allowedLane}. Remove the "
+                            + $"consumer, consume it on lane {allowedLane}, or update the message's declared lanes or "
+                            + "host restriction."
+                    );
+                }
+
                 var resolved = options.CreateConsumerMetadata(
                     consumer.ConsumerType,
                     registration.MessageType,
@@ -535,10 +586,25 @@ public static class SetupMessaging
                     MessageBinding = consumer.MessageBinding,
                     EveryInstance = consumer.EveryInstance,
                     Dispatch = consumer.Dispatch,
+                    BatchDispatch = consumer.BatchDispatch,
                     OnSubscriptionEstablished = consumer.OnSubscriptionEstablished,
                     DeclaringModule = consumer.DeclaringModule,
                     ResponseType = consumer.ResponseType,
                 };
+
+                if (lanePolicy.TryGetExcludedNameOwner(resolved.Lane, resolved.MessageName, out var restriction))
+                {
+                    throw new InvalidOperationException(
+                        $"Consumer '{resolved.ConsumerIdentity}' "
+                            + $"({resolved.ConsumerType.FullName ?? resolved.ConsumerType.Name} in "
+                            + $"{_DescribeSource(resolved.DeclaringModule)}) consumes message name "
+                            + $"'{resolved.MessageName}' (type {resolved.MessageType.FullName ?? resolved.MessageType.Name}) "
+                            + $"on lane {resolved.Lane}, which is reserved by "
+                            + $"{restriction.MessageType.FullName ?? restriction.MessageType.Name} (allowed only on "
+                            + $"lane {restriction.AllowedLane}). Use a different message name, remove the consumer, or "
+                            + "update the message's declared lanes or host restriction."
+                    );
+                }
 
                 var policy = _ResolveDeclaredFailurePolicy(consumer, resolved, declaredPolicies);
                 resolved = resolved with { FailurePolicy = policy?.Definition };
@@ -549,7 +615,8 @@ public static class SetupMessaging
                     resolved.MessageContractVersion,
                     resolved.EveryInstance,
                     resolved.ResponseType,
-                    policy?.Type
+                    policy?.Type,
+                    resolved.IsBatch
                 );
 
                 if (registeredKeys.TryGetValue(key, out var existing))
@@ -586,11 +653,17 @@ public static class SetupMessaging
             }
         }
 
+        // Validate explicitly lane-targeted middleware before ConsumeOnly filtering so excluded-lane registrations fail
+        // even when consumers are filtered out. Global and lane-wide middleware remains valid.
+        _RejectExcludedLaneMiddleware(middleware, lanePolicy);
+
         // Tuning never changes the identity, lane, or message a conflict check reads, so its errors are reported only
         // after registration: a conflicting declaration surfaces first.
         var errors = new List<string>();
         var tuned = ConsumerTuningApplier.Apply(consumers, controls, errors);
         _BindTransports(tuned, transportNames, errors);
+        _RejectInvalidBatchConsumers(tuned, options.RetryPolicy.InitialDispatchGrace, errors);
+        _RejectUnreachableConsumeMiddleware(tuned, middleware, errors);
         var circuitBreakerKeys = new HashSet<string>(StringComparer.Ordinal);
         foreach (var consumer in tuned)
         {
@@ -616,6 +689,36 @@ public static class SetupMessaging
 
         // Resolved against every registered identity, so a filter never makes a message unpublishable.
         return MessagingConsumeFilter.Create(controls.ConsumeOnly, tuned);
+    }
+
+    private static void _RejectExcludedLaneMiddleware(
+        IReadOnlyList<MiddlewareDescriptor> middleware,
+        MessageLanePolicy lanePolicy
+    )
+    {
+        if (lanePolicy.IsEmpty)
+        {
+            return;
+        }
+
+        foreach (var descriptor in middleware)
+        {
+            if (descriptor.Scope != MiddlewareScope.Message || descriptor.MessageType is not { } messageType)
+            {
+                continue;
+            }
+
+            if (lanePolicy.TryGetAllowedLane(messageType, out var allowedLane) && descriptor.Lane != allowedLane)
+            {
+                throw new InvalidOperationException(
+                    $"Middleware {descriptor.MiddlewareType.FullName ?? descriptor.MiddlewareType.Name} "
+                        + $"({descriptor.Direction}) targets message type {messageType.FullName ?? messageType.Name} "
+                        + $"on lane {descriptor.Lane}, but this host allows it only on lane {allowedLane}. Register it "
+                        + $"for lane {allowedLane}, remove it, or update the message's declared lanes or host "
+                        + "restriction."
+                );
+            }
+        }
     }
 
     /// <summary>
@@ -672,6 +775,139 @@ public static class SetupMessaging
             }
 
             tuned[index] = consumer with { TransportName = registered };
+        }
+    }
+
+    /// <summary>
+    /// Reports every batch consumer whose settings the batch dispatch cannot honor. Each identity is reported once per
+    /// rule, because tuning applies by identity and every entry of one identity carries the same settings.
+    /// </summary>
+    /// <remarks>Reads only the registered metadata, so it touches no store or broker.</remarks>
+    private static void _RejectInvalidBatchConsumers(
+        ConsumerMetadata[] tuned,
+        TimeSpan initialDispatchGrace,
+        List<string> errors
+    )
+    {
+        foreach (var group in tuned.GroupBy(static x => x.ConsumerIdentity, StringComparer.Ordinal))
+        {
+            var identity = group.ToArray();
+            var batches = Array.FindAll(identity, static x => x.IsBatch);
+            if (batches.Length == 0)
+            {
+                continue;
+            }
+
+            var name = group.Key;
+            var first = batches[0];
+
+            // The concurrency limit, circuit breaker, and rate limiter belong to the identity, so one identity cannot
+            // count batches for some messages and single deliveries for others. A responder answers each request on
+            // its own, which a batch cannot do.
+            if (Array.Exists(identity, static x => x.IsResponder))
+            {
+                errors.Add(
+                    $"Consumer '{name}' handles messages in batches and also responds to requests. A reply answers one "
+                        + "request, so a responder cannot batch; declare the responder under its own identity."
+                );
+            }
+            else if (batches.Length != identity.Length)
+            {
+                errors.Add(
+                    $"Consumer '{name}' implements both IConsume<TMessage> and IConsumeBatch<TMessage>. Its "
+                        + "concurrency, circuit breaker, and rate limit apply to the whole identity, so one identity "
+                        + "handles every message one at a time or every message in batches; split the consumer."
+                );
+            }
+
+            if (Array.Exists(batches, static x => x.EveryInstance))
+            {
+                errors.Add(
+                    $"Batch consumer '{name}' is an every-instance consumer. An every-instance subscription has no "
+                        + "inbox to batch from; make the consumer competing or consume one message at a time."
+                );
+
+                // An every-instance consumer has no inbox, retry, or per-key order, so the rules below cannot apply.
+                continue;
+            }
+
+            if (first.BatchMaxWait >= initialDispatchGrace)
+            {
+                errors.Add(
+                    $"Batch consumer '{name}' waits up to {first.BatchMaxWait} for a batch, which is not shorter than "
+                        + $"RetryPolicy.InitialDispatchGrace ({initialDispatchGrace}). A message still waiting in a batch "
+                        + "after that grace is dispatched again as crash recovery; shorten the batch wait or lengthen "
+                        + "the grace."
+                );
+            }
+
+            if (first.Sequential)
+            {
+                errors.Add(
+                    $"Batch consumer '{name}' is also sequential. A batch mixes routing affinity keys, so it cannot "
+                        + "keep per-key order; turn off Sequential or consume one message at a time."
+                );
+            }
+
+            // A member that fails inside a batch is retried on its own through a delayed retry, so a policy without
+            // one would end the message on its first failure.
+            if (Array.Exists(batches, static x => x.FailurePolicy is not { DelayedRetries: > 0 }))
+            {
+                errors.Add(
+                    $"Batch consumer '{name}' runs under a failure policy with no delayed retries. A message that "
+                        + "fails inside a batch is retried on its own later, so the policy needs at least one delayed "
+                        + "retry; add one through Tune(...).FailurePolicy(...) or "
+                        + $"'{ConsumerTuningApplier.TuningConfigurationSection}:{name}:FailurePolicy:DelayedRetries'."
+                );
+            }
+
+            if (first.Middleware.Count != 0)
+            {
+                errors.Add(
+                    $"Batch consumer '{name}' is tuned with consume middleware "
+                        + $"{string.Join(", ", first.Middleware.Select(static x => x.FullName ?? x.Name))}. "
+                        + "Per-message consume middleware never runs around a batch; use "
+                        + "Tune(...).UseBatchMiddleware<TMiddleware>() instead."
+                );
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reports per-message consume middleware registered for a message whose every consumer on that lane batches, so
+    /// it could never run.
+    /// </summary>
+    /// <remarks>
+    /// Lane-wide consume middleware is not reported: it still runs for the lane's single-message consumers, and is
+    /// skipped for its batch consumers.
+    /// </remarks>
+    private static void _RejectUnreachableConsumeMiddleware(
+        ConsumerMetadata[] tuned,
+        IReadOnlyList<MiddlewareDescriptor> middleware,
+        List<string> errors
+    )
+    {
+        foreach (
+            var descriptor in middleware.Where(static x =>
+                x is { Direction: MiddlewareDirection.Consume, Scope: MiddlewareScope.Message, MessageType: not null }
+            )
+        )
+        {
+            var consumers = Array.FindAll(tuned, x =>
+                x.MessageType == descriptor.MessageType && x.Lane == descriptor.Lane
+            );
+
+            // A message nobody consumes on the lane is left alone, as it is for a host without batch consumers.
+            if (consumers.Length != 0 && Array.TrueForAll(consumers, static x => x.IsBatch))
+            {
+                var messageType = descriptor.MessageType!;
+                errors.Add(
+                    $"Consume middleware {descriptor.MiddlewareType.FullName ?? descriptor.MiddlewareType.Name} is "
+                        + $"registered for {messageType.FullName ?? messageType.Name} on lane {descriptor.Lane}, where "
+                        + "every consumer of that message handles it in batches, so it would never run. Register batch "
+                        + "middleware through AddConsumeBatchMiddlewareFor instead."
+                );
+            }
         }
     }
 
@@ -767,7 +1003,8 @@ public static class SetupMessaging
         string MessageContractVersion,
         bool EveryInstance,
         Type? ResponseType,
-        Type? FailurePolicy
+        Type? FailurePolicy,
+        bool Batch
     );
 
     /// <summary>The failure policy one consumer identity declares, built once.</summary>
@@ -777,4 +1014,22 @@ public static class SetupMessaging
         Type ConsumerType,
         string? Source
     );
+
+    // A named transport cannot supply the unkeyed Bus. Containers without service introspection defer to capabilities.
+    private static bool _HasDefaultBusTransport(IServiceProvider provider) =>
+        provider.GetService<IServiceProviderIsService>()?.IsService(typeof(IBusTransport)) ?? true;
+
+    private sealed class OptionalBusAnnouncementGate(IServiceProvider serviceProvider) : IOptionalBusAnnouncementGate
+    {
+        private readonly Lazy<bool> _isDefaultBusSupported = new(
+            () =>
+                _HasDefaultBusTransport(serviceProvider)
+                && serviceProvider
+                    .GetRequiredService<IMessagingCapabilityModel>()
+                    .Supports(MessageLane.Bus, MessagingProviderRole.Transport),
+            LazyThreadSafetyMode.ExecutionAndPublication
+        );
+
+        public bool IsDefaultBusSupported => _isDefaultBusSupported.Value;
+    }
 }

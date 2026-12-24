@@ -3,6 +3,7 @@
 using Headless.Emails;
 using Headless.Emails.Dev;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
 
@@ -29,6 +30,56 @@ public sealed class DevEmailSenderTests : TestBase
     }
 
     [Fact]
+    public async Task should_create_the_missing_parent_folder_when_sending()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"emails-dev-{Guid.NewGuid():N}");
+        var path = Path.Combine(root, "nested", "emails.log");
+        var services = new ServiceCollection();
+        services.AddHeadlessEmails(setup => setup.UseDevelopment(path));
+        await using var provider = services.BuildServiceProvider();
+        var sender = provider.GetRequiredService<IEmailSender>();
+        Directory.Exists(root).Should().BeFalse("registration must not touch the disk");
+
+        try
+        {
+            var first = await sender.SendAsync(_Request(text: "first body"), AbortToken);
+            var second = await sender.SendAsync(_Request(text: "second body"), AbortToken);
+
+            first.Success.Should().BeTrue();
+            second.Success.Should().BeTrue();
+            var contents = await File.ReadAllTextAsync(path, AbortToken);
+            contents.Should().Contain("first body").And.Contain("second body");
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task should_append_to_a_relative_path_without_a_folder()
+    {
+        var path = $"emails-dev-{Guid.NewGuid():N}.txt";
+        using var sender = _Sender(path);
+
+        try
+        {
+            var result = await sender.SendAsync(_Request(text: "relative body"), AbortToken);
+
+            result.Success.Should().BeTrue();
+            var contents = await File.ReadAllTextAsync(path, AbortToken);
+            contents.Should().Contain("relative body");
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
     public async Task should_serialize_concurrent_writes_without_corruption()
     {
         var path = Path.Combine(Path.GetTempPath(), $"emails-dev-{Guid.NewGuid():N}.txt");
@@ -43,9 +94,7 @@ public sealed class DevEmailSenderTests : TestBase
 
             var contents = await File.ReadAllTextAsync(path, AbortToken);
             // 20 sends -> 20 separators, and every message body present exactly once (no interleaving).
-            (contents.Split("--------------------").Length - 1)
-                .Should()
-                .Be(20);
+            (contents.Split("--------------------").Length - 1).Should().Be(20);
             foreach (var i in Enumerable.Range(0, 20))
             {
                 contents.Should().Contain($"body-{i}");

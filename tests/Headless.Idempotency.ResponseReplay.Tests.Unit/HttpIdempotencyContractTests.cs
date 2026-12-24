@@ -20,17 +20,29 @@ public sealed class HttpIdempotencyContractTests : TestBase
         var contract = HttpIdempotencyContract.Create("Idempotency-Key", new HttpIdempotencyOptions());
 
         // then
-        var header = contract.RequestHeaders.Should().ContainSingle().Subject;
-        header.Name.Should().Be("Idempotency-Key");
+        contract.RequestHeaders.Should().BeEmpty();
+        var header = contract.IdempotencyKey;
+        header.Should().NotBeNull();
+        header!.Name.Should().Be("Idempotency-Key");
         header.Required.Should().BeFalse();
 
         contract.Responses.Select(x => x.StatusCode).Should().Equal(400, 409, 422, 413);
-        _Description(contract, 400).Should().Contain(HttpIdempotencyErrorCodes.KeyMalformed);
-        _Description(contract, 400).Should().NotContain(HttpIdempotencyErrorCodes.KeyRequired);
-        _Description(contract, 409).Should().Contain(HttpIdempotencyErrorCodes.InFlight);
-        _Description(contract, 409).Should().NotContain(HttpIdempotencyErrorCodes.KeyReused);
-        _Description(contract, 422).Should().Contain(HttpIdempotencyErrorCodes.KeyReused);
-        _Description(contract, 413).Should().Contain(HttpIdempotencyErrorCodes.BodyTooLarge);
+        _Description(contract, 400).Should().Contain(HttpIdempotencyErrors.Codes.IdempotencyKeyMalformed);
+        _Description(contract, 400).Should().NotContain(HttpIdempotencyErrors.Codes.IdempotencyKeyRequired);
+        _Description(contract, 409).Should().Contain(HttpIdempotencyErrors.Codes.IdempotencyInFlight);
+        _Description(contract, 409).Should().NotContain(HttpIdempotencyErrors.Codes.IdempotencyKeyReused);
+        _Description(contract, 422).Should().Contain(HttpIdempotencyErrors.Codes.IdempotencyKeyReused);
+        _Description(contract, 413).Should().Contain(HttpIdempotencyErrors.Codes.IdempotencyBodyTooLarge);
+
+        _Codes(contract, 400).Should().Equal(HttpIdempotencyErrors.Codes.IdempotencyKeyMalformed);
+        _Codes(contract, 409)
+            .Should()
+            .Equal(
+                HttpIdempotencyErrors.Codes.IdempotencyInFlight,
+                HttpIdempotencyErrors.Codes.IdempotencyResponseTooLarge
+            );
+        _Codes(contract, 422).Should().Equal(HttpIdempotencyErrors.Codes.IdempotencyKeyReused);
+        _Codes(contract, 413).Should().Equal(HttpIdempotencyErrors.Codes.IdempotencyBodyTooLarge);
 
         contract
             .ResponseHeaders.Select(x => (x.Name, x.MinStatusCode, x.MaxStatusCode))
@@ -54,13 +66,34 @@ public sealed class HttpIdempotencyContractTests : TestBase
         var contract = HttpIdempotencyContract.Create("X-Key", options);
 
         // then
-        contract.RequestHeaders.Should().ContainSingle().Which.Required.Should().BeTrue();
+        contract.RequestHeaders.Should().BeEmpty();
+        contract.IdempotencyKey!.Required.Should().BeTrue();
         contract.Responses.Select(x => x.StatusCode).Should().Equal(400, 409);
-        _Description(contract, 400).Should().Contain(HttpIdempotencyErrorCodes.KeyRequired).And.Contain("X-Key");
+        _Description(contract, 400)
+            .Should()
+            .Contain(HttpIdempotencyErrors.Codes.IdempotencyKeyRequired)
+            .And.Contain("X-Key");
         _Description(contract, 409)
             .Should()
-            .Contain(HttpIdempotencyErrorCodes.InFlightTimeout)
-            .And.Contain(HttpIdempotencyErrorCodes.KeyReused);
+            .Contain(HttpIdempotencyErrors.Codes.IdempotencyInFlightTimeout)
+            .And.Contain(HttpIdempotencyErrors.Codes.IdempotencyKeyReused);
+
+        _Codes(contract, 400)
+            .Should()
+            .Equal(
+                HttpIdempotencyErrors.Codes.IdempotencyKeyRequired,
+                HttpIdempotencyErrors.Codes.IdempotencyKeyMalformed
+            );
+        // A handler whose fence finds another attempt owns the key still answers g:idempotency_in_flight while waiting
+        // is on, so both in-flight codes are listed.
+        _Codes(contract, 409)
+            .Should()
+            .Equal(
+                HttpIdempotencyErrors.Codes.IdempotencyInFlight,
+                HttpIdempotencyErrors.Codes.IdempotencyResponseTooLarge,
+                HttpIdempotencyErrors.Codes.IdempotencyInFlightTimeout,
+                HttpIdempotencyErrors.Codes.IdempotencyKeyReused
+            );
     }
 
     [Fact]
@@ -70,22 +103,22 @@ public sealed class HttpIdempotencyContractTests : TestBase
         var endpoint = _CreateEndpoint(HttpMethods.Post, options => options.HeaderName = "X-Request-Key");
 
         // when
-        _ApplyConventions(
-            endpoint,
-            builder =>
-                builder
-                    .WithIdempotency(options =>
-                    {
-                        options.HeaderName = "Ignored";
-                        options.MismatchStatusCode = StatusCodes.Status409Conflict;
-                    })
-                    .RequireIdempotencyKey()
+        _ApplyConventions(endpoint, builder =>
+            builder
+                .WithIdempotency(options =>
+                {
+                    options.HeaderName = "Ignored";
+                    options.MismatchStatusCode = StatusCodes.Status409Conflict;
+                })
+                .RequireIdempotencyKey()
         );
 
         // then
         var contract = endpoint.Metadata.OfType<HttpContractMetadata>().Should().ContainSingle().Subject;
-        var header = contract.RequestHeaders.Should().ContainSingle().Subject;
-        header.Name.Should().Be("X-Request-Key");
+        contract.RequestHeaders.Should().BeEmpty();
+        var header = contract.IdempotencyKey;
+        header.Should().NotBeNull();
+        header!.Name.Should().Be("X-Request-Key");
         header.Required.Should().BeTrue();
         contract.Responses.Select(x => x.StatusCode).Should().NotContain(422);
     }
@@ -120,6 +153,9 @@ public sealed class HttpIdempotencyContractTests : TestBase
 
     private static string _Description(HttpContractMetadata contract, int statusCode) =>
         contract.Responses.Single(x => x.StatusCode == statusCode).Description;
+
+    private static IReadOnlyList<string> _Codes(HttpContractMetadata contract, int statusCode) =>
+        contract.Responses.Single(x => x.StatusCode == statusCode).ErrorCodes;
 
     private static RouteEndpointBuilder _CreateEndpoint(string method, Action<HttpIdempotencyOptions>? configure = null)
     {

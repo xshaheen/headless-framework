@@ -79,7 +79,7 @@ public sealed class RabbitMqSequentialActiveConsumerTests(RabbitMqFixture fixtur
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<Order>(name, "1");
+            messaging.Message<Order>(name, MessageLanes.Queue, "1");
             messaging.AddModule<OrderModule>();
         });
 

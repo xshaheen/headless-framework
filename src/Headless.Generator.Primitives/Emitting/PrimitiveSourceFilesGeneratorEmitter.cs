@@ -11,16 +11,6 @@ namespace Headless.Generator.Primitives.Helpers;
 
 internal static class PrimitiveSourceFilesGeneratorEmitter
 {
-    private static string? _EscapeFormatString(string? format)
-    {
-        if (format is null)
-        {
-            return null;
-        }
-
-        return format.Replace("\\", "\\\\").Replace("\"", "\\\"");
-    }
-
     /// <summary>Processes the generator data and generates code for a specified class.</summary>
     /// <param name="context">The SourceProductionContext for reporting diagnostics.</param>
     /// <param name="data">The GeneratorData for the class.</param>
@@ -50,10 +40,7 @@ internal static class PrimitiveSourceFilesGeneratorEmitter
             usings.Add(data.ParentPrimitives[0].Namespace);
         }
 
-        if (data.GenerateImplicitOperators)
-        {
-            usings.Add("System.Diagnostics.CodeAnalysis");
-        }
+        usings.Add("System.Diagnostics.CodeAnalysis");
 
         if (options.GenerateJsonConverters)
         {
@@ -90,13 +77,15 @@ internal static class PrimitiveSourceFilesGeneratorEmitter
 
         if (options.GenerateJsonConverters)
         {
-            builder.AppendJsonConverterAttribute($"global::{data.ConvertersNamespace}.{data.ClassName}JsonConverter");
+            builder.AppendJsonConverterAttribute(
+                $"global::{data.ConvertersNamespace}.{data.UnescapedClassName}JsonConverter"
+            );
         }
 
         if (options.GenerateTypeConverters)
         {
             builder.AppendTypeConverterAttribute(
-                $"global::{data.ConvertersNamespace}.{TypeConverterSourceFilesGeneratorEmitter.CreateClassName(data.ClassName)}"
+                $"global::{data.ConvertersNamespace}.{TypeConverterSourceFilesGeneratorEmitter.CreateClassName(data.UnescapedClassName)}"
             );
         }
 
@@ -105,7 +94,7 @@ internal static class PrimitiveSourceFilesGeneratorEmitter
         if (options.GenerateMessagePackFormatters)
         {
             builder.AppendMessagePackFormatterAttribute(
-                $"global::{data.ConvertersNamespace}.{MessagePackFormatterSourceFilesGeneratorEmitter.CreateClassName(data.ClassName)}"
+                $"global::{data.ConvertersNamespace}.{MessagePackFormatterSourceFilesGeneratorEmitter.CreateClassName(data.UnescapedClassName)}"
             );
         }
 
@@ -131,13 +120,11 @@ internal static class PrimitiveSourceFilesGeneratorEmitter
             .NewLine();
 
         // A nested primitive stores the innermost value but implements IPrimitive<TParent>, so it converts the stored
-        // value up to the parent through the parent's own implicit conversion, which validates it as the parent.
+        // value up to the parent through the parent's constructor, which validates it as the parent.
         builder
             .AppendInheritDoc()
             .AppendLine(
-                data.ParentPrimitives.Count == 0
-                    ? $"public {data.PrimitiveTypeFriendlyName} GetUnderlyingPrimitiveValue() => this;"
-                    : $"public {data.WrappedTypeName} GetUnderlyingPrimitiveValue() => {data.FieldName};"
+                $"public {data.WrappedTypeName} GetUnderlyingPrimitiveValue() => {data.WrapInParent(data.FieldName)};"
             )
             .NewLine();
 
@@ -157,6 +144,11 @@ internal static class PrimitiveSourceFilesGeneratorEmitter
                 .NewLine();
         }
 
+        if (data.IdPrefix is not null)
+        {
+            builder.GenerateIdPrefixMembers(data, data.IdPrefix);
+        }
+
         builder.GenerateMandatoryMethods(data);
 
         if (string.Equals(data.PrimitiveTypeFriendlyName, "string", StringComparison.Ordinal))
@@ -173,7 +165,7 @@ internal static class PrimitiveSourceFilesGeneratorEmitter
 
         builder.NewLine();
         builder.AppendRegion("IComparable Implementation");
-        builder.GenerateComparableCode(data.ClassName, data.IsValueType);
+        builder.GenerateComparableCode(data);
         builder.NewLine();
         builder.AppendEndRegion();
 
@@ -222,13 +214,10 @@ internal static class PrimitiveSourceFilesGeneratorEmitter
             builder.AppendEndRegion();
         }
 
-        if (data.GenerateImplicitOperators)
-        {
-            builder.NewLine();
-            builder.AppendRegion("Implicit Operators");
-            builder.GenerateImplicitOperators(data);
-            builder.AppendEndRegion();
-        }
+        builder.NewLine();
+        builder.AppendRegion("Conversion Operators");
+        builder.GenerateConversionOperators(data);
+        builder.AppendEndRegion();
 
         if (needsMathOperators)
         {
@@ -286,7 +275,7 @@ internal static class PrimitiveSourceFilesGeneratorEmitter
 
         builder.AppendLine(
             hasExplicitToStringMethod
-                ? $"public override string ToString() => ToString({data.FieldName});"
+                ? $"public override string ToString() => ToString({data.WrapInParent(data.FieldName)});"
                 : $"public override string ToString() => {data.FieldName}.ToString();"
         );
 
@@ -454,7 +443,7 @@ internal static class PrimitiveSourceFilesGeneratorEmitter
         builder.AppendClass(
             isRecord: false,
             "public sealed",
-            data.ClassName + "JsonConverter",
+            data.UnescapedClassName + "JsonConverter",
             $"JsonConverter<{data.ClassName}>"
         );
 
@@ -471,39 +460,16 @@ internal static class PrimitiveSourceFilesGeneratorEmitter
                 .AppendLine("try")
                 .OpenBracket()
                 .AppendLine(
-                    $"return JsonInternalConverters.{converterName}Converter.Read(ref reader, typeToConvert, options){(primitiveTypeIsValueType ? "" : "!")};"
+                    $"return ({data.ClassName})JsonInternalConverters.{converterName}Converter.Read(ref reader, typeToConvert, options){(primitiveTypeIsValueType ? "" : "!")};"
                 )
                 .CloseBracket();
         }
         else
         {
-            builder
-                .AppendLine("if (reader.TokenType != JsonTokenType.String)")
-                .AppendIndentation()
-                .Append("throw new JsonException(\"Expected a string value to deserialize ")
-                .Append(data.ClassName)
-                .AppendLine("\");")
-                .NewLine()
-                .Append(
-                    "var str = reader.GetString() ?? throw new JsonException(\"Expected a non-null string value to deserialize "
-                )
-                .Append(data.ClassName)
-                .AppendLine("\");")
-                .AppendLine("try")
-                .OpenBracket()
-                .Append("return ")
-                .Append(data.ClassName)
-                .AppendLine(".Parse(str, CultureInfo.InvariantCulture);")
-                .CloseBracket();
+            appendFormattedRead("String");
         }
 
-        builder
-            .AppendLine("catch (InvalidPrimitiveValueException ex)")
-            .OpenBracket()
-            .AppendLine("throw new JsonException(ex.Message);")
-            .CloseBracket()
-            .CloseBracket()
-            .NewLine();
+        appendCatchInvalidValue();
 
         builder
             .AppendInheritDoc()
@@ -511,13 +477,10 @@ internal static class PrimitiveSourceFilesGeneratorEmitter
                 $"public override void Write(Utf8JsonWriter writer, {data.ClassName} value, JsonSerializerOptions options)"
             )
             .OpenBracket()
-            .AppendLineIf(
-                data.SerializationFormat is null,
-                $"JsonInternalConverters.{converterName}Converter.Write(writer, ({data.PrimitiveTypeFriendlyName})value, options);"
-            )
-            .AppendLineIf(
-                data.SerializationFormat is not null,
-                $"writer.WriteStringValue(value.ToString(\"{_EscapeFormatString(data.SerializationFormat)}\", CultureInfo.InvariantCulture));"
+            .AppendLine(
+                data.SerializationFormat is null
+                    ? $"JsonInternalConverters.{converterName}Converter.Write(writer, ({data.PrimitiveTypeFriendlyName})value, options);"
+                    : $"writer.WriteStringValue(value.ToString({data.SerializationFormatLiteral}, CultureInfo.InvariantCulture));"
             )
             .CloseBracket()
             .NewLine();
@@ -537,39 +500,16 @@ internal static class PrimitiveSourceFilesGeneratorEmitter
                 .AppendLine("try")
                 .OpenBracket()
                 .AppendLine(
-                    $"return JsonInternalConverters.{converterName}Converter.ReadAsPropertyName(ref reader, typeToConvert, options){(primitiveTypeIsValueType ? "" : "!")};"
+                    $"return ({data.ClassName})JsonInternalConverters.{converterName}Converter.ReadAsPropertyName(ref reader, typeToConvert, options){(primitiveTypeIsValueType ? "" : "!")};"
                 )
                 .CloseBracket();
         }
         else
         {
-            builder
-                .AppendLine("if (reader.TokenType != JsonTokenType.String)")
-                .AppendIndentation()
-                .Append("throw new JsonException(\"Expected a string value to deserialize ")
-                .Append(data.ClassName)
-                .AppendLine("\");")
-                .NewLine()
-                .Append(
-                    "var str = reader.GetString() ?? throw new JsonException(\"Expected a non-null string value to deserialize "
-                )
-                .Append(data.ClassName)
-                .AppendLine("\");")
-                .AppendLine("try")
-                .OpenBracket()
-                .Append("return ")
-                .Append(data.ClassName)
-                .AppendLine(".Parse(str, CultureInfo.InvariantCulture);")
-                .CloseBracket();
+            appendFormattedRead("PropertyName");
         }
 
-        builder
-            .AppendLine("catch (InvalidPrimitiveValueException ex)")
-            .OpenBracket()
-            .AppendLine("throw new JsonException(ex.Message);")
-            .CloseBracket()
-            .CloseBracket()
-            .NewLine();
+        appendCatchInvalidValue();
 
         builder
             .AppendInheritDoc()
@@ -577,21 +517,55 @@ internal static class PrimitiveSourceFilesGeneratorEmitter
             .Append(data.ClassName)
             .AppendLine(" value, JsonSerializerOptions options)")
             .OpenBracket()
-            .AppendLineIf(
-                data.SerializationFormat is null,
-                $"JsonInternalConverters.{converterName}Converter.WriteAsPropertyName(writer, ({data.PrimitiveTypeFriendlyName})value, options);"
-            )
-            .AppendLineIf(
-                data.SerializationFormat is not null,
-                $"writer.WritePropertyName(value.ToString(\"{_EscapeFormatString(data.SerializationFormat)}\", CultureInfo.InvariantCulture));"
+            .AppendLine(
+                data.SerializationFormat is null
+                    ? $"JsonInternalConverters.{converterName}Converter.WriteAsPropertyName(writer, ({data.PrimitiveTypeFriendlyName})value, options);"
+                    : $"writer.WritePropertyName(value.ToString({data.SerializationFormatLiteral}, CultureInfo.InvariantCulture));"
             )
             .CloseBracket();
 
         builder.CloseBracket();
 
         context.AddSource(
-            GeneratorData.HintName($"{data.ConvertersNamespace}.{data.ClassName}JsonConverter"),
+            GeneratorData.HintName($"{data.ConvertersNamespace}.{data.UnescapedClassName}JsonConverter"),
             builder.ToString()
         );
+
+        return;
+
+        void appendFormattedRead(string tokenType)
+        {
+            builder
+                .AppendLine($"if (reader.TokenType != JsonTokenType.{tokenType})")
+                .AppendIndentation()
+                .AppendLine(
+                    $"throw new JsonException(\"Expected a string value to deserialize {data.UnescapedClassName}\");"
+                )
+                .NewLine()
+                .AppendLine(
+                    $"var str = reader.GetString() ?? throw new JsonException(\"Expected a non-null string value to deserialize {data.UnescapedClassName}\");"
+                )
+                .AppendLine("try")
+                .OpenBracket()
+                .AppendLine($"return {data.ClassName}.Parse(str, CultureInfo.InvariantCulture);")
+                .CloseBracket()
+                // TimeSpan throws OverflowException for a part out of range. The serializer wraps only its own exceptions. A JsonException without a message gets the same
+                // text, with the JSON path, as a badly formatted value of a primitive that has no format.
+                .AppendLine("catch (Exception ex) when (ex is FormatException or OverflowException)")
+                .OpenBracket()
+                .AppendLine("throw new JsonException(message: null, ex);")
+                .CloseBracket();
+        }
+
+        void appendCatchInvalidValue()
+        {
+            builder
+                .AppendLine("catch (InvalidPrimitiveValueException ex)")
+                .OpenBracket()
+                .AppendLine("throw new JsonException(ex.Message);")
+                .CloseBracket()
+                .CloseBracket()
+                .NewLine();
+        }
     }
 }

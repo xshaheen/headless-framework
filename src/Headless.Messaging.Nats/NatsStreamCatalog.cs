@@ -29,7 +29,7 @@ public sealed class NatsStreamCatalog
     internal IReadOnlyList<NatsStreamSpec> Streams => _streams;
 
     /// <summary>
-    /// Declares a stream Headless creates and keeps in shape under <see cref="NatsMessagingOptions.StreamProvisioning"/>.
+    /// Declares a stream Headless creates and keeps in shape when <c>resources provision</c> runs.
     /// It defaults to limits retention, which suits both lanes, bounded by
     /// <see cref="NatsMessagingOptions.DefaultStreamMaxAge"/>.
     /// </summary>

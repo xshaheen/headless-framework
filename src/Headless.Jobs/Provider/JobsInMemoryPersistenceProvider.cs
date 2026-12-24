@@ -7,6 +7,7 @@ using Headless.Checks;
 using Headless.Fencing;
 using Headless.Jobs.Internal;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Headless.Jobs.Provider;
 
@@ -36,6 +37,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     // prunes stale ids, so the index only needs to stay a SUPERSET of the true candidates.
     private readonly ConcurrentDictionary<Guid, byte> _reconcileCandidates = new();
 
+    // Incremental candidate index of Skipped parents that have at least one child in _childrenIndex, so
+    // FinishInterruptedSkipCascadesAsync returns immediately when empty without locking or scanning _timeJobs.Values.
+    private readonly ConcurrentDictionary<Guid, byte> _skippedCascadeParents = new();
+
     private readonly ConcurrentDictionary<Guid, TCronJob> _cronJobs = new();
     private readonly Lock _cronJobIdIndexLock = new();
     private readonly SortedSet<Guid> _cronJobIds = [];
@@ -51,6 +56,13 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     private readonly IGuidGenerator _guidGenerator;
     private readonly string _ownerId;
     private readonly TimeSpan _leaseDuration;
+    private readonly TimeSpan _signalTombstoneRetention;
+    private readonly TimeSpan _workflowCancellationGrace;
+    private readonly TimeSpan _workflowDispatchGrace;
+    private readonly ILogger? _logger;
+
+    private const string _CompensationAttemptTimedOutReason =
+        "Compensation attempt exceeded its configured attempt timeout.";
 
     // The maximum number of nodes on a root-to-leaf path that claim and hydration traverse (root = depth 1).
     // A timed descendant (ExecutionTime != null) is a boundary — excluded from the in-tree walk and claimed
@@ -68,6 +80,14 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         var optionsBuilder = serviceProvider.GetService<SchedulerOptionsBuilder>();
         _ownerId = optionsBuilder?.NodeId ?? Environment.MachineName;
         _leaseDuration = optionsBuilder?.LeaseDuration ?? TimeSpan.FromMinutes(5);
+        _signalTombstoneRetention = optionsBuilder?.SignalTombstoneRetention
+            ?? JobValueLimits.DefaultSignalTombstoneRetention;
+        _workflowCancellationGrace = optionsBuilder?.WorkflowCancellationGrace
+            ?? JobValueLimits.DefaultWorkflowCancellationGrace;
+        _workflowDispatchGrace = optionsBuilder?.WorkflowDispatchGrace ?? JobValueLimits.DefaultWorkflowDispatchGrace;
+        _logger = serviceProvider
+            .GetService<ILoggerFactory>()
+            ?.CreateLogger<JobsInMemoryPersistenceProvider<TTimeJob, TCronJob>>();
         _maxChainDepth = optionsBuilder?.MaxChainDepth ?? SchedulerOptionsBuilder.DefaultMaxChainDepth;
         _runFilter = serviceProvider.GetService<JobsRunFilter>() ?? JobsRunFilter.All;
         _clusterConcurrency = serviceProvider.GetService<JobsClusterConcurrency>() ?? JobsClusterConcurrency.None;
@@ -104,6 +124,100 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         granted = transition.Next;
 
         return transition.Status is LeaseGrantStatus.Granted or LeaseGrantStatus.Takeover;
+    }
+
+    private bool _TryGrantForJob(TTimeJob job, DateTimeOffset now, out RowLeaseSnapshot granted)
+    {
+        var duration = _leaseDuration;
+
+        if (job.IsCompensationJob && job.CompensationAttemptTimeoutTicks is > 0)
+        {
+            var timeout = TimeSpan.FromTicks(job.CompensationAttemptTimeoutTicks.Value);
+            if (timeout < duration)
+            {
+                duration = timeout;
+            }
+        }
+
+        // A workflow member with durable cancellation requested must never be newly claimed or re-claimed; if its
+        // prior queued lease expired before starting, the stalled-reclaim sweep transitions it directly to Cancelled.
+        if (job.WorkflowId is not null && job.CancelRequested)
+        {
+            granted = default;
+            return false;
+        }
+
+        var transition = RowLeaseRules.Grant(job.Lease, now, duration, new LeaseGrantOptions { Holder = _ownerId });
+        granted = transition.Next;
+
+        return transition.Status is LeaseGrantStatus.Granted or LeaseGrantStatus.Takeover;
+    }
+
+    private bool _ClampLeaseForWorkflowLimits(
+        TTimeJob job,
+        RowLeaseSnapshot lease,
+        DateTimeOffset now,
+        out RowLeaseSnapshot clamped
+    )
+    {
+        DateTimeOffset? cutoff = null;
+
+        if (job.WorkflowId is not null && job.CancelRequested && job.CancelRequestedAt is { } cancelAt)
+        {
+            var cancelCutoff = JobContract.SafeAddOffset(cancelAt, _workflowCancellationGrace);
+            if (now >= cancelCutoff)
+            {
+                clamped = default;
+                return false;
+            }
+
+            cutoff = cancelCutoff;
+        }
+
+        if (job.IsCompensationJob && job.CompensationAttemptTimeoutTicks is > 0 && job.AttemptStartedAt is { } started)
+        {
+            var attemptCutoff = JobContract.SafeAddOffset(
+                started,
+                TimeSpan.FromTicks(job.CompensationAttemptTimeoutTicks.Value)
+            );
+            if (now >= attemptCutoff)
+            {
+                clamped = default;
+                return false;
+            }
+
+            if (cutoff is null || attemptCutoff < cutoff.Value)
+            {
+                cutoff = attemptCutoff;
+            }
+        }
+
+        if (cutoff is { } limit && lease.ExpiresAt is { } expiresAt && expiresAt > limit)
+        {
+            clamped = lease with { ExpiresAt = limit };
+            return true;
+        }
+
+        clamped = lease;
+        return true;
+    }
+
+    private static bool _IsUndoAttemptTimedOut(TTimeJob job, DateTimeOffset now) =>
+        job.IsCompensationJob
+        && job.CompensationAttemptTimeoutTicks is > 0
+        && job.AttemptStartedAt is { } started
+        && JobContract.SafeAddOffset(started, TimeSpan.FromTicks(job.CompensationAttemptTimeoutTicks.Value)) <= now;
+
+    private static TimeSpan _GetRetryDelay(TTimeJob job, int nextRetryCount)
+    {
+        if (job.RetryIntervals is not { Length: > 0 } intervals)
+        {
+            return TimeSpan.Zero;
+        }
+
+        var index = Math.Clamp(nextRetryCount - 1, 0, intervals.Length - 1);
+        var seconds = intervals[index];
+        return seconds > 0 ? TimeSpan.FromSeconds(seconds) : TimeSpan.Zero;
     }
 
     // A descendant runs under its root's claim: the root's holder and expiry, with the descendant's own next
@@ -183,7 +297,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     {
         if (
             job.ParentId is not { } parentId
-            || job.ExecutionTime is null
+            || (job.ExecutionTime is null && job.RunCondition != RunCondition.OnDecision)
             || !ChainRunConditionRules.IsParentTerminalGated(job.RunCondition)
         )
         {
@@ -191,15 +305,65 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
 
         return _timeJobs.TryGetValue(parentId, out var parent)
-            && ChainRunConditionRules.ParentTerminalMatches(job.RunCondition, parent.Status);
+            && ChainRunConditionRules.ParentTerminalMatches(
+                job.RunCondition,
+                parent.Status,
+                parent.SelectedDecisionPath,
+                job.DecisionPath
+            )
+            && _JoinGroupComplete(job);
+    }
+
+    // A fan-out's join is claimable only once no branch of its group is still waiting or running. Claim-only: the
+    // reconcile's match and skip split leaves it out, so a join whose fan-out node matched is never skipped for it.
+    private bool _JoinGroupComplete(TTimeJob job)
+    {
+        if (job.JoinPolicy is null)
+        {
+            return true;
+        }
+
+        foreach (var row in _timeJobs.Values)
+        {
+            if (row.JoinId == job.Id && !ChainRunConditionRules.IsTerminal(row.Status))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // A reclaim hands an untimed chain descendant back without the claim that would have run it in-tree, and no claim
+    // selects a row with no execution time. Stamping the store's now makes it a timed descendant: the parent-terminal
+    // gate still holds it until its parent reaches the matching state, and the timed-child reconcile skips it when the
+    // parent ends in the other one. Ungated conditions stay untimed, because the gate would not stop them running before
+    // their parent. Mirrors the EF StampUntimedChainDescendant setter.
+    private static void _StampUntimedChainDescendant(TTimeJob job, DateTimeOffset now)
+    {
+        if (
+            job.ParentId is not null
+            && job.ExecutionTime is null
+            && ChainRunConditionRules.IsParentTerminalGated(job.RunCondition)
+        )
+        {
+            job.ExecutionTime = now.UtcDateTime;
+        }
+
+        if (job.WorkflowId is not null && !JobContract.IsReservedWorkflowFunction(job.Function))
+        {
+            job.EligibleAt = _ComputeEligibleAt(job, now);
+        }
     }
 
     // E1: the reconcile-candidate predicate — a row currently eligible for the terminal-timed-child reconcile. Mirrors
     // the first filter in _ReconcileTerminalTimedChildren exactly so the index and the reconcile agree on membership.
+    // Unarmed workflow wait rows (ExecutionTime == null) are included so parent settlement recovery and non-matching
+    // parent reconciliation find them too.
     private static bool _IsReconcileCandidate(TTimeJob job)
     {
         return job.Status == JobStatus.Idle
-            && job.ExecutionTime is not null
+            && (job.ExecutionTime is not null || JobContract.IsWorkflowWaitFunction(job.Function))
             && job.ParentId is not null
             && ChainRunConditionRules.IsParentTerminalGated(job.RunCondition);
     }
@@ -221,16 +385,58 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         if (_timeJobs.TryGetValue(jobId, out var live) && _IsReconcileCandidate(live))
         {
             _reconcileCandidates.TryAdd(jobId, 0);
+        }
+        else
+        {
+            _reconcileCandidates.TryRemove(jobId, out _);
+
+            // A concurrent writer may have re-made the row a candidate between our re-read and our remove; re-check the
+            // live row and re-add so the remove can never drop a candidate that is live again.
+            if (_timeJobs.TryGetValue(jobId, out var afterRemove) && _IsReconcileCandidate(afterRemove))
+            {
+                _reconcileCandidates.TryAdd(jobId, 0);
+            }
+        }
+
+        _SyncSkippedCascadeParent(jobId);
+
+        _SyncDispatchGraceIndex(_timeJobs.TryGetValue(jobId, out var latestRow) ? latestRow : null, jobId);
+
+        // If a child returns to Idle (via claim release/reclaim) or is edited into an eligible condition under an
+        // already-Skipped parent that was previously evicted from _skippedCascadeParents, re-index that parent.
+        if (
+            _timeJobs.TryGetValue(jobId, out var current)
+            && current.Status == JobStatus.Idle
+            && current.ParentId is { } parentId
+        )
+        {
+            _SyncSkippedCascadeParent(parentId);
+        }
+    }
+
+    private void _SyncSkippedCascadeParent(Guid jobId)
+    {
+        if (
+            _timeJobs.TryGetValue(jobId, out var live)
+            && live.Status == JobStatus.Skipped
+            && _childrenIndex.TryGetValue(jobId, out var children)
+            && !children.IsEmpty
+        )
+        {
+            _skippedCascadeParents.TryAdd(jobId, 0);
             return;
         }
 
-        _reconcileCandidates.TryRemove(jobId, out _);
+        _skippedCascadeParents.TryRemove(jobId, out _);
 
-        // A concurrent writer may have re-made the row a candidate between our re-read and our remove; re-check the
-        // live row and re-add so the remove can never drop a candidate that is live again.
-        if (_timeJobs.TryGetValue(jobId, out var afterRemove) && _IsReconcileCandidate(afterRemove))
+        if (
+            _timeJobs.TryGetValue(jobId, out var afterRemove)
+            && afterRemove.Status == JobStatus.Skipped
+            && _childrenIndex.TryGetValue(jobId, out var childrenAfter)
+            && !childrenAfter.IsEmpty
+        )
         {
-            _reconcileCandidates.TryAdd(jobId, 0);
+            _skippedCascadeParents.TryAdd(jobId, 0);
         }
     }
 
@@ -247,52 +453,94 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (_timeJobs.TryGetValue(timeJob.Id, out var existingTicker))
+            // Serialize workflow member and wait claims (including descendant pre-leasing) with signal/timeout/cancel/
+            // deadline/rollback transitions under _keyedOperations so claims never race multi-row workflow writes.
+            bool claimed;
+            RowLeaseSnapshot granted;
+            HashSet<Guid>? claimedIds = null;
+            var claimNow = now;
+            if (timeJob.WorkflowId is not null || JobContract.IsWorkflowWaitFunction(timeJob.Function))
             {
-                // Check if we can update (similar to optimistic concurrency). The due test reads the stored row, so
-                // a reschedule after the peek that kept its stamp still keeps the row from running early.
-                if (
-                    existingTicker.UpdatedAt == timeJob.UpdatedAt
-                    && _IsDue(existingTicker, now)
-                    && _CanAcquire(existingTicker)
-                    && _TryGrant(existingTicker.Lease, now, out var granted)
-                )
+                lock (_keyedOperations)
                 {
-                    // Update the job
-                    var updatedTicker = _CloneTicker(existingTicker);
-                    updatedTicker.Lease = granted;
-                    updatedTicker.UpdatedAt = now;
-                    updatedTicker.ChangedAt = _NextChangeMarker();
-                    updatedTicker.Status = JobStatus.Queued;
-
-                    if (
-                        _TryClaimWithinClusterLimit(
-                            existingTicker.Function,
-                            now,
-                            () => _TryUpdateTimeJob(timeJob.Id, updatedTicker, existingTicker)
-                        )
-                    )
+                    claimNow = _timeProvider.GetUtcNow();
+                    claimed = _TryQueueSingleTimeJob(timeJob, claimNow, out granted);
+                    if (claimed)
                     {
-                        _SyncReconcileCandidate(updatedTicker);
-                        var claimedIds = _ClaimIdleDescendants(timeJob.Id, granted, now);
-                        timeJob.UpdatedAt = now;
-                        timeJob.ChangedAt = _NextChangeMarker();
-                        timeJob.Lease = granted;
-                        timeJob.Status = JobStatus.Queued;
-
-                        // The peek-hydrated tree may include non-idle nodes (and their tails) the claim did not
-                        // lease; execute strictly the claimed set so nothing runs unclaimed.
-                        TimeJobSubtreeOperations.PruneToClaimedSet(timeJob, claimedIds);
-
-                        // The peek read the descendants before the claim leased them, so each one's generation is
-                        // re-read from the store: every descendant fences its writes on its own generation.
-                        _RefreshDescendantLeases(timeJob);
-
-                        yield return timeJob;
+                        claimedIds = _ClaimIdleDescendants(timeJob.Id, granted, claimNow);
                     }
                 }
             }
+            else
+            {
+                claimed = _TryQueueSingleTimeJob(timeJob, claimNow, out granted);
+                if (claimed)
+                {
+                    claimedIds = _ClaimIdleDescendants(timeJob.Id, granted, claimNow);
+                }
+            }
+
+            if (claimed && claimedIds is not null)
+            {
+                timeJob.UpdatedAt = claimNow;
+                timeJob.ChangedAt = _NextChangeMarker();
+                timeJob.Lease = granted;
+                timeJob.Status = JobStatus.Queued;
+
+                // The peek-hydrated tree may include non-idle nodes (and their tails) the claim did not
+                // lease; execute strictly the claimed set so nothing runs unclaimed.
+                TimeJobSubtreeOperations.PruneToClaimedSet(timeJob, claimedIds);
+
+                // The peek read the descendants before the claim leased them, so each one's generation is
+                // re-read from the store: every descendant fences its writes on its own generation.
+                _RefreshDescendantLeases(timeJob);
+
+                yield return timeJob;
+            }
         }
+    }
+
+    private bool _TryQueueSingleTimeJob(TimeJobEntity timeJob, DateTimeOffset now, out RowLeaseSnapshot granted)
+    {
+        granted = default;
+        if (!_timeJobs.TryGetValue(timeJob.Id, out var existingTicker))
+        {
+            return false;
+        }
+
+        // Check if we can update (similar to optimistic concurrency). The due test reads the stored row, so
+        // a reschedule after the peek that kept its stamp still keeps the row from running early.
+        if (
+            existingTicker.UpdatedAt != timeJob.UpdatedAt
+            || !_IsDue(existingTicker, now)
+            || !_CanAcquire(existingTicker)
+            || _IsIncompatibleBackedOff(existingTicker, now)
+            || !_WorkflowDeadlineAllowsClaim(existingTicker, now)
+            || !_ParentGateAllowsClaim(existingTicker)
+            || !_WorkflowCompletionAllowsClaim(existingTicker)
+            || !_TryGrantForJob(existingTicker, now, out granted)
+        )
+        {
+            return false;
+        }
+
+        var updatedTicker = _CloneTicker(existingTicker);
+        updatedTicker.Lease = granted;
+        updatedTicker.UpdatedAt = now;
+        updatedTicker.ChangedAt = _NextChangeMarker();
+        updatedTicker.Status = JobStatus.Queued;
+
+        if (
+            !_TryClaimWithinClusterLimit(existingTicker.Function, now, () =>
+                _TryUpdateTimeJob(timeJob.Id, updatedTicker, existingTicker)
+            )
+        )
+        {
+            return false;
+        }
+
+        _SyncReconcileCandidate(updatedTicker);
+        return true;
     }
 
     private void _RefreshDescendantLeases(TimeJobEntity node)
@@ -310,15 +558,34 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     private static bool _IsDue(TTimeJob timeJob, DateTimeOffset now)
     {
-        return timeJob.ExecutionTime is null || timeJob.ExecutionTime <= now.UtcDateTime.Add(JobsDueSlack.Duration);
+        if (timeJob.ExecutionTime is not { } due)
+        {
+            // Unarmed workflow wait rows (ExecutionTime == null) must never be claimed as due.
+            return !JobContract.IsWorkflowWaitFunction(timeJob.Function);
+        }
+
+        // Wait timeouts never claim early under JobsDueSlack: a signal arriving right before due must still win.
+        if (JobContract.IsWorkflowWaitFunction(timeJob.Function))
+        {
+            return due <= now.UtcDateTime;
+        }
+
+        return due <= now.UtcDateTime.Add(JobsDueSlack.Duration);
     }
 
     private HashSet<Guid> _ClaimIdleDescendants(Guid rootId, RowLeaseSnapshot rootLease, DateTimeOffset now)
     {
+        // A workflow wait root is settled by the system timeout handler rather than executing its children in-tree,
+        // so it must never pre-lease its Catch or OnSuccess descendants.
+        if (_timeJobs.TryGetValue(rootId, out var root) && JobContract.IsWorkflowWaitFunction(root.Function))
+        {
+            return [rootId];
+        }
+
         // Lease the non-timed in-tree subtree down to MaxChainDepth (root is depth 1) and return the exact
-        // set of claimed ids (root + descendants). A timed child is a boundary (not descended into, claimed
-        // independently); a non-idle child (terminalized by a sweep, or running) is ALSO a boundary — the
-        // frontier stops there so a node below an unclaimable one is never leased and never executed. The caller
+        // set of claimed ids (root + descendants). A timed child or a workflow wait node is a boundary (not descended
+        // into, claimed independently); a non-idle child (terminalized by a sweep, or running) is ALSO a boundary —
+        // the frontier stops there so a node below an unclaimable one is never leased and never executed. The caller
         // rebuilds the returned tree strictly from this set.
         var claimed = new HashSet<Guid> { rootId };
         var frontier = new List<Guid> { rootId };
@@ -331,7 +598,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             {
                 foreach (var childId in _GetChildrenIds(parentId))
                 {
-                    if (!_timeJobs.TryGetValue(childId, out var child) || child.ExecutionTime is not null)
+                    if (
+                        !_timeJobs.TryGetValue(childId, out var child)
+                        || child.ExecutionTime is not null
+                        || JobContract.IsWorkflowWaitFunction(child.Function)
+                        || !_WorkflowDeadlineAllowsClaim(child, now)
+                    )
                     {
                         continue;
                     }
@@ -386,9 +658,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 x.ExecutionTime != null
                 && _CanFallbackClaim(x.Status, x.Lease, now)
                 && _runFilter.Allows(x.Function)
+                && !_IsIncompatibleBackedOff(x, now)
                 && !saturated.Contains(x.Function)
                 && x.ExecutionTime <= fallbackThreshold
+                && _WorkflowDeadlineAllowsClaim(x, now)
                 && _ParentGateAllowsClaim(x) // The fallback claims timed rows directly, so it is gated too
+                && _WorkflowCompletionAllowsClaim(x)
             ) // Only tasks older than 1 second
             .OrderBy(x => x.ExecutionTime)
             .ThenBy(x => x.Id)
@@ -399,49 +674,96 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            // Now update the actual job in storage
-            if (_timeJobs.TryGetValue(job.Id, out var existingTicker))
+            TTimeJob? updatedTicker = null;
+            RowLeaseSnapshot granted = default;
+            HashSet<Guid>? claimedIds = null;
+            if (job.WorkflowId is not null || JobContract.IsWorkflowWaitFunction(job.Function))
             {
-                // Check if we can update (matching EF's Where condition)
-                if (
-                    existingTicker.UpdatedAt == job.UpdatedAt
-                    && existingTicker.ExecutionTime <= fallbackThreshold
-                    && _CanFallbackClaim(existingTicker.Status, existingTicker.Lease, now)
-                    && _runFilter.Allows(existingTicker.Function)
-                    && _ParentGateAllowsClaim(existingTicker)
-                    && _TryGrant(existingTicker.Lease, now, out var granted)
-                )
+                lock (_keyedOperations)
                 {
-                    var updatedTicker = _CloneTicker(existingTicker);
-                    updatedTicker.Lease = granted;
-                    updatedTicker.UpdatedAt = now;
-                    updatedTicker.ChangedAt = _NextChangeMarker();
-                    updatedTicker.Status = JobStatus.Queued;
-
-                    if (
-                        _TryClaimWithinClusterLimit(
-                            existingTicker.Function,
-                            now,
-                            () => _TryUpdateTimeJob(job.Id, updatedTicker, existingTicker)
-                        )
-                    )
+                    var claimNow = _timeProvider.GetUtcNow();
+                    updatedTicker = _TryQueueTimedOutSingleTimeJob(
+                        job,
+                        claimNow.UtcDateTime.AddSeconds(-1),
+                        claimNow,
+                        out granted
+                    );
+                    if (updatedTicker is not null)
                     {
-                        _SyncReconcileCandidate(updatedTicker);
-                        var claimedIds = _ClaimIdleDescendants(job.Id, granted, now);
-
-                        // Only build the full hierarchy for successfully acquired jobs, pruned to the claimed set
-                        // so a non-idle node the claim stopped at — and its tail — never executes unclaimed.
-                        var hydrated = _ForQueueTimeJobs(updatedTicker);
-                        TimeJobSubtreeOperations.PruneToClaimedSet(hydrated, claimedIds);
-
-                        yield return hydrated;
+                        claimedIds = _ClaimIdleDescendants(job.Id, granted, claimNow);
                     }
                 }
+            }
+            else
+            {
+                updatedTicker = _TryQueueTimedOutSingleTimeJob(job, fallbackThreshold, now, out granted);
+                if (updatedTicker is not null)
+                {
+                    claimedIds = _ClaimIdleDescendants(job.Id, granted, now);
+                }
+            }
+
+            if (updatedTicker is not null && claimedIds is not null)
+            {
+                // Only build the full hierarchy for successfully acquired jobs, pruned to the claimed set
+                // so a non-idle node the claim stopped at — and its tail — never executes unclaimed.
+                var hydrated = _ForQueueTimeJobs(updatedTicker);
+                TimeJobSubtreeOperations.PruneToClaimedSet(hydrated, claimedIds);
+
+                yield return hydrated;
             }
         }
     }
 
-    public Task ReleaseAcquiredTimeJobsAsync(
+    private TTimeJob? _TryQueueTimedOutSingleTimeJob(
+        TTimeJob job,
+        DateTime fallbackThreshold,
+        DateTimeOffset now,
+        out RowLeaseSnapshot granted
+    )
+    {
+        granted = default;
+        if (!_timeJobs.TryGetValue(job.Id, out var existingTicker))
+        {
+            return null;
+        }
+
+        // Check if we can update (matching EF's Where condition)
+        if (
+            existingTicker.UpdatedAt != job.UpdatedAt
+            || existingTicker.ExecutionTime > fallbackThreshold
+            || !_CanFallbackClaim(existingTicker.Status, existingTicker.Lease, now)
+            || !_runFilter.Allows(existingTicker.Function)
+            || _IsIncompatibleBackedOff(existingTicker, now)
+            || !_WorkflowDeadlineAllowsClaim(existingTicker, now)
+            || !_ParentGateAllowsClaim(existingTicker)
+            || !_WorkflowCompletionAllowsClaim(existingTicker)
+            || !_TryGrantForJob(existingTicker, now, out granted)
+        )
+        {
+            return null;
+        }
+
+        var updatedTicker = _CloneTicker(existingTicker);
+        updatedTicker.Lease = granted;
+        updatedTicker.UpdatedAt = now;
+        updatedTicker.ChangedAt = _NextChangeMarker();
+        updatedTicker.Status = JobStatus.Queued;
+
+        if (
+            !_TryClaimWithinClusterLimit(existingTicker.Function, now, () =>
+                _TryUpdateTimeJob(job.Id, updatedTicker, existingTicker)
+            )
+        )
+        {
+            return null;
+        }
+
+        _SyncReconcileCandidate(updatedTicker);
+        return updatedTicker;
+    }
+
+    public Task<CancelledReleasedTimeJob[]> ReleaseAcquiredTimeJobsAsync(
         FencedRow<Guid>[] rows,
         string claimOwner,
         CancellationToken cancellationToken = default
@@ -451,6 +773,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         Argument.IsNotNullOrEmpty(claimOwner);
 
         var now = _timeProvider.GetUtcNow();
+        List<CancelledReleasedTimeJob>? cancelled = null;
         IEnumerable<(Guid Id, long? Generation)> targets =
             rows.Length == 0
                 ? _timeJobs.Keys.Select(static id => (id, (long?)null))
@@ -458,38 +781,89 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         foreach (var (id, generation) in targets)
         {
-            if (_timeJobs.TryGetValue(id, out var job))
+            while (_timeJobs.TryGetValue(id, out var job))
             {
                 // Release only this owner's claimed-but-not-started rows (the EF WhereReleasableBy mirror). The
                 // acquire predicate would also sweep foreign and unleased rows on the empty form, and Idle leased
                 // rows are running chains' descendants — stripping them would break continuations.
-                if (
-                    _IsReleasable(job.Status, job.Lease, claimOwner)
-                    && RowLeaseRules.Release(job.Lease, generation ?? job.Lease.Generation, now)
-                        is { Wrote: true } released
-                )
+                if (!_IsReleasable(job.Status, job.Lease, claimOwner))
                 {
-                    var updatedTicker = _CloneTicker(job);
-                    updatedTicker.Lease = released.Next;
-                    updatedTicker.Status = JobStatus.Idle;
-                    updatedTicker.UpdatedAt = now;
-                    updatedTicker.ChangedAt = _NextChangeMarker();
+                    break;
+                }
 
-                    if (_TryUpdateTimeJob(id, updatedTicker, job))
+                var targetGeneration = generation ?? job.Lease.Generation;
+                if (_IsCancelledWorkflowOrGroupMember(job))
+                {
+                    if (RowLeaseRules.Settle(job.Lease, targetGeneration, now) is not { Wrote: true } settled)
                     {
-                        _SyncReconcileCandidate(updatedTicker);
+                        break;
                     }
+
+                    var cancelledTicker = _CloneTicker(job);
+                    cancelledTicker.Lease = settled.Next;
+                    cancelledTicker.Status = JobStatus.Cancelled;
+                    cancelledTicker.ExecutedAt = now;
+                    cancelledTicker.UpdatedAt = now;
+                    cancelledTicker.ChangedAt = _NextChangeMarker();
+
+                    if (_TryUpdateTimeJob(id, cancelledTicker, job))
+                    {
+                        if (JobContract.IsWorkflowWaitFunction(job.Function))
+                        {
+                            lock (_keyedOperations)
+                            {
+                                _CloseSignalKeysForJobsLocked([id], now);
+                            }
+                        }
+
+                        _SyncReconcileCandidate(cancelledTicker);
+                        _SettleUntimedChildrenOfEndedRow(id, now);
+                        (cancelled ??= []).Add(
+                            new CancelledReleasedTimeJob
+                            {
+                                Id = job.Id,
+                                Function = job.Function,
+                                ParentId = job.ParentId,
+                                WorkflowId = job.WorkflowId,
+                                JoinId = job.JoinId,
+                                RetryCount = job.RetryCount,
+                            }
+                        );
+                        break;
+                    }
+
+                    continue;
+                }
+
+                if (RowLeaseRules.Release(job.Lease, targetGeneration, now) is not { Wrote: true } released)
+                {
+                    break;
+                }
+
+                var updatedTicker = _CloneTicker(job);
+                updatedTicker.Lease = released.Next;
+                updatedTicker.Status = JobStatus.Idle;
+                updatedTicker.UpdatedAt = now;
+                updatedTicker.ChangedAt = _NextChangeMarker();
+
+                if (_TryUpdateTimeJob(id, updatedTicker, job))
+                {
+                    _SyncReconcileCandidate(updatedTicker);
+                    break;
                 }
             }
         }
 
-        return Task.CompletedTask;
+        return Task.FromResult(cancelled is null ? Array.Empty<CancelledReleasedTimeJob>() : [.. cancelled]);
     }
 
     // Graceful-stop releases: the dead-node transitions without the RetryCount + 1, fenced on an InProgress row whose
     // live lease is still the claimed generation. A lost compare-and-swap re-reads the row, so a concurrent writer that
     // left the attempt current does not turn the release into a miss.
-    public Task<int> ReleaseInProgressTimeJobAsync(FencedRow<Guid> row, CancellationToken cancellationToken = default)
+    public Task<JobStatus?> ReleaseInProgressTimeJobAsync(
+        FencedRow<Guid> row,
+        CancellationToken cancellationToken = default
+    )
     {
         Argument.IsNotNull(row);
         cancellationToken.ThrowIfCancellationRequested();
@@ -497,7 +871,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return Task.FromResult(_SettleInterruptedTimeJob(row, reason: null, retryAfter: null, NodeDeathPolicy.Retry));
     }
 
-    public Task<int> SettleInterruptedTimeJobAsync(
+    public Task<JobStatus?> SettleInterruptedTimeJobAsync(
         FencedRow<Guid> row,
         string reason,
         TimeSpan? retryAfter,
@@ -512,7 +886,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return Task.FromResult(_SettleInterruptedTimeJob(row, reason, retryAfter, policyOverride: null));
     }
 
-    public Task<int> RescheduleTimeJobRetryAsync(
+    public Task<JobStatus?> RescheduleTimeJobRetryAsync(
         FencedRow<Guid> row,
         int retryCount,
         TimeSpan retryAfter,
@@ -522,7 +896,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return RescheduleTimeJobRetryAsync(row, retryCount, retryAfter, failedAttempt: null, cancellationToken);
     }
 
-    public Task<int> RescheduleTimeJobRetryAsync(
+    public Task<JobStatus?> RescheduleTimeJobRetryAsync(
         FencedRow<Guid> row,
         int retryCount,
         TimeSpan retryAfter,
@@ -542,8 +916,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     // A policy override settles the row as that policy; without one, the row's own node-death policy decides. Retry
     // releases the attempt so the row is claimable at once; the terminal policies settle it. A retry count, when
-    // given, replaces the stored one on the Retry path (a failed run rescheduled to wait out its delay).
-    private int _SettleInterruptedTimeJob(
+    // given, replaces the stored one on the Retry path (a failed run rescheduled to wait out its delay). A workflow or
+    // fan-out member with CancelRequested set always settles Cancelled under the same lease fence.
+    private JobStatus? _SettleInterruptedTimeJob(
         FencedRow<Guid> row,
         string? reason,
         TimeSpan? retryAfter,
@@ -555,6 +930,57 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         while (_timeJobs.TryGetValue(row.Key, out var current) && current.Status == JobStatus.InProgress)
         {
             var now = _timeProvider.GetUtcNow();
+            if (_IsCancelledWorkflowOrGroupMember(current))
+            {
+                var settledCancel = RowLeaseRules.Settle(current.Lease, row.Generation, now);
+                if (!settledCancel.Wrote)
+                {
+                    return null;
+                }
+
+                var cancelled = _CloneTicker(current);
+                cancelled.Lease = settledCancel.Next;
+                cancelled.Status = JobStatus.Cancelled;
+                cancelled.AttemptStartedAt = null;
+                cancelled.ExecutedAt = now;
+                cancelled.UpdatedAt = now;
+                cancelled.ChangedAt = _NextChangeMarker();
+
+                if (_TryUpdateTimeJob(row.Key, cancelled, current))
+                {
+                    if (JobContract.IsWorkflowWaitFunction(current.Function))
+                    {
+                        lock (_keyedOperations)
+                        {
+                            _CloseSignalKeysForJobsLocked([row.Key], now);
+                        }
+                    }
+
+                    _CloseAttempt(
+                        _timeJobAttempts,
+                        row.Key,
+                        current.Lease.Holder,
+                        new JobAttemptEnd
+                        {
+                            Outcome = JobAttemptOutcome.Cancelled,
+                            EndedAt = now.UtcDateTime,
+                            ExceptionMessage = reason,
+                        },
+                        insertWhenMissing: true
+                    );
+                    _SyncReconcileCandidate(cancelled);
+                    _SettleUntimedChildrenOfEndedRow(row.Key, now);
+                    if (current.WorkflowId is { } cancelledWorkflowId)
+                    {
+                        _ReleaseReadyWorkflowCompletion(cancelledWorkflowId, now);
+                    }
+
+                    return JobStatus.Cancelled;
+                }
+
+                continue;
+            }
+
             var policy = policyOverride ?? current.OnNodeDeath;
             var transition = policy is NodeDeathPolicy.MarkFailed or NodeDeathPolicy.Skip
                 ? RowLeaseRules.Settle(current.Lease, row.Generation, now)
@@ -562,11 +988,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
             if (!transition.Wrote)
             {
-                return 0;
+                return null;
             }
 
             var updated = _CloneTicker(current);
             updated.Lease = transition.Next;
+            updated.AttemptStartedAt = null;
             updated.UpdatedAt = now;
             updated.ChangedAt = _NextChangeMarker();
 
@@ -601,10 +1028,30 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         updated.ExecutionTime = now.UtcDateTime + remaining;
                     }
 
+                    if (updated.WorkflowId is not null && !JobContract.IsReservedWorkflowFunction(updated.Function))
+                    {
+                        updated.EligibleAt = _ComputeEligibleAt(updated, now);
+                    }
+
                     break;
             }
 
-            if (_TryUpdateTimeJob(row.Key, updated, current))
+            bool swapped;
+            if (JobContract.IsWorkflowCompletionFunction(current.Function))
+            {
+                // Serialize workflow completion-row transitions with _DrainWorkflowForTerminationLocked and
+                // CompleteWorkflowAsync so a completion CAS never races an active workflow drain.
+                lock (_keyedOperations)
+                {
+                    swapped = _TryUpdateTimeJob(row.Key, updated, current);
+                }
+            }
+            else
+            {
+                swapped = _TryUpdateTimeJob(row.Key, updated, current);
+            }
+
+            if (swapped)
             {
                 if (failedAttempt is not null)
                 {
@@ -618,7 +1065,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         insertWhenMissing: true
                     );
                     _SyncReconcileCandidate(updated);
-                    return 1;
+                    return updated.Status;
                 }
 
                 _CloseInterruptedAttempt(
@@ -631,11 +1078,23 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     now
                 );
                 _SyncReconcileCandidate(updated);
-                return 1;
+
+                // The executor keeps a settled row's children for the next owner, but a row settled Failed or Skipped
+                // has none: it is never claimed again.
+                if (updated.Status is JobStatus.Failed or JobStatus.Skipped)
+                {
+                    _SettleUntimedChildrenOfEndedRow(row.Key, now);
+                    if (current.WorkflowId is { } settledWorkflowId)
+                    {
+                        _ReleaseReadyWorkflowCompletion(settledWorkflowId, now);
+                    }
+                }
+
+                return updated.Status;
             }
         }
 
-        return 0;
+        return null;
     }
 
     private static bool _IsReleasable(JobStatus status, RowLeaseSnapshot lease, string claimOwner)
@@ -659,7 +1118,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 && _CanPeek(x, now.UtcDateTime)
                 && x.ExecutionTime >= oneSecondAgo
                 && !saturated.Contains(x.Function)
+                && _WorkflowDeadlineAllowsClaim(x, now)
                 && _ParentGateAllowsClaim(x)
+                && _WorkflowCompletionAllowsClaim(x)
             )
             .ToArray();
 
@@ -712,6 +1173,17 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             // revoked attempt's late completion does not clobber the row.
             if (!_IsNonTerminal(job.Status))
             {
+                // Replayed terminal settlement for the same generation: acknowledge without rewriting values or attempts.
+                if (
+                    functionContext.PropertiesToUpdate.Contains(nameof(JobExecutionState.Status))
+                    && !_IsNonTerminal(functionContext.Status)
+                    && job.Lease.Generation == row.Generation
+                    && job.Lease.State == RowLeaseState.Settled
+                )
+                {
+                    return Task.FromResult(1);
+                }
+
                 return Task.FromResult(0);
             }
 
@@ -721,27 +1193,75 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 return Task.FromResult(0);
             }
 
+            if (functionContext.RequireNotCancelRequested && job.CancelRequested)
+            {
+                return Task.FromResult(0);
+            }
+
             var updatedTicker = _CloneTicker(job);
             _ApplyFunctionContextToTicker(updatedTicker, functionContext);
 
+            var now = _timeProvider.GetUtcNow();
             if (
-                _ClaimedWriteLease(
-                    job.Lease,
-                    row.Generation,
-                    updatedTicker.Status,
-                    functionContext,
-                    _timeProvider.GetUtcNow()
-                )
+                _ClaimedWriteLease(job.Lease, row.Generation, updatedTicker.Status, functionContext, now)
                 is not { } lease
             )
             {
                 return Task.FromResult(0);
             }
 
+            if (_StartsExecution(functionContext))
+            {
+                updatedTicker.AttemptStartedAt = now;
+                if (!_ClampLeaseForWorkflowLimits(updatedTicker, lease, now, out lease))
+                {
+                    return Task.FromResult(0);
+                }
+            }
+            else if (functionContext.ResetAttemptStartedAt && updatedTicker.Status == JobStatus.InProgress)
+            {
+                updatedTicker.AttemptStartedAt = now;
+            }
+            else if (!_IsNonTerminal(updatedTicker.Status))
+            {
+                updatedTicker.AttemptStartedAt = null;
+            }
+
             updatedTicker.Lease = lease;
 
-            if (_TryUpdateTimeJob(row.Key, updatedTicker, job))
+            var isSuccessTransition = updatedTicker.Status is JobStatus.Succeeded or JobStatus.DueDone;
+            var requiresKeyedLock = isSuccessTransition || updatedTicker.WorkflowId is not null;
+            bool swapped;
+            List<DiscardedWaitEarlyReply>? discardedEarlyReplies = null;
+            if (requiresKeyedLock)
             {
+                lock (_keyedOperations)
+                {
+                    swapped = _TryUpdateTimeJob(row.Key, updatedTicker, job);
+                    if (swapped && isSuccessTransition)
+                    {
+                        var pendingResult = functionContext.PropertiesToUpdate.Contains(
+                            nameof(JobExecutionState.PendingStepResult)
+                        )
+                            ? functionContext.PendingStepResult
+                            : null;
+                        _ApplySuccessValuesLocked(JobValueOwnerKind.TimeJob, row.Key, pendingResult, now);
+                        if (updatedTicker.WorkflowId is not null)
+                        {
+                            discardedEarlyReplies = [];
+                            _ArmMatchingChildWaitsLocked(row.Key, updatedTicker, now, discarded: discardedEarlyReplies);
+                        }
+                    }
+                }
+            }
+            else
+            {
+                swapped = _TryUpdateTimeJob(row.Key, updatedTicker, job);
+            }
+
+            if (swapped)
+            {
+                _LogDiscardedEarlyReplies(discardedEarlyReplies);
                 _CloseExecutorAttempt(_timeJobAttempts, functionContext);
                 _SyncReconcileCandidate(updatedTicker);
                 return Task.FromResult(1);
@@ -769,7 +1289,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
             while (true)
             {
-                if (!_timeJobs.TryGetValue(jobId, out var job))
+                if (
+                    !_timeJobs.TryGetValue(jobId, out var job)
+                    || JobContract.IsWorkflowCompletionFunction(job.Function)
+                    || job.IsCompensationJob
+                )
                 {
                     return Task.FromResult(false);
                 }
@@ -785,6 +1309,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 var now = _timeProvider.GetUtcNow();
                 var updated = _CloneTicker(job);
                 updated.CancelRequested = true;
+                updated.CancelRequestedAt = now;
                 updated.UpdatedAt = now;
                 updated.ChangedAt = _NextChangeMarker();
 
@@ -796,7 +1321,20 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     // A cancel that terminalizes the row ends any attempt still leased on it.
                     updated.Status = JobStatus.Cancelled;
                     updated.ExecutedAt = now;
+                    updated.AttemptStartedAt = null;
                     updated.Lease = _Revoked(job.Lease);
+                }
+                else if (
+                    job.WorkflowId is not null
+                    && updated.Lease.State == RowLeaseState.Active
+                    && updated.Lease.ExpiresAt is { } expiresAt
+                )
+                {
+                    var graceDeadline = JobContract.SafeAddOffset(now, _workflowCancellationGrace);
+                    if (expiresAt > graceDeadline)
+                    {
+                        updated.Lease = updated.Lease with { ExpiresAt = graceDeadline };
+                    }
                 }
 
                 if (!_TryUpdateTimeJob(jobId, updated, job))
@@ -805,6 +1343,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 }
 
                 _SyncReconcileCandidate(updated);
+
+                if (updated.Status == JobStatus.Cancelled && JobContract.IsWorkflowWaitFunction(updated.Function))
+                {
+                    _CloseSignalKeysForJobsLocked([jobId], now);
+                }
 
                 if (job.Status == JobStatus.Idle)
                 {
@@ -815,8 +1358,131 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     _ApplyCancelledParentRunConditions(jobId, now);
                 }
 
+                if (job.WorkflowId is { } workflowId)
+                {
+                    _BringFutureWorkflowCompletionForward(workflowId, now);
+                }
+
                 return Task.FromResult(true);
             }
+        }
+    }
+
+    public Task<JoinGroupCancellation> RequestJoinGroupCancellationAsync(
+        Guid fanOutId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        lock (_keyedOperations)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (
+                !_timeJobs.TryGetValue(fanOutId, out var fanOut)
+                || fanOut.Status is not (JobStatus.Succeeded or JobStatus.DueDone)
+            )
+            {
+                return Task.FromResult(JoinGroupCancellation.Refused);
+            }
+
+            var join = _timeJobs.Values.FirstOrDefault(x => x.ParentId == fanOutId && x.JoinPolicy is not null);
+            if (join is null || join.Status is not (JobStatus.Idle or JobStatus.Queued or JobStatus.InProgress))
+            {
+                return Task.FromResult(JoinGroupCancellation.Refused);
+            }
+
+            var now = _timeProvider.GetUtcNow();
+            var accepted = false;
+            List<Guid> cancelled = [];
+
+            // The join first, then its branches, the order the relational providers lock them in.
+            var members = new[] { join.Id }.Concat(
+                _timeJobs.Values.Where(x => x.JoinId == join.Id).Select(x => x.Id).Order()
+            );
+
+            foreach (var memberId in members)
+            {
+                switch (_RequestGroupMemberCancellation(memberId, now))
+                {
+                    case GroupMemberCancel.Cancelled:
+                        accepted = true;
+                        cancelled.Add(memberId);
+                        _ApplyCancelledParentRunConditions(memberId, now);
+                        break;
+                    case GroupMemberCancel.Requested:
+                        accepted = true;
+                        break;
+                }
+            }
+
+            if (accepted && fanOut.WorkflowId is { } workflowId)
+            {
+                _BringFutureWorkflowCompletionForward(workflowId, now);
+            }
+
+            return Task.FromResult(
+                accepted ? new JoinGroupCancellation { Accepted = true, CancelledIds = cancelled } : default
+            );
+        }
+    }
+
+    private enum GroupMemberCancel
+    {
+        Unchanged,
+        Requested,
+        Cancelled,
+    }
+
+    // The single-row cancel's transition for one group row, retried against a row that changed under the swap.
+    private GroupMemberCancel _RequestGroupMemberCancellation(Guid jobId, DateTimeOffset now)
+    {
+        while (true)
+        {
+            if (
+                !_timeJobs.TryGetValue(jobId, out var job)
+                || job.IsCompensationJob
+                || job.CancelRequested
+                || job.Status is not (JobStatus.Idle or JobStatus.Queued or JobStatus.InProgress)
+            )
+            {
+                return GroupMemberCancel.Unchanged;
+            }
+
+            var updated = _CloneTicker(job);
+            updated.CancelRequested = true;
+            updated.CancelRequestedAt = now;
+            updated.UpdatedAt = now;
+            updated.ChangedAt = _NextChangeMarker();
+
+            var ends =
+                job.Status == JobStatus.Idle && (job.BusinessKey is null || job.Lease.State != RowLeaseState.Active);
+            if (ends)
+            {
+                updated.Status = JobStatus.Cancelled;
+                updated.ExecutedAt = now;
+                updated.AttemptStartedAt = null;
+                updated.Lease = _Revoked(job.Lease);
+            }
+            else if (
+                job.WorkflowId is not null
+                && updated.Lease.State == RowLeaseState.Active
+                && updated.Lease.ExpiresAt is { } expiresAt
+            )
+            {
+                var graceDeadline = JobContract.SafeAddOffset(now, _workflowCancellationGrace);
+                if (expiresAt > graceDeadline)
+                {
+                    updated.Lease = updated.Lease with { ExpiresAt = graceDeadline };
+                }
+            }
+
+            if (!_TryUpdateTimeJob(jobId, updated, job))
+            {
+                continue;
+            }
+
+            _SyncReconcileCandidate(updated);
+            return ends ? GroupMemberCancel.Cancelled : GroupMemberCancel.Requested;
         }
     }
 
@@ -838,6 +1504,47 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     private void _ApplyCancelledParentRunConditions(Guid parentId, DateTimeOffset now)
     {
+        _SettleUntimedChildren(
+            parentId,
+            _RunsAfterCancelled,
+            ChainRunConditionRules.ParentCancelledSkipReason,
+            ChainRunConditionRules.ParentCancelledCascadeSkipReason,
+            now,
+            closeSignalKeys: true
+        );
+    }
+
+    // Settles the untimed children of a row that a reclaim or a shutdown settle ended Failed or Skipped. The executor
+    // runs or skips a parent's untimed children in-process once the parent's terminal write lands, so a parent that
+    // ends any other way leaves them Idle with no due time, which no claim selects. A gated child gets a due time and
+    // its lease revoked, so it waits behind the parent-terminal gate as a timed child: the timed-child reconcile
+    // releases it when the parent's state matches its run condition and skips its subtree when it does not. A child
+    // the gate does not hold would run without waiting, so it is skipped with its subtree, as the executor skips it
+    // after a terminal parent. Mirrors the EF provider's settle of the same rows.
+    private void _SettleUntimedChildrenOfEndedRow(Guid parentId, DateTimeOffset now)
+    {
+        _SettleUntimedChildren(
+            parentId,
+            ChainRunConditionRules.IsParentTerminalGated,
+            "Parent job ended outside the executor and did not satisfy the job run condition.",
+            "Ancestor job was skipped after its parent ended outside the executor.",
+            now,
+            closeSignalKeys: false
+        );
+    }
+
+    // Gives each Idle untimed child of parentId whose run condition passes releases a due time of now, and skips every
+    // other one with its subtree. Unarmed wait nodes are never stamped with ExecutionTime here — they are armed or
+    // skipped through the wait arm/reconcile path so a Reserved key is never stamped due.
+    private void _SettleUntimedChildren(
+        Guid parentId,
+        Func<RunCondition?, bool> releases,
+        string skipReason,
+        string cascadeReason,
+        DateTimeOffset now,
+        bool closeSignalKeys = false
+    )
+    {
         foreach (var childId in _GetChildrenIds(parentId))
         {
             while (_timeJobs.TryGetValue(childId, out var child))
@@ -847,7 +1554,24 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     break;
                 }
 
-                if (_RunsAfterCancelled(child.RunCondition))
+                if (JobContract.IsWorkflowWaitFunction(child.Function))
+                {
+                    if (!releases(child.RunCondition))
+                    {
+                        _SkipRejectedBranch(
+                            childId,
+                            now,
+                            skipReason,
+                            cascadeReason,
+                            requireUnscheduled: true,
+                            closeSignalKeys: closeSignalKeys
+                        );
+                    }
+
+                    break;
+                }
+
+                if (releases(child.RunCondition))
                 {
                     var released = _CloneTicker(child);
                     released.ExecutionTime = now.UtcDateTime;
@@ -868,14 +1592,169 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 _SkipRejectedBranch(
                     childId,
                     now,
-                    "Parent cancellation did not satisfy the job run condition.",
-                    "Ancestor job was skipped after parent cancellation.",
-                    requireUnscheduled: true
+                    skipReason,
+                    cascadeReason,
+                    requireUnscheduled: true,
+                    closeSignalKeys: closeSignalKeys
                 );
                 break;
             }
         }
     }
+
+    // Settles any Idle untimed child of an already-terminal parent whose claim lapsed or was released, mirroring EF's
+    // ReclaimStalledTimeJobsAsync. Re-checks every invariant against the live row inside the CAS loop so a concurrent
+    // live child claim or transition is never overwritten. Unarmed workflow wait rows are never pre-leased, so stranded
+    // wait recovery includes them regardless of Lease.State and routes matching ones through the wait arm path.
+    private void _SettleStrandedUntimedChildren(DateTimeOffset now)
+    {
+        var candidateIds = _timeJobs
+            .Values.Where(x =>
+                x.Status == JobStatus.Idle
+                && x.ExecutionTime is null
+                && x.ParentId is { } parentId
+                && (
+                    JobContract.IsWorkflowWaitFunction(x.Function)
+                    || (x.Lease.State != RowLeaseState.Idle && !_IsLeaseLive(x.Lease, now))
+                )
+                && _timeJobs.TryGetValue(parentId, out var parent)
+                && ChainRunConditionRules.IsTerminal(parent.Status)
+            )
+            .Select(x => x.Id)
+            .ToArray();
+
+        foreach (var childId in candidateIds)
+        {
+            while (_timeJobs.TryGetValue(childId, out var child))
+            {
+                if (
+                    child.Status != JobStatus.Idle
+                    || child.ExecutionTime is not null
+                    || child.ParentId is not { } parentId
+                    || !_timeJobs.TryGetValue(parentId, out var parent)
+                    || !ChainRunConditionRules.IsTerminal(parent.Status)
+                )
+                {
+                    break;
+                }
+
+                if (JobContract.IsWorkflowWaitFunction(child.Function))
+                {
+                    List<DiscardedWaitEarlyReply>? discarded = null;
+                    lock (_keyedOperations)
+                    {
+                        if (
+                            !_timeJobs.TryGetValue(childId, out var liveWait)
+                            || liveWait.Status != JobStatus.Idle
+                            || liveWait.ExecutionTime is not null
+                            || !_timeJobs.TryGetValue(parentId, out var liveParent)
+                            || !ChainRunConditionRules.IsTerminal(liveParent.Status)
+                        )
+                        {
+                            break;
+                        }
+
+                        if (
+                            ChainRunConditionRules.ParentTerminalMatches(
+                                liveWait.RunCondition,
+                                liveParent.Status,
+                                liveParent.SelectedDecisionPath,
+                                liveWait.DecisionPath
+                            )
+                        )
+                        {
+                            discarded = [];
+                            _ArmWaitLocked(liveWait.Id, liveParent.ExecutedAt ?? now, now, discarded: discarded);
+                        }
+                        else if (liveParent.Status != JobStatus.Skipped)
+                        {
+                            var isCancelSkip = liveParent.Status == JobStatus.Cancelled;
+                            var isDecisionMismatch = liveWait.RunCondition == RunCondition.OnDecision;
+                            _SkipRejectedBranch(
+                                liveWait.Id,
+                                now,
+                                isCancelSkip ? ChainRunConditionRules.ParentCancelledSkipReason
+                                    : isDecisionMismatch ? ChainRunConditionRules.DecisionPathNotSelectedReason
+                                    : ChainRunConditionRules.RunConditionMismatchReason,
+                                isCancelSkip ? ChainRunConditionRules.ParentCancelledCascadeSkipReason
+                                    : isDecisionMismatch ? ChainRunConditionRules.DecisionDescendantSkippedReason
+                                    : _AncestorSkippedReason,
+                                closeSignalKeys: ChainRunConditionRules.ShouldCloseWaitSignalForNonSkippedAncestor(
+                                    liveParent.Status,
+                                    liveParent.Function
+                                )
+                            );
+                        }
+                    }
+
+                    _LogDiscardedEarlyReplies(discarded);
+                    break;
+                }
+
+                if (child.Lease.State == RowLeaseState.Idle || _IsLeaseLive(child.Lease, now))
+                {
+                    break;
+                }
+
+                if (ChainRunConditionRules.IsParentTerminalGated(child.RunCondition))
+                {
+                    var released = _CloneTicker(child);
+                    released.ExecutionTime = now.UtcDateTime;
+                    if (released.WorkflowId is not null && !JobContract.IsReservedWorkflowFunction(released.Function))
+                    {
+                        released.EligibleAt ??= _ComputeEligibleAt(released, now);
+                    }
+
+                    released.Lease = _Abandoned(child.Lease, now);
+                    released.UpdatedAt = now;
+                    released.ChangedAt = _NextChangeMarker();
+                    if (!_TryUpdateTimeJob(childId, released, child))
+                    {
+                        continue;
+                    }
+
+                    _SyncReconcileCandidate(released);
+                    break;
+                }
+
+                var skipped = _CloneTicker(child);
+                skipped.Status = JobStatus.Skipped;
+                skipped.ExecutedAt = now;
+                skipped.Lease = _Abandoned(child.Lease, now);
+                skipped.SkippedReason = ChainRunConditionRules.RunConditionMismatchReason;
+                skipped.UpdatedAt = now;
+                skipped.ChangedAt = _NextChangeMarker();
+                if (!_TryUpdateTimeJob(childId, skipped, child))
+                {
+                    continue;
+                }
+
+                _SyncReconcileCandidate(skipped);
+                var skippedIds = new List<Guid> { childId };
+                foreach (var descendantId in _GetChildrenIds(childId))
+                {
+                    _SkipRejectedBranchCore(
+                        descendantId,
+                        now,
+                        _AncestorSkippedReason,
+                        _AncestorSkippedReason,
+                        requireUnscheduled: false,
+                        skippedIds
+                    );
+                }
+
+                OnPrunedRowsSkipped?.Invoke(skippedIds);
+
+                break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Extension hook invoked right after pruned rows transition to <see cref="JobStatus.Skipped"/>.
+    /// Waits and signal-key closure will attach here to close reserved signal keys atomically with the prune.
+    /// </summary>
+    internal Action<IReadOnlyCollection<Guid>>? OnPrunedRowsSkipped { get; set; }
 
     // Skips an idle branch and cascades the skip to its whole subtree, returning the number of rows skipped. The node
     // uses <paramref name="reason"/>; every descendant uses <paramref name="cascadeReason"/>. When
@@ -886,16 +1765,61 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         DateTimeOffset now,
         string reason,
         string cascadeReason,
-        bool requireUnscheduled = false
+        bool requireUnscheduled = false,
+        bool closeSignalKeys = false
     )
     {
-        var skippedCount = 0;
+        var skippedIds = new List<Guid>();
+        if (closeSignalKeys)
+        {
+            // Hold _keyedOperations across both the Skipped transition and signal-key closure so a concurrent
+            // SignalAsync can never observe a skipped wait's key still Reserved and acknowledge a reply that is
+            // immediately discarded.
+            lock (_keyedOperations)
+            {
+                _SkipRejectedBranchCore(jobId, now, reason, cascadeReason, requireUnscheduled, skippedIds);
+                if (skippedIds.Count > 0)
+                {
+                    _CloseSignalKeysForJobsLocked(skippedIds, now);
+                }
+            }
+        }
+        else
+        {
+            _SkipRejectedBranchCore(jobId, now, reason, cascadeReason, requireUnscheduled, skippedIds);
+        }
 
+        if (skippedIds.Count > 0)
+        {
+            OnPrunedRowsSkipped?.Invoke(skippedIds);
+        }
+
+        return skippedIds.Count;
+    }
+
+    private void _SkipRejectedBranchCore(
+        Guid jobId,
+        DateTimeOffset now,
+        string reason,
+        string cascadeReason,
+        bool requireUnscheduled,
+        List<Guid> skippedIds,
+        bool excludeUngatedTimed = false
+    )
+    {
         while (_timeJobs.TryGetValue(jobId, out var job))
         {
-            if (job.Status != JobStatus.Idle || (requireUnscheduled && job.ExecutionTime is not null))
+            if (
+                job.Status != JobStatus.Idle
+                || (requireUnscheduled && job.ExecutionTime is not null)
+                || (
+                    excludeUngatedTimed
+                    && job.ExecutionTime is not null
+                    && job.RunCondition is null or RunCondition.InProgress
+                )
+            )
             {
-                return skippedCount;
+                return;
             }
 
             var skipped = _CloneTicker(job);
@@ -908,17 +1832,23 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             if (_TryUpdateTimeJob(jobId, skipped, job))
             {
                 _SyncReconcileCandidate(skipped);
-                skippedCount++;
+                skippedIds.Add(jobId);
                 break;
             }
         }
 
         foreach (var childId in _GetChildrenIds(jobId))
         {
-            skippedCount += _SkipRejectedBranch(childId, now, cascadeReason, cascadeReason);
+            _SkipRejectedBranchCore(
+                childId,
+                now,
+                cascadeReason,
+                cascadeReason,
+                requireUnscheduled: false,
+                skippedIds,
+                excludeUngatedTimed
+            );
         }
-
-        return skippedCount;
     }
 
     private static bool _RunsAfterCancelled(RunCondition? runCondition) =>
@@ -944,6 +1874,28 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return Task.FromResult(earliest);
     }
 
+    public Task<DateTime?> ReleaseCompletedJoinAsync(Guid fanOutId, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var now = _timeProvider.GetUtcNow();
+
+        foreach (var childId in _GetChildrenIds(fanOutId))
+        {
+            if (
+                _timeJobs.TryGetValue(childId, out var join)
+                && join.JoinPolicy is not null
+                && join.Status == JobStatus.Idle
+                && join.ExecutionTime is not null
+                && _ParentGateAllowsClaim(join)
+            )
+            {
+                return Task.FromResult(_ReleaseMatchingTimedChild(join.Id, now));
+            }
+        }
+
+        return Task.FromResult<DateTime?>(null);
+    }
+
     public Task<int> SkipStrandedTimedChildrenAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -951,6 +1903,314 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         var (_, skipped) = _ReconcileTerminalTimedChildren(parentId: null, skipOnly: true, now);
 
         return Task.FromResult(skipped);
+    }
+
+    public Task<int> CascadeSkipDescendantsAsync(
+        Guid[] skippedParentIds,
+        string reason,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(skippedParentIds);
+        Argument.IsNotNullOrWhiteSpace(reason);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (skippedParentIds.Length == 0)
+        {
+            return Task.FromResult(0);
+        }
+
+        var now = _timeProvider.GetUtcNow();
+        var skippedIds = new List<Guid>();
+
+        lock (_keyedOperations)
+        {
+            foreach (var parentId in skippedParentIds)
+            {
+                foreach (var childId in _GetChildrenIds(parentId))
+                {
+                    _SkipRejectedBranchCore(
+                        childId,
+                        now,
+                        reason,
+                        reason,
+                        requireUnscheduled: false,
+                        skippedIds,
+                        excludeUngatedTimed: true
+                    );
+                }
+            }
+
+            if (skippedIds.Count > 0)
+            {
+                // Close signal keys atomically under _keyedOperations for any skipped wait whose first non-Skipped
+                // ancestor is a closing cause, keeping Reserved keys under failed non-wait parents.
+                var closingIds = skippedIds
+                    .Where(id =>
+                        _timeJobs.TryGetValue(id, out var row)
+                        && JobContract.IsWorkflowWaitFunction(row.Function)
+                        && _ShouldCloseSignalKeysForSkippedRow(id, reason)
+                    )
+                    .ToList();
+                if (closingIds.Count > 0)
+                {
+                    _CloseSignalKeysForJobsLocked(closingIds, now);
+                }
+            }
+        }
+
+        if (skippedIds.Count > 0)
+        {
+            OnPrunedRowsSkipped?.Invoke(skippedIds);
+        }
+
+        return Task.FromResult(skippedIds.Count);
+    }
+
+    private bool _HasPendingCascadeChild(Guid parentId)
+    {
+        if (
+            !_timeJobs.TryGetValue(parentId, out var parent)
+            || parent.Status != JobStatus.Skipped
+            || !_childrenIndex.TryGetValue(parentId, out var childMap)
+            || childMap.IsEmpty
+        )
+        {
+            return false;
+        }
+
+        foreach (var childId in childMap.Keys)
+        {
+            if (
+                _timeJobs.TryGetValue(childId, out var child)
+                && child.Status == JobStatus.Idle
+                && (child.ExecutionTime is null || (child.RunCondition is not null and not RunCondition.InProgress))
+            )
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool _IsInterruptedCascadeEligible(TTimeJob job, DateTimeOffset now) =>
+        job.Status == JobStatus.Idle
+        && (job.ExecutionTime is null || (job.RunCondition is not null and not RunCondition.InProgress))
+        && !_IsLeaseLive(job.Lease, now);
+
+    public Task<int> FinishInterruptedSkipCascadesAsync(int maxBatchSize, CancellationToken cancellationToken = default)
+    {
+        Argument.IsPositive(maxBatchSize);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (_skippedCascadeParents.IsEmpty)
+        {
+            return Task.FromResult(0);
+        }
+
+        var now = _timeProvider.GetUtcNow();
+        var skippedIds = new List<Guid>(Math.Min(maxBatchSize, 64));
+        var affectedWorkflows = new HashSet<Guid>();
+
+        try
+        {
+            while (skippedIds.Count < maxBatchSize)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                var movedInRound = 0;
+
+                // Enumerate the ConcurrentDictionary directly (no .Keys snapshot, no full-backlog sort) and stop as
+                // soon as maxBatchSize rows transition. Partially-visited parents remain indexed for the next pass.
+                foreach (var parentEntry in _skippedCascadeParents)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                    var parentId = parentEntry.Key;
+                    if (
+                        !_timeJobs.TryGetValue(parentId, out var parent)
+                        || parent.Status != JobStatus.Skipped
+                        || !_childrenIndex.TryGetValue(parentId, out var childMap)
+                        || childMap.IsEmpty
+                    )
+                    {
+                        _skippedCascadeParents.TryRemove(parentId, out _);
+                        _SyncSkippedCascadeParent(parentId);
+                        continue;
+                    }
+
+                    var visitedAllChildren = true;
+                    var hasAnyPendingEligibleChild = false;
+                    var hasAnyIdleLeaseHeldChild = false;
+
+                    foreach (var childEntry in childMap)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+
+                        if (skippedIds.Count >= maxBatchSize)
+                        {
+                            visitedAllChildren = false;
+                            break;
+                        }
+
+                        var childId = childEntry.Key;
+                        if (!_timeJobs.TryGetValue(childId, out var child) || child.Status != JobStatus.Idle)
+                        {
+                            continue;
+                        }
+
+                        if (child.ParentId != parentId)
+                        {
+                            continue;
+                        }
+
+                        if (child.ExecutionTime is not null && child.RunCondition is null or RunCondition.InProgress)
+                        {
+                            continue;
+                        }
+
+                        if (_IsLeaseLive(child.Lease, now))
+                        {
+                            hasAnyIdleLeaseHeldChild = true;
+                            continue;
+                        }
+
+                        var transitioned = false;
+                        while (_timeJobs.TryGetValue(childId, out var current))
+                        {
+                            // Re-verify expected parent membership and skipped parent status on every CAS attempt so
+                            // a concurrent reparenting edit to a pending parent cannot be discarded.
+                            if (
+                                current.ParentId != parentId
+                                || !_timeJobs.TryGetValue(parentId, out var currentParent)
+                                || currentParent.Status != JobStatus.Skipped
+                                || !_IsInterruptedCascadeEligible(current, now)
+                            )
+                            {
+                                break;
+                            }
+
+                            var skipped = _CloneTicker(current);
+                            skipped.Status = JobStatus.Skipped;
+                            skipped.ExecutedAt = now;
+                            skipped.Lease = _Revoked(current.Lease);
+                            skipped.SkippedReason = ChainRunConditionRules.InterruptedCascadeSkippedReason;
+                            skipped.UpdatedAt = now;
+                            skipped.ChangedAt = _NextChangeMarker();
+                            var isWait = JobContract.IsWorkflowWaitFunction(current.Function);
+                            bool updated;
+                            if (isWait)
+                            {
+                                // Hold _keyedOperations across skip + key closure so a concurrent send never sees
+                                // Skipped with a still-Reserved key.
+                                lock (_keyedOperations)
+                                {
+                                    updated = _TryUpdateTimeJob(childId, skipped, current);
+                                    if (updated && _ShouldCloseSignalKeysForSkippedRow(childId, reason: null))
+                                    {
+                                        _CloseSignalKeysForJobsLocked([childId], now);
+                                    }
+                                }
+                            }
+                            else
+                            {
+                                updated = _TryUpdateTimeJob(childId, skipped, current);
+                            }
+
+                            if (updated)
+                            {
+                                _SyncReconcileCandidate(skipped);
+                                skippedIds.Add(childId);
+                                movedInRound++;
+                                transitioned = true;
+                                if (skipped.WorkflowId is { } workflowId)
+                                {
+                                    affectedWorkflows.Add(workflowId);
+                                }
+
+                                break;
+                            }
+                        }
+
+                        if (
+                            !transitioned
+                            && _timeJobs.TryGetValue(childId, out var postAttempt)
+                            && postAttempt.ParentId == parentId
+                            && postAttempt.Status == JobStatus.Idle
+                            && !(
+                                postAttempt.ExecutionTime is not null
+                                && postAttempt.RunCondition is null or RunCondition.InProgress
+                            )
+                        )
+                        {
+                            if (_IsLeaseLive(postAttempt.Lease, now))
+                            {
+                                hasAnyIdleLeaseHeldChild = true;
+                            }
+                            else
+                            {
+                                hasAnyPendingEligibleChild = true;
+                            }
+                        }
+                    }
+
+                    if (visitedAllChildren && !hasAnyPendingEligibleChild && !hasAnyIdleLeaseHeldChild)
+                    {
+                        _skippedCascadeParents.TryRemove(parentId, out _);
+
+                        // Re-check after removal (matching _SyncReconcileCandidate) so a child that transitioned to an
+                        // eligible Idle state concurrently cannot be stranded by a stale eviction.
+                        if (_HasPendingCascadeChild(parentId))
+                        {
+                            _skippedCascadeParents.TryAdd(parentId, 0);
+                        }
+                    }
+
+                    if (skippedIds.Count >= maxBatchSize)
+                    {
+                        break;
+                    }
+                }
+
+                if (movedInRound == 0)
+                {
+                    break;
+                }
+            }
+        }
+        finally
+        {
+            if (skippedIds.Count > 0)
+            {
+                var closingIds = skippedIds.Where(id => _ShouldCloseSignalKeysForSkippedRow(id, reason: null)).ToList();
+                if (closingIds.Count > 0)
+                {
+                    lock (_keyedOperations)
+                    {
+                        _CloseSignalKeysForJobsLocked(closingIds, now);
+                    }
+                }
+            }
+
+            if (affectedWorkflows.Count > 0)
+            {
+                lock (_keyedOperations)
+                {
+                    foreach (var workflowId in affectedWorkflows)
+                    {
+                        _ReleaseReadyWorkflowCompletion(workflowId, now);
+                    }
+                }
+            }
+
+            if (skippedIds.Count > 0)
+            {
+                OnPrunedRowsSkipped?.Invoke(skippedIds);
+            }
+        }
+
+        return Task.FromResult(skippedIds.Count);
     }
 
     // The set-based release/skip reconcile, single-process form. For every IDLE timed child whose parent has
@@ -976,12 +2236,18 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             if (
                 !_timeJobs.TryGetValue(candidateId, out var child)
                 || child.Status != JobStatus.Idle
-                || child.ExecutionTime is null
+                || (child.ExecutionTime is null && !JobContract.IsWorkflowWaitFunction(child.Function))
                 || child.ParentId is not { } childParentId
                 || !ChainRunConditionRules.IsParentTerminalGated(child.RunCondition)
             )
             {
                 _reconcileCandidates.TryRemove(candidateId, out _);
+                // Re-check after removal so a row re-added by a concurrent RetryWorkflowAsync is never lost.
+                if (_timeJobs.TryGetValue(candidateId, out var latest))
+                {
+                    _SyncReconcileCandidate(latest);
+                }
+
                 continue;
             }
 
@@ -990,39 +2256,268 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 continue;
             }
 
-            if (
-                !_timeJobs.TryGetValue(childParentId, out var parent)
-                || !ChainRunConditionRules.IsTerminal(parent.Status)
-            )
-            {
-                continue;
-            }
+            List<DiscardedWaitEarlyReply>? discarded = null;
+            List<Guid>? skippedIds = null;
+            DateTime? candidateEarliest;
 
-            if (ChainRunConditionRules.ParentTerminalMatches(child.RunCondition, parent.Status))
+            if (child.WorkflowId is not null)
             {
-                if (skipOnly)
+                // Workflow rows serialize with RetryWorkflowAsync, CancelWorkflowAsync, SignalAsync, and
+                // CompleteWorkflowAsync under _keyedOperations so a sweep never observes a half-published retry or
+                // acts on a stale parent status.
+                lock (_keyedOperations)
                 {
-                    continue; // the safety net never makes a child eligible early
-                }
-
-                var released = _ReleaseMatchingTimedChild(child.Id, now);
-                if (released is { } releasedTime && (earliest is null || releasedTime < earliest))
-                {
-                    earliest = releasedTime;
+                    candidateEarliest = _ReconcileTerminalTimedChildCore(
+                        candidateId,
+                        parentId,
+                        skipOnly,
+                        now,
+                        holdsKeyedOperationsLock: true,
+                        ref discarded,
+                        ref skippedIds
+                    );
                 }
             }
             else
             {
-                skipped += _SkipRejectedBranch(
-                    child.Id,
+                candidateEarliest = _ReconcileTerminalTimedChildCore(
+                    candidateId,
+                    parentId,
+                    skipOnly,
                     now,
-                    ChainRunConditionRules.RunConditionMismatchReason,
-                    _AncestorSkippedReason
+                    holdsKeyedOperationsLock: false,
+                    ref discarded,
+                    ref skippedIds
                 );
+            }
+
+            if (discarded is { Count: > 0 })
+            {
+                _LogDiscardedEarlyReplies(discarded);
+            }
+
+            if (skippedIds is { Count: > 0 })
+            {
+                skipped += skippedIds.Count;
+                OnPrunedRowsSkipped?.Invoke(skippedIds);
+            }
+
+            if (candidateEarliest is { } wake && (earliest is null || wake < earliest))
+            {
+                earliest = wake;
+            }
+        }
+
+        // If a parent just consumed a held early reply on one of its wait children during UpdateTimeJobAsync,
+        // surface the earliest released successor wake time so the scheduler wakes promptly.
+        if (parentId is { } targetParent && !skipOnly)
+        {
+            var waitSuccessorWake = _FindEarliestWakeUnderSucceededWaitChildren(targetParent);
+            if (waitSuccessorWake is { } candidate && (earliest is null || candidate < earliest))
+            {
+                earliest = candidate;
             }
         }
 
         return (earliest, skipped);
+    }
+
+    private DateTime? _ReconcileTerminalTimedChildCore(
+        Guid candidateId,
+        Guid? parentId,
+        bool skipOnly,
+        DateTimeOffset now,
+        bool holdsKeyedOperationsLock,
+        ref List<DiscardedWaitEarlyReply>? discarded,
+        ref List<Guid>? skippedIds
+    )
+    {
+        if (
+            !_timeJobs.TryGetValue(candidateId, out var child)
+            || child.Status != JobStatus.Idle
+            || (child.ExecutionTime is null && !JobContract.IsWorkflowWaitFunction(child.Function))
+            || child.ParentId is not { } childParentId
+            || !ChainRunConditionRules.IsParentTerminalGated(child.RunCondition)
+        )
+        {
+            _reconcileCandidates.TryRemove(candidateId, out _);
+            if (!holdsKeyedOperationsLock && _timeJobs.TryGetValue(candidateId, out var latest))
+            {
+                _SyncReconcileCandidate(latest);
+            }
+
+            return null;
+        }
+
+        if (parentId is { } target && childParentId != target)
+        {
+            return null;
+        }
+
+        if (!_timeJobs.TryGetValue(childParentId, out var parent) || !ChainRunConditionRules.IsTerminal(parent.Status))
+        {
+            return null;
+        }
+
+        // All-parents reconciliation leaves workflow children of already-Skipped parents to the bounded
+        // FinishInterruptedSkipCascadesAsync sweep so a large interrupted cascade stays bounded.
+        if (parentId is null && child.WorkflowId is not null && parent.Status == JobStatus.Skipped)
+        {
+            return null;
+        }
+
+        if (
+            ChainRunConditionRules.ParentTerminalMatches(
+                child.RunCondition,
+                parent.Status,
+                parent.SelectedDecisionPath,
+                child.DecisionPath
+            )
+        )
+        {
+            if (skipOnly || !_JoinGroupComplete(child))
+            {
+                return null;
+            }
+
+            // A fan-out branch row's ExecutionTime is only re-stamped by the reconcile of its own fan-out node,
+            // but if the worker crashed after parent commit and before that callback ran, all-parent recovery must
+            // still stamp missing EligibleAt so the dispatch-grace sweep can fail an unrunnable branch.
+            if (parentId is null && child.JoinId is not null)
+            {
+                if (
+                    child.WorkflowId is not null
+                    && child.EligibleAt is null
+                    && child.ExecutionTime is not null
+                    && !JobContract.IsReservedWorkflowFunction(child.Function)
+                )
+                {
+                    var stamped = _CloneTicker(child);
+                    stamped.EligibleAt = _ComputeEligibleAt(stamped, now);
+                    stamped.UpdatedAt = now;
+                    stamped.ChangedAt = _NextChangeMarker();
+                    if (_TryUpdateTimeJob(child.Id, stamped, child))
+                    {
+                        _SyncReconcileCandidate(stamped);
+                    }
+                }
+
+                return null;
+            }
+
+            if (JobContract.IsWorkflowWaitFunction(child.Function) && child.ExecutionTime is null)
+            {
+                discarded ??= [];
+                if (holdsKeyedOperationsLock)
+                {
+                    return _ArmWaitLocked(child.Id, parent.ExecutedAt ?? now, now, discarded: discarded);
+                }
+
+                lock (_keyedOperations)
+                {
+                    return _ArmWaitLocked(child.Id, parent.ExecutedAt ?? now, now, discarded: discarded);
+                }
+            }
+
+            // The all-parents pass repeats, so it leaves a child written within the scheduler's one-second peek
+            // window alone: re-stamping it there would make the claim lose its UpdatedAt check and keep the child
+            // too young for the fallback sweep.
+            var peekWindowStart = now.UtcDateTime.AddSeconds(-1);
+            return
+                parentId is null
+                && child.ExecutionTime is { } due
+                && due <= now.UtcDateTime
+                && due > peekWindowStart
+                && child.ChangedAt > peekWindowStart
+                && (
+                    child.EligibleAt is not null
+                    || child.WorkflowId is null
+                    || JobContract.IsReservedWorkflowFunction(child.Function)
+                )
+                ? due
+                : _ReleaseMatchingTimedChild(child.Id, now);
+        }
+
+        var isDecisionMismatch = child.RunCondition == RunCondition.OnDecision;
+        var isCancelSkip = parent.Status == JobStatus.Cancelled;
+        var reason =
+            isCancelSkip ? ChainRunConditionRules.ParentCancelledSkipReason
+            : isDecisionMismatch ? ChainRunConditionRules.DecisionPathNotSelectedReason
+            : ChainRunConditionRules.RunConditionMismatchReason;
+        var cascadeReason =
+            isCancelSkip ? ChainRunConditionRules.ParentCancelledCascadeSkipReason
+            : isDecisionMismatch ? ChainRunConditionRules.DecisionDescendantSkippedReason
+            : _AncestorSkippedReason;
+        var closeSignalKeys = ChainRunConditionRules.ShouldCloseWaitSignalForNonSkippedAncestor(
+            parent.Status,
+            parent.Function
+        );
+
+        skippedIds ??= [];
+        if (holdsKeyedOperationsLock)
+        {
+            _SkipRejectedBranchCore(child.Id, now, reason, cascadeReason, requireUnscheduled: false, skippedIds);
+            if (skippedIds.Count > 0 && closeSignalKeys)
+            {
+                _CloseSignalKeysForJobsLocked(skippedIds, now);
+            }
+        }
+        else if (closeSignalKeys)
+        {
+            lock (_keyedOperations)
+            {
+                _SkipRejectedBranchCore(child.Id, now, reason, cascadeReason, requireUnscheduled: false, skippedIds);
+                if (skippedIds.Count > 0)
+                {
+                    _CloseSignalKeysForJobsLocked(skippedIds, now);
+                }
+            }
+        }
+        else
+        {
+            _SkipRejectedBranchCore(child.Id, now, reason, cascadeReason, requireUnscheduled: false, skippedIds);
+        }
+
+        return null;
+    }
+
+    private DateTime? _FindEarliestWakeUnderSucceededWaitChildren(Guid parentId)
+    {
+        DateTime? earliest = null;
+        var frontier = new Queue<Guid>();
+        frontier.Enqueue(parentId);
+
+        for (var hop = 0; hop < JobValueLimits.MaxPredecessorWalkHops && frontier.Count > 0; hop++)
+        {
+            var levelCount = frontier.Count;
+            for (var i = 0; i < levelCount; i++)
+            {
+                var currentId = frontier.Dequeue();
+                foreach (var childId in _GetChildrenIds(currentId))
+                {
+                    if (!_timeJobs.TryGetValue(childId, out var child))
+                    {
+                        continue;
+                    }
+
+                    if (JobContract.IsWorkflowWaitFunction(child.Function) && child.Status == JobStatus.Succeeded)
+                    {
+                        frontier.Enqueue(child.Id);
+                    }
+                    else if (
+                        currentId != parentId
+                        && child.Status == JobStatus.Idle
+                        && child.ExecutionTime is { } due
+                        && (earliest is null || due < earliest)
+                    )
+                    {
+                        earliest = due;
+                    }
+                }
+            }
+        }
+
+        return earliest;
     }
 
     // Releases a matching idle timed child: the gate now passes (parent terminal-matched), so it is claimable at its
@@ -1038,13 +2533,43 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 return null;
             }
 
+            // Preserve an armed wait's exact timeout deadline (parentTerminalAt + timeout) without re-stamping it.
+            if (JobContract.IsWorkflowWaitFunction(child.Function))
+            {
+                return child.ExecutionTime.Value > now.UtcDateTime ? child.ExecutionTime.Value : now.UtcDateTime;
+            }
+
             if (child.ExecutionTime.Value > now.UtcDateTime)
             {
+                if (
+                    child.WorkflowId is not null
+                    && !JobContract.IsReservedWorkflowFunction(child.Function)
+                    && child.EligibleAt is null
+                )
+                {
+                    var stamped = _CloneTicker(child);
+                    stamped.EligibleAt = _ComputeEligibleAt(stamped, now);
+                    stamped.UpdatedAt = now;
+                    stamped.ChangedAt = _NextChangeMarker();
+                    if (_TryUpdateTimeJob(childId, stamped, child))
+                    {
+                        _SyncReconcileCandidate(stamped);
+                        return stamped.ExecutionTime!.Value;
+                    }
+
+                    continue;
+                }
+
                 return child.ExecutionTime.Value;
             }
 
             var released = _CloneTicker(child);
             released.ExecutionTime = now.UtcDateTime;
+            if (released.WorkflowId is not null && !JobContract.IsReservedWorkflowFunction(released.Function))
+            {
+                released.EligibleAt ??= _ComputeEligibleAt(released, now);
+            }
+
             released.Lease = _Revoked(child.Lease);
             released.UpdatedAt = now;
             released.ChangedAt = _NextChangeMarker();
@@ -1077,7 +2602,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         foreach (var row in rows)
         {
-            if (_timeJobs.TryGetValue(row.Key, out var job))
+            while (_timeJobs.TryGetValue(row.Key, out var job))
             {
                 // #316 claim→start recheck: the claimed generation must still be current under the claim owner, and
                 // the InProgress transition needs a row not yet running so a duplicate same-owner scheduler wrapper
@@ -1092,7 +2617,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     || !canTransitionToInProgress
                 )
                 {
-                    continue;
+                    break;
                 }
 
                 var updatedTicker = _CloneTicker(job);
@@ -1103,7 +2628,20 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     is not { } lease
                 )
                 {
-                    continue;
+                    break;
+                }
+
+                if (functionContext.Status == JobStatus.InProgress)
+                {
+                    updatedTicker.AttemptStartedAt = now;
+                    if (!_ClampLeaseForWorkflowLimits(updatedTicker, lease, now, out lease))
+                    {
+                        break;
+                    }
+                }
+                else if (!_IsNonTerminal(updatedTicker.Status))
+                {
+                    updatedTicker.AttemptStartedAt = null;
                 }
 
                 updatedTicker.Lease = lease;
@@ -1112,8 +2650,30 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 {
                     _SyncReconcileCandidate(updatedTicker);
                     updatedIds.Add(row.Key);
+                    break;
                 }
             }
+        }
+
+        if (functionContext.Status == JobStatus.Skipped && updatedIds.Count > 0)
+        {
+            var reason = functionContext.ExceptionDetails;
+            var closingIds = updatedIds
+                .Where(id =>
+                    _timeJobs.TryGetValue(id, out var row)
+                    && JobContract.IsWorkflowWaitFunction(row.Function)
+                    && _ShouldCloseSignalKeysForSkippedRow(id, reason)
+                )
+                .ToList();
+            if (closingIds.Count > 0)
+            {
+                lock (_keyedOperations)
+                {
+                    _CloseSignalKeysForJobsLocked(closingIds, now);
+                }
+            }
+
+            OnPrunedRowsSkipped?.Invoke(updatedIds);
         }
 
         return Task.FromResult(updatedIds.ToArray());
@@ -1147,38 +2707,41 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (!_timeJobs.TryGetValue(id, out var job))
+            if (!_timeJobs.TryGetValue(id, out var probeJob))
             {
                 continue;
             }
 
-            // A cluster-limited row is left for the scheduler's claim, the one path that counts it against the limit.
-            if (
-                !_IsDue(job, now)
-                || !_CanAcquire(job)
-                || !_ParentGateAllowsClaim(job)
-                || _clusterConcurrency.IsLimited(job.Function)
-                || !_TryGrant(job.Lease, now, out var granted)
-            )
+            TTimeJob? updatedTicker;
+            RowLeaseSnapshot granted;
+            HashSet<Guid>? claimedIds = null;
+            if (probeJob.WorkflowId is not null || JobContract.IsWorkflowWaitFunction(probeJob.Function))
             {
-                continue;
+                lock (_keyedOperations)
+                {
+                    var claimNow = _timeProvider.GetUtcNow();
+                    updatedTicker = _TryAcquireImmediateSingleTimeJob(id, status, claimNow, out granted);
+                    if (updatedTicker is not null)
+                    {
+                        claimedIds = _ClaimIdleDescendants(id, granted, claimNow);
+                    }
+                }
+            }
+            else
+            {
+                updatedTicker = _TryAcquireImmediateSingleTimeJob(id, status, now, out granted);
+                if (updatedTicker is not null)
+                {
+                    claimedIds = _ClaimIdleDescendants(id, granted, now);
+                }
             }
 
-            var updatedTicker = _CloneTicker(job);
-            updatedTicker.Lease = granted;
-            updatedTicker.Status = status;
-            updatedTicker.UpdatedAt = now;
-            updatedTicker.ChangedAt = _NextChangeMarker();
-
-            if (_TryUpdateTimeJob(id, updatedTicker, job))
+            if (updatedTicker is not null && claimedIds is not null)
             {
-                _SyncReconcileCandidate(updatedTicker);
-
                 // Lease the non-timed subtree before returning the root for execution. The executor runs a chain by
                 // in-process recursion and fences every node on lease renewal before invoking it, so a
                 // hydrated-but-unleased descendant fails that fence and is stranded Idle forever — the immediate
                 // path owes the same pre-lease as the scheduled tree claim.
-                var claimedIds = _ClaimIdleDescendants(id, granted, now);
                 var hydrated = _ForQueueTimeJobs(updatedTicker);
 
                 // The hydrated tree may include nodes the walk stopped at; execute strictly the claimed set.
@@ -1190,56 +2753,157 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return Task.FromResult(acquired.ToArray());
     }
 
-    public Task<int> RenewTimeJobLeaseAsync(
+    private TTimeJob? _TryAcquireImmediateSingleTimeJob(
+        Guid id,
+        JobStatus status,
+        DateTimeOffset now,
+        out RowLeaseSnapshot granted
+    )
+    {
+        granted = default;
+        if (!_timeJobs.TryGetValue(id, out var job))
+        {
+            return null;
+        }
+
+        // A cluster-limited row is left for the scheduler's claim, the one path that counts it against the limit.
+        if (
+            !_IsDue(job, now)
+            || !_CanAcquire(job)
+            || _IsIncompatibleBackedOff(job, now)
+            || !_WorkflowDeadlineAllowsClaim(job, now)
+            || !_ParentGateAllowsClaim(job)
+            || !_WorkflowCompletionAllowsClaim(job)
+            || _clusterConcurrency.IsLimited(job.Function)
+            || !_TryGrantForJob(job, now, out granted)
+        )
+        {
+            return null;
+        }
+
+        var updatedTicker = _CloneTicker(job);
+        updatedTicker.Status = status;
+        if (status == JobStatus.InProgress)
+        {
+            updatedTicker.AttemptStartedAt = now;
+            if (!_ClampLeaseForWorkflowLimits(updatedTicker, granted, now, out granted))
+            {
+                return null;
+            }
+        }
+
+        updatedTicker.Lease = granted;
+        updatedTicker.UpdatedAt = now;
+        updatedTicker.ChangedAt = _NextChangeMarker();
+
+        if (!_TryUpdateTimeJob(id, updatedTicker, job))
+        {
+            return null;
+        }
+
+        _SyncReconcileCandidate(updatedTicker);
+        return updatedTicker;
+    }
+
+    public Task<JobLeaseRenewalResult> RenewTimeJobLeaseAsync(
         FencedRow<Guid> row,
         string claimOwner,
+        bool slideDescendants = true,
         CancellationToken cancellationToken = default
     )
     {
         // #316 sliding lease (mirror EF RenewTimeJobLeaseAsync): slide the claimed generation's expiry forward while
-        // it is still current under the claim owner. A lost, reclaimed, revoked, or terminalized attempt returns 0 ->
+        // it is still current under the claim owner. A lost, reclaimed, revoked, or terminalized attempt returns Lost ->
         // cancel-on-loss.
         Argument.IsNotNull(row);
         Argument.IsNotNullOrEmpty(claimOwner);
 
         if (!_IsLiveOwner(claimOwner))
         {
-            return Task.FromResult(0);
+            return Task.FromResult(JobLeaseRenewalResult.Lost);
         }
 
         var now = _timeProvider.GetUtcNow();
 
+        // Serialize workflow-member renewals with cancel/rollback transitions under _keyedOperations so renewal
+        // always observes the stamped CancelRequestedAt and hard grace / attempt-timeout cutoffs atomically.
+        if (_timeJobs.TryGetValue(row.Key, out var probe) && probe.WorkflowId is not null)
+        {
+            lock (_keyedOperations)
+            {
+                return Task.FromResult(_RenewTimeJobLeaseCore(row, claimOwner, slideDescendants, now));
+            }
+        }
+
+        return Task.FromResult(_RenewTimeJobLeaseCore(row, claimOwner, slideDescendants, now));
+    }
+
+    private JobLeaseRenewalResult _RenewTimeJobLeaseCore(
+        FencedRow<Guid> row,
+        string claimOwner,
+        bool slideDescendants,
+        DateTimeOffset now
+    )
+    {
         // Retry a lost compare-and-swap: a concurrent write to the same running row (a renewal, a progress write, a
-        // cancellation request) is not a lost lease, and only the ownership fence below may answer 0.
+        // cancellation request) is not a lost lease, and only the ownership fence below may answer Lost.
         while (_timeJobs.TryGetValue(row.Key, out var job))
         {
-            // Renewal slides a RUNNING lease only: extending an Idle/Queued row would return 1 ("lease held") and
+            // Renewal slides a RUNNING lease only: extending an Idle/Queued row would return Active ("lease held") and
             // suppress cancel-on-loss. Mirror the EF RenewTimeJobLeaseAsync InProgress fence.
             if (job.Status != JobStatus.InProgress || !_IsHeldBy(job.Lease, claimOwner))
             {
-                return Task.FromResult(0);
+                return JobLeaseRenewalResult.Lost;
             }
 
             var renewed = RowLeaseRules.Renew(job.Lease, row.Generation, now, _leaseDuration);
 
             if (renewed.Status != LeaseRenewalStatus.Renewed)
             {
-                return Task.FromResult(0);
+                return JobLeaseRenewalResult.Lost;
+            }
+
+            if (!_ClampLeaseForWorkflowLimits(job, renewed.Next, now, out var clampedLease))
+            {
+                return JobLeaseRenewalResult.Lost;
             }
 
             var updatedTicker = _CloneTicker(job);
-            updatedTicker.Lease = renewed.Next;
+            updatedTicker.Lease = clampedLease;
             updatedTicker.UpdatedAt = now;
 
             if (_TryUpdateTimeJob(row.Key, updatedTicker, job))
             {
                 _SyncReconcileCandidate(updatedTicker);
-                _SlideClaimedDescendants(row.Key, claimOwner, renewed.Next.ExpiresAt, now);
-                return Task.FromResult(1);
+                if (slideDescendants)
+                {
+                    _SlideClaimedDescendants(row.Key, claimOwner, clampedLease.ExpiresAt, now);
+                }
+
+                var hasWorkflowDeadline = false;
+                var deadlineExpired = false;
+                if (
+                    updatedTicker.WorkflowId is { } wfId
+                    && !updatedTicker.IsCompensationJob
+                    && !JobContract.IsWorkflowCompletionFunction(updatedTicker.Function)
+                    && _workflowInstances.TryGetValue(wfId, out var instance)
+                    && instance.DeadlineAt is { } deadlineAt
+                )
+                {
+                    hasWorkflowDeadline = true;
+                    deadlineExpired = now >= deadlineAt;
+                }
+
+                return new JobLeaseRenewalResult(
+                    Renewed: true,
+                    CancellationRequested: updatedTicker.CancelRequested,
+                    DeadlineExpired: deadlineExpired,
+                    HasWorkflowDeadline: hasWorkflowDeadline
+                );
             }
         }
 
-        return Task.FromResult(0);
+        return JobLeaseRenewalResult.Lost;
     }
 
     // A chain's continuations wait Idle under the claim, with the deadline of the node that runs before them, until it
@@ -1249,6 +2913,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     // idle non-timed nodes only, down to MaxChainDepth.
     private void _SlideClaimedDescendants(Guid nodeId, string claimOwner, DateTimeOffset? expiresAt, DateTimeOffset now)
     {
+        // A wait root does not own an in-tree execution subtree; never slide leases onto its descendants.
+        if (_timeJobs.TryGetValue(nodeId, out var root) && JobContract.IsWorkflowWaitFunction(root.Function))
+        {
+            return;
+        }
+
         var frontier = new List<Guid> { nodeId };
 
         for (var depth = 1; frontier.Count != 0 && depth < _maxChainDepth; depth++)
@@ -1319,6 +2989,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         var released = 0;
         var failed = 0;
         var skipped = 0;
+        var cancelled = 0;
+        HashSet<Guid>? affectedWorkflows = null;
 
         // Swap against the row the decision was made on, not a fresh read: a terminal write or a lease renewal that
         // lands after the scan replaces the row, so the swap fails and the job is left alone, as the EF reclaim's
@@ -1329,7 +3001,20 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             mutate(updated);
             updated.UpdatedAt = now;
             updated.ChangedAt = _NextChangeMarker();
-            if (!_TryUpdateTimeJob(decidedOn.Id, updated, decidedOn))
+            bool swapped;
+            if (decidedOn.WorkflowId is not null)
+            {
+                lock (_keyedOperations)
+                {
+                    swapped = _TryUpdateTimeJob(decidedOn.Id, updated, decidedOn);
+                }
+            }
+            else
+            {
+                swapped = _TryUpdateTimeJob(decidedOn.Id, updated, decidedOn);
+            }
+
+            if (!swapped)
             {
                 return false;
             }
@@ -1347,15 +3032,117 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
 
             _SyncReconcileCandidate(updated);
+            if (decidedOn.WorkflowId is { } wfId && !_IsNonTerminal(updated.Status))
+            {
+                (affectedWorkflows ??= []).Add(wfId);
+            }
+
             return true;
         }
 
         var stalled = _timeJobs
-            .Values.Where(x => x.Status == JobStatus.InProgress && _IsLeaseLapsed(x.Lease, now))
+            .Values.Where(x =>
+                (
+                    x.Status == JobStatus.InProgress
+                    || (x.Status == JobStatus.Queued && _IsCancelledWorkflowOrGroupMember(x))
+                ) && _IsLeaseLapsed(x.Lease, now)
+            )
             .ToArray();
 
         foreach (var job in stalled)
         {
+            // A cancelled fan-out group must not run again or fail its catch, so its rows end Cancelled whatever their
+            // node-death policy.
+            if (_IsCancelledWorkflowOrGroupMember(job))
+            {
+                if (tryApply(job, _StoreAttemptEnd(JobAttemptOutcome.Cancelled, now, _LeaseLapsedReason), t =>
+                    {
+                        t.Status = JobStatus.Cancelled;
+                        t.Lease = _Abandoned(t.Lease, now);
+                        t.AttemptStartedAt = null;
+                        t.ExecutedAt = now;
+                    }))
+                {
+                    cancelled++;
+                    if (JobContract.IsWorkflowWaitFunction(job.Function))
+                    {
+                        lock (_keyedOperations)
+                        {
+                            _CloseSignalKeysForJobsLocked([job.Id], now);
+                        }
+                    }
+
+                    _SettleUntimedChildrenOfEndedRow(job.Id, now);
+                }
+
+                continue;
+            }
+
+            // An undo attempt that hit its hard attempt lifetime consumes one retry-budget unit; when retries are
+            // exhausted it fails with CompensationAttemptTimedOut, otherwise it returns Idle with its retry delay.
+            if (_IsUndoAttemptTimedOut(job, now))
+            {
+                var nextRetryCount = job.RetryCount + 1;
+                if (nextRetryCount > job.Retries)
+                {
+                    if (
+                        tryApply(
+                            job,
+                            _StoreAttemptEnd(
+                                JobAttemptOutcome.Failed,
+                                now,
+                                _CompensationAttemptTimedOutReason,
+                                JobFailureFingerprints.CompensationAttemptTimedOut
+                            ),
+                            t =>
+                            {
+                                t.Status = JobStatus.Failed;
+                                t.Lease = _Abandoned(t.Lease, now);
+                                t.AttemptStartedAt = null;
+                                t.ExceptionMessage = _CompensationAttemptTimedOutReason;
+                                t.FailureFingerprint = JobFailureFingerprints.CompensationAttemptTimedOut;
+                                t.ExecutedAt = now;
+                            }
+                        )
+                    )
+                    {
+                        failed++;
+                    }
+                }
+                else
+                {
+                    var delay = _GetRetryDelay(job, nextRetryCount);
+                    if (
+                        tryApply(
+                            job,
+                            _StoreAttemptEnd(
+                                JobAttemptOutcome.Failed,
+                                now,
+                                _CompensationAttemptTimedOutReason,
+                                JobFailureFingerprints.CompensationAttemptTimedOut
+                            ),
+                            t =>
+                            {
+                                t.Status = JobStatus.Idle;
+                                t.Lease = _Abandoned(t.Lease, now);
+                                t.AttemptStartedAt = null;
+                                t.IncompatibleBackoffUntil = null;
+                                t.RetryCount = nextRetryCount;
+                                t.ExecutionTime = now.UtcDateTime + delay;
+                                t.EligibleAt = _ComputeEligibleAt(t, now);
+                                t.ExceptionMessage = _CompensationAttemptTimedOutReason;
+                                t.FailureFingerprint = JobFailureFingerprints.CompensationAttemptTimedOut;
+                            }
+                        )
+                    )
+                    {
+                        released++;
+                    }
+                }
+
+                continue;
+            }
+
             // Read after the scan: an open that lands later changes the row, so the swap below refuses it.
             var attemptInFlight = _HasAttemptInFlight(_timeJobAttempts, job.Id, job.Lease.Holder);
 
@@ -1373,6 +3160,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         {
                             t.Lease = _Abandoned(t.Lease, now);
                             t.Status = JobStatus.Idle;
+                            t.AttemptStartedAt = null;
+                            _StampUntimedChainDescendant(t, now);
                             if (attemptInFlight)
                             {
                                 t.RetryCount++;
@@ -1394,27 +3183,37 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         {
                             t.Status = JobStatus.Failed;
                             t.Lease = _Abandoned(t.Lease, now);
+                            t.AttemptStartedAt = null;
                             t.ExceptionMessage = _LeaseLapsedReason;
                             t.FailureFingerprint = JobFailureFingerprints.LeaseLapsed;
                             t.ExecutedAt = now;
                         }
                     ):
                     failed++;
+                    _SettleUntimedChildrenOfEndedRow(job.Id, now);
                     break;
                 case NodeDeathPolicy.Skip
-                    when tryApply(
-                        job,
-                        _StoreAttemptEnd(JobAttemptOutcome.Skipped, now, _LeaseLapsedReason),
-                        t =>
-                        {
-                            t.Status = JobStatus.Skipped;
-                            t.Lease = _Abandoned(t.Lease, now);
-                            t.SkippedReason = _LeaseLapsedReason;
-                            t.ExecutedAt = now;
-                        }
-                    ):
+                    when tryApply(job, _StoreAttemptEnd(JobAttemptOutcome.Skipped, now, _LeaseLapsedReason), t =>
+                    {
+                        t.Status = JobStatus.Skipped;
+                        t.Lease = _Abandoned(t.Lease, now);
+                        t.AttemptStartedAt = null;
+                        t.SkippedReason = _LeaseLapsedReason;
+                        t.ExecutedAt = now;
+                    }):
                     skipped++;
+                    _SettleUntimedChildrenOfEndedRow(job.Id, now);
                     break;
+            }
+        }
+
+        _SettleStrandedUntimedChildren(now);
+
+        if (affectedWorkflows is not null)
+        {
+            foreach (var wfId in affectedWorkflows)
+            {
+                _ReleaseReadyWorkflowCompletion(wfId, now);
             }
         }
 
@@ -1424,19 +3223,36 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 Released = released,
                 MarkedFailed = failed,
                 Skipped = skipped,
+                Cancelled = cancelled,
             }
         );
     }
 
+    private static bool _IsCancelledWorkflowOrGroupMember(TTimeJob job) =>
+        job.CancelRequested && (job.WorkflowId is not null || job.JoinPolicy is not null || job.JoinId is not null);
+
     public Task<TTimeJob?> GetTimeJobByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        if (_timeJobs.TryGetValue(id, out var job))
+        if (_timeJobs.TryGetValue(id, out var job) && !JobContract.IsWorkflowCompletionFunction(job.Function))
         {
             var result = _BuildTickerHierarchy(job);
             return Task.FromResult<TTimeJob?>(result);
         }
 
         return Task.FromResult<TTimeJob?>(null);
+    }
+
+    public Task<JobJoinBranch[]> GetJoinBranchesAsync(Guid joinId, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var branches = _timeJobs
+            .Values.Where(x => x.JoinId == joinId)
+            .Select(x => new JobJoinBranch(x.Id, x.Function, x.Status))
+            .OrderBy(x => x.Id)
+            .ToArray();
+
+        return Task.FromResult(branches);
     }
 
     public Task<TTimeJob[]> GetTimeJobsAsync(
@@ -1452,9 +3268,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             query = query.Where(compiledPredicate);
         }
 
-        // Match EF Core - only return root items (ParentId == null) with nested children
+        // Match EF Core - only return root items (ParentId == null) with nested children, excluding internal completion rows
         var results = query
-            .Where(x => x.ParentId == null) // Only root items, matching EF Core
+            .Where(x => x.ParentId == null && !JobContract.IsWorkflowCompletionFunction(x.Function))
             .OrderByDescending(x => x.ExecutionTime) // Match EF Core's OrderByDescending(x => x.ExecutionTime)
             .Select(_BuildTickerHierarchy)
             .ToArray();
@@ -1477,8 +3293,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             query = query.Where(compiledPredicate);
         }
 
-        // Match EF Core - only count and paginate root items
-        query = query.Where(x => x.ParentId == null);
+        // Match EF Core - only count and paginate root items, excluding internal completion rows
+        query = query.Where(x => x.ParentId == null && !JobContract.IsWorkflowCompletionFunction(x.Function));
 
         // Materialize once: totalCount and the page must derive from a single snapshot (Values is
         // re-snapshotted on each enumeration) and the compiled predicate should run only once.
@@ -1512,7 +3328,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         // Root-only, matching GetTimeJobsAsync; counts roots of every function, matching a null predicate there.
         var counts = _timeJobs
-            .Values.Where(x => x.ParentId == null)
+            .Values.Where(x => x.ParentId == null && !JobContract.IsWorkflowCompletionFunction(x.Function))
             .GroupBy(x => x.Status)
             .Select(group => (Status: group.Key, Count: group.Count(), LastSeen: group.Max(x => x.ExecutionTime)))
             .OrderByDescending(x => x.LastSeen ?? DateTime.MinValue)
@@ -1533,6 +3349,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         var counts = _timeJobs
             .Values.Where(x =>
                 x.ParentId == null
+                && !JobContract.IsWorkflowCompletionFunction(x.Function)
                 && x.ExecutionTime != null
                 && x.ExecutionTime.Value.Date >= startDate
                 && x.ExecutionTime.Value.Date <= endDate
@@ -1551,7 +3368,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         cancellationToken.ThrowIfCancellationRequested();
 
         var counts = _timeJobs
-            .Values.Where(x => x.ParentId == null && x.Lease is { State: RowLeaseState.Active, Holder: not null })
+            .Values.Where(x =>
+                x.ParentId == null
+                && !JobContract.IsWorkflowCompletionFunction(x.Function)
+                && x.Lease is { State: RowLeaseState.Active, Holder: not null }
+            )
             .GroupBy(x => x.Lease.Holder!)
             .Select(group => (OwnerId: group.Key, Count: group.Count(), LastSeen: group.Max(x => x.ExecutionTime)))
             .OrderByDescending(x => x.LastSeen ?? DateTime.MinValue)
@@ -1595,9 +3416,25 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             var seen = new HashSet<Guid>(flattened.Count);
             foreach (var node in flattened)
             {
+                if (node.WorkflowId is not null)
+                {
+                    throw TimeJobEditGuard.WorkflowIdCallerSuppliedRefused();
+                }
+
+                if (TimeJobEditGuard.HasCallerSuppliedWorkflowMetadataOnCreate(node))
+                {
+                    throw TimeJobEditGuard.WorkflowMetadataCallerSuppliedRefused();
+                }
+
+                if (JobContract.IsWorkflowCompletionFunction(node.Function))
+                {
+                    throw TimeJobEditGuard.WorkflowCompletionRowRefused();
+                }
+
                 JobContract.ValidateName(node.Function);
                 JobContract.ValidateVersion(node.ContractVersion);
                 _RejectKeyedParent(node.ParentId);
+                _RejectFanOutAttach(node, addedToStoredParent: false);
                 if (!seen.Add(node.Id) || _timeJobs.ContainsKey(node.Id))
                 {
                     // Duplicate id within the call, or a collision with an existing row — reject the whole call.
@@ -1621,6 +3458,30 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
+    // A fan-out group is written whole at enqueue. A row may not hang under a stored branch or join, and a subtree an
+    // edit adds under a stored row may not carry a group of its own, because nothing links it to a join then.
+    private void _RejectFanOutAttach(TTimeJob node, bool addedToStoredParent)
+    {
+        // ReSharper disable once InconsistentlySynchronizedField -- _timeJobs is a ConcurrentDictionary; lock (_keyedOperations) coordinates compound index updates, not dictionary thread-safety.
+        if (node.ParentId is { } id && _timeJobs.TryGetValue(id, out var parent))
+        {
+            if (parent.WorkflowId is not null)
+            {
+                throw TimeJobEditGuard.WorkflowAttachRefused();
+            }
+
+            if (parent.JoinId is not null || parent.JoinPolicy is not null)
+            {
+                throw TimeJobEditGuard.FanOutAttachRefused();
+            }
+        }
+
+        if (addedToStoredParent && (node.JoinId is not null || node.JoinPolicy is not null))
+        {
+            throw TimeJobEditGuard.FanOutAttachRefused();
+        }
+    }
+
     private int _AddTickerWithChildren(TTimeJob job, Guid? parentId = null)
     {
         JobIntentFingerprint.RejectOrdinaryMutation(job);
@@ -1633,9 +3494,25 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         var seen = new HashSet<Guid>(flattened.Count);
         foreach (var node in flattened)
         {
+            if (node.WorkflowId is not null)
+            {
+                throw TimeJobEditGuard.WorkflowIdCallerSuppliedRefused();
+            }
+
+            if (TimeJobEditGuard.HasCallerSuppliedWorkflowMetadataOnCreate(node))
+            {
+                throw TimeJobEditGuard.WorkflowMetadataCallerSuppliedRefused();
+            }
+
+            if (JobContract.IsWorkflowCompletionFunction(node.Function))
+            {
+                throw TimeJobEditGuard.WorkflowCompletionRowRefused();
+            }
+
             JobContract.ValidateName(node.Function);
             JobContract.ValidateVersion(node.ContractVersion);
             _RejectKeyedParent(node.ParentId);
+            _RejectFanOutAttach(node, addedToStoredParent: parentId is not null);
             if (!seen.Add(node.Id) || _timeJobs.ContainsKey(node.Id))
             {
                 // Duplicate id within the subtree, or a collision with an existing row — reject the whole tree.
@@ -1754,7 +3631,22 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             var rootOwners = new Dictionary<Guid, string?>(jobs.Length);
             foreach (var job in jobs)
             {
-                if (!_timeJobs.TryGetValue(job.Id, out var stored) || !TimeJobEditGuard.IsEditable(stored))
+                if (!_timeJobs.TryGetValue(job.Id, out var stored))
+                {
+                    throw TimeJobEditGuard.Refused();
+                }
+
+                if (JobContract.IsWorkflowCompletionFunction(stored.Function))
+                {
+                    throw TimeJobEditGuard.WorkflowCompletionRowRefused();
+                }
+
+                if (stored.WorkflowId is not null)
+                {
+                    throw TimeJobEditGuard.WorkflowMemberEditRefused();
+                }
+
+                if (!TimeJobEditGuard.IsEditable(stored))
                 {
                     throw TimeJobEditGuard.Refused();
                 }
@@ -1763,6 +3655,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 // share with the root.
                 var rootOwner = stored.Lease.State == RowLeaseState.Active ? stored.Lease.Holder : null;
                 rootOwners[job.Id] = rootOwner;
+                _ValidateEditGraphWorkflowAndParentGuards(job);
                 _EnsureCarriedDescendantsEditable(job, rootOwner);
             }
 
@@ -1774,6 +3667,84 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
 
             return Task.FromResult(count);
+        }
+    }
+
+    private void _ValidateEditGraphWorkflowAndParentGuards(TTimeJob root)
+    {
+        var visited = new HashSet<TTimeJob>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<TTimeJob>();
+        pending.Push(root);
+
+        while (pending.TryPop(out var node))
+        {
+            if (!visited.Add(node))
+            {
+                continue;
+            }
+
+            if (JobContract.IsWorkflowCompletionFunction(node.Function))
+            {
+                throw TimeJobEditGuard.WorkflowCompletionRowRefused();
+            }
+
+            JobContract.ValidateName(node.Function);
+            JobContract.ValidateVersion(node.ContractVersion);
+
+            if (node.WorkflowId is not null)
+            {
+                throw TimeJobEditGuard.WorkflowMemberEditRefused();
+            }
+
+            if (
+                _timeJobs.ContainsKey(node.Id)
+                    ? TimeJobEditGuard.HasCallerSuppliedWorkflowMetadata(node)
+                    : TimeJobEditGuard.HasCallerSuppliedWorkflowMetadataOnCreate(node)
+            )
+            {
+                throw TimeJobEditGuard.WorkflowMetadataCallerSuppliedRefused();
+            }
+
+            if (_timeJobs.TryGetValue(node.Id, out var storedNode))
+            {
+                if (JobContract.IsWorkflowCompletionFunction(storedNode.Function))
+                {
+                    throw TimeJobEditGuard.WorkflowCompletionRowRefused();
+                }
+
+                if (storedNode.WorkflowId is not null)
+                {
+                    throw TimeJobEditGuard.WorkflowMemberEditRefused();
+                }
+
+                if (TimeJobEditGuard.ChangesFanOutShape(storedNode, node))
+                {
+                    throw TimeJobEditGuard.FanOutShapeRefused();
+                }
+            }
+
+            if (node.ParentId is { } parentId && _timeJobs.TryGetValue(parentId, out var storedParent))
+            {
+                if (JobContract.IsWorkflowCompletionFunction(storedParent.Function))
+                {
+                    throw TimeJobEditGuard.WorkflowCompletionRowRefused();
+                }
+
+                if (storedParent.WorkflowId is not null)
+                {
+                    throw TimeJobEditGuard.WorkflowMemberEditRefused();
+                }
+
+                if (storedParent.JoinId is not null || storedParent.JoinPolicy is not null)
+                {
+                    throw TimeJobEditGuard.FanOutAttachRefused();
+                }
+            }
+
+            foreach (var child in node.Children)
+            {
+                pending.Push(child);
+            }
         }
     }
 
@@ -1806,6 +3777,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     {
         JobContract.ValidateName(job.Function);
         JobContract.ValidateVersion(job.ContractVersion);
+        if (TimeJobEditGuard.HasCallerSuppliedWorkflowMetadata(job))
+        {
+            throw TimeJobEditGuard.WorkflowMetadataCallerSuppliedRefused();
+        }
+
         var count = 0;
 
         // Set the parent ID if this is a child
@@ -1838,10 +3814,24 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 throw TimeJobEditGuard.Refused();
             }
 
+            if (TimeJobEditGuard.ChangesFanOutShape(existing, job))
+            {
+                throw TimeJobEditGuard.FanOutShapeRefused();
+            }
+
+            var replacesWork = _ReplacesWork(existing, job);
             _KeepStoredStateAndRelease(job, existing, now);
 
             if (_TryUpdateTimeJob(job.Id, job, existing))
             {
+                if (replacesWork)
+                {
+                    lock (_keyedOperations)
+                    {
+                        _RemoveOwnerCheckpointsLocked(JobValueOwnerKind.TimeJob, job.Id);
+                    }
+                }
+
                 break;
             }
 
@@ -1883,6 +3873,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     private void _KeepStoredStateAndRelease(TTimeJob job, TTimeJob stored, DateTimeOffset now)
     {
         job.TenantId = stored.TenantId;
+        job.Culture = stored.Culture;
+        job.UICulture = stored.UICulture;
         job.CorrelationId = stored.CorrelationId;
         job.CausationId = stored.CausationId;
         job.TraceParent = stored.TraceParent;
@@ -1897,10 +3889,65 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         job.ProgressMessage = stored.ProgressMessage;
         job.ProgressUpdatedAt = stored.ProgressUpdatedAt;
         job.CancelRequested = stored.CancelRequested;
+        job.CancelRequestedAt = stored.CancelRequestedAt;
+        job.EligibleAt = stored.EligibleAt;
+        job.IncompatibleBackoffUntil = stored.IncompatibleBackoffUntil;
+        job.AttemptStartedAt = stored.AttemptStartedAt;
+        job.WorkflowId = stored.WorkflowId;
+        job.JoinId = stored.JoinId;
+        job.JoinPolicy = stored.JoinPolicy;
+        job.StepName = stored.StepName;
+        job.ResultName = stored.ResultName;
+        job.ResultVersion = stored.ResultVersion;
+        job.DecisionPath = stored.DecisionPath;
+        job.DeclaredDecisionPaths = stored.DeclaredDecisionPaths?.ToArray();
+        job.SelectedDecisionPath = stored.SelectedDecisionPath;
+        job.SignalName = stored.SignalName;
+        job.SignalVersion = stored.SignalVersion;
+        job.SignalOccurrence = stored.SignalOccurrence;
+        job.WaitTimeoutTicks = stored.WaitTimeoutTicks;
+        job.WaitArmedAt = stored.WaitArmedAt;
+        job.AuthoredExecutionTime = stored.AuthoredExecutionTime;
+        job.HasDirectWaitChild = stored.HasDirectWaitChild;
+        job.HasStaticCompensation = stored.HasStaticCompensation;
+        job.CompensationForStepId = stored.CompensationForStepId;
+        job.CompensationOrdinal = stored.CompensationOrdinal;
+        job.CompensationRound = stored.CompensationRound;
+        job.CompensationAttemptTimeoutTicks = stored.CompensationAttemptTimeoutTicks;
         job.Status = JobStatus.Idle;
         job.Lease = _Revoked(stored.Lease);
         job.UpdatedAt = now;
         job.ChangedAt = _NextChangeMarker();
+    }
+
+    // A branch or join is deleted only with its fan-out node, whose subtree is the whole group: removing part of it
+    // would leave a join waiting on a group that no longer matches what was enqueued.
+    private void _RejectPartialFanOutDelete(Guid[] jobIds)
+    {
+        var deleted = new HashSet<Guid>(jobIds);
+        var pending = new Stack<Guid>(jobIds);
+        while (pending.TryPop(out var id))
+        {
+            foreach (var childId in _GetChildrenIds(id))
+            {
+                if (deleted.Add(childId))
+                {
+                    pending.Push(childId);
+                }
+            }
+        }
+
+        foreach (var id in deleted)
+        {
+            if (
+                _timeJobs.TryGetValue(id, out var row)
+                && (row.JoinId is not null || row.JoinPolicy is not null)
+                && (row.ParentId is not { } fanOutId || !deleted.Contains(fanOutId))
+            )
+            {
+                throw TimeJobEditGuard.FanOutPartialDeleteRefused();
+            }
+        }
     }
 
     public Task<int> RemoveTimeJobsAsync(Guid[] jobIds, CancellationToken cancellationToken = default)
@@ -1910,61 +3957,148 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     private int _RemoveTimeJobs(Guid[] jobIds)
     {
+        int count;
+        List<Guid>? removedIds;
+
         lock (_keyedOperations)
         {
-            foreach (var candidateId in jobIds)
-            {
-                if (_timeJobs.TryGetValue(candidateId, out var candidate))
-                {
-                    JobIntentFingerprint.RejectOrdinaryMutation(_BuildTickerHierarchy(candidate));
-                }
-            }
-
-            var count = 0;
-
-            // Deletes the WHOLE subtree, not just the direct children — parity with the EF provider, where a surviving
-            // grandchild is either permanently unreachable (non-timed) or escapes the parent-terminal gate (timed). The
-            // visited set keeps a corrupted parent cycle from looping forever.
-            var visited = new HashSet<Guid>(jobIds);
-            var pending = new Stack<Guid>(jobIds);
-
-            while (pending.TryPop(out var id))
-            {
-                foreach (var childId in _GetChildrenIds(id))
-                {
-                    if (visited.Add(childId))
-                    {
-                        pending.Push(childId);
-                    }
-                }
-
-                if (!_TryRemoveTimeJob(id, out var removed))
-                {
-                    continue;
-                }
-
-                count++;
-                _reconcileCandidates.TryRemove(id, out _);
-
-                // Clean children index
-                if (removed.ParentId.HasValue)
-                {
-                    _RemoveChildIndex(removed.ParentId.Value, removed.Id);
-
-                    // A deleted row leaves no marker behind, so the surviving parent carries the change: its chain
-                    // lost a member. Stamped in place, as the marker alone changes and the row's other fields stay.
-                    if (
-                        !visited.Contains(removed.ParentId.Value)
-                        && _timeJobs.TryGetValue(removed.ParentId.Value, out var parent)
-                    )
-                    {
-                        parent.ChangedAt = _NextChangeMarker();
-                    }
-                }
-            }
-
-            return count;
+            count = _RemoveTimeJobsLocked(jobIds, out removedIds);
         }
+
+        // Release _keyedOperations before taking _attemptsLock so attempt cleanup stays off the keyed lock.
+        if (removedIds is not null)
+        {
+            for (var i = 0; i < removedIds.Count; i++)
+            {
+                _RemoveAttempts(_timeJobAttempts, removedIds[i]);
+            }
+        }
+
+        return count;
+    }
+
+    private int _RemoveTimeJobsLocked(Guid[] jobIds, out List<Guid>? removedIds)
+    {
+        removedIds = null;
+        HashSet<Guid>? workflowsToDelete = null;
+
+        foreach (var candidateId in jobIds)
+        {
+            if (_timeJobs.TryGetValue(candidateId, out var candidate))
+            {
+                if (JobContract.IsWorkflowCompletionFunction(candidate.Function))
+                {
+                    throw TimeJobEditGuard.WorkflowCompletionRowRefused();
+                }
+
+                if (candidate.IsCompensationJob)
+                {
+                    throw TimeJobEditGuard.CompensationJobMutationRefused();
+                }
+
+                if (candidate.WorkflowId is { } workflowId)
+                {
+                    if (candidate.ParentId is not null)
+                    {
+                        throw TimeJobEditGuard.WorkflowMemberDeleteRefused();
+                    }
+
+                    if (_workflowInstances.TryGetValue(workflowId, out var instance) && !instance.Status.IsFinal())
+                    {
+                        throw TimeJobEditGuard.WorkflowRunningDeleteRefused();
+                    }
+
+                    (workflowsToDelete ??= []).Add(workflowId);
+                }
+
+                JobIntentFingerprint.RejectOrdinaryMutation(_BuildTickerHierarchy(candidate));
+            }
+        }
+
+        _RejectPartialFanOutDelete(jobIds);
+
+        var count = 0;
+
+        // Deletes the WHOLE subtree, not just the direct children — parity with the EF provider, where a surviving
+        // grandchild is either permanently unreachable (non-timed) or escapes the parent-terminal gate (timed). The
+        // visited set keeps a corrupted parent cycle from looping forever.
+        var visited = new HashSet<Guid>(jobIds);
+        var pending = new Stack<Guid>(jobIds);
+
+        if (workflowsToDelete is not null)
+        {
+            foreach (var workflowId in workflowsToDelete)
+            {
+                if (_workflowMembers.TryGetValue(workflowId, out var memberIds))
+                {
+                    foreach (var memberId in memberIds.Keys)
+                    {
+                        if (visited.Add(memberId))
+                        {
+                            pending.Push(memberId);
+                        }
+                    }
+                }
+            }
+        }
+
+        while (pending.TryPop(out var id))
+        {
+            foreach (var childId in _GetChildrenIds(id))
+            {
+                if (visited.Add(childId))
+                {
+                    pending.Push(childId);
+                }
+            }
+
+            if (!_TryRemoveTimeJobLocked(id, out var removed))
+            {
+                continue;
+            }
+
+            (removedIds ??= []).Add(id);
+
+            if (!JobContract.IsWorkflowCompletionFunction(removed.Function))
+            {
+                count++;
+            }
+
+            _reconcileCandidates.TryRemove(id, out _);
+
+            // Clean children index
+            if (removed.ParentId.HasValue)
+            {
+                _RemoveChildIndex(removed.ParentId.Value, removed.Id);
+
+                // A deleted row leaves no marker behind, so the surviving parent carries the change: its chain
+                // lost a member. Stamped in place, as the marker alone changes and the row's other fields stay.
+                if (
+                    !visited.Contains(removed.ParentId.Value)
+                    && _timeJobs.TryGetValue(removed.ParentId.Value, out var parent)
+                )
+                {
+                    parent.ChangedAt = _NextChangeMarker();
+                }
+            }
+        }
+
+        if (workflowsToDelete is not null)
+        {
+            _DetachSignalKeysForDeletedWorkflowsLocked(workflowsToDelete, _timeProvider.GetUtcNow());
+
+            foreach (var workflowId in workflowsToDelete)
+            {
+                _workflowInstances.TryRemove(workflowId, out _);
+                _SyncPurgeIndex(instance: null, workflowId);
+                _SyncDeadlineIndex(instance: null, workflowId);
+                _workflowMembers.TryRemove(workflowId, out _);
+                _workflowCompensations.Remove(workflowId);
+                _workflowEvents.Remove(workflowId);
+            }
+        }
+
+        return count;
     }
 
     public Task<JobReclaimCounts> ReleaseDeadNodeTimeJobResourcesAsync(
@@ -1976,6 +4110,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         var released = 0;
         var failed = 0;
         var skipped = 0;
+        var cancelled = 0;
+        HashSet<Guid>? affectedWorkflows = null;
 
         // Swap against the row the decision was made on, not a fresh read: a terminal write or a lease renewal that
         // lands after the scan replaces the row, so the swap fails and the job is left alone, as the EF reclaim's
@@ -1986,7 +4122,20 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             mutate(updated);
             updated.UpdatedAt = now;
             updated.ChangedAt = _NextChangeMarker();
-            if (!_TryUpdateTimeJob(decidedOn.Id, updated, decidedOn))
+            bool swapped;
+            if (decidedOn.WorkflowId is not null)
+            {
+                lock (_keyedOperations)
+                {
+                    swapped = _TryUpdateTimeJob(decidedOn.Id, updated, decidedOn);
+                }
+            }
+            else
+            {
+                swapped = _TryUpdateTimeJob(decidedOn.Id, updated, decidedOn);
+            }
+
+            if (!swapped)
             {
                 return false;
             }
@@ -2004,6 +4153,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
 
             _SyncReconcileCandidate(updated);
+            if (decidedOn.WorkflowId is { } wfId && !_IsNonTerminal(updated.Status))
+            {
+                (affectedWorkflows ??= []).Add(wfId);
+            }
+
             return true;
         }
 
@@ -2016,6 +4170,106 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         foreach (var job in owned)
         {
             var inProgressLapsed = job.Status == JobStatus.InProgress && !_IsLeaseLive(job.Lease, now);
+
+            // A cancelled fan-out group must not run again or fail its catch, so its rows end Cancelled whatever their
+            // node-death policy. A running row still waits for its lease, as every running row does here.
+            if (
+                (job.Status is JobStatus.Idle or JobStatus.Queued || inProgressLapsed)
+                && _IsCancelledWorkflowOrGroupMember(job)
+            )
+            {
+                var started = job.Status == JobStatus.InProgress;
+                if (
+                    tryApply(
+                        job,
+                        started ? _StoreAttemptEnd(JobAttemptOutcome.Cancelled, now, _NodeNotAliveReason) : null,
+                        t =>
+                        {
+                            t.Status = JobStatus.Cancelled;
+                            t.Lease = _Revoked(t.Lease);
+                            t.AttemptStartedAt = null;
+                            t.ExecutedAt = now;
+                        }
+                    )
+                )
+                {
+                    cancelled++;
+                    if (JobContract.IsWorkflowWaitFunction(job.Function))
+                    {
+                        lock (_keyedOperations)
+                        {
+                            _CloseSignalKeysForJobsLocked([job.Id], now);
+                        }
+                    }
+
+                    _SettleUntimedChildrenOfEndedRow(job.Id, now);
+                }
+
+                continue;
+            }
+
+            if (inProgressLapsed && _IsUndoAttemptTimedOut(job, now))
+            {
+                var nextRetryCount = job.RetryCount + 1;
+                if (nextRetryCount > job.Retries)
+                {
+                    if (
+                        tryApply(
+                            job,
+                            _StoreAttemptEnd(
+                                JobAttemptOutcome.Failed,
+                                now,
+                                _CompensationAttemptTimedOutReason,
+                                JobFailureFingerprints.CompensationAttemptTimedOut
+                            ),
+                            t =>
+                            {
+                                t.Status = JobStatus.Failed;
+                                t.Lease = _Revoked(t.Lease);
+                                t.AttemptStartedAt = null;
+                                t.ExceptionMessage = _CompensationAttemptTimedOutReason;
+                                t.FailureFingerprint = JobFailureFingerprints.CompensationAttemptTimedOut;
+                                t.ExecutedAt = now;
+                            }
+                        )
+                    )
+                    {
+                        failed++;
+                    }
+                }
+                else
+                {
+                    var delay = _GetRetryDelay(job, nextRetryCount);
+                    if (
+                        tryApply(
+                            job,
+                            _StoreAttemptEnd(
+                                JobAttemptOutcome.Failed,
+                                now,
+                                _CompensationAttemptTimedOutReason,
+                                JobFailureFingerprints.CompensationAttemptTimedOut
+                            ),
+                            t =>
+                            {
+                                t.Status = JobStatus.Idle;
+                                t.Lease = _Revoked(t.Lease);
+                                t.AttemptStartedAt = null;
+                                t.IncompatibleBackoffUntil = null;
+                                t.RetryCount = nextRetryCount;
+                                t.ExecutionTime = now.UtcDateTime + delay;
+                                t.EligibleAt = _ComputeEligibleAt(t, now);
+                                t.ExceptionMessage = _CompensationAttemptTimedOutReason;
+                                t.FailureFingerprint = JobFailureFingerprints.CompensationAttemptTimedOut;
+                            }
+                        )
+                    )
+                    {
+                        released++;
+                    }
+                }
+
+                continue;
+            }
 
             var release =
                 job.Status is JobStatus.Idle or JobStatus.Queued
@@ -2036,6 +4290,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         {
                             t.Lease = _Revoked(t.Lease);
                             t.Status = JobStatus.Idle;
+                            t.AttemptStartedAt = null;
+                            _StampUntimedChainDescendant(t, now);
                             if (consumesBudget)
                             {
                                 t.RetryCount++;
@@ -2062,6 +4318,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         {
                             t.Status = JobStatus.Failed;
                             t.Lease = _Revoked(t.Lease);
+                            t.AttemptStartedAt = null;
                             t.ExceptionMessage = _NodeNotAliveReason;
                             t.FailureFingerprint = JobFailureFingerprints.NodeNotAlive;
                             t.ExecutedAt = now;
@@ -2070,26 +4327,31 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 )
                 {
                     failed++;
+                    _SettleUntimedChildrenOfEndedRow(job.Id, now);
                 }
             }
             else if (inProgressLapsed && job.OnNodeDeath == NodeDeathPolicy.Skip)
             {
-                if (
-                    tryApply(
-                        job,
-                        _StoreAttemptEnd(JobAttemptOutcome.Skipped, now, _NodeNotAliveReason),
-                        t =>
-                        {
-                            t.Status = JobStatus.Skipped;
-                            t.Lease = _Revoked(t.Lease);
-                            t.SkippedReason = _NodeNotAliveReason;
-                            t.ExecutedAt = now;
-                        }
-                    )
-                )
+                if (tryApply(job, _StoreAttemptEnd(JobAttemptOutcome.Skipped, now, _NodeNotAliveReason), t =>
+                    {
+                        t.Status = JobStatus.Skipped;
+                        t.Lease = _Revoked(t.Lease);
+                        t.AttemptStartedAt = null;
+                        t.SkippedReason = _NodeNotAliveReason;
+                        t.ExecutedAt = now;
+                    }))
                 {
                     skipped++;
+                    _SettleUntimedChildrenOfEndedRow(job.Id, now);
                 }
+            }
+        }
+
+        if (affectedWorkflows is not null)
+        {
+            foreach (var wfId in affectedWorkflows)
+            {
+                _ReleaseReadyWorkflowCompletion(wfId, now);
             }
         }
 
@@ -2099,6 +4361,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 Released = released,
                 MarkedFailed = failed,
                 Skipped = skipped,
+                Cancelled = cancelled,
             }
         );
     }
@@ -2172,18 +4435,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     continue;
                 }
 
-                lock (_cronJobIdIndexLock)
-                {
-                    if (_TryRemoveCronJob(removedId))
-                    {
-                        _cronJobIds.Remove(removedId);
-                    }
-                }
-
-                foreach (var pair in _cronOccurrences.Where(x => x.Value.CronJobId == removedId).ToArray())
-                {
-                    _TryRemoveOccurrence(pair.Key);
-                }
+                _TryRemoveCronJobLocked(removedId, out _);
             }
         }
 
@@ -2207,58 +4459,64 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         }
 
                         var updated = _CloneCronJob(current);
-                        updated.Expression = entry.Expression;
-                        updated.TimeZoneId = entry.TimeZoneId;
-
-                        if (JobsSeedId.IsRetiredMarkerOf(current.InitIdentifier, entry.Marker))
-                        {
-                            updated.InitIdentifier = entry.Marker;
-                            updated.IsPaused = false;
-                        }
-
-                        if (JobsSeedDrift.PayloadDiffers(current, entry))
-                        {
-                            // The payload and its version are rewritten together, so the stored bytes are never
-                            // labelled with a version they were not written under.
-                            updated.Function = entry.Function;
-                            updated.Request = entry.Request?.ToArray() ?? [];
-                            updated.ContractVersion = entry.ContractVersion;
-                        }
-
-                        updated.ScheduleRevision++;
+                        updated.Culture = entry.Culture;
+                        updated.UICulture = entry.UICulture;
                         updated.UpdatedAt = now;
                         updated.ChangedAt = _NextChangeMarker();
 
-                        // The stored projection was derived under the OLD expression. Reset the position to
-                        // the uninitialized sentinel so the next wake re-derives it by the creation rule under
-                        // the new expression — matching the relational provider's migrate path.
-                        updated.ReconciledThroughUtc = default;
-                        updated.NextDueUtc = default;
-                        updated.EvaluationFingerprint = entry.EvaluationFingerprint;
-                        updated.FingerprintFailureCount = 0;
-                        updated.FingerprintRetryAfterUtc = null;
-
-                        foreach (var pair in _cronOccurrences.Where(x => x.Value.CronJobId == entry.Id).ToArray())
+                        if (JobsSeedDrift.RequiresScheduleReset(current, entry))
                         {
-                            if (pair.Value.Status is not (JobStatus.Idle or JobStatus.Queued))
+                            updated.Expression = entry.Expression;
+                            updated.TimeZoneId = entry.TimeZoneId;
+
+                            if (JobsSeedId.IsRetiredMarkerOf(current.InitIdentifier, entry.Marker))
                             {
-                                continue;
+                                updated.InitIdentifier = entry.Marker;
+                                updated.IsPaused = false;
                             }
 
-                            var skipped = _CloneCronOccurrence(pair.Value);
-                            skipped.Status = JobStatus.Skipped;
-                            skipped.ExecutedAt = now;
-                            skipped.UpdatedAt = now;
-                            skipped.ChangedAt = _NextChangeMarker();
-                            skipped.SkippedReason = "Cron definition updated";
-                            // KTD1a: THE producer that owes a re-fire. Seeding retires the old-expression rows
-                            // without creating a replacement and resets the projection to be re-derived, so the
-                            // instant is unaccounted for and must be materializable again. The runtime edit path
-                            // writes the identical SkippedReason but stamps Superseded, which is exactly why the
-                            // accounting rule reads this column and never that string.
-                            skipped.Disposition = CronOccurrenceDisposition.ReplacementOwed;
-                            skipped.Lease = _Revoked(skipped.Lease);
-                            _SetCronOccurrence(pair.Key, skipped);
+                            if (JobsSeedDrift.PayloadDiffers(current, entry))
+                            {
+                                // The payload and its version are rewritten together, so the stored bytes are never
+                                // labelled with a version they were not written under.
+                                updated.Function = entry.Function;
+                                updated.Request = entry.Request?.ToArray() ?? [];
+                                updated.ContractVersion = entry.ContractVersion;
+                            }
+
+                            updated.ScheduleRevision++;
+
+                            // The stored projection was derived under the OLD expression. Reset the position to
+                            // the uninitialized sentinel so the next wake re-derives it by the creation rule under
+                            // the new expression — matching the relational provider's migrate path.
+                            updated.ReconciledThroughUtc = default;
+                            updated.NextDueUtc = default;
+                            updated.EvaluationFingerprint = entry.EvaluationFingerprint;
+                            updated.FingerprintFailureCount = 0;
+                            updated.FingerprintRetryAfterUtc = null;
+
+                            foreach (var pair in _cronOccurrences.Where(x => x.Value.CronJobId == entry.Id).ToArray())
+                            {
+                                if (pair.Value.Status is not (JobStatus.Idle or JobStatus.Queued))
+                                {
+                                    continue;
+                                }
+
+                                var skipped = _CloneCronOccurrence(pair.Value);
+                                skipped.Status = JobStatus.Skipped;
+                                skipped.ExecutedAt = now;
+                                skipped.UpdatedAt = now;
+                                skipped.ChangedAt = _NextChangeMarker();
+                                skipped.SkippedReason = "Cron definition updated";
+                                // KTD1a: THE producer that owes a re-fire. Seeding retires the old-expression rows
+                                // without creating a replacement and resets the projection to be re-derived, so the
+                                // instant is unaccounted for and must be materializable again. The runtime edit path
+                                // writes the identical SkippedReason but stamps Superseded, which is exactly why the
+                                // accounting rule reads this column and never that string.
+                                skipped.Disposition = CronOccurrenceDisposition.ReplacementOwed;
+                                skipped.Lease = _Revoked(skipped.Lease);
+                                _SetCronOccurrence(pair.Key, skipped);
+                            }
                         }
 
                         _SetCronJob(updated);
@@ -2275,6 +4533,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 ContractVersion = entry.ContractVersion,
                 Expression = entry.Expression,
                 TimeZoneId = entry.TimeZoneId,
+                Culture = entry.Culture,
+                UICulture = entry.UICulture,
                 InitIdentifier = entry.Marker,
                 CreatedAt = now,
                 UpdatedAt = now,
@@ -3401,15 +5661,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         var count = 0;
         foreach (var id in cronJobIds)
         {
-            lock (_cronJobIdIndexLock)
+            lock (_GetCronDefinitionLock(id))
             {
-                if (!_TryRemoveCronJob(id))
+                if (_TryRemoveCronJobLocked(id, out _))
                 {
-                    continue;
+                    count++;
                 }
-
-                _cronJobIds.Remove(id);
-                count++;
             }
         }
 
@@ -3531,10 +5788,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
                     // With no free slot the occurrence is left for the fallback sweep, which claims it once one frees.
                     if (
-                        _TryClaimWithinClusterLimit(
-                            currentDefinition.Function,
-                            now,
-                            () => _TryUpdateCronOccurrence(occurrenceId, updatedOccurrence, existingOccurrence)
+                        _TryClaimWithinClusterLimit(currentDefinition.Function, now, () =>
+                            _TryUpdateCronOccurrence(occurrenceId, updatedOccurrence, existingOccurrence)
                         )
                     )
                     {
@@ -3570,10 +5825,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
                     // Attach the cron navigation when the definition is in the in-memory map (execution needs Function).
                     if (
-                        _TryClaimWithinClusterLimit(
-                            newOccurrence.Function,
-                            now,
-                            () => _TryAddCronOccurrence(newOccurrence.Id, newOccurrence)
+                        _TryClaimWithinClusterLimit(newOccurrence.Function, now, () =>
+                            _TryAddCronOccurrence(newOccurrence.Id, newOccurrence)
                         )
                     )
                     {
@@ -3634,10 +5887,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     updatedOccurrence.Status = JobStatus.Queued;
 
                     if (
-                        _TryClaimWithinClusterLimit(
-                            existingOccurrence.Function,
-                            now,
-                            () => _TryUpdateCronOccurrence(occurrence.Id, updatedOccurrence, existingOccurrence)
+                        _TryClaimWithinClusterLimit(existingOccurrence.Function, now, () =>
+                            _TryUpdateCronOccurrence(occurrence.Id, updatedOccurrence, existingOccurrence)
                         )
                     )
                     {
@@ -3666,20 +5917,25 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         {
             if (!_IsNonTerminal(occurrence.Status))
             {
+                if (
+                    functionContext.PropertiesToUpdate.Contains(nameof(JobExecutionState.Status))
+                    && !_IsNonTerminal(functionContext.Status)
+                    && occurrence.Lease.Generation == row.Generation
+                    && occurrence.Lease.State == RowLeaseState.Settled
+                )
+                {
+                    return Task.FromResult(1);
+                }
+
                 return Task.FromResult(0);
             }
 
             var updatedOccurrence = _CloneCronOccurrence(occurrence);
             _ApplyFunctionContextToCronOccurrence(updatedOccurrence, functionContext);
 
+            var now = _timeProvider.GetUtcNow();
             if (
-                _ClaimedWriteLease(
-                    occurrence.Lease,
-                    row.Generation,
-                    updatedOccurrence.Status,
-                    functionContext,
-                    _timeProvider.GetUtcNow()
-                )
+                _ClaimedWriteLease(occurrence.Lease, row.Generation, updatedOccurrence.Status, functionContext, now)
                 is not { } lease
             )
             {
@@ -3689,7 +5945,30 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             updatedOccurrence.Lease = lease;
 
             // Return 1 only when the completion was actually applied (mirror EF affected-row count).
-            if (_TryUpdateCronOccurrence(row.Key, updatedOccurrence, occurrence))
+            var isSuccessTransition = updatedOccurrence.Status is JobStatus.Succeeded or JobStatus.DueDone;
+            bool swapped;
+            if (isSuccessTransition)
+            {
+                lock (_keyedOperations)
+                {
+                    swapped = _TryUpdateCronOccurrence(row.Key, updatedOccurrence, occurrence);
+                    if (swapped)
+                    {
+                        _ApplySuccessValuesLocked(
+                            JobValueOwnerKind.CronJobOccurrence,
+                            row.Key,
+                            pendingResult: null,
+                            now
+                        );
+                    }
+                }
+            }
+            else
+            {
+                swapped = _TryUpdateCronOccurrence(row.Key, updatedOccurrence, occurrence);
+            }
+
+            if (swapped)
             {
                 _CloseExecutorAttempt(_occurrenceAttempts, functionContext);
                 return Task.FromResult(1);
@@ -3699,38 +5978,38 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return Task.FromResult(0);
     }
 
-    public Task<int> RenewCronJobOccurrenceLeaseAsync(
+    public Task<JobLeaseRenewalResult> RenewCronJobOccurrenceLeaseAsync(
         FencedRow<Guid> row,
         string claimOwner,
         CancellationToken cancellationToken = default
     )
     {
-        // #316 sliding lease (mirror EF RenewCronJobOccurrenceLeaseAsync). Lost/reclaimed/revoked/terminalized -> 0.
+        // #316 sliding lease (mirror EF RenewCronJobOccurrenceLeaseAsync). Lost/reclaimed/revoked/terminalized -> Lost.
         Argument.IsNotNull(row);
         Argument.IsNotNullOrEmpty(claimOwner);
 
         if (!_IsLiveOwner(claimOwner))
         {
-            return Task.FromResult(0);
+            return Task.FromResult(JobLeaseRenewalResult.Lost);
         }
 
         var now = _timeProvider.GetUtcNow();
 
         // Retry a lost compare-and-swap: a concurrent write to the same running row (a renewal, a progress write, a
-        // cancellation request) is not a lost lease, and only the ownership fence below may answer 0.
+        // cancellation request) is not a lost lease, and only the ownership fence below may answer Lost.
         while (_cronOccurrences.TryGetValue(row.Key, out var occurrence))
         {
             // Renewal slides a RUNNING lease only (see RenewTimeJobLeaseAsync InProgress fence).
             if (occurrence.Status != JobStatus.InProgress || !_IsHeldBy(occurrence.Lease, claimOwner))
             {
-                return Task.FromResult(0);
+                return Task.FromResult(JobLeaseRenewalResult.Lost);
             }
 
             var renewed = RowLeaseRules.Renew(occurrence.Lease, row.Generation, now, _leaseDuration);
 
             if (renewed.Status != LeaseRenewalStatus.Renewed)
             {
-                return Task.FromResult(0);
+                return Task.FromResult(JobLeaseRenewalResult.Lost);
             }
 
             var updatedOccurrence = _CloneCronOccurrence(occurrence);
@@ -3739,11 +6018,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
             if (_TryUpdateCronOccurrence(row.Key, updatedOccurrence, occurrence))
             {
-                return Task.FromResult(1);
+                return Task.FromResult(JobLeaseRenewalResult.Active);
             }
         }
 
-        return Task.FromResult(0);
+        return Task.FromResult(JobLeaseRenewalResult.Lost);
     }
 
     public Task<bool> UpdateTimeJobProgressAsync(
@@ -3902,19 +6181,15 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     failed++;
                     break;
                 case NodeDeathPolicy.Skip
-                    when tryApply(
-                        occurrence,
-                        _StoreAttemptEnd(JobAttemptOutcome.Skipped, now, _LeaseLapsedReason),
-                        t =>
-                        {
-                            t.Status = JobStatus.Skipped;
-                            t.Lease = _Abandoned(t.Lease, now);
-                            t.SkippedReason = _LeaseLapsedReason;
-                            // An ordinary retirement: the instant is spent and nothing owes it a replacement.
-                            t.Disposition = CronOccurrenceDisposition.Accounted;
-                            t.ExecutedAt = now;
-                        }
-                    ):
+                    when tryApply(occurrence, _StoreAttemptEnd(JobAttemptOutcome.Skipped, now, _LeaseLapsedReason), t =>
+                    {
+                        t.Status = JobStatus.Skipped;
+                        t.Lease = _Abandoned(t.Lease, now);
+                        t.SkippedReason = _LeaseLapsedReason;
+                        // An ordinary retirement: the instant is spent and nothing owes it a replacement.
+                        t.Disposition = CronOccurrenceDisposition.Accounted;
+                        t.ExecutedAt = now;
+                    }):
                     skipped++;
                     break;
             }
@@ -4238,23 +6513,17 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
             else if (inProgressLapsed && occurrence.OnNodeDeath == NodeDeathPolicy.Skip)
             {
-                if (
-                    tryApply(
-                        occurrence,
-                        _StoreAttemptEnd(JobAttemptOutcome.Skipped, now, _NodeNotAliveReason),
-                        o =>
-                        {
-                            o.Status = JobStatus.Skipped;
-                            o.Lease = _Revoked(o.Lease);
-                            o.SkippedReason = _NodeNotAliveReason;
-                            // KTD1b: the occurrence never executed, but re-running it is the reclaim/recovery path's
-                            // job. Materializing a fresh row at the same instant would race that path, so the dead
-                            // owner's row still accounts for its instant.
-                            o.Disposition = CronOccurrenceDisposition.Accounted;
-                            o.ExecutedAt = now;
-                        }
-                    )
-                )
+                if (tryApply(occurrence, _StoreAttemptEnd(JobAttemptOutcome.Skipped, now, _NodeNotAliveReason), o =>
+                    {
+                        o.Status = JobStatus.Skipped;
+                        o.Lease = _Revoked(o.Lease);
+                        o.SkippedReason = _NodeNotAliveReason;
+                        // KTD1b: the occurrence never executed, but re-running it is the reclaim/recovery path's
+                        // job. Materializing a fresh row at the same instant would race that path, so the dead
+                        // owner's row still accounts for its instant.
+                        o.Disposition = CronOccurrenceDisposition.Accounted;
+                        o.ExecutedAt = now;
+                    }))
                 {
                     skipped++;
                 }
@@ -4597,18 +6866,48 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             Retries = job.Retries,
             RetryCount = job.RetryCount,
             TenantId = job.TenantId,
+            Culture = job.Culture,
+            UICulture = job.UICulture,
             RetryIntervals = job.RetryIntervals,
             CreatedAt = job.CreatedAt,
             UpdatedAt = job.UpdatedAt,
             ChangedAt = job.ChangedAt,
             ParentId = job.ParentId,
+            WorkflowId = job.WorkflowId,
+            JoinId = job.JoinId,
+            JoinPolicy = job.JoinPolicy,
+            StepName = job.StepName,
+            ResultName = job.ResultName,
+            ResultVersion = job.ResultVersion,
+            DecisionPath = job.DecisionPath,
+            DeclaredDecisionPaths = job.DeclaredDecisionPaths?.ToArray(),
+            SelectedDecisionPath = job.SelectedDecisionPath,
+            SignalName = job.SignalName,
+            SignalVersion = job.SignalVersion,
+            SignalOccurrence = job.SignalOccurrence,
+            WaitTimeoutTicks = job.WaitTimeoutTicks,
+            WaitArmedAt = job.WaitArmedAt,
+            HasDirectWaitChild = job.HasDirectWaitChild,
+            HasStaticCompensation = job.HasStaticCompensation,
+            CompensationForStepId = job.CompensationForStepId,
+            CompensationOrdinal = job.CompensationOrdinal,
+            CompensationRound = job.CompensationRound,
+            CompensationAttemptTimeoutTicks = job.CompensationAttemptTimeoutTicks,
+            EligibleAt = job.EligibleAt,
+            CancelRequestedAt = job.CancelRequestedAt,
+            IncompatibleBackoffUntil = job.IncompatibleBackoffUntil,
+            AttemptStartedAt = job.AttemptStartedAt,
             ExecutionTime = job.ExecutionTime,
+            AuthoredExecutionTime = job.AuthoredExecutionTime,
             Lease = job.Lease,
             OnNodeDeath = job.OnNodeDeath,
             Children = [],
         };
 
-        _AttachNonTimedChildren(root, job.Id, depth: 1);
+        if (!JobContract.IsWorkflowWaitFunction(job.Function))
+        {
+            _AttachNonTimedChildren(root, job.Id, depth: 1);
+        }
 
         return root;
     }
@@ -4630,8 +6929,13 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         foreach (var childId in directChildren.Keys)
         {
-            // Only children with null ExecutionTime, matching the EF mapping (timed descendants run via the parent gate).
-            if (!_timeJobs.TryGetValue(childId, out var ch) || ch.ExecutionTime is not null)
+            // Only children with null ExecutionTime and not workflow waits, matching the EF mapping (timed descendants
+            // and wait nodes run via the parent gate and wait arming).
+            if (
+                !_timeJobs.TryGetValue(childId, out var ch)
+                || ch.ExecutionTime is not null
+                || JobContract.IsWorkflowWaitFunction(ch.Function)
+            )
             {
                 continue;
             }
@@ -4647,11 +6951,26 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 Retries = ch.Retries,
                 RetryCount = ch.RetryCount,
                 TenantId = ch.TenantId,
+                Culture = ch.Culture,
+                UICulture = ch.UICulture,
                 RetryIntervals = ch.RetryIntervals,
                 CreatedAt = ch.CreatedAt,
                 UpdatedAt = ch.UpdatedAt,
                 ChangedAt = ch.ChangedAt,
                 ParentId = ch.ParentId,
+                WorkflowId = ch.WorkflowId,
+                StepName = ch.StepName,
+                ResultName = ch.ResultName,
+                ResultVersion = ch.ResultVersion,
+                DecisionPath = ch.DecisionPath,
+                DeclaredDecisionPaths = ch.DeclaredDecisionPaths?.ToArray(),
+                SelectedDecisionPath = ch.SelectedDecisionPath,
+                HasDirectWaitChild = ch.HasDirectWaitChild,
+                HasStaticCompensation = ch.HasStaticCompensation,
+                CompensationForStepId = ch.CompensationForStepId,
+                CompensationOrdinal = ch.CompensationOrdinal,
+                CompensationRound = ch.CompensationRound,
+                CompensationAttemptTimeoutTicks = ch.CompensationAttemptTimeoutTicks,
                 RunCondition = ch.RunCondition,
                 // The descendant's own generation fences its writes, so the projection carries its lease.
                 Lease = ch.Lease,
@@ -4671,6 +6990,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     {
         var children = _childrenIndex.GetOrAdd(parentId, static _ => new ConcurrentDictionary<Guid, byte>());
         children.TryAdd(childId, 0);
+        _SyncSkippedCascadeParent(parentId);
     }
 
     // The fallback sweep takes an Idle row, or a Queued one whose claim went stale (its lease is no longer live).
@@ -4714,15 +7034,18 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         return (job.Status == JobStatus.Idle || job.Status == JobStatus.Queued)
             && _runFilter.Allows(job.Function)
+            && !_IsIncompatibleBackedOff(job, now)
             && _CanGrant(job.Lease, _ownerId, now);
     }
 
     private bool _CanPeek(TTimeJob job, DateTime now)
     {
         // Mirror EF WhereCanPeekUsingDatabaseClock: the acquire predicate without its owner arm.
+        var nowOffset = new DateTimeOffset(now, TimeSpan.Zero);
         return (job.Status == JobStatus.Idle || job.Status == JobStatus.Queued)
             && _runFilter.Allows(job.Function)
-            && !_IsLeaseLive(job.Lease, new DateTimeOffset(now, TimeSpan.Zero));
+            && !_IsIncompatibleBackedOff(job, nowOffset)
+            && !_IsLeaseLive(job.Lease, nowOffset);
     }
 
     private bool _CanAcquireCronOccurrence(CronJobOccurrenceEntity<TCronJob> occurrence)
@@ -4813,18 +7136,36 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    private bool _TryRemoveCronJob(Guid cronJobId)
+    // Caller must hold _GetCronDefinitionLock(cronJobId) so concurrent occurrence inserts serialize against the delete.
+    private bool _TryRemoveCronJobLocked(Guid cronJobId, out int removedOccurrences)
     {
-        lock (_cronJobDueIndexLock)
+        removedOccurrences = 0;
+
+        lock (_cronJobIdIndexLock)
         {
-            if (!_cronJobs.TryRemove(cronJobId, out var removed))
+            lock (_cronJobDueIndexLock)
             {
-                return false;
+                if (!_cronJobs.TryRemove(cronJobId, out var removed))
+                {
+                    return false;
+                }
+
+                _RemoveCronJobDueIndexEntry(removed.Id);
             }
 
-            _RemoveCronJobDueIndexEntry(removed.Id);
-            return true;
+            _cronJobIds.Remove(cronJobId);
         }
+
+        // Mirror relational cascade delete: removing a cron definition removes its occurrences, attempts, and JobValues.
+        foreach (var pair in _cronOccurrences)
+        {
+            if (pair.Value.CronJobId == cronJobId && _TryRemoveOccurrence(pair.Key))
+            {
+                removedOccurrences++;
+            }
+        }
+
+        return true;
     }
 
     private void _AddCronJobDueIndexEntry(TCronJob definition)
@@ -4892,7 +7233,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             Retries = job.Retries,
             RetryCount = job.RetryCount,
             TenantId = job.TenantId,
+            Culture = job.Culture,
+            UICulture = job.UICulture,
             ExecutionTime = job.ExecutionTime,
+            AuthoredExecutionTime = job.AuthoredExecutionTime,
             InitIdentifier = job.InitIdentifier,
             Lease = job.Lease,
             OnNodeDeath = job.OnNodeDeath,
@@ -4907,8 +7251,32 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             ProgressUpdatedAt = job.ProgressUpdatedAt,
             RetryIntervals = job.RetryIntervals?.ToArray(),
             RunCondition = job.RunCondition,
+            WorkflowId = job.WorkflowId,
+            JoinId = job.JoinId,
+            JoinPolicy = job.JoinPolicy,
+            StepName = job.StepName,
+            ResultName = job.ResultName,
+            ResultVersion = job.ResultVersion,
+            DecisionPath = job.DecisionPath,
+            DeclaredDecisionPaths = job.DeclaredDecisionPaths?.ToArray(),
+            SelectedDecisionPath = job.SelectedDecisionPath,
+            SignalName = job.SignalName,
+            SignalVersion = job.SignalVersion,
+            SignalOccurrence = job.SignalOccurrence,
+            WaitTimeoutTicks = job.WaitTimeoutTicks,
+            WaitArmedAt = job.WaitArmedAt,
+            HasDirectWaitChild = job.HasDirectWaitChild,
+            HasStaticCompensation = job.HasStaticCompensation,
+            CompensationForStepId = job.CompensationForStepId,
+            CompensationOrdinal = job.CompensationOrdinal,
+            CompensationRound = job.CompensationRound,
+            CompensationAttemptTimeoutTicks = job.CompensationAttemptTimeoutTicks,
             ExecutedAt = job.ExecutedAt,
             CancelRequested = job.CancelRequested,
+            CancelRequestedAt = job.CancelRequestedAt,
+            EligibleAt = job.EligibleAt,
+            IncompatibleBackoffUntil = job.IncompatibleBackoffUntil,
+            AttemptStartedAt = job.AttemptStartedAt,
             CreatedAt = job.CreatedAt,
             UpdatedAt = job.UpdatedAt,
             ChangedAt = job.ChangedAt,
@@ -4931,6 +7299,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             CausationId = occurrence.CausationId,
             TraceParent = occurrence.TraceParent,
             TenantId = occurrence.TenantId,
+            Culture = occurrence.Culture,
+            UICulture = occurrence.UICulture,
             CronJob = occurrence.CronJob,
             CronJobId = occurrence.CronJobId,
             Status = occurrence.Status,
@@ -4974,10 +7344,28 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             job.SkippedReason = context.ExceptionDetails;
         }
 
-        // EXECUTED_AT
-        if (propsToUpdate.Contains(nameof(JobExecutionState.ExecutedAt)))
+        // SELECTED DECISION PATH — persisted only alongside a successful terminal status update.
+        if (
+            propsToUpdate.Contains(nameof(JobExecutionState.Status))
+            && propsToUpdate.Contains(nameof(JobExecutionState.SelectedDecisionPath))
+            && context.Status is JobStatus.Succeeded or JobStatus.DueDone
+        )
         {
-            job.ExecutedAt = context.ExecutedAt;
+            job.SelectedDecisionPath = context.SelectedDecisionPath;
+        }
+
+        // EXECUTED_AT — always stamped from the store clock on terminal writes so skewed worker clocks cannot flip
+        // workflow deadline or wait timeout verdicts (parity with EF MappingExtensions.DatabaseNow).
+        var storeNow = _timeProvider.GetUtcNow();
+        if (
+            propsToUpdate.Contains(nameof(JobExecutionState.ExecutedAt))
+            || (
+                propsToUpdate.Contains(nameof(JobExecutionState.Status))
+                && ChainRunConditionRules.IsTerminal(context.Status)
+            )
+        )
+        {
+            job.ExecutedAt = storeNow;
         }
 
         // EXCEPTION DETAILS
@@ -5041,10 +7429,16 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             occurrence.Disposition = CronOccurrenceDisposition.Accounted;
         }
 
-        // EXECUTED_AT
-        if (propsToUpdate.Contains(nameof(JobExecutionState.ExecutedAt)))
+        // EXECUTED_AT — stamped from the store clock on terminal writes for parity with the relational provider.
+        if (
+            propsToUpdate.Contains(nameof(JobExecutionState.ExecutedAt))
+            || (
+                propsToUpdate.Contains(nameof(JobExecutionState.Status))
+                && ChainRunConditionRules.IsTerminal(context.Status)
+            )
+        )
         {
-            occurrence.ExecutedAt = context.ExecutedAt;
+            occurrence.ExecutedAt = _timeProvider.GetUtcNow();
         }
 
         // EXCEPTION DETAILS

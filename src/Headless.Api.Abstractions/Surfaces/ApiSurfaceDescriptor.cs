@@ -21,7 +21,7 @@ public sealed class ApiSurfaceDescriptor(
     public ApiSurfaceOpenApiDescriptor OpenApi { get; } = Argument.IsNotNull(openApi);
 }
 
-/// <summary>Immutable document identity for a surface; API version groups remain independent.</summary>
+/// <summary>Immutable document identity for a surface; API Explorer groups remain independent.</summary>
 [PublicAPI]
 public sealed class ApiSurfaceOpenApiDescriptor(string documentName, string title)
 {

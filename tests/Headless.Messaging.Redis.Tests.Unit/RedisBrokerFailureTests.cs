@@ -41,4 +41,28 @@ public sealed class RedisBrokerFailureTests : TestBase
             .Should()
             .BeFalse();
     }
+
+    [Theory]
+    [InlineData(RedisErrorKind.NoPermission)]
+    [InlineData(RedisErrorKind.NoAuth)]
+    [InlineData(RedisErrorKind.WrongPass)]
+    public void should_end_a_publish_the_user_may_not_perform_for_good(RedisErrorKind kind)
+    {
+        var result = RedisBrokerFailures.SendFailed(new RedisServerException(kind, CommandFlags.None, "NOPERM"));
+
+        result.IsPermanent.Should().BeTrue();
+        result.IsBrokerUnreachable.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(RedisErrorKind.WrongType)]
+    [InlineData(RedisErrorKind.OutOfMemory)]
+    [InlineData(RedisErrorKind.Loading)]
+    public void should_keep_retrying_any_other_server_error(RedisErrorKind kind)
+    {
+        var result = RedisBrokerFailures.SendFailed(new RedisServerException(kind, CommandFlags.None, "ERR"));
+
+        result.Succeeded.Should().BeFalse();
+        result.IsPermanent.Should().BeFalse();
+    }
 }

@@ -23,9 +23,10 @@ public abstract partial class DataStorageTestsBase
     }
 
     [Guarantee("MSG-STORE-04")]
+    [Fact]
     public virtual async Task should_preserve_schedules_and_revocation_across_restart_and_clock_steps()
     {
-        var clock = new SchedulingTestClock(DateTimeOffset.UtcNow);
+        var clock = new SchedulingTestClock(await _StorageNowAsync());
         var (storage, options) = CreateSchedulingTestStorage(clock);
         options.SchedulerBatchSize = 2;
         var due = clock.GetUtcNow().AddMinutes(10).AddTicks(7);
@@ -80,9 +81,7 @@ public abstract partial class DataStorageTestsBase
         {
             // A relational store decides due time on the database clock, which the application clock cannot move:
             // the rows stay undue until the database itself sees them due.
-            (await claimer.ClaimDelayedMessagesAsync(AbortToken))
-                .Should()
-                .BeEmpty();
+            (await claimer.ClaimDelayedMessagesAsync(AbortToken)).Should().BeEmpty();
             await MakeScheduledMessagesDueAsync(handles.Skip(1).ToArray(), AbortToken);
         }
 

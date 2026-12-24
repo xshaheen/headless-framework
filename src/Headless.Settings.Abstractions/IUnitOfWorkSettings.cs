@@ -54,7 +54,7 @@ public interface IUnitOfWorkSettings : IUnitOfWorkFeature
     /// <returns>A task that completes when the delete ran inside the unit's transaction.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="unitOfWork" /> is <see langword="null" />.</exception>
     /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>
-    /// <exception cref="NotSupportedException">The configured storage cannot write inside a unit of work.</exception>
+    /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
     Task DeleteAsync(
         IUnitOfWork unitOfWork,
         string providerName,

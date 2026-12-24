@@ -14,6 +14,8 @@
   <ItemGroup>
     <ProjectReference Include="..\..\demo\Headless.Api.Demo\Headless.Api.Demo.csproj" />
     <ProjectReference Include="..\..\src\Headless.Api.FluentValidation\Headless.Api.FluentValidation.csproj" />
+    <!-- The identity request-limit descriptors; their tests prove the status a response carrying each code gets. -->
+    <ProjectReference Include="..\..\src\Headless.Api.Identity\Headless.Api.Identity.csproj" />
     <ProjectReference Include="..\..\src\Headless.Api.MinimalApi\Headless.Api.MinimalApi.csproj" />
     <ProjectReference Include="..\..\src\Headless.Api.ServiceDefaults\Headless.Api.ServiceDefaults.csproj" />
     <!-- EF and relational audit-log storage register a NullCurrentUser fallback; these prove AddHeadless() replaces it in either order. -->

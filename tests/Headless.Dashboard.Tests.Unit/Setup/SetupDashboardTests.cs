@@ -128,11 +128,25 @@ public sealed class SetupDashboardTests : TestBase
         catalog
             .GetPolicy("diag")
             .Should()
-            .Be(new DashboardModulePolicy { ViewPolicy = "ops.view", OperatePolicy = "diag.operate" });
+            .Be(
+                new DashboardModulePolicy
+                {
+                    ViewPolicy = "ops.view",
+                    OperatePolicy = "diag.operate",
+                    PayloadPolicy = "ops.view",
+                }
+            );
         catalog
             .GetPolicy("audit")
             .Should()
-            .Be(new DashboardModulePolicy { ViewPolicy = "ops.view", OperatePolicy = "ops.operate" });
+            .Be(
+                new DashboardModulePolicy
+                {
+                    ViewPolicy = "ops.view",
+                    OperatePolicy = "ops.operate",
+                    PayloadPolicy = "ops.view",
+                }
+            );
     }
 
     [Fact]

@@ -5,7 +5,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Tests;
 
-[Collection<SqlServerTestFixture>]
+[Collection<SqlServerInboxCollection>]
 public sealed class SqlServerTransactionalInboxScopeTests(SqlServerTestFixture fixture)
     : TransactionalInboxScopeConformanceTests
 {

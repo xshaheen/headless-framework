@@ -57,7 +57,7 @@ Every entry records its birth time. A read treats the entry as invalidated when 
 - **A key written after the marker is not invalidated.** Its birth time is newer than the marker.
 - **A factory value is born when the factory starts, not when it returns.** So a `RemoveByTagAsync` or `ClearAsync` issued while a factory is still reading its source invalidates the value that factory writes. The value's expiry still counts from the write.
 - **Entries stay physically present.** Counts, key listing, and prefix reads still see invalidated keys until they expire or are evicted. Each entry's physical TTL also bounds staleness if a marker is ever lost.
-- **Conditional writes agree with reads.** `TryInsertAsync` overwrites a logically dead entry (expired inside its reserve, or invalidated by a tag, clear, or flush). `TryReplaceAsync`, `TryReplaceIfEqualAsync`, and `RemoveIfEqualAsync` return `false` for it and leave it in place.
+- **Conditional writes agree with reads.** `TryInsertAsync` and `TryInsertAllAsync` overwrite a logically dead entry (expired inside its reserve, or invalidated by a tag, clear, or flush). `TryReplaceAsync`, `TryReplaceIfEqualAsync`, and `RemoveIfEqualAsync` return `false` for it and leave it in place.
 - **Redis native counters and sets use the flush generation.** `FlushAsync` advances it even when the clock has not moved. Their data keys stay in place. A later read misses an old generation, and a later mutation starts from an empty counter or set.
 
 ## How fast other instances see it

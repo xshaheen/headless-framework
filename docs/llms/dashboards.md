@@ -1,6 +1,6 @@
 ---
 domain: Dashboards
-packages: Dashboard
+packages: Dashboard, Dashboard.Consul, Dashboard.Coordination, Dashboard.K8s
 ---
 
 # Dashboards
@@ -11,7 +11,7 @@ packages: Dashboard
 
 `Headless.Dashboard` has two parts:
 
-- **The shell.** `services.AddHeadlessDashboard(...)` registers it and `app.MapHeadlessDashboard()` mounts it, by default at `/headless`. It serves every registered module under that base path with one sign-in, one session cookie, one live stream, and one command pipeline. It stores nothing: each module reads its own store. The package ships no module of its own. `Headless.Jobs.Dashboard` adds the Jobs module (`AddJobs()`), `Headless.Messaging.Dashboard` adds the Messaging module (`AddMessaging()`), and `Headless.Cluster.Dashboard` adds the Cluster module (`AddCluster()`).
+- **The shell.** `services.AddHeadlessDashboard(...)` registers it and `app.MapHeadlessDashboard()` mounts it, by default at `/headless`. It serves every registered module under that base path with one sign-in, one session cookie, one live stream, and one command pipeline. It stores nothing: each module reads its own store. The package ships no module of its own. `Headless.Jobs.Dashboard` adds the Jobs module (`AddJobs()`), `Headless.Messaging.Dashboard` adds the Messaging module (`AddMessaging()`), `Headless.Cluster.Dashboard` adds the Cluster module (`AddCluster()`), `Headless.Leases.Dashboard` adds the Leases module (`AddLeases()`), `Headless.RateLimiting.Dashboard` adds the Rate limits module (`AddRateLimiting()`), `Headless.Idempotency.Dashboard` adds the Idempotency module (`AddIdempotency()`), `Headless.Sequences.Dashboard` adds the Sequences module (`AddSequences()`), `Headless.Notifications.Dashboard` adds the Notifications module (`AddNotifications()`), and `Headless.DevInbox.Dashboard` adds the Development-only Dev inbox module (`AddDevInbox()`).
 - **Authentication for a dashboard a host writes.** The per-dashboard primitives the shell is built on, `AddDashboardAuthentication(name, ...)` and its endpoint conventions, protect a dashboard the host serves outside the shell.
 
 Read [jobs.md](jobs.md) for Headless Jobs and [messaging.md](messaging.md) for Headless Messaging.
@@ -42,6 +42,8 @@ Read [jobs.md](jobs.md) for Headless Jobs and [messaging.md](messaging.md) for H
 
 There is no custom-validator mode. To sign operators in with your own credential check, write an ASP.NET Core authentication handler, register it in the host, and use host mode over it.
 
+Behind Cloudflare Zero Trust Access, use host mode over the `AddCloudflareAccess` scheme from `Headless.Cloudflare.AspNetCore`: the dashboard signs the operator in from the Access token, with no sign-in page of its own. List that scheme in the view and operate policies, require `identity_type` = `user` in both so an Access service token never gets a session, and set `Revalidate` so the session ends with the Access session. [Sign in to the dashboard with Cloudflare Access](cloudflare.md#sign-in-to-the-dashboard-with-cloudflare-access) has the recipe.
+
 ## Topics
 
 | Read when | Topic |
@@ -52,6 +54,9 @@ There is no custom-validator mode. To sign operators in with your own credential
 | You add the Idempotency module, show the idempotency store's settings, or look up one key's record from the dashboard | [Idempotency module](dashboards/idempotency-module.md) |
 | You add the Cluster module to show Coordination membership and the host's health checks, or call its API | [Cluster module](dashboards/cluster-module.md) |
 | You add the Dev inbox module to read the emails, SMS, and push notifications a Development host captured | [Dev inbox module](dashboards/dev-inbox-module.md) |
+| You add the Leases module to show fenced leases and held distributed locks, or call its API | [Leases module](dashboards/leases-module.md) |
+| You add the Sequences module to show stored sequence counters to operators, or call its read-only API | [Sequences module](dashboards/sequences-module.md) |
+| You add the Notifications module to inspect the notification send ledger and per-status counts, or call its read-only API | [Notifications module](dashboards/notifications-module.md) |
 | You implement a module's server side, read the live stream protocol, write an operator-log sink, or need command and Operation rules | [Modules](dashboards/modules.md) |
 | You protect a dashboard the host serves itself, outside the shell, with `AddDashboardAuthentication` | [Dashboards a host writes](dashboards/host-written.md) |
 
@@ -130,7 +135,8 @@ app.MapPost("/account/sign-out", async (HttpContext context) =>
 | `SetBasePath(path)` | `/headless` | The path under the host's `PathBase`. The root fails validation at startup. |
 | `SetTraceLinkTemplate(template)` | none | A link to the host's tracing tool with `{traceId}`. An object that carries a W3C trace id then offers `Open in tracing tool`. A template without `{traceId}` fails validation. |
 | `ConfigureContentSecurityPolicy(configure)` | | Adds sources to the document's policy; see [Serving and Content Security Policy](#serving-and-content-security-policy). |
-| `Contributions(configure)` / `Contributions(IConfiguration)` | | Disables or reorders module contributions by id. |
+| `Contributions()` / `Contributions(configure)` / `Contributions(IConfiguration)` | | Disables or reorders module contributions by id. Parameterless `Contributions()` binds `Headless:Dashboard:Contributions` (`ContributionOverrides.SectionPath`). |
+| `ConfigureForwarding()` / `ConfigureForwarding(configure)` / `ConfigureForwarding(IConfiguration)` | | Configures cross-node forwarding. Parameterless `ConfigureForwarding()` binds `Headless:Dashboard:Forwarding` (`DashboardForwardingOptions.SectionPath`). Pair with a discovery package: `Headless.Dashboard.Consul` (`UseConsulDiscovery()` binds `Headless:Dashboard:Consul` when `IConfiguration` is registered), `Headless.Dashboard.K8s` (`UseK8sDiscovery()` binds `Headless:Dashboard:K8s` when `IConfiguration` is registered), or `Headless.Dashboard.Coordination` (`UseCoordinationDiscovery()` binds `Headless:Dashboard:Coordination`, publishing `AdvertisedAddress` into `CoordinationOptions.Endpoints["headless.dashboard"]` and reading live members from `INodeMembership`; each peer is named by its Coordination node id, the host name unless `HostIdentityOptions.HostName` overrides it, so the name stays the same across restarts). |
 | `AddModule<TModule, TOptions>(id)` | | Adds a module. Module packages call it from their own `Add{Module}` extension. |
 | `Services` | | The host's `IServiceCollection`, for a module package's registrations. |
 
@@ -138,7 +144,7 @@ app.MapPost("/account/sign-out", async (HttpContext context) =>
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `AggregationTimeout` | 2 seconds | How long attention, Overview, id lookup, traces, and related objects wait for each module. A module that has not answered, or that throws, shows as `Stale` while the others' answers are served. Must be positive. |
+| `AggregationTimeout` | 2 seconds | How long attention, Overview, id lookup, traces, and related objects wait for each module. A module that has not answered, or that throws, shows as `Stale` while the others' answers are served. Must be positive. With the Messaging module, it must also exceed that module's [`StoreTimeout`](dashboards/messaging-module.md) (1.5 s by default), or the host fails to start. |
 | `ChangePollInterval` | 2 seconds | How often each node reads every module's changes while the node has a live stream open. Must be positive. |
 | `HeartbeatInterval` | 2 seconds | How often an open stream sends `heartbeat`. The page marks a stream `Stale` after 5 seconds without an event, so it must be under 5 seconds. |
 
@@ -176,7 +182,7 @@ Correlation flows on its own: a message a running job publishes takes the run's 
 ### Shell sign-in and sessions
 
 - The shell's session cookie is `__Host-headless-dashboard-` followed by the host's application name, lower-cased with every character that is not an ASCII letter or digit replaced by `-`, so two applications on one host name keep separate sessions. `SessionCookieName` overrides it in host mode. The cookie is `Path=/`, `HttpOnly`, `Secure`, `SameSite=Strict`, and host-only.
-- **Host mode.** A session is issued by `GET {base}/auth/sign-in?returnUrl=`, which challenges `ChallengeScheme` when no host user is signed in, or by `POST {base}/api/auth/session` with the host's own credential. The [Host sessions](#host-sessions) rules apply. A user gets a session when they pass the shell's `ViewPolicy` or any module's view policy.
+- **Host mode.** A session is issued by `GET {base}/auth/sign-in?returnUrl=`, which challenges `ChallengeScheme`, or sends the browser to `SignInUrl`, when no host user is signed in, or by `POST {base}/api/auth/session` with the host's own credential. The [Host sessions](#host-sessions) rules apply. A user gets a session when they pass the shell's `ViewPolicy` or any module's view policy.
 - **Basic and API key.** The shell's sign-in page at `{base}/sign-in` posts the credential once to `api/auth/session`; the browser then holds only the session cookie. The cookie carries a fingerprint of the credential, so changing the password or key ends every session issued under the old one at its next request. A script can still send the credential as an `Authorization` header (`Basic`, or `Bearer` for the key) on every request.
 - **Per-module access, host mode.** Each module's options derive from `DashboardModuleOptions`, whose `ViewPolicy` and `OperatePolicy` override the shell's. An empty module `ViewPolicy` uses the shell's view policy. An empty module `OperatePolicy` uses the module's `ViewPolicy` when set, else the shell's operate policy. A user may operate a module only if they may also view it. The page lists only the modules the session may view, and the server refuses the rest. Basic and API key share one credential that views and operates every module.
 - `GET {base}/api/auth/info` is anonymous and reports the mode and the session. `POST {base}/api/auth/sign-out` deletes the cookie. `HttpContext.SignOutHeadlessDashboardAsync()` deletes it from host code.
@@ -186,13 +192,14 @@ Correlation flows on its own: a message a running job publishes takes the run's 
 
 Options validate at startup; invalid host options fail with `OptionsValidationException`.
 
-`WithHostAuthentication(Action<DashboardHostAuthenticationOptions>? configure = null)` sets a `DashboardHostAuthenticationOptions`. A dashboard a host writes reads the same type from `AuthConfig.Host`.
+`WithHostAuthentication(Action<DashboardHostAuthenticationOptions>? configure = null)` sets a `DashboardHostAuthenticationOptions`. A dashboard a host writes reads the same type from `AuthConfig.Host`; `AddDashboardAuthentication(name)` binds `Headless:Dashboard:Authentication:{name}` (`AuthConfig.SectionPath`) in isolation. `Headless.Dashboard` and the discovery and module packages (`Headless.Dashboard.Consul`, `Headless.Dashboard.Coordination`, `Headless.Dashboard.K8s`, `Headless.Cluster.Dashboard`, `Headless.DevInbox.Dashboard`, `Headless.Jobs.Dashboard`, `Headless.Leases.Dashboard`, `Headless.RateLimiting.Dashboard`, `Headless.Sequences.Dashboard`) ship generated `ConfigurationSchema.json` files for `appsettings.json` completion; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
 
 | Option | Default | Description |
 | --- | --- | --- |
 | `ViewPolicy` | the host's default policy | Host policy a user must pass to get a session and to read from the dashboard. |
 | `OperatePolicy` | `ViewPolicy` | Host policy a session must also pass for operator actions, the dashboard's state-changing requests. |
-| `ChallengeScheme` | none | Host scheme `auth/sign-in` challenges when no host user is signed in, such as OpenID Connect. Without it the dashboard offers no Sign in link, and users get a session through the exchange. |
+| `ChallengeScheme` | none | Host scheme `auth/sign-in` challenges when no host user is signed in, such as OpenID Connect. Without it or `SignInUrl` the dashboard offers no Sign in link, and users get a session through the exchange. |
+| `SignInUrl` | none | Host page `auth/sign-in` sends a browser to when no host user is signed in, for a host whose SPA signs in with a bearer token. A local path from the origin's root, such as `/console/operations`, used as given; startup refuses an absolute or scheme-relative URL, a path without a leading `/`, a fragment, and a value set together with `ChallengeScheme`. See [Sign in from a bearer-token SPA](#sign-in-from-a-bearer-token-spa). |
 | `SessionCookieName` | The shell's is in [Shell sign-in and sessions](#shell-sign-in-and-sessions); a dashboard a host writes uses `__Host-` and its name in lower case, such as `__Host-reports.dashboard` | Set it when two applications on one host name mount the same dashboard. It must be a cookie-name token. |
 | `SessionIdleTimeout` | 30 minutes | A session with no authenticated dashboard request for this long ends. Must not exceed `SessionLifetime`. |
 | `SessionLifetime` | 8 hours | Absolute lifetime from sign-in, whatever the activity. |
@@ -205,7 +212,8 @@ These rules hold for the shell and for a dashboard a host writes.
 
 - Each dashboard keeps its own session cookie: `Path=/`, `HttpOnly`, `Secure`, `SameSite=Strict`, and host-only. In host mode the dashboard API authenticates with that cookie alone. The host's own cookie or bearer token does not open them.
 - A session is issued by `GET {base}/auth/sign-in?returnUrl=` or `POST {base}/api/auth/session`. Both copy the host user's authenticated identities and claims, with their name and role claim types, into the session. A user who fails the view policy, or whom `Revalidate` refuses, gets `403` and no cookie. The host's bearer token is not copied.
-- `auth/sign-in` follows only a local `returnUrl` under the dashboard's base path with no `.` or `..` segment; any other value goes to `{base}/`. It challenges `ChallengeScheme` at most once per sign-in: when the user comes back still not signed in, it answers `401` instead of challenging again.
+- `auth/sign-in` follows only a local `returnUrl` under the dashboard's base path with no `.` or `..` segment; any other value goes to `{base}/`. It challenges `ChallengeScheme`, or sends the browser to `SignInUrl`, at most once per sign-in: when the user comes back still without a host user, it redirects to `returnUrl` if the dashboard session now exists and answers `401` otherwise, instead of sending the user out again.
+- On a first visit with no host user, and when a session ends on its own (its lifetime, idle timeout, or `Revalidate`), the shell's sign-in page sends the browser through `auth/sign-in` by itself while `signInAvailable` is `true`, so the user signs in to the host, or is still signed in there, and comes back to the page they asked for. A host user the view policy refuses sees the refusal instead. After an explicit sign-out it waits for Sign in.
 - `POST {base}/api/auth/sign-out` deletes the dashboard cookie only. `HttpContext.SignOutHeadlessDashboardAsync(name)` deletes the same cookie from host code.
 - The host user is found through the host's schemes, never the dashboard's. `auth/sign-in` authenticates the schemes `ViewPolicy` lists, when it lists any; otherwise `ChallengeScheme`, then the default authenticate scheme. The exchange authenticates the `ViewPolicy` schemes, then the default authenticate scheme.
 - A session ends at `SessionLifetime` after sign-in, and after `SessionIdleTimeout` with no authenticated dashboard request. A request made after half the idle window has passed renews the cookie. A renewal never moves the cookie's expiry past `SessionLifetime`.
@@ -213,7 +221,27 @@ These rules hold for the shell and for a dashboard a host writes.
 - Policies evaluate against the copied claims. A requirement that reads the request, a header, or the bearer token fails. A policy that lists `AuthenticationSchemes` fails closed: it passes only when one of those schemes authenticated the user the session was issued for.
 - The session cookie is protected by the host's Data Protection key ring. Every instance serving the dashboard must share that key ring; `Headless.DataProtection.Blobs` persists it to blob storage (see [Headless.DataProtection.Blobs](api.md#headlessdataprotectionblobs)).
 - With `Path=/`, the browser sends the session cookie on every request to the host, not only dashboard requests. It carries the copied claims, so a principal with very many claims can make request headers too large.
-- `GET {base}/api/auth/info` is anonymous. It reports `mode`, `enabled`, `signInAvailable`, and, in host mode, the current session's `authenticated`, `name`, and `canOperate`. It never exposes credentials. A frontend decides whether to show its sign-in page from this call, because the `SameSite=Strict` cookie can be missing from the first page load after an identity-provider redirect.
+- `GET {base}/api/auth/info` is anonymous. It reports `mode`, `enabled`, `signInAvailable`, and, in host mode, the current session's `authenticated`, `name`, `canOperate`, and, under `modules`, each module's `canView`, `canOperate`, and `canReadPayload`. It never exposes credentials. A frontend decides whether to show its sign-in page from this call, because the `SameSite=Strict` cookie can be missing from the first page load after an identity-provider redirect.
+
+### Sign in from a bearer-token SPA
+
+A host whose users sign in to a single-page app keeps the access token in the app, so a navigation to the dashboard carries no credential the dashboard can read. Set `SignInUrl` to a page of that app. A signed-out browser that opens the dashboard, or whose session ended, goes to `{SignInUrl}?returnUrl=<local path>`. That page exchanges the token and navigates to `returnUrl` unchanged:
+
+```js
+const returnUrl = new URLSearchParams(location.search).get('returnUrl')
+const response = await fetch('/headless/api/auth/session', {
+  method: 'POST',
+  headers: { Authorization: `Bearer ${accessToken}`, 'X-Requested-With': 'XMLHttpRequest' },
+})
+
+if (response.status === 204 && returnUrl?.startsWith('/headless/')) {
+  location.assign(returnUrl)
+}
+```
+
+`returnUrl` returns through `{base}/auth/sign-in`, which sends the user to the page they first asked for once the session exists, and answers `401` when it does not, so the two pages never loop. Check that `returnUrl` starts with the dashboard's base path before following it, and sign the user in to the app first when they are not. A `403` from the exchange means the user fails the view policy: show that, and do not navigate. The page must be on the dashboard's origin, because the exchange is same-origin. To open the dashboard from a link in the app, exchange first, then navigate to `{base}/`.
+
+**Verify:** with `SignInUrl = "/console/operations"`, an anonymous `GET /headless/auth/sign-in` answers `302` to `/console/operations?returnUrl=…`, and `GET /headless/api/auth/info` reports `signInAvailable: true`.
 
 ### Serving and Content Security Policy
 

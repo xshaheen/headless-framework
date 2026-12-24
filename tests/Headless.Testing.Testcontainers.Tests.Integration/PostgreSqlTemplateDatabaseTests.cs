@@ -17,15 +17,27 @@ public sealed class PostgreSqlTemplatedFixture
 {
     public const string Key = "headless-testing-template-self-test";
 
-    public int ProvisionCount { get; private set; }
+    private int _provisionCount;
+
+    /// <summary>
+    /// How often the fixture's own start built the template. A later clone can build it again, because another test
+    /// evicts it.
+    /// </summary>
+    public int ProvisionCountAtStart { get; private set; }
 
     protected override bool ShareContainer => false;
 
     protected override string TemplateKey => Key;
 
+    protected override async ValueTask InitializeAsync()
+    {
+        await base.InitializeAsync();
+        ProvisionCountAtStart = _provisionCount;
+    }
+
     protected override async Task ProvisionTemplateAsync(string connectionString, CancellationToken cancellationToken)
     {
-        ProvisionCount++;
+        _provisionCount++;
         await PostgreSqlTemplateDatabaseTests.CreateSchemaAsync(connectionString, cancellationToken);
 
         // A pooled connection left open by the provisioning must not block the clone.
@@ -41,7 +53,7 @@ public sealed class PostgreSqlTemplateDatabaseTests(PostgreSqlTemplatedFixture f
     public async Task should_clone_the_fixture_database_with_the_template_schema_and_seed_data()
     {
         // then
-        fixture.ProvisionCount.Should().Be(1);
+        fixture.ProvisionCountAtStart.Should().Be(1);
         fixture.DatabaseName.Should().MatchRegex("^hf_[0-9a-f]{12}$");
         (await _ScalarAsync(fixture.ConnectionString, "SELECT count(*) FROM app.widgets;")).Should().Be(3L);
         (await _ScalarAsync(fixture.ConnectionString, "SELECT name FROM app.widgets WHERE id = 2;"))
@@ -201,6 +213,86 @@ public sealed class PostgreSqlTemplateDatabaseTests(PostgreSqlTemplatedFixture f
     }
 
     [Fact]
+    public async Task should_clone_a_derived_database_from_the_configured_template_isolated_from_primary_and_drop_it_on_dispose()
+    {
+        // given
+        var derived = fixture.DerivedDatabaseName("templated");
+
+        // when: create from template (and prove idempotency on a second call)
+        await fixture.CreateDatabaseFromTemplateAsync(derived, AbortToken);
+        await fixture.CreateDatabaseFromTemplateAsync(derived, AbortToken);
+
+        // then: derived database already holds the template schema and seed data
+        var derivedConnectionString = fixture.ConnectionStringFor(derived);
+        (await _ScalarAsync(derivedConnectionString, "SELECT count(*) FROM app.widgets;")).Should().Be(3L);
+
+        // and: writes to the derived database stay isolated from the primary database
+        await _ExecuteAsync(derivedConnectionString, "INSERT INTO app.widgets VALUES (4, 'derived-only');");
+        (await _ScalarAsync(derivedConnectionString, "SELECT count(*) FROM app.widgets;")).Should().Be(4L);
+        (await _ScalarAsync(fixture.ConnectionString, "SELECT count(*) FROM app.widgets;")).Should().Be(3L);
+
+        // and: a foreign database name is rejected
+        var foreignAct = () => fixture.CreateDatabaseFromTemplateAsync("not_owned_db", AbortToken);
+        await foreignAct.Should().ThrowAsync<ArgumentException>().WithParameterName("database");
+
+        // and: disposing a fixture drops its template-cloned derived database along with its primary database
+        var standalone = new DisposableTemplatedFixture();
+        await ((IAsyncLifetime)standalone).InitializeAsync();
+        string standaloneDerived;
+        string standalonePrimary;
+        string adminConnectionString;
+
+        try
+        {
+            standalonePrimary = standalone.DatabaseName;
+            standaloneDerived = standalone.DerivedDatabaseName("worker");
+            adminConnectionString = standalone.AdminConnectionString;
+
+            await standalone.CreateDatabaseFromTemplateAsync(standaloneDerived, AbortToken);
+            (await _ScalarAsync(standalone.ConnectionStringFor(standaloneDerived), "SELECT count(*) FROM app.widgets;"))
+                .Should()
+                .Be(3L);
+        }
+        finally
+        {
+            await standalone.DisposeAsync();
+        }
+
+        // Shared container stays up after standalone disposes, so we can confirm both databases were dropped.
+        await using var check = new NpgsqlConnection(adminConnectionString);
+        await check.OpenAsync(AbortToken);
+        await using var cmd = new NpgsqlCommand("SELECT datname FROM pg_database WHERE datname = ANY(@names);", check);
+        cmd.Parameters.AddWithValue("names", new[] { standalonePrimary, standaloneDerived });
+        await using var reader = await cmd.ExecuteReaderAsync(AbortToken);
+        (await reader.ReadAsync(AbortToken))
+            .Should()
+            .BeFalse("disposing the fixture drops both primary and derived databases");
+    }
+
+    [Fact]
+    public async Task should_throw_when_cloning_a_derived_database_without_a_template_key()
+    {
+        // given
+        var plain = new HeadlessPostgreSqlFixture();
+        await ((IAsyncLifetime)plain).InitializeAsync();
+
+        try
+        {
+            var derived = plain.DerivedDatabaseName("no_template");
+
+            // when
+            var act = () => plain.CreateDatabaseFromTemplateAsync(derived, AbortToken);
+
+            // then
+            await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*TemplateKey*");
+        }
+        finally
+        {
+            await plain.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public void should_name_templates_apart_from_owner_databases_and_by_key()
     {
         var name = PostgreSqlTemplateDatabase.NameFor("a");
@@ -267,5 +359,13 @@ public sealed class PostgreSqlTemplateDatabaseTests(PostgreSqlTemplatedFixture f
         await using var command = new NpgsqlCommand(sql, connection);
 #pragma warning restore CA2100
         await command.ExecuteNonQueryAsync(AbortToken);
+    }
+
+    private sealed class DisposableTemplatedFixture : HeadlessPostgreSqlFixture
+    {
+        protected override string TemplateKey => PostgreSqlTemplatedFixture.Key;
+
+        protected override Task ProvisionTemplateAsync(string connectionString, CancellationToken cancellationToken) =>
+            CreateSchemaAsync(connectionString, cancellationToken);
     }
 }

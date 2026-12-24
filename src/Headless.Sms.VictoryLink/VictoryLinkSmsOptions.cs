@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Sms.VictoryLink;
 
@@ -11,8 +12,15 @@ namespace Headless.Sms.VictoryLink;
 /// body on every call.
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class VictoryLinkSmsOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for VictoryLink SMS options (<c>Headless:Sms:VictoryLink</c>).
+    /// Default registrations bind this section; named registrations bind <c>Headless:Sms:VictoryLink:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Sms:VictoryLink";
+
     /// <summary>The VictoryLink API endpoint for sending SMS messages. Defaults to the VictoryLink production URL.</summary>
     public string Endpoint { get; set; } =
         "https://smsvas.vlserv.com/VLSMSPlatformResellerAPI/NewSendingAPI/api/SMSSender/SendSMS";

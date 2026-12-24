@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Testing;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -14,7 +15,7 @@ public sealed partial class ClassifiedObjectProjectionTests
     {
         // given: a context, shaped like an IdentityDbContext that excludes passkeys, whose DbSet for an entity the
         // model ignores throws when enumerated; EF Core logs a failed save with the exception as a template value
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         await using var provider = _Build(sink);
         await using var connection = new SqliteConnection("DataSource=:memory:");
         await connection.OpenAsync(AbortToken);
@@ -35,8 +36,8 @@ public sealed partial class ClassifiedObjectProjectionTests
         // then: the caller gets EF Core's own exception, and the failure is still logged
         var thrown = await save.Should().ThrowExactlyAsync<DbUpdateException>();
         sink.Entries.Should()
-            .Contain(entry => entry.Properties.Values.Contains(thrown.Which))
-            .Which.Text.Should()
+            .Contain(entry => entry.Properties.Any(property => ReferenceEquals(property.Value, thrown.Which)))
+            .Which.Message.Should()
             .Contain(nameof(AccountsContext))
             .And.Contain("UNIQUE constraint failed");
     }

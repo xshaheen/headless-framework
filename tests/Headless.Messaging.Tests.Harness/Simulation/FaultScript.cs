@@ -21,6 +21,7 @@ public enum StorageOperation
     ChangePublishRetryState,
     ReservePublishAttempt,
     RenewPublishLease,
+    RenewPublishLeases,
     LeasePublish,
     LeasePublishAndReserveAttempt,
     ChangeReceiveState,
@@ -31,6 +32,12 @@ public enum StorageOperation
     GetSequenceBlock,
     LeaseReceive,
     LeaseReceiveAndReserveAttempt,
+    LeaseReceivesAndReserveAttempts,
+    ReserveReceiveAttempts,
+    RenewReceiveLeases,
+    ChangeReceiveRetryStates,
+    DeferReceivedDispatches,
+    ReleaseReceiveLeases,
     StoreMessage,
     StoreScheduledMessage,
     StoreCoordinatedMessage,
@@ -74,6 +81,12 @@ public enum StoreFaultKind
     /// row terminal. Only an operation that reports whether it took effect can be refused.
     /// </summary>
     Refuse,
+
+    /// <summary>
+    /// A bulk received-row write refuses the rows <see cref="StoreFault.Rows"/> names as stale, as when another host
+    /// holds them, and passes the rest to the store. Only a bulk received-row operation can refuse some of its rows.
+    /// </summary>
+    RefuseRows,
 }
 
 /// <summary>How a simulated consumer client closes, set by <see cref="FaultScript.SlowCloses"/> or <see cref="FaultScript.HangCloses"/>.</summary>
@@ -85,12 +98,21 @@ public enum CloseFaultKind
     Hung,
 }
 
-/// <summary>How a publish to the simulated broker misbehaves, set by <see cref="FaultScript.FailPublishes"/> or <see cref="FaultScript.HangPublishes"/>.</summary>
+/// <summary>
+/// How a publish to the simulated broker misbehaves, set by <see cref="FaultScript.FailPublishes"/>,
+/// <see cref="FaultScript.RejectPublishes"/>, or <see cref="FaultScript.HangPublishes"/>.
+/// </summary>
 [PublicAPI]
 public enum PublishFaultKind
 {
     /// <summary>The broker refuses the publish and reports a failed send; the message is not routed.</summary>
     Fail,
+
+    /// <summary>
+    /// The broker refuses the publish for good, as for a body over its size limit, and the send reports a permanent
+    /// failure; the message is not routed.
+    /// </summary>
+    Reject,
 
     /// <summary>The broker never confirms the publish, so the send ends only when the caller cancels it.</summary>
     Hang,
@@ -102,13 +124,15 @@ public enum PublishFaultKind
 /// <param name="CallNumber">The call of <paramref name="Operation"/>, counted from when the script was created, it fires on.</param>
 /// <param name="Exception">The exception the caller sees, or <see langword="null"/> for a <see cref="SimulatedStoreException"/>.</param>
 /// <param name="Delay">How far the clock must move before a <see cref="StoreFaultKind.DelayCommit"/> call commits.</param>
+/// <param name="Rows">The storage ids a <see cref="StoreFaultKind.RefuseRows"/> fault refuses; otherwise null.</param>
 [PublicAPI]
 public sealed record StoreFault(
     StorageOperation Operation,
     StoreFaultKind Kind,
     int CallNumber,
     Exception? Exception,
-    TimeSpan Delay
+    TimeSpan Delay,
+    IReadOnlySet<Guid>? Rows = null
 );
 
 /// <summary>
@@ -194,6 +218,16 @@ public sealed class FaultScript
     public FaultScript FailPublishes(int times)
     {
         return _ArmPublishes(PublishFaultKind.Fail, times);
+    }
+
+    /// <summary>
+    /// Makes the next <paramref name="times"/> publishes fail for good: the broker refuses each one with a permanent
+    /// send result (<see cref="OperateResult.IsPermanent"/>), as for a body over its size limit, so the message is not
+    /// routed and no resend can succeed.
+    /// </summary>
+    public FaultScript RejectPublishes(int times)
+    {
+        return _ArmPublishes(PublishFaultKind.Reject, times);
     }
 
     /// <summary>
@@ -307,6 +341,39 @@ public sealed class FaultScript
     public FaultScript RefuseStoreWrite(StorageOperation operation, int onCall = 1)
     {
         return _ArmStore(operation, StoreFaultKind.Refuse, onCall, exception: null, TimeSpan.Zero);
+    }
+
+    /// <summary>
+    /// Makes call <paramref name="onCall"/> of a bulk received-row <paramref name="operation"/> refuse the rows named by
+    /// <paramref name="storageIds"/> as stale, without reaching the store for them, and write the rest as usual, as when
+    /// another host holds those rows.
+    /// </summary>
+    /// <remarks>
+    /// Only <see cref="StorageOperation.LeaseReceivesAndReserveAttempts"/> and
+    /// <see cref="StorageOperation.ChangeReceiveRetryStates"/> can refuse some rows; any other throws when it fires.
+    /// </remarks>
+    public FaultScript RefuseStoreRows(StorageOperation operation, IEnumerable<Guid> storageIds, int onCall = 1)
+    {
+        Argument.IsNotNull(storageIds);
+        Argument.IsInEnum(operation);
+        Argument.IsPositive(onCall);
+
+        lock (_gate)
+        {
+            var callNumber = _calls.GetValueOrDefault(operation) + onCall;
+            _storeFaults.Add(
+                new StoreFault(
+                    operation,
+                    StoreFaultKind.RefuseRows,
+                    callNumber,
+                    Exception: null,
+                    TimeSpan.Zero,
+                    storageIds.ToHashSet()
+                )
+            );
+        }
+
+        return this;
     }
 
     /// <summary>

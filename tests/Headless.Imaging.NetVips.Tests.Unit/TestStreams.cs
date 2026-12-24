@@ -8,6 +8,38 @@ internal sealed class NonSeekableStream(byte[] bytes) : MemoryStream(bytes)
     public override bool CanSeek => false;
 }
 
+/// <summary>
+/// Cancels once a read passes the first eighth of the bytes, and records how far reading got. It is a memory stream, so
+/// libvips reads it directly instead of from a copy made before decoding.
+/// </summary>
+internal sealed class CancelOnReadStream(byte[] bytes, CancellationTokenSource cancellation) : MemoryStream(bytes)
+{
+    public long FurthestRead { get; private set; }
+
+    /// <summary>
+    /// Whether cancelling returned normally. NetVips turns an exception thrown inside a read into a read error, so a
+    /// cancellation callback that throws would otherwise look like an encode that stopped.
+    /// </summary>
+    public bool Cancelled { get; private set; }
+
+    public override int Read(byte[] buffer, int offset, int count) => _Track(base.Read(buffer, offset, count));
+
+    public override int Read(Span<byte> buffer) => _Track(base.Read(buffer));
+
+    private int _Track(int read)
+    {
+        FurthestRead = Math.Max(FurthestRead, Position);
+
+        if (!cancellation.IsCancellationRequested && FurthestRead >= Length / 8)
+        {
+            cancellation.Cancel();
+            Cancelled = true;
+        }
+
+        return read;
+    }
+}
+
 /// <summary>Counts the bytes read through it, to prove how much of an input the contributors touch.</summary>
 internal sealed class CountingStream(Stream inner) : Stream
 {
@@ -113,4 +145,45 @@ internal sealed class AsyncOnlyStream(byte[] bytes) : Stream
 
         base.Dispose(disposing);
     }
+}
+
+/// <summary>A request-body-like stream that never ends, counting the bytes handed out.</summary>
+internal sealed class EndlessStream : Stream
+{
+    public long BytesRead { get; private set; }
+
+    public override bool CanRead => true;
+
+    public override bool CanSeek => false;
+
+    public override bool CanWrite => false;
+
+    public override long Length => throw new NotSupportedException();
+
+    public override long Position
+    {
+        get => throw new NotSupportedException();
+        set => throw new NotSupportedException();
+    }
+
+    public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+    public override int Read(Span<byte> buffer)
+    {
+        buffer.Fill(0xFF);
+        BytesRead += buffer.Length;
+
+        return buffer.Length;
+    }
+
+    public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+        ValueTask.FromResult(Read(buffer.Span));
+
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+    public override void Flush() { }
+
+    public override void SetLength(long value) => throw new NotSupportedException();
+
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 }

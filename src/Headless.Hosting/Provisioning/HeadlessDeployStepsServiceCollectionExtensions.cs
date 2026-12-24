@@ -25,10 +25,11 @@ public static class HeadlessDeployStepsServiceCollectionExtensions
     /// <exception cref="ArgumentNullException"><paramref name="services" /> is null.</exception>
     /// <remarks>
     /// A failed step fails the host start and names every failed resource or the failed seeder. A purge or delete a
-    /// provisioner does not support is skipped. Guard the call on the environment to keep it out of production, for
-    /// example <c>if (builder.Environment.IsDevelopment())</c>, where the deployment runs <c>resources provision</c> and
-    /// <c>seed</c> instead. <see cref="ResourceStartupAction.ProvisionAndPurge" /> fails the host start in an
-    /// environment outside <see cref="ResourceProvisioningOptions.DestructiveEnvironments" />.
+    /// provisioner does not support is skipped. A <c>Production</c> host fails to start with it unless the application
+    /// acknowledges <see cref="ProductionGuardRules.DeployStepsOnStartup" />, because the deployment runs
+    /// <c>resources provision</c> and <c>seed</c> instead; guard the call on the environment, for example
+    /// <c>if (builder.Environment.IsDevelopment())</c>. <see cref="ResourceStartupAction.ProvisionAndPurge" /> fails the
+    /// host start in an environment outside <see cref="ResourceProvisioningOptions.DestructiveEnvironments" />.
     /// </remarks>
     public static IServiceCollection AddDeployStepsOnStartup(
         this IServiceCollection services,
@@ -38,6 +39,10 @@ public static class HeadlessDeployStepsServiceCollectionExtensions
         Argument.IsNotNull(services);
 
         services.AddOptions<DeployStepsOnStartupOptions>();
+        services.AddProductionGuardRule(
+            ProductionGuardRules.DeployStepsOnStartup,
+            "AddDeployStepsOnStartup() creates resources and runs seeders on every replica's start. Run `resources provision` and `seed` as a deploy step instead, and call it only outside Production."
+        );
 
         if (configure is not null)
         {
@@ -95,6 +100,14 @@ public sealed class DeployStepsOnStartupOptions
 {
     /// <summary>What to do to the provisioned resources. Default: <see cref="ResourceStartupAction.Provision" />.</summary>
     public ResourceStartupAction Resources { get; set; } = ResourceStartupAction.Provision;
+
+    /// <summary>
+    /// The <see cref="IResourceProvisioner.Kind" /> values the resource step runs, compared case-insensitively, as
+    /// <c>resources provision --kind</c> selects them. Empty, the default, runs every resource. A list that matches no
+    /// registered resource fails the host start, because it is a mistyped kind. Use it for a host that may create only
+    /// some of its resources, such as a test host whose broker topology no deployment provisions.
+    /// </summary>
+    public List<string> ResourceKinds { get; set; } = [];
 
     /// <summary>
     /// Whether to run every seeder after the resources are provisioned, as the <c>seed</c> verb does. Default:

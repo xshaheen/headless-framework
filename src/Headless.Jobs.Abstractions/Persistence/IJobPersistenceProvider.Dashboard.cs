@@ -269,6 +269,48 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
         throw new NotSupportedException($"{GetType().Name} does not support Jobs dashboard reads.");
     }
 
+    /// <summary>Returns the runs of <paramref name="kind"/> matching <paramref name="ids"/>, keyed by identifier.</summary>
+    /// <param name="kind">The table to read.</param>
+    /// <param name="ids">The identifiers to look up.</param>
+    /// <param name="cancellationToken">Token that aborts the query.</param>
+    /// <returns>The matching runs keyed by identifier; missing identifiers are omitted.</returns>
+    /// <remarks>Default method built on <see cref="GetJobRunAsync"/>; relational providers batch the lookup.</remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="ids"/> is <see langword="null"/>.</exception>
+    /// <exception cref="NotSupportedException">The provider does not support dashboard reads.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
+    async Task<IReadOnlyDictionary<Guid, JobRunSummary>> GetJobRunsAsync(
+        JobRunKind kind,
+        IReadOnlyCollection<Guid> ids,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(ids);
+
+        if (ids.Count == 0)
+        {
+            return new Dictionary<Guid, JobRunSummary>();
+        }
+
+        var result = new Dictionary<Guid, JobRunSummary>(ids.Count);
+
+        foreach (var id in ids)
+        {
+            if (result.ContainsKey(id))
+            {
+                continue;
+            }
+
+            var run = await GetJobRunAsync(id, cancellationToken).ConfigureAwait(false);
+
+            if (run is not null && run.Kind == kind)
+            {
+                result[id] = run;
+            }
+        }
+
+        return result;
+    }
+
     /// <summary>Returns the cron occurrence with the given identifier.</summary>
     /// <param name="id">The occurrence's identifier.</param>
     /// <param name="cancellationToken">Token that aborts the query.</param>
@@ -1021,6 +1063,42 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
             StringComparer.Ordinal
         );
     }
+
+    /// <summary>
+    /// Lists persisted workflow instances for dashboard views, optionally filtered by <paramref name="status"/>, ordered
+    /// by <c>(CreatedAt DESC, Id DESC)</c> strictly after <paramref name="afterCreatedAt"/> / <paramref name="afterId"/>.
+    /// Never returns payload bytes.
+    /// </summary>
+    Task<IReadOnlyList<JobWorkflowListItem>> GetWorkflowsAsync(
+        JobWorkflowStatus? status,
+        int limit,
+        DateTimeOffset? afterCreatedAt = null,
+        Guid? afterId = null,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Counts persisted workflow instances currently in <paramref name="status"/>, capped at <paramref name="cap"/>.
+    /// </summary>
+    Task<JobRunCount> CountWorkflowsByStatusAsync(
+        JobWorkflowStatus status,
+        int cap = JobRunCount.DefaultCap,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Lists compensation descriptors (and their materialized undo jobs, if any) for <paramref name="workflowId"/>,
+    /// ordered by <c>(StepId ASC, Ordinal ASC)</c> strictly after (<paramref name="afterStepId"/>,
+    /// <paramref name="afterOrdinal"/>). Never returns payload bytes.
+    /// </summary>
+    Task<IReadOnlyList<JobWorkflowCompensationItem>> GetWorkflowCompensationsAsync(
+        Guid workflowId,
+        bool failedOnly,
+        int limit,
+        Guid? afterStepId = null,
+        int? afterOrdinal = null,
+        CancellationToken cancellationToken = default
+    );
 
     #endregion
 }

@@ -55,7 +55,20 @@ internal static class RelationalAuditLogStorage
             )
         );
 
-        services.TryAddSingleton<RelationalAuditLogWriter>();
+        services.TryAddSingleton(sp => new RelationalAuditLogWriter(
+            sp.GetRequiredService<RelationalAuditLogTable>(),
+            sp.GetRequiredService<AuditLogMetrics>(),
+            provider.Provider switch
+            {
+                StorageProvider.PostgreSql => AuditLogMetrics.StoragePostgreSql,
+                StorageProvider.SqlServer => AuditLogMetrics.StorageSqlServer,
+                _ => throw new ArgumentOutOfRangeException(
+                    nameof(provider),
+                    provider.Provider,
+                    "Unknown storage provider."
+                ),
+            }
+        ));
         services.TryAddSingleton<RelationalAuditLogEnlistment>();
         services.AddStartupValidator<RelationalAuditLogEnlistmentStartupValidator>();
         services.TryAddScoped<IAuditLogStore, RelationalAuditLogStore>();

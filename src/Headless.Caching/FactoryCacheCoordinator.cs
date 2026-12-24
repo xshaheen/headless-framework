@@ -257,10 +257,7 @@ public sealed partial class FactoryCacheCoordinator(
 
         // Every read after the first repeats it for the same logical operation, so a multi-tier store records no
         // per-tier hit or miss for it and its per-tier counters count one read per get-or-add.
-        var recheckOptions = readOptions with
-        {
-            IsRecheck = true,
-        };
+        var recheckOptions = readOptions with { IsRecheck = true };
         var releasesBeforeRead = _ReadKeyLockReleases(key);
 
         // Force-refresh (SkipCacheRead): bypass every store read and go straight to the factory. NotFound makes

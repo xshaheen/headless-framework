@@ -37,32 +37,25 @@ public sealed class JobsWakeClockDomainTests : TestBase
     private static readonly DateTime _StoreNow = new(2026, 8, 15, 12, 0, 0, DateTimeKind.Utc);
     private static readonly DateTime _NodeNow = new(2026, 8, 15, 11, 0, 0, DateTimeKind.Utc);
 
-    [Fact]
-    public async Task time_job_wake_is_measured_against_the_store_clock_not_a_lagging_node()
+    [Theory]
+    [InlineData(30, 30)] // store due in 30s -> sleeps 30s, not 1h30s
+    [InlineData(-1, 0)] // overdue on store -> wakes immediately even though node puts it 59m in the future
+    public async Task time_job_wake_is_measured_against_the_store_clock_not_a_lagging_node(
+        int dueOffsetSeconds,
+        int expectedRemainingSeconds
+    )
     {
-        // The cron projection already carried StoreUtcNow; the time-job peek did not, so its remaining duration
-        // was `executionTime - nodeNow`. A node an hour behind therefore slept an hour and thirty seconds for a job
-        // the store considered due in thirty.
         var (manager, provider) = _CreateManager();
-        await provider.AddTimeJobsAsync([_TimeJob(_StoreNow.AddSeconds(30))], AbortToken);
+        await provider.AddTimeJobsAsync([_TimeJob(_StoreNow.AddSeconds(dueOffsetSeconds))], AbortToken);
 
         var (wake, _) = await manager.GetNextJobs(AbortToken);
 
         wake.StoreUtcNow.Should().Be(_StoreNow);
-        wake.WakeAtStoreUtc.Should().Be(_StoreNow.AddSeconds(30));
-        wake.Remaining.Should().Be(TimeSpan.FromSeconds(30));
-    }
-
-    [Fact]
-    public async Task an_overdue_time_job_wakes_immediately_on_a_lagging_node()
-    {
-        // The lagging node's own clock puts this job 59 minutes in the FUTURE; the store has it 60 seconds overdue.
-        var (manager, provider) = _CreateManager();
-        await provider.AddTimeJobsAsync([_TimeJob(_StoreNow.AddSeconds(-1))], AbortToken);
-
-        var (wake, _) = await manager.GetNextJobs(AbortToken);
-
-        wake.Remaining.Should().Be(TimeSpan.Zero);
+        wake.Remaining.Should().Be(TimeSpan.FromSeconds(expectedRemainingSeconds));
+        if (dueOffsetSeconds > 0)
+        {
+            wake.WakeAtStoreUtc.Should().Be(_StoreNow.AddSeconds(dueOffsetSeconds));
+        }
     }
 
     [Fact]
@@ -78,8 +71,8 @@ public sealed class JobsWakeClockDomainTests : TestBase
 
         functions.Should().BeEmpty();
         wake.WakeAtStoreUtc.Should().Be(future.ExecutionTime);
-        var stored = await provider.GetTimeJobByIdAsync(future.Id, AbortToken);
-        stored!.Status.Should().Be(JobStatus.Idle);
+        var stored = (await provider.GetTimeJobByIdAsync(future.Id, AbortToken))!;
+        stored.Status.Should().Be(JobStatus.Idle);
         stored.Lease.State.Should().NotBe(RowLeaseState.Active);
     }
 
@@ -113,16 +106,15 @@ public sealed class JobsWakeClockDomainTests : TestBase
         var acquired = await provider.AcquireImmediateTimeJobsAsync([due.Id, future.Id], AbortToken);
 
         acquired.Select(x => x.Id).Should().Equal(due.Id);
-        var stored = await provider.GetTimeJobByIdAsync(future.Id, AbortToken);
-        stored!.Status.Should().Be(JobStatus.Idle);
+        var stored = (await provider.GetTimeJobByIdAsync(future.Id, AbortToken))!;
+        stored.Status.Should().Be(JobStatus.Idle);
         stored.Lease.State.Should().NotBe(RowLeaseState.Active);
     }
 
     [Fact]
     public async Task nothing_pending_still_reports_the_store_anchor()
     {
-        // The anchor is what keeps the scheduler's node/store offset fresh, so an empty poll must still carry it —
-        // otherwise a quiet period silently decays the offset back to "the clocks agree".
+        // The anchor keeps the scheduler's node/store offset fresh, so an empty poll must still carry it.
         var (manager, _) = _CreateManager();
 
         var (wake, functions) = await manager.GetNextJobs(AbortToken);
@@ -136,8 +128,6 @@ public sealed class JobsWakeClockDomainTests : TestBase
     [Fact]
     public async Task peek_skips_a_row_this_node_holds_and_returns_a_row_whose_foreign_lease_lapsed()
     {
-        // A row this node holds was dispatched by an earlier wake; peeking it again would admit it to the pool a second
-        // time. A lapsed foreign lease frees the row for anyone, so the peek keeps returning it.
         var (_, provider) = _CreateManager();
         var held = _TimeJob(_StoreNow.AddSeconds(2));
         held.Status = JobStatus.Queued;
@@ -146,16 +136,12 @@ public sealed class JobsWakeClockDomainTests : TestBase
         lapsed.Lease = TestLeases.Held("node-b", _StoreNow.AddMinutes(-1));
         await provider.AddTimeJobsAsync([held, lapsed], AbortToken);
 
-        var peek = await provider.GetEarliestTimeJobsAsync(AbortToken);
-
-        peek.Jobs.Select(x => x.Id).Should().Equal(lapsed.Id);
+        (await provider.GetEarliestTimeJobsAsync(AbortToken)).Jobs.Select(x => x.Id).Should().Equal(lapsed.Id);
     }
 
     [Fact]
     public async Task cron_occurrence_peek_skips_an_occurrence_this_node_holds_and_returns_one_whose_foreign_lease_lapsed()
     {
-        // An occurrence this node holds is Queued under its own lease while it waits for a worker or a concurrency
-        // slot. Peeking it again made every scheduler poll re-claim it and queue one more admission for it.
         var (_, provider) = _CreateManager();
         var heldDefinition = _CronDefinition();
         var lapsedDefinition = _CronDefinition();
@@ -177,9 +163,6 @@ public sealed class JobsWakeClockDomainTests : TestBase
     [Fact]
     public async Task the_planned_wake_is_recorded_in_the_store_domain()
     {
-        // JobsSchedulerBackgroundService used to record `nodeNow + remaining`. With a store-derived remaining that
-        // produced a deadline shifted by the node's skew — the value RestartIfNeeded then compared store instants
-        // against.
         await using var rig = SchedulerRig.Sleeping(_StoreNow, _StoreNow.AddMinutes(30));
 
         var planned = await rig.WaitForPlannedWakeAsync();
@@ -188,45 +171,241 @@ public sealed class JobsWakeClockDomainTests : TestBase
         planned.Should().NotBe(_NodeNow.AddMinutes(30), "a node-domain deadline is the defect this closes");
     }
 
-    [Fact]
-    public async Task a_due_time_earlier_than_the_planned_wake_interrupts_a_skewed_sleep()
+    [Theory]
+    [InlineData(5 * 60, true)] // 12:05 is 25m earlier than 12:30 planned wake -> interrupts
+    [InlineData(1, true)] // 12:00:01 is already/near-due in store domain -> interrupts despite lagging node
+    [InlineData(45 * 60, false)] // 12:45 is after 12:30 planned wake -> does not interrupt
+    public async Task restart_if_needed_compares_due_time_against_the_store_domain_planned_wake(
+        int dueOffsetSeconds,
+        bool expectedRepoll
+    )
     {
-        // Store 12:00, node 11:00, sleeping towards 12:30. A job enqueued for 12:05 is 25 minutes earlier than
-        // the planned wake and must interrupt it. Under the old node-domain recording the planned wake was 11:30, so
-        // 12:05 looked 35 minutes LATER and the sleep ran on.
         await using var rig = SchedulerRig.Sleeping(_StoreNow, _StoreNow.AddMinutes(30));
         await rig.WaitForPlannedWakeAsync();
 
-        rig.Service.RestartIfNeeded(_StoreNow.AddMinutes(5));
+        rig.Service.RestartIfNeeded(_StoreNow.AddSeconds(dueOffsetSeconds));
 
-        (await rig.WaitForRepollAsync()).Should().BeTrue();
+        (await rig.WaitForRepollAsync()).Should().Be(expectedRepoll);
     }
 
     [Fact]
-    public async Task an_already_due_store_instant_interrupts_a_skewed_sleep()
+    public async Task a_restart_polls_again_at_once_when_the_store_reports_the_cancelled_poll_as_its_own_error()
     {
-        // The other arm of the same comparison: "already overdue" is decided against the store's now, not the node's.
-        // A store instant of 12:00:01 is in the lagging node's future by ~an hour, so a node-clock comparison would
-        // reject it as not-yet-due AND as later than the planned wake.
-        await using var rig = SchedulerRig.Sleeping(_StoreNow, _StoreNow.AddMinutes(30));
-        await rig.WaitForPlannedWakeAsync();
+        // given: a first poll in flight that answers its cancellation the way SQL Server does, with a store error
+        await using var rig = SchedulerRig.Polling(
+            async (poll, cancellationToken) =>
+            {
+                if (poll == 1)
+                {
+                    try
+                    {
+                        await Task.Delay(Timeout.Infinite, cancellationToken);
+                    }
+                    catch (OperationCanceledException exception)
+                    {
+                        throw new InvalidOperationException("Operation cancelled by user.", exception);
+                    }
+                }
 
-        rig.Service.RestartIfNeeded(_StoreNow.AddSeconds(1));
+                return new JobsWakeSchedule(_StoreNow, _StoreNow.AddMinutes(30));
+            }
+        );
+        await rig.WaitForFirstPollAsync();
 
+        // when
+        rig.Service.RestartIfNeeded(_NodeNow);
+
+        // then: the debounce and the release delay together stay inside the peek window
+        (await rig.WaitForRepollAsync(TimeSpan.FromMilliseconds(500))).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(1)] // due now, but later than this node's estimate of store now
+    [InlineData(200)]
+    public async Task a_job_that_arrives_while_a_poll_runs_shortens_the_sleep_that_follows_it(int dueInMilliseconds)
+    {
+        // given: the first poll plans an immediate wake, and the second, which misses the job, is still running
+        var finishPoll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelled = false;
+        await using var rig = SchedulerRig.Polling(
+            async (poll, cancellationToken) =>
+            {
+                if (poll == 2)
+                {
+                    await finishPoll.Task;
+                    cancelled = cancellationToken.IsCancellationRequested;
+                }
+
+                return new JobsWakeSchedule(_StoreNow, poll == 1 ? _StoreNow : _StoreNow.AddMinutes(30));
+            }
+        );
         (await rig.WaitForRepollAsync()).Should().BeTrue();
+
+        // when
+        rig.Service.RestartIfNeeded(_StoreNow.AddMilliseconds(1 + dueInMilliseconds));
+        finishPoll.SetResult();
+
+        // then
+        (await rig.WaitForRepollAsync(pollNumber: 3)).Should().BeTrue();
+        cancelled.Should().BeFalse();
     }
 
     [Fact]
-    public async Task a_due_time_after_the_planned_wake_does_not_interrupt()
+    public async Task a_far_future_job_does_not_cancel_a_running_poll()
     {
-        // The restart must stay conditional: waking for work that is not sooner than the planned wake would make
-        // every enqueue a full re-selection round trip.
+        // given: a first poll in flight, before any wake was planned
+        var finishPoll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var rig = SchedulerRig.Polling(
+            async (_, cancellationToken) =>
+            {
+                await finishPoll.Task.WaitAsync(cancellationToken);
+
+                return new JobsWakeSchedule(_StoreNow, _StoreNow.AddMinutes(30));
+            }
+        );
+        await rig.WaitForFirstPollAsync();
+
+        // when: an enqueue asks for a wake an hour out, and more time passes than the restart throttle ever waits
+        rig.Service.RestartIfNeeded(_StoreNow.AddHours(1));
+        rig.AdvanceClock(TimeSpan.FromMilliseconds(300));
+        finishPoll.SetResult();
+
+        // then: that same poll completes and plans the wake
+        (await rig.WaitForPlannedWakeAsync()).Should().NotBeNull();
+        rig.PollCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task store_errors_that_keep_coinciding_with_restarts_are_reported()
+    {
+        // given: a store that is down, and a wake that arrives during every poll
+        SchedulerRig? started = null;
+        await using var rig = SchedulerRig.Polling(
+            async (poll, cancellationToken) =>
+            {
+                if (poll > 1)
+                {
+                    started!.Service.Restart();
+                }
+
+                // Only the test thread moves the clock, so the restart lands when it advances to the throttle's timer.
+                await Task.Delay(Timeout.Infinite, cancellationToken)
+                    .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+
+                throw new InvalidOperationException("the store is down");
+            }
+        );
+        started = rig;
+        await rig.WaitForFirstPollAsync();
+
+        // when: the fifth poll starts only after the fourth one failed
+        rig.Service.Restart();
+        (await rig.WaitForRepollAsync(TimeSpan.FromSeconds(5), pollNumber: 5)).Should().BeTrue();
+
+        // then
+        (await rig.WaitForHostErrorAsync()).Should().Contain("the store is down");
+    }
+
+    [Fact]
+    public async Task a_wake_without_a_due_time_counts_as_late_after_a_slow_poll_moved_the_clock_estimate_ahead()
+    {
+        // given: the first poll plans a long sleep and reads a store clock that is two seconds ahead of its start
+        await using var rig = SchedulerRig.Polling(
+            (poll, _) =>
+                poll switch
+                {
+                    1 => Task.FromResult(new JobsWakeSchedule(_NodeNow.AddSeconds(2), _NodeNow.AddMinutes(30))),
+                    2 => Task.FromException<JobsWakeSchedule>(new InvalidOperationException("deadlock victim")),
+                    _ => Task.FromResult(new JobsWakeSchedule(_NodeNow, _NodeNow.AddMinutes(30))),
+                }
+        );
+        await rig.WaitForPlannedWakeAsync();
+        var pass = rig.FallbackWake.WaitAsync(TimeSpan.FromHours(1), new FakeTimeProvider(), AbortToken);
+
+        // when: the poll that wake starts fails, and the next one comes a second later
+        rig.Service.Restart();
+        (await rig.WaitForRepollAsync(TimeSpan.FromSeconds(3), pollNumber: 3)).Should().BeTrue();
+
+        // then
+        await pass.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+    }
+
+    [Fact]
+    public async Task claims_a_restart_releases_past_the_peek_window_start_a_fallback_pass()
+    {
+        // given: the first poll was slow, so the job it claimed was already due for longer than the peek reaches back
+        var claimed = new JobExecutionState
+        {
+            JobId = Guid.NewGuid(),
+            FunctionName = "slow-claim",
+            ExecutionTime = _StoreNow.AddSeconds(-2),
+        };
+        await using var rig = SchedulerRig.Polling(
+            (poll, _) => Task.FromResult(new JobsWakeSchedule(_StoreNow, _StoreNow.AddMinutes(poll))),
+            poll => poll == 1 ? [claimed] : []
+        );
+        await rig.WaitForPlannedWakeAsync();
+        var pass = rig.FallbackWake.WaitAsync(TimeSpan.FromHours(1), new FakeTimeProvider(), AbortToken);
+
+        // when: a restart interrupts the loop before it dispatches the claim, which releases it as overdue as it was
+        rig.Service.RestartIfNeeded(_StoreNow);
+        (await rig.WaitForRepollAsync()).Should().BeTrue();
+
+        // then
+        await pass.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+    }
+
+    [Fact]
+    public async Task a_wake_that_arrives_after_its_job_left_the_peek_window_starts_a_fallback_pass()
+    {
+        // given: a loop asleep until 12:30
         await using var rig = SchedulerRig.Sleeping(_StoreNow, _StoreNow.AddMinutes(30));
         await rig.WaitForPlannedWakeAsync();
+        var pass = rig.FallbackWake.WaitAsync(TimeSpan.FromHours(1), new FakeTimeProvider(), AbortToken);
 
-        rig.Service.RestartIfNeeded(_StoreNow.AddMinutes(45));
+        // when: the commit that released the job was slow, so its wake arrives two seconds after its due time
+        rig.Service.RestartIfNeeded(_StoreNow.AddSeconds(-2));
+        (await rig.WaitForRepollAsync()).Should().BeTrue();
 
-        (await rig.WaitForRepollAsync()).Should().BeFalse();
+        // then
+        await pass.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+    }
+
+    [Fact]
+    public async Task a_wake_for_a_job_the_peek_still_reaches_starts_no_fallback_pass()
+    {
+        // given
+        await using var rig = SchedulerRig.Sleeping(_StoreNow, _StoreNow.AddMinutes(30));
+        await rig.WaitForPlannedWakeAsync();
+        var pass = rig.FallbackWake.WaitAsync(TimeSpan.FromHours(1), new FakeTimeProvider(), AbortToken);
+
+        // when
+        rig.Service.RestartIfNeeded(_StoreNow);
+        (await rig.WaitForRepollAsync()).Should().BeTrue();
+        await rig.WaitForNextPlannedWakeAsync();
+
+        // then
+        pass.IsCompleted.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task a_poll_that_follows_a_failed_one_starts_a_fallback_pass()
+    {
+        // given: the delay after a failure is as long as the peek reaches back, so the rows that wake was for are
+        // left to the fallback sweep
+        await using var rig = SchedulerRig.Polling(
+            (poll, _) =>
+                poll == 1
+                    ? Task.FromException<JobsWakeSchedule>(new InvalidOperationException("deadlock victim"))
+                    : Task.FromResult(new JobsWakeSchedule(_StoreNow, _StoreNow.AddMinutes(30)))
+        );
+        var pass = rig.FallbackWake.WaitAsync(TimeSpan.FromHours(1), new FakeTimeProvider(), AbortToken);
+
+        // when
+        (await rig.WaitForRepollAsync()).Should().BeTrue();
+
+        // then
+        await pass.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
     }
 
     private static (
@@ -297,131 +476,173 @@ public sealed class JobsWakeClockDomainTests : TestBase
     /// </summary>
     private sealed class SchedulerRig : IAsyncDisposable
     {
-        // Real-time ceilings only. Nothing is sequenced on them; they exist so a loop that stops making progress fails
-        // the test instead of hanging the suite.
         private static readonly TimeSpan _SignalBound = TimeSpan.FromSeconds(10);
         private static readonly TimeSpan _ArmBound = TimeSpan.FromSeconds(2);
-
-        // Virtual window the re-poll pump may cross: wide enough for the restart debounce and the post-restart settle
-        // delay, far short of the half-hour sleep the loop is parked on, so a re-poll inside it can only have been
-        // caused by the restart.
         private static readonly TimeSpan _RepollVirtualBudget = TimeSpan.FromSeconds(1);
 
         private readonly FakeTimeProvider _nodeClock;
         private readonly ObservedNodeClock _serviceClock;
         private readonly JobsTaskScheduler _taskScheduler;
+        private readonly ServiceProvider _serviceProvider;
         private readonly CancellationTokenSource _stop = new();
 
         private readonly TaskCompletionSource<DateTime?> _firstPlannedWake = new(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
 
-        private readonly TaskCompletionSource _secondPoll = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<string?> _hostError = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        private readonly TaskCompletionSource _nextPlannedWake = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        private readonly TaskCompletionSource[] _polls =
+        [
+            new(TaskCreationOptions.RunContinuationsAsynchronously),
+            new(TaskCreationOptions.RunContinuationsAsynchronously),
+            new(TaskCreationOptions.RunContinuationsAsynchronously),
+            new(TaskCreationOptions.RunContinuationsAsynchronously),
+            new(TaskCreationOptions.RunContinuationsAsynchronously),
+        ];
+
         private int _pollCount;
-        private Task? _loop;
+        private readonly Task _loop;
 
-        public required JobsSchedulerBackgroundService Service { get; init; }
+        public JobsSchedulerBackgroundService Service { get; }
 
-        public static SchedulerRig Sleeping(DateTime storeNow, DateTime wakeAtStoreUtc)
-        {
-            var nodeClock = new FakeTimeProvider(new DateTimeOffset(_NodeNow, TimeSpan.Zero));
-            var serviceClock = new ObservedNodeClock(nodeClock);
-#pragma warning disable CA2000 // Ownership moves to the SchedulerRig this method returns.
-            var taskScheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: nodeClock);
-#pragma warning restore CA2000
-            var manager = Substitute.For<IInternalJobManager>();
-            var executionContext = new JobsExecutionContext();
+        public JobsFallbackWake FallbackWake { get; } = new();
 
-            var rig = new SchedulerRig(nodeClock, serviceClock, taskScheduler)
-            {
-                Service = _BuildService(nodeClock, serviceClock, taskScheduler, manager, executionContext),
-            };
+        public static SchedulerRig Sleeping(DateTime storeNow, DateTime wakeAtStoreUtc) =>
+            new((_, _) => Task.FromResult(new JobsWakeSchedule(storeNow, wakeAtStoreUtc)));
 
-            executionContext.NotifyCoreAction = (value, type) =>
-            {
-                if (type == CoreNotifyActionType.NotifyNextOccurence)
-                {
-                    rig._firstPlannedWake.TrySetResult((DateTime?)value);
-                }
-            };
-
-            manager
-                .GetNextJobs(Arg.Any<CancellationToken>())
-                .Returns(_ =>
-                {
-                    if (Interlocked.Increment(ref rig._pollCount) > 1)
-                    {
-                        rig._secondPoll.TrySetResult();
-                    }
-
-                    return Task.FromResult(
-                        (new JobsWakeSchedule(storeNow, wakeAtStoreUtc), Array.Empty<JobExecutionState>())
-                    );
-                });
-            manager
-                .ReleaseAcquiredResources(Arg.Any<JobExecutionState[]>(), Arg.Any<CancellationToken>())
-                .Returns(Task.CompletedTask);
-
-            rig._loop = rig.Service.StartAsync(rig._stop.Token);
-
-            return rig;
-        }
+        /// <summary>Runs the loop against <paramref name="poll"/>, which receives the poll's number from 1.</summary>
+        public static SchedulerRig Polling(
+            Func<int, CancellationToken, Task<JobsWakeSchedule>> poll,
+            Func<int, JobExecutionState[]>? claims = null
+        ) => new(poll, claims);
 
         private SchedulerRig(
-            FakeTimeProvider nodeClock,
-            ObservedNodeClock serviceClock,
-            JobsTaskScheduler taskScheduler
+            Func<int, CancellationToken, Task<JobsWakeSchedule>> poll,
+            Func<int, JobExecutionState[]>? claims = null
         )
         {
-            _nodeClock = nodeClock;
-            _serviceClock = serviceClock;
-            _taskScheduler = taskScheduler;
+            _nodeClock = new FakeTimeProvider(new DateTimeOffset(_NodeNow, TimeSpan.Zero));
+            _serviceClock = new ObservedNodeClock(_nodeClock);
+            _taskScheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: _nodeClock);
+            var manager = Substitute.For<IInternalJobManager>();
+            var executionContext = new JobsExecutionContext
+            {
+                NotifyCoreAction = (value, type) =>
+                {
+                    if (type == CoreNotifyActionType.NotifyHostExceptionMessage)
+                    {
+                        _hostError.TrySetResult((string?)value);
+                    }
+
+                    if (type == CoreNotifyActionType.NotifyNextOccurence)
+                    {
+                        if (!_firstPlannedWake.TrySetResult((DateTime?)value))
+                        {
+                            _nextPlannedWake.TrySetResult();
+                        }
+                    }
+                },
+            };
+
+            manager
+                .GetNextJobs(AbortToken)
+                .ReturnsForAnyArgs(call => _PollAsync(poll, claims, call.Arg<CancellationToken>()));
+            manager.ReleaseAcquiredResources(default!, AbortToken).ReturnsForAnyArgs(Task.CompletedTask);
+
+            _serviceProvider = new ServiceCollection().AddSingleton(manager).BuildServiceProvider();
+            var registry = JobFunctionRegistryBuilder.Build([], [], []);
+            var handler = new JobsExecutionTaskHandler(
+                _serviceProvider,
+                _nodeClock,
+                Substitute.For<IJobsInstrumentation>(),
+                manager,
+                registry,
+                new JobsExecutionCancellationRegistry(),
+                new SchedulerOptionsBuilder(),
+                NullLogger<JobsExecutionTaskHandler>.Instance,
+                new JobsFunctionTagBound(registry)
+            );
+            var ownerIdentity = Substitute.For<IJobsOwnerIdentity>();
+            ownerIdentity.MembershipLostToken.Returns(CancellationToken.None);
+
+            // Only the service sees _serviceClock so taskScheduler's idle backoff timers don't skew observation.
+            Service = new JobsSchedulerBackgroundService(
+                executionContext,
+                registry,
+                handler,
+                _taskScheduler,
+                manager,
+                new JobFunctionConcurrencyGate(),
+                _serviceClock,
+                ownerIdentity,
+                new SchedulerOptionsBuilder(),
+                TestActivationBarrier.Opened(),
+                NullLogger<JobsSchedulerBackgroundService>.Instance,
+                fallbackWake: FallbackWake
+            );
+            _loop = Service.StartAsync(_stop.Token);
         }
 
         public async Task<DateTime?> WaitForPlannedWakeAsync()
         {
             var planned = await _firstPlannedWake.Task.WaitAsync(_SignalBound, AbortToken);
-
-            // The loop records the planned wake and only THEN parks on it. Returning on the notification alone hands
-            // the caller a loop that may not have armed anything yet, and a restart delivered into that gap would
-            // interrupt no sleep at all — the assertions would still pass while proving nothing.
+            // Wait until the loop actually arms its sleep timer before letting callers call RestartIfNeeded.
             await _serviceClock.WaitForAnyArmAsync(_ArmBound, AbortToken);
-
             return planned;
         }
 
-        /// <summary>
-        /// Reports whether the loop actually re-polled, driving virtual time only to timers the scheduler has already
-        /// armed.
-        /// </summary>
-        /// <remarks>
-        /// This used to advance the node clock a fixed number of fixed-size steps and then stop. Virtual time moves
-        /// only when this rig moves it, and the loop arms its post-restart settle delay on a continuation, so the burst
-        /// regularly finished BEFORE that timer existed — leaving the loop parked on a clock that never ticked again.
-        /// The test therefore failed when run alone and only "passed" when unrelated suite load slowed the burst enough
-        /// for the continuation to land inside it. Waiting for each arm before advancing past it removes the race.
-        /// </remarks>
-        public async Task<bool> WaitForRepollAsync()
+        private async Task<(JobsWakeSchedule, JobExecutionState[])> _PollAsync(
+            Func<int, CancellationToken, Task<JobsWakeSchedule>> poll,
+            Func<int, JobExecutionState[]>? claims,
+            CancellationToken cancellationToken
+        )
         {
-            var budgetEnd = _serviceClock.GetUtcNow() + _RepollVirtualBudget;
-
-            while (!_secondPoll.Task.IsCompleted)
+            var number = Interlocked.Increment(ref _pollCount);
+            if (number <= _polls.Length)
             {
-                // Captured before the inspection below, so an arm that lands between the two is never missed.
+                _polls[number - 1].TrySetResult();
+            }
+
+            return (await poll(number, cancellationToken), claims?.Invoke(number) ?? []);
+        }
+
+        /// <summary>Waits until a later poll returned and the loop planned its next sleep.</summary>
+        public Task WaitForNextPlannedWakeAsync() => _nextPlannedWake.Task.WaitAsync(_SignalBound, AbortToken);
+
+        public int PollCount => Volatile.Read(ref _pollCount);
+
+        public void AdvanceClock(TimeSpan by) => _nodeClock.Advance(by);
+
+        public Task<string?> WaitForHostErrorAsync() => _hostError.Task.WaitAsync(_SignalBound, AbortToken);
+
+        public Task WaitForFirstPollAsync() => _polls[0].Task.WaitAsync(_SignalBound, AbortToken);
+
+        public async Task<bool> WaitForRepollAsync(TimeSpan? virtualBudget = null, int pollNumber = 2)
+        {
+            var budgetEnd = _serviceClock.GetUtcNow() + (virtualBudget ?? _RepollVirtualBudget);
+            var polled = _polls[pollNumber - 1].Task;
+
+            while (!polled.IsCompleted)
+            {
+                // Capture NextArmAsync before inspecting NextDueAt so a racing arm is never missed.
                 var armed = _serviceClock.NextArmAsync();
                 var dueAt = _serviceClock.NextDueAt(budgetEnd);
-
                 if (dueAt is not null)
                 {
                     _nodeClock.SetUtcNow(dueAt.Value);
                     continue;
                 }
 
-                // Nothing left to fire inside the budget: the loop is either between two awaits and about to arm its
-                // next timer, or it declined the restart and is still parked on its half-hour sleep.
                 try
                 {
-                    await armed.WaitAsync(_ArmBound, AbortToken);
+                    _ = await Task.WhenAny(armed, polled).WaitAsync(_ArmBound, AbortToken);
                 }
                 catch (TimeoutException)
                 {
@@ -429,7 +650,7 @@ public sealed class JobsWakeClockDomainTests : TestBase
                 }
             }
 
-            return _secondPoll.Task.IsCompleted;
+            return polled.IsCompleted;
         }
 
         public async ValueTask DisposeAsync()
@@ -442,82 +663,29 @@ public sealed class JobsWakeClockDomainTests : TestBase
                     .StopAsync(CancellationToken.None)
                     .WaitAsync(TimeSpan.FromSeconds(10), CancellationToken.None);
             }
-            catch (OperationCanceledException)
+            catch (Exception exception) when (exception is OperationCanceledException or TimeoutException)
             {
                 // Shutdown raced the cancellation; the assertions already ran.
             }
-            catch (TimeoutException)
+
+            try
+            {
+                await _loop.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+            }
+            catch (Exception exception) when (exception is OperationCanceledException or TimeoutException)
             {
                 // Same.
             }
 
-            if (_loop is not null)
-            {
-                try
-                {
-                    await _loop.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
-                }
-                catch (Exception exception) when (exception is OperationCanceledException or TimeoutException)
-                {
-                    // Same.
-                }
-            }
-
             Service.Dispose();
             await _taskScheduler.DisposeAsync();
+            await _serviceProvider.DisposeAsync();
             _stop.Dispose();
         }
 
-        private static JobsSchedulerBackgroundService _BuildService(
-            TimeProvider nodeClock,
-            TimeProvider serviceClock,
-            JobsTaskScheduler taskScheduler,
-            IInternalJobManager manager,
-            JobsExecutionContext executionContext
-        )
-        {
-            var services = new ServiceCollection();
-            services.AddSingleton(manager);
-            var serviceProvider = services.BuildServiceProvider();
-            var registry = JobFunctionRegistryBuilder.Build([], [], []);
-
-            var handler = new JobsExecutionTaskHandler(
-                serviceProvider,
-                nodeClock,
-                Substitute.For<IJobsInstrumentation>(),
-                manager,
-                registry,
-                new JobsExecutionCancellationRegistry(),
-                new SchedulerOptionsBuilder(),
-                NullLogger<JobsExecutionTaskHandler>.Instance,
-                new JobsFunctionTagBound(registry)
-            );
-
-            var ownerIdentity = Substitute.For<IJobsOwnerIdentity>();
-            ownerIdentity.MembershipLostToken.Returns(CancellationToken.None);
-
-            // Only the service sees the observed view of the node clock: the task scheduler's idle backoff arms timers
-            // of its own, and mixing those into the observation would let the pump below advance on a timer the
-            // scheduler loop never armed.
-            return new JobsSchedulerBackgroundService(
-                executionContext,
-                registry,
-                handler,
-                taskScheduler,
-                manager,
-                new JobFunctionConcurrencyGate(),
-                serviceClock,
-                ownerIdentity,
-                new SchedulerOptionsBuilder(),
-                TestActivationBarrier.Opened(),
-                NullLogger<JobsSchedulerBackgroundService>.Instance
-            );
-        }
-
         /// <summary>
-        /// The node clock as the scheduler service sees it: a pass-through over the rig's <see cref="FakeTimeProvider"/>
-        /// that records which timers the loop has armed. Virtual time moves only when the rig moves it, so the rig has
-        /// to know what the loop is actually waiting on before it can move it soundly.
+        /// Pass-through over <see cref="FakeTimeProvider"/> that records armed timers so virtual time advances only
+        /// to timers the scheduler loop has actually scheduled.
         /// </summary>
         private sealed class ObservedNodeClock(FakeTimeProvider inner) : TimeProvider
         {
@@ -537,21 +705,15 @@ public sealed class JobsWakeClockDomainTests : TestBase
             public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
             {
                 var timer = new ObservedTimer(this, inner.CreateTimer(callback, state, dueTime, period));
-
                 lock (_gate)
                 {
                     _live.Add(timer);
                 }
 
                 Arm(timer, dueTime);
-
                 return timer;
             }
 
-            /// <summary>
-            /// The earliest instant a live timer is due at, ignoring one already fired and one due past
-            /// <paramref name="notAfter"/>. Null means there is nothing inside the window left to fire.
-            /// </summary>
             public DateTimeOffset? NextDueAt(DateTimeOffset notAfter)
             {
                 var now = inner.GetUtcNow();
@@ -561,14 +723,12 @@ public sealed class JobsWakeClockDomainTests : TestBase
                 {
                     foreach (var timer in _live)
                     {
-                        var dueAt = timer.DueAt;
-
-                        if (dueAt is null || dueAt <= now || dueAt > notAfter)
-                        {
-                            continue;
-                        }
-
-                        if (earliest is null || dueAt < earliest)
+                        if (
+                            timer.DueAt is { } dueAt
+                            && dueAt > now
+                            && dueAt <= notAfter
+                            && (earliest is null || dueAt < earliest)
+                        )
                         {
                             earliest = dueAt;
                         }
@@ -578,7 +738,6 @@ public sealed class JobsWakeClockDomainTests : TestBase
                 return earliest;
             }
 
-            /// <summary>Completes on the next arm after this call.</summary>
             public Task NextArmAsync()
             {
                 lock (_gate)
@@ -587,14 +746,11 @@ public sealed class JobsWakeClockDomainTests : TestBase
                 }
             }
 
-            /// <summary>Waits until the service has armed at least one timer, returning immediately if it already has.</summary>
-            /// <exception cref="TimeoutException">The service armed nothing within <paramref name="timeout"/>.</exception>
             public async Task WaitForAnyArmAsync(TimeSpan timeout, CancellationToken cancellationToken)
             {
                 while (true)
                 {
                     var armed = NextArmAsync();
-
                     lock (_gate)
                     {
                         if (_armCount != 0)
@@ -610,7 +766,6 @@ public sealed class JobsWakeClockDomainTests : TestBase
             internal void Arm(ObservedTimer timer, TimeSpan dueTime)
             {
                 TaskCompletionSource previous;
-
                 lock (_gate)
                 {
                     timer.DueAt = dueTime == Timeout.InfiniteTimeSpan ? null : inner.GetUtcNow() + dueTime;
@@ -633,14 +788,12 @@ public sealed class JobsWakeClockDomainTests : TestBase
 
         private sealed class ObservedTimer(ObservedNodeClock owner, ITimer inner) : ITimer
         {
-            /// <summary>When this timer next fires, or null when it is not scheduled. Guarded by the owner's lock.</summary>
             public DateTimeOffset? DueAt { get; set; }
 
             public bool Change(TimeSpan dueTime, TimeSpan period)
             {
                 var changed = inner.Change(dueTime, period);
                 owner.Arm(this, dueTime);
-
                 return changed;
             }
 
@@ -653,7 +806,6 @@ public sealed class JobsWakeClockDomainTests : TestBase
             public ValueTask DisposeAsync()
             {
                 owner.Forget(this);
-
                 return inner.DisposeAsync();
             }
         }

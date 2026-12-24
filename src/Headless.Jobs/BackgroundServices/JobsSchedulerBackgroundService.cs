@@ -3,6 +3,7 @@
 using Headless.Checks;
 using Headless.Jobs.Internal;
 using Headless.Jobs.JobsThreadPool;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -22,6 +23,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
     private readonly JobsExecutionTaskHandler _taskHandler;
     private readonly IJobFunctionConcurrencyGate _concurrencyGate;
     private readonly TimeProvider _timeProvider;
+    private readonly TimeProvider _stopClock;
     private readonly IJobsOwnerIdentity _ownerIdentity;
     private readonly SchedulerOptionsBuilder _schedulerOptions;
     private readonly JobsActivationBarrier _activationBarrier;
@@ -36,7 +38,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
     // scheduler is waited on again.
     private TaskCompletionSource? _drained;
 
-    // The part of the stop budget kept, on the real clock, for jobs the stop cancels to write their release: the
+    // The part of the stop budget kept, on the stop clock, for jobs the stop cancels to write their release: the
     // coordination heartbeat's leave budget, capped at half the stop budget so a short budget still lets jobs finish.
     private static readonly TimeSpan _ReleaseWindow = TimeSpan.FromSeconds(5);
 
@@ -51,12 +53,30 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
     private long _sleepStartedAt;
     private TimeSpan? _plannedSleep;
 
+    // The earliest due instant a wake asked for that no poll has looked for yet, or _NothingOwed. Written by
+    // RestartIfNeeded and Restart on any thread and taken by the loop just before each poll. Kept as a timestamp of the
+    // scheduling clock, not as a store instant, so a later correction of the store clock estimate cannot move it.
+    private long _requestedDueAt = _NothingOwed;
+
+    // The earliest due instant the loop still owes a completed poll, in the same form. It outlives a poll that failed or
+    // was cancelled, so the time those attempts took counts towards lateness. Only the loop touches it.
+    private long _owedSince = _NothingOwed;
+
+    private const long _NothingOwed = long.MaxValue;
+
+    // Polls in a row that a restart cancelled and that ended with an error of the store's own. Only the loop touches it.
+    private int _cancelledPollErrors;
+
+    // A store that reports a cancelled command as its own error looks the same as one that is failing, so this many in
+    // a row are taken as cancellations before the loop reports the error and backs off.
+    private const int _MaxCancelledPollErrors = 3;
+
     // Store clock minus node clock, as observed on the last poll that reached the store. Zero until the first such
     // poll, which is exactly the assumption the loop made unconditionally before. Written by the loop, read by
     // RestartIfNeeded on arbitrary caller threads, so it moves through Interlocked/Volatile rather than a plain field.
     private long _storeClockOffsetTicks;
 
-    // Real-clock timestamp of the host's stop start, or zero until ApplicationStopping fires. The host stops hosted
+    // Stop-clock timestamp of the host's stop start, or zero until ApplicationStopping fires. The host stops hosted
     // services one after another, so services registered after Jobs stop first and spend part of the host's shutdown
     // timeout before StopAsync runs here; counting the budget from the host's stop keeps the release window inside the
     // host's deadline.
@@ -86,7 +106,8 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
         JobsActivationBarrier activationBarrier,
         ILogger<JobsSchedulerBackgroundService> logger,
         IHostApplicationLifetime? hostLifetime = null,
-        JobsFallbackWake? fallbackWake = null
+        JobsFallbackWake? fallbackWake = null,
+        [FromKeyedServices(JobsKeys.StopClock)] TimeProvider? stopClock = null
     )
     {
         _executionContext = Argument.IsNotNull(executionContext);
@@ -96,6 +117,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
         _internalJobsManager = Argument.IsNotNull(internalJobsManager);
         _concurrencyGate = Argument.IsNotNull(concurrencyGate);
         _timeProvider = Argument.IsNotNull(timeProvider);
+        _stopClock = stopClock ?? TimeProvider.System;
         _ownerIdentity = Argument.IsNotNull(ownerIdentity);
         _schedulerOptions = Argument.IsNotNull(schedulerOptions);
         _activationBarrier = Argument.IsNotNull(activationBarrier);
@@ -108,16 +130,14 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
 
         // Registered here rather than in StartAsync so a scheduler that never started, or one started manually after
         // the host started, still measures from the host's stop.
-        _hostStoppingRegistration =
-            hostLifetime?.ApplicationStopping.Register(
-                static state =>
-                    Interlocked.CompareExchange(
-                        ref ((JobsSchedulerBackgroundService)state!)._hostStopStartedAt,
-                        TimeProvider.System.GetTimestamp(),
-                        0
-                    ),
-                this
-            )
+        _hostStoppingRegistration = hostLifetime?.ApplicationStopping.Register(
+            static state =>
+            {
+                var service = (JobsSchedulerBackgroundService)state!;
+                Interlocked.CompareExchange(ref service._hostStopStartedAt, service._stopClock.GetTimestamp(), 0);
+            },
+            this
+        )
             ?? default;
     }
 
@@ -147,11 +167,37 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        // One pass per incarnation: a node that rejoins after losing its membership schedules again under the new one.
+        while (await _RunUntilMembershipLostAsync(stoppingToken).ConfigureAwait(false))
+        {
+            try
+            {
+                if (!await _ownerIdentity.WaitForMembershipAsync(stoppingToken).ConfigureAwait(false))
+                {
+                    return;
+                }
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                _logger.LogJobsSchedulerStoppedOnShutdown();
+
+                return;
+            }
+
+            _logger.LogJobsSchedulerResumedOnRejoin(_ownerIdentity.DisplayOwner);
+        }
+    }
+
+    /// <summary>Runs the loop under the current incarnation; returns whether its loss is what ended it.</summary>
+    private async Task<bool> _RunUntilMembershipLostAsync(CancellationToken stoppingToken)
+    {
         // Fail-stop: on local membership loss the owner identity's token fires, so the loop exits cleanly
         // instead of spinning on a refused stamp. On the in-memory path this token is None and never fires.
+        // Read once: after a rejoin the property returns the next incarnation's token.
+        var membershipLostToken = _ownerIdentity.MembershipLostToken;
         using var membershipLinkedCts = CancellationTokenSource.CreateLinkedTokenSource(
             stoppingToken,
-            _ownerIdentity.MembershipLostToken
+            membershipLostToken
         );
         var loopToken = membershipLinkedCts.Token;
 
@@ -165,11 +211,9 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
         }
         catch (OperationCanceledException)
         {
-            // Same permanent-exit diagnostic the loop below emits: under StopMembershipOnly the process keeps running
-            // with no scheduler, and losing membership while still parked here must not be the one silent path.
-            _LogLoopStopReason(stoppingToken);
-
-            return;
+            // Same diagnostic the loop below emits: under StopMembershipOnly the process keeps running with no
+            // scheduler, and losing membership while still parked here must not be the one silent path.
+            return _LogLoopStopReason(membershipLostToken, stoppingToken);
         }
 
         if (activationFailure is not null)
@@ -178,7 +222,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
             // rather than selecting under an unverified schedule interpretation.
             _logger.LogJobsSchedulerStoppedOnActivationFailure(activationFailure);
 
-            return;
+            return false;
         }
 
         while (!loopToken.IsCancellationRequested)
@@ -193,9 +237,22 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
             {
                 await _RunJobsSchedulerAsync(loopToken, iterationSource.Token).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
-                when (iterationSource.Token.IsCancellationRequested && !loopToken.IsCancellationRequested)
+            catch (Exception ex)
+                when (iterationSource.Token.IsCancellationRequested
+                    && !loopToken.IsCancellationRequested
+                    && _IsCancelledPoll(ex)
+                )
             {
+                if (ex is not OperationCanceledException)
+                {
+                    _cancelledPollErrors++;
+                }
+
+                // Any exception type, because a store can report the poll this restart cancelled as its own error: SQL
+                // Server throws a SqlException for a command cancelled in flight. The error arm's longer delay would
+                // let the row the restart was for age out of the peek.
+                _OweWakeForHeldClaims();
+
                 // This is a restart request - release this wake's claims and continue loop. Explicit ids only,
                 // and only when the context actually holds claims: the empty form releases every Queued row this
                 // owner holds, including rows whose admissions from earlier ticks are still parked in the pool.
@@ -203,9 +260,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
                 // that arm and faults ExecuteAsync, which stops the whole host on a membership loss.
                 if (_executionContext.Functions.Length != 0)
                 {
-                    await _internalJobsManager
-                        .ReleaseAcquiredResources(_executionContext.Functions, CancellationToken.None)
-                        .ConfigureAwait(false);
+                    await _TryReleaseClaimsAsync().ConfigureAwait(false);
                 }
 
                 // Small delay to allow resources to be released. It ends early without throwing when the loop token
@@ -221,15 +276,14 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
                 // the lease-lapse sweep rather than released out from under a possibly-running admission.
                 if (_executionContext.Functions.Length != 0)
                 {
-                    await _internalJobsManager
-                        .ReleaseAcquiredResources(_executionContext.Functions, CancellationToken.None)
-                        .ConfigureAwait(false);
+                    await _TryReleaseClaimsAsync().ConfigureAwait(false);
                 }
 
                 break;
             }
             catch (Exception ex)
             {
+                _OweWakeForHeldClaims();
                 await _ReleaseAllResourcesAsync(ex).ConfigureAwait(false);
                 // Continue running - don't exit the scheduler loop on exceptions. The delay keeps a persistent error
                 // from spinning, and ends early without throwing when the loop token fires: a store outage that keeps
@@ -247,22 +301,24 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
 
         // Every exit reaches here: the cancellation arm breaks out, and the restart and error delays end on the loop
         // condition.
-        _LogLoopStopReason(stoppingToken);
+        return _LogLoopStopReason(membershipLostToken, stoppingToken);
     }
 
-    // Either exit is permanent for the host's lifetime — under StopMembershipOnly the process keeps running without a
-    // scheduler — so the cause must be visible in logs. Shared by the loop's exit and the activation wait
-    // so the two can never drift into one of them exiting silently.
-    private void _LogLoopStopReason(CancellationToken stoppingToken)
+    // Under StopMembershipOnly the process keeps running without a scheduler, so the cause must be visible in logs.
+    // Shared by the loop's exit and the activation wait so the two can never drift into one of them exiting silently.
+    // Returns whether the loss, and not a host stop, ended the loop.
+    private bool _LogLoopStopReason(CancellationToken membershipLostToken, CancellationToken stoppingToken)
     {
-        if (_ownerIdentity.MembershipLostToken.IsCancellationRequested && !stoppingToken.IsCancellationRequested)
+        if (membershipLostToken.IsCancellationRequested && !stoppingToken.IsCancellationRequested)
         {
             _logger.LogJobsSchedulerStoppedOnMembershipLoss();
+
+            return true;
         }
-        else
-        {
-            _logger.LogJobsSchedulerStoppedOnShutdown();
-        }
+
+        _logger.LogJobsSchedulerStoppedOnShutdown();
+
+        return false;
     }
 
     private async Task _RunJobsSchedulerAsync(CancellationToken stoppingToken, CancellationToken cancellationToken)
@@ -339,6 +395,18 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
                 _executionContext.ClearFunctions();
             }
 
+            // Taken before the poll, so a request that arrives while it runs is left for the next one. The first poll follows no sleep, so its lateness counts from now.
+            _owedSince = Math.Min(_owedSince, Interlocked.Exchange(ref _requestedDueAt, _NothingOwed));
+
+            if (_plannedSleep is null)
+            {
+                _plannedSleep = TimeSpan.Zero;
+                _sleepStartedAt = _timeProvider.GetTimestamp();
+            }
+
+            // Read before the poll, so a slow poll makes the store clock estimate run ahead instead of behind. Ahead
+            // costs a spare poll or fallback pass; behind would make due work look like future work.
+            var pollStartedAt = _timeProvider.GetUtcNow().UtcDateTime;
             var (wake, functions) = await _internalJobsManager.GetNextJobs(cancellationToken).ConfigureAwait(false);
 
             _executionContext.SetFunctions(functions, _functionRegistry);
@@ -350,24 +418,26 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
             // zero.
             if (wake.StoreUtcNow is { } observedStoreUtcNow)
             {
-                Interlocked.Exchange(
-                    ref _storeClockOffsetTicks,
-                    (observedStoreUtcNow - _timeProvider.GetUtcNow().UtcDateTime).Ticks
-                );
+                Interlocked.Exchange(ref _storeClockOffsetTicks, (observedStoreUtcNow - pollStartedAt).Ticks);
             }
 
             // A poll that returns more than the peek window after the end of the sleep this loop planned (a late
             // timer, a starved thread pool, a dispatch that waited for a worker, a slow poll) may have missed what that
             // sleep was for: those rows are now older than the peek reaches, and only the fallback sweep claims them.
-            // Start its pass now rather than leave them waiting up to a whole fallback period. A sleep a restart cut
-            // short is never late.
+            // Start its pass now rather than leave them waiting up to a whole fallback period. The same goes for work a
+            // restart was asked for: its wake can arrive late, or its poll can fail or be cancelled first.
             if (
-                _plannedSleep is { } plannedSleep
-                && _timeProvider.GetElapsedTime(_sleepStartedAt) - plannedSleep > _PeekWindow
+                (
+                    _plannedSleep is { } plannedSleep
+                    && _timeProvider.GetElapsedTime(_sleepStartedAt) - plannedSleep >= _PeekWindow
+                ) || (_owedSince != _NothingOwed && _timeProvider.GetElapsedTime(_owedSince) >= _PeekWindow)
             )
             {
                 _fallbackWake?.Request();
             }
+
+            _owedSince = _NothingOwed;
+            _cancelledPollErrors = 0;
 
             var timeRemaining = wake.Remaining;
 
@@ -388,6 +458,21 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
                 _executionContext.SetNextPlannedOccurrence(_StoreUtcNow().Add(sleepDuration));
             }
 
+            // A job that arrived while the poll ran may have been missed by it, and RestartIfNeeded could only compare it
+            // with the wake planned before that poll. Read after the new wake is published: a request recorded later than
+            // this read sees the new wake and interrupts the sleep itself.
+            Interlocked.MemoryBarrier();
+            var requestedDueAt = Interlocked.Read(ref _requestedDueAt);
+            if (requestedDueAt != _NothingOwed)
+            {
+                var untilRequested = -_timeProvider.GetElapsedTime(requestedDueAt);
+                if (untilRequested < sleepDuration)
+                {
+                    sleepDuration = untilRequested <= TimeSpan.Zero ? TimeSpan.FromMilliseconds(1) : untilRequested;
+                    _executionContext.SetNextPlannedOccurrence(_StoreUtcNow().Add(sleepDuration));
+                }
+            }
+
             _executionContext.NotifyCoreAction?.Invoke(
                 _executionContext.GetNextPlannedOccurrence(),
                 CoreNotifyActionType.NotifyNextOccurence
@@ -397,6 +482,51 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
             _sleepStartedAt = _timeProvider.GetTimestamp();
             await _timeProvider.Delay(sleepDuration, cancellationToken).ConfigureAwait(false);
         }
+
+        // If cancellation arrived after Delay completed normally (e.g. a debounced restart fired while the
+        // continuation waited for a thread-pool turn), the while condition exits without throwing. Re-throw so
+        // ExecuteAsync's cancellation handler releases any claimed functions still parked in _executionContext
+        // instead of dropping them in finally with an active Queued lease.
+        cancellationToken.ThrowIfCancellationRequested();
+        stoppingToken.ThrowIfCancellationRequested();
+    }
+
+    private bool _IsCancelledPoll(Exception exception)
+    {
+        return exception is OperationCanceledException || _cancelledPollErrors < _MaxCancelledPollErrors;
+    }
+
+    // Claims the loop still holds are released with the due time they already had, so the wake is owed from the oldest.
+    private void _OweWakeForHeldClaims()
+    {
+        foreach (var function in _executionContext.Functions)
+        {
+            _owedSince = Math.Min(_owedSince, _ToTimestamp(function.ExecutionTime));
+        }
+    }
+
+    private void _RecordRequestedDue(long dueAt)
+    {
+        var current = Interlocked.Read(ref _requestedDueAt);
+        while (dueAt < current)
+        {
+            var seen = Interlocked.CompareExchange(ref _requestedDueAt, dueAt, current);
+            if (seen == current)
+            {
+                return;
+            }
+
+            current = seen;
+        }
+    }
+
+    // The scheduling clock's timestamp at which the store clock reads dueUtc. A day either way is as far as the loop
+    // ever sleeps or needs to know, and the clamp keeps a far due time from overflowing the timestamp.
+    private long _ToTimestamp(DateTime dueUtc)
+    {
+        var untilDue = Math.Clamp((dueUtc - _StoreUtcNow()).TotalSeconds, -86_400, 86_400);
+
+        return _timeProvider.GetTimestamp() + (long)(untilDue * _timeProvider.TimestampFrequency);
     }
 
     private async Task _ReleaseAllResourcesAsync(Exception ex)
@@ -411,9 +541,24 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
         // empty non-null array), so every claim held at the time of an unexpected failure stayed leased until it
         // lapsed. Rows abandoned mid-claim-enumeration are released by the manager at the source instead — they never
         // reach an execution context.
-        await _internalJobsManager
-            .ReleaseAcquiredResources(_executionContext.Functions, CancellationToken.None)
-            .ConfigureAwait(false);
+        await _TryReleaseClaimsAsync().ConfigureAwait(false);
+    }
+
+    // Runs from the loop's exception handlers, where a throw would fault ExecuteAsync and stop the host: the store that
+    // failed the poll, or cost the node its membership, fails this write too. The claims then lapse to the fallback
+    // sweep or are reclaimed with the lost incarnation.
+    private async Task _TryReleaseClaimsAsync()
+    {
+        try
+        {
+            await _internalJobsManager
+                .ReleaseAcquiredResources(_executionContext.Functions, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            _logger.LogJobsSchedulerReleaseFailed(exception, _executionContext.Functions.Length);
+        }
     }
 
     public void RestartIfNeeded(DateTime? dueAtStoreUtc)
@@ -422,6 +567,8 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
         {
             return;
         }
+
+        _RecordRequestedDue(_ToTimestamp(dueAtStoreUtc.Value));
 
         // Every value in this comparison is a STORE instant: the incoming due time, the planned wake the loop
         // recorded, and this node's estimate of store now. Comparing a store-domain due time against a node-domain
@@ -434,6 +581,8 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
         // 1. No tasks are currently planned, OR
         // 2. The new task should execute at least 500ms earlier than the currently planned task, OR
         // 3. The new task is already due/overdue (due time <= store now)
+        // A later task never cancels a poll that is running, or steady enqueues could keep a slow poll from ever
+        // finishing. The loop reads the recorded due time when that poll returns instead.
         if (nextPlannedOccurrence == null)
         {
             _restartThrottle.RequestRestart();
@@ -452,6 +601,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
 
     public void Restart()
     {
+        _RecordRequestedDue(_timeProvider.GetTimestamp());
         _restartThrottle.RequestRestart();
     }
 
@@ -496,10 +646,10 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
     private async Task _StopCoreAsync(CancellationToken cancellationToken)
     {
         // The stop budget is real elapsed time, whatever clock the app schedules on, so it lines up with the host's own
-        // shutdown deadline. It counts from the host's stop start; a stop outside one (a manual stop, or a host without
-        // a lifetime) counts from here.
+        // shutdown deadline (JobsKeys.StopClock). It counts from the host's stop start; a stop outside one (a manual
+        // stop, or a host without a lifetime) counts from here.
         var hostStopStartedAt = Interlocked.Read(ref _hostStopStartedAt);
-        var stopStarted = hostStopStartedAt != 0 ? hostStopStartedAt : TimeProvider.System.GetTimestamp();
+        var stopStarted = hostStopStartedAt != 0 ? hostStopStartedAt : _stopClock.GetTimestamp();
 
         // Draining first: an item still queued in the pool hands its row back instead of starting a job, so the waits
         // below cover only jobs that were already running.
@@ -512,7 +662,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
 
         // In-flight jobs get the budget, less the release window, to finish and write their own outcome, so a routine
         // deploy is not node death.
-        var finishWindow = budget - releaseWindow - TimeProvider.System.GetElapsedTime(stopStarted);
+        var finishWindow = budget - releaseWindow - _stopClock.GetElapsedTime(stopStarted);
         await _WaitForRunningTasksAsync(finishWindow, cancellationToken).ConfigureAwait(false);
 
         // Immediate and fallback dispatch do not flow through this service's ExecuteAsync, so they cannot use its
@@ -524,7 +674,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
         // Every cancelled job now settles its row by its node-death policy, without charging a retry. Returning
         // before those writes land would let the host dispose the store under them, so spend the rest of the budget
         // waiting for them; a job that ignores cancellation past it falls to reclaim like a crash.
-        var remaining = budget - TimeProvider.System.GetElapsedTime(stopStarted);
+        var remaining = budget - _stopClock.GetElapsedTime(stopStarted);
         await _WaitForRunningTasksAsync(remaining, cancellationToken).ConfigureAwait(false);
     }
 
@@ -539,7 +689,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
         {
             await _taskScheduler
                 .WaitForRunningTasksAsync()
-                .WaitAsync(timeout, TimeProvider.System, cancellationToken)
+                .WaitAsync(timeout, _stopClock, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (TimeoutException)
@@ -567,7 +717,7 @@ internal static partial class JobsSchedulerBackgroundServiceLog
         EventId = 3220,
         Level = LogLevel.Warning,
         Message = "Jobs scheduler loop stopped because local coordination membership was lost; "
-            + "no jobs will be claimed or dispatched by this node until the host restarts."
+            + "no jobs will be claimed or dispatched by this node until it rejoins or the host restarts."
     )]
     internal static partial void LogJobsSchedulerStoppedOnMembershipLoss(this ILogger logger);
 
@@ -585,4 +735,18 @@ internal static partial class JobsSchedulerBackgroundServiceLog
             + "dispatched by this node. Host startup fails with the underlying error."
     )]
     internal static partial void LogJobsSchedulerStoppedOnActivationFailure(this ILogger logger, Exception exception);
+
+    [LoggerMessage(
+        EventId = 3225,
+        Level = LogLevel.Information,
+        Message = "Jobs scheduler loop resumed because the node rejoined coordination membership as {Owner}."
+    )]
+    internal static partial void LogJobsSchedulerResumedOnRejoin(this ILogger logger, string owner);
+
+    [LoggerMessage(
+        EventId = 3227,
+        Level = LogLevel.Warning,
+        Message = "Jobs scheduler could not release {Count} claimed jobs; they are recovered once their leases lapse."
+    )]
+    internal static partial void LogJobsSchedulerReleaseFailed(this ILogger logger, Exception exception, int count);
 }

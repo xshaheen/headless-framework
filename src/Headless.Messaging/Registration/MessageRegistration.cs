@@ -6,8 +6,8 @@ using Headless.Reliability;
 namespace Headless.Messaging;
 
 /// <summary>
-/// One message route the consumer registry folds when it is built: either the lane half of a
-/// <c>Message&lt;T&gt;(name, version)</c> contract, which declares the route's settings, or one generated consumer,
+/// One message route the consumer registry folds when it is built: either an active lane of a
+/// <c>Message&lt;T&gt;(name, lanes, version)</c> contract, which declares the route's settings, or one generated consumer,
 /// which joins the route of its message. Neither is registered in the container; the frozen registry holds the
 /// contract routes as <see cref="ConsumerRegistry.DeclaredRoutes"/>.
 /// </summary>
@@ -27,7 +27,12 @@ internal sealed record MessageRegistration(
     // the message.
     bool DeclaresMessage = true,
     // Only a contract accepts deliveries without the envelope headers; a consumer registration never opts a route in.
-    bool RawPayload = false
+    bool RawPayload = false,
+    Func<object, string?>? RoutingAffinityKeySelector = null,
+    // Only a contract sets a default delivery deadline; a consumer registration leaves it null.
+    TimeSpan? DeliverWithin = null,
+    // Set only for optional framework announcements whose routes are skipped when the default transport lacks the lane.
+    bool IsOptional = false
 )
 {
     /// <summary>
@@ -57,14 +62,23 @@ internal sealed record MessageRegistration(
 /// <param name="ConsumerType">The consumer class.</param>
 /// <param name="Lane">The lane its attribute names.</param>
 /// <param name="ConsumerIdentity">The consumer identity from its attribute.</param>
-/// <param name="Dispatch">The generated dispatch that runs the consumer class.</param>
+/// <param name="Dispatch">
+/// The generated dispatch that runs the consumer class, or <see langword="null"/> for a batch consumer, which runs
+/// through <see cref="BatchDispatch"/> instead.
+/// </param>
 internal sealed record MessageConsumerRegistration(
     Type ConsumerType,
     MessageLane Lane,
     string ConsumerIdentity,
-    MessageConsumerDispatch Dispatch
+    MessageConsumerDispatch? Dispatch
 )
 {
+    /// <summary>
+    /// The generated batch dispatch of an <see cref="IConsumeBatch{TMessage}"/> consumer, or <see langword="null"/> for a
+    /// consumer that handles one message at a time.
+    /// </summary>
+    public MessageConsumerBatchDispatch? BatchDispatch { get; init; }
+
     /// <summary>
     /// The typed consume code of the consumed message, captured where the generated module named the type as a generic
     /// argument.

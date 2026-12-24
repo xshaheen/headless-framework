@@ -1,13 +1,63 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Api;
 using Headless.Testing.Tests;
 using Headless.Tus;
 using Microsoft.AspNetCore.Cors.Infrastructure;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using tusdotnet.Stores;
 
 namespace Tests;
 
 public sealed class TusCorsDefaultsTests : TestBase
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_expose_tus_headers_only_on_opted_in_headless_policies_in_either_order(bool tusFirst)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        void registerTus() => services.AddHeadlessTus(tus => tus.UseStore(new TusDiskStore(Path.GetTempPath())));
+        if (tusFirst)
+        {
+            registerTus();
+        }
+
+        services.AddHeadlessCors(options =>
+        {
+            options.AllowedOrigins.Add("https://example.com");
+            options.ExposedHeaders.AddRange(["upload-offset", "X-Custom"]);
+            options.AllowedMethods.Add("GET");
+        });
+        services.AddHeadlessCors("private", options =>
+        {
+            options.AllowedOrigins.Add("https://example.com");
+            options.ExposeFrameworkHeaders = false;
+        });
+        services.AddCors(options => options.AddPolicy("raw", policy => policy.AllowAnyOrigin()));
+        if (!tusFirst)
+        {
+            registerTus();
+        }
+
+        await using var provider = services.BuildServiceProvider();
+        var cors = provider.GetRequiredService<IOptions<CorsOptions>>().Value;
+        var policy = cors.GetPolicy(HeadlessCorsConstants.RestrictedCors)!;
+        policy.Methods.Should().Equal("GET");
+        policy.ExposedHeaders.Should().Contain("X-Custom");
+        foreach (var header in TusCorsDefaults.ExposedHeaders)
+        {
+            policy
+                .ExposedHeaders.Should()
+                .ContainSingle(h => string.Equals(h, header, StringComparison.OrdinalIgnoreCase));
+        }
+
+        cors.GetPolicy("private")!.ExposedHeaders.Should().BeEmpty();
+        cors.GetPolicy("raw")!.ExposedHeaders.Should().BeEmpty();
+    }
+
     [Fact]
     public void should_cover_the_tus_response_surface_when_exposed_headers()
     {

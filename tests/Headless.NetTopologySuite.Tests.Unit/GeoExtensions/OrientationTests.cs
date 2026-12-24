@@ -100,9 +100,7 @@ public sealed class OrientationTests
         var result = empty.EnsureIsOrientedCounterClockwise();
 
         // then
-        ((object)result)
-            .Should()
-            .BeSameAs(empty);
+        ((object)result).Should().BeSameAs(empty);
     }
 
     #endregion

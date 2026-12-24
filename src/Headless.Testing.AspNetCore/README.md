@@ -6,8 +6,12 @@ ASP.NET Core integration-test server with controllable time, DI scope helpers, a
 
 Wraps `WebApplicationFactory<TProgram>` with the infrastructure most integration tests need: an
 auto-registered `FakeTimeProvider`, readiness/initializer waiting, idempotent async disposal, DI
-scope execution helpers, and Respawner-based database reset — so test fixtures don't re-implement
+scope execution helpers, and first-party database reset via `Headless.Testing.Database` — so test fixtures don't re-implement
 this plumbing per project.
+
+A suite that starts hosts from its own `WebApplicationFactory<TProgram>` instead should call
+`services.AddRateLimiterRelease()` when the application uses the rate limiter. Without it, every disposed host stays in
+memory until the test process ends. `HeadlessTestServer` already does this.
 
 ## Install
 

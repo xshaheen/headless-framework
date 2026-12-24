@@ -1,0 +1,104 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Tus": {
+          "type": "object",
+          "properties": {
+            "CloudflareR2": {
+              "type": "object",
+              "description": "Configuration for the Cloudflare R2 TUS upload store registered via UseCloudflareR2.",
+              "properties": {
+                "AccessKeyId": {
+                  "type": "string",
+                  "description": "R2 access key id. Required.",
+                  "default": ""
+                },
+                "AccountId": {
+                  "type": "string",
+                  "description": "Cloudflare account id used to build the R2 S3 endpoint. Required.",
+                  "default": ""
+                },
+                "Bucket": {
+                  "type": "string",
+                  "description": "The Cloudflare R2 bucket that holds the uploads. Required.",
+                  "default": ""
+                },
+                "EndpointUrl": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Optional explicit endpoint override. When set, it takes precedence over Jurisdiction. A {0} placeholder is replaced with AccountId. Requires HTTPS except on loopback."
+                },
+                "Jurisdiction": {
+                  "type": "string",
+                  "enum": [
+                    "Default",
+                    "EuropeanUnion",
+                    "FedRamp"
+                  ],
+                  "description": "Jurisdiction selecting the R2 endpoint when EndpointUrl is not set. Defaults to TusCloudflareR2Jurisdiction.Default (the global endpoint).",
+                  "default": "Default"
+                },
+                "MaxConcurrentPartUploads": {
+                  "type": "integer",
+                  "description": "The number of parts one PATCH request uploads in parallel. Defaults to 2; must be at least 1.",
+                  "default": 2
+                },
+                "MaxPartSize": {
+                  "type": "integer",
+                  "description": "The largest part size, in bytes, the store picks for a large upload of known length. Defaults to 64 MiB; must be at least PartSize and at most 1 GiB.",
+                  "default": 67108864
+                },
+                "MaxTailSegments": {
+                  "type": "integer",
+                  "description": "The number of tail segments an upload may hold before the store folds them into a part. Defaults to 16; must be at least 1.",
+                  "default": 16
+                },
+                "MultipartUploadLifetime": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "How long R2 keeps an incomplete multipart upload before aborting it, when a custom bucket lifecycle rule overrides R2's 7-day default. null uses R2's 7-day window."
+                },
+                "PartClaimWindow": {
+                  "type": "integer",
+                  "description": "How many part numbers a PATCH request reserves with one state write before uploading parts. Defaults to 64; must be between 1 and 250.",
+                  "default": 64
+                },
+                "PartSize": {
+                  "type": "integer",
+                  "description": "The part size, in bytes, for an upload whose length is deferred or small enough to fit the part budget at this size. Defaults to 8 MiB and must be at least 5 MiB.",
+                  "default": 8388608
+                },
+                "PersistTimeout": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "How long the store keeps trying to persist bytes it already received after the client disconnects. Defaults to 30 seconds; must be positive.",
+                  "default": "00:00:30"
+                },
+                "Prefix": {
+                  "type": "string",
+                  "description": "The key prefix the store owns inside Bucket. Defaults to uploads/.",
+                  "default": "uploads/"
+                },
+                "SecretAccessKey": {
+                  "type": "string",
+                  "description": "R2 secret access key. Required.",
+                  "default": ""
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

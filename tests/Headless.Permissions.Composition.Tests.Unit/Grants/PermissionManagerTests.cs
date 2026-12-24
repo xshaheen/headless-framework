@@ -94,7 +94,7 @@ public sealed class PermissionManagerTests : TestBase
             );
         if (stale)
         {
-            var exception = (await save.Should().ThrowExactlyAsync<ConflictException>()).Which;
+            var exception = (await save.Should().ThrowExactlyAsync<VersionMismatchException>()).Which;
             exception.Errors.Should().ContainSingle().Which.Code.Should().Be("g:permission_version_mismatch");
             await _bus.DidNotReceive()
                 .PublishAsync(
@@ -324,6 +324,122 @@ public sealed class PermissionManagerTests : TestBase
             .CheckAsync(Arg.Any<IReadOnlyCollection<PermissionDefinition>>(), currentUser, AbortToken);
     }
 
+    [Fact]
+    public async Task should_evaluate_child_independently_when_parent_and_dependencies_are_not_granted()
+    {
+        // given — child has both a Parent and advisory DependsOn prerequisites, neither of which is granted
+        var group = new PermissionGroupDefinition("Orders");
+        var parent = group.AddChild("Orders.Manage");
+        var prereq = group.AddChild("Payments.View");
+        var child = parent.AddChild("Orders.Refund").AddDependency(prereq.Name).WithSecurityCritical();
+        var currentUser = Substitute.For<ICurrentUser>();
+
+        var roleProvider = Substitute.For<IPermissionGrantProvider>();
+        roleProvider.Name.Returns("Role");
+        roleProvider
+            .CheckAsync(Arg.Any<IReadOnlyCollection<PermissionDefinition>>(), currentUser, AbortToken)
+            .Returns(callInfo =>
+            {
+                var requested = callInfo.Arg<IReadOnlyCollection<PermissionDefinition>>();
+                var statuses = new MultiplePermissionGrantStatusResult();
+
+                foreach (var p in requested)
+                {
+                    statuses.Add(
+                        p.Name,
+                        string.Equals(p.Name, child.Name, StringComparison.Ordinal)
+                            ? PermissionGrantResult.Granted(["refund-agent"])
+                            : PermissionGrantResult.Undefined([])
+                    );
+                }
+
+                return statuses;
+            });
+
+        _definitionManager.FindAsync(child.Name, AbortToken).Returns(child);
+        _definitionManager.FindAsync(parent.Name, AbortToken).Returns(parent);
+        _definitionManager.FindAsync(prereq.Name, AbortToken).Returns(prereq);
+        _grantProviderManager.ValueProviders.Returns([roleProvider]);
+
+        // when
+        var childGranted = await _sut.IsGrantedAsync(currentUser, child.Name, AbortToken);
+        var parentGranted = await _sut.IsGrantedAsync(currentUser, parent.Name, AbortToken);
+        var prereqGranted = await _sut.IsGrantedAsync(currentUser, prereq.Name, AbortToken);
+        await _sut.SetAsync(child.Name, "Role", "refund-agent", isGranted: true, AbortToken);
+
+        // then — runtime evaluation and writes stay flat; Parent and DependsOn are advisory only
+        childGranted.Should().BeTrue();
+        parentGranted.Should().BeFalse();
+        prereqGranted.Should().BeFalse();
+        await roleProvider.Received(1).SetAsync(child, "refund-agent", true, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_keep_prohibited_child_denied_even_when_parent_and_dependencies_are_granted()
+    {
+        // given — parent and dependency are granted, but the child itself is explicitly prohibited
+        var group = new PermissionGroupDefinition("Orders");
+        var parent = group.AddChild("Orders.Manage");
+        var prereq = group.AddChild("Payments.View");
+        var child = parent.AddChild("Orders.Refund").AddDependency(prereq.Name).WithSecurityCritical();
+        var currentUser = Substitute.For<ICurrentUser>();
+
+        var roleProvider = Substitute.For<IPermissionGrantProvider>();
+        roleProvider.Name.Returns("Role");
+        roleProvider
+            .CheckAsync(Arg.Any<IReadOnlyCollection<PermissionDefinition>>(), currentUser, AbortToken)
+            .Returns(callInfo =>
+            {
+                var requested = callInfo.Arg<IReadOnlyCollection<PermissionDefinition>>();
+                var statuses = new MultiplePermissionGrantStatusResult();
+
+                foreach (var p in requested)
+                {
+                    statuses.Add(p.Name, PermissionGrantResult.Granted(["admin"]));
+                }
+
+                return statuses;
+            });
+
+        var userProvider = Substitute.For<IPermissionGrantProvider>();
+        userProvider.Name.Returns("User");
+        userProvider
+            .CheckAsync(Arg.Any<IReadOnlyCollection<PermissionDefinition>>(), currentUser, AbortToken)
+            .Returns(callInfo =>
+            {
+                var requested = callInfo.Arg<IReadOnlyCollection<PermissionDefinition>>();
+                var statuses = new MultiplePermissionGrantStatusResult();
+
+                foreach (var p in requested)
+                {
+                    statuses.Add(
+                        p.Name,
+                        string.Equals(p.Name, child.Name, StringComparison.Ordinal)
+                            ? PermissionGrantResult.Prohibited(["user-1"])
+                            : PermissionGrantResult.Undefined([])
+                    );
+                }
+
+                return statuses;
+            });
+
+        _definitionManager.FindAsync(child.Name, AbortToken).Returns(child);
+        _definitionManager.FindAsync(parent.Name, AbortToken).Returns(parent);
+        _definitionManager.FindAsync(prereq.Name, AbortToken).Returns(prereq);
+        _grantProviderManager.ValueProviders.Returns([roleProvider, userProvider]);
+
+        // when
+        var childResult = await _sut.GetAsync(child.Name, currentUser, cancellationToken: AbortToken);
+        var parentResult = await _sut.GetAsync(parent.Name, currentUser, cancellationToken: AbortToken);
+        var prereqResult = await _sut.GetAsync(prereq.Name, currentUser, cancellationToken: AbortToken);
+
+        // then — deny-wins holds regardless of granted parent or dependencies
+        childResult.IsGranted.Should().BeFalse();
+        childResult.Providers.Should().BeEmpty();
+        parentResult.IsGranted.Should().BeTrue();
+        prereqResult.IsGranted.Should().BeTrue();
+    }
+
     #endregion
 
     #region GetAllAsync - Multiple Permissions
@@ -366,6 +482,35 @@ public sealed class PermissionManagerTests : TestBase
 
         // then
         result.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_return_one_result_per_name_when_names_repeat()
+    {
+        // given — the real User provider, which keys its statuses by name
+        var currentUser = Substitute.For<ICurrentUser>();
+        currentUser.UserId.Returns(new UserId("42"));
+        _definitionManager.FindAsync("Users.Create", AbortToken).Returns(_CreatePermission("Users.Create"));
+        _definitionManager.FindAsync("Missing", AbortToken).Returns((PermissionDefinition?)null);
+        _grantStore
+            .IsGrantedAsync(Arg.Any<IReadOnlyList<string>>(), "User", "42", AbortToken)
+            .Returns(
+                new Dictionary<string, PermissionGrantStatus>(StringComparer.Ordinal)
+                {
+                    ["Users.Create"] = PermissionGrantStatus.Granted,
+                }
+            );
+        _grantProviderManager.ValueProviders.Returns([new UserPermissionGrantProvider(_grantStore)]);
+
+        // when
+        var result = await _sut.GetAllAsync(
+            ["Users.Create", "Missing", "Users.Create", "Missing"],
+            currentUser,
+            cancellationToken: AbortToken
+        );
+
+        // then
+        result.Select(x => (x.Name, x.IsGranted)).Should().Equal(("Users.Create", true), ("Missing", false));
     }
 
     [Fact]

@@ -63,6 +63,18 @@ public static class SandboxScenarios
             "Five time jobs that fail with the same cause and a different order id in each message: one Needs you item.",
         ["chain-failed-middle"] =
             "Three-step chain whose second step fails: the first succeeds and the third never runs.",
+        ["fan-out-join"] =
+            "Workflow that fans out three branches after its first step: one succeeds, one fails, one reports progress for about 60 s; the join runs once all three end.",
+        ["workflow-decision"] =
+            "Workflow whose decider selects the approve path, running its continuation while durably pruning the review path and its descendants.",
+        ["workflow-waits"] =
+            "Workflow parked on an armed external payment-capture wait (30-minute timeout) beside an unmatched early reply so both the wait inspector and unmatched signals list are populated.",
+        ["workflow-compensation"] =
+            "Two saga workflows whose shipping step fails: one rolls back cleanly into Compensated, and one fails its refund undo into CompensationFailed for operator repair.",
+        ["workflow-deadline"] =
+            "Three workflows with deadlines: one whose deadline passes while waiting with an armed undo (Compensated, cause Deadline), one whose deadline passes before its delayed root is due (Failed, cause Deadline), and one Running with an upcoming deadline.",
+        ["workflow-retry"] =
+            "Retryable failed workflow whose second step fails after saving a checkpoint and succeeds when an operator retries it from the dashboard.",
         ["cron-no-overlap-failing"] =
             "Cron definition every 10 s under the skip overlap policy whose occurrences run 15 s, then fail: skipped and failed occurrences.",
         ["cron-paused"] = "Cron definition every 5 minutes, paused as soon as it is created.",
@@ -72,6 +84,8 @@ public static class SandboxScenarios
             "Time job scheduled an hour ahead and cancelled at once: a Cancelled row that never ran.",
         ["failing-timeout"] =
             "Time job that fails at once with a TimeoutException, with no retries: a second exception type on the Failed list.",
+        ["execution-timeout"] =
+            "Time job with a 2-second execution timeout whose handler ignores cancellation: times out on attempt 1, retries once, and ends Failed with JobTimeoutException and two timed-out attempts.",
         ["messages"] = "Ten published messages: eight consumed, two failing in the consumer.",
         ["message-failures-by-cause"] =
             "Seven received messages that fail with two causes and a different order id in each: two Needs you groups.",
@@ -89,6 +103,10 @@ public static class SandboxScenarios
             "Five Queue-lane messages that sandbox.stock-counts takes 45 s to 165 s to handle: a received backlog that drains one row every 30 s.",
         ["message-rate-limited"] =
             "Six Queue-lane messages for sandbox.carrier-quotes, which handles one every 30 s: rows that wait for a permit past the dispatch grace while other consumers' retries still run on time.",
+        ["message-batch"] =
+            "1,100 Queue-lane stock movements for sandbox.stock-levels, which handles them in batches of up to 500 or 1 s of waiting.",
+        ["claim-check"] =
+            "Two documents over the documents lane's 1 KiB claim-check threshold and one under it: two claimed published rows and their claimed received rows, whose bodies sit as files under the claim-check folder, beside one stored whole.",
         ["message-publish-failed"] =
             "One message published with a delivery deadline that has passed by the time it is sent: a published row that failed for good.",
         ["trace"] =
@@ -97,6 +115,10 @@ public static class SandboxScenarios
             "Two new sign-in.password subjects: one locked out with 5 of 5 attempts, one with 2 of 5; returns each subject, its purpose, and its window end.",
         ["idempotency"] =
             "Four new idempotency keys: one completed under tenant acme, one in flight with a recovery point, one that stalls after its 1 s lease, and one in flight past its 1 s retention; returns each key, its tenant, its state, and when it reaches it.",
+        ["sequences"] =
+            "Sequence numbers in the host scope and the tenants acme and globex: a gap-free yearly invoice with a closed previous-year partition, monthly fast orders, never-resetting tickets, a reported shipment count, and a quote counter under the default policy; returns each counter and its last number.",
+        ["notifications"] =
+            "Notification dispatches in the host scope and the tenants acme and globex across email, SMS, and push channels, including localized sends, a missing-destination denial, and a preference opt-out denial.",
         ["health-healthy"] = "The sandbox-dependency health check reports Healthy from its next probe on.",
         ["health-degraded"] = "The sandbox-dependency health check reports Degraded from its next probe on.",
         ["health-unhealthy"] = "The sandbox-dependency health check reports Unhealthy from its next probe on.",
@@ -104,6 +126,10 @@ public static class SandboxScenarios
             "Three peer nodes in the membership store (STORE=postgres only): orders-api-1 keeps beating, orders-worker-1 beats once then turns Suspected and Dead, and orders-worker-2 never beats and leaves once pruned; orders-worker-1 carries app.version 4.2.0 against 4.2.1.",
         ["dev-inbox"] = SandboxDevInbox.Descriptions["dev-inbox"],
         ["dev-inbox-send"] = SandboxDevInbox.Descriptions["dev-inbox-send"],
+        ["leases"] =
+            "Fenced leases in every state across the host scope and the tenants acme and globex, in the kinds ledger-export, invoice-batch, and search-reindex: live (two with progress), two expired, settled, released, revoked, one taken over after expiry, and one abandoned by a sweep.",
+        ["locks"] =
+            "Four held distributed locks: three with a two-minute TTL that the sandbox renews while it runs, and one with no expiry.",
     };
 
     public static async Task<IReadOnlyList<string>> RunAsync(
@@ -155,11 +181,18 @@ public static class SandboxScenarios
             ],
             "failures-by-id" => await _EnqueueOrderSyncFailuresAsync(jobs, cancellationToken),
             "chain-failed-middle" => [_Id(await jobs.EnqueueAsync(_FailedMiddleChain(), cancellationToken))],
+            "fan-out-join" => [_Id(await jobs.EnqueueAsync(_FanOutJoin(), cancellationToken))],
+            "workflow-decision" => [_Id(await jobs.EnqueueAsync(_WorkflowDecision(), cancellationToken))],
+            "workflow-waits" => await _RunWorkflowWaitsAsync(jobs, cancellationToken),
+            "workflow-compensation" => await _RunWorkflowCompensationAsync(jobs, cancellationToken),
+            "workflow-deadline" => await _RunWorkflowDeadlineAsync(jobs, services.Clock, cancellationToken),
+            "workflow-retry" => [await _RunWorkflowRetryAsync(jobs, cancellationToken)],
             "cron-no-overlap-failing" => [_Id(await _AddNoOverlapFailingCronAsync(cronJobs, cancellationToken))],
             "cron-paused" => [_Id(await _AddPausedCronAsync(jobs, cancellationToken))],
             "cancel-stubborn" => [_Id(await jobs.EnqueueAsync<StubbornJob>(_NoRetries, cancellationToken))],
             "cancelled-before-start" => [_Id(await _ScheduleThenCancelAsync(jobs, cancellationToken))],
             "failing-timeout" => [_Id(await jobs.EnqueueAsync<TimesOutJob>(_NoRetries, cancellationToken))],
+            "execution-timeout" => [_Id(await jobs.EnqueueAsync<HungTimeoutJob>(cancellationToken))],
             "messages" => await _PublishOrdersAsync(bus, cancellationToken),
             "message-failures-by-cause" => await _PublishFailuresByCauseAsync(bus, cancellationToken),
             "scheduled-message" =>
@@ -179,6 +212,8 @@ public static class SandboxScenarios
             "message-circuit-open" => await _TripPaymentsCircuitAsync(bus, cancellationToken),
             "message-backlog" => await _EnqueueStockCountsAsync(queue, cancellationToken),
             "message-rate-limited" => await _EnqueueQuotesAsync(queue, cancellationToken),
+            "message-batch" => await _EnqueueStockMovementsAsync(queue, cancellationToken),
+            "claim-check" => await _PublishDocumentsAsync(bus, cancellationToken),
             "message-publish-failed" =>
             [
                 _Id(
@@ -198,11 +233,15 @@ public static class SandboxScenarios
             ],
             "attempts" => await SandboxRateLimits.SeedAsync(services.Limiter, cancellationToken),
             "idempotency" => await SandboxIdempotency.SeedAsync(provider, cancellationToken),
+            "sequences" => await SandboxSequences.SeedAsync(provider, cancellationToken),
+            "notifications" => await SandboxNotifications.SeedAsync(provider, cancellationToken),
             "health-healthy" => _SetHealth(provider, HealthStatus.Healthy),
             "health-degraded" => _SetHealth(provider, HealthStatus.Degraded),
             "health-unhealthy" => _SetHealth(provider, HealthStatus.Unhealthy),
             "cluster-peers" => await SandboxCluster.AddPeersAsync(provider, cancellationToken),
             "dev-inbox" or "dev-inbox-send" => await SandboxDevInbox.RunAsync(name, provider, cancellationToken),
+            "leases" => await SandboxLeases.SeedLeasesAsync(provider, cancellationToken),
+            "locks" => await SandboxLeases.HoldLocksAsync(provider, cancellationToken),
             "all" => await _RunAllAsync(services, cancellationToken),
             _ => throw new KeyNotFoundException(
                 $"Unknown scenario '{name}'. Known: all, {string.Join(", ", Descriptions.Keys)}."
@@ -261,14 +300,176 @@ public static class SandboxScenarios
         return ids;
     }
 
-    private static JobChain _FailedMiddleChain()
+    private static JobWorkflow _FailedMiddleChain()
     {
-        var chain = JobChain.Start(new ChainStepArgs("reserve stock", Fails: false), _NoRetries);
+        var chain = JobWorkflow.Start(new ChainStepArgs("reserve stock", Fails: false), _NoRetries);
         chain
             .Root.Then(new ChainStepArgs("charge card", Fails: true), _NoRetries)
             .Then(new ChainStepArgs("ship order", Fails: false), _NoRetries);
 
         return chain.Build();
+    }
+
+    // AllCompleted runs the join whatever the branches end as, so the failed branch shows beside the others while the
+    // slow one keeps the group open for about a minute.
+    private static JobWorkflow _FanOutJoin()
+    {
+        var workflow = JobWorkflow
+            .Named("order-fulfilment")
+            .Start(new ChainStepArgs("plan shipment", Fails: false), _NoRetries);
+        workflow
+            .Root.FanOut(branches =>
+                branches
+                    .Add(new ChainStepArgs("pack items", Fails: false), _NoRetries)
+                    .Add(new ChainStepArgs("charge card", Fails: true), _NoRetries)
+                    .Add(
+                        new ProgressJobArgs(Steps: 120, StepDelayMs: 500, FailAtStep: null, Label: "labels"),
+                        _NoRetries
+                    )
+            )
+            .Join(new ChainStepArgs("ship order", Fails: false), JoinPolicy.AllCompleted, _NoRetries);
+
+        return workflow.Build();
+    }
+
+    private static JobWorkflow _WorkflowDecision()
+    {
+        var workflow = JobWorkflow
+            .Named("order-risk-routing")
+            .Start(new WorkflowRiskDeciderArgs(OrderId: 9601, Approve: true), _NoRetries);
+        workflow.Root.Decide(paths =>
+        {
+            paths
+                .Path(SandboxWorkflowKeys.Approve, path =>
+                    path.Then(new ChainStepArgs("ship approved order", Fails: false), _NoRetries)
+                )
+                .Path(SandboxWorkflowKeys.Review, path =>
+                    path.Then(new ChainStepArgs("hold for manual review", Fails: false), _NoRetries)
+                        .Then(new ChainStepArgs("notify compliance", Fails: false), _NoRetries)
+                );
+        });
+
+        return workflow.Build();
+    }
+
+    private static async Task<IReadOnlyList<string>> _RunWorkflowWaitsAsync(
+        IJobScheduler jobs,
+        CancellationToken cancellationToken
+    )
+    {
+        var armedOccurrence = $"pay-{Guid.NewGuid():N}"[..16];
+        var unmatchedOccurrence = $"early-{Guid.NewGuid():N}"[..18];
+
+        var workflow = JobWorkflow
+            .Named("order-payment-wait")
+            .Start(new WorkflowQuoteStepArgs(OrderId: 9701), _NoRetries);
+        workflow
+            .Root.Named(SandboxWorkflowKeys.Quote)
+            .WaitFor(SandboxWorkflowKeys.PaymentCaptured, armedOccurrence, TimeSpan.FromMinutes(30))
+            .Named("await-payment")
+            .Then(new WorkflowPostPaymentStepArgs(OrderId: 9701), _NoRetries);
+
+        var workflowId = await jobs.EnqueueAsync(workflow.Build(), cancellationToken);
+        await jobs.SignalAsync(
+            SandboxWorkflowKeys.PaymentCaptured,
+            unmatchedOccurrence,
+            "captured-before-enqueue",
+            cancellationToken
+        );
+
+        return [_Id(workflowId), unmatchedOccurrence];
+    }
+
+    private static async Task<IReadOnlyList<string>> _RunWorkflowCompensationAsync(
+        IJobScheduler jobs,
+        CancellationToken cancellationToken
+    )
+    {
+        var compensated = JobWorkflow
+            .Named("order-checkout-compensated")
+            .Start(new WorkflowReserveStockArgs(OrderId: 9801), _NoRetries);
+        compensated
+            .Root.Named("reserve-stock")
+            .CompensateWith(new WorkflowReleaseStockArgs(OrderId: 9801), new JobCompensationOptions { Retries = 0 })
+            .Then(new WorkflowCapturePaymentArgs(OrderId: 9801, RefundShouldFail: false), _NoRetries)
+            .Named("capture-payment")
+            .Then(new WorkflowShipOrderFailsArgs(OrderId: 9801), _NoRetries)
+            .Named("ship-order");
+
+        var needsRepair = JobWorkflow
+            .Named("order-checkout-needs-repair")
+            .Start(new WorkflowReserveStockArgs(OrderId: 9802), _NoRetries);
+        needsRepair
+            .Root.Named("reserve-stock")
+            .CompensateWith(new WorkflowReleaseStockArgs(OrderId: 9802), new JobCompensationOptions { Retries = 0 })
+            .Then(new WorkflowCapturePaymentArgs(OrderId: 9802, RefundShouldFail: true), _NoRetries)
+            .Named("capture-payment")
+            .Then(new WorkflowShipOrderFailsArgs(OrderId: 9802), _NoRetries)
+            .Named("ship-order");
+
+        var compensatedId = await jobs.EnqueueAsync(compensated.Build(), cancellationToken);
+        var needsRepairId = await jobs.EnqueueAsync(needsRepair.Build(), cancellationToken);
+
+        return [_Id(compensatedId), _Id(needsRepairId)];
+    }
+
+    private static async Task<IReadOnlyList<string>> _RunWorkflowDeadlineAsync(
+        IJobScheduler jobs,
+        TimeProvider clock,
+        CancellationToken cancellationToken
+    )
+    {
+        var waitOccurrence = $"dl-pay-{Guid.NewGuid():N}"[..18];
+        var upcomingOccurrence = $"dl-up-{Guid.NewGuid():N}"[..18];
+
+        var compensated = JobWorkflow
+            .Named("order-deadline-compensated")
+            .Deadline(TimeSpan.FromSeconds(2))
+            .Start(new WorkflowReserveStockArgs(OrderId: 9901), _NoRetries);
+        compensated
+            .Root.Named("reserve-stock")
+            .CompensateWith(new WorkflowReleaseStockArgs(OrderId: 9901), new JobCompensationOptions { Retries = 0 })
+            .WaitFor(SandboxWorkflowKeys.PaymentCaptured, waitOccurrence, TimeSpan.FromMinutes(10))
+            .Named("await-payment")
+            .Then(new WorkflowPostPaymentStepArgs(OrderId: 9901), _NoRetries);
+
+        var failed = JobWorkflow
+            .Named("order-deadline-failed")
+            .Deadline(TimeSpan.FromSeconds(1))
+            .Start(new WorkflowQuoteStepArgs(OrderId: 9902), clock.GetUtcNow().AddMinutes(30), _NoRetries);
+        failed.Root.Named("delayed-quote");
+
+        var upcoming = JobWorkflow
+            .Named("order-deadline-upcoming")
+            .Deadline(TimeSpan.FromMinutes(30))
+            .Start(new WorkflowQuoteStepArgs(OrderId: 9903), _NoRetries);
+        upcoming
+            .Root.Named(SandboxWorkflowKeys.Quote)
+            .WaitFor(SandboxWorkflowKeys.PaymentCaptured, upcomingOccurrence, TimeSpan.FromMinutes(60))
+            .Named("await-payment")
+            .Then(new WorkflowPostPaymentStepArgs(OrderId: 9903), _NoRetries);
+
+        var compensatedId = await jobs.EnqueueAsync(compensated.Build(), cancellationToken);
+        var failedId = await jobs.EnqueueAsync(failed.Build(), cancellationToken);
+        var upcomingId = await jobs.EnqueueAsync(upcoming.Build(), cancellationToken);
+
+        return [_Id(compensatedId), _Id(failedId), _Id(upcomingId)];
+    }
+
+    private static async Task<string> _RunWorkflowRetryAsync(IJobScheduler jobs, CancellationToken cancellationToken)
+    {
+        var workflow = JobWorkflow
+            .Named("order-retryable-failure")
+            .Deadline(TimeSpan.FromHours(1))
+            .Start(new WorkflowQuoteStepArgs(OrderId: 9951), _NoRetries);
+        workflow
+            .Root.Named(SandboxWorkflowKeys.Quote)
+            .Then(new WorkflowRetryOnceArgs(OrderId: 9951), _NoRetries)
+            .Named("charge-order")
+            .Then(new ChainStepArgs("fulfil retried order", Fails: false), _NoRetries)
+            .Named("fulfil-order");
+
+        return _Id(await jobs.EnqueueAsync(workflow.Build(), cancellationToken));
     }
 
     // The scheduler's recurring API takes no overlap policy, so the definition goes through the cron job manager, which
@@ -308,6 +509,25 @@ public static class SandboxScenarios
     )
     {
         return _Id(await jobs.EnqueueAsync(args, _NoRetries, cancellationToken));
+    }
+
+    // Two bodies over the threshold and one under it, so the claimed rows read beside one the store keeps whole.
+    private static async Task<IReadOnlyList<string>> _PublishDocumentsAsync(
+        IBus bus,
+        CancellationToken cancellationToken
+    )
+    {
+        var receipts = new List<string>();
+        foreach (var (documentId, length) in new[] { (1, 4096), (2, 64 * 1024), (3, 64) })
+        {
+            var receipt = await bus.PublishAsync(
+                new SandboxDocumentAttached(documentId, new string('x', length)),
+                cancellationToken
+            );
+            receipts.Add(_Id(receipt));
+        }
+
+        return receipts;
     }
 
     private static async Task<IReadOnlyList<string>> _PublishOrdersAsync(IBus bus, CancellationToken cancellationToken)
@@ -491,6 +711,22 @@ public static class SandboxScenarios
         for (var index = 0; index < 6; index++)
         {
             var message = new SandboxQuoteRequested(QuoteId: 5001 + index);
+            receipts.Add(_Id(await queue.EnqueueAsync(message, cancellationToken)));
+        }
+
+        return receipts;
+    }
+
+    // Two full batches and a partial one, so the last batch closes on the wait rather than the size.
+    private static async Task<IReadOnlyList<string>> _EnqueueStockMovementsAsync(
+        IQueue queue,
+        CancellationToken cancellationToken
+    )
+    {
+        var receipts = new List<string>();
+        for (var index = 0; index < 1_100; index++)
+        {
+            var message = new SandboxStockMoved(MovementId: 6001 + index, Quantity: 1 + (index % 5));
             receipts.Add(_Id(await queue.EnqueueAsync(message, cancellationToken)));
         }
 

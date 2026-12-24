@@ -4,11 +4,10 @@ using System.Data.Common;
 using Headless.Hosting.Schema;
 using Headless.Sql.Sqlite;
 using Headless.Testing.AspNetCore;
+using Headless.Testing.Database;
 using Headless.Testing.Tests;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
-using Respawn;
-using Respawn.Graph;
 
 namespace Tests;
 
@@ -38,7 +37,7 @@ public sealed class DatabaseResetPreservationTests : TestBase
         await using var connection = await _CreateDatabaseAsync(_CreateSharedDatabaseConnectionString());
         var reset = await DatabaseReset.CreateAsync(
             connection,
-            new DatabaseResetOptions { DbAdapter = DbAdapter.Sqlite, TablesToPreserve = [new Table(_Custom)] },
+            new DatabaseResetOptions { TablesToPreserve = [new DatabaseTable(_Custom)] },
             AbortToken
         );
 
@@ -46,9 +45,7 @@ public sealed class DatabaseResetPreservationTests : TestBase
         await reset.ResetAsync(connection, AbortToken);
 
         // then
-        (await _CountAsync(connection, SchemaRunner.HistoryTableName))
-            .Should()
-            .Be(1);
+        (await _CountAsync(connection, SchemaRunner.HistoryTableName)).Should().Be(1);
         (await _CountAsync(connection, _EfHistory)).Should().Be(1);
         (await _CountAsync(connection, _Custom)).Should().Be(1);
         (await _CountAsync(connection, _AppData)).Should().Be(0);
@@ -62,20 +59,13 @@ public sealed class DatabaseResetPreservationTests : TestBase
         var connectionString = _CreateSharedDatabaseConnectionString();
         await using var connection = await _CreateDatabaseAsync(connectionString);
         await using var services = _CreateHostServices(connectionString);
-        var reset = await DatabaseReset.CreateAsync(
-            connection,
-            services,
-            new DatabaseResetOptions { DbAdapter = DbAdapter.Sqlite },
-            AbortToken
-        );
+        var reset = await DatabaseReset.CreateAsync(connection, services, options: null, AbortToken);
 
         // when
         await reset.ResetAsync(connection, AbortToken);
 
         // then
-        (await _CountAsync(connection, _HostState))
-            .Should()
-            .Be(1);
+        (await _CountAsync(connection, _HostState)).Should().Be(1);
         (await _CountAsync(connection, SchemaRunner.HistoryTableName)).Should().Be(1);
         (await _CountAsync(connection, _EfHistory)).Should().Be(1);
         (await _CountAsync(connection, _AppData)).Should().Be(0);
@@ -110,7 +100,7 @@ public sealed class DatabaseResetPreservationTests : TestBase
         var reset = await DatabaseReset.CreateAsync(
             connection,
             services,
-            new DatabaseResetOptions { DbAdapter = DbAdapter.Sqlite, PreserveHostStateTables = false },
+            new DatabaseResetOptions { PreserveHostStateTables = false },
             AbortToken
         );
 
@@ -133,7 +123,7 @@ public sealed class DatabaseResetPreservationTests : TestBase
         var reset = await DatabaseReset.CreateAsync(
             connection,
             services,
-            new DatabaseResetOptions { DbAdapter = DbAdapter.Sqlite, PreserveHostStateTables = false },
+            new DatabaseResetOptions { PreserveHostStateTables = false },
             AbortToken
         );
 
@@ -141,9 +131,7 @@ public sealed class DatabaseResetPreservationTests : TestBase
         await reset.ResetAsync(connection, AbortToken);
 
         // then
-        (await _CountAsync(connection, _HostState))
-            .Should()
-            .Be(0);
+        (await _CountAsync(connection, _HostState)).Should().Be(0);
         (await _CountAsync(connection, SchemaRunner.HistoryTableName)).Should().Be(1);
     }
 
@@ -160,9 +148,7 @@ public sealed class DatabaseResetPreservationTests : TestBase
         await _server.ResetDatabaseAsync(AbortToken);
 
         // then
-        (await _CountAsync(keeper, _HostState))
-            .Should()
-            .Be(1);
+        (await _CountAsync(keeper, _HostState)).Should().Be(1);
         (await _CountAsync(keeper, SchemaRunner.HistoryTableName)).Should().Be(1);
         (await _CountAsync(keeper, _AppData)).Should().Be(0);
     }
@@ -180,9 +166,7 @@ public sealed class DatabaseResetPreservationTests : TestBase
         await _server.ResetDatabaseAsync(AbortToken);
 
         // then
-        (await _CountAsync(keeper, _HostState))
-            .Should()
-            .Be(0);
+        (await _CountAsync(keeper, _HostState)).Should().Be(0);
         (await _CountAsync(keeper, SchemaRunner.HistoryTableName)).Should().Be(1);
     }
 
@@ -195,7 +179,6 @@ public sealed class DatabaseResetPreservationTests : TestBase
         server.ConfigureDatabaseReset(options =>
         {
             options.ConnectionProvider = _ => new SqliteConnection(connectionString);
-            options.DbAdapter = DbAdapter.Sqlite;
             options.PreserveHostStateTables = preserveHostStateTables;
         });
 

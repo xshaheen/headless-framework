@@ -6,6 +6,7 @@ using Headless.Coordination;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Storage.PostgreSql;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -74,12 +75,19 @@ public sealed class PostgreSqlRetentionTests(PostgreSqlTestFixture fixture) : Te
             )
         );
 
+        var databaseNow = new DateTimeOffset(
+            await connection.ExecuteScalarAsync<DateTime>(
+                new CommandDefinition("SELECT clock_timestamp()", cancellationToken: AbortToken)
+            ),
+            TimeSpan.Zero
+        );
+
         // Applying the schema again must be a no-op that leaves the retention index in place.
         await TestMessagingSchema.ApplyAsync(_postgreSqlOptions.Value, _schema, AbortToken);
 
         // Capture the selection of expired inbox generations the provider executed, so the plan assertion cannot
         // drift from its SQL.
-        using var capture = new RetentionCommandLogger();
+        using var capture = new RecordingLoggerProvider();
         using var loggerFactory = Microsoft.Extensions.Logging.LoggerFactory.Create(builder =>
             builder.SetMinimumLevel(LogLevel.Debug).AddProvider(capture)
         );
@@ -89,17 +97,16 @@ public sealed class PostgreSqlRetentionTests(PostgreSqlTestFixture fixture) : Te
         _postgreSqlOptions!.Value.DataSource = dataSource;
         try
         {
-            (
-                await _storage!.DeleteExpiresAsync(
-                    _tableNames.GetReceivedTableName(),
-                    DateTimeOffset.UtcNow,
-                    3,
-                    AbortToken
-                )
-            )
+            (await _storage!.DeleteExpiresAsync(_tableNames.GetReceivedTableName(), databaseNow, 3, AbortToken))
                 .Should()
                 .Be(3);
-            var command = capture.Command;
+            var command = capture
+                .Entries.Select(static entry => entry["CommandText"])
+                .OfType<string>()
+                .LastOrDefault(static sql =>
+                    sql.Contains("\"effective_expires_at\" <", StringComparison.Ordinal)
+                    && sql.Contains("SKIP LOCKED", StringComparison.Ordinal)
+                );
             command.Should().NotBeNull();
             await using var transaction = await connection.BeginTransactionAsync(AbortToken);
             await using var explain = new NpgsqlCommand(
@@ -107,31 +114,17 @@ public sealed class PostgreSqlRetentionTests(PostgreSqlTestFixture fixture) : Te
                 connection,
                 transaction
             );
-            explain.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = DateTimeOffset.UtcNow });
+            explain.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = databaseNow });
             explain.Parameters.Add(new NpgsqlParameter<int> { TypedValue = 3 });
             var plan = (string)(await explain.ExecuteScalarAsync(AbortToken))!;
             Logger.LogInformation("PostgreSQL cleanup plan: {Plan}", plan);
             plan.Should().Contain("idx_messaging_received_inbox_retention");
             plan.Should().NotContain("\"Node Type\": \"Seq Scan\"");
             await transaction.RollbackAsync(AbortToken);
-            (
-                await _storage.DeleteExpiresAsync(
-                    _tableNames.GetReceivedTableName(),
-                    DateTimeOffset.UtcNow,
-                    20,
-                    AbortToken
-                )
-            )
+            (await _storage.DeleteExpiresAsync(_tableNames.GetReceivedTableName(), databaseNow, 20, AbortToken))
                 .Should()
                 .Be(7);
-            (
-                await _storage.DeleteExpiresAsync(
-                    _tableNames.GetReceivedTableName(),
-                    DateTimeOffset.UtcNow,
-                    20,
-                    AbortToken
-                )
-            )
+            (await _storage.DeleteExpiresAsync(_tableNames.GetReceivedTableName(), databaseNow, 20, AbortToken))
                 .Should()
                 .Be(0);
             var counts = await connection.QuerySingleAsync<(long Rows, long Receipts, long Audits)>(
@@ -150,44 +143,5 @@ public sealed class PostgreSqlRetentionTests(PostgreSqlTestFixture fixture) : Te
         {
             _postgreSqlOptions.Value.DataSource = null;
         }
-    }
-
-    private sealed class RetentionCommandLogger : ILoggerProvider, ILogger
-    {
-        public string? Command { get; private set; }
-
-        public ILogger CreateLogger(string categoryName) => this;
-
-        public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull => null;
-
-        public bool IsEnabled(LogLevel logLevel) => true;
-
-        public void Log<TState>(
-            LogLevel logLevel,
-            EventId eventId,
-            TState state,
-            Exception? exception,
-            Func<TState, Exception?, string> formatter
-        )
-        {
-            if (state is IEnumerable<KeyValuePair<string, object?>> values)
-            {
-                foreach (var pair in values)
-                {
-                    if (
-                        string.Equals(pair.Key, "CommandText", StringComparison.Ordinal)
-                        && pair.Value is string sql
-                        && sql.Contains("\"effective_expires_at\" <", StringComparison.Ordinal)
-                        && sql.Contains("SKIP LOCKED", StringComparison.Ordinal)
-                    )
-                    {
-                        Command = sql;
-                    }
-                }
-            }
-        }
-
-        public void Dispose() { }
     }
 }

@@ -4,13 +4,14 @@
     <PackageTags>headless;blobs;cloudflare-r2;dotnet</PackageTags>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Blobs.CloudflareR2.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.Blobs.CloudflareR2.Tests.Integration" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="AWSSDK.S3" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\Headless.Blobs.Aws\Headless.Blobs.Aws.csproj" />
+    <ProjectReference Include="..\Headless.Blobs.S3\Headless.Blobs.S3.csproj" />
     <ProjectReference Include="..\Headless.Blobs.Abstractions\Headless.Blobs.Abstractions.csproj" />
     <ProjectReference Include="..\Headless.Blobs\Headless.Blobs.csproj" />
     <ProjectReference Include="..\Headless.Hosting\Headless.Hosting.csproj" />

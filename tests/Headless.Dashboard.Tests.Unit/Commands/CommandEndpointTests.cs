@@ -293,6 +293,19 @@ public sealed class CommandEndpointTests : TestBase
     }
 
     [Fact]
+    public async Task should_record_the_sub_claim_as_the_actor_when_the_operator_has_no_name_or_name_identifier()
+    {
+        await using var app = await _StartAsync();
+        using var client = ShellTestHost.Client(app);
+        var cookie = await ShellTestHost.SignInAsync(client, "Bearer sub:diag-operator", AbortToken);
+
+        using var response = await _RequeueAsync(client, cookie, ["run-000001"]);
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        _log.Entries.Should().ContainSingle().Which.Actor.Should().Be("diag-operator");
+    }
+
+    [Fact]
     public async Task should_run_the_command_and_log_one_entry_when_an_operator_requeues_by_ids()
     {
         await using var app = await _StartAsync();

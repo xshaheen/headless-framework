@@ -5,12 +5,16 @@ using System.Threading.RateLimiting;
 using Headless.Api;
 using Headless.OpenApi;
 using Headless.Testing.Tests;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Authorization.Infrastructure;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ApiExplorer;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.OpenApi;
 
 namespace Tests;
 
@@ -129,7 +133,214 @@ public sealed class AuthorizationPolicyDocumentTests : TestBase
         operation["security"]!.ToJsonString().Should().Be("""[{"Bearer":[]}]""");
     }
 
+    [Fact]
+    public async Task should_select_the_policy_providers_schemes_for_mvc_and_minimal_endpoints()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder =>
+            {
+                builder.Services.AddSingleton<IAuthorizationPolicyProvider, ReportPolicyProvider>();
+                // The middleware authenticates the document request under the fallback policy even with AllowAnonymous.
+                builder
+                    .Services.AddAuthentication()
+                    .AddScheme<AuthenticationSchemeOptions, SecuritySchemeDiscoveryTests.PlainHandler>("ApiKey", _ =>
+                    { });
+                builder
+                    .Services.AddControllers()
+                    .ConfigureApplicationPartManager(manager =>
+                        manager.FeatureProviders.Add(new SingleControllerFeatureProvider(typeof(ReportsController)))
+                    );
+                builder.Services.AddHeadlessOpenApi();
+                builder.Services.ConfigureHeadlessOpenApi(options =>
+                {
+                    options.AddApiKeySecurity = true;
+                    options.SecuritySchemes["Basic"] = new OpenApiSecurityScheme
+                    {
+                        Type = SecuritySchemeType.Http,
+                        Scheme = "basic",
+                    };
+                });
+            },
+            app =>
+            {
+                app.MapControllers().RequireAuthorization("reports.read");
+                app.MapGet("/report", () => "ok").RequireAuthorization("reports.read");
+                app.MapGet("/default", () => "ok").RequireAuthorization();
+                app.MapGet("/fallback", () => "ok");
+                app.MapGet("/public", () => "ok").RequireAuthorization("reports.read").AllowAnonymous();
+            },
+            "v1",
+            AbortToken
+        );
+
+        document.Operation("/report", "get")["security"].ShouldBeJson("""[{"Basic":[]}]""");
+        var mvc = document.Operation("/reports", "get");
+        mvc["security"].ShouldBeJson("""[{"Basic":[]}]""");
+        mvc["responses"]!["403"]!["content"]!["application/problem+json"]!["examples"]!
+            ["tenantRequired"]
+            .Should()
+            .NotBeNull();
+        document
+            .Operation("/reports/export", "get")["security"]
+            .ShouldBeJson("""[{"Bearer":["reader"]},{"Basic":["reader"]}]""");
+        document.Operation("/default", "get")["security"].ShouldBeJson("""[{"Bearer":[]}]""");
+        var fallback = document.Operation("/fallback", "get");
+        fallback["security"].ShouldBeJson("""[{"ApiKey":[]}]""");
+        _ResponseCodes(fallback).Should().Contain("401");
+        document.Operation("/public", "get")["security"].Should().BeNull();
+        document.Operation("/reports/public", "get")["security"].Should().BeNull();
+        document.ShouldBeValidOpenApi("the provider's authentication schemes");
+    }
+
+    [Fact]
+    public async Task should_combine_named_inline_and_explicit_schemes_without_offering_unrelated_components()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder =>
+            {
+                builder
+                    .Services.AddAuthorizationBuilder()
+                    .AddPolicy("first", policy => policy.AddAuthenticationSchemes("ApiKey").RequireAuthenticatedUser())
+                    .AddPolicy("second", policy =>
+                        policy.AddAuthenticationSchemes("Bearer").RequireAuthenticatedUser()
+                    );
+                builder.Services.AddHeadlessOpenApi();
+                builder.Services.ConfigureHeadlessOpenApi(options =>
+                {
+                    options.AddApiKeySecurity = true;
+                    options.SecuritySchemes["Extra"] = new OpenApiSecurityScheme
+                    {
+                        Type = SecuritySchemeType.Http,
+                        Scheme = "basic",
+                    };
+                });
+            },
+            app =>
+            {
+                app.MapGet("/combined", () => "ok").RequireAuthorization("first", "second", "first");
+                app.MapGet("/explicit", () => "ok")
+                    .RequireAuthorization(
+                        new AuthorizeAttribute { AuthenticationSchemes = " Extra , Bearer , Extra ", Roles = "reader" }
+                    );
+                app.MapGet("/inline", () => "ok")
+                    .RequireAuthorization("first")
+                    .RequireAuthorization(policy =>
+                        policy.AddAuthenticationSchemes("Extra").RequireAuthenticatedUser()
+                    );
+                app.MapGet("/unmapped", () => "ok")
+                    .RequireAuthorization(new AuthorizeAttribute { AuthenticationSchemes = "Other" });
+            },
+            "v1",
+            AbortToken
+        );
+
+        document.Operation("/combined", "get")["security"].ShouldBeJson("""[{"ApiKey":[]},{"Bearer":[]}]""");
+        document
+            .Operation("/explicit", "get")["security"]
+            .ShouldBeJson("""[{"Extra":["reader"]},{"Bearer":["reader"]}]""");
+        document.Operation("/inline", "get")["security"].ShouldBeJson("""[{"ApiKey":[]},{"Extra":[]}]""");
+        document.Operation("/unmapped", "get")["security"].Should().BeNull();
+        document.ShouldBeValidOpenApi("the combined authentication schemes");
+    }
+
+    [Fact]
+    public async Task should_let_the_selector_map_aliases_and_exclude_delegation_for_a_stricter_policy()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder =>
+            {
+                builder
+                    .Services.AddAuthorizationBuilder()
+                    .AddPolicy("read", policy => policy.AddAuthenticationSchemes("Session").RequireAuthenticatedUser())
+                    .AddPolicy("approve", policy => policy.RequireClaim("direct"));
+                builder.Services.AddHeadlessOpenApi();
+                builder.Services.ConfigureHeadlessOpenApi(options =>
+                {
+                    options.SecuritySchemes["Delegated"] = new OpenApiSecurityScheme
+                    {
+                        Type = SecuritySchemeType.Http,
+                        Scheme = "bearer",
+                    };
+                    options.SecuritySchemeSelector = description =>
+                    {
+                        var policy = description.GetProperty<AuthorizationPolicy>();
+                        policy.Should().NotBeNull();
+                        policy.AuthenticationSchemes.Should().Equal("Session");
+                        return policy
+                            .Requirements.OfType<ClaimsAuthorizationRequirement>()
+                            .Any(r => string.Equals(r.ClaimType, "direct", StringComparison.Ordinal))
+                            ? ["Bearer"]
+                            : ["Bearer", "Delegated"];
+                    };
+                });
+            },
+            app =>
+            {
+                app.MapGet("/read", () => "ok").RequireAuthorization("read");
+                app.MapGet("/approve", () => "ok").RequireAuthorization("read", "approve");
+                app.MapGet("/open", () => "ok").RequireAuthorization("read").AllowAnonymous();
+            },
+            "v1",
+            AbortToken
+        );
+
+        document.Operation("/read", "get")["security"].ShouldBeJson("""[{"Bearer":[]},{"Delegated":[]}]""");
+        document.Operation("/approve", "get")["security"].ShouldBeJson("""[{"Bearer":[]}]""");
+        document.Operation("/open", "get")["security"].Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_fail_generation_for_an_unknown_policy_on_a_protected_operation()
+    {
+        var generate = () =>
+            OpenApiTestHost.GetDocumentAsync(
+                builder => builder.Services.AddHeadlessOpenApi(),
+                app => app.MapGet("/unknown", () => "ok").RequireAuthorization("missing"),
+                "v1",
+                AbortToken
+            );
+
+        await generate.Should().ThrowAsync<InvalidOperationException>().WithMessage("*missing*");
+    }
+
     private static string[] _ResponseCodes(JsonNode operation) => operation["responses"]!.ExactStatusCodes();
+
+    private sealed class ReportPolicyProvider : IAuthorizationPolicyProvider
+    {
+        public Task<AuthorizationPolicy?> GetPolicyAsync(string policyName) =>
+            Task.FromResult(
+                string.Equals(policyName, "reports.read", StringComparison.Ordinal)
+                    ? new AuthorizationPolicyBuilder("Basic")
+                        .RequireAuthenticatedUser()
+                        .AddRequirements(new TenantRequirement())
+                        .Build()
+                    : null
+            );
+
+        public Task<AuthorizationPolicy> GetDefaultPolicyAsync() =>
+            Task.FromResult(new AuthorizationPolicyBuilder("Bearer").RequireAuthenticatedUser().Build());
+
+        public Task<AuthorizationPolicy?> GetFallbackPolicyAsync() =>
+            Task.FromResult<AuthorizationPolicy?>(
+                new AuthorizationPolicyBuilder("ApiKey").RequireAuthenticatedUser().Build()
+            );
+    }
+}
+
+[ApiController]
+[Route("reports")]
+internal sealed class ReportsController : ControllerBase
+{
+    [HttpGet]
+    public string Get() => "ok";
+
+    [HttpGet("export")]
+    [Authorize(AuthenticationSchemes = "Bearer", Roles = "reader")]
+    public string Export() => "ok";
+
+    [HttpGet("public")]
+    [AllowAnonymous]
+    public string PublicReport() => "ok";
 }
 
 /// <summary>An attribute that carries its own requirement, which the authorization middleware enforces.</summary>

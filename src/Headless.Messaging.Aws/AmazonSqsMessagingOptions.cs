@@ -1,8 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Amazon;
 using Amazon.Runtime;
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Messaging.Aws;
 
@@ -10,14 +10,31 @@ namespace Headless.Messaging.Aws;
 /// Configuration options for the Amazon SQS/SNS messaging transport.
 /// </summary>
 /// <remarks>
-/// <see cref="Region"/> is required. When <see cref="Credentials"/> is <see langword="null"/>,
-/// the AWS SDK resolves credentials through its standard chain (environment variables,
+/// A region is required, from <see cref="Region"/> or the AWS SDK's own region lookup. When <see cref="Credentials"/>
+/// is <see langword="null"/>, the AWS SDK resolves credentials through its standard chain (environment variables,
 /// shared credentials file, IAM instance/task roles, etc.).
 /// </remarks>
+[ConfigurationSchema(SectionPath, ExclusionPaths = [nameof(Credentials), nameof(CustomHeadersBuilder)])]
 public sealed class AmazonSqsMessagingOptions
 {
-    /// <summary>The AWS region endpoint where SQS queues and SNS topics reside.</summary>
-    public required RegionEndpoint Region { get; set; }
+    /// <summary>
+    /// The canonical configuration section path for Amazon SQS/SNS messaging options (<c>Headless:Messaging:Aws</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Messaging:Aws";
+
+    /// <summary>
+    /// The system name of the AWS region where SQS queues and SNS topics reside, such as <c>us-east-1</c>.
+    /// </summary>
+    /// <remarks>
+    /// When unset or empty, the AWS SDK's region lookup supplies it: the <c>AWS_REGION</c> environment variable, the
+    /// shared config profile, then instance metadata. Startup fails when none of them names a region, or when the
+    /// installed AWS SDK does not know the name. Set it to skip the lookup, whose metadata request takes several seconds
+    /// to fail outside AWS.
+    /// </remarks>
+    public string? Region { get; set; }
+
+    /// <summary>Why the AWS SDK's region lookup failed, such as a malformed <c>AWS_REGION</c>, for the validator to report.</summary>
+    internal string? RegionLookupError { get; set; }
 
     /// <summary>
     /// The host isolation prefix (<c>Headless:Prefix</c>) every topic and queue starts with, or empty for none. Set after
@@ -45,18 +62,6 @@ public sealed class AmazonSqsMessagingOptions
     /// When <see langword="null"/>, the standard AWS regional endpoint is used.
     /// </summary>
     public string? SqsServiceUrl { get; set; }
-
-    /// <summary>
-    /// When <see langword="true"/> (default), SNS topics, SQS queues, the queue access policy, and the SNS-to-SQS
-    /// subscriptions are created on first use. Set to <see langword="false"/> when they are managed externally (for
-    /// example by Infrastructure as Code), so the runtime identity needs no create or policy permissions.
-    /// </summary>
-    /// <remarks>
-    /// When <see langword="false"/>, the transport only looks entities up: queues by <c>sqs:GetQueueUrl</c> and topics by
-    /// <c>sns:ListTopics</c>. Every topic, queue, and subscription must exist before the host starts, and each SNS-to-SQS
-    /// subscription must enable raw message delivery, the envelope Bus consumers read.
-    /// </remarks>
-    public bool AutoProvision { get; set; } = true;
 
     /// <summary>
     /// How long a received message stays hidden from other consumers. Defaults to 30 seconds.
@@ -101,7 +106,16 @@ internal sealed class AmazonSqsMessagingOptionsValidator : AbstractValidator<Ama
 {
     public AmazonSqsMessagingOptionsValidator()
     {
-        RuleFor(x => x.Region).NotNull();
+        RuleFor(x => x.Region)
+            .Cascade(CascadeMode.Stop)
+            .NotEmpty()
+            .WithMessage(static options =>
+                options.RegionLookupError is null
+                    ? "Region is not set, and the AWS SDK found none in AWS_REGION, the shared config profile, or instance metadata."
+                    : $"Region is not set, and the AWS SDK's region lookup failed: {options.RegionLookupError}"
+            )
+            .Must(static region => AwsRegion.IsKnown(region!))
+            .WithMessage("Region '{PropertyValue}' is not a region the installed AWS SDK knows.");
 
         RuleFor(x => x.VisibilityTimeout)
             .InclusiveBetween(TimeSpan.FromSeconds(1), TimeSpan.FromHours(12))

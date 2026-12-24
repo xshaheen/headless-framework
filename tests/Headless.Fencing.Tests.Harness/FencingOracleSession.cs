@@ -333,12 +333,10 @@ public sealed class FencingOracleSession : IAsyncDisposable
 
         var handed = result.Handled.Select(lease =>
         {
-            var index = Array.FindIndex(
-                _keys,
-                k =>
-                    string.Equals(k.TenantId, lease.TenantId ?? string.Empty, StringComparison.Ordinal)
-                    && string.Equals(k.Kind, lease.Kind, StringComparison.Ordinal)
-                    && string.Equals(k.Resource, lease.Resource, StringComparison.Ordinal)
+            var index = Array.FindIndex(_keys, k =>
+                string.Equals(k.TenantId, lease.TenantId ?? string.Empty, StringComparison.Ordinal)
+                && string.Equals(k.Kind, lease.Kind, StringComparison.Ordinal)
+                && string.Equals(k.Resource, lease.Resource, StringComparison.Ordinal)
             );
 
             return string.Create(

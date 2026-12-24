@@ -23,7 +23,7 @@ internal sealed class KeyedServiceBlobStorageProvider(
         return serviceProvider.GetKeyedService<IBlobStorage>(name)
             ?? throw new InvalidOperationException(
                 $"No blob storage is registered under the name '{name}'. Register a named instance first — for "
-                    + $"example setup.AddNamed(\"{name}\", i => i.UseFileSystem(…)), i.UseAws(…), i.UseAzure(…), "
+                    + $"example setup.AddNamed(\"{name}\", i => i.UseFileSystem(…)), i.UseS3(…), i.UseAzure(…), "
                     + "i.UseCloudflareR2(…), i.UseRedis(…), or i.UseSsh(…)."
             );
     }

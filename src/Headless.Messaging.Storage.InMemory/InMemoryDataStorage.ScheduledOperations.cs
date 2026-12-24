@@ -219,8 +219,8 @@ internal sealed partial class InMemoryDataStorage
                 }
             }
 
-            var finalOutcome =
-                outcome ?? MessagingOperationEvaluator.Evaluate(operationType, request.ExpectedDueAt, state);
+            var finalOutcome = outcome
+                ?? MessagingOperationEvaluator.Evaluate(operationType, request.ExpectedDueAt, state);
 
             var messageName = row?.Name;
             var messageId = row is null ? null : _ReadMessageId(row);
@@ -238,7 +238,7 @@ internal sealed partial class InMemoryDataStorage
 
             if (finalOutcome == InboxOperationOutcome.Applied && messageLane is { } appliedLane)
             {
-                MessagingMetrics.RecordScheduledOperation(operationType, appliedLane, finalOutcome, "InMemory");
+                _metrics.RecordScheduledOperation(operationType, appliedLane, finalOutcome, "InMemory");
             }
 
             return ValueTask.FromResult(_ToScheduledResult(receipt, request, isReplay: false));

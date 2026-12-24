@@ -123,13 +123,12 @@ public sealed class RedisMessagingOptionsTests : TestBase
     public void should_keep_documented_redis_options_aligned_with_public_api()
     {
         // given
-        var repositoryRoot = _FindRepositoryRoot();
         var currentDocumentation = string.Join(
             '\n',
-            File.ReadAllText(Path.Combine(repositoryRoot, "docs", "llms", "messaging.md")),
-            File.ReadAllText(Path.Combine(repositoryRoot, "docs", "llms", "messaging", "redis.md")),
-            File.ReadAllText(Path.Combine(repositoryRoot, "docs", "llms", "index.md")),
-            File.ReadAllText(Path.Combine(repositoryRoot, "src", "Headless.Messaging.Redis", "README.md"))
+            File.ReadAllText(RepositoryFiles.FullPath("docs/llms/messaging.md")),
+            File.ReadAllText(RepositoryFiles.FullPath("docs/llms/messaging/redis.md")),
+            File.ReadAllText(RepositoryFiles.FullPath("docs/llms/index.md")),
+            File.ReadAllText(RepositoryFiles.FullPath("src/Headless.Messaging.Redis/README.md"))
         );
         var documentedOptionTypes = currentDocumentation
             .Split('`')
@@ -151,6 +150,36 @@ public sealed class RedisMessagingOptionsTests : TestBase
     }
 
     // Validator tests
+
+    [Fact]
+    public void should_default_the_delivery_budget_to_ten()
+    {
+        new RedisMessagingOptions().MaxDeliveryCount.Should().Be(10);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(1)]
+    public void should_accept_an_unlimited_or_positive_delivery_budget_when_validator(int? maxDeliveryCount)
+    {
+        var options = new RedisMessagingOptions { MaxDeliveryCount = maxDeliveryCount };
+
+        var result = new RedisMessagingOptionsValidator().Validate(options);
+
+        result.IsValid.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void should_reject_a_delivery_budget_below_one_when_validator(int maxDeliveryCount)
+    {
+        var options = new RedisMessagingOptions { MaxDeliveryCount = maxDeliveryCount };
+
+        var result = new RedisMessagingOptionsValidator().Validate(options);
+
+        result.Errors.Should().ContainSingle(e => e.PropertyName == nameof(RedisMessagingOptions.MaxDeliveryCount));
+    }
 
     [Fact]
     public void should_pass_for_valid_options_when_validator()
@@ -296,18 +325,5 @@ public sealed class RedisMessagingOptionsTests : TestBase
             BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly
         );
         return (string)property!.GetValue(options)!;
-    }
-
-    private static string _FindRepositoryRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "headless-framework.slnx")))
-        {
-            directory = directory.Parent;
-        }
-
-        return directory?.FullName
-            ?? throw new InvalidOperationException("Could not locate repository root from test output directory.");
     }
 }

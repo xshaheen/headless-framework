@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Globalization;
 using Headless.Messaging.Internal;
 using MsgHeaders = Headless.Messaging.Headers;
 
@@ -62,7 +61,7 @@ internal sealed class RecordingConsumeMiddlewarePipeline(
         var headers = context.MediumMessage.Origin.Headers;
         var generation = store.Generation;
 
-        if (_IsFromClearedRound(headers, generation))
+        if (RecordingHeaders.IsFromClearedRound(headers, generation))
         {
             // The transport handed this message over before a reset cleared its round: its Published record is gone,
             // so waiting for it would only hold the consumer thread, and recording it would leak a Consumed or
@@ -96,13 +95,6 @@ internal sealed class RecordingConsumeMiddlewarePipeline(
             _RecordUnlessCleared(context, messageInstance, generation, ex);
             throw;
         }
-    }
-
-    private static bool _IsFromClearedRound(IDictionary<string, string?> headers, long currentGeneration)
-    {
-        return headers.TryGetValue(RecordingHeaders.ResetGeneration, out var stamped)
-            && long.TryParse(stamped, NumberStyles.None, CultureInfo.InvariantCulture, out var sentGeneration)
-            && sentGeneration != currentGeneration;
     }
 
     // A reset that lands while the consumer runs moves the message into a cleared round as well.

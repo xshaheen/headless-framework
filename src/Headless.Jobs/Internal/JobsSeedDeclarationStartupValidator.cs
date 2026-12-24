@@ -64,8 +64,13 @@ internal sealed class JobsSeedDeclarationStartupValidator(IServiceProvider servi
             try
             {
                 _ = policies.ResolveRecurring(descriptor, declaration.Options);
+                _ = JobCultureValidation.ResolveForSchedule(
+                    declaration.Options?.Culture,
+                    declaration.Options?.UICulture,
+                    captureAmbient: false
+                );
             }
-            catch (ArgumentException ex)
+            catch (Exception ex) when (ex is ArgumentException or JobValidatorException)
             {
                 errors.Add($"Recurring job declaration '{declaration.Key}' has invalid options: {ex.Message}");
             }

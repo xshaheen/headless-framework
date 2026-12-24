@@ -17,6 +17,7 @@ internal sealed class EfAuditLog<TContext>(
     TimeProvider timeProvider,
     IOptions<AuditLogOptions> options,
     IEnumerable<IAuditLogEntryEnricher> enrichers,
+    EfAuditLogCommittedRows committedRows,
     IAuditClientInfoProvider? clientInfo = null
 ) : IAuditLog<TContext>
     where TContext : DbContext
@@ -41,13 +42,14 @@ internal sealed class EfAuditLog<TContext>(
                     currentTenant,
                     correlationIdProvider,
                     timeProvider,
+                    options.Value,
                     clientInfo
                 )
             );
 
         try
         {
-            enrichers.Enrich(entry);
+            enrichers.Enrich(entry, request.Properties);
         }
         catch
         {
@@ -56,6 +58,8 @@ internal sealed class EfAuditLog<TContext>(
 
             throw;
         }
+
+        committedRows.Track(context, entry.Entity);
 
         return Task.CompletedTask;
     }

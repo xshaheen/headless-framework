@@ -122,4 +122,11 @@ public enum SmsFailureKind
 
     /// <summary>The provider account has insufficient credit or balance.</summary>
     OutOfCredit = 6,
+
+    /// <summary>
+    /// The provider rejected the sender configuration, such as a sender the account does not own, a sender the
+    /// provider cannot send from, or a messaging feature the account has not enabled. The message was not sent, and a
+    /// retry fails the same way until someone fixes the configuration, so treat it as permanent and alert an operator.
+    /// </summary>
+    Configuration = 7,
 }

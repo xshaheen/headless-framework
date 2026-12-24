@@ -19,4 +19,24 @@ internal sealed class EfUnitOfWorkExecutionStrategy(IExecutionStrategy strategy)
     {
         return strategy.ExecuteAsync(attempt, static (attempt, ct) => attempt(ct), cancellationToken);
     }
+
+    public ValueTask<bool> WouldReplayAsync(Exception exception, CancellationToken cancellationToken)
+    {
+        return ValueTask.FromResult(RetriesTransientFault(strategy, exception, cancellationToken));
+    }
+
+    /// <summary>
+    /// Whether a retrying EF Core strategy would replay <paramref name="exception" />. EF Core keeps its own test
+    /// (<c>ShouldRetryOn</c>) protected, so this reads the framework's relational classification, which matches the
+    /// SQL Server, PostgreSQL, and SQLite retrying strategies; a custom strategy that retries other faults is not
+    /// seen here.
+    /// </summary>
+    internal static bool RetriesTransientFault(
+        IExecutionStrategy strategy,
+        Exception exception,
+        CancellationToken cancellationToken
+    )
+    {
+        return strategy.RetriesOnFailure && RelationalTransientFaults.IsTransient(exception, cancellationToken);
+    }
 }

@@ -90,9 +90,7 @@ public sealed class PostgreSqlDistributedLocksSharedConnectionTests : TestBase
         var source = provider.GetRequiredService<PostgresLockDataSource>();
 
         // then (the explicit string still builds a provider-owned pool with the KeepAlive default)
-        new NpgsqlConnectionStringBuilder(source.ConnectionString)
-            .KeepAlive.Should()
-            .Be(30);
+        new NpgsqlConnectionStringBuilder(source.ConnectionString).KeepAlive.Should().Be(30);
         provider.GetService<NpgsqlDataSource>().Should().BeNull();
     }
 

@@ -14,7 +14,4 @@
     <!-- FeatureValueStoreTests constructs FeatureDefinition (internal ctor) to exercise the read-through cache path. -->
     <InternalsVisibleTo Include="Headless.Features.Tests.Unit" />
   </ItemGroup>
-  <ItemGroup Label="Resources">
-    <EmbeddedResource Update="Resources\Messages.resx" />
-  </ItemGroup>
 </Project>

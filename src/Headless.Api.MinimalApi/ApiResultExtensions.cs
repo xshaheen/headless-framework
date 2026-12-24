@@ -16,6 +16,9 @@ namespace Headless.Api;
 ///   <item><see cref="ValidationError"/> → 422 Unprocessable Entity</item>
 ///   <item><see cref="ForbiddenError"/> → 403 Forbidden, with the error's description as the <c>detail</c></item>
 ///   <item><see cref="UnauthorizedError"/> → 401 Unauthorized, with a carried error's description as the <c>detail</c></item>
+///   <item><see cref="PreconditionFailedError"/> → 412 Precondition Failed</item>
+///   <item><see cref="TooManyRequestsError"/> → 429 Too Many Requests, with a <c>Retry-After</c> header</item>
+///   <item><see cref="ServiceUnavailableError"/> → 503 Service Unavailable, with <c>Cache-Control: no-store</c></item>
 ///   <item><see cref="AggregateError"/> containing only validation errors → 422 Unprocessable Entity</item>
 ///   <item>Other <see cref="AggregateError"/> instances → 409 Conflict</item>
 ///   <item><see cref="ConflictError"/> → 409 Conflict</item>
@@ -153,8 +156,12 @@ public static class ApiResultExtensions
         var problemDetails = ApiResultErrorProblemDetails.Create(
             error,
             services.GetRequiredService<IProblemDetailsCreator>(),
-            ApiResultErrorProblemDetails.GetMappings(services)
+            ApiResultErrorProblemDetails.GetMappings(services),
+            out var retryAfterSeconds,
+            out var noStore
         );
+
+        ApiResultErrorProblemDetails.ApplyResponseHeaders(httpContext.Response, retryAfterSeconds, noStore);
 
         return TypedResults.Problem(problemDetails);
     }

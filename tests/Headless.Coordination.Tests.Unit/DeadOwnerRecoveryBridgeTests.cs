@@ -341,6 +341,11 @@ public sealed class DeadOwnerRecoveryBridgeTests : TestBase
             return ValueTask.FromResult(default(NodeIdentity));
         }
 
+        public ValueTask<NodeIdentity> WaitForRegistrationAsync(CancellationToken cancellationToken = default)
+        {
+            return ValueTask.FromResult(default(NodeIdentity));
+        }
+
         public ValueTask<bool> HeartbeatAsync(CancellationToken cancellationToken = default)
         {
             return ValueTask.FromResult(true);
@@ -471,6 +476,7 @@ public sealed class DeadOwnerRecoveryBridgeTests : TestBase
             new CoordinationOptions(),
             new MembershipEventSource(NullLogger<MembershipEventSource>.Instance, new FakeTimeProvider()),
             timeProvider,
+            new FakeTimeProvider(),
             hostApplicationLifetime: null,
             NullLogger<MembershipService>.Instance
         );

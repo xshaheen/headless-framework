@@ -34,6 +34,8 @@ describe('jobs servers', () => {
       running: 500,
       runningCapped: true,
       lastHeartbeatAt: null,
+      schedulerState: 'Unknown',
+      schedulerStateReason: 'Node forwarding is not configured.',
     }),
   ]
 
@@ -56,6 +58,7 @@ describe('jobs servers', () => {
       'Server',
       'Role',
       'State',
+      'Scheduler',
       'Workers',
       'Last beat',
       'Claimed functions',
@@ -65,6 +68,7 @@ describe('jobs servers', () => {
       'node-aThis node',
       'api',
       'Alive',
+      'Running',
       '2 of 16 busy',
       '10 sec. ago',
       'billing.chargebilling.refund',
@@ -75,6 +79,7 @@ describe('jobs servers', () => {
       'node-b',
       '',
       'Suspected',
+      'Unknown',
       '500+ busy · Not published',
       'Not tracked',
       'No run filter published',
@@ -127,11 +132,98 @@ describe('jobs servers', () => {
     expect(within(panel).getByRole('link', { name: 'billing.charge' }).getAttribute('href')).toBe(
       '/jobs/functions/billing.charge',
     )
-    expect(within(panel).queryByRole('button', { name: /scheduler/i })).toBeNull()
+    expect(within(panel).getByRole('button', { name: 'Stop scheduler' })).toBeTruthy()
+    expect(panel.textContent).toContain("Stopping a scheduler lasts until this node's process restarts")
 
     await actor.click(screen.getByRole('row', { name: /node-b/ }))
     const peer = await screen.findByRole('region', { name: 'Server node-b' })
     expect(within(peer).getByText('Known only on that node')).toBeTruthy()
+    expect(peer.textContent).toContain('Node forwarding is not configured.')
     expect(peer.textContent).not.toContain('TimeoutException')
+    expect(within(peer).getByRole('button', { name: 'Stop scheduler' }).getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('stops a running scheduler with confirmation and starts a stopped scheduler', async () => {
+    const actor = user()
+    const live = [node({ identity: 'node-a', isLocal: true, schedulerState: 'Running' })]
+    const view = open(
+      {
+        nodes: live,
+        extra: (request) => {
+          if (request.path === 'jobs/commands/jobs.stop-scheduler') {
+            live[0] = { ...live[0]!, schedulerState: 'Stopped' }
+            return { rows: [{ id: 'node-a', outcome: 'done' }] }
+          }
+          if (request.path === 'jobs/commands/jobs.start-scheduler') {
+            live[0] = { ...live[0]!, schedulerState: 'Running' }
+            return { rows: [{ id: 'node-a', outcome: 'done' }] }
+          }
+          return undefined
+        },
+      },
+      { path: 'nodes' },
+    )
+
+    await actor.click(await screen.findByRole('row', { name: /node-a/ }))
+    const panel = await screen.findByRole('region', { name: 'Server node-a' })
+
+    await actor.click(within(panel).getByRole('button', { name: 'Stop scheduler' }))
+    const dialog = await screen.findByRole('alertdialog')
+    await actor.type(within(dialog).getByRole('textbox', { name: /Reason/ }), 'maintenance window')
+    await actor.click(within(dialog).getByRole('button', { name: /Stop scheduler/i }))
+
+    await waitFor(() =>
+      expect(view.requests.some((request) => request.path === 'jobs/commands/jobs.stop-scheduler')).toBe(true),
+    )
+    await waitFor(() => expect(within(panel).getByRole('button', { name: 'Start scheduler' })).toBeTruthy())
+
+    await actor.click(within(panel).getByRole('button', { name: 'Start scheduler' }))
+    const startDialog = await screen.findByRole('alertdialog')
+    await actor.type(within(startDialog).getByRole('textbox', { name: /Reason/ }), 'maintenance complete')
+    await actor.click(within(startDialog).getByRole('button', { name: /Start scheduler/i }))
+
+    await waitFor(() =>
+      expect(view.requests.some((request) => request.path === 'jobs/commands/jobs.start-scheduler')).toBe(true),
+    )
+    await waitFor(() => expect(within(panel).getByRole('button', { name: 'Stop scheduler' })).toBeTruthy())
+  })
+
+  it('shows a server refusal in place when stopping a scheduler fails', async () => {
+    const actor = user()
+    open(
+      {
+        nodes: [node({ identity: 'node-a', isLocal: true, schedulerState: 'Running' })],
+        extra: (request) => {
+          if (request.path === 'jobs/commands/jobs.stop-scheduler') {
+            return { rows: [{ id: 'node-a', outcome: 'failed', reason: 'Node node-a did not answer.' }] }
+          }
+          return undefined
+        },
+      },
+      { path: 'nodes' },
+    )
+
+    await actor.click(await screen.findByRole('row', { name: /node-a/ }))
+    const panel = await screen.findByRole('region', { name: 'Server node-a' })
+
+    await actor.click(within(panel).getByRole('button', { name: 'Stop scheduler' }))
+    const dialog = await screen.findByRole('alertdialog')
+    await actor.type(within(dialog).getByRole('textbox', { name: /Reason/ }), 'maintenance')
+    await actor.click(within(dialog).getByRole('button', { name: /Stop scheduler/i }))
+
+    await screen.findByText(/Node node-a did not answer/)
+  })
+
+  it('disables scheduler control for a viewer', async () => {
+    const actor = user()
+    open(
+      { nodes: [node({ identity: 'node-a', isLocal: true, schedulerState: 'Running' })] },
+      { path: 'nodes', permissions: { canOperate: false } },
+    )
+
+    await actor.click(await screen.findByRole('row', { name: /node-a/ }))
+    const panel = await screen.findByRole('region', { name: 'Server node-a' })
+    const button = within(panel).getByRole('button', { name: 'Stop scheduler' })
+    expect(button.getAttribute('aria-disabled')).toBe('true')
   })
 })

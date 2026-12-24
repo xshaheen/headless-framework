@@ -39,6 +39,21 @@ public static class SetupMessagingRabbitMq
     extension(MessagingSetupBuilder setup)
     {
         /// <summary>
+        /// Registers RabbitMQ as the message transport, binding and validating
+        /// <see cref="RabbitMqMessagingOptions"/> from the <see cref="RabbitMqMessagingOptions.SectionPath"/>
+        /// (<c>Headless:Messaging:RabbitMq</c>) configuration section.
+        /// </summary>
+        /// <returns>The same <paramref name="setup"/> builder for chaining.</returns>
+        public MessagingSetupBuilder UseRabbitMq()
+        {
+            return _RegisterRabbitMq(setup, static services =>
+                services.Configure<RabbitMqMessagingOptions, RabbitMqMessagingOptionsValidator>(
+                    RabbitMqMessagingOptions.SectionPath
+                )
+            );
+        }
+
+        /// <summary>
         /// Registers RabbitMQ as the message transport, connecting to <paramref name="hostName"/>
         /// with all other options at their defaults.
         /// </summary>
@@ -64,9 +79,8 @@ public static class SetupMessagingRabbitMq
         {
             Argument.IsNotNull(config);
 
-            return _RegisterRabbitMq(
-                setup,
-                services => services.Configure<RabbitMqMessagingOptions, RabbitMqMessagingOptionsValidator>(config)
+            return _RegisterRabbitMq(setup, services =>
+                services.Configure<RabbitMqMessagingOptions, RabbitMqMessagingOptionsValidator>(config)
             );
         }
 
@@ -80,9 +94,8 @@ public static class SetupMessagingRabbitMq
         {
             Argument.IsNotNull(configure);
 
-            return _RegisterRabbitMq(
-                setup,
-                services => services.Configure<RabbitMqMessagingOptions, RabbitMqMessagingOptionsValidator>(configure)
+            return _RegisterRabbitMq(setup, services =>
+                services.Configure<RabbitMqMessagingOptions, RabbitMqMessagingOptionsValidator>(configure)
             );
         }
 
@@ -100,15 +113,33 @@ public static class SetupMessagingRabbitMq
         {
             Argument.IsNotNull(configure);
 
-            return _RegisterRabbitMq(
-                setup,
-                services => services.Configure<RabbitMqMessagingOptions, RabbitMqMessagingOptionsValidator>(configure)
+            return _RegisterRabbitMq(setup, services =>
+                services.Configure<RabbitMqMessagingOptions, RabbitMqMessagingOptionsValidator>(configure)
             );
         }
     }
 
     extension(MessagingTransportBuilder transport)
     {
+        /// <summary>
+        /// Registers a RabbitMQ broker as this named transport, binding and validating its own
+        /// <see cref="RabbitMqMessagingOptions"/> from the <c>Headless:Messaging:RabbitMq:{name}</c> configuration
+        /// section. Named transports read only their own sub-section and never inherit values from the default section.
+        /// </summary>
+        /// <returns>The messaging setup builder, for chaining.</returns>
+        /// <exception cref="InvalidOperationException">This named transport already has a provider.</exception>
+        public MessagingSetupBuilder UseRabbitMq()
+        {
+            var sectionPath = ConfigurationPath.Combine(RabbitMqMessagingOptions.SectionPath, transport.Name);
+
+            return _RegisterNamedRabbitMq(transport, (services, optionsName) =>
+                services.Configure<RabbitMqMessagingOptions, RabbitMqMessagingOptionsValidator>(
+                    sectionPath,
+                    optionsName
+                )
+            );
+        }
+
         /// <summary>
         /// Registers a RabbitMQ broker as this named transport, connecting to <paramref name="hostName"/> with all other
         /// options at their defaults.
@@ -136,10 +167,8 @@ public static class SetupMessagingRabbitMq
         {
             Argument.IsNotNull(config);
 
-            return _RegisterNamedRabbitMq(
-                transport,
-                (services, optionsName) =>
-                    services.Configure<RabbitMqMessagingOptions, RabbitMqMessagingOptionsValidator>(config, optionsName)
+            return _RegisterNamedRabbitMq(transport, (services, optionsName) =>
+                services.Configure<RabbitMqMessagingOptions, RabbitMqMessagingOptionsValidator>(config, optionsName)
             );
         }
 
@@ -152,13 +181,8 @@ public static class SetupMessagingRabbitMq
         {
             Argument.IsNotNull(configure);
 
-            return _RegisterNamedRabbitMq(
-                transport,
-                (services, optionsName) =>
-                    services.Configure<RabbitMqMessagingOptions, RabbitMqMessagingOptionsValidator>(
-                        configure,
-                        optionsName
-                    )
+            return _RegisterNamedRabbitMq(transport, (services, optionsName) =>
+                services.Configure<RabbitMqMessagingOptions, RabbitMqMessagingOptionsValidator>(configure, optionsName)
             );
         }
 
@@ -174,13 +198,8 @@ public static class SetupMessagingRabbitMq
         {
             Argument.IsNotNull(configure);
 
-            return _RegisterNamedRabbitMq(
-                transport,
-                (services, optionsName) =>
-                    services.Configure<RabbitMqMessagingOptions, RabbitMqMessagingOptionsValidator>(
-                        configure,
-                        optionsName
-                    )
+            return _RegisterNamedRabbitMq(transport, (services, optionsName) =>
+                services.Configure<RabbitMqMessagingOptions, RabbitMqMessagingOptionsValidator>(configure, optionsName)
             );
         }
     }
@@ -233,13 +252,15 @@ public static class SetupMessagingRabbitMq
                 sp.GetRequiredService<ILogger<RabbitMqTransport>>(),
                 sp.GetRequiredService<IConnectionChannelPool>(),
                 MessageLane.Bus,
-                sp.GetRequiredService<TimeProvider>()
+                sp.GetRequiredService<TimeProvider>(),
+                sp.GetRequiredService<IOptions<RabbitMqMessagingOptions>>().Value.QueueArguments.EnableDeadLettering
             ));
             services.AddSingleton<IQueueTransport>(sp => new RabbitMqTransport(
                 sp.GetRequiredService<ILogger<RabbitMqTransport>>(),
                 sp.GetRequiredService<IConnectionChannelPool>(),
                 MessageLane.Queue,
-                sp.GetRequiredService<TimeProvider>()
+                sp.GetRequiredService<TimeProvider>(),
+                sp.GetRequiredService<IOptions<RabbitMqMessagingOptions>>().Value.QueueArguments.EnableDeadLettering
             ));
             services.AddSingleton<IReplyTransport, RabbitMqReplyTransport>();
             services.AddSingleton<IConsumerClientFactory, RabbitMqConsumerClientFactory>();
@@ -272,52 +293,41 @@ public static class SetupMessagingRabbitMq
             configureOptions(services, _optionsName);
             _ApplyHostPrefix(services);
 
-            services.AddKeyedSingleton<IConnectionChannelPool>(
-                name,
-                (sp, _) =>
-                    new ConnectionChannelPool(
-                        sp.GetRequiredService<ILogger<ConnectionChannelPool>>(),
-                        sp.GetRequiredService<IOptions<MessagingOptions>>(),
-                        _Options(sp)
-                    )
+            services.AddKeyedSingleton<IConnectionChannelPool>(name, (sp, _) =>
+                new ConnectionChannelPool(
+                    sp.GetRequiredService<ILogger<ConnectionChannelPool>>(),
+                    sp.GetRequiredService<IOptions<MessagingOptions>>(),
+                    _Options(sp)
+                )
             );
-            services.AddKeyedSingleton<IBusTransport>(
-                name,
-                (sp, _) =>
-                    new RabbitMqTransport(
-                        sp.GetRequiredService<ILogger<RabbitMqTransport>>(),
-                        sp.GetRequiredKeyedService<IConnectionChannelPool>(name),
-                        MessageLane.Bus,
-                        sp.GetRequiredService<TimeProvider>()
-                    )
+            services.AddKeyedSingleton<IBusTransport>(name, (sp, _) =>
+                new RabbitMqTransport(
+                    sp.GetRequiredService<ILogger<RabbitMqTransport>>(),
+                    sp.GetRequiredKeyedService<IConnectionChannelPool>(name),
+                    MessageLane.Bus,
+                    sp.GetRequiredService<TimeProvider>(),
+                    _Options(sp).Value.QueueArguments.EnableDeadLettering
+                )
             );
-            services.AddKeyedSingleton<IQueueTransport>(
-                name,
-                (sp, _) =>
-                    new RabbitMqTransport(
-                        sp.GetRequiredService<ILogger<RabbitMqTransport>>(),
-                        sp.GetRequiredKeyedService<IConnectionChannelPool>(name),
-                        MessageLane.Queue,
-                        sp.GetRequiredService<TimeProvider>()
-                    )
+            services.AddKeyedSingleton<IQueueTransport>(name, (sp, _) =>
+                new RabbitMqTransport(
+                    sp.GetRequiredService<ILogger<RabbitMqTransport>>(),
+                    sp.GetRequiredKeyedService<IConnectionChannelPool>(name),
+                    MessageLane.Queue,
+                    sp.GetRequiredService<TimeProvider>(),
+                    _Options(sp).Value.QueueArguments.EnableDeadLettering
+                )
             );
-            services.AddKeyedSingleton<IConsumerClientFactory>(
-                name,
-                (sp, _) =>
-                    new RabbitMqConsumerClientFactory(
-                        _Options(sp),
-                        sp.GetRequiredKeyedService<IConnectionChannelPool>(name),
-                        sp,
-                        sp.GetService<IConsumerRegistry>()
-                    )
+            services.AddKeyedSingleton<IConsumerClientFactory>(name, (sp, _) =>
+                new RabbitMqConsumerClientFactory(
+                    _Options(sp),
+                    sp.GetRequiredKeyedService<IConnectionChannelPool>(name),
+                    sp,
+                    sp.GetService<IConsumerRegistry>()
+                )
             );
-            services.AddKeyedSingleton<ITransportTopologyProvisioner>(
-                name,
-                (sp, _) =>
-                    new RabbitMqTopologyProvisioner(
-                        sp.GetRequiredKeyedService<IConnectionChannelPool>(name),
-                        _Options(sp)
-                    )
+            services.AddKeyedSingleton<ITransportTopologyProvisioner>(name, (sp, _) =>
+                new RabbitMqTopologyProvisioner(sp.GetRequiredKeyedService<IConnectionChannelPool>(name), _Options(sp))
             );
         }
 

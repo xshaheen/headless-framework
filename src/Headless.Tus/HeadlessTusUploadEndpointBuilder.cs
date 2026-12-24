@@ -46,6 +46,92 @@ public sealed class HeadlessTusUploadEndpointBuilder
     }
 
     /// <summary>
+    /// Adds an application authorization check that runs on every non-<c>OPTIONS</c> request to this endpoint
+    /// (<c>POST</c>, <c>HEAD</c>, <c>PATCH</c>, and <c>DELETE</c>).
+    /// </summary>
+    /// <typeparam name="TAuthorizer">The authorizer type.</typeparam>
+    /// <returns>The builder for chaining.</returns>
+    /// <remarks>
+    /// Authorizers run in declaration order, after the endpoint's own owner, tenant, and stamp checks pass, and the
+    /// first refusal ends the request with the tus protocol headers attached. The authorizer is resolved from the
+    /// request's services on every request. A type the application has not registered is registered as a scoped
+    /// service.
+    /// </remarks>
+    public HeadlessTusUploadEndpointBuilder AuthorizeWith<TAuthorizer>()
+        where TAuthorizer : class, ITusUploadAuthorizer
+    {
+        Endpoint.Authorizers.Add(typeof(TAuthorizer));
+        _setup.RegisterCrossCuttingExtension(static services => services.TryAddScoped<TAuthorizer>());
+
+        return this;
+    }
+
+    /// <summary>
+    /// Adds an application observer that is told before one of this endpoint's uploads is removed: by its client,
+    /// by the endpoint when it refuses the upload's content, or by the expired-uploads cleanup.
+    /// </summary>
+    /// <typeparam name="TObserver">The observer type.</typeparam>
+    /// <returns>The builder for chaining.</returns>
+    /// <remarks>
+    /// Observers run in declaration order, each resolved from a service scope created for the call, and the upload
+    /// is deleted only once all of them returned. A type the application has not registered is registered as a
+    /// scoped service. <see cref="ITusUploadObserver"/> states what a failing observer does and how often one is
+    /// called.
+    /// </remarks>
+    public HeadlessTusUploadEndpointBuilder ObserveWith<TObserver>()
+        where TObserver : class, ITusUploadObserver
+    {
+        Endpoint.Observers.Add(typeof(TObserver));
+        _setup.RegisterCrossCuttingExtension(static services => services.TryAddScoped<TObserver>());
+
+        return this;
+    }
+
+    /// <summary>
+    /// Adds an application handler that acts on each of this endpoint's uploads inside the request that stored its
+    /// last byte, before the client gets the answer.
+    /// </summary>
+    /// <typeparam name="THandler">The handler type.</typeparam>
+    /// <returns>The builder for chaining.</returns>
+    /// <remarks>
+    /// Handlers run in declaration order, each resolved from a service scope created for the call. A type the
+    /// application has not registered is registered as a scoped service. <see cref="ITusUploadFinishHandler"/> states
+    /// what a failing handler does and how often one is called.
+    /// </remarks>
+    public HeadlessTusUploadEndpointBuilder OnFinishWith<THandler>()
+        where THandler : class, ITusUploadFinishHandler
+    {
+        Endpoint.FinishHandlers.Add(typeof(THandler));
+        _setup.RegisterCrossCuttingExtension(static services => services.TryAddScoped<THandler>());
+
+        return this;
+    }
+
+    /// <summary>
+    /// Allows requests to this endpoint to run with no ambient tenant even when
+    /// <c>tenancy.Tus(t => t.ScopeByTenant())</c> is enabled.
+    /// </summary>
+    /// <returns>The builder for chaining.</returns>
+    /// <remarks>
+    /// <para>
+    /// Use this for host-level or cross-tenant surfaces (such as an admin console or a signed-in user's own profile)
+    /// that share a host and upload store with tenant-scoped endpoints. When a request carries an ambient tenant,
+    /// its uploads are still validated and stored under that tenant; when it has no ambient tenant, its uploads are
+    /// stored outside any tenant folder and stamped with no tenant.
+    /// </para>
+    /// <para>
+    /// Uploads created with a tenant and uploads created with no tenant remain isolated from one another: each
+    /// caller can reach only uploads whose tenant matches its own.
+    /// </para>
+    /// </remarks>
+    public HeadlessTusUploadEndpointBuilder AllowTenantless()
+    {
+        Endpoint.AllowsTenantless = true;
+
+        return this;
+    }
+
+    /// <summary>
     /// Names the owner of the endpoint's uploads from the request, in place of the signed-in user.
     /// </summary>
     /// <param name="ownerKey">

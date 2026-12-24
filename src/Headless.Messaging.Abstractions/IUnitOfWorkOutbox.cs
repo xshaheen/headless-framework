@@ -33,7 +33,7 @@ namespace Headless.Messaging;
 /// it. Issued directly inside the caller's own <c>RunAsync(db, …)</c> block (an owned unit), the block's replay
 /// re-runs the publish, so the unit stays replayable. Issued into the <c>HeadlessDbContext</c> save pipeline's
 /// own save (an observed unit), which replays without re-running the domain-event handlers, the publish calls
-/// <see cref="IUnitOfWork.PreventRetry" /> before it writes; the integration events that pipeline emits are
+/// <see cref="IUnitOfWork.PreventRetry()" /> before it writes; the integration events that pipeline emits are
 /// exempt because it re-publishes them on a replayed attempt. A handler publishing during the caller's own
 /// <c>SaveChangesAsync</c> ends replay as well: that save marks the unit once it clears the events a replayed
 /// block would need to re-dispatch.

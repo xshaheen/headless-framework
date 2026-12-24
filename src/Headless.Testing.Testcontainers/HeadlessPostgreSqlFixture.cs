@@ -115,6 +115,47 @@ public class HeadlessPostgreSqlFixture : IAsyncLifetime
     }
 
     /// <summary>
+    /// Creates <paramref name="database"/>, a name from <see cref="DerivedDatabaseName"/>, as a clone of this
+    /// fixture's <see cref="TemplateKey"/> template database unless it already exists. The fixture drops it on dispose.
+    /// </summary>
+    /// <param name="database">The derived database name returned by <see cref="DerivedDatabaseName"/>.</param>
+    /// <param name="cancellationToken">Cancels the creation.</param>
+    /// <exception cref="InvalidOperationException">
+    /// The fixture has not been initialized, or <see cref="TemplateKey"/> is <see langword="null"/> or whitespace.
+    /// </exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="database"/> does not belong to this fixture.
+    /// </exception>
+    public async Task CreateDatabaseFromTemplateAsync(string database, CancellationToken cancellationToken = default)
+    {
+        var ownership = Ownership;
+        var templateKey = TemplateKey
+            ?? throw new InvalidOperationException(
+                $"{GetType().Name} has no TemplateKey configured; override TemplateKey and ProvisionTemplateAsync before calling {nameof(CreateDatabaseFromTemplateAsync)}."
+            );
+
+        if (string.IsNullOrWhiteSpace(templateKey))
+        {
+            throw new InvalidOperationException(
+                $"{GetType().Name}.TemplateKey must be null or a non-empty key that changes with what ProvisionTemplateAsync builds."
+            );
+        }
+
+        ownership.EnsureOwnsDatabase(database);
+
+        await _WithTemplateRetryAsync(
+                templateKey,
+                async (template, ct) =>
+                {
+                    await ownership.CreateDatabaseAsync(database, template, ct).ConfigureAwait(false);
+                    return true;
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// Gets the key of the template database this fixture's database is cloned from, or <see langword="null"/> (the
     /// default) for an empty database. Change the key whenever what <see cref="ProvisionTemplateAsync"/> builds
     /// changes, for example by deriving it from the migrations assembly's
@@ -179,7 +220,11 @@ public class HeadlessPostgreSqlFixture : IAsyncLifetime
             );
         }
 
-        _container = await SharedTestContainers.StartAsync(_Build, cancellationToken).ConfigureAwait(false);
+        var image = Image;
+        var sharedName = _shared ? SharedTestContainers.ContainerName("postgresql", image, _MaxConnections) : null;
+        _container = await SharedTestContainers
+            .StartAsync(sharedName, () => _Build(image, sharedName), cancellationToken)
+            .ConfigureAwait(false);
         await PortCheck.VerifyAsync(_container, allowRestart: !_shared, cancellationToken).ConfigureAwait(false);
 
         if (templateKey is null)
@@ -221,8 +266,21 @@ public class HeadlessPostgreSqlFixture : IAsyncLifetime
         }
     }
 
-    private async Task<PostgreSqlDatabaseOwnership> _CreateFromTemplateAsync(
+    private Task<PostgreSqlDatabaseOwnership> _CreateFromTemplateAsync(
         string templateKey,
+        CancellationToken cancellationToken
+    )
+    {
+        return _WithTemplateRetryAsync(
+            templateKey,
+            (template, ct) => PostgreSqlDatabaseOwnership.CreateAsync(AdminConnectionString, template, ct),
+            cancellationToken
+        );
+    }
+
+    private async Task<T> _WithTemplateRetryAsync<T>(
+        string templateKey,
+        Func<string, CancellationToken, Task<T>> clone,
         CancellationToken cancellationToken
     )
     {
@@ -234,9 +292,7 @@ public class HeadlessPostgreSqlFixture : IAsyncLifetime
 
             try
             {
-                return await PostgreSqlDatabaseOwnership
-                    .CreateAsync(AdminConnectionString, template, cancellationToken)
-                    .ConfigureAwait(false);
+                return await clone(template, cancellationToken).ConfigureAwait(false);
             }
             catch (PostgresException e)
                 when (string.Equals(e.SqlState, PostgresErrorCodes.InvalidCatalogName, StringComparison.Ordinal)
@@ -249,20 +305,16 @@ public class HeadlessPostgreSqlFixture : IAsyncLifetime
         }
     }
 
-    private PostgreSqlContainer _Build()
+    private PostgreSqlContainer _Build(string image, string? sharedName)
     {
-        var image = Image;
         var builder = new PostgreSqlBuilder(image)
             .WithUsername(_Username)
             .WithPassword(_Password)
             .WithDatabase("postgres")
             .WithCommand("-c", _MaxConnections);
 
-        builder = _shared
-            ? SharedTestContainers.AsShared<PostgreSqlBuilder, PostgreSqlContainer>(
-                builder,
-                SharedTestContainers.ContainerName("postgresql", image, _MaxConnections)
-            )
+        builder = sharedName is not null
+            ? SharedTestContainers.AsShared<PostgreSqlBuilder, PostgreSqlContainer>(builder, sharedName)
             : ConfigureContainer(builder);
 
         return builder.Build();

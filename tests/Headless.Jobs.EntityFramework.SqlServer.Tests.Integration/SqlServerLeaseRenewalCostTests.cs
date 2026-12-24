@@ -3,29 +3,18 @@
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Data.Common;
+using Headless.Jobs;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace Tests;
 
 /// <summary>Runs the lease-renewal cost suite against SQL Server, counted by SqlClient's own connection statistics.</summary>
-[Collection<SqlServerJobsCoordinationFixture>]
+[Collection<SqlServerJobsClaimsCollection>]
 public sealed class SqlServerLeaseRenewalCostTests(SqlServerJobsCoordinationFixture fixture)
     : JobsLeaseRenewalCostConformanceTests<SqlServerJobsCoordinationFixture>(fixture)
 {
     protected override JobsRoundTripMeter CreateMeter() => new SqlClientRoundTripMeter();
-
-    [Fact]
-    public override Task a_running_time_job_renews_its_lease_without_a_probe_or_a_transaction()
-    {
-        return base.a_running_time_job_renews_its_lease_without_a_probe_or_a_transaction();
-    }
-
-    [Fact]
-    public override Task a_running_cron_occurrence_renews_its_lease_in_one_statement_without_a_transaction()
-    {
-        return base.a_running_cron_occurrence_renews_its_lease_in_one_statement_without_a_transaction();
-    }
 
     /// <summary>
     /// Turns statistics on for every connection the Jobs context creates. They count each executed batch and each server
@@ -47,7 +36,7 @@ public sealed class SqlServerLeaseRenewalCostTests(SqlServerJobsCoordinationFixt
             return result;
         }
 
-        public override async Task<JobsStoreCost> MeasureAsync(Func<Task<int>> call)
+        public override async Task<JobsStoreCost> MeasureAsync(Func<Task<JobLeaseRenewalResult>> call)
         {
             var (executionsBefore, roundTripsBefore) = _Totals();
             var result = await call();

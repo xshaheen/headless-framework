@@ -54,6 +54,7 @@ public abstract class ConsumerClientTestsBase : TestBase
         return ValueTask.FromResult(messageNames);
     }
 
+    [Fact]
     public virtual async Task should_subscribe_to_topic()
     {
         // given
@@ -67,6 +68,7 @@ public abstract class ConsumerClientTestsBase : TestBase
         await act.Should().NotThrowAsync();
     }
 
+    [Fact]
     public virtual async Task should_receive_messages_via_listen_callback()
     {
         // Lifecycle/wiring test — verifies subscribe + listen with a callback set doesn't throw.
@@ -128,6 +130,7 @@ public abstract class ConsumerClientTestsBase : TestBase
         await act.Should().NotThrowAsync();
     }
 
+    [Fact]
     public virtual async Task should_fetch_topics()
     {
         // Skip if consumer doesn't support fetching messageNames
@@ -148,6 +151,7 @@ public abstract class ConsumerClientTestsBase : TestBase
         result.Should().HaveCountGreaterThanOrEqualTo(0);
     }
 
+    [Fact]
     public virtual async Task should_shutdown_gracefully()
     {
         // Skip if consumer doesn't support graceful shutdown
@@ -191,6 +195,7 @@ public abstract class ConsumerClientTestsBase : TestBase
 
     // Delivery under concurrency is covered by the transport conformance suites; this checks only that one client
     // tolerates parallel ListeningAsync calls that are cancelled, wherever they are in their setup.
+    [Fact]
     public virtual async Task should_end_parallel_listening_calls_when_each_is_cancelled()
     {
         // Skip if consumer doesn't support concurrent processing
@@ -232,6 +237,7 @@ public abstract class ConsumerClientTestsBase : TestBase
         await act.Should().NotThrowAsync();
     }
 
+    [Fact]
     public virtual async Task should_dispose_without_exception()
     {
         // given
@@ -242,6 +248,7 @@ public abstract class ConsumerClientTestsBase : TestBase
         await act.Should().NotThrowAsync();
     }
 
+    [Fact]
     public virtual async Task should_have_valid_broker_address()
     {
         // given, when
@@ -251,6 +258,7 @@ public abstract class ConsumerClientTestsBase : TestBase
         consumer.BrokerAddress.Name.Should().NotBeNullOrEmpty();
     }
 
+    [Fact]
     public virtual async Task should_invoke_log_callback_on_events()
     {
         // Lifecycle/wiring test — verifies subscribe + listen with a log callback set doesn't throw.

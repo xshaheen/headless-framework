@@ -3,6 +3,7 @@
 using System.Diagnostics;
 using Headless.Context;
 using Headless.Domain;
+using Headless.MultiTenancy;
 using Headless.Testing.Tests;
 
 namespace Tests.Events;
@@ -14,6 +15,19 @@ public sealed class EventEmissionScopeTests : TestBase
     private sealed class TestAggregate : AggregateRoot<int>
     {
         public void Raise(object payload) => AddDomainEvent(payload);
+
+        public void Emit(object payload) => AddIntegrationEvent(payload);
+    }
+
+    private sealed class TenantTestAggregate : AggregateRoot<int>, IMultiTenant
+    {
+        public string? TenantId { get; init; }
+
+        public void Raise(object payload) => AddDomainEvent(payload);
+
+        public void Emit(object payload) => AddIntegrationEvent(payload);
+
+        public void ForwardIntegration(EventContext<Fact> occurrence) => AddIntegrationEvent(occurrence);
     }
 
     [Fact]
@@ -108,13 +122,10 @@ public sealed class EventEmissionScopeTests : TestBase
     }
 
     [Fact]
-    public void should_restore_parent_after_exception_and_reject_out_of_order_disposal()
+    public void should_restore_parent_after_exception_and_tolerate_out_of_order_disposal()
     {
         var parent = EventEmissionScope.Begin(new EventEmissionContext("root", "message", "tenant"));
         var child = EventEmissionScope.Begin(new EventEmissionContext("nested", "child"));
-        Action invalidDispose = parent.Dispose;
-        invalidDispose.Should().Throw<InvalidOperationException>();
-        EventEmissionScope.Current!.CorrelationId.Should().Be("nested");
         child.Dispose();
         EventEmissionScope.Current!.CorrelationId.Should().Be("root");
 
@@ -127,6 +138,14 @@ public sealed class EventEmissionScopeTests : TestBase
         EventEmissionScope.Current!.CorrelationId.Should().Be("root");
         parent.Dispose();
         EventEmissionScope.Current.Should().BeNull();
+
+        var outer = EventEmissionScope.Begin(new EventEmissionContext("outer"));
+        var inner = EventEmissionScope.Begin(new EventEmissionContext("inner"));
+        Action closeOuterFirst = outer.Dispose;
+        closeOuterFirst.Should().NotThrow();
+        EventEmissionScope.Current!.CorrelationId.Should().Be("inner");
+        inner.Dispose();
+        EventEmissionScope.Current.Should().BeNull("the closed outer scope is not restored");
     }
 
     [Fact]
@@ -152,5 +171,94 @@ public sealed class EventEmissionScopeTests : TestBase
         occurrences.Select(occurrence => occurrence.TenantId).Should().Equal("one", "two");
         occurrences.Select(occurrence => occurrence.CorrelationId).Should().Equal("one", "two");
         EventEmissionScope.Current!.CorrelationId.Should().Be("outer");
+    }
+
+    [Fact]
+    public void should_capture_ambient_tenant_when_no_emission_scope_is_open()
+    {
+        var currentTenant = new CurrentTenant(AsyncLocalCurrentTenantAccessor.Instance);
+
+        using (currentTenant.Change("tenant-a"))
+        {
+            var captured = EventContext.Capture(new Fact("ambient"));
+            captured.TenantId.Should().Be("tenant-a");
+
+            var aggregate = new TestAggregate { Id = 1 };
+            aggregate.Raise(new Fact("domain"));
+            aggregate.Emit(new Fact("integration"));
+            aggregate.GetDomainEvents().Single().TenantId.Should().Be("tenant-a");
+            aggregate.GetIntegrationEvents().Single().TenantId.Should().Be("tenant-a");
+
+            using (currentTenant.Change(null))
+            {
+                EventContext.Capture(new Fact("cleared")).TenantId.Should().BeNull();
+            }
+
+            using (currentTenant.Change("   "))
+            {
+                EventContext.Capture(new Fact("whitespace")).TenantId.Should().BeNull();
+            }
+        }
+
+        EventContext.Capture(new Fact("outside")).TenantId.Should().BeNull();
+    }
+
+    [Fact]
+    public void should_preserve_explicit_system_emission_scope_over_ambient_and_entity_tenant()
+    {
+        var currentTenant = new CurrentTenant(AsyncLocalCurrentTenantAccessor.Instance);
+
+        using (currentTenant.Change("tenant-a"))
+        using (EventEmissionScope.Begin(new EventEmissionContext("root", "cause", TenantId: null)))
+        {
+            EventContext.Capture(new Fact("system")).TenantId.Should().BeNull();
+
+            var aggregate = new TenantTestAggregate { Id = 1, TenantId = "tenant-a" };
+            aggregate.Raise(new Fact("system-domain"));
+            aggregate.Emit(new Fact("system-integration"));
+
+            aggregate.GetDomainEvents().Single().TenantId.Should().BeNull();
+            aggregate.GetIntegrationEvents().Single().TenantId.Should().BeNull();
+        }
+    }
+
+    [Fact]
+    public void should_capture_entity_tenant_on_multi_tenant_aggregate_and_preserve_forwarded_system_scope()
+    {
+        var currentTenant = new CurrentTenant(AsyncLocalCurrentTenantAccessor.Instance);
+
+        var outside = new TenantTestAggregate { Id = 1, TenantId = "tenant-a" };
+        outside.Raise(new Fact("domain-outside"));
+        outside.Emit(new Fact("integration-outside"));
+        outside.GetDomainEvents().Single().TenantId.Should().Be("tenant-a");
+        outside.GetIntegrationEvents().Single().TenantId.Should().Be("tenant-a");
+
+        using (currentTenant.Change("tenant-b"))
+        {
+            var ownedByA = new TenantTestAggregate { Id = 2, TenantId = "tenant-a" };
+            ownedByA.Emit(new Fact("owned-by-a"));
+            ownedByA.GetIntegrationEvents().Single().TenantId.Should().Be("tenant-a");
+
+            var unstamped = new TenantTestAggregate { Id = 3, TenantId = null };
+            unstamped.Emit(new Fact("unstamped"));
+            unstamped.GetIntegrationEvents().Single().TenantId.Should().Be("tenant-b");
+
+            var emptyTenant = new TenantTestAggregate { Id = 4, TenantId = "" };
+            emptyTenant.Emit(new Fact("empty-tenant"));
+            emptyTenant.GetIntegrationEvents().Single().TenantId.Should().Be("tenant-b");
+
+            var whitespaceTenant = new TenantTestAggregate { Id = 5, TenantId = "   " };
+            Action emitWhitespace = () => whitespaceTenant.Emit(new Fact("whitespace-tenant"));
+            emitWhitespace.Should().Throw<ArgumentException>();
+
+            var explicitSystem = new EventContext<Fact>(
+                new Fact("explicit-system"),
+                Guid.CreateVersion7().ToString(),
+                "sys-root",
+                TenantId: null
+            );
+            ownedByA.ForwardIntegration(explicitSystem);
+            ownedByA.GetIntegrationEvents()[1].TenantId.Should().BeNull();
+        }
     }
 }

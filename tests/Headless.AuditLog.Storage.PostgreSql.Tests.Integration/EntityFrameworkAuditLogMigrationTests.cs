@@ -29,21 +29,16 @@ internal static class EntityFrameworkAuditLogServices
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(clock ?? TimeProvider.System);
-        services.AddDbContextFactory<TContext>(options =>
-            options.UseNpgsql(
-                connectionString,
-                npgsql =>
-                {
-                    // Inside the audit schema, so dropping the schema resets the migrations too.
-                    npgsql.MigrationsHistoryTable(AuditLogMigrationScripts.HistoryTable, schema);
+        services.AddDbContextFactory<TContext>(options => options.UseNpgsql(connectionString, npgsql =>
+            {
+                // Inside the audit schema, so dropping the schema resets the migrations too.
+                npgsql.MigrationsHistoryTable(AuditLogMigrationScripts.HistoryTable, schema);
 
-                    if (retryOnFailure)
-                    {
-                        npgsql.EnableRetryOnFailure();
-                    }
+                if (retryOnFailure)
+                {
+                    npgsql.EnableRetryOnFailure();
                 }
-            )
-        );
+            }));
         services.AddHeadlessAuditLog(setup =>
         {
             setup.ConfigureStorage(options =>
@@ -93,6 +88,7 @@ public sealed class EntityFrameworkAuditLogAppendOnlyMigrationTests(PostgreSqlAu
 {
     private const string _Schema = AppendOnlyAuditDbContext.Schema;
     private static readonly DateTime _Expired = new(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _Now = new(2026, 6, 1, 0, 0, 0, TimeSpan.Zero);
 
     [Theory]
     [InlineData($"""UPDATE "{_Schema}"."audit_log_entries" SET "action" = 'tampered';""")]
@@ -132,7 +128,7 @@ public sealed class EntityFrameworkAuditLogAppendOnlyMigrationTests(PostgreSqlAu
             AbortToken,
             ("expired.first", _Expired),
             ("expired.second", _Expired.AddMinutes(1)),
-            ("recent", DateTime.UtcNow)
+            ("recent", _Now.UtcDateTime)
         );
         var retention = services.GetRequiredService<IAuditLogRetention<AppendOnlyAuditDbContext>>();
 
@@ -236,7 +232,8 @@ public sealed class EntityFrameworkAuditLogAppendOnlyMigrationTests(PostgreSqlAu
         var services = EntityFrameworkAuditLogServices.Create<AppendOnlyAuditDbContext>(
             fixture.ConnectionString,
             _Schema,
-            retryOnFailure
+            retryOnFailure,
+            clock: new FakeTimeProvider(_Now)
         );
         await EntityFrameworkAuditLogServices.MigrateAsync<AppendOnlyAuditDbContext>(
             services,
@@ -273,17 +270,20 @@ public sealed class EntityFrameworkAuditLogLeastPrivilegeTests(PostgreSqlAuditLo
         // given
         const string schema = OwnerPurgeAuditDbContext.Schema;
         await using var owner = await _MigrateAsOwnerAsync<OwnerPurgeAuditDbContext>(schema);
+        // The owner function compares the cutoff with the server's clock, so the application clock starts from it.
+        var now = await PostgreSqlTestDatabase.ServerNowAsync(fixture.ConnectionString, AbortToken);
         await using var app = EntityFrameworkAuditLogServices.Create<OwnerPurgeAuditDbContext>(
             fixture.AppConnectionString,
             schema,
             retryOnFailure: true,
-            options => options.PurgeAuthority = AuditLogPurgeAuthority.Owner
+            options => options.PurgeAuthority = AuditLogPurgeAuthority.Owner,
+            new FakeTimeProvider(now)
         );
         await EntityFrameworkAuditLogServices.AddAsync<OwnerPurgeAuditDbContext>(
             app,
             AbortToken,
             ("expired", _Expired),
-            ("ten.days.old", DateTime.UtcNow.AddDays(-10))
+            ("ten.days.old", now.UtcDateTime.AddDays(-10))
         );
         var retention = app.GetRequiredService<IAuditLogRetention<OwnerPurgeAuditDbContext>>();
 
@@ -437,7 +437,9 @@ public sealed class EntityFrameworkAuditLogLeastPrivilegeTests(PostgreSqlAuditLo
                 """,
                 AbortToken
             )
-        ).Should().BeEmpty();
+        )
+            .Should()
+            .BeEmpty();
 
         // and the model's columns, key, indexes, check constraint, identity, default, and comment are all there
         (
@@ -470,7 +472,9 @@ public sealed class EntityFrameworkAuditLogLeastPrivilegeTests(PostgreSqlAuditLo
                 """,
                 AbortToken
             )
-        ).Should().Equal(ScaffoldedPartitionedAuditDbContext.CategoryCheck);
+        )
+            .Should()
+            .Equal(ScaffoldedPartitionedAuditDbContext.CategoryCheck);
         (
             await PostgreSqlTestDatabase.ScalarAsync<string>(
                 fixture.ConnectionString,
@@ -484,12 +488,14 @@ public sealed class EntityFrameworkAuditLogLeastPrivilegeTests(PostgreSqlAuditLo
             .Should()
             .HaveCount(2);
 
-        // and a row saved through EF Core gets its id from the copied identity and the copied column default
+        // and a row saved through EF Core gets its id from the copied identity and the copied column default;
+        // the migration created partitions only for the server's current and next month, so the rows carry its clock
+        var now = await PostgreSqlTestDatabase.ServerNowAsync(fixture.ConnectionString, AbortToken);
         await EntityFrameworkAuditLogServices.AddAsync<ScaffoldedPartitionedAuditDbContext>(
             owner,
             AbortToken,
-            ("first", DateTime.UtcNow),
-            ("second", DateTime.UtcNow)
+            ("first", now.UtcDateTime),
+            ("second", now.UtcDateTime)
         );
         (
             await PostgreSqlTestDatabase.ListAsync(
@@ -566,7 +572,9 @@ public sealed class EntityFrameworkAuditLogLeastPrivilegeTests(PostgreSqlAuditLo
                 """,
                 AbortToken
             )
-        ).Should().Equal(AuditLogMigrationScripts.HistoryTable);
+        )
+            .Should()
+            .Equal(AuditLogMigrationScripts.HistoryTable);
     }
 
     [Fact]
@@ -641,7 +649,9 @@ public sealed class EntityFrameworkAuditLogLeastPrivilegeTests(PostgreSqlAuditLo
                 """,
                 AbortToken
             )
-        ).Should().Be(0);
+        )
+            .Should()
+            .Be(0);
     }
 
     private async Task<ServiceProvider> _MigrateAsOwnerAsync<TContext>(string schema)

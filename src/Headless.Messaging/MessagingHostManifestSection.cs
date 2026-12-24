@@ -47,9 +47,8 @@ internal sealed class MessagingHostManifestSection(ConsumerRegistry registry, IS
         writer.WriteStartObject();
         writer.WriteStartArray("consumers");
 
-        var transport = _services
-            .GetService<IMessagingCapabilityModel>()
-            ?.Providers.FirstOrDefault(static p => p.Role is MessagingProviderRole.Transport);
+        var capabilities = _services.GetService<IMessagingCapabilityModel>();
+        var transport = capabilities?.Providers.FirstOrDefault(static p => p.Role is MessagingProviderRole.Transport);
         var transports = _services.GetService<MessagingTransports>();
         var lockProvider = _services.GetKeyedService<IDistributedLock>(MessagingKeys.LockProvider);
         var lockConfigured =
@@ -74,7 +73,7 @@ internal sealed class MessagingHostManifestSection(ConsumerRegistry registry, IS
 
         writer.WriteEndArray();
 
-        _WriteMessages(writer, _registry.DeclaredRoutes);
+        _WriteMessages(writer, _registry.DeclaredRoutes, capabilities);
         _WriteOutboxes(writer, _services.GetService<MessagingOutboxes>());
         _WriteTransports(
             writer,
@@ -86,15 +85,25 @@ internal sealed class MessagingHostManifestSection(ConsumerRegistry registry, IS
         writer.WriteEndObject();
     }
 
-    // One entry per declared contract, with the lanes it publishes on. Settings at their default are omitted, so two
-    // manifests of the same declarations diff cleanly and a new default does not show up as a change.
-    private static void _WriteMessages(Utf8JsonWriter writer, IReadOnlyList<MessageRegistration> routes)
+    // One entry per declared contract, with the lanes it publishes on. Optional framework announcements whose lane the
+    // default transport does not carry are omitted. Settings at their default are omitted, so two manifests of the same
+    // declarations diff cleanly and a new default does not show up as a change.
+    private static void _WriteMessages(
+        Utf8JsonWriter writer,
+        IReadOnlyList<MessageRegistration> routes,
+        IMessagingCapabilityModel? capabilities
+    )
     {
         writer.WriteStartArray("messages");
 
         foreach (
             var message in routes
-                .Where(static x => x.MessageName is not null)
+                .Where(route =>
+                    route.MessageName is not null
+                    && (
+                        !route.IsOptional || capabilities?.Supports(route.Lane, MessagingProviderRole.Transport) == true
+                    )
+                )
                 .GroupBy(static x => x.MessageName!, StringComparer.Ordinal)
                 .OrderBy(static x => x.Key, StringComparer.Ordinal)
         )
@@ -303,6 +312,15 @@ internal sealed class MessagingHostManifestSection(ConsumerRegistry registry, IS
             }
         }
 
+        // Written only for a batch consumer: a consumer that handles one message at a time never reads the limits.
+        if (first.IsBatch)
+        {
+            writer.WriteStartObject("batch");
+            writer.WriteNumber("maxSize", first.BatchMaxSize);
+            writer.WriteNumber("maxWaitSeconds", first.BatchMaxWait.TotalSeconds);
+            writer.WriteEndObject();
+        }
+
         if (first.CircuitBreakerOverride is { } circuitBreaker)
         {
             _WriteCircuitBreaker(writer, circuitBreaker);
@@ -313,6 +331,18 @@ internal sealed class MessagingHostManifestSection(ConsumerRegistry registry, IS
             writer.WriteStartArray("middleware");
 
             foreach (var middleware in first.Middleware)
+            {
+                writer.WriteStringValue(middleware.FullName ?? middleware.Name);
+            }
+
+            writer.WriteEndArray();
+        }
+
+        if (first.BatchMiddleware.Count != 0)
+        {
+            writer.WriteStartArray("batchMiddleware");
+
+            foreach (var middleware in first.BatchMiddleware)
             {
                 writer.WriteStringValue(middleware.FullName ?? middleware.Name);
             }

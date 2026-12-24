@@ -163,18 +163,13 @@ public sealed class ConnectionChannelPoolTests : TestBase
         var connection = Substitute.For<IConnection>();
         connection.IsOpen.Returns(true);
         var activations = 0;
-        await using var pool = new ConnectionChannelPool(
-            _logger,
-            _capOptions,
-            _rabbitOptions,
-            _ =>
-            {
-                activations++;
+        await using var pool = new ConnectionChannelPool(_logger, _capOptions, _rabbitOptions, _ =>
+        {
+            activations++;
 #pragma warning disable CA2025 // False positive: the pool awaits the completed task before it owns and disposes the connection.
-                return Task.FromResult(connection);
+            return Task.FromResult(connection);
 #pragma warning restore CA2025
-            }
-        );
+        });
         var opened = await pool.GetConnectionAsync(AbortToken);
 
         // when — the client recovers this connection, and disposing it would cancel the recovery of every consumer on it
@@ -203,11 +198,8 @@ public sealed class ConnectionChannelPoolTests : TestBase
         var replacement = Substitute.For<IConnection>();
         replacement.IsOpen.Returns(true);
         var connections = new Queue<IConnection>([lost, replacement]);
-        await using var pool = new ConnectionChannelPool(
-            _logger,
-            _capOptions,
-            _rabbitOptions,
-            _ => Task.FromResult(connections.Dequeue())
+        await using var pool = new ConnectionChannelPool(_logger, _capOptions, _rabbitOptions, _ =>
+            Task.FromResult(connections.Dequeue())
         );
         await pool.GetConnectionAsync(AbortToken);
 
@@ -582,6 +574,40 @@ public sealed class ConnectionChannelPoolTests : TestBase
         // then
         result.Should().BeFalse();
         channel.Received(1).Dispose();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_dispose_a_channel_returned_after_the_pool_was_disposed_without_throwing(
+        bool disposeAsynchronously
+    )
+    {
+        // given - a publish rented a channel, then the host stopped and disposed the pool while the publish ran
+        var pool = new ConnectionChannelPool(_logger, _capOptions, _rabbitOptions);
+        var sut = (IConnectionChannelPool)pool;
+        var channel = Substitute.For<IChannel>();
+        channel.IsOpen.Returns(true);
+        pool.Return(channel);
+        var rented = await sut.Rent(AbortToken);
+
+        if (disposeAsynchronously)
+        {
+            await pool.DisposeAsync();
+        }
+        else
+        {
+            pool.Dispose();
+        }
+
+        // when - the publish returns its channel
+        var returned = true;
+        var act = () => returned = sut.Return(rented);
+
+        // then - the caller sees no disposal error, and the channel is closed instead of pooled
+        act.Should().NotThrow();
+        returned.Should().BeFalse();
+        rented.Received(1).Dispose();
     }
 
     [Fact]

@@ -2,6 +2,7 @@
 
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.PostgreSql;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
@@ -13,6 +14,10 @@ namespace Tests;
 public sealed class PostgresReleaseSignalReconnectTests(PostgreSqlDistributedLockFixture fixture) : TestBase
 {
     private const string _Channel = "headless_distributed_locks_release";
+
+    // Names this test's own sessions. Other tests return connections to the shared pool with LISTEN as their last query,
+    // and terminating those would hand a dead connection to whichever test draws it next.
+    private readonly string _applicationName = $"reconnect-{Guid.NewGuid():N}";
 
     [Fact]
     public async Task should_reestablish_listen_and_wake_a_waiter_after_the_listener_backend_is_terminated()
@@ -73,7 +78,7 @@ public sealed class PostgresReleaseSignalReconnectTests(PostgreSqlDistributedLoc
         await using var provider = _CreateProvider(
             keyPrefix,
             pollingFallback: TimeSpan.FromSeconds(30),
-            appClock: new FakeTimeProvider(DateTimeOffset.UtcNow)
+            appClock: new FakeTimeProvider()
         );
         _ = provider.GetRequiredService<IDistributedLock>();
         await _WaitForListenerCountAtLeastAsync(1);
@@ -86,16 +91,14 @@ public sealed class PostgresReleaseSignalReconnectTests(PostgreSqlDistributedLoc
         await _WaitForReconnectAsync(listenerPidBeforeKill);
     }
 
-    private async Task _WaitForListenerCountAtLeastAsync(int minimum)
-    {
-        using var timeout = TimeProvider.System.CreateCancellationTokenSource(TimeSpan.FromSeconds(15));
-
-        while (await _CountListenerBackendsAsync() < minimum)
-        {
-            timeout.Token.IsCancellationRequested.Should().BeFalse("the release-signal listener backend should appear");
-            await Task.Delay(TimeSpan.FromMilliseconds(50), AbortToken);
-        }
-    }
+    // The release-signal listener backend should appear.
+    private Task _WaitForListenerCountAtLeastAsync(int minimum) =>
+        Eventually.UntilAsync(
+            _ => _CountListenerBackendsAsync(),
+            listeners => listeners >= minimum,
+            TimeSpan.FromSeconds(15),
+            TimeSpan.FromMilliseconds(50)
+        );
 
     private async Task _WaitForReconnectAsync(int? oldPid)
     {
@@ -128,10 +131,12 @@ public sealed class PostgresReleaseSignalReconnectTests(PostgreSqlDistributedLoc
         command.CommandText = """
             SELECT COUNT(*)
             FROM pg_catalog.pg_stat_activity
-            WHERE query = @query
+            WHERE application_name = @applicationName
+              AND query = @query
               AND datname = current_database()
               AND pid <> pg_backend_pid()
             """;
+        command.Parameters.AddWithValue("applicationName", _applicationName);
         command.Parameters.AddWithValue("query", $"LISTEN {_Channel}");
 
         return (int)(long)(await command.ExecuteScalarAsync(AbortToken) ?? 0L);
@@ -145,12 +150,14 @@ public sealed class PostgresReleaseSignalReconnectTests(PostgreSqlDistributedLoc
         command.CommandText = """
             SELECT pid
             FROM pg_catalog.pg_stat_activity
-            WHERE query = @query
+            WHERE application_name = @applicationName
+              AND query = @query
               AND datname = current_database()
               AND pid <> pg_backend_pid()
             ORDER BY pid
             LIMIT 1
             """;
+        command.Parameters.AddWithValue("applicationName", _applicationName);
         command.Parameters.AddWithValue("query", $"LISTEN {_Channel}");
 
         return (int?)await command.ExecuteScalarAsync(AbortToken);
@@ -164,10 +171,12 @@ public sealed class PostgresReleaseSignalReconnectTests(PostgreSqlDistributedLoc
         command.CommandText = """
             SELECT pg_terminate_backend(pid)
             FROM pg_catalog.pg_stat_activity
-            WHERE query = @query
+            WHERE application_name = @applicationName
+              AND query = @query
               AND datname = current_database()
               AND pid <> pg_backend_pid()
             """;
+        command.Parameters.AddWithValue("applicationName", _applicationName);
         command.Parameters.AddWithValue("query", $"LISTEN {_Channel}");
         await command.ExecuteNonQueryAsync(AbortToken);
     }
@@ -216,7 +225,10 @@ public sealed class PostgresReleaseSignalReconnectTests(PostgreSqlDistributedLoc
         services.AddHeadlessDistributedLocks(setup =>
             setup.UsePostgreSql(options =>
             {
-                options.ConnectionString = fixture.ConnectionString;
+                options.ConnectionString = new NpgsqlConnectionStringBuilder(fixture.ConnectionString)
+                {
+                    ApplicationName = _applicationName,
+                }.ConnectionString;
                 options.KeyPrefix = keyPrefix;
                 options.EnablePushWakeup = true;
                 options.PollingFallback = pollingFallback;

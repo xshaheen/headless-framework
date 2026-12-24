@@ -11,7 +11,7 @@ Messaging retries in two directions with separate settings. A failed consume att
 
 ## Consumer failure policy
 
-A competing consumer names a `FailurePolicy` type on its attribute. The policy model, its delay math, and how it compares with Jobs are in [reliability.md](../reliability.md).
+A competing consumer names a `FailurePolicy` type on its attribute. The policy model, its delay math, and how it compares with Jobs are in [reliability.md](../reliability.md). A batch consumer follows the same policy per message, with the differences in [Batch consumer failures](#batch-consumer-failures).
 
 ```csharp
 using Headless.Reliability;
@@ -116,9 +116,30 @@ A message the policy gives up on is stored as `Failed` with no `NextRetryAt`. Th
 - the budget is spent (`RetriesExhausted`);
 - a fail rule or the built-in permanent set matches (`PermanentFailure`);
 - the payload fails to deserialize at execution (`PermanentFailure`);
+- a [claimed](claim-check.md#consume-behavior) body is gone or does not match its reference (`PermanentFailure`, fingerprint `v1:claim-check-missing`); a store that cannot be reached is retried instead;
 - the stored message's consumer is no longer registered (`PermanentFailure`);
 - the delivery deadline, or a request's response deadline, passed before the attempt (`DeliveryDeadlineExpired`);
 - the message is poisoned on arrival (`PermanentFailure`, no storage id). The transport message is dead-lettered with a reason code where the transport supports it (Azure Service Bus, RabbitMQ with a dead-letter exchange, NATS JetStream `AckTerminate`) and committed elsewhere. The poison row is the record the dashboard shows and re-executes.
+
+### Batch consumer failures
+
+A [batch consumer](consumers.md#batch-consumers) is judged per message. These rules differ from a single-message consumer:
+
+- **`Fail` fails one message.** `context.Fail(message, exception)` fails only that message, and the policy classifies `exception` as if a single-message consumer had thrown it. A fail rule or the built-in permanent set ends the message at once. Any other exception retries it. The other messages complete, and the failed message's state is written in the same transaction.
+- **A return commits.** A handler that returns commits its writes and every message it did not fail, even when it failed every message. Only a throw rolls back.
+- **A throw rolls the whole batch back.** No message completes, and under the `Transactional` guarantee none of the handler's writes commit. Every message is charged the attempt, and the batch retries together while immediate retries remain.
+- **With two or more messages, a throw never ends a message.** Fail rules and the permanent set do not apply to it, because the exception says nothing about any one message. Once the immediate retries are spent, each message takes its own delayed retry and is redelivered alone. As a batch of one, the policy classifies the exception as usual, so a poison message ends on its own.
+- **Failed messages retry in smaller batches, then alone.** Messages failed through `Fail` that have immediate retries left retry at once, together, as the next attempt. After that, each runs as a batch of one on its delayed retries. The attempt cap stays `1 + ImmediateRetries + DelayedRetries` per message.
+- **Startup requires a delayed retry.** The split above needs one, so startup refuses a batch consumer whose resolved policy has `DelayedRetries` of 0. The framework default (5) passes.
+- **`OnTerminal`** fires once per message that ends, from the write that ended it, as for a single message.
+- **Circuit breaker.** One batch attempt is one circuit outcome. A handler that returns with at least one message completed reports a success, because the dependency answered. A throw, or `Fail` on every message, reports one failure.
+- **Store outage while settling.** When the handler returned and a transient store fault then stops the settle, no message is charged. This covers flushing the handler's writes under the `Transactional` guarantee, and writing a failed message's state under `Durable`. The batch goes back for retry, and the outage counts once toward the circuit. Each such hand-back counts toward `RetryPolicy.MaxPreEntryFailures`, like a failure before the handler ran. Past that bound the attempt is charged like a throw, so a fault that recurs on every pass, such as the handler's own writes failing to flush every time, still reaches the retry budget instead of running the handler forever.
+- **A failed commit or success write.** Under `Transactional`, a commit that fails rolls back and releases the messages: the attempt is spent, and the retry pickup runs them again. Under `Durable`, a success write that fails leaves the messages for the retry pickup and is not counted as a circuit failure, because the handler's work is done.
+- **Shutdown.** A `Fail` with a cancellation during shutdown is no verdict: the message keeps its retry.
+
+**Throwing costs the good messages.** Every message of a thrown batch runs again on each immediate retry, then once more alone. Each one waits one delayed-retry hop (the policy's first delayed delay, plus up to one retry poll) and is charged one `Retries`. Call `Fail(message, exception)` for a message you can identify as bad. Throw only when the whole batch must roll back, such as when a dependency every message needs is down.
+
+**Verify:** in a test, a message passed to `Fail` records `Faulted` (`WaitForFaultedAsync<T>`) while the batch's other messages record `Consumed`.
 
 ## Publish retries
 
@@ -127,7 +148,7 @@ A message the policy gives up on is stored as `Failed` with no `NextRetryAt`. Th
 - `RetryStrategy` is a Polly `RetryStrategyOptions`. Its `MaxRetryAttempts` excludes the original execution and controls inline retries. Each attempt is reserved before it runs, so a process crash and recovery do not reset the current inline burst.
 - Once the inline budget is spent, Messaging stores `NextRetryAt`, and the retry processor performs up to `MaxPersistedRetries` (default 15) pickups, each with a fresh inline burst. Total attempts are `(RetryStrategy.MaxRetryAttempts + 1) × (MaxPersistedRetries + 1)`. With the defaults (2 and 15) a publish gets 48 attempts.
 - A row already past a lowered cap is claimed, written `Failed` without another send, and fires `OnTerminal` once with `RetriesExhausted`.
-- A permanent publish failure ends without retry (`PermanentFailure`). A stored lane no registered transport serves ends with `NoTransport`.
+- A publish the broker refuses for good ends `Failed` after one send, with no retry scheduled, and fires `OnTerminal` once with `PermanentFailure` and the transport's reason as `Exception`. This holds whatever `RetryStrategy.ShouldHandle` says, so a custom strategy cannot spend the budget on a send that can never succeed. The messages beside it keep flowing. The [permanent set](#permanent-publish-refusals) lists what each transport reports. A stored lane no registered transport serves ends with `NoTransport`.
 - A publish the transport does not confirm within `MessagingOptions.TransportPublishTimeout` is a failed attempt with a `TimeoutException`, retried like any transient failure. The broker may still have taken it, so delivery stays at-least-once. The timeout runs on the back-off clock, not the registered `TimeProvider` (see [Headless.Messaging.Testing](test-harness.md#headlessmessagingtesting)).
 - Host shutdown stops a publish only before the sender hands it to the transport. Such a publish is not an attempt: it writes no state, and pickup resumes the row after restart.
 - A publish already handed to the transport keeps waiting for the broker's confirm while the host stops, so a publish the broker took is recorded as sent instead of being sent again. The wait ends at `TransportPublishTimeout`. A timeout during shutdown writes no state either, and the row is picked up again once its lease runs out. The lease keeps renewing until the confirm arrives or the timeout fires.
@@ -159,6 +180,24 @@ When you replace `RetryStrategy`, reuse or compose `RetryPolicyOptions.DefaultSh
 
 **Verify:** startup throws an options validation error when `DispatchTimeout` is too short for the burst. A row that exhausts its budget logs EventId 4137 `MessageTerminal` with reason `RetriesExhausted`.
 
+### Permanent publish refusals
+
+A transport reports a send as refused for good only when resending the same message cannot succeed. Anything else, including a refusal the transport cannot tell apart from a transient one, is retried under `RetryStrategy` and `MaxPersistedRetries`. An unreachable broker is always retried.
+
+| Transport | Refused for good | Still retried |
+| --- | --- | --- |
+| Kafka | `MsgSizeTooLarge` or `RecordListTooLarge` (body over `message.max.bytes`); topic, cluster, or transactional-id authorization failure; SASL authentication failure | Unknown topic or partition, timeouts, leader changes |
+| RabbitMQ | Body over the connection's `MaxInboundMessageBodySize`, checked before the send; the broker closing the channel with 406 `PRECONDITION_FAILED` during the publish (for example a body over `max_message_size`); 403 `ACCESS_REFUSED`. With `PublishConfirms = false` a broker close during the publish stays retryable, because it can belong to an earlier message on the same channel | 404 `NOT_FOUND` (missing exchange), 406 while declaring a queue |
+| NATS | Payload over the server's `max_payload`; JetStream error 10054 (message over the stream's maximum size) | Missing stream; a permissions violation, which the server reports asynchronously, so the publish only goes unanswered |
+| Azure Service Bus | `MessageSizeExceeded`; `UnauthorizedAccessException` | Missing entity, `QuotaExceeded`, `ServiceBusy` |
+| AWS SQS and SNS | SQS `InvalidMessageContents` or `InvalidParameterValue` (body over 256 KiB among them); SNS `InvalidParameter` or `InvalidParameterValue`; SNS `AuthorizationError`; KMS access denied; `AccessDenied` | Missing queue or topic, throttling |
+| Redis | `NOPERM`, `NOAUTH`, or `WRONGPASS` | A body over `proto-max-bulk-len`, which Redis reports only as free text |
+| InMemory | Nothing | Not applicable |
+
+A size refusal names `ClaimCheck(thresholdBytes)` in its message: enable [claim check](claim-check.md) on the lane so a large body travels as a reference instead. An authorization refusal needs an operator to grant the permission; after that, re-execute the row from the dashboard.
+
+**Verify:** publish a body over the broker's limit with `DeliveryMode.Durable`. Its row ends `Failed` with no `NextRetryAt`, EventId 4137 `MessageTerminal` logs reason `PermanentFailure`, and `OnTerminal` receives `MessageTerminalReason.PermanentFailure`.
+
 ## Terminal callback (`OnTerminal`)
 
 `RetryPolicy.OnTerminal` is one callback for every stored message the framework gives up on. It receives a `TerminalMessageInfo` whose `Reason` says why:
@@ -166,7 +205,7 @@ When you replace `RetryStrategy`, reuse or compose `RetryPolicyOptions.DefaultSh
 | `MessageTerminalReason` | Publish | Consume |
 | --- | --- | --- |
 | `RetriesExhausted` (0) | The publish budget is spent, or a row is already past a lowered cap | The failure policy budget is spent, or a request's remaining retries cannot finish before its deadline |
-| `PermanentFailure` (1) | The retry classification calls the failure non-retryable | A fail rule or the built-in permanent set matches, the payload fails to deserialize, the consumer is no longer registered, a responder returns null, or the message is poisoned on arrival |
+| `PermanentFailure` (1) | The transport refused the send for good, or the retry classification calls the failure non-retryable | A fail rule or the built-in permanent set matches, the payload fails to deserialize, the consumer is no longer registered, a responder returns null, or the message is poisoned on arrival |
 | `DeliveryDeadlineExpired` (2) | The row's `DeliverWithin` deadline passed before the relay sent it | The row's delivery deadline, or a request's response deadline, passed before an attempt ran |
 | `NoTransport` (3) | No registered transport serves the row's lane | Not applicable |
 
@@ -224,6 +263,28 @@ await retryMonitor.ResetBackpressureAsync(cancellationToken);
 ```
 
 `ResetBackpressureAsync` resets all four loops.
+
+## Retry concurrency and ordering
+
+A received-retry pickup claims up to `RetryBatchSize` due rows, hands each one to its consumer's retry queue, and goes back to polling. It does not wait for handlers. Published retries are not queued this way.
+
+| Property | Default | Effect |
+| --- | --- | --- |
+| `RetryPolicy.ConsumeRetryConcurrency` | `Environment.ProcessorCount` | Persisted consume retries that run at once on one host, across all consumers (1 to 1,024). |
+
+- **One consumer runs one retry at a time per host,** in the order its pickups claimed the rows, which is `NextRetryAt` order within one claim. A consumer here is one identity on one lane, as for its circuit, so an identity that consumes on both lanes runs one retry per lane.
+- **Different consumers run side by side,** up to `ConsumeRetryConcurrency` retries at once. A consumer gives its slot back after each retry, so a long queue on one consumer does not keep a slot from the others.
+- **No order across consumers or hosts.** Two hosts can each run a retry of the same consumer at once. Use [`Sequential()`](ordering.md#sequential-consumers) when one key's messages must run in order.
+- **A slow consumer does not hold another consumer's retry.** A due row runs in the pickup that claims it, as soon as a slot is free. A consumer that still has retries queued or running from an earlier pickup gets its newly claimed rows put back unleased, due one poll interval later, with no retry spent.
+- **Two limits remain.** A busy consumer whose own backlog exceeds one claim (`RetryBatchSize` rows) still fills claims, so another consumer's due row can wait about one poll per claim-sized block of that backlog. When every `ConsumeRetryConcurrency` slot is busy, other consumers wait for a slot.
+- **A put-back row loses its place.** The rows a pickup puts back share one due time, so their order among themselves is not kept.
+- **A queued row keeps its claim.** Its lease is renewed every `RetryPolicy.LeaseRenewalInterval` until the row starts, so a long queue does not outlive `DispatchTimeout`.
+- **A rate-limited retry takes its permit when it starts,** not when it is claimed. See [Consumer Rate Limit](ordering.md#consumer-rate-limit).
+- **Sequential consumers keep their key order.** Their retries go to the key's sequencer instead of the retry queue, and `ConsumeRetryConcurrency` does not apply to them.
+- **Shutdown gives queued claims back.** A queued retry that has not started has its lease cleared when the host stops, so the next pickup on any host claims it. A started retry finishes or observes the host's cancellation.
+- **`UseStorageLock` serializes claims, not handlers.** With the lock, one replica claims each loop per tick, and the claimed retries still run concurrently as described above.
+
+**Verify:** block one consumer's handler while another consumer on the same lane has a due retry. The other consumer's row reaches `Succeeded` on the next poll. The blocked consumer's later rows log Debug EventId 3133 `RetryDeferredForBusyConsumer`, and their `Retries` count does not change.
 
 ## Circuit Breaker
 

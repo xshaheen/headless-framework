@@ -94,8 +94,65 @@ public sealed class DerivedStatusExceptionTests
         new TooManyRequestsException(TimeSpan.FromSeconds(3)).Message.Should().Be("Too many requests.");
     }
 
+    [Fact]
+    public void should_keep_message_error_and_inner_across_service_unavailable_overloads()
+    {
+        var messageOnly = new ServiceUnavailableException("store down");
+        var withError = new ServiceUnavailableException("store down", _Error);
+        var withInner = new ServiceUnavailableException("store down", _Inner);
+        var withBoth = new ServiceUnavailableException("store down", _Error, _Inner);
+
+        messageOnly.Message.Should().Be("store down");
+        messageOnly.Error.Should().BeNull();
+        messageOnly.InnerException.Should().BeNull();
+
+        withError.Error.Should().BeSameAs(_Error);
+        withError.InnerException.Should().BeNull();
+
+        withInner.Error.Should().BeNull();
+        withInner.InnerException.Should().BeSameAs(_Inner);
+
+        withBoth.Error.Should().BeSameAs(_Error);
+        withBoth.InnerException.Should().BeSameAs(_Inner);
+        new Func<ServiceUnavailableException>(() => new ServiceUnavailableException(null!))
+            .Should()
+            .Throw<ArgumentNullException>();
+    }
+
+    [Fact]
+    public void should_keep_descriptor_inner_and_conflict_inheritance_on_version_mismatch()
+    {
+        var single = new VersionMismatchException(_Error);
+        var withInner = new VersionMismatchException(_Error, _Inner);
+        var derived = new AppVersionMismatch("own message", [_Error], _Inner);
+
+        single.Should().BeAssignableTo<ConflictException>();
+        single.Errors.Should().ContainSingle().Which.Should().BeSameAs(_Error);
+        single.InnerException.Should().BeNull();
+
+        withInner.Errors.Should().ContainSingle().Which.Should().BeSameAs(_Error);
+        withInner.InnerException.Should().BeSameAs(_Inner);
+
+        derived.Message.Should().Be("own message");
+        derived.Errors.Should().ContainSingle().Which.Should().BeSameAs(_Error);
+        derived.InnerException.Should().BeSameAs(_Inner);
+
+        new Func<VersionMismatchException>(() => new VersionMismatchException(null!))
+            .Should()
+            .Throw<ArgumentNullException>();
+        new Func<VersionMismatchException>(() => new VersionMismatchException(null!, _Inner))
+            .Should()
+            .Throw<ArgumentNullException>();
+    }
+
     private sealed class AppConflict(string message, IReadOnlyList<ErrorDescriptor> errors, Exception? innerException)
         : ConflictException(message, errors, innerException);
+
+    private sealed class AppVersionMismatch(
+        string message,
+        IReadOnlyList<ErrorDescriptor> errors,
+        Exception? innerException
+    ) : VersionMismatchException(message, errors, innerException);
 
     private sealed class AppForbidden(string message, ErrorDescriptor error, Exception? innerException)
         : ForbiddenException(message, error, innerException);

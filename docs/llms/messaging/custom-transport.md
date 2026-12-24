@@ -34,10 +34,10 @@ A transport written outside the framework reaches parity with the shipped ones t
 | `ConsumerPauseGate`, `InFlightHandlerTracker` | Back `PauseAsync`/`ResumeAsync`, and drain running handlers before a client disposes what settlement needs |
 | `BrokerConnectGuard`, `BrokerFailures`, `BrokerReachabilityReporter` | Classify connect and receive failures the way the core counts [broker reachability](operations.md#broker-reachability) |
 | `BusNameBuilder`, `BusNameRules`, `TransportNaming` | Derive broker-legal subscription, queue, and stream names every process agrees on |
-| `RedeliveryBackoff`, `DeliverByEnvelope`, `TransportBody` | Delay a redelivery, read the `DeliverWithin` deadline, and hand a body to a client that takes only arrays |
+| `RedeliveryBackoff`, `DeliverByEnvelope`, `TransportBody` | Delay a redelivery, read the `DeliverWithin` deadline (`DeliverByEnvelope.GetTimeToLive` gives a broker with a per-message TTL the time left until the earlier of that deadline and a request's reply deadline), and hand a body to a client that takes only arrays |
 | `LogSanitizer` (namespace `Headless`, package `Headless.Extensions`) | Sanitize every broker-supplied value before it reaches a log or an exception message (see [extensions.md](../extensions.md#design-and-runtime-behavior)) |
 | `ReplyListenerSupervisor`, `ReplyAddressGate`, `ReplyHandlerInvoker` | Keep a request/reply channel open across broker outages and hand replies to the core one at a time |
-| `TransportMetrics`, `MessagingDiagnostics.Meter` | Record settlement failures and transport-side every-instance drops on the core's instruments, and add broker instruments to the messaging meter |
+| `TransportMetrics`, `MessagingDiagnostics.MeterFor` | Pass the host's services first to `RecordSettlementFailure` and `RecordEveryInstanceDrop`. Create broker instruments once per host on `MessagingDiagnostics.MeterFor(factory)`. The overloads without services and `MessagingDiagnostics.Meter` use the process-wide fallback. |
 
 Each provider interface states its evolution policy in its XML docs. An interface grows through optional capability interfaces the core discovers by a type check, or through default interface members with a behavior-preserving fallback. Existing members never gain parameters. The helper classes are sealed or static.
 
@@ -183,11 +183,19 @@ public sealed class MyBrokerConsumerClient(MessageLane lane, IMyBrokerSession se
                 continue;
             }
 
-            _inFlight.Track(_HandleAsync(delivery));
+            // Registered before the handler starts, so a shutdown that drains at this moment waits for it. Once the drain
+            // began, the delivery stays unsettled and the broker returns it when the session closes.
+            var handled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (!_inFlight.TryTrack(handled.Task))
+            {
+                return;
+            }
+
+            _ = _HandleAsync(delivery, handled);
         }
     }
 
-    private async Task _HandleAsync(MyBrokerDelivery delivery)
+    private async Task _HandleAsync(MyBrokerDelivery delivery, TaskCompletionSource handled)
     {
         try
         {
@@ -199,6 +207,10 @@ public sealed class MyBrokerConsumerClient(MessageLane lane, IMyBrokerSession se
             // The core settles every handler outcome itself, so a throw means nothing settled this delivery.
             OnLogCallback?.Invoke(new LogMessageEventArgs { LogType = MqLogType.ConsumeError, Reason = e.Message });
             await session.NackAsync(delivery.Tag, CancellationToken.None).ConfigureAwait(false);
+        }
+        finally
+        {
+            handled.TrySetResult();
         }
     }
 
@@ -343,7 +355,9 @@ A keyed `ITransportTopologyProvisioner` becomes the named transport's `topology-
 - Return `OperateResult.Success` when the broker accepts it. Let `OperationCanceledException` propagate.
 - Observe only the `cancellationToken` the core passes, never a host-stopping token of your own. The core cancels it at `MessagingOptions.TransportPublishTimeout`, and not on host shutdown, so a send in flight when the host stops still waits for the broker's confirm.
 - Return `OperateResult.BrokerUnreachable(new PublisherSentFailedException(...))` when the broker could not be reached (a lost connection, a timeout, a broker that reports itself down). It counts toward [broker reachability](operations.md#broker-reachability).
-- Return `OperateResult.Failed(new PublisherSentFailedException(...))` when the broker refused this message. It does not count toward reachability.
+- Return `OperateResult.Failed(new PublisherSentFailedException(...))` when the broker refused this message but a resend may succeed, such as a missing destination or throttling. It does not count toward reachability, and the core retries it.
+- Return `OperateResult.Permanent(new PublisherSentFailedException(...))` when no resend of the same message can succeed, such as a denied permission. The core ends the stored row `Failed` after this one send and fires `OnTerminal` with `PermanentFailure`, whatever the retry strategy says. Report a refusal as permanent only when the broker states the cause; when in doubt, return `Failed`.
+- For a body over the broker's size limit, return `BrokerFailures.MessageTooLarge(reason, exception)`. For an invalid-message refusal that may be the size, return `BrokerFailures.MessageRejected(reason, exception)`. Both are permanent and tell the operator to enable claim check.
 - After `DisposeAsync`, return `OperateResult.Failed(new ObjectDisposedException(...))` without contacting the broker, and do not throw. This holds even when a shared pool owns the connection.
 - `BrokerAddress` feeds diagnostics, OpenTelemetry (`messaging.system`, `server.address`), the host manifest, and the dashboard. Make it a sanitized operator-facing value, never a connection string with credentials.
 
@@ -381,7 +395,7 @@ A transport whose broker holds shared objects implements `ITransportTopologyProv
 - **Input.** Every operation receives a `MessagingTopology` built from the registered consumers and messages: `Subscriptions` (`TopologySubscription`: `SubscriptionName`, `Lane`, `Kind`, `MessageNames`, and `SingleActiveConsumer`) and `Messages` (`TopologyMessage`: `MessageName`, `Lane`, for every registered message, consumed here or only published). Subscriptions an `IRuntimeSubscriber` adds while the host runs are never in it.
 - **Operations.** `ProvisionAsync` creates what is missing. `VerifyAsync` creates nothing and throws `ResourceProvisioningException` naming `resources provision` when an object is missing. `PurgeAsync` removes queued messages and keeps the objects. `DeleteAsync` deletes what `ProvisionAsync` created that this host owns. Purge and delete act only on objects this host consumes from, never on a queue it only publishes to or an object every service shares. `GetStatusAsync` returns ordered name and value pairs. Make each operation idempotent. Return `false` from `CanPurge` or `CanDelete` when the broker cannot express the operation; the resource then reports it as unsupported.
 - **Skip per-process objects.** A `ConsumerSubscriptionKind.EveryInstance` subscription's objects belong to one process, which creates them when it subscribes.
-- **Consumer clients follow.** Once a transport provisions here, its clients create shared objects only when `ConsumerClientRequest.ProvisionsTopology` is `true` (a runtime subscription). Otherwise they declare nothing, not even a passive check. A client that consumes a missing object fails with `ResourceProvisioningException` naming `resources provision`.
+- **Consumer clients follow.** Once a transport provisions here, its clients create shared objects only when `ConsumerClientRequest.ProvisionsTopology` is `true` (a runtime subscription). Otherwise they declare nothing, not even a passive check. A client that consumes a missing object fails with `ResourceProvisioningException` naming `resources provision`, from `FetchMessageNamesAsync` or `ListeningAsync`. Throw that type, not a generic exception: the core then keeps the host running, logs EventId 4147 `ConsumerTopologyMissing`, marks only that subscription unhealthy, and the transport check rebuilds it after the deployment provisions.
 - **Startup check.** `ITransportTopologyProvisioner.StartupCheck` defaults to `ResourceStartupCheck.GateReadiness`.
 
 ## Header and payload rules

@@ -1,18 +1,34 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Caching;
 
 /// <summary>Configuration options for <see cref="InMemoryCache"/>.</summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true, ExclusionPaths = [nameof(SizeCalculator)])]
 public sealed class InMemoryCacheOptions : CacheOptions
 {
     /// <summary>
-    /// Gets or sets the maximum number of items the cache may hold before triggering LRU eviction.
+    /// The canonical configuration section path for in-memory cache options (<c>Headless:Caching:InMemory</c>).
+    /// Default registrations bind this section; named registrations bind <c>Headless:Caching:InMemory:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Caching:InMemory";
+
+    /// <summary>
+    /// Gets or sets the maximum number of items the cache may hold before <see cref="CapacityPolicy"/> applies.
     /// <see langword="null"/> disables the item-count cap. Default: 10 000.
     /// </summary>
     public int? MaxItems { get; set; } = 10000;
+
+    /// <summary>
+    /// Gets or sets what a write does when the cache is at <see cref="MaxItems"/> or <see cref="MaxMemorySize"/>: evict
+    /// least-recently-used entries, or refuse the write. Use <see cref="InMemoryCacheCapacityPolicy.RejectNewEntries"/>
+    /// for entries whose loss is a security failure, such as attempt counters. It needs at least one of the two caps.
+    /// Default: <see cref="InMemoryCacheCapacityPolicy.EvictLru"/>.
+    /// </summary>
+    public InMemoryCacheCapacityPolicy CapacityPolicy { get; set; } = InMemoryCacheCapacityPolicy.EvictLru;
 
     /// <summary>
     /// Gets or sets whether retrieved and stored values are deep-cloned (via JSON round-trip) so that
@@ -25,7 +41,7 @@ public sealed class InMemoryCacheOptions : CacheOptions
     /// <summary>
     /// Gets or sets the maximum total memory footprint in bytes for all cached entries combined.
     /// Requires <see cref="SizeCalculator"/> to be set. <see langword="null"/> disables the memory cap.
-    /// When the cap is exceeded, LRU eviction removes entries until the cache fits within the limit.
+    /// At the cap, <see cref="CapacityPolicy"/> decides between LRU eviction and refusing the write.
     /// </summary>
     public long? MaxMemorySize { get; set; }
 
@@ -85,6 +101,14 @@ internal sealed class InMemoryCacheOptionsValidator : AbstractValidator<InMemory
     {
         RuleFor(x => x.KeyPrefix).NotNull();
         RuleFor(x => x.MaxItems).GreaterThan(0);
+        RuleFor(x => x.CapacityPolicy).IsInEnum();
+        RuleFor(x => x.CapacityPolicy)
+            .Must(static (options, _) => options.MaxItems.HasValue || options.MaxMemorySize.HasValue)
+            .When(x => x.CapacityPolicy is InMemoryCacheCapacityPolicy.RejectNewEntries)
+            .WithMessage(
+                $"'{nameof(InMemoryCacheCapacityPolicy.RejectNewEntries)}' needs '{nameof(InMemoryCacheOptions.MaxItems)}' or "
+                    + $"'{nameof(InMemoryCacheOptions.MaxMemorySize)}': without a cap there is nothing to refuse at."
+            );
         RuleFor(x => x.MaxMemorySize).GreaterThan(0).When(x => x.MaxMemorySize.HasValue);
         RuleFor(x => x.MaxEntrySize).GreaterThan(0).When(x => x.MaxEntrySize.HasValue);
         RuleFor(x => x.MaxEntrySize)

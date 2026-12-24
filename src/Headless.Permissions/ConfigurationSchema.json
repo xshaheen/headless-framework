@@ -1,0 +1,171 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Permissions": {
+          "type": "object",
+          "description": "Options that control the permission management subsystem: whether static definitions are synced to the database, whether the dynamic store is active, distributed-lock keys/timeouts, and cache expiry durations. Validated at startup via PermissionManagementOptionsValidator.",
+          "properties": {
+            "ApplicationSaveLockAcquireTimeout": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Maximum time to wait when acquiring the per-application save lock. Default: 5 minutes.",
+              "default": "00:05:00"
+            },
+            "ApplicationSaveLockExpiration": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "How long the per-application save lock is held, preventing concurrent saves from the same app. Default: 10 minutes.",
+              "default": "00:10:00"
+            },
+            "CommonPermissionsUpdatedStampCacheExpiration": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "How long the cross-application update stamp is kept in the distributed cache before it must be regenerated. Default: 30 days.",
+              "default": "30.00:00:00"
+            },
+            "CommonPermissionsUpdatedStampCacheKey": {
+              "type": "string",
+              "description": "Distributed-cache key for the cross-application update stamp. When this stamp changes, each application instance refreshes its in-memory definition cache on the next read. Default: permissions:updated_local_stamp.",
+              "default": "permissions:updated_local_stamp"
+            },
+            "CrossApplicationsCommonLockAcquireTimeout": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Maximum time to wait when acquiring CrossApplicationsCommonLockKey. Default: 5 minutes.",
+              "default": "00:05:00"
+            },
+            "CrossApplicationsCommonLockExpiration": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "How long the CrossApplicationsCommonLockKey distributed lock is held. Default: 10 minutes.",
+              "default": "00:10:00"
+            },
+            "CrossApplicationsCommonLockKey": {
+              "type": "string",
+              "description": "Distributed-lock resource key used to serialize cross-application permission stamp and save operations. Must be unique per deployment environment. Default: permissions:common_update_lock.",
+              "default": "permissions:common_update_lock"
+            },
+            "DynamicDefinitionsMemoryCacheExpiration": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "How long an application instance may serve definitions from its in-memory cache before re-checking the distributed stamp. Lower values reduce staleness at the cost of more distributed-cache reads. Default: 30 seconds.",
+              "default": "00:00:30"
+            },
+            "GrantCacheExpiration": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "How long a resolved grant status stays in the distributed grant cache before the next check reloads it from the store. Writes through IPermissionManager and the grant repository evict the affected entries immediately, so this bounds staleness only for writes that bypass both; a long-lived consumer that must observe those calls RefreshAsync. Default: 5 hours.",
+              "default": "05:00:00"
+            },
+            "IsDynamicPermissionStoreEnabled": {
+              "type": "boolean",
+              "description": "When false (the default), all IDynamicPermissionDefinitionStore read operations return empty/null without hitting the database. Set to true to enable DB-backed dynamic permissions.",
+              "default": false
+            },
+            "PermissionsHashCacheExpiration": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "How long the SHA-256 hash of the last successfully saved permission set is cached in the distributed cache. The hash is used to skip no-op saves. Default: 30 days.",
+              "default": "30.00:00:00"
+            },
+            "PolicyNamePrefix": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Optional prefix that marks an authorization policy name as a permission name. When set, only policy names starting with it (ordinal comparison) resolve to a permission policy, with the prefix stripped before the lookup, e.g. [Authorize(\"permission:Orders.Edit\")]; unprefixed names are not resolved. When null (the default), any policy name that is a defined permission resolves. Must not be empty or whitespace when set."
+            },
+            "SaveStaticPermissionsToDatabase": {
+              "type": "boolean",
+              "description": "When true (the default), the PermissionDefinitions seeder persists the static permission definitions to the database via SaveAsync so other instances can read them through the dynamic store.",
+              "default": true
+            },
+            "Storage": {
+              "type": "object",
+              "description": "Shared storage configuration for the Headless Permissions system. Applied to whichever storage provider is registered (EF Core, PostgreSQL raw-DDL, or SQL Server raw-DDL).",
+              "properties": {
+                "PermissionDefinitionsDisplayNameMaxLength": {
+                  "type": "integer",
+                  "description": "Maximum length of the definitions table's DisplayName column. Default: PermissionDefinitionRecordConstants.DisplayNameMaxLength (256).",
+                  "default": 256
+                },
+                "PermissionDefinitionsNameMaxLength": {
+                  "type": "integer",
+                  "description": "Maximum length of the definitions table's Name and ParentName columns. Default: PermissionDefinitionRecordConstants.NameMaxLength (128).",
+                  "default": 128
+                },
+                "PermissionDefinitionsProvidersMaxLength": {
+                  "type": "integer",
+                  "description": "Maximum length of the definitions table's Providers column, the comma-joined provider names. Default: PermissionDefinitionRecordConstants.ProvidersMaxLength (128).",
+                  "default": 128
+                },
+                "PermissionDefinitionsTableName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Table name for static permission definition records. Default: null, which uses the database's conventional name: permission_definitions on PostgreSQL, PermissionDefinitions elsewhere. A configured name is used verbatim."
+                },
+                "PermissionGrantsNameMaxLength": {
+                  "type": "integer",
+                  "description": "Maximum length of the grants table's Name column. Default: PermissionGrantRecordConstants.NameMaxLength (128).",
+                  "default": 128
+                },
+                "PermissionGrantsProviderKeyMaxLength": {
+                  "type": "integer",
+                  "description": "Maximum length of the grants table's ProviderKey column, the subject a grant applies to. Default: PermissionGrantRecordConstants.ProviderKeyMaxLength (64). Raise it when the application's provider keys are longer, such as a key composed of two identifiers.",
+                  "default": 64
+                },
+                "PermissionGrantsProviderNameMaxLength": {
+                  "type": "integer",
+                  "description": "Maximum length of the grants table's ProviderName column. Default: PermissionGrantRecordConstants.ProviderNameMaxLength (64).",
+                  "default": 64
+                },
+                "PermissionGrantsTableName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Table name for permission grant records. Default: null, which uses the database's conventional name: permission_grants on PostgreSQL, PermissionGrants elsewhere. A configured name is used verbatim, and the table's key and index names derive from it."
+                },
+                "PermissionGrantsTenantIdMaxLength": {
+                  "type": "integer",
+                  "description": "Maximum length of the grants table's TenantId column. Default: PermissionGrantRecordConstants.TenantIdMaxLength (41).",
+                  "default": 41
+                },
+                "PermissionGroupDefinitionsDisplayNameMaxLength": {
+                  "type": "integer",
+                  "description": "Maximum length of the group definitions table's DisplayName column. Default: PermissionGroupDefinitionRecordConstants.DisplayNameMaxLength (256).",
+                  "default": 256
+                },
+                "PermissionGroupDefinitionsNameMaxLength": {
+                  "type": "integer",
+                  "description": "Maximum length of a group name: the group definitions table's Name column and the definitions table's GroupName column. Default: PermissionGroupDefinitionRecordConstants.NameMaxLength (128).",
+                  "default": 128
+                },
+                "PermissionGroupDefinitionsTableName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Table name for permission group definition records. Default: null, which uses the database's conventional name: permission_group_definitions on PostgreSQL, PermissionGroupDefinitions elsewhere. A configured name is used verbatim."
+                },
+                "Schema": {
+                  "type": "string",
+                  "description": "Database schema that contains all permissions tables. Defaults to HeadlessStorageDefaults.Schema (\"headless\"), the schema every Headless feature shares.",
+                  "default": "headless"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    }
+  }
+}

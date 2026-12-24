@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Diagnostics;
 using Headless.Messaging;
 using Headless.Messaging.Redis;
 using Headless.Messaging.Transport;
@@ -32,14 +31,19 @@ public sealed class RedisStreamWakeTests(RedisMessagingFixture fixture) : TestBa
         var message = _Message(destination, MessageLane.Queue);
 
         // when
-        var elapsed = Stopwatch.StartNew();
-        (await session.PublishAsync(message, AbortToken)).Succeeded.Should().BeTrue();
-        var delivery = await session.ReceiveAsync(_WakeReadTimeout, AbortToken);
+        var delivery = await Task.Run(publishAndReceiveAsync, AbortToken).WaitAsync(_WakeReadTimeout, AbortToken);
 
         // then
-        elapsed.Elapsed.Should().BeLessThan(_WakeReadTimeout);
         delivery.Message.Id.Should().Be(message.Id);
         await session.Consumer.CommitAsync(delivery.SettlementValue, AbortToken);
+
+        return;
+
+        async Task<TransportConformanceDelivery> publishAndReceiveAsync()
+        {
+            (await session.PublishAsync(message, AbortToken)).Succeeded.Should().BeTrue();
+            return await session.ReceiveAsync(_WakeReadTimeout, AbortToken);
+        }
     }
 
     [Fact]
@@ -67,9 +71,7 @@ public sealed class RedisStreamWakeTests(RedisMessagingFixture fixture) : TestBa
         var message = _Message(destination, MessageLane.Bus);
 
         // when
-        (await session.PublishAsync(message, AbortToken))
-            .Succeeded.Should()
-            .BeTrue();
+        (await session.PublishAsync(message, AbortToken)).Succeeded.Should().BeTrue();
         var delivery = await session.ReceiveAsync(_WakeReadTimeout, AbortToken);
 
         // then
@@ -96,18 +98,14 @@ public sealed class RedisStreamWakeTests(RedisMessagingFixture fixture) : TestBa
             await _WaitUntilIdleAsync(session, destination, MessageLane.Queue);
 
             // The subscription exists before the stop below, so an empty channel afterwards is the stop's doing.
-            (await fixture.CountSubscribersAsync(channel, AbortToken))
-                .Should()
-                .Be(1);
+            (await fixture.CountSubscribersAsync(channel, AbortToken)).Should().Be(1);
 
             // when: stopping drains the read loop, which unsubscribes before it ends; the connection stays open, so a
             // dropped connection cannot stand in for the unsubscribe
             await session.StopAsync(TimeSpan.FromSeconds(5));
 
             // then
-            (await fixture.CountSubscribersAsync(channel, AbortToken))
-                .Should()
-                .Be(0);
+            (await fixture.CountSubscribersAsync(channel, AbortToken)).Should().Be(0);
         }
         finally
         {

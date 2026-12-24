@@ -11,8 +11,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Tests.Internal;
 
-#pragma warning disable CA2000 // False positive: each fake attempt is handed to the runner, which disposes every attempt it begins, and the tests assert that dispose.
-
 /// <summary>
 /// The inbox attempt protocol every relational storage shares: the handler runs at most once per reserved attempt,
 /// the inbox completion joins the attempt's transaction, and an ambiguous commit is settled by probing the row
@@ -131,6 +129,50 @@ public sealed class InboxTransactionRunnerTests : TestBase
         (await act.Should().ThrowAsync<UncommittedInboxCommitException>()).WithInnerException<TimeoutException>();
         _calls.Should().ContainInConsecutiveOrder("probe", "rollback", "unit-rollback");
         _calls.Should().NotContain("drain");
+    }
+
+    [Fact]
+    public async Task should_restore_message_lease_and_attempt_fence_when_commit_rolls_back()
+    {
+        // given: CompleteReceivedInboxAsync mutates the in-memory lease to Settled inside the transaction before commit
+        var originalLease = new Headless.Fencing.RowLeaseSnapshot(
+            Generation: 4,
+            Headless.Fencing.RowLeaseState.Active,
+            new DateTimeOffset(2026, 6, 1, 0, 5, 0, TimeSpan.Zero),
+            Holder: "node-a",
+            TakeoverCount: 0
+        );
+        var originalFence = new InboxAttemptFence(
+            _message.StorageId,
+            MessageLane.Bus,
+            Generation: 0,
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            LeaseGeneration: 4
+        );
+        _message.Lease = originalLease;
+        _message.InboxAttemptFence = originalFence;
+
+        _storage
+            .CompleteReceivedInboxAsync(_message, _transaction, Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                _message.Lease = originalLease with { State = Headless.Fencing.RowLeaseState.Settled };
+                _message.InboxAttemptFence = originalFence with { AttemptId = Guid.NewGuid() };
+                return _Record("complete", true);
+            });
+
+        var attempt = new FakeAttempt(this) { CommitFault = new TimeoutException("commit failed") };
+        _Probe(InboxCommitProbe.Indeterminate);
+        var runner = _CreateRunner(attempt);
+
+        // when
+        var act = () => runner.ExecuteAsync(_message, _Handler(), AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<UncommittedInboxCommitException>();
+        _message.Lease.Should().Be(originalLease);
+        _message.InboxAttemptFence.Should().Be(originalFence);
     }
 
     [Fact]
@@ -367,7 +409,7 @@ public sealed class InboxTransactionRunnerTests : TestBase
             ),
             Content = "{}",
             Lane = MessageLane.Bus,
-            Added = DateTimeOffset.UtcNow,
+            Added = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
         };
     }
 
@@ -441,4 +483,3 @@ public sealed class InboxTransactionRunnerTests : TestBase
 
     #endregion
 }
-#pragma warning restore CA2000

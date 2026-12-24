@@ -15,6 +15,8 @@ public abstract class SweepRequestCountTestsBase(IS3TestBackend backend) : TestB
 {
     private const int _InProgressUploads = 3;
 
+    private static readonly DateTimeOffset _FarFuture = new(3000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
     private readonly S3TestClient _client = backend.CreateClient();
 
     private readonly TusS3StoreOptions _options = new()
@@ -29,6 +31,7 @@ public abstract class SweepRequestCountTestsBase(IS3TestBackend backend) : TestB
     {
         await base.InitializeAsync();
         _options.Provider = _client.Provider;
+        await backend.EnsureBucketExistsAsync(AbortToken);
         await new TusS3BucketProvisioner(_client.S3, _options, LoggerFactory).ProvisionAsync(AbortToken);
         _store = new TusS3Store(_client.S3, _options, loggerFactory: LoggerFactory);
 
@@ -36,7 +39,7 @@ public abstract class SweepRequestCountTestsBase(IS3TestBackend backend) : TestB
         for (var i = 0; i < _InProgressUploads; i++)
         {
             var fileId = await _UploadAsync(length: 1000, Faker.Random.Bytes(100));
-            await _store.SetExpirationAsync(fileId, DateTimeOffset.UtcNow.AddHours(1), AbortToken);
+            await _store.SetExpirationAsync(fileId, _FarFuture, AbortToken);
         }
 
         for (var i = 0; i < 4; i++)
@@ -53,6 +56,7 @@ public abstract class SweepRequestCountTestsBase(IS3TestBackend backend) : TestB
         await base.DisposeAsyncCore();
     }
 
+    [Fact]
     public virtual async Task should_list_once_and_read_each_in_progress_upload_once()
     {
         // when
@@ -65,6 +69,7 @@ public abstract class SweepRequestCountTestsBase(IS3TestBackend backend) : TestB
         _client.Gate.TotalRequests.Should().Be(1 + _InProgressUploads, "counts: {0}", _Describe());
     }
 
+    [Fact]
     public virtual async Task should_add_only_the_multipart_listing_when_removing()
     {
         // when
@@ -94,40 +99,13 @@ public abstract class SweepRequestCountTestsBase(IS3TestBackend backend) : TestB
     }
 }
 
-[Collection<TusS3MinioFixture>]
-public sealed class MinioSweepRequestCountTests(TusS3MinioFixture fixture) : SweepRequestCountTestsBase(fixture)
-{
-    [Fact]
-    public override Task should_list_once_and_read_each_in_progress_upload_once() =>
-        base.should_list_once_and_read_each_in_progress_upload_once();
-
-    [Fact]
-    public override Task should_add_only_the_multipart_listing_when_removing() =>
-        base.should_add_only_the_multipart_listing_when_removing();
-}
+[Collection<TusS3RustFsFixture>]
+public sealed class RustFsSweepRequestCountTests(TusS3RustFsFixture fixture) : SweepRequestCountTestsBase(fixture);
 
 [Collection<TusS3LocalStackFixture>]
 public sealed class LocalStackSweepRequestCountTests(TusS3LocalStackFixture fixture)
-    : SweepRequestCountTestsBase(fixture)
-{
-    [Fact]
-    public override Task should_list_once_and_read_each_in_progress_upload_once() =>
-        base.should_list_once_and_read_each_in_progress_upload_once();
-
-    [Fact]
-    public override Task should_add_only_the_multipart_listing_when_removing() =>
-        base.should_add_only_the_multipart_listing_when_removing();
-}
+    : SweepRequestCountTestsBase(fixture);
 
 // Cloudflare R2 through a gated client; skips without R2 credentials.
 [Collection<TusS3R2Fixture>]
-public sealed class R2SweepRequestCountTests(TusS3R2Fixture fixture) : SweepRequestCountTestsBase(fixture)
-{
-    [Fact]
-    public override Task should_list_once_and_read_each_in_progress_upload_once() =>
-        base.should_list_once_and_read_each_in_progress_upload_once();
-
-    [Fact]
-    public override Task should_add_only_the_multipart_listing_when_removing() =>
-        base.should_add_only_the_multipart_listing_when_removing();
-}
+public sealed class R2SweepRequestCountTests(TusS3R2Fixture fixture) : SweepRequestCountTestsBase(fixture);

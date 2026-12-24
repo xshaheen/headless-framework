@@ -2,6 +2,7 @@
 
 using Headless.Jobs;
 using Headless.Messaging;
+using Headless.Reliability;
 
 namespace Headless.Dashboards.Sandbox;
 
@@ -67,6 +68,27 @@ public sealed class TimesOutJob : IJob
     public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)
     {
         throw new TimeoutException("The warehouse API did not answer within 30 seconds.");
+    }
+}
+
+/// <summary>Retries once immediately so a hung job produces two timed-out attempts in the dashboard history.</summary>
+public sealed class HungTimeoutFailurePolicy : FailurePolicy
+{
+    protected override void Configure(FailurePolicyBuilder policy) => policy.Immediate(1);
+}
+
+/// <summary>
+/// Ignores its cancellation token past its 2-second execution timeout so the executor abandons each attempt with
+/// <see cref="JobTimeoutException"/> and settles the run without waiting for the handler.
+/// </summary>
+[Job(SandboxJobIds.HungTimeout, TimeoutSeconds = 2, FailurePolicy = typeof(HungTimeoutFailurePolicy))]
+public sealed class HungTimeoutJob : IJob
+{
+    public async ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    {
+        // Deliberately ignores cancellationToken to demonstrate uncooperative handler abandonment; bounded at 10 s so
+        // the sandbox process does not retain tasks indefinitely.
+        await Task.Delay(TimeSpan.FromSeconds(10), CancellationToken.None);
     }
 }
 
@@ -192,6 +214,72 @@ public sealed class TraceFollowUpJob : IJob<TraceFollowUpArgs>
         ValueTask.CompletedTask;
 }
 
+/// <summary>Shared workflow step-result, checkpoint, signal, and decision keys demonstrated by the sandbox workflow jobs.</summary>
+public static class SandboxWorkflowKeys
+{
+    public static readonly JobStepKey<string> Quote = new("sandbox.quote", "v1");
+    public static readonly JobCheckpointKey<int> ProgressCursor = new("sandbox.cursor", "v1");
+    public static readonly JobSignalKey<string> PaymentCaptured = new("sandbox.payment-captured", "v1");
+    public static readonly JobDecisionPath Approve = new("approve");
+    public static readonly JobDecisionPath Review = new("review");
+}
+
+/// <summary>Input for <see cref="WorkflowRiskDeciderJob"/>.</summary>
+/// <param name="OrderId">Identifier of the order being scored.</param>
+/// <param name="Approve">Whether to select <see cref="SandboxWorkflowKeys.Approve"/> instead of <see cref="SandboxWorkflowKeys.Review"/>.</param>
+public sealed record WorkflowRiskDeciderArgs(int OrderId, bool Approve);
+
+/// <summary>Decider step that routes an order workflow down the approved or manual-review path.</summary>
+[Job(SandboxJobIds.WorkflowRiskDecider)]
+public sealed class WorkflowRiskDeciderJob : IJob<WorkflowRiskDeciderArgs>
+{
+    public ValueTask ExecuteAsync(JobContext<WorkflowRiskDeciderArgs> context, CancellationToken cancellationToken)
+    {
+        context.Decide(context.Request.Approve ? SandboxWorkflowKeys.Approve : SandboxWorkflowKeys.Review);
+        return ValueTask.CompletedTask;
+    }
+}
+
+/// <summary>Input for <see cref="WorkflowQuoteStepJob"/>.</summary>
+/// <param name="OrderId">Identifier of the order being quoted.</param>
+public sealed record WorkflowQuoteStepArgs(int OrderId);
+
+/// <summary>Workflow step that records a typed durable output via <see cref="JobContext.SetResult{T}"/>.</summary>
+[Job(SandboxJobIds.WorkflowQuoteStep)]
+public sealed class WorkflowQuoteStepJob : IJob<WorkflowQuoteStepArgs>
+{
+    public ValueTask ExecuteAsync(JobContext<WorkflowQuoteStepArgs> context, CancellationToken cancellationToken)
+    {
+        context.SetResult(
+            SandboxWorkflowKeys.Quote,
+            string.Create(CultureInfo.InvariantCulture, $"quote-{context.Request.OrderId}")
+        );
+        return ValueTask.CompletedTask;
+    }
+}
+
+/// <summary>Input for <see cref="WorkflowChargeStepJob"/>.</summary>
+/// <param name="OrderId">Identifier of the order being charged.</param>
+public sealed record WorkflowChargeStepArgs(int OrderId);
+
+/// <summary>Workflow step that reads a predecessor step result and saves a resumable checkpoint.</summary>
+[Job(SandboxJobIds.WorkflowChargeStep)]
+public sealed class WorkflowChargeStepJob : IJob<WorkflowChargeStepArgs>
+{
+    public async ValueTask ExecuteAsync(JobContext<WorkflowChargeStepArgs> context, CancellationToken cancellationToken)
+    {
+        var quote = await context.GetStepResultAsync(SandboxWorkflowKeys.Quote, cancellationToken);
+        if (!quote.TryGetValue(out _))
+        {
+            context.Fail("Cannot charge order without a prior quote result.");
+        }
+
+        var cursor = await context.GetCheckpointAsync(SandboxWorkflowKeys.ProgressCursor, cancellationToken);
+        var next = cursor.TryGetValue(out var current) ? current + 1 : 1;
+        await context.SaveCheckpointAsync(SandboxWorkflowKeys.ProgressCursor, next, cancellationToken);
+    }
+}
+
 /// <summary>The stable job identities the scenarios and the feature map name.</summary>
 public static class SandboxJobIds
 {
@@ -199,6 +287,7 @@ public static class SandboxJobIds
     public const string Quiet = "sandbox.quiet";
     public const string AlwaysFails = "sandbox.always-fails";
     public const string TimesOut = "sandbox.times-out";
+    public const string HungTimeout = "sandbox.hung-timeout";
     public const string OrderSync = "sandbox.order-sync";
     public const string ChainStep = "sandbox.chain-step";
     public const string OverlapFails = "sandbox.overlap-fails";
@@ -206,4 +295,144 @@ public static class SandboxJobIds
     public const string Stubborn = "sandbox.stubborn";
     public const string TraceCheckout = "sandbox.trace-checkout";
     public const string TraceFollowUp = "sandbox.trace-follow-up";
+    public const string WorkflowQuoteStep = "sandbox.workflow-quote";
+    public const string WorkflowChargeStep = "sandbox.workflow-charge";
+    public const string WorkflowRiskDecider = "sandbox.workflow-risk-decider";
+    public const string WorkflowPostPaymentStep = "sandbox.workflow-post-payment";
+    public const string WorkflowReserveStock = "sandbox.workflow-reserve-stock";
+    public const string WorkflowReleaseStock = "sandbox.workflow-release-stock";
+    public const string WorkflowCapturePayment = "sandbox.workflow-capture-payment";
+    public const string WorkflowRefundPayment = "sandbox.workflow-refund-payment";
+    public const string WorkflowShipOrderFails = "sandbox.workflow-ship-order-fails";
+    public const string WorkflowRetryOnce = "sandbox.workflow-retry-once";
+}
+
+/// <summary>Input for <see cref="WorkflowReserveStockJob"/>.</summary>
+/// <param name="OrderId">Identifier of the order whose stock is reserved.</param>
+public sealed record WorkflowReserveStockArgs(int OrderId);
+
+/// <summary>Input for <see cref="WorkflowReleaseStockJob"/>.</summary>
+/// <param name="OrderId">Identifier of the order whose stock reservation is released.</param>
+public sealed record WorkflowReleaseStockArgs(int OrderId);
+
+/// <summary>Workflow step that reserves inventory for an order.</summary>
+[Job(SandboxJobIds.WorkflowReserveStock)]
+public sealed class WorkflowReserveStockJob : IJob<WorkflowReserveStockArgs>
+{
+    public ValueTask ExecuteAsync(JobContext<WorkflowReserveStockArgs> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+
+/// <summary>Compensation undo that releases reserved inventory.</summary>
+[Job(SandboxJobIds.WorkflowReleaseStock)]
+public sealed class WorkflowReleaseStockJob : IJob<WorkflowReleaseStockArgs>
+{
+    public ValueTask ExecuteAsync(JobContext<WorkflowReleaseStockArgs> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+
+/// <summary>Input for <see cref="WorkflowCapturePaymentJob"/>.</summary>
+/// <param name="OrderId">Identifier of the order being charged.</param>
+/// <param name="RefundShouldFail">Whether the dynamically registered refund undo should fail to demonstrate operator repair.</param>
+public sealed record WorkflowCapturePaymentArgs(int OrderId, bool RefundShouldFail);
+
+/// <summary>Input for <see cref="WorkflowRefundPaymentJob"/>.</summary>
+/// <param name="OrderId">Identifier of the order being refunded.</param>
+/// <param name="ShouldFail">Whether the refund undo throws to leave the workflow in <c>CompensationFailed</c>.</param>
+public sealed record WorkflowRefundPaymentArgs(int OrderId, bool ShouldFail);
+
+/// <summary>Workflow step that captures payment and registers its dynamic refund compensation.</summary>
+[Job(SandboxJobIds.WorkflowCapturePayment)]
+public sealed class WorkflowCapturePaymentJob : IJob<WorkflowCapturePaymentArgs>
+{
+    public async ValueTask ExecuteAsync(
+        JobContext<WorkflowCapturePaymentArgs> context,
+        CancellationToken cancellationToken
+    )
+    {
+        await context.RegisterCompensationAsync(
+            new WorkflowRefundPaymentArgs(context.Request.OrderId, context.Request.RefundShouldFail),
+            new JobCompensationOptions { OperationKey = "refund-payment", Retries = 0 },
+            cancellationToken
+        );
+    }
+}
+
+/// <summary>Compensation undo that refunds payment or fails on purpose so the dashboard shows a repairable workflow.</summary>
+[Job(SandboxJobIds.WorkflowRefundPayment)]
+public sealed class WorkflowRefundPaymentJob : IJob<WorkflowRefundPaymentArgs>
+{
+    public ValueTask ExecuteAsync(JobContext<WorkflowRefundPaymentArgs> context, CancellationToken cancellationToken)
+    {
+        if (context.Request.ShouldFail)
+        {
+            throw new InvalidOperationException("Refund gateway returned 503.");
+        }
+
+        return ValueTask.CompletedTask;
+    }
+}
+
+/// <summary>Input for <see cref="WorkflowShipOrderFailsJob"/>.</summary>
+/// <param name="OrderId">Identifier of the order whose shipment step fails to trigger compensation.</param>
+public sealed record WorkflowShipOrderFailsArgs(int OrderId);
+
+/// <summary>Workflow step that fails permanently to trigger reverse-order compensation.</summary>
+[Job(SandboxJobIds.WorkflowShipOrderFails)]
+public sealed class WorkflowShipOrderFailsJob : IJob<WorkflowShipOrderFailsArgs>
+{
+    public ValueTask ExecuteAsync(JobContext<WorkflowShipOrderFailsArgs> context, CancellationToken cancellationToken)
+    {
+        context.Fail("Carrier rejected shipment.");
+        return ValueTask.CompletedTask;
+    }
+}
+
+/// <summary>Input for <see cref="WorkflowPostPaymentStepJob"/>.</summary>
+/// <param name="OrderId">Identifier of the order being fulfilled after payment capture.</param>
+public sealed record WorkflowPostPaymentStepArgs(int OrderId);
+
+/// <summary>Workflow step that reads an external signal payload after a workflow wait completes.</summary>
+[Job(SandboxJobIds.WorkflowPostPaymentStep)]
+public sealed class WorkflowPostPaymentStepJob : IJob<WorkflowPostPaymentStepArgs>
+{
+    public async ValueTask ExecuteAsync(
+        JobContext<WorkflowPostPaymentStepArgs> context,
+        CancellationToken cancellationToken
+    )
+    {
+        var payment = await context.GetSignalAsync(SandboxWorkflowKeys.PaymentCaptured, cancellationToken);
+        if (!payment.TryGetValue(out _))
+        {
+            context.Fail("Expected a captured payment signal before fulfilling the order.");
+        }
+    }
+}
+
+/// <summary>Input for <see cref="WorkflowRetryOnceJob"/>.</summary>
+/// <param name="OrderId">Identifier of the order whose payment step fails on the first run and succeeds on retry.</param>
+public sealed record WorkflowRetryOnceArgs(int OrderId);
+
+/// <summary>
+/// Workflow step that reads the upstream quote result, persists a durable checkpoint and fails on its first execution
+/// so the workflow ends <c>Failed</c> with <c>Retry</c> available, then succeeds once reopened by an operator.
+/// </summary>
+[Job(SandboxJobIds.WorkflowRetryOnce)]
+public sealed class WorkflowRetryOnceJob : IJob<WorkflowRetryOnceArgs>
+{
+    public async ValueTask ExecuteAsync(JobContext<WorkflowRetryOnceArgs> context, CancellationToken cancellationToken)
+    {
+        var quote = await context.GetStepResultAsync(SandboxWorkflowKeys.Quote, cancellationToken);
+        if (!quote.TryGetValue(out _))
+        {
+            context.Fail("Upstream quote result was unavailable.");
+        }
+
+        var checkpoint = await context.GetCheckpointAsync(SandboxWorkflowKeys.ProgressCursor, cancellationToken);
+        if (!checkpoint.IsAvailable)
+        {
+            await context.SaveCheckpointAsync(SandboxWorkflowKeys.ProgressCursor, 1, cancellationToken);
+            context.Fail("Transient downstream outage on first attempt; retry after recovery.");
+        }
+    }
 }

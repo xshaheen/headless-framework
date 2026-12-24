@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Hosting;
+using Headless.Jobs.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -27,6 +28,15 @@ internal static class JobsKeyedModelConfiguration
 
     private static string _CurrentKeySystemIndex(StorageNamingStyle style) =>
         JobsStorageNaming.Name(style, "UX", _Table(style), "CurrentKey", "System");
+
+    internal static string JoinIdIndexName(StorageNamingStyle style, string tableName) =>
+        HeadlessStorageNaming.IndexName(style, tableName, "JoinId");
+
+    internal static string WorkflowIdIndexName(StorageNamingStyle style, string tableName) =>
+        HeadlessStorageNaming.IndexName(style, tableName, "WorkflowId");
+
+    internal static string WorkflowResultNameIndexName(StorageNamingStyle style, string tableName) =>
+        HeadlessStorageNaming.IndexName(style, tableName, "WorkflowId", "ResultName");
 
     private static string _KeyedMetadataCheck(StorageNamingStyle style) =>
         JobsStorageNaming.Name(style, "CK", _Table(style), "KeyedMetadata");
@@ -93,7 +103,67 @@ internal static class JobsKeyedModelConfiguration
             .GetService<IRelationalTypeMappingSource>()
             .FindMapping(typeof(bool))!
             .GenerateSqlLiteral(value: true);
-        Configure(builder.Entity<TTimeJob>(), JobsStorageNaming.StyleOf(context), sql.DelimitIdentifier, trueLiteral);
+        var entity = builder.Entity<TTimeJob>();
+
+        // Ensure SQLite UTC-tick converters exist on the comparable workflow timestamps even for consumer-managed
+        // models that constructed TimeJobConfigurations without passing Database.ProviderName.
+        if (string.Equals(context.Database.ProviderName, JobsSqlDialects.Sqlite, StringComparison.Ordinal))
+        {
+            foreach (
+                var propertyName in new[]
+                {
+                    nameof(TimeJobEntity.CancelRequestedAt),
+                    nameof(TimeJobEntity.EligibleAt),
+                    nameof(TimeJobEntity.IncompatibleBackoffUntil),
+                    nameof(TimeJobEntity.AttemptStartedAt),
+                }
+            )
+            {
+                if (entity.Metadata.FindProperty(propertyName) is { } property && property.GetValueConverter() is null)
+                {
+                    property.SetValueConverter(TimeJobConfigurations<TTimeJob>.SqliteNullableUtcTicksConverter);
+                }
+            }
+        }
+
+        // Consumer-managed models (IgnoreModelCustomizer) may configure TimeJobEntity without passing
+        // contractCollation; apply ordinal collation on workflow decision and signal columns when unset, and reject an
+        // explicit incompatible collation so SQL comparisons on SQL Server stay case-sensitive.
+        if (JobsContractCollation.TryResolve(context.Database.ProviderName) is { } contractCollation)
+        {
+            foreach (
+                var propertyName in new[]
+                {
+                    nameof(TimeJobEntity.DecisionPath),
+                    nameof(TimeJobEntity.SelectedDecisionPath),
+                    nameof(TimeJobEntity.SignalName),
+                    nameof(TimeJobEntity.SignalVersion),
+                    nameof(TimeJobEntity.SignalOccurrence),
+                }
+            )
+            {
+                if (entity.Metadata.FindProperty(propertyName) is not { } property)
+                {
+                    continue;
+                }
+
+                var existingCollation = property.GetCollation();
+                if (existingCollation is null)
+                {
+                    property.SetCollation(contractCollation);
+                }
+                else if (!string.Equals(existingCollation, contractCollation, StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException(
+                        $"Workflow identity columns require explicit ordinal collation '{contractCollation}' for "
+                            + $"{typeof(TTimeJob).Name}.{propertyName}, but '{existingCollation}' was configured. "
+                            + "Remove the overriding collation or configure the required ordinal collation."
+                    );
+                }
+            }
+        }
+
+        Configure(entity, JobsStorageNaming.StyleOf(context), sql.DelimitIdentifier, trueLiteral);
     }
 
     internal static void Configure<TTimeJob>(
@@ -115,6 +185,8 @@ internal static class JobsKeyedModelConfiguration
         var current = column(nameof(TimeJobEntity.IsCurrentGeneration));
         var parent = column(nameof(TimeJobEntity.ParentId));
         var condition = column(nameof(TimeJobEntity.RunCondition));
+        var workflow = column(nameof(TimeJobEntity.WorkflowId));
+        var resultName = column(nameof(TimeJobEntity.ResultName));
         // The peek and every claim filter to the not-yet-started rows and read them in (ExecutionTime, Id) order. Filtered
         // to those rows, the index stays the size of the backlog instead of the whole history, and the scan reads it in
         // order and stops at its page instead of skipping past every finished row. Built here, from the final column
@@ -123,6 +195,66 @@ internal static class JobsKeyedModelConfiguration
             .HasIndex(nameof(TimeJobEntity.ExecutionTime), nameof(TimeJobEntity.Id))
             .HasFilter($"{column(nameof(TimeJobEntity.Status))} IN ('Idle', 'Queued')")
             .HasDatabaseName(HeadlessStorageNaming.IndexName(style, tableName, "ExecutionTime", "Id", "Claimable"));
+        // A join's claim looks up the unfinished rows of its group by JoinId. Only branches carry one, so the filtered
+        // index holds the fan-out rows alone and stays small however long the history grows. JoinId never changes
+        // after enqueue, so the index is never rewritten by a status change.
+        builder
+            .HasIndex(nameof(TimeJobEntity.JoinId))
+            .HasFilter($"{column(nameof(TimeJobEntity.JoinId))} IS NOT NULL")
+            .HasDatabaseName(JoinIdIndexName(style, tableName));
+        // Completion-row gating, workflow cancellation, and workflow delete look up members by WorkflowId. Keyed on
+        // WorkflowId alone so status writes never move an index entry and locking scans never miss a changing member.
+        builder
+            .HasIndex(nameof(TimeJobEntity.WorkflowId))
+            .HasFilter($"{workflow} IS NOT NULL")
+            .HasDatabaseName(WorkflowIdIndexName(style, tableName));
+        // Workflow step-result reads resolve the producer or fan-out group by (WorkflowId, ResultName). Filtered so
+        // ordinary jobs and unbound workflow steps add zero index entries.
+        builder
+            .HasIndex(nameof(TimeJobEntity.WorkflowId), nameof(TimeJobEntity.ResultName))
+            .HasFilter($"{workflow} IS NOT NULL AND {resultName} IS NOT NULL")
+            .HasDatabaseName(WorkflowResultNameIndexName(style, tableName));
+        // Interrupted skip-cascade probes look for Idle child rows whose parent is Skipped. Filtering to Idle child
+        // rows keeps the periodic probe bounded to the active backlog instead of scanning finished history. Pass a
+        // stable model index name (distinct from the database name) so EF adds this beside the unnamed ParentId FK
+        // index and overwrites its filter/database name when JobsModelCustomizer runs after consumer ToTable/HasColumnName
+        // renames.
+        builder
+            .HasIndex([nameof(TimeJobEntity.ParentId)], "IX_TimeJobs_ParentId_Idle")
+            .HasFilter($"{column(nameof(TimeJobEntity.Status))} = '{nameof(JobStatus.Idle)}' AND {parent} IS NOT NULL")
+            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, tableName, "ParentId", "Idle"));
+        // Guarantees at most one compensation job row per (step, ordinal), so crash-replayed round publication is idempotent.
+        var compStep = column(nameof(TimeJobEntity.CompensationForStepId));
+        builder
+            .HasIndex(
+                [nameof(TimeJobEntity.CompensationForStepId), nameof(TimeJobEntity.CompensationOrdinal)],
+                "UX_TimeJobs_CompensationForStepId_CompensationOrdinal"
+            )
+            .IsUnique()
+            .HasFilter($"{compStep} IS NOT NULL")
+            .HasDatabaseName(
+                JobsStorageNaming.Name(style, "UX", tableName, "CompensationForStepId", "CompensationOrdinal")
+            );
+        // Bounded dispatch-grace sweep index covering runnable workflow members (forward and undo; waits and completion
+        // rows never carry EligibleAt) ordered by (EligibleAt, Id) so the sweep never scans outside its expired batch.
+        // Kept free of `<>` predicates so PostgreSQL's partial-index planner always proves index implication.
+        var eligibleAt = column(nameof(TimeJobEntity.EligibleAt));
+        builder
+            .HasIndex([nameof(TimeJobEntity.EligibleAt), nameof(TimeJobEntity.Id)], "IX_TimeJobs_DispatchGrace")
+            .HasFilter(
+                $"{workflow} IS NOT NULL AND {eligibleAt} IS NOT NULL AND {column(nameof(TimeJobEntity.Status))} IN ('{nameof(JobStatus.Idle)}', '{nameof(JobStatus.Queued)}')"
+            )
+            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, tableName, "DispatchGrace"));
+        // The retention sweep reads one finished status at a time, oldest finish first, and deletes a chain by its root.
+        // Filtered to the rows it may delete, so keyed and workflow history, which it must keep, adds nothing to the scan.
+        var executedAt = column(nameof(TimeJobEntity.ExecutedAt));
+        builder
+            .HasIndex(
+                [nameof(TimeJobEntity.Status), nameof(TimeJobEntity.ExecutedAt), nameof(TimeJobEntity.Id)],
+                "IX_TimeJobs_Retention"
+            )
+            .HasFilter($"{executedAt} IS NOT NULL AND {parent} IS NULL AND {workflow} IS NULL AND {key} IS NULL")
+            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, tableName, "Retention"));
         var tenantFilter = $"{key} IS NOT NULL AND {tenant} IS NOT NULL";
         var systemFilter = $"{key} IS NOT NULL AND {tenant} IS NULL";
         builder
@@ -170,7 +302,7 @@ internal static class JobsKeyedModelConfiguration
             mapping.HasCheckConstraint(
                 _KeyedMetadataCheck(style),
                 $"({key} IS NULL AND {fingerprint} IS NULL AND {algorithm} IS NULL AND {generation} IS NULL AND {current} IS NULL) OR "
-                    + $"({key} IS NOT NULL AND {key} <> '' AND {fingerprint} IS NOT NULL AND {fingerprint} <> '' AND {algorithm} IS NOT NULL AND {algorithm} <> '' AND {generation} IS NOT NULL AND {generation} > 0 AND {current} IS NOT NULL AND {parent} IS NULL AND {condition} IS NULL)"
+                    + $"({key} IS NOT NULL AND {key} <> '' AND {fingerprint} IS NOT NULL AND {fingerprint} <> '' AND {algorithm} IS NOT NULL AND {algorithm} <> '' AND {generation} IS NOT NULL AND {generation} > 0 AND {current} IS NOT NULL AND {parent} IS NULL AND {condition} IS NULL AND {workflow} IS NULL)"
             )
         );
     }

@@ -1,0 +1,132 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+namespace Headless.Tus.Internal;
+
+/// <summary>
+/// The store's folder layout. tusdotnet's disk store keeps an upload as a data file named by its id plus sidecar
+/// files named <c>{id}.{kind}</c>; this store adds its own sidecars beside them, and keeps each tenant's uploads in
+/// <c>.tenants/{tenant}/</c> under the root.
+/// </summary>
+/// <remarks>
+/// A file id never contains a dot (tusdotnet names the data file by the id and takes a sidecar's id as its name
+/// without the extension), so a file name with no dot is a data file and every other file is a sidecar or a
+/// temporary file.
+/// </remarks>
+internal static class TusFileSystemPaths
+{
+    /// <summary>The folder under the root that holds one folder per tenant. A file id cannot start with a dot.</summary>
+    public const string TenantsFolder = ".tenants";
+
+    // tusdotnet's own sidecars. Their names are not part of tusdotnet's public contract; a test pins them.
+    public const string UploadLengthExtension = ".uploadlength";
+    public const string MetadataExtension = ".metadata";
+    public const string ExpirationExtension = ".expiration";
+
+    /// <summary>A finished upload's removal deadline.</summary>
+    public const string RetentionExtension = ".retention";
+
+    /// <summary>A cleanup pass's claim on a finished upload: from here on the upload is being removed.</summary>
+    public const string RemovingExtension = ".removing";
+
+    /// <summary>The bytes reserved for an upload whose length is deferred.</summary>
+    public const string ReservedExtension = ".reserved";
+
+    /// <summary>The sidecars this store adds, which tusdotnet's own delete does not remove.</summary>
+    public static readonly string[] OwnSidecars = [RetentionExtension, ReservedExtension];
+
+    public static string Sidecar(string folder, string fileId, string extension)
+    {
+        return Path.Combine(folder, fileId + extension);
+    }
+
+    /// <summary>The tenant folders under <paramref name="root"/>, with the tenant each belongs to.</summary>
+    public static IEnumerable<(string Folder, string? TenantId)> EnumerateFolders(string root)
+    {
+        yield return (root, null);
+
+        var tenants = Path.Combine(root, TenantsFolder);
+
+        if (!Directory.Exists(tenants))
+        {
+            yield break;
+        }
+
+        foreach (var folder in Directory.EnumerateDirectories(tenants))
+        {
+            yield return (folder, Path.GetFileName(folder));
+        }
+    }
+
+    /// <summary>The ids of the uploads in <paramref name="folder"/>: every file whose name has no dot.</summary>
+    public static IEnumerable<string> EnumerateFileIds(string folder)
+    {
+        if (!Directory.Exists(folder))
+        {
+            return [];
+        }
+
+        return Directory
+            .EnumerateFiles(folder)
+            .Select(Path.GetFileName)
+            .Where(static name => !string.IsNullOrEmpty(name) && !name.Contains('.', StringComparison.Ordinal))
+            .Select(static name => name!);
+    }
+
+    /// <summary>
+    /// Creates <paramref name="path"/> when it is missing. With <paramref name="restrict"/>, a Unix folder is
+    /// readable only by the host's account, including one that already existed.
+    /// </summary>
+    public static void CreateDirectory(string path, bool restrict)
+    {
+        if (!restrict || OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(path);
+
+            return;
+        }
+
+        const UnixFileMode ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+
+        Directory.CreateDirectory(path, ownerOnly);
+
+        // CreateDirectory leaves an existing folder's mode alone.
+        if (File.GetUnixFileMode(path) != ownerOnly)
+        {
+            File.SetUnixFileMode(path, ownerOnly);
+        }
+    }
+
+    /// <summary>
+    /// Writes <paramref name="content"/> to a temporary file and moves it over <paramref name="path"/>, so a crash
+    /// leaves either the old content or the new one, never a torn file.
+    /// </summary>
+    public static async Task WriteAtomicallyAsync(string path, string content, CancellationToken cancellationToken)
+    {
+        var temporary = $"{path}.tmp-{Guid.NewGuid():N}";
+
+        try
+        {
+            await File.WriteAllTextAsync(temporary, content, cancellationToken).ConfigureAwait(false);
+            File.Move(temporary, path, overwrite: true);
+        }
+        catch
+        {
+            File.Delete(temporary);
+
+            throw;
+        }
+    }
+
+    /// <summary>Reads a sidecar, or <see langword="null"/> when it does not exist.</summary>
+    public static async Task<string?> ReadOptionalAsync(string path, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+    }
+}

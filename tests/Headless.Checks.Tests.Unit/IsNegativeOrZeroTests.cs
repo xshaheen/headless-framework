@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Numerics;
 using Headless.Checks;
 using Tests.Helpers;
 
@@ -36,92 +37,60 @@ public sealed class IsNegativeOrZeroTests
         TimeSpan,
     }
 
-    // Serializable enum discriminator (xUnit1045) instead of a mixed-type TheoryData<object>; each
-    // kind is mapped to the typed guard call inside the test so Test Explorer can enumerate the rows.
-    public static readonly TheoryData<NumericKind> PositiveData =
-    [
-        NumericKind.Short,
-        NumericKind.Int,
-        NumericKind.Long,
-        NumericKind.Float,
-        NumericKind.Double,
-        NumericKind.TimeSpan,
-    ];
-
     [Theory]
-    [MemberData(nameof(PositiveData))]
-    public void should_throw_argument_out_of_range_exception_when_is_negative_or_zero_positive(NumericKind kind)
-    {
-        Action action = kind switch
-        {
-            NumericKind.Short => () => Argument.IsNegativeOrZero((short)3),
-            NumericKind.Int => () => Argument.IsNegativeOrZero(3),
-            NumericKind.Long => () => Argument.IsNegativeOrZero(5L),
-            NumericKind.Float => () => Argument.IsNegativeOrZero(5.5f),
-            NumericKind.Double => () => Argument.IsNegativeOrZero(7.5),
-            NumericKind.TimeSpan => () =>
-                Argument.IsNegativeOrZero(TimeSpan.Parse("00:00:10", CultureInfo.InvariantCulture)),
-            _ => throw new ArgumentOutOfRangeException(nameof(kind)),
-        };
-
-        action.Should().Throw<ArgumentOutOfRangeException>();
-    }
-
-    public static readonly TheoryData<NumericKind> PositiveDataWithCustomMessage =
-    [
-        NumericKind.Short,
-        NumericKind.Int,
-        NumericKind.Long,
-        NumericKind.Float,
-        NumericKind.Double,
-        NumericKind.TimeSpan,
-    ];
-
-    [Theory]
-    [MemberData(nameof(PositiveDataWithCustomMessage))]
-    public void should_throw_argument_out_of_range_exception_when_is_negative_or_zero_positive_with_custom_message(
+    [InlineData(NumericKind.Short)]
+    [InlineData(NumericKind.Int)]
+    [InlineData(NumericKind.Long)]
+    [InlineData(NumericKind.Float)]
+    [InlineData(NumericKind.Double)]
+    [InlineData(NumericKind.TimeSpan)]
+    public void should_throw_argument_out_of_range_exception_when_is_negative_or_zero_receives_positive(
         NumericKind kind
     )
     {
-        const string message = "Error argument must be negative or zero.";
-
-        // The guard captures the parameter name via [CallerArgumentExpression]; call through a local
-        // named `value` so the thrown message stays "(Parameter 'value')" regardless of the numeric type.
-        Action action = kind switch
+        switch (kind)
         {
-            NumericKind.Short => () =>
-            {
-                const short value = 3;
-                Argument.IsNegativeOrZero(value, message);
-            },
-            NumericKind.Int => () =>
-            {
-                const int value = 3;
-                Argument.IsNegativeOrZero(value, message);
-            },
-            NumericKind.Long => () =>
-            {
-                const long value = 5L;
-                Argument.IsNegativeOrZero(value, message);
-            },
-            NumericKind.Float => () =>
-            {
-                const float value = 5.5f;
-                Argument.IsNegativeOrZero(value, message);
-            },
-            NumericKind.Double => () =>
-            {
-                const double value = 7.5;
-                Argument.IsNegativeOrZero(value, message);
-            },
-            NumericKind.TimeSpan => () =>
-            {
-                var value = TimeSpan.Parse("00:00:10", CultureInfo.InvariantCulture);
-                Argument.IsNegativeOrZero(value, message);
-            },
-            _ => throw new ArgumentOutOfRangeException(nameof(kind)),
-        };
+            case NumericKind.Short:
+                _AssertNegativeOrZeroThrows((short)3);
+                break;
+            case NumericKind.Int:
+                _AssertNegativeOrZeroThrows(3);
+                break;
+            case NumericKind.Long:
+                _AssertNegativeOrZeroThrows(5L);
+                break;
+            case NumericKind.Float:
+                _AssertNegativeOrZeroThrows(5.5f);
+                break;
+            case NumericKind.Double:
+                _AssertNegativeOrZeroThrows(7.5);
+                break;
+            case NumericKind.TimeSpan:
+                _AssertNegativeOrZeroThrows(TimeSpan.FromSeconds(10));
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(kind));
+        }
+    }
 
-        action.Should().Throw<ArgumentOutOfRangeException>().WithMessage($"{message} (Parameter 'value')");
+    private static void _AssertNegativeOrZeroThrows<T>(T value)
+        where T : INumber<T>
+    {
+        const string message = "Error argument must be negative or zero.";
+        ((Action)(() => Argument.IsNegativeOrZero(value))).Should().Throw<ArgumentOutOfRangeException>();
+        ((Action)(() => Argument.IsNegativeOrZero(value, message)))
+            .Should()
+            .Throw<ArgumentOutOfRangeException>()
+            .WithMessage($"{message} (Parameter 'value')");
+    }
+
+    private static void _AssertNegativeOrZeroThrows(TimeSpan value)
+    {
+        const string message = "Error argument must be negative or zero.";
+        ((Action)(() => Argument.IsNegativeOrZero(value))).Should().Throw<ArgumentOutOfRangeException>();
+        ((Action)(() => Argument.IsNegativeOrZero(value, message)))
+            .Should()
+            .Throw<ArgumentOutOfRangeException>()
+            .WithMessage($"{message} (Parameter 'value')");
     }
 }

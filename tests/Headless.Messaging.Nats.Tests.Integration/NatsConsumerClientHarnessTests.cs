@@ -41,14 +41,10 @@ public sealed class NatsConsumerClientHarnessTests(NatsFixture fixture) : Consum
         var client = new NatsConsumerClient(
             "test-group",
             1,
-            Options.Create(
-                new NatsMessagingOptions
-                {
-                    Servers = fixture.ConnectionString,
-                    StreamProvisioning = NatsStreamProvisioning.Reconcile,
-                }
-            ),
-            _serviceProvider
+            Options.Create(new NatsMessagingOptions { Servers = fixture.ConnectionString }),
+            _serviceProvider,
+            // The suite subscribes without a deploy step, so the client creates its streams and durables itself.
+            provisionsTopology: true
         );
 
         await client.ConnectAsync();
@@ -64,7 +60,7 @@ public sealed class NatsConsumerClientHarnessTests(NatsFixture fixture) : Consum
     ///     dot-separated subject (<c>{prefix}.{topic}</c>). The dot keeps the resulting JetStream
     ///     subject a multi-token name (<c>{prefix}.&gt;</c>) so it never overlaps with the
     ///     single-token <c>*</c> wildcard used by neighbouring test fixtures.</item>
-    ///   <item><c>FetchMessageNamesAsync</c> (gated behind <c>StreamProvisioning</c>)
+    ///   <item><c>FetchMessageNamesAsync</c> (on a client that provisions its own topology)
     ///     materialises the stream + subject bindings before <c>SubscribeAsync</c>.</item>
     /// </list>
     /// Without these, <c>ListeningAsync</c> would spin forever in <c>CreateOrUpdateConsumerAsync</c>
@@ -78,18 +74,6 @@ public sealed class NatsConsumerClientHarnessTests(NatsFixture fixture) : Consum
         var prefixed = messageNames.Select(t => $"{_topicPrefix}.{t}").ToList();
         await consumer.FetchMessageNamesAsync(prefixed);
         return prefixed;
-    }
-
-    [Fact]
-    public override Task should_subscribe_to_topic()
-    {
-        return base.should_subscribe_to_topic();
-    }
-
-    [Fact]
-    public override Task should_receive_messages_via_listen_callback()
-    {
-        return base.should_receive_messages_via_listen_callback();
     }
 
     [Fact]
@@ -120,35 +104,5 @@ public sealed class NatsConsumerClientHarnessTests(NatsFixture fixture) : Consum
 
         result.Should().NotBeNull();
         result.Should().HaveCountGreaterThanOrEqualTo(0);
-    }
-
-    [Fact]
-    public override Task should_shutdown_gracefully()
-    {
-        return base.should_shutdown_gracefully();
-    }
-
-    [Fact]
-    public override Task should_end_parallel_listening_calls_when_each_is_cancelled()
-    {
-        return base.should_end_parallel_listening_calls_when_each_is_cancelled();
-    }
-
-    [Fact]
-    public override Task should_dispose_without_exception()
-    {
-        return base.should_dispose_without_exception();
-    }
-
-    [Fact]
-    public override Task should_have_valid_broker_address()
-    {
-        return base.should_have_valid_broker_address();
-    }
-
-    [Fact]
-    public override Task should_invoke_log_callback_on_events()
-    {
-        return base.should_invoke_log_callback_on_events();
     }
 }

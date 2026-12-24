@@ -162,6 +162,7 @@ internal sealed partial class RelationalDataStorage
         for (var i = 0; i < rows.Count; i++)
         {
             var (name, message) = rows[i];
+            StoreInterceptor?.BeforeStore(name, message, transaction);
             binds[i] = command => _BindStorePublished(command, name, message);
         }
 
@@ -183,6 +184,15 @@ internal sealed partial class RelationalDataStorage
                 cancellationToken
             )
             .ConfigureAwait(false);
+
+        // An interceptor may inspect the transaction. Release the batch reader before handing it back.
+        if (StoreInterceptor is { } interceptor)
+        {
+            foreach (var (name, message) in rows)
+            {
+                interceptor.AfterStore(name, message, transaction);
+            }
+        }
     }
 
     private async ValueTask<MediumMessage> _StoreMessageAsync(
@@ -194,10 +204,12 @@ internal sealed partial class RelationalDataStorage
     )
     {
         var stored = CreatePublishedMessage(message, publishAt);
+        StoreInterceptor?.BeforeStore(name, stored, transaction);
 
         await using var ownedConnection = transaction is null ? _CreateConnection() : null;
-        var connection =
-            transaction?.Connection ?? ownedConnection ?? throw new InvalidOperationException(_NoTransactionConnection);
+        var connection = transaction?.Connection
+            ?? ownedConnection
+            ?? throw new InvalidOperationException(_NoTransactionConnection);
 
         var (added, nextRetryAt) = await RelationalCommand
             .ExecuteReaderAsync(
@@ -213,6 +225,7 @@ internal sealed partial class RelationalDataStorage
 
         stored.Added = added;
         stored.NextRetryAt = nextRetryAt;
+        StoreInterceptor?.AfterStore(name, stored, transaction);
 
         return stored;
     }
@@ -627,8 +640,66 @@ internal sealed partial class RelationalDataStorage
 
         for (var attempt = 1; ; attempt++)
         {
-            await using (var connection = _CreateConnection())
+            if (row.SequenceKey is { } sequenceKey)
             {
+                var (inserted, insertedRow) = await SqlAutonomousTransaction
+                    .RunAsync(
+                        operation,
+                        _CreateConnection,
+                        async (connection, transaction, ct) =>
+                        {
+                            // Serialize keyed admission with GetSequenceBlockAsync so sequence_no order matches
+                            // commit visibility order on runtime sequential subscriptions as well.
+                            await _LockSequenceKeyAsync(
+                                    connection,
+                                    transaction,
+                                    Options.Version,
+                                    row.ConsumerIdentity,
+                                    sequenceKey,
+                                    ct
+                                )
+                                .ConfigureAwait(false);
+
+                            return await RelationalCommand
+                                .ExecuteReaderAsync(
+                                    connection,
+                                    transaction,
+                                    insertSql,
+                                    CommandTimeoutSeconds,
+                                    command =>
+                                    {
+                                        bindIdentityHash(command);
+                                        bindIdentityColumns(command);
+                                        bindValues(command);
+                                        _BindConsumerKeyHash(command, row.ConsumerIdentity);
+                                        _dialect.AddParameter(command, "Id", SqlColumnType.Guid, row.Id);
+                                        _dialect.AddParameter(command, "Name", _NameType, row.Name);
+                                        _dialect.AddParameter(command, "Retries", SqlColumnType.Int32, row.Retries);
+                                        _dialect.AddParameter(
+                                            command,
+                                            "InlineAttempts",
+                                            SqlColumnType.Int32,
+                                            row.InlineAttempts
+                                        );
+                                    },
+                                    _ReadStoredReceivedAsync,
+                                    ct
+                                )
+                                .ConfigureAwait(false);
+                        },
+                        _timeProvider,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+
+                if (inserted)
+                {
+                    return insertedRow;
+                }
+            }
+            else
+            {
+                await using var connection = _CreateConnection();
                 // Autocommit: a first delivery is the single insert, and the insert waits out a concurrent insert of
                 // the same identity instead of failing on it.
                 var (inserted, insertedRow) = await RelationalCommand

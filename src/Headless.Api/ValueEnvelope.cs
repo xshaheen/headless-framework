@@ -10,8 +10,10 @@ namespace Headless.Primitives;
 /// </summary>
 /// <typeparam name="T">The scalar or value type being wrapped.</typeparam>
 /// <param name="Data">The wrapped value.</param>
-public sealed record ValueEnvelope<T>(T Data)
+public sealed record ValueEnvelope<T>(T Data) : IDataEnvelope
 {
+    object? IDataEnvelope.Data => Data;
+
     /// <summary>Implicitly wraps <paramref name="operand"/> in a <see cref="ValueEnvelope{T}"/>.</summary>
     public static implicit operator ValueEnvelope<T>(T operand) => new(operand);
 }

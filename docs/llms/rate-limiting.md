@@ -11,7 +11,7 @@ packages: RateLimiting, RateLimiting.Dashboard
 
 Use `IAttemptLimiter` from `Headless.RateLimiting` to cap how often one subject may do one thing: send a verification code to a phone number, request a password reset for an email address, submit a PIN for a card. The subject is usually known before any account exists, so these budgets cannot hang off a user id.
 
-The limiter counts in fixed windows in `ICache`. Every replica that shares a Redis or hybrid cache shares one budget, and a restart does not hand anyone a fresh allowance.
+The limiter uses fixed windows by default. Set `AttemptQuota.Lockout` for a window that starts on first use and locks for a full duration when spent. Every replica that shares one Redis cache shares one budget, and a restart does not hand anyone a fresh allowance.
 
 For coarse per-request load shedding at the HTTP edge, use `Microsoft.AspNetCore.RateLimiting`. Its limiters are in-process, so their limits apply per replica. That is acceptable for load shedding and wrong for a quota that guards a secret. Put such a quota behind `IAttemptLimiter` in the handler.
 
@@ -19,15 +19,16 @@ The framework ships no edge limiter: which endpoints get which limits, and who c
 
 ## Agent Rules
 
-- Register a shared cache provider (`UseRedis` or `UseHybrid`) with the limiter. `UseInMemory` counts per process, so N replicas admit N times the limit.
+- Register a shared cache provider with the limiter: `UseRedis`, or `UseHybrid` with `AddRedisTier`. `UseInMemory` counts per process, so N replicas admit N times the limit.
+- Point the counters at a single-tier cache, an `IRemoteCache` or an `IInMemoryCache`. The host refuses to start when the selected cache is a hybrid. When the only Redis is a hybrid's named remote tier (`HybridCacheOptions.RemoteCacheName`), set `CacheName` to that instance.
 - When the default cache evicts (`allkeys-lru`) or does not persist, set `CacheName` to a named instance on a store that does neither.
 - Normalize the subject before calling `AcquireAsync`: lower-case emails, E.164 phone numbers, a canonical IP form. `"A@x.com"` and `"a@x.com"` are separate budgets.
 - Keep personal data out of the purpose string. The purpose appears in the cache key in the clear; only the subject is pseudonymised.
 - Acquire before the account lookup, so the response does not reveal whether an identifier exists.
 - Call `ResetAsync` only after the guarded state change is committed, such as after a verification code is consumed. Resetting earlier lets a caller replay a half-finished verification without limit.
-- Do not catch and ignore cache exceptions from `AcquireAsync`. They propagate so the guarded operation fails closed.
-- Pass the quota on every call. Read it from options or settings each time rather than caching an `AttemptQuota` for the process lifetime; a changed limit then applies on the next attempt.
-- Declare every purpose and its quota in `AttemptLimiterOptions.Purposes`, and read the quota from there when you acquire. An operator screen then lists the same purposes and quotas the flows enforce.
+- Keep security quotas fail-closed. Use `AttemptAcquireOptions` with `FailOpen` only for load shedding when availability matters more than enforcing the limit.
+- Pass the quota on every call. Read it from options or settings each time rather than caching an `AttemptQuota` for the process lifetime; a changed limit then applies on the next attempt unless a lockout is already active.
+- Declare every purpose and its quota in `AttemptLimiterOptions.Purposes`, and read the quota from there when you acquire. An operator screen then lists the same purposes and quotas the flows enforce. When a quota changes while the host runs, register an `IAttemptPurposeCatalog` that serves the current quotas instead; options bind once.
 - To inspect a budget, call `PeekAsync`, never `AcquireAsync`. `AcquireAsync` charges an attempt even when you only want to look.
 - Expose `ResetAsync(purpose, subject, quota)` only behind operator authorization, and audit each call with the purpose and the fingerprint. It lifts brute-force protection for that subject until the window ends. In application flows, reset with `ResetAsync(attempt)` instead.
 - To give operators that screen without writing one, add `dashboard.AddRateLimiting()` from `Headless.RateLimiting.Dashboard`; see [Headless.RateLimiting.Dashboard](#headlessratelimitingdashboard).
@@ -51,9 +52,11 @@ An **`AttemptQuota(limit, window)`** admits at most `limit` attempts per `window
 
 ### Windows
 
-Windows are aligned to absolute Unix time, not to first use: a one-minute window runs from `:00` to `:59` on every replica without coordination. The window number is part of the cache key, so the window closes when the clock moves past it, whatever the store does with the key's TTL. Each counter expires when its window closes.
+By default, windows align to Unix time. A one-minute window runs from `:00` to `:59` on every replica without coordination. The window number is part of the cache key, so the window closes when the clock moves past it, whatever the store does with the key's TTL. Each counter expires when its window closes.
 
-Replicas read their own clocks. Right at a window boundary, a replica whose clock lags can still charge the closing window, so a caller who times requests to the boundary can get up to one extra window's allowance. Keep host clocks synchronized.
+For a rolling quota, use `new AttemptQuota(3, TimeSpan.FromMinutes(10)) { Lockout = TimeSpan.FromMinutes(15) }`. The first attempt opens a ten-minute window. If fewer than three attempts arrive, the budget expires ten minutes after the first. The third attempt is allowed and immediately starts a 15-minute lockout, even if the original window had only a second left. Refusals count without extending the lockout. Its expiry restores the full budget. A shorter lockout also replaces the time left in the window.
+
+Fixed windows are keyed from each replica's `TimeProvider`, so window boundaries and rolling lockout ends shift by the clock skew between replicas. Fixed windows already admit up to twice the limit across a boundary, and clock skew does not change that bound. Keep replica clocks synchronized.
 
 ### Every attempt is charged
 
@@ -132,7 +135,7 @@ public readonly record struct EdgeLimitKey(string Surface, string Caller, int Pe
 
 ### Design and runtime behavior
 
-- `UseHeadlessProblemDetails()` sets `RejectionStatusCode` to 429 and `OnRejected` to write `IProblemDetailsCreator.TooManyRequests` with `error.code` `g:rate_limit_exceeded` (`GeneralErrorCodes.RateLimitExceeded`), a `Retry-After` header in whole seconds rounded up (at least 1), and `Cache-Control: no-store`. The body's `retryAfter` matches the header. A named policy with its own `OnRejected` still overrides it for its endpoints.
+- `UseHeadlessProblemDetails()` sets `RejectionStatusCode` to 429 and `OnRejected` to write `IProblemDetailsCreator.TooManyRequests` with `error.code` `g:rate_limit_exceeded` (`ApiResultErrorCodes.RateLimitExceeded`), a `Retry-After` header in whole seconds rounded up (at least 1), and `Cache-Control: no-store`. The body's `retryAfter` matches the header. When the rejected lease also publishes `HeadlessRateLimitMetadata.Limit` (`int`, positive) or `HeadlessRateLimitMetadata.Window` (`TimeSpan`, positive), the body includes `limit` and `windowSeconds` (whole seconds rounded up, at least 1). A named policy with its own `OnRejected` still overrides it for its endpoints.
 - The retry delay comes from the rejected lease's `MetadataName.RetryAfter`. Fixed-window, sliding-window, and token-bucket limiters publish it. A limiter that publishes none, such as `ConcurrencyLimiter`, gets one second.
 - `GetIpAddressPartition(ipv6PrefixLength = 64)` returns the whole address for IPv4 and the masked network for IPv6 (`2001:db8:1:2::/64`), or `null` with no remote address. IPv4-mapped IPv6 addresses (`::ffff:10.0.0.1`), which a dual-stack listener reports for IPv4 clients, stay IPv4; masking them would put every IPv4 client in one `::/64` partition. Pass a shorter prefix, such as 56 or 48, for networks that assign each site a larger block.
 - The partition is only as trustworthy as `UseForwardedHeaders`. Behind a proxy, configure `KnownProxies` or `KnownIPNetworks`; with `TrustForwardedHeadersFromAnyProxy`, any client can forge `X-Forwarded-For` and choose its own partition.
@@ -144,7 +147,7 @@ public readonly record struct EdgeLimitKey(string Surface, string Caller, int Pe
 
 ## Headless.RateLimiting
 
-Fixed-window attempt quotas over `ICache`.
+Fixed windows and rolling lockouts over `ICache`.
 
 ### Setup
 
@@ -154,10 +157,11 @@ dotnet add package Headless.RateLimiting
 
 ```csharp
 builder.Services.AddHeadlessCaching(setup => setup.UseRedis(builder.Configuration.GetSection("Redis")));
-builder.Services.AddAttemptLimiter(builder.Configuration.GetSection("AttemptLimiter"));
+builder.Services.AddAttemptLimiter(); // binds Headless:RateLimiting (AttemptLimiterOptions.SectionPath)
+// or bind a custom section: builder.Services.AddAttemptLimiter(builder.Configuration.GetSection("AttemptLimiter"));
 ```
 
-`AddAttemptLimiter` also accepts `Action<AttemptLimiterOptions>` and `Action<AttemptLimiterOptions, IServiceProvider>`.
+`AddAttemptLimiter` has a parameterless overload that binds `Headless:RateLimiting` (`AttemptLimiterOptions.SectionPath`), plus `IConfiguration`, `Action<AttemptLimiterOptions>`, and `Action<AttemptLimiterOptions, IServiceProvider>` overloads. `Headless.RateLimiting` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
 
 The default `ICache` is usually tuned as a cache, with LRU eviction and no persistence. An evicted or lost counter reopens its budget, so point the counters at a store that does not evict and survives restarts with a named instance:
 
@@ -174,6 +178,33 @@ builder.Services.AddAttemptLimiter(options =>
     options.CacheName = "attempt-limits";
 });
 ```
+
+On a single node without Redis, count in a named in-memory cache that refuses new entries when it is full. The default policy evicts, so a caller who sprays subjects could push out an active lockout. At capacity, a new subject gets `AttemptLimiterUnavailableException`, and existing budgets keep charging and resetting. See [Refuse writes at capacity](caching/providers.md#refuse-writes-at-capacity).
+
+The counters need a single-tier cache: an `IRemoteCache` (Redis) or an `IInMemoryCache`. A hybrid cache hides remote failures. It reads a failed remote read as a miss, so `PeekAsync` would report `Count` 0. It also queues a failed remote removal for replay and reports it as done, so `ResetAsync` would return `true` while the lockout still holds. The host start therefore checks the selected cache:
+
+- With `CacheName` set, it checks the named cache.
+- With `CacheName` `null`, it checks the registered `IRemoteCache`. `AddRedisTier` or `UseRedis` registers one. Without one, it checks the default `ICache`.
+
+A hybrid fails the start with `InvalidOperationException`: `The default cache (HybridCache) is neither an IRemoteCache nor an IInMemoryCache. Attempt limiter counters need a single-tier cache, ... Set AttemptLimiterOptions.CacheName to the remote (Redis) instance, such as the one HybridCacheOptions.RemoteCacheName names.` A hybrid host whose remote tier is a named instance registers no `IRemoteCache`, so set `CacheName` to that instance:
+
+```csharp
+builder.Services.AddHeadlessCaching(setup =>
+{
+    setup.AddMemoryTier();
+    setup.AddNamed("redis", instance => instance.UseRedis(builder.Configuration.GetSection("Redis")));
+    setup.UseHybrid(options => options.RemoteCacheName = "redis");
+    setup.UseRedisBackplane();
+});
+
+builder.Services.AddAttemptLimiter(options =>
+{
+    options.SubjectKey = builder.Configuration["AttemptLimiter:SubjectKey"]!;
+    options.CacheName = "redis";
+});
+```
+
+**Verify:** start the host. It starts with a Redis or in-memory counter store, and fails with the `InvalidOperationException` above when the selected cache is a hybrid. The check resolves the cache but makes no call to Redis.
 
 ```csharp
 public sealed class SendLoginCodeHandler(IAttemptLimiter limiter, ISmsSender sms)
@@ -204,6 +235,70 @@ attempt.ThrowIfRejected();
 
 await limiter.ResetAsync(attempt, cancellationToken);
 ```
+
+For a rolling quota, pass the original result. A reset after a newer attempt or a new window leaves that budget intact. A fixed-window reset still clears its entire bucket.
+
+### Bound a direct acquisition
+
+For a non-security budget, pass the policy on the call that can tolerate an outage.
+
+```csharp
+var policy = new AttemptAcquireOptions
+{
+    StoreTimeout = TimeSpan.FromMilliseconds(250),
+    StoreFailureBehavior = AttemptStoreFailureBehavior.FailOpen,
+};
+var result = await limiter.AcquireAsync("upload", subject, quota, policy, cancellationToken);
+result.ThrowIfRejected();
+```
+
+**Verify:** disconnect the store in a test. This call returns `IsAllowed` and `IsFailOpen` both true. The same call without the policy throws `AttemptLimiterUnavailableException`. A real quota refusal stays refused.
+
+- The default is `FailClosed` with no extra timeout. A timeout cancels the store token and bounds the asynchronous wait. A write in flight may still count. Caller cancellation propagates in either mode.
+- On fail-open, the count is unknown. `Count`, `Remaining` and `RetryAfter` are zero. There is no reset token and the built-in limiter ignores a reset of this result.
+- Use `OnStoreUnavailable` to observe the purpose and timeout flag before the policy applies. Keep exception details out of responses. A custom limiter should report store faults as `AttemptLimiterUnavailableException`. Direct calls handle that exception and `TimeoutException` only.
+
+### Reuse the store for custom quotas
+
+Inject `IAttemptLimiterStore` for a seen-item quota. Use `store.GetKey(purpose, subject)` for custom state under the configured prefix, isolated from both built-in counters. `store.Cache` is the selected single-tier cache. Use `store.Fingerprinter.Compute(purpose, itemId)` for sensitive item identifiers. Your code owns the expiry, atomic updates and failure handling of custom state. Never dispose the shared cache.
+
+**Verify:** write custom state with `store.Cache.TryInsertAsync` and check that a second insert fails and `PeekAsync` still reports the original attempt count.
+
+### Run several limiters in one host
+
+Add a keyed limiter when two kinds of limits need different stores or failure behavior, such as fail-closed sign-in limits beside a fail-open HTTP edge limit:
+
+```csharp
+builder.Services.AddHeadlessCaching(setup =>
+{
+    setup.UseInMemory();
+    setup.AddNamed("security-limits", instance => instance.UseInMemory(options =>
+    {
+        options.MaxItems = 100_000;
+        options.CapacityPolicy = InMemoryCacheCapacityPolicy.RejectNewEntries;
+    }));
+});
+
+builder.Services.AddAttemptLimiter(); // the default limiter, bound from Headless:RateLimiting
+builder.Services.AddKeyedAttemptLimiter("security", options =>
+{
+    options.SubjectKey = builder.Configuration["SecurityLimits:SubjectKey"]!;
+    options.CacheName = "security-limits";
+});
+
+public sealed class SignInHandler([FromKeyedServices("security")] IAttemptLimiter limiter);
+```
+
+**Verify:** start the host. It fails with `MissingRequiredServiceException` naming the limiter when its `CacheName` is not registered, with `InvalidOperationException` when that cache is a hybrid, and with `OptionsValidationException` when its `SubjectKey` is invalid. In a test, charge one subject on both limiters: each reports `Count` 1.
+
+- `AddKeyedAttemptLimiter(name)` binds `Headless:RateLimiting:{name}`. The other overloads take an `IConfiguration`, an `Action<AttemptLimiterOptions>`, or an `Action<AttemptLimiterOptions, IServiceProvider>` after the name. Nothing is inherited from the default section. Do not name a limiter after an option or `Dashboard`, because those keys already have a meaning in that section.
+- It registers `IAttemptLimiter`, `IAttemptLimiterStore`, `AttemptSubjectFingerprinter`, and `IAttemptPurposeCatalog` under the key. It registers no unkeyed service, and `AddAttemptLimiter` is optional beside it.
+- Set `CacheName` on each limiter. The key alone separates nothing: limiters that share a cache, a `KeyPrefix`, and a `SubjectKey` charge the same counters. With `CacheName` `null`, a keyed limiter selects its cache as the default limiter does.
+- Read a keyed limiter's options with `IOptionsMonitor<AttemptLimiterOptions>.Get(name)`, not `IOptions<AttemptLimiterOptions>`.
+- To use a keyed limiter at the HTTP edge, pass it to `PartitionedAttemptRateLimiter<TResource>`.
+- The dashboard module shows the default limiter only.
+
+### Declare and inspect purposes
 
 Declare the purposes the app uses, then look a subject up and lift a lockout from an operator endpoint:
 
@@ -260,27 +355,28 @@ public sealed class AttemptBudgetOperator(IAttemptLimiter limiter, IOptions<Atte
 | --- | --- | --- |
 | `SubjectKey` | required | Base64 secret of at least 32 bytes. Subjects are HMAC-SHA256'd with it before they reach a cache key. |
 | `KeyPrefix` | `attempts` | First segment of every counter key. Change it when applications share one cache. Environments that share one cache need no change: the cache puts the host-wide `Headless:Prefix` in front of every key ([Isolation prefix](utilities.md#isolation-prefix)). |
-| `CacheName` | `null` | Named cache instance (`setup.AddNamed(name, ...)`) that holds the counters; `null` uses the registered `IRemoteCache` when there is one, otherwise the default `ICache`. An empty or blank name fails options validation. |
-| `Purposes` | empty | The purposes the app acquires with and each one's `AttemptQuota`, keyed by purpose with ordinal comparison. Informational: the limiter still accepts an undeclared purpose. Configuration binds each entry's `Limit` and `Window`. A purpose containing `:` cannot be a configuration key, so declare it in code. A blank purpose or a missing quota fails options validation, and an invalid `Limit` or `Window` fails when the options bind. |
+| `CacheName` | `null` | Named cache instance (`setup.AddNamed(name, ...)`) that holds the counters; `null` uses the registered `IRemoteCache` when there is one, otherwise the default `ICache`. The selected cache must be an `IRemoteCache` or an `IInMemoryCache`; a hybrid fails the start. An empty or blank name fails options validation. |
+| `Purposes` | empty | The purposes the app acquires with and each one's `AttemptQuota`, keyed by purpose with ordinal comparison. Informational: the limiter still accepts an undeclared purpose. Configuration binds `Limit`, `Window` and an optional positive `Lockout` duration. A purpose containing `:` cannot be a configuration key, so declare it in code. A blank purpose or a missing quota fails options validation, and an invalid `Limit` or `Window` fails when the options bind. `IAttemptPurposeCatalog` serves these to readers; register your own catalog for quotas that change at runtime. |
 
 ### Design and runtime behavior
 
-- `AttemptResult` reports `IsAllowed`, `Count` (attempts charged in the window, including refused ones), `Limit`, `Remaining`, and `RetryAfter`. `RetryAfter` is the time until the window closes, at least one second. A caller needs it only once `Remaining` reaches zero.
+- `AttemptResult` reports `IsAllowed`, `Count` (attempts charged in the window, including refused ones), `Limit`, `Remaining`, and `RetryAfter`. `RetryAfter` is the time until the window or lockout ends. A caller needs it only once `Remaining` reaches zero.
 - `ThrowIfRejected(error)` throws `Headless.TooManyRequestsException`. With `Headless.Api` problem details registered, that maps to 429, the `Retry-After` header in whole seconds rounded up, and `retryAfter` plus the optional `error` in the body. Outside HTTP, catch it or read `IsAllowed` instead.
-- Lowering a quota's `Limit` applies to the running window on the next attempt. Changing its `Window` starts every subject on a fresh counter, because the window length is part of the key.
-- Cache keys have the shape `{KeyPrefix}:v1:{purpose}:{windowSeconds}:{windowNumber}:{fingerprint}`. The fingerprint is a base64url HMAC of the purpose and subject, so the same subject yields unrelated fingerprints under different purposes.
-- With `CacheName` `null` on a hybrid host (`AddRedisTier` plus `UseHybrid`), the counters go straight to the registered `IRemoteCache`, not through the hybrid, so an attempt adds no local-tier write or invalidation broadcast. A hybrid whose remote tier is only a named instance (`RemoteCacheName`) registers no `IRemoteCache`, so the limiter counts through the hybrid. Set `CacheName` to the remote instance's name to skip it.
-- The startup check looks only at the registration: the default `ICache` when `CacheName` is `null`, otherwise the keyed `ICache` under that name. It makes no round trip to the store. A missing registration throws `MissingRequiredServiceException` naming the `AddNamed` call to add.
-- `AttemptSnapshot` reports `Purpose`, `Fingerprint`, `Count` (refused attempts included, so it can exceed `Limit`), `Limit`, `Remaining`, `IsLockedOut` (`Count >= Limit`, so the next attempt is refused), `WindowStartsAt`, `WindowEndsAt`, and `RetryAfter`. It never carries the subject.
-- `PeekAsync` is a plain read. It creates no counter for a subject with no attempts, and it does not move the counter's expiry. When the counters go through a hybrid cache (no `IRemoteCache` and no `CacheName`), a peek can read this replica's local copy and lag an attempt made on another replica until the invalidation arrives. The hybrid also turns a failed remote read into a miss, so the peek reports `Count` 0 instead of throwing, and it reports a remote removal it could only queue for replay as done, so `ResetAsync` returns `true` before the lockout is lifted. Set `CacheName` to the remote instance before you expose peek or reset to an operator.
+- A changed limit applies on the next acquisition. An active lockout keeps its original limit and deadline. Switching window length or switching between fixed and rolling quotas selects a separate counter.
+- Fixed keys have the shape `{KeyPrefix}:v1:{purpose}:{windowSeconds}:{windowNumber}:{fingerprint}`. Rolling keys use `rolling` in place of the window number. The fingerprint is a base64url HMAC of the purpose and subject, so the same subject yields unrelated fingerprints under different purposes.
+- With `CacheName` `null` on a hybrid host (`AddRedisTier` plus `UseHybrid`), the counters go straight to the registered `IRemoteCache`, not through the hybrid, so an attempt adds no local-tier write or invalidation broadcast. A hybrid whose remote tier is only a named instance (`RemoteCacheName`) registers no `IRemoteCache`, so the start fails until `CacheName` names the remote instance.
+- The startup check first looks at the registration: the `IRemoteCache` or default `ICache` when `CacheName` is `null`, otherwise the keyed `ICache` under that name. A missing registration throws `MissingRequiredServiceException` naming the `AddNamed` call to add. It then resolves `IAttemptLimiter`, which builds the selected cache and throws `InvalidOperationException` for a hybrid. It makes no round trip to the store, but building a Redis cache runs your `IConnectionMultiplexer` factory when you registered one. A custom `IAttemptLimiter` gets no tier check.
+- `AttemptSnapshot` reports `Purpose`, `Fingerprint`, `Count` (refused attempts included, so it can exceed `Limit`), `Limit`, `Remaining`, `IsLockedOut` (`Count >= Limit`, so the next attempt is refused), `WindowStartsAt`, `WindowEndsAt`, and `RetryAfter`. It never carries the subject. For an empty rolling budget, the bounds show a full window starting at the read time.
+- `PeekAsync` is a plain read. It creates no counter for a subject with no attempts, and it does not move the counter's expiry. Because the counter store is single-tier, a peek reads the shared counter, and a store failure throws instead of reading as zero.
 - `ResetAsync(purpose, subject, quota)` removes only the current window's counter and returns `false` when there was none. Earlier windows have already closed.
 - `AttemptSubjectFingerprinter` is registered as a singleton. `Compute(purpose, subject)` returns the 43-character base64url HMAC-SHA256 that ends every counter key. The same subject has a different fingerprint under each purpose, and rotating `SubjectKey` changes every fingerprint.
-- A cache failure in `AcquireAsync`, `PeekAsync`, or either `ResetAsync` throws `AttemptLimiterUnavailableException` (`Purpose`, and the store's exception as `InnerException`). Its message names only the purpose, never the server or the counter key, so you can return it as is. It derives from `Headless.ServiceUnavailableException`, so with `Headless.Api` problem details registered it maps to 503 with `Cache-Control: no-store` and no `Retry-After`. The caller's own cancellation still surfaces as `OperationCanceledException`.
+- By default a cache failure in `AcquireAsync`, `PeekAsync`, or either `ResetAsync` throws `AttemptLimiterUnavailableException` (`Purpose`, and the store's exception as `InnerException`). Its message names only the purpose, never the server or the counter key, so you can return it as is. It derives from `Headless.ServiceUnavailableException`, so with `Headless.Api` problem details registered it maps to 503 with `Cache-Control: no-store` and no `Retry-After`. The caller's own cancellation still surfaces as `OperationCanceledException`.
+- `PartitionedAttemptRateLimiter<TResource>` adapts `IAttemptLimiter` to `System.Threading.RateLimiting.PartitionedRateLimiter<TResource>` (for example, `RateLimiterOptions.GlobalLimiter` in ASP.NET Core). Pass a partitioner returning `AttemptPartition?` (`null` bypasses limiting with an acquired lease) and `PartitionedAttemptRateLimiterOptions`. Denied leases expose `MetadataName.RetryAfter`, `RateLimitMetadataNames.Limit`, and `RateLimitMetadataNames.Window` (read by `UseHeadlessProblemDetails()` via `HeadlessRateLimitMetadata`). Each acquisition charges exactly one attempt: a `permitCount` other than 1 throws `ArgumentOutOfRangeException`. Configure `StoreFailureBehavior` (`AttemptStoreFailureBehavior.FailClosed`, the default, throws `AttemptLimiterUnavailableException`; `AttemptStoreFailureBehavior.FailOpen` returns an acquired lease and invokes `OnStoreUnavailable` with PII-free `AttemptStoreFailureContext`) and `StoreTimeout` (bounds slow backing-store calls and observes abandoned tasks so they never raise `UnobservedTaskException`).
 - `AttemptResult` is publicly constructible, so a test can stub `IAttemptLimiter` without a cache: `new AttemptResult("otp-delivery", count: 6, limit: 5, retryAfter: TimeSpan.FromSeconds(30))` is a refusal. `ResetToken` is the opaque handle `ResetAsync` needs; a hand-built result has none, and the built-in limiter's `ResetAsync` throws `ArgumentException` for it. Stub `PeekAsync` the same way with `new AttemptSnapshot(...)`. A custom `IAttemptLimiter` implements all four members and puts its own reset state in the token.
 
 ## Headless.RateLimiting.Dashboard
 
-The Rate limits module of the unified dashboard: the purposes `AttemptLimiterOptions.Purposes` declares, a lookup of one subject's current window, and a confirmed, reasoned reset of it. Use it instead of writing the operator screen above.
+The Rate limits module of the unified dashboard: the purposes `IAttemptPurposeCatalog` serves (by default those `AttemptLimiterOptions.Purposes` declares), a lookup of one subject's current window, and a confirmed, reasoned reset of it. Use it instead of writing the operator screen above.
 
 Read [dashboards.md](dashboards.md) for the shell, its authentication modes, and the production security boundary. [dashboards/rate-limiting-module.md](dashboards/rate-limiting-module.md) lists the endpoints, the Reset command, its outcomes, and what the operator log records.
 
@@ -309,9 +405,8 @@ app.MapHeadlessDashboard();
 
 ### Runtime behavior
 
-- The lookup is `POST {base}/api/rate-limiting/lookup`, so the subject never reaches a URL or a request log. It reads through `PeekAsync`, spends no attempt, and answers the fingerprint, never the subject. A failing counter store answers `503` naming only the purpose.
-- A declared purpose always reads and resets with its declared quota; an undeclared one needs the caller's quota. Declare the quota a flow acquires with, or the screen reads another counter and shows zero.
+- The lookup is `POST {base}/api/rate-limiting/lookup`, so the subject never reaches a URL or a standard access log. Exclude `{base}/api/rate-limiting/lookup` and `{base}/api/rate-limiting/commands/*` from any HTTP request-body logging (or redact `subject`), because both endpoints receive the raw subject in the JSON body. It reads through `PeekAsync`, spends no attempt, and answers the fingerprint, never the subject. A failing counter store answers `503` naming only the purpose.
+- Declare rolling quotas in the catalog so the dashboard uses their lockout policy for lookup and reset. The manual quota for an undeclared purpose supports fixed windows only. Declare the quota a flow acquires with, or the screen reads another counter and shows zero.
 - Reset is the shell command `rate-limiting.reset` on the target `{purpose}:{fingerprint}`, with the subject as an argument. It needs operate permission, a confirmation, and a reason, and the operator log records the target and the reason, never the subject. A subject that does not hash to the target's fingerprint, or a reason that contains the subject, is refused and changes nothing.
 - The module needs the `AttemptSubjectFingerprinter` that `AddAttemptLimiter` registers, so a custom `IAttemptLimiter` must be registered beside that call. Under a custom limiter the screen leaves the counter store out.
-- The hybrid-cache caveats under [Headless.RateLimiting](#headlessratelimiting) apply to the screen: set `CacheName` to the remote instance before you give operators Reset.
 

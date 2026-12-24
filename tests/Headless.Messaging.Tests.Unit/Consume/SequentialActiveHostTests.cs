@@ -6,6 +6,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Processor;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -99,7 +100,7 @@ public sealed class SequentialActiveHostTests : TestBase
         }
 
         // then: the other host takes the lock on its next try and runs the backlog in publish order
-        other.Advance(ConsumerRegister.ActiveHostRetryInterval);
+        await other.AdvanceAsync(ConsumerRegister.ActiveHostRetryInterval, AbortToken);
         await other.WithinBoundAsync(otherProbe.WhenCompletedAsync(ids[^1], 1), AbortToken);
         otherOrder.Should().Equal(ids);
         ids.Should().OnlyContain(id => holderProbe.Attempts(id) == 0);
@@ -116,12 +117,8 @@ public sealed class SequentialActiveHostTests : TestBase
         var lockProvider = new LosableLock(locks.GetRequiredService<IDistributedLock>());
         var firstProbe = new PipelineProbe();
         var secondProbe = new PipelineProbe();
-        await using var first = await PipelineHosts.StartAsync(
-            firstProbe,
-            AbortToken,
-            _Sequential,
-            broker,
-            services => _UseLock(services, lockProvider)
+        await using var first = await PipelineHosts.StartAsync(firstProbe, AbortToken, _Sequential, broker, services =>
+            _UseLock(services, lockProvider)
         );
         await using var second = await PipelineHosts.StartBesideAsync(
             first,
@@ -146,7 +143,7 @@ public sealed class SequentialActiveHostTests : TestBase
         // and: once the lock is free again, a host takes the subscription back on its next try
         await _EnqueueAsync(second, "a-1");
         await thief.ReleaseAsync();
-        first.Advance(ConsumerRegister.ActiveHostRetryInterval);
+        await first.AdvanceAsync(ConsumerRegister.ActiveHostRetryInterval, AbortToken);
         await first.WithinBoundAsync(
             Task.WhenAny(firstProbe.WhenCompletedAsync("a-1", 1), secondProbe.WhenCompletedAsync("a-1", 1)),
             AbortToken
@@ -204,8 +201,8 @@ public sealed class SequentialActiveHostTests : TestBase
     {
         // given
         var broker = new SimulatedBroker(new SimulationClock());
-        var firstLog = new List<(LogLevel Level, EventId EventId, string Message)>();
-        var secondLog = new List<(LogLevel Level, EventId EventId, string Message)>();
+        using var firstLog = new RecordingLoggerProvider();
+        using var secondLog = new RecordingLoggerProvider();
 
         // when
         await using var first = await PipelineHosts.StartAsync(
@@ -213,14 +210,14 @@ public sealed class SequentialActiveHostTests : TestBase
             AbortToken,
             _Sequential,
             broker,
-            services => services.AddSingleton<ILoggerProvider>(new CapturingLoggerProvider(firstLog))
+            services => services.AddSingleton<ILoggerProvider>(firstLog)
         );
         await using var second = await PipelineHosts.StartBesideAsync(
             first,
             new PipelineProbe(),
             AbortToken,
             _Sequential,
-            services => services.AddSingleton<ILoggerProvider>(new CapturingLoggerProvider(secondLog))
+            services => services.AddSingleton<ILoggerProvider>(secondLog)
         );
 
         // then
@@ -290,14 +287,9 @@ public sealed class SequentialActiveHostTests : TestBase
         return [.. active.Where(static x => x.Resource.Contains(_IntakeResourceMarker, StringComparison.Ordinal))];
     }
 
-    private static IEnumerable<(LogLevel Level, EventId EventId, string Message)> _UnguardedWarnings(
-        List<(LogLevel Level, EventId EventId, string Message)> log
-    )
+    private static IEnumerable<RecordedLogEntry> _UnguardedWarnings(RecordingLoggerProvider log)
     {
-        lock (log)
-        {
-            return [.. log.Where(static e => e.Level == LogLevel.Warning && e.EventId.Id == 4142)];
-        }
+        return log.Entries.Where(static e => e.Level == LogLevel.Warning && e.EventId.Id == 4142);
     }
 
     // Startup verification opens and closes clients of its own, so only a close after this call counts.
@@ -347,9 +339,7 @@ public sealed class SequentialActiveHostTests : TestBase
 
         public async Task<IDistributedLease> LoseAsync(string resource)
         {
-#pragma warning disable CA2000 // False positive: the host that acquired the lease owns it and disposes it.
             _leases.TryRemove(resource, out var held).Should().BeTrue("a host holds the lock");
-#pragma warning restore CA2000
             await held!.Inner.ReleaseAsync();
             var thief = await inner.TryAcquireAsync(
                 resource,

@@ -1,0 +1,34 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Idempotency": {
+          "type": "object",
+          "properties": {
+            "SqlServer": {
+              "type": "object",
+              "description": "Connection and command options for the SQL Server idempotency provider.",
+              "properties": {
+                "CommandTimeout": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Gets or sets the timeout of every command this provider runs. Default: 30 seconds. An admission waits for whichever transaction holds the key's record, so this also bounds how long a concurrent admission of the same key waits behind an open enlisted admission, fence, or completion.",
+                  "default": "00:00:30"
+                },
+                "ConnectionString": {
+                  "type": "string",
+                  "description": "Gets or sets the connection string of the database that holds the idempotency records. Autonomous calls, renewals, peeks, and the purge open their own connections with it, and an enlisted call is accepted only on a unit whose connection reaches the same database, so name the database explicitly. Required.",
+                  "default": ""
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

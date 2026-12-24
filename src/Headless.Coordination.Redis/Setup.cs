@@ -30,6 +30,19 @@ public static class SetupCoordinationRedis
     extension(HeadlessCoordinationSetupBuilder setup)
     {
         /// <summary>
+        /// Selects Redis as the coordination backing store, binding <see cref="RedisCoordinationOptions"/> from the
+        /// canonical <see cref="RedisCoordinationOptions.SectionPath"/> (<c>Headless:Coordination:Redis</c>)
+        /// configuration section.
+        /// </summary>
+        /// <returns>The same builder for chaining.</returns>
+        public HeadlessCoordinationSetupBuilder UseRedis()
+        {
+            setup.RegisterExtension(new RedisCoordinationOptionsExtension(RedisCoordinationOptions.SectionPath));
+
+            return setup;
+        }
+
+        /// <summary>
         /// Selects Redis as the coordination backing store, binding <see cref="RedisCoordinationOptions"/>
         /// from the supplied <see cref="IConfiguration"/> section.
         /// </summary>
@@ -81,6 +94,12 @@ public static class SetupCoordinationRedis
     {
         private readonly Action<IServiceCollection> _configure;
 
+        public RedisCoordinationOptionsExtension(string sectionPath)
+        {
+            _configure = services =>
+                services.Configure<RedisCoordinationOptions, RedisCoordinationOptionsValidator>(sectionPath);
+        }
+
         public RedisCoordinationOptionsExtension(IConfiguration configuration)
         {
             _configure = services =>
@@ -111,14 +130,12 @@ public static class SetupCoordinationRedis
 
     private static void _AddRedisCoordinationProviderCore(IServiceCollection services)
     {
-        services.TryAddKeyedSingleton(
-            RedisCoordinationServiceKeys.ScriptsLoader,
-            (sp, _) =>
-                new HeadlessRedisScriptsLoader(
-                    sp.GetRequiredService<IConnectionMultiplexer>(),
-                    sp.GetService<TimeProvider>(),
-                    sp.GetService<ILogger<HeadlessRedisScriptsLoader>>()
-                )
+        services.TryAddKeyedSingleton(RedisCoordinationServiceKeys.ScriptsLoader, (sp, _) =>
+            new HeadlessRedisScriptsLoader(
+                sp.GetRequiredService<IConnectionMultiplexer>(),
+                sp.GetService<TimeProvider>(),
+                sp.GetService<ILogger<HeadlessRedisScriptsLoader>>()
+            )
         );
 
         services.AddWarmup<RedisCoordinationScriptsWarmup>();

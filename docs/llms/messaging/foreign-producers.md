@@ -12,12 +12,15 @@ packages:
 A producer that does not use Headless, such as a Python worker publishing JSON with its broker's client, sends none of the Headless envelope headers. By default every consumer client settles such a delivery as malformed before any middleware runs. Declare the contract's lane with `RawPayload()` to consume it through the normal pipeline, with retry policy, circuit breaker, poison storage, and inbox deduplication:
 
 ```csharp
-services.ConfigureMessaging(m => m.Message<OrderPlaced>("orders.placed", "2").OnQueue(q => q.RawPayload()));
+services.ConfigureMessaging(m =>
+    m.Message<OrderPlaced>("orders.placed", MessageLanes.Queue, "2").OnQueue(q => q.RawPayload())
+);
 ```
 
 - `RawPayload()` exists on both lane builders (`OnBus` and `OnQueue`). Consumers stay `[BusConsumer]` or `[QueueConsumer]` over `IConsume<T>`.
 - A delivery that carries the envelope headers takes the normal path on the same lane, so Headless and foreign producers can share one message.
 - Two declarations of one contract merge only when both declare `RawPayload()` on the same lanes.
+- A raw lane cannot also declare a [claim check](claim-check.md#headlessmessagingclaimcheck): startup fails, because a raw body has no envelope to carry the claim-check reference.
 - Use the `Headless.Messaging` abstraction, not a raw client loop. On NATS, consume a foreign producer's own subjects with `ExternalSubject(...)`; see [nats.md § External subjects](nats.md#external-subjects).
 
 **Verify:** the host manifest marks the lane with `rawPayload` under `messaging.messages` (see [operations.md § Host manifest](operations.md#host-manifest)), and a message published with the broker's client reaches the consumer.
@@ -26,6 +29,7 @@ services.ConfigureMessaging(m => m.Message<OrderPlaced>("orders.placed", "2").On
 
 - **The address names the contract.** On a raw lane, the topic, queue, routing key, subject, or stream a delivery arrived on decides its contract. A `headless-msg-name` header that names another message makes the delivery malformed, so a foreign header cannot steer a message to another contract. Lanes without `RawPayload()` keep header routing. Where an address names no single message, such as a topic reached through a Kafka pattern subscription, a raw delivery must carry `headless-msg-name`.
 - **Only missing headers are filled:** the message name, a message id derived from the broker ([Message identity](#message-identity)), the contract's declared version (without it, a contract versioned `"2"` would fail the version check, because a missing version reads as `"1"`), `headless-sent-time` from the broker's storage timestamp where there is one, and `headless-corr-id` set to the message id. A header the producer sent is never replaced.
+- **A claim-check header makes the delivery malformed.** A raw lane never carries a claimed body (startup refuses `RawPayload()` together with `ClaimCheck`), so a `headless-claim-check` header on one would point the consumer at a blob instead of the body it sent. Such a delivery is settled terminally, like any malformed one. Publish to a raw lane without a claim check.
 - **The body is passed unchanged** to the host's `IMessageSerializer`. A body the serializer cannot read takes the poison path at once and is not redelivered.
 - **Default JSON rules.** Property names match case-sensitively, so a camelCase producer needs `[JsonPropertyName]` on the message type or `MessagingOptions.JsonSerializerOptions` set for it. The options start from `JsonConstants.CreateStorageJsonOptions()`: unknown members are skipped (a producer can add a field before consumers redeploy), enums travel by camelCase name and a numeric enum is refused, nulls are written, and a repeated property is refused. Every constructor parameter is required, so a body missing one takes the poison path instead of binding `null`. When the producer's JSON fits neither, consume it as [`RawJson`](#consume-the-body-as-raw-json).
 - **Trace context continues.** The producer's `traceparent`, `tracestate`, and `baggage` headers are read as for any delivery.
@@ -40,7 +44,7 @@ using System.Text.Json.Serialization;
 
 // A stream covering the filter is declared in NatsMessagingOptions.Streams, as in External subjects below.
 services.ConfigureMessaging(m =>
-    m.Message<RawJson>("runs.result")
+    m.Message<RawJson>("runs.result", MessageLanes.Queue)
         .OnQueue(queue => queue.RawPayload().UseNats(nats => nats.ExternalSubject("acme.*.runs.*.result")))
 );
 
@@ -66,6 +70,7 @@ public sealed class IngestRunResult : IConsume<RawJson>
 ```
 
 - **The body must be one JSON value.** A body that is not JSON, or a JSON `null`, takes the poison path without a retry.
+- **Queue-only raw workers.** Declare `Message<RawJson>("runs.result", MessageLanes.Queue)` when the host consumes foreign Queue traffic only and should not expose or provision a Bus route (or call `m.RestrictTo<RawJson>(MessageLane.Queue)` on a host narrowing a shared `MessageLanes.Both` contract). See [Restricting a contract to one lane](consumers.md#restricting-a-contract-to-one-lane).
 - **Publishing a `RawJson` sends its bytes unchanged.** `new RawJson(utf8Json)` copies the bytes and throws `ArgumentException` unless they hold exactly one complete JSON value.
 - **A replacement `IMessageSerializer`** built on `System.Text.Json` keeps this behavior through `RawJson`'s `[JsonConverter]`. One built on another library handles `RawJson` itself.
 
@@ -151,4 +156,4 @@ services.AddHeadlessMessaging(setup =>
 });
 ```
 
-A builder exception is a retryable failure: the consumer client hands the delivery back for redelivery instead of settling it. NATS negatively acknowledges it, RabbitMQ requeues it, Kafka seeks back, Amazon SQS releases it with a 3-second visibility timeout, Azure Service Bus abandons it, and Redis Streams leaves the entry pending for the claim pass. The broker's delivery limit ends a builder that keeps failing: NATS `MaxDeliver`, a RabbitMQ quorum queue's delivery limit, an SQS redrive policy's `maxReceiveCount`, or the Azure Service Bus `MaxDeliveryCount`. Kafka and Redis Streams have no delivery limit, so a builder that never succeeds is redelivered without end (on Redis, until `StreamMaxAge` trims the entry). An envelope the transport's own check finds malformed still settles terminally.
+A builder exception is a retryable failure: the consumer client hands the delivery back for redelivery instead of settling it. NATS negatively acknowledges it, RabbitMQ requeues it, Kafka seeks back, Amazon SQS releases it with a 3-second visibility timeout, Azure Service Bus abandons it, and Redis Streams leaves the entry pending for the claim pass. A delivery limit ends a builder that keeps failing: NATS `MaxDeliver`, a RabbitMQ quorum queue's delivery limit, an SQS redrive policy's `maxReceiveCount`, the Azure Service Bus `MaxDeliveryCount`, or, for Kafka and Redis Streams, which count no deliveries themselves, the provider's own `MaxDeliveryCount` (default `10`). Kafka then commits the record's offset and logs a consume error; Redis acknowledges the entry, reports it to `OnConsumeError`, and leaves it readable with `XRANGE` until `StreamMaxAge` trims it. Set `MaxDeliveryCount` to `null` to redeliver without end. An envelope the transport's own check finds malformed still settles terminally.

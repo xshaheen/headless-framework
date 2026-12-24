@@ -27,14 +27,11 @@ public sealed class RequireEnvironmentAttributeTests : TestBase
         var nextCalled = false;
 
         // when
-        await attribute.OnResourceExecutionAsync(
-            context,
-            () =>
-            {
-                nextCalled = true;
-                return Task.FromResult<ResourceExecutedContext>(null!);
-            }
-        );
+        await attribute.OnResourceExecutionAsync(context, () =>
+        {
+            nextCalled = true;
+            return Task.FromResult<ResourceExecutedContext>(null!);
+        });
 
         // then
         nextCalled.Should().BeTrue();
@@ -50,14 +47,11 @@ public sealed class RequireEnvironmentAttributeTests : TestBase
         var nextCalled = false;
 
         // when
-        await attribute.OnResourceExecutionAsync(
-            context,
-            () =>
-            {
-                nextCalled = true;
-                return Task.FromResult<ResourceExecutedContext>(null!);
-            }
-        );
+        await attribute.OnResourceExecutionAsync(context, () =>
+        {
+            nextCalled = true;
+            return Task.FromResult<ResourceExecutedContext>(null!);
+        });
 
         // then
         nextCalled.Should().BeFalse();
@@ -74,14 +68,11 @@ public sealed class RequireEnvironmentAttributeTests : TestBase
         var nextCalled = false;
 
         // when
-        await attribute.OnResourceExecutionAsync(
-            context,
-            () =>
-            {
-                nextCalled = true;
-                return Task.FromResult<ResourceExecutedContext>(null!);
-            }
-        );
+        await attribute.OnResourceExecutionAsync(context, () =>
+        {
+            nextCalled = true;
+            return Task.FromResult<ResourceExecutedContext>(null!);
+        });
 
         // then - should match due to case-insensitivity
         nextCalled.Should().BeTrue();
@@ -146,7 +137,7 @@ public sealed class RequireEnvironmentAttributeTests : TestBase
 
     private static ProblemDetailsCreator _CreateProblemDetailsCreator()
     {
-        var now = DateTimeOffset.UtcNow;
+        var now = new DateTimeOffset(2024, 6, 1, 12, 0, 0, TimeSpan.Zero);
         var timeProvider = new FakeTimeProvider(now);
 
         var buildInformationAccessor = Substitute.For<IBuildInformationAccessor>();

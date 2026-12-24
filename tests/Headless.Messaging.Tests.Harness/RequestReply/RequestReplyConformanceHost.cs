@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using Headless.Messaging;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit.Sdk;
 using MessagingHeaders = Headless.Messaging.Headers;
@@ -31,23 +32,39 @@ internal sealed class RequestReplyConformanceHost : IAsyncDisposable
         TransportProviderConformanceDriver driver,
         RequestReplyConformanceContracts contracts,
         CancellationToken cancellationToken
-    ) => _StartAsync(BuildCaller(driver, contracts), cancellationToken);
+    ) => StartCallerAsync(driver, contracts, clock: null, cancellationToken);
+
+    /// <summary>Starts a caller host whose app clock is <paramref name="clock"/>, or the system clock when null.</summary>
+    public static Task<RequestReplyConformanceHost> StartCallerAsync(
+        TransportProviderConformanceDriver driver,
+        RequestReplyConformanceContracts contracts,
+        TimeProvider? clock,
+        CancellationToken cancellationToken
+    ) => _StartAsync(_Build(driver, contracts, isCaller: true, clock), cancellationToken);
 
     public static Task<RequestReplyConformanceHost> StartResponderAsync(
         TransportProviderConformanceDriver driver,
         RequestReplyConformanceContracts contracts,
         CancellationToken cancellationToken
-    ) => _StartAsync(BuildResponder(driver, contracts), cancellationToken);
+    ) => StartResponderAsync(driver, contracts, clock: null, cancellationToken);
+
+    /// <summary>Starts a responder host whose app clock is <paramref name="clock"/>, or the system clock when null.</summary>
+    public static Task<RequestReplyConformanceHost> StartResponderAsync(
+        TransportProviderConformanceDriver driver,
+        RequestReplyConformanceContracts contracts,
+        TimeProvider? clock,
+        CancellationToken cancellationToken
+    ) => _StartAsync(_Build(driver, contracts, isCaller: false, clock), cancellationToken);
 
     public static ServiceProvider BuildCaller(
         TransportProviderConformanceDriver driver,
         RequestReplyConformanceContracts contracts
-    ) => _Build(driver, contracts, isCaller: true);
+    ) => _Build(driver, contracts, isCaller: true, clock: null);
 
     public static ServiceProvider BuildResponder(
         TransportProviderConformanceDriver driver,
         RequestReplyConformanceContracts contracts
-    ) => _Build(driver, contracts, isCaller: false);
+    ) => _Build(driver, contracts, isCaller: false, clock: null);
 
     public Task<ConformanceQuote> RequestAsync<TRequest>(
         TRequest request,
@@ -98,12 +115,20 @@ internal sealed class RequestReplyConformanceHost : IAsyncDisposable
     private static ServiceProvider _Build(
         TransportProviderConformanceDriver driver,
         RequestReplyConformanceContracts contracts,
-        bool isCaller
+        bool isCaller,
+        TimeProvider? clock
     )
     {
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<RequestReplyConformanceProbe>();
+
+        // Registered before messaging, whose own registration only fills a missing clock.
+        if (clock is not null)
+        {
+            services.AddSingleton(clock);
+        }
+
         services.ConfigureMessaging(messaging =>
         {
             contracts.Name(messaging);
@@ -226,12 +251,14 @@ internal sealed class RequestReplyConformanceContracts
 
     public void Name(MessagingContributionBuilder messaging)
     {
-        messaging.Message<ConformanceQuoteRequest>(_Name("quote"));
-        messaging.Message<ConformanceFailingRequest>(_Name("failing"));
-        messaging.Message<ConformanceHeldRequest>(_Name("held"));
-        messaging.Message<ConformancePlainRequest>(_Name("plain"));
-        messaging.Message<ConformanceAuditMessage>(Audit);
-        messaging.Message<ConformanceQuote>(_Name("response"));
+        messaging.Message<ConformanceQuoteRequest>(_Name("quote"), MessageLanes.Queue);
+        messaging.Message<ConformanceFailingRequest>(_Name("failing"), MessageLanes.Queue);
+        messaging.Message<ConformanceHeldRequest>(_Name("held"), MessageLanes.Queue);
+        messaging.Message<ConformancePlainRequest>(_Name("plain"), MessageLanes.Queue);
+        messaging.Message<ConformanceAuditMessage>(Audit, MessageLanes.Queue);
+        messaging.Message<ConformanceQuote>(_Name("response"), MessageLanes.Queue);
+        messaging.Message<ConformanceStockRequest>(_Name("stock"), MessageLanes.Queue);
+        messaging.Message<ConformanceStock>(_Name("stock-response"), MessageLanes.Queue);
     }
 
     private string _Name(string suffix)
@@ -288,16 +315,16 @@ internal static class RequestReplyConformanceWait
         CancellationToken cancellationToken
     )
     {
-        using var bound = _Bound.ToCancellationTokenSource(cancellationToken);
-
         try
         {
-            while (!await condition(bound.Token))
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(20), bound.Token);
-            }
+            await Eventually.UntilAsync(
+                async ct => await condition(ct),
+                timeout: _Bound,
+                interval: TimeSpan.FromMilliseconds(20),
+                cancellationToken: cancellationToken
+            );
         }
-        catch (OperationCanceledException e) when (!cancellationToken.IsCancellationRequested)
+        catch (TimeoutException e)
         {
             throw new XunitException($"Gave up after {_Bound} waiting until {what}.", e);
         }

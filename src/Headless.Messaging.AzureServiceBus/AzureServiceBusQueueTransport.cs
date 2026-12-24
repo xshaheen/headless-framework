@@ -48,6 +48,7 @@ internal sealed class AzureServiceBusQueueTransport(
             var queueName = AzureServiceBusPhysicalAddress.Queue(busOptions.Value.HostPrefix, transportMessage.Name);
             var message = AzureServiceBusMessageBuilder.Build(
                 transportMessage,
+                MessageLane.Queue,
                 busOptions.Value.EnableSessions,
                 _timeProvider.GetUtcNow()
             );
@@ -65,11 +66,7 @@ internal sealed class AzureServiceBusQueueTransport(
         }
         catch (Exception ex)
         {
-            var failure = new PublisherSentFailedException(ex.Message, ex);
-
-            return AzureServiceBusFailures.IsUnreachable(ex)
-                ? OperateResult.BrokerUnreachable(failure)
-                : OperateResult.Failed(failure);
+            return AzureServiceBusFailures.SendFailed(ex);
         }
     }
 

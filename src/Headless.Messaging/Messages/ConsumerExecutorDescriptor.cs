@@ -103,9 +103,32 @@ public sealed class ConsumerExecutorDescriptor
 
     /// <summary>
     /// The generated dispatch of an attribute-declared consumer, which builds the consumer class and calls the typed
-    /// <see cref="IConsume{TMessage}.ConsumeAsync"/>; <see langword="null"/> for a runtime subscription.
+    /// <see cref="IConsume{TMessage}.ConsumeAsync"/>; <see langword="null"/> for a runtime subscription and for a batch
+    /// consumer.
     /// </summary>
     internal MessageConsumerDispatch? Dispatch { get; init; }
+
+    /// <summary>
+    /// The generated batch dispatch of an attribute-declared <see cref="IConsumeBatch{TMessage}"/> consumer, which builds
+    /// the consumer class and calls the typed <see cref="IConsumeBatch{TMessage}.ConsumeAsync"/>; <see langword="null"/>
+    /// for a consumer that handles one message at a time.
+    /// </summary>
+    internal MessageConsumerBatchDispatch? BatchDispatch { get; init; }
+
+    /// <summary>Whether this consumer receives its messages in batches through <see cref="BatchDispatch"/>.</summary>
+    internal bool IsBatch => BatchDispatch is not null;
+
+    /// <summary>
+    /// The most messages one batch of this consumer holds. Read only for a batch consumer; every descriptor of one
+    /// consumer identity carries the same value.
+    /// </summary>
+    internal int BatchMaxSize { get; init; } = ConsumerTuningBuilder.DefaultBatchMaxSize;
+
+    /// <summary>
+    /// The longest a batch of this consumer waits for more messages, measured from its first message. Read only for a
+    /// batch consumer; every descriptor of one consumer identity carries the same value.
+    /// </summary>
+    internal TimeSpan BatchMaxWait { get; init; } = ConsumerTuningBuilder.DefaultBatchMaxWait;
 
     /// <summary>
     /// The generated <see cref="IOnSubscriptionEstablished"/> call of an every-instance consumer class that implements
@@ -124,6 +147,12 @@ public sealed class ConsumerExecutorDescriptor
 
     /// <summary>Consume middleware types that run for this consumer alone, resolved from the delivery's scope.</summary>
     internal IReadOnlyList<Type> Middleware { get; init; } = [];
+
+    /// <summary>
+    /// Batch middleware types tuned onto this batch consumer alone, resolved from each batch's scope; they run innermost,
+    /// after the lane-wide and per-message batch middleware.
+    /// </summary>
+    internal IReadOnlyList<Type> BatchMiddleware { get; init; } = [];
 
     /// <summary>
     /// The failure policy that decides how a failed delivery to this consumer is retried: the consumer's resolved policy,

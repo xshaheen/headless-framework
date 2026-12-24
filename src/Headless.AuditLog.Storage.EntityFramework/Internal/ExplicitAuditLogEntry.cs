@@ -17,12 +17,13 @@ internal static class ExplicitAuditLogEntry
         ICurrentTenant currentTenant,
         ICorrelationIdProvider correlationIdProvider,
         TimeProvider timeProvider,
+        AuditLogOptions options,
         IAuditClientInfoProvider? clientInfo
     )
     {
         return new AuditLogEntry
         {
-            CreatedAt = timeProvider.GetUtcNow().UtcDateTime,
+            CreatedAt = (request.CreatedAt ?? timeProvider.GetUtcNow()).UtcDateTime,
             UserId = AuditLogFieldLimits.Truncate(currentUser.UserId?.ToString(), AuditLogFieldLimits.UserId),
             AccountId = AuditLogFieldLimits.Truncate(currentUser.AccountId?.ToString(), AuditLogFieldLimits.AccountId),
             TenantId = AuditLogFieldLimits.Truncate(currentTenant.Id, AuditLogFieldLimits.TenantId),
@@ -42,7 +43,7 @@ internal static class ExplicitAuditLogEntry
             ChangeType = null,
             EntityType = AuditLogFieldLimits.Truncate(request.EntityType, AuditLogFieldLimits.EntityType),
             EntityId = AuditLogFieldLimits.Truncate(request.EntityId, AuditLogFieldLimits.EntityId),
-            NewValues = request.Data,
+            NewValues = ExplicitAuditLogData.Sanitize(request, options),
             Success = request.Success,
             ErrorCode = AuditLogFieldLimits.Truncate(request.ErrorCode, AuditLogFieldLimits.ErrorCode),
         };

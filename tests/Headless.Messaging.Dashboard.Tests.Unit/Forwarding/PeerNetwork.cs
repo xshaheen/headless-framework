@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using Headless.Dashboard;
 using Headless.Messaging.Dashboard;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
@@ -20,10 +21,19 @@ internal sealed class PeerNetwork
 
     private readonly ConcurrentDictionary<string, bool> _hanging = new(StringComparer.OrdinalIgnoreCase);
 
+    private readonly ConcurrentDictionary<string, TimeSpan> _delays = new(StringComparer.OrdinalIgnoreCase);
+
     private readonly ConcurrentQueue<(Func<SentCall, bool> Match, TaskCompletionSource<SentCall> Signal)> _waiters =
         new();
 
+#pragma warning disable IDE0032 // False positive: Interlocked takes the field by reference, which a property cannot give.
+    private int _inFlight;
+#pragma warning restore IDE0032
+
     public IReadOnlyList<SentCall> Calls => [.. _calls];
+
+    /// <summary>Gets how many calls have been sent and not yet answered or failed.</summary>
+    public int InFlight => Volatile.Read(ref _inFlight);
 
     /// <summary>Makes <paramref name="app"/> answer calls to <c>https://{host}</c> and <c>http://{host}</c>.</summary>
     public void Add(string host, WebApplication app) => _nodes[host] = app.GetTestServer();
@@ -33,6 +43,9 @@ internal sealed class PeerNetwork
 
     /// <summary>Makes calls to <paramref name="host"/> never answer: each ends only when the caller cancels it.</summary>
     public void Hang(string host) => _hanging[host] = true;
+
+    /// <summary>Makes calls to <paramref name="host"/> reach it only after <paramref name="delay"/>, as a slow link would.</summary>
+    public void Delay(string host, TimeSpan delay) => _delays[host] = delay;
 
     /// <summary>
     /// Answers calls to <paramref name="host"/> with what <paramref name="answer"/> returns before the node sees them;
@@ -69,12 +82,30 @@ internal sealed class PeerNetwork
         bool Signed,
         bool CarriedRawKey,
         string? Access,
-        string? Actor
+        string? Actor,
+        string? Payload
     );
 
     private sealed class Handler(PeerNetwork network, string caller) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken
+        )
+        {
+            Interlocked.Increment(ref network._inFlight);
+
+            try
+            {
+                return await _SendAsync(request, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref network._inFlight);
+            }
+        }
+
+        private async Task<HttpResponseMessage> _SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken
         )
@@ -86,7 +117,8 @@ internal sealed class PeerNetwork
                 request.Headers.Contains(ForwardingProtocol.SignatureHeader),
                 request.Headers.Contains(ForwardingProtocol.LegacyKeyHeader),
                 _Header(request, ForwardingProtocol.AccessHeader),
-                _Header(request, ForwardingProtocol.ActorHeader)
+                _Header(request, ForwardingProtocol.ActorHeader),
+                _Header(request, ForwardingProtocol.PayloadHeader)
             );
             network._calls.Enqueue(call);
 
@@ -111,6 +143,12 @@ internal sealed class PeerNetwork
             )
             {
                 return answered;
+            }
+
+            if (network._delays.TryGetValue(request.RequestUri!.Host, out var delay))
+            {
+                // real-wait: the caller's wait for a peer is a real-time I/O timeout, so only real time can outlast it.
+                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
             }
 
             if (!network._nodes.TryGetValue(request.RequestUri!.Host, out var server))

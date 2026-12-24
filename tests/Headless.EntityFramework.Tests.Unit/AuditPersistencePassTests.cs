@@ -147,6 +147,37 @@ public sealed class AuditPersistencePassTests : TestBase
         store.Saved.Should().ContainSingle().Which.NewValues!["Name"].Should().Be("a");
     }
 
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task should_suppress_auto_detect_changes_during_deferred_audit_save_and_restore_it(
+        bool synchronous,
+        bool initialAutoDetectChanges
+    )
+    {
+        // given
+        var store = new RecordingStore(addsToSavingContext: true);
+        var autoDetectStatesDuringSave = new List<bool>();
+        await using var harness = await Harness.CreateAsync(
+            services => services.AddSingleton<IAuditLogStore>(store),
+            onSaveStarting: db => autoDetectStatesDuringSave.Add(db.ChangeTracker.AutoDetectChangesEnabled)
+        );
+        var db = harness.CreateContext();
+        db.ChangeTracker.AutoDetectChangesEnabled = initialAutoDetectChanges;
+        db.Add(new Order { Id = Guid.CreateVersion7(), Name = "a" });
+        autoDetectStatesDuringSave.Clear();
+
+        // when
+        var saved = synchronous ? db.SaveChanges() : await db.SaveChangesAsync(AbortToken);
+
+        // then: first save runs with caller's setting, second (deferred audit) suppresses AutoDetectChanges, then restores it
+        saved.Should().Be(1);
+        autoDetectStatesDuringSave.Should().Equal(initialAutoDetectChanges, false);
+        db.ChangeTracker.AutoDetectChangesEnabled.Should().Be(initialAutoDetectChanges);
+    }
+
     public sealed class Order : AggregateRoot<Guid>
     {
         public string Name { get; set; } = "";
@@ -252,7 +283,8 @@ public sealed class AuditPersistencePassTests : TestBase
 
         public static async Task<Harness> CreateAsync(
             Action<IServiceCollection> configure,
-            Action<HeadlessDbContextOptions>? configureOptions = null
+            Action<HeadlessDbContextOptions>? configureOptions = null,
+            Action<DbContext>? onSaveStarting = null
         )
         {
             var harness = new Harness();
@@ -264,7 +296,17 @@ public sealed class AuditPersistencePassTests : TestBase
                     options =>
                         options
                             .UseSqlite(harness._connection)
-                            .LogTo((id, _) => id == CoreEventId.SaveChangesStarting, _ => harness.Saves++),
+                            .LogTo(
+                                (id, _) => id == CoreEventId.SaveChangesStarting,
+                                eventData =>
+                                {
+                                    harness.Saves++;
+                                    if (eventData is DbContextEventData { Context: { } context })
+                                    {
+                                        onSaveStarting?.Invoke(context);
+                                    }
+                                }
+                            ),
                     configureOptions
                 )
                 .AddDomainEvents();

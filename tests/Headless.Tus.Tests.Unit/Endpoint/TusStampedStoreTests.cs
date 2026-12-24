@@ -45,9 +45,7 @@ public sealed class TusStampedStoreTests : TestBase
         var expires = await _sut.GetExpirationAsync(fileId, AbortToken);
 
         // then
-        (await _inner.GetExpirationAsync(fileId, AbortToken))
-            .Should()
-            .Be(DateTimeOffset.UnixEpoch);
+        (await _inner.GetExpirationAsync(fileId, AbortToken)).Should().Be(DateTimeOffset.UnixEpoch);
         expires.Should().BeNull();
     }
 
@@ -141,9 +139,7 @@ public sealed class TusStampedStoreTests : TestBase
         var file = await _sut.GetFileAsync(fileId, AbortToken);
 
         // then
-        (await file!.GetMetadataAsync(AbortToken))
-            .Keys.Should()
-            .BeEquivalentTo("filename");
+        (await file!.GetMetadataAsync(AbortToken)).Keys.Should().BeEquivalentTo("filename");
         (await _sut.GetUploadMetadataAsync(fileId, AbortToken)).Should().Be("filename cmVwb3J0LnBkZg==");
     }
 
@@ -157,9 +153,7 @@ public sealed class TusStampedStoreTests : TestBase
         var fileId = await sut.CreateFileAsync(10, metadata: null, AbortToken);
 
         // then - no entry without a value, which a strict metadata parser would reject
-        (await _inner.GetUploadMetadataAsync(fileId, AbortToken))
-            .Should()
-            .Be("headless-owner YWxpY2U=");
+        (await _inner.GetUploadMetadataAsync(fileId, AbortToken)).Should().Be("headless-owner YWxpY2U=");
     }
 
     [Theory]
@@ -239,9 +233,7 @@ public sealed class TusStampedStoreTests : TestBase
         await _sut.DeleteFileAsync(fileId, AbortToken);
 
         // then
-        (await _inner.FileExistAsync(fileId, AbortToken))
-            .Should()
-            .BeFalse();
+        (await _inner.FileExistAsync(fileId, AbortToken)).Should().BeFalse();
     }
 
     [Fact]
@@ -255,9 +247,7 @@ public sealed class TusStampedStoreTests : TestBase
         await _sut.SetExpirationAsync(fileId, expired, AbortToken);
 
         // then
-        (await _sut.GetExpirationAsync(fileId, AbortToken))
-            .Should()
-            .Be(expired);
+        (await _sut.GetExpirationAsync(fileId, AbortToken)).Should().Be(expired);
         (await _inner.GetExpirationAsync(fileId, AbortToken)).Should().Be(expired);
         (await _sut.GetExpiredFilesAsync(AbortToken)).Should().Equal(fileId);
         (await _sut.RemoveExpiredFilesAsync(AbortToken)).Should().Be(1);

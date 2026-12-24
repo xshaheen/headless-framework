@@ -4,10 +4,28 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="NJsonSchema" />
     <PackageReference Include="xunit.v3.mtp-v2" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.Sequences\Headless.Sequences.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Sequences.PostgreSql\Headless.Sequences.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Sequences.SqlServer\Headless.Sequences.SqlServer.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Sequences.Sqlite\Headless.Sequences.Sqlite.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None
+      Include="..\..\src\Headless.Sequences.PostgreSql\ConfigurationSchema.json"
+      Link="Schemas\Headless.Sequences.PostgreSql.ConfigurationSchema.json"
+    />
+    <None
+      Include="..\..\src\Headless.Sequences.SqlServer\ConfigurationSchema.json"
+      Link="Schemas\Headless.Sequences.SqlServer.ConfigurationSchema.json"
+    />
+    <None
+      Include="..\..\src\Headless.Sequences.Sqlite\ConfigurationSchema.json"
+      Link="Schemas\Headless.Sequences.Sqlite.ConfigurationSchema.json"
+    />
   </ItemGroup>
 </Project>

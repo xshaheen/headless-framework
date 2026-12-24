@@ -6,10 +6,13 @@ using Headless.Coordination;
 using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Messaging;
+using Headless.Sql;
+using Headless.Sql.SqlServer;
 using Headless.Testing.Testcontainers;
 using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.SqlServer.Storage.Internal;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
@@ -17,14 +20,17 @@ namespace Tests;
 /// <summary>
 /// One Testcontainers SQL Server instance shared by every test, backing the Jobs operational store, the Coordination
 /// SQL Server provider, and Messaging storage, all in the shared <c>headless</c> schema of the fixture's own database.
-/// Serialized at the collection level because tests reset the whole database between runs.
+/// Tests reset the whole database between runs, so the tests of one collection run one at a time. Every collection
+/// gets its own instance of this fixture, and so its own database on the shared server, which lets the collections
+/// below run beside each other.
 /// </summary>
 [UsedImplicitly]
-[CollectionDefinition(DisableParallelization = true)]
+[CollectionDefinition]
 public class SqlServerJobsCoordinationFixture
     : HeadlessSqlServerFixture,
         ICollectionFixture<SqlServerJobsCoordinationFixture>,
-        IJobsApplicationConfigurationFixture
+        IJobsApplicationConfigurationFixture,
+        IJobsStoreOutageFixture
 {
     public StorageNamingStyle NamingStyle => StorageNamingStyle.PascalCase;
 
@@ -58,6 +64,12 @@ public class SqlServerJobsCoordinationFixture
         + "DROP TABLE IF EXISTS [consumer_jobs].[consumer_time_jobs];"
         + "IF EXISTS (SELECT 1 FROM sys.schemas WHERE name = 'consumer_jobs') DROP SCHEMA [consumer_jobs];"
         + "DROP TABLE IF EXISTS [headless].[TimeJobIdempotencyReservations];"
+        + "DROP TABLE IF EXISTS [headless].[WorkflowInstances];"
+        + "DROP TABLE IF EXISTS [headless].[JobValues];"
+        + "DROP TABLE IF EXISTS [headless].[JobSignalKeys];"
+        + "DROP TABLE IF EXISTS [headless].[JobSignalQuotaBuckets];"
+        + "DROP TABLE IF EXISTS [headless].[JobCompensationDescriptors];"
+        + "DROP TABLE IF EXISTS [headless].[JobWorkflowEvents];"
         + "DROP TABLE IF EXISTS [headless].[TimeJobs];"
         + "DROP TABLE IF EXISTS [headless].[CronJobs];"
         + "DROP TABLE IF EXISTS [headless].[ApplicationProbe];"
@@ -86,6 +98,12 @@ public class SqlServerJobsCoordinationFixture
                 + $"DROP TABLE IF EXISTS [{schema}].[CronJobOccurrenceAttempts];"
                 + $"DROP TABLE IF EXISTS [{schema}].[CronJobOccurrences];"
                 + $"DROP TABLE IF EXISTS [{schema}].[TimeJobIdempotencyReservations];"
+                + $"DROP TABLE IF EXISTS [{schema}].[WorkflowInstances];"
+                + $"DROP TABLE IF EXISTS [{schema}].[JobValues];"
+                + $"DROP TABLE IF EXISTS [{schema}].[JobSignalKeys];"
+                + $"DROP TABLE IF EXISTS [{schema}].[JobSignalQuotaBuckets];"
+                + $"DROP TABLE IF EXISTS [{schema}].[JobCompensationDescriptors];"
+                + $"DROP TABLE IF EXISTS [{schema}].[JobWorkflowEvents];"
                 + $"DROP TABLE IF EXISTS [{schema}].[TimeJobs];"
                 + $"DROP TABLE IF EXISTS [{schema}].[CronJobs];"
                 + $"IF EXISTS (SELECT 1 FROM sys.schemas WHERE name = '{schema}') DROP SCHEMA [{schema}];";
@@ -100,8 +118,16 @@ public class SqlServerJobsCoordinationFixture
         + "DROP TABLE IF EXISTS [mapped_jobs].[native_cron_occurrences];"
         + "DROP TABLE IF EXISTS [mapped_jobs].[native_time_jobs];"
         + "DROP TABLE IF EXISTS [mapped_jobs].[TimeJobIdempotencyReservations];"
+        + "DROP TABLE IF EXISTS [mapped_jobs].[WorkflowInstances];"
+        + "DROP TABLE IF EXISTS [mapped_jobs].[JobValues];"
+        + "DROP TABLE IF EXISTS [mapped_jobs].[JobSignalKeys];"
+        + "DROP TABLE IF EXISTS [mapped_jobs].[JobSignalQuotaBuckets];"
+        + "DROP TABLE IF EXISTS [mapped_jobs].[JobCompensationDescriptors];"
+        + "DROP TABLE IF EXISTS [mapped_jobs].[JobWorkflowEvents];"
         + "DROP TABLE IF EXISTS [mapped_jobs].[CronJobs];"
         + "IF EXISTS (SELECT 1 FROM sys.schemas WHERE name = 'mapped_jobs') DROP SCHEMA [mapped_jobs];";
+
+    public KeptJobsSchema KeptSchema { get; } = new();
 
     public string CreateProbeTableSql => "DROP TABLE IF EXISTS jobs_probe; CREATE TABLE jobs_probe (id int);";
 
@@ -115,10 +141,20 @@ public class SqlServerJobsCoordinationFixture
         db.UseSqlServer(ConnectionString);
     }
 
+    public void ConfigureJobsStore(DbContextOptionsBuilder db)
+    {
+        ConfigureStore(db);
+#pragma warning disable EF1001 // EF exposes the strategy a provider runs by default only as this internal type.
+        StrategyOwnedTransactions.Require(db, static dependencies => new SqlServerExecutionStrategy(dependencies));
+#pragma warning restore EF1001
+    }
+
     public void ConfigureRetryingStore(DbContextOptionsBuilder db)
     {
         db.UseSqlServer(ConnectionString, provider => provider.EnableRetryOnFailure(1, TimeSpan.Zero, null));
     }
+
+    public ISqlDialect Dialect => SqlServerDialect.Instance;
 
     public void ConfigureClaims(JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity> builder)
     {
@@ -137,6 +173,16 @@ public class SqlServerJobsCoordinationFixture
     public DbConnection CreateConnection()
     {
         return new SqlConnection(ConnectionString);
+    }
+
+    public async Task SetStoreOnlineAsync(bool online, CancellationToken cancellationToken)
+    {
+        await using var connection = new SqlConnection(AdminConnectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText =
+            $"ALTER DATABASE [{DatabaseName}] SET {(online ? "ONLINE" : "OFFLINE WITH ROLLBACK IMMEDIATE")}";
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public void ConfigureUnitOfWork(IServiceCollection services)
@@ -175,3 +221,25 @@ public class SqlServerJobsCoordinationFixture
         );
     }
 }
+
+/// <summary>The claim, lease, and recovery suites, on a database of their own.</summary>
+[CollectionDefinition]
+public sealed class SqlServerJobsClaimsCollection : ICollectionFixture<SqlServerJobsCoordinationFixture>;
+
+/// <summary>The scheduling and chain suites, on a database of their own.</summary>
+[CollectionDefinition]
+public sealed class SqlServerJobsSchedulingCollection : ICollectionFixture<SqlServerJobsCoordinationFixture>;
+
+/// <summary>The signal and compensation suites, on a database of their own.</summary>
+[CollectionDefinition]
+public sealed class SqlServerJobsSignalsCollection : ICollectionFixture<SqlServerJobsCoordinationFixture>;
+
+/// <summary>The keyed-scheduling, schedule-position, seed, and claim-index suites, on a database of their own.</summary>
+[CollectionDefinition]
+public sealed class SqlServerJobsKeyedCollection : ICollectionFixture<SqlServerJobsCoordinationFixture>;
+
+/// <summary>
+/// The dashboard read suites and the short suites that even out the collections' run time, on a database of their own.
+/// </summary>
+[CollectionDefinition]
+public sealed class SqlServerJobsReadsCollection : ICollectionFixture<SqlServerJobsCoordinationFixture>;

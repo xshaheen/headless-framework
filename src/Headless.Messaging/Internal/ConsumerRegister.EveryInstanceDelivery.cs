@@ -83,7 +83,9 @@ internal sealed partial class ConsumerRegister
 
             cancellationToken.ThrowIfCancellationRequested();
             var timeout = _options.SubscriptionEstablishedTimeout;
-            using var timeoutCts = new CancellationTokenSource(timeout, _timeProvider);
+            // The bound rides out a hook that hangs, like RetryPolicy.OnTerminalTimeout, so it runs on the back-off
+            // clock: a host whose app clock a test holds still must still finish startup past a stuck hook.
+            using var timeoutCts = new CancellationTokenSource(timeout, _backoffClock);
             using var hookCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
             var hook = _InvokeSubscriptionEstablishedAsync(onSubscriptionEstablished, context, hookCts.Token);
 
@@ -178,8 +180,8 @@ internal sealed partial class ConsumerRegister
                     );
                 }
 
-                MessagingMetrics.RecordReceiveOutcome(MessagingMetrics.ReceiveOutcomeExpired);
-                MessagingMetrics.RecordEveryInstanceDelivery(
+                _telemetry.Metrics.RecordReceiveOutcome(MessagingMetrics.ReceiveOutcomeExpired);
+                _telemetry.Metrics.RecordEveryInstanceDelivery(
                     consumerIdentity,
                     "dropped",
                     typeof(MessageDeliverByExceededException).FullName
@@ -248,7 +250,7 @@ internal sealed partial class ConsumerRegister
 
             if (!consumeOutcomeRecorded)
             {
-                MessagingMetrics.RecordEveryInstanceDelivery(consumerIdentity, "dropped", e.GetType().FullName);
+                _telemetry.Metrics.RecordEveryInstanceDelivery(consumerIdentity, "dropped", e.GetType().FullName);
                 _TracingError(traceHandle, transportMessage, client.BrokerAddress, e);
             }
 
@@ -311,8 +313,8 @@ internal sealed partial class ConsumerRegister
         switch (receiveOutcome.Result)
         {
             case ReceiveRingResult.Skipped:
-                MessagingMetrics.RecordReceiveOutcome(MessagingMetrics.ReceiveOutcomeSkipped);
-                MessagingMetrics.RecordEveryInstanceDelivery(consumerIdentity, "skipped");
+                _telemetry.Metrics.RecordReceiveOutcome(MessagingMetrics.ReceiveOutcomeSkipped);
+                _telemetry.Metrics.RecordEveryInstanceDelivery(consumerIdentity, "skipped");
                 traceHandle.Activity?.SetTag(
                     MessagingMetrics.TagReceiveOutcome,
                     MessagingMetrics.ReceiveOutcomeSkipped
@@ -320,7 +322,7 @@ internal sealed partial class ConsumerRegister
                 _TracingAfter(traceHandle, transportMessage, client.BrokerAddress);
                 return true;
             case ReceiveRingResult.Cancelled:
-                MessagingMetrics.RecordReceiveOutcome(MessagingMetrics.ReceiveOutcomeCancelled);
+                _telemetry.Metrics.RecordReceiveOutcome(MessagingMetrics.ReceiveOutcomeCancelled);
                 traceHandle.Activity?.SetTag(
                     MessagingMetrics.TagReceiveOutcome,
                     MessagingMetrics.ReceiveOutcomeCancelled
@@ -329,7 +331,7 @@ internal sealed partial class ConsumerRegister
             case ReceiveRingResult.Rejected:
             {
                 var reason = receiveOutcome.OutcomeReason ?? receiveOutcome.Exception!.ExpandMessage();
-                MessagingMetrics.RecordReceiveOutcome(MessagingMetrics.ReceiveOutcomeRejected);
+                _telemetry.Metrics.RecordReceiveOutcome(MessagingMetrics.ReceiveOutcomeRejected);
                 traceHandle.Activity?.SetTag(
                     MessagingMetrics.TagReceiveOutcome,
                     MessagingMetrics.ReceiveOutcomeRejected
@@ -340,7 +342,7 @@ internal sealed partial class ConsumerRegister
             }
         }
 
-        MessagingMetrics.RecordReceiveOutcome(MessagingMetrics.ReceiveOutcomeAccepted);
+        _telemetry.Metrics.RecordReceiveOutcome(MessagingMetrics.ReceiveOutcomeAccepted);
         traceHandle.Activity?.SetTag(MessagingMetrics.TagReceiveOutcome, MessagingMetrics.ReceiveOutcomeAccepted);
 
         var delivery = new MediumMessage
@@ -372,7 +374,7 @@ internal sealed partial class ConsumerRegister
                         );
                     }
 
-                    MessagingMetrics.RecordEveryInstanceDelivery(
+                    _telemetry.Metrics.RecordEveryInstanceDelivery(
                         consumerIdentity,
                         "dropped",
                         typeof(MessageDeliverByExceededException).FullName
@@ -402,13 +404,13 @@ internal sealed partial class ConsumerRegister
                 LogSanitizer.Sanitize(transportMessage.Id),
                 LogSanitizer.Sanitize(transportMessage.Name)
             );
-            MessagingMetrics.RecordEveryInstanceDelivery(consumerIdentity, "failed", failure.GetType().FullName);
+            _telemetry.Metrics.RecordEveryInstanceDelivery(consumerIdentity, "failed", failure.GetType().FullName);
             _TracingError(traceHandle, transportMessage, client.BrokerAddress, failure);
             return true;
         }
 #pragma warning restore ERP022
 
-        MessagingMetrics.RecordEveryInstanceDelivery(consumerIdentity, "succeeded");
+        _telemetry.Metrics.RecordEveryInstanceDelivery(consumerIdentity, "succeeded");
         _TracingAfter(traceHandle, transportMessage, client.BrokerAddress);
         return true;
     }
@@ -431,7 +433,7 @@ internal sealed partial class ConsumerRegister
             );
         }
 
-        MessagingMetrics.RecordEveryInstanceDelivery(consumerIdentity, "dropped", exception?.GetType().FullName);
+        _telemetry.Metrics.RecordEveryInstanceDelivery(consumerIdentity, "dropped", exception?.GetType().FullName);
     }
 
     /// <summary>The establishments of one every-instance subscription: their count and the tail of their hooks.</summary>

@@ -2,7 +2,9 @@
 
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.SqlServer;
+using Headless.Hosting.Schema;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
@@ -112,5 +114,116 @@ public sealed class SqlServerDistributedLockSetupTests : TestBase
 
         // then
         act.Should().Throw<OptionsValidationException>();
+    }
+
+    [Fact]
+    public async Task should_register_only_transaction_locks_when_called_standalone()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddHeadlessSqlServerTransactionLocks();
+
+        await using var provider = services.BuildServiceProvider();
+
+        // then — registers IUnitOfWorkTransactionLocks without making SQL Server the lease provider or adding schema work
+        provider
+            .GetRequiredService<IUnitOfWorkTransactionLocks>()
+            .Should()
+            .BeOfType<SqlServerUnitOfWorkTransactionLocks>();
+        provider.GetService<IDistributedLock>().Should().BeNull();
+        provider.GetService<IDistributedReadWriteLock>().Should().BeNull();
+        provider.GetService<IReleaseSignal>().Should().BeNull();
+        provider.GetServices<SchemaContribution>().Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_compose_standalone_transaction_locks_with_use_sql_server_in_either_order(
+        bool standaloneFirst
+    )
+    {
+        // given
+        using var configuration = new ConfigurationManager
+        {
+            [$"{SqlServerDistributedLockOptions.SectionPath}:KeyPrefix"] = "ignored:",
+            [$"{SqlServerDistributedLockOptions.SectionPath}:CommandTimeout"] = "invalid",
+        };
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(configuration);
+
+        if (standaloneFirst)
+        {
+            services.AddHeadlessSqlServerTransactionLocks();
+        }
+
+        services.AddHeadlessDistributedLocks(setup =>
+            setup.UseSqlServer(options =>
+            {
+                options.ConnectionString = "Server=localhost;Database=headless;User Id=sa;Password=Password1!";
+                options.KeyPrefix = "custom:";
+                options.EnableFencing = false;
+            })
+        );
+
+        if (!standaloneFirst)
+        {
+            services.AddHeadlessSqlServerTransactionLocks();
+        }
+
+        await using var provider = services.BuildServiceProvider();
+
+        // then — one feature registration, provider options preserved
+        services.Count(d => d.ServiceType == typeof(IUnitOfWorkTransactionLocks)).Should().Be(1);
+        provider
+            .GetRequiredService<IUnitOfWorkTransactionLocks>()
+            .Should()
+            .BeOfType<SqlServerUnitOfWorkTransactionLocks>();
+        provider.GetRequiredService<IDistributedLock>().Should().BeOfType<ConnectionScopedDistributedLock>();
+        provider.GetRequiredService<IOptions<SqlServerDistributedLockOptions>>().Value.KeyPrefix.Should().Be("custom:");
+    }
+
+    [Theory]
+    [InlineData("", 30)] // empty prefix
+    [InlineData("   ", 30)] // whitespace prefix
+    [InlineData("prefix:", 0)] // zero command timeout
+    [InlineData("prefix:", -5)] // negative command timeout
+    [InlineData("prefix:", 601)] // command timeout above ten minutes
+    public void should_fail_validation_when_standalone_transaction_locks_options_are_invalid(
+        string keyPrefix,
+        int commandTimeoutSeconds
+    )
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddHeadlessSqlServerTransactionLocks();
+        services.Configure<SqlServerDistributedLockOptions>(options =>
+        {
+            options.KeyPrefix = keyPrefix;
+            options.CommandTimeout = TimeSpan.FromSeconds(commandTimeoutSeconds);
+        });
+
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => provider.GetRequiredService<IOptions<SqlServerDistributedLockOptions>>().Value;
+
+        // then
+        act.Should().Throw<OptionsValidationException>();
+    }
+
+    [Fact]
+    public void should_throw_when_another_transaction_locks_provider_is_already_registered()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddSingleton(Substitute.For<IUnitOfWorkTransactionLocks>());
+
+        // when
+        var act = () => services.AddHeadlessSqlServerTransactionLocks();
+
+        // then
+        act.Should().Throw<InvalidOperationException>().WithMessage("*already registered*");
     }
 }

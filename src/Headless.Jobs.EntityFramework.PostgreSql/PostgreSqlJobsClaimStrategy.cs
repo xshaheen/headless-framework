@@ -24,12 +24,15 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
     SchedulerOptionsBuilder optionsBuilder,
     ILogger<PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>> logger,
     JobsRunFilter? runFilter = null,
-    JobsClusterConcurrency? clusterConcurrency = null
+    JobsClusterConcurrency? clusterConcurrency = null,
+    JobsMetrics? metrics = null
 ) : IJobsClaimStrategy<TTimeJob, TCronJob>
     where TDbContext : DbContext
     where TTimeJob : TimeJobEntity<TTimeJob>, new()
     where TCronJob : CronJobEntity, new()
 {
+    private readonly JobsMetrics _metrics = metrics ?? JobsMetrics.Default;
+
     private static readonly string _DueSlackSeconds = JobsDueSlack.Seconds.ToString(CultureInfo.InvariantCulture);
 
     private static readonly SqlColumnType[] _DirectCandidateTypes = [SqlColumnType.Guid, SqlColumnType.Timestamp];
@@ -74,11 +77,13 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                     );
                     var dbContext = claimTransaction.DbContext;
                     var mapping = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
+                    var wfMapping = WorkflowInstanceRelationalMapping.TryCreate(dbContext);
                     var attemptClaim = await _ClaimTreesAsync(
                             dbContext,
                             claimTransaction.Transaction,
                             mapping,
-                            _DirectCandidateFilter(mapping) + _RunnableClause(_runFilter, mapping.Function),
+                            _DirectCandidateFilter(mapping, wfMapping)
+                                + _TimeJobRunnableClause(_runFilter, mapping.Function),
                             // Unscheduled roots first, as the CAS path visits them; PostgreSQL sorts NULL last by
                             // default.
                             [$"{mapping.ExecutionTime} NULLS FIRST", mapping.Id],
@@ -98,9 +103,9 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
 
         // Counted once the claim committed, so a transient retry of the claim is not a conflict. Only the candidate page
         // the claim was asked for counts; candidates past it were never attempted.
-        if (JobsMetrics.ClaimConflictsEnabled)
+        if (_metrics.ClaimConflictsEnabled)
         {
-            JobsMetrics.ClaimConflicts(
+            _metrics.ClaimConflicts(
                 JobsMetrics.ClaimStrategyPostgreSql,
                 JobsClaimConflicts.CountLost(
                     timeJobs.Take(JobsClaimStrategyDefaults.MaxCandidatePageSize),
@@ -150,6 +155,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                     );
                     var dbContext = claimTransaction.DbContext;
                     var mapping = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
+                    var wfMapping = WorkflowInstanceRelationalMapping.TryCreate(dbContext);
                     // The fallback selects timed rows directly, so the parent gate is mirrored in its WHERE
                     // clause — a timed descendant is a candidate only once its parent reached its matching terminal
                     // state.
@@ -157,8 +163,17 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                         {mapping.ExecutionTime} IS NOT NULL
                           AND {mapping.ExecutionTime} <= {SqlDialectTokens.Now} - INTERVAL '1 second'
                           AND {AcquirePredicateSql.Fallback(mapping.Status, mapping.Lease, reclaimOwn: true)}
-                          {TimedChildGateSql.Build(mapping)}
-                          {_RunnableClause(_runFilter, mapping.Function)}
+                          AND {AcquirePredicateSql.NotIncompatibleBackedOff(mapping.IncompatibleBackoffUntil)}
+                          AND {AcquirePredicateSql.NotWorkflowCancelRequested(
+                            mapping.WorkflowId,
+                            mapping.CancelRequested,
+                            JobsSqlDialects.PostgreSql
+                        )}
+                          {WorkflowDeadlineGateSql.Build(mapping, wfMapping, JobsSqlDialects.PostgreSql)}
+                          {TimedChildGateSql.Build(mapping, "")}
+                          {JoinGroupGateSql.Build(mapping, "")}
+                          {WorkflowCompletionGateSql.Build(mapping, "")}
+                          {_TimeJobRunnableClause(_runFilter, mapping.Function)}
                         """;
                     var attemptClaim = await _ClaimTreesAsync(
                             dbContext,
@@ -192,28 +207,40 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
         else
         {
             var rootIds = claim.Roots.Keys.ToArray();
-            await using var dbContext = await dbContextFactory
-                .CreateDbContextAsync(cancellationToken)
-                .ConfigureAwait(false);
+            // The claim is durable from here on, so a reload that fails strands its rows under this node's lease until
+            // the lease lapses. The reload only reads, so a transient fault runs it again.
+            var roots = await _ExecuteWithRetryAsync(
+                    JobsClaimRetry.ClaimTimedOutTimeJobs,
+                    async (_, ct) =>
+                    {
+                        await using var dbContext = await dbContextFactory
+                            .CreateDbContextAsync(ct)
+                            .ConfigureAwait(false);
 
-            // Reload the claimed roots flat and rebuild their non-timed subtree to MaxChainDepth in memory (a
-            // recursive .Select is not EF-translatable), then prune to the claim's leased set so deep leased nodes are
-            // returned and non-idle tails are dropped. Runs AFTER the claim transaction commits (E2) so this
-            // multi-round-trip hydration no longer holds the claim's exclusive row locks; a fresh dbContext reads the
-            // now-committed rows, mirroring the SqlServer sibling.
-            var roots = await dbContext
-                .Set<TTimeJob>()
-                .AsNoTracking()
-                .Where(x => rootIds.Contains(x.Id) && x.Lease.Holder == owner)
-                .Select(MappingExtensions.ForFlatTimeJob<TTimeJob>())
-                .ToArrayAsync(cancellationToken)
-                .ConfigureAwait(false);
+                        // Reload the claimed roots flat and rebuild their non-timed subtree to MaxChainDepth in memory
+                        // (a recursive .Select is not EF-translatable), then prune to the claim's leased set so deep
+                        // leased nodes are returned and non-idle tails are dropped. Runs AFTER the claim transaction
+                        // commits, so this multi-round-trip hydration does not hold the claim's exclusive row locks; a
+                        // fresh dbContext reads the committed rows, mirroring the SqlServer sibling.
+                        var loaded = await dbContext
+                            .Set<TTimeJob>()
+                            .AsNoTracking()
+                            .Where(x => rootIds.Contains(x.Id) && x.Lease.Holder == owner)
+                            .Select(MappingExtensions.ForFlatTimeJob<TTimeJob>())
+                            .ToArrayAsync(ct)
+                            .ConfigureAwait(false);
 
-            await MappingExtensions
-                .AttachNonTimedDescendantsAsync(
-                    dbContext.Set<TTimeJob>().AsNoTracking(),
-                    roots,
-                    _maxChainDepth,
+                        await MappingExtensions
+                            .AttachNonTimedDescendantsAsync(
+                                dbContext.Set<TTimeJob>().AsNoTracking(),
+                                loaded,
+                                _maxChainDepth,
+                                ct
+                            )
+                            .ConfigureAwait(false);
+
+                        return loaded;
+                    },
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -381,7 +408,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
             )
             .ConfigureAwait(false);
 
-        JobsMetrics.ClaimConflicts(JobsMetrics.ClaimStrategyPostgreSql, lostCount);
+        _metrics.ClaimConflicts(JobsMetrics.ClaimStrategyPostgreSql, lostCount);
 
         foreach (var occurrence in claimed)
         {
@@ -569,12 +596,12 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                     ({mapping.Id}, {mapping.Status}, {mapping.ExecutionTime}, {mapping.CronJobId},
                      {mapping.OnNodeDeath}, {mapping.ElapsedTime}, {mapping.RetryCount},
                      {mapping.CreatedAt}, {mapping.UpdatedAt}, {mapping.Disposition},
-                     {mapping.Function}, {mapping.ContractVersion}, {mapping.Request}, {mapping.CorrelationId}, {mapping.CausationId})
+                     {mapping.Function}, {mapping.ContractVersion}, {mapping.Request}, {mapping.CorrelationId}, {mapping.CausationId}, {mapping.Culture}, {mapping.UICulture})
                 SELECT
                     @id, @status, @executionTime, @cronJobId,
                     @onNodeDeath,
                     @elapsedTime, @retryCount, {SqlDialectTokens.Now}, {SqlDialectTokens.Now}, @disposition,
-                    @function, @contractVersion, @request, @correlationId, @causationId
+                    @function, @contractVersion, @request, @correlationId, @causationId, @culture, @uiCulture
                 WHERE NOT EXISTS (
                     SELECT 1
                     FROM {mapping.Table}
@@ -613,6 +640,12 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
             {
                 Value = (object?)snapshot.CausationId ?? DBNull.Value,
             }
+        );
+        command.Parameters.Add(
+            new NpgsqlParameter("culture", NpgsqlDbType.Text) { Value = (object?)snapshot.Culture ?? DBNull.Value }
+        );
+        command.Parameters.Add(
+            new NpgsqlParameter("uiCulture", NpgsqlDbType.Text) { Value = (object?)snapshot.UICulture ?? DBNull.Value }
         );
         command.Parameters.Add(
             new NpgsqlParameter("status", lease ? nameof(JobStatus.Queued) : nameof(JobStatus.Idle))
@@ -752,12 +785,31 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
     // The CAS pairs each id with its own expected UpdatedAt, so the pairs are matched as whole rows: two separate
     // lists would also match an id against another job's stamp. One list parameter carries every pair, so the
     // candidate page size no longer approaches the engine's parameter limit.
-    private static string _DirectCandidateFilter(TimeJobRelationalMapping mapping)
+    private static string _DirectCandidateFilter(
+        TimeJobRelationalMapping mapping,
+        WorkflowInstanceRelationalMapping? wfMapping
+    )
     {
         return PostgreSqlDialect.Instance.InTuples([mapping.Id, mapping.UpdatedAt], "requested", _DirectCandidateTypes)
             + " AND "
             + AcquirePredicateSql.Build(mapping.Status, mapping.Lease)
-            + $" AND ({mapping.ExecutionTime} IS NULL OR {mapping.ExecutionTime} <= {SqlDialectTokens.Now} + INTERVAL '{_DueSlackSeconds} second')";
+            + " AND "
+            + AcquirePredicateSql.NotIncompatibleBackedOff(mapping.IncompatibleBackoffUntil)
+            + " AND "
+            + AcquirePredicateSql.NotWorkflowCancelRequested(
+                mapping.WorkflowId,
+                mapping.CancelRequested,
+                JobsSqlDialects.PostgreSql
+            )
+            + $" AND (({mapping.Function} = '{JobContract.WorkflowWaitFunction}' AND {mapping.ExecutionTime} IS NOT NULL AND {mapping.ExecutionTime} <= {SqlDialectTokens.Now}) OR ({mapping.Function} <> '{JobContract.WorkflowWaitFunction}' AND ({mapping.ExecutionTime} IS NULL OR {mapping.ExecutionTime} <= {SqlDialectTokens.Now} + INTERVAL '{_DueSlackSeconds} second')))"
+            + " "
+            + WorkflowDeadlineGateSql.Build(mapping, wfMapping, JobsSqlDialects.PostgreSql)
+            + " "
+            + TimedChildGateSql.Build(mapping, "")
+            + " "
+            + JoinGroupGateSql.Build(mapping, "")
+            + " "
+            + WorkflowCompletionGateSql.Build(mapping, "");
     }
 
     // The acquire predicate's @owner is bound by _ClaimRootsAsync, which every root claim runs through.
@@ -858,6 +910,13 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
     {
         var dialect = PostgreSqlDialect.Instance;
         var scope = JobsLeaseGrant.Scope(JobsLeaseRows.TimeJobs<TTimeJob>(dbContext));
+        var baseDeadline = dialect.ShiftByDuration(SqlDialectTokens.Now, $"{scope.Prefix}Duration");
+        var clampedDeadline = AcquirePredicateSql.ClampedUndoDeadline(
+            mapping.CompensationForStepId,
+            mapping.CompensationAttemptTimeoutTicks,
+            baseDeadline,
+            JobsSqlDialects.PostgreSql
+        );
         await using var command = _CreateCommand(dbContext, transaction);
         // SQL structure contains only provider-delimited EF metadata identifiers and fixed clauses;
         // every runtime value remains a command parameter. Each root takes its own generation and a deadline from the
@@ -870,7 +929,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                 filter,
                 orderBy,
                 $"""
-                {scope.Assignments()},
+                {scope.Assignments(clampedDeadline)},
                     {mapping.UpdatedAt} = {SqlDialectTokens.Now},
                     {mapping.ChangedAt} = {_NextChangedAt(mapping.ChangedAt)},
                     {mapping.Status} = @queuedStatus
@@ -922,6 +981,14 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
 
         var dialect = PostgreSqlDialect.Instance;
         var scope = JobsLeaseGrant.Scope(JobsLeaseRows.TimeJobs<TTimeJob>(dbContext));
+        var wfMapping = WorkflowInstanceRelationalMapping.TryCreate(dbContext);
+        var deadlineClause = WorkflowDeadlineGateSql.Build(
+            mapping,
+            wfMapping,
+            JobsSqlDialects.PostgreSql,
+            rowAlias: "job",
+            nowExpression: "clock_timestamp()"
+        );
         await using var command = _CreateCommand(dbContext, transaction);
         // Bounded WITH RECURSIVE walk that leases the non-timed idle subtree down to maxChainDepth (root =
         // depth 1, so direct children are depth 2). Mirrors the generic-EF frontier claim: descend only THROUGH idle
@@ -939,9 +1006,12 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
             WITH RECURSIVE descendants (node_id, depth, root_id) AS (
                 SELECT child.{mapping.Id}, 2, child.{mapping.ParentId}
                 FROM {mapping.Table} AS child
+                INNER JOIN {mapping.Table} AS parent ON parent.{mapping.Id} = child.{mapping.ParentId}
                 WHERE {dialect.InList($"child.{mapping.ParentId}", "rootIds", SqlColumnType.Guid)}
+                  AND parent.{mapping.Function} <> '{JobContract.WorkflowWaitFunction}'
                   AND child.{mapping.Status} = @idle
                   AND child.{mapping.ExecutionTime} IS NULL
+                  AND child.{mapping.Function} <> '{JobContract.WorkflowWaitFunction}'
                   AND @maxDepth >= 2
                 UNION ALL
                 SELECT child.{mapping.Id}, descendants.depth + 1, descendants.root_id
@@ -950,6 +1020,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                 WHERE descendants.depth < @maxDepth
                   AND child.{mapping.Status} = @idle
                   AND child.{mapping.ExecutionTime} IS NULL
+                  AND child.{mapping.Function} <> '{JobContract.WorkflowWaitFunction}'
             )
             UPDATE {mapping.Table} AS job
             SET {scope.Assignments(rootDeadline)},
@@ -957,6 +1028,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                 {mapping.ChangedAt} = {_NextChangedAt("job." + mapping.ChangedAt, "clock_timestamp()")}
             FROM descendants
             WHERE job.{mapping.Id} = descendants.node_id AND job.{mapping.Status} = @idle
+              {deadlineClause}
             RETURNING job.{mapping.Id}, job.{mapping.Lease.Generation};
             """;
 #pragma warning restore CA2100
@@ -1009,6 +1081,12 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
     private static string _RunnableClause(JobsRunFilter runFilter, string functionColumn) =>
         runFilter.IsFiltered
             ? " AND " + PostgreSqlDialect.Instance.InList(functionColumn, "runnableFunctions", _FunctionType)
+            : string.Empty;
+
+    // Workflow completion and wait rows run on every host, even when a RunOnly filter restricts user functions.
+    private static string _TimeJobRunnableClause(JobsRunFilter runFilter, string functionColumn) =>
+        runFilter.IsFiltered
+            ? $" AND ({functionColumn} IN ('{JobContract.WorkflowCompletionFunction}', '{JobContract.WorkflowWaitFunction}') OR {PostgreSqlDialect.Instance.InList(functionColumn, "runnableFunctions", _FunctionType)})"
             : string.Empty;
 
     private static DbParameter[] _RunnableParameters(JobsRunFilter runFilter) =>

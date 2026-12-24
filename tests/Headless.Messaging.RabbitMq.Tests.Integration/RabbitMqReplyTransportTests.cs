@@ -4,6 +4,7 @@ using System.Threading.Channels;
 using Headless.Messaging;
 using Headless.Messaging.RabbitMq;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -18,7 +19,7 @@ namespace Tests;
 /// lifetime of the reply queue, sends to a queue that is gone, refusal of non-reply queues, and re-declaration after
 /// the queue is lost.
 /// </summary>
-[Collection<RabbitMqFixture>]
+[Collection<RabbitMqTopologyCollection>]
 public sealed class RabbitMqReplyTransportTests(RabbitMqFixture fixture) : TestBase
 {
     // Generous enough for a broker under test load; each condition is normally met in well under a second.
@@ -127,10 +128,7 @@ public sealed class RabbitMqReplyTransportTests(RabbitMqFixture fixture) : TestB
                 var act = () => transport.SendAsync(address, _Reply("forged"), AbortToken).AsTask();
 
                 // then
-                ((IReplyTransport)transport)
-                    .IsReplyAddress(address)
-                    .Should()
-                    .BeFalse();
+                ((IReplyTransport)transport).IsReplyAddress(address).Should().BeFalse();
                 await act.Should().ThrowAsync<ArgumentException>().WithParameterName(nameof(address));
                 (await channel.QueueDeclarePassiveAsync(address, AbortToken))
                     .MessageCount.Should()
@@ -257,21 +255,6 @@ public sealed class RabbitMqReplyTransportTests(RabbitMqFixture fixture) : TestB
         );
     }
 
-    private static async Task _WaitUntilAsync(Func<Task<bool>> condition, string what)
-    {
-        using var bound = new CancellationTokenSource(_Bound);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(bound.Token, AbortToken);
-
-        try
-        {
-            while (!await condition())
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(50), linked.Token);
-            }
-        }
-        catch (OperationCanceledException e) when (bound.IsCancellationRequested && !AbortToken.IsCancellationRequested)
-        {
-            throw new XunitException($"Gave up after {_Bound} waiting until {what}.", e);
-        }
-    }
+    private static Task _WaitUntilAsync(Func<Task<bool>> condition, string what) =>
+        Eventually.UntilAsync(_ => condition(), _Bound, TimeSpan.FromMilliseconds(50), conditionExpression: what);
 }

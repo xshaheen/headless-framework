@@ -30,7 +30,7 @@ public sealed class PaymentsSync : IJob
 options.Tune("payments.sync", job => job.ClusterConcurrency(3)); // or Headless:Jobs:Jobs:payments.sync:ClusterConcurrency
 ```
 
-- **What counts.** Every live leased run of the job on any node: a time job or cron occurrence in `Queued` or `InProgress` with an unexpired lease. A run takes its slot when a node claims it and keeps it until it finishes or its lease lapses. That includes time spent waiting for the node's per-job limit or for a worker, and an in-process retry backing off. A standalone time job's retry delay of more than one second waits in the store and gives its slot back until the retry is due.
+- **What counts.** Every live leased run of the job on any node: a time job or cron occurrence in `Queued` or `InProgress` with an unexpired lease. A run takes its slot when a node claims it and keeps it until it finishes or its lease lapses. That includes time spent waiting for the node's per-job limit or for a worker, and an in-process retry backing off. A standalone time job's retry delay of more than one second—or any retry after an abandoned execution timeout—waits in the store and gives its slot back until the retry is due.
 - **Recovery.** A crashed node's runs stop counting once their leases lapse (`LeaseDuration`, default 5 minutes). A time job scheduled for later holds no slot until it is due.
 - **Claims** lock each limited job, count its live leased rows, and lease no more than the free slots. On PostgreSQL and SQL Server the lock is a transaction-scoped advisory lock (`pg_try_advisory_xact_lock`, `sp_getapplock`), so claims on different nodes never overshoot. Jobs without a limit take no lock.
 - **Cron.** A due occurrence with no free slot is still created, `Idle`, and runs when a slot frees. The overlap policy counts it as unfinished.
@@ -78,17 +78,66 @@ public sealed class ImportCustomers : IJob
 
 Every claimed time job and cron occurrence holds a lease: a holder, an expiry, and a generation that increases with each claim. Every later write by that attempt (start, renewal, progress, retry, completion, release) lands only while the row still holds that generation with a live lease. A write from an attempt that lost the row is refused, even when the same node has claimed the row again since.
 
-- **Sliding renewal.** A running job renews its lease every `LeaseRenewalInterval` (default `LeaseDuration / 3`; an explicit value must be positive and less than `LeaseDuration`). `LeaseDuration` (default 5 minutes) does not need to exceed the longest job runtime.
+- **Sliding renewal.** A running job renews its lease every `LeaseRenewalInterval` (default `LeaseDuration / 3`; an explicit value must be positive and less than `LeaseDuration`). `LeaseDuration` (default 5 minutes) does not need to exceed the longest job runtime. `IJobPersistenceProvider.RenewTimeJobLeaseAsync` (and `RenewCronJobOccurrenceLeaseAsync`) returns `JobLeaseRenewalResult` (`Renewed`, `CancellationRequested`), reading durable cancellation from the renewal statement's `RETURNING`/`OUTPUT` clause in the same round trip and skipping the descendant lease slide for leaf time jobs (`slideDescendants: false`). The executor runs a separate cancellation observation loop only when `CancellationObservationInterval` is configured strictly shorter than `LeaseRenewalInterval`.
 - **Cancel on loss.** A renewal that matches no row (the row was reclaimed or the node has no live identity), or that does not complete within the renewal interval (a hung store), cancels the job's `CancellationToken`. The executor leaves the row without a terminal outcome for reclaim. The cadence follows the registered `TimeProvider` and the deadline uses the system clock. When the deadline expires, the executor stops waiting, requests cancellation from the store, and treats the lease as lost even if the store's renewal task later returns success. A handler that ignores cancellation can keep running, but the executor discards its outcome.
 - **Chain continuations.** Once a parent settles, its non-timed children with terminal run conditions are started or skipped against that result while any alongside branches continue. A waiting child's lease can expire after its parent stops renewing it, so continuation processing begins without waiting for an alongside branch to finish.
 - **Membership loss cancels at once.** When the node loses coordination membership outside a host stop, every job running on it has its token cancelled immediately, without waiting for the next renewal.
 - **Start check.** Before user code starts, the job checks that the node's live identity is the one that claimed the row. With no live identity the node starts nothing and hands the row back to `Idle` with `RetryCount` unchanged.
-- **Stalled runs.** A job stuck `InProgress` whose lease lapses is reclaimed by its `OnNodeDeath` policy within about one `LeaseDuration`, whether or not its node died.
+- **Stalled runs.** A job stuck `InProgress` whose lease lapses is reclaimed by its `OnNodeDeath` policy within about one `LeaseDuration`, whether or not its node died. On the durable store, add the takeover bound of the [maintenance sweeps](#maintenance-sweeps) when the host that holds the stall sweep hangs.
 - **Claimed but waiting.** A claimed row waits `Queued` for a worker. Keep `LeaseDuration` at least `FallbackIntervalChecker` to give a waiting worker time to admit it. A claim with an expired lease cannot start. When this node reclaims a row already parked behind an ordinary function gate, the fresh claim takes the row's place in that queue.
 - **Database clock.** On the EF store, leases are judged and stamped with the database clock, so cross-node clock skew cannot reclaim a healthy job. The in-memory store uses the registered `TimeProvider`, so in EF tests a fake application clock does not control lease deadlines.
 - **Lease writes bypass EF interceptors.** Claims, renewals, settles, and progress run as raw SQL on the context's connection, so application EF interceptors do not see them.
 
 **Verify:** `headless.jobs.execution.outcomes` with `headless.jobs.outcome` = `lease_lost` counts runs that lost their row ([operations.md](operations.md#reading-lease-loss)).
+
+## Execution timeouts
+
+Lease renewal proves the worker process is alive, not that a handler is making progress. Set a per-job execution timeout to end a hung attempt even while the host keeps renewing leases. Execution timeouts are off by default, so jobs without one run with no attempt limit and incur no extra store round trip.
+
+```csharp
+using Headless.Jobs;
+using Headless.Reliability;
+
+public sealed class TimeoutFailFastPolicy : FailurePolicy
+{
+    protected override void Configure(FailurePolicyBuilder policy) =>
+        policy.Delayed(3, TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(2)).FailOn<JobTimeoutException>();
+}
+
+[Job("reports.export", TimeoutSeconds = 60, FailurePolicy = typeof(TimeoutFailFastPolicy))]
+public sealed class ExportReportJob : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+
+// Opt one job out of a host default on its attribute with TimeoutSeconds = 0.
+[Job("reports.annual-backfill", TimeoutSeconds = 0)]
+public sealed class AnnualBackfillJob : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+
+// Host default, per-job tuning, and explicit opt-out:
+builder.Services.AddHeadlessJobs(options =>
+{
+    options.DefaultTimeout(TimeSpan.FromMinutes(5));
+    options.Tune("reports.export", job => job.Timeout(TimeSpan.FromSeconds(90)));
+    options.Tune("reports.annual-backfill", job => job.NoTimeout());
+});
+```
+
+Configuration overrides tuning without a redeploy under `Headless:Jobs:Jobs:{identity}:Timeout` (a positive invariant `TimeSpan` containing `:` up to 30 days, such as `"00:02:00"` or `"1.00:00:00"` for one day, or `"None"` to disable; bare numbers without `:` are rejected, and `"24:00:00"` parses as 24 days in .NET `TimeSpan`).
+
+- **Resolution order.** `Headless:Jobs:Jobs:{identity}:Timeout` wins over `Tune(...).Timeout(...)` / `NoTimeout()`, which wins over `[Job(TimeoutSeconds = ...)]`, which wins over `options.DefaultTimeout(...)`. Leaving all four unset runs with no timeout. An invalid value (`< 0` or `> 2_592_000` seconds on `[Job]`, non-positive or `> 30` days in code or configuration, or a bare number without `:` in configuration) fails build or startup.
+- **Per-attempt scope.** The timer starts on the executing host's monotonic clock once the attempt opens and stops when the attempt settles. Queue wait, retry delays, and earlier attempts do not count. Each retry starts with a full new timeout. Applies to time jobs, cron occurrences, and workflow steps that run a handler.
+- **When the timeout passes.** The executor cancels the handler's `CancellationToken`, invalidates its `JobContext`, stops waiting without blocking on an uncooperative handler, stops renewing the attempt's lease on settlement, and records a failure carrying `JobTimeoutException` with fingerprint `JobFailureFingerprints.ExecutionTimedOut` (`v1:execution-timed-out`). The job's failure policy then decides between retrying and ending `Failed`; declare `FailOn<JobTimeoutException>()` to fail immediately without retries.
+- **Cooperative handlers and races.** A cooperative handler that throws `OperationCanceledException` after the execution timeout cancelled its token counts as `JobTimeoutException` (preserving the cancellation as `InnerException`), not cancellation. Host shutdown, durable cancellation, lease loss, membership loss, and workflow deadlines settle under their own cause when they arrive first; if a step's execution timeout and its workflow deadline pass together, the store clock decides and the workflow deadline wins if it passed first. When a run-level cancel (host stop, durable cancel, lease loss, membership loss, or workflow deadline) already fired before the timeout instant, passing the timeout instant does not cut off cleanup or final `SaveCheckpointAsync(..., CancellationToken.None)` writes; the executor grants a bounded cleanup grace equal to `ShutdownTimeout` (clamped to 30 days) before abandoning an uncooperative handler and releasing its slots.
+- **Compensation undo jobs.** Store-clock `JobCompensationOptions.AttemptTimeout` stays the authoritative ceiling for undo jobs. A job execution timeout strictly shorter than `AttemptTimeout` tightens the undo locally; an equal or longer one has no effect and never lengthens `AttemptTimeout`.
+- **Late writes from an abandoned handler.** Once an attempt times out, any late return, exception, `SetResult`, `Decide`, `Fail`, `ReportProgress`, `SaveCheckpointAsync`, or `RegisterCompensationAsync` from the abandoned handler is refused and changes nothing. Standalone time job retries after abandonment defer through the store so the next attempt runs under a new `ClaimGeneration`. Cron occurrences, chain members, and workflow steps retry in-process under the same claim; the executor waits briefly (~50 ms) for cooperative unwind before classifying the attempt as abandoned, so any handler still running after that window can overlap externally with a short in-process retry even though framework-managed writes remain fenced—keep external side effects idempotent or set retry delays longer than cleanup. Late faults are observed and logged so they never raise unobserved task exceptions.
+- **What the timeout does not do.** .NET cannot safely kill a running thread. A handler that ignores its `CancellationToken` keeps running on the thread pool (or its thread if synchronous/blocking) and keeps its DI scope and scoped services (such as a `DbContext` or unit of work) alive until the handler finishes or the process exits; the executor never disposes a scope the handler may still use. Any call the handler already made to an external service or database may still take effect.
+- **Concurrency slots and overlap.** `MaxConcurrency`, `ClusterMaxConcurrency`, and the scheduler worker are released once the attempt settles, and `OnOverlap = Skip` stops skipping once the timed-out occurrence finishes, so one wedged handler cannot permanently starve retries or later runs. While abandoned handlers remain alive in process, actual in-process work can temporarily exceed those limits.
+
+**Verify:** the `jobs` section of `describe` lists `timeoutSeconds` for jobs with a timeout. When a run times out, the Jobs dashboard shows `JobTimeoutException` and `v1:execution-timed-out` on the run and its attempt history, and `headless.jobs.execution.outcomes` records `headless.jobs.outcome = failed` with `error.type = Headless.Jobs.JobTimeoutException`.
 
 ## Shutdown and drain
 
@@ -112,11 +161,34 @@ The durable (EF) store uses `Headless.Coordination` for node identity and dead-n
 - **Dead-node recovery** runs on coordination `NodeLeft` events and on a periodic reconcile every `DeadNodeReconcileInterval`. The default, `null`, is half the coordination `DeadRetentionWindow` (15 seconds with default coordination options). A larger value is clamped to that ceiling with a warning. If the reconcile's scan cost shows on a very large jobs table, raise `DeadRetentionWindow` instead, which lifts the ceiling. Reclaim matches the dead incarnation exactly, so it never touches rows of a restarted node's new incarnation.
 - **Orphaned owners.** On the same cadence, rows stamped by an owner that is neither `Alive` nor `Suspected`, such as a dead identity, a superseded incarnation, or a pruned one, are reclaimed. `Suspected` owners are never swept. Each app sees only nodes of its own `ClusterName`, so apps that share a Jobs store under different cluster names never reclaim each other's rows.
 - **Fail-stop on membership loss.** A node that loses coordination membership stops processing instead of stamping a stale owner. Once the node passes the coordination self-fence deadline without an accepted heartbeat, no new row is stamped with its owner ([coordination.md](../coordination.md)).
+- **Resume after a store outage.** By default a lost membership stops the host. Set `CoordinationOptions.MembershipLostBehavior` to `Rejoin` to keep the host running: the node registers a new incarnation once the store answers, and the scheduler and the fallback sweep start again on their own. Jobs that came due during the outage then run, and the runs the outage interrupted move by their `OnNodeDeath` policy. Under `StopMembershipOnly` the host runs no more jobs until it restarts. Set it in the `configureCoordination` callback of `UsePostgreSql<TContext>` / `UseSqlServer<TContext>`, or where you register coordination. See [Survive a store outage](../coordination.md#survive-a-store-outage).
 - **Settling after loss.** A run that finishes after its node left membership still writes its outcome while its lease is live. It matches no row once the lease expired or another claim took the row.
 - **Registration.** The node registers when the host starts, and the coordination heartbeat beats from then on, so a slow start in another hosted service does not expire it.
 - **Without coordination,** the durable store throws `InvalidOperationException` at startup naming `AddHeadlessCoordination`.
 
 **Verify:** kill a node mid-run. Within about `DeadRetentionWindow` plus one reconcile interval, its runs move by their `OnNodeDeath` policy. An `InProgress` run whose execution lease is still live waits until that lease lapses, so allow up to `LeaseDuration` more. `headless.jobs.reclaims` records each reclaimed run with `headless.jobs.reclaim.reason` = `dead_node` or `orphaned_owner`.
+
+## Maintenance sweeps
+
+On the durable store, five sweeps of the fallback loop run on one host of the coordination cluster per interval, elected through [cluster duties](../coordination.md#cluster-duties) (`jobs.retention` is declared only on hosts that configure `ConfigureRetention`):
+
+| Duty | Sweep | Interval |
+| --- | --- | --- |
+| `jobs.stall-reclaim` | Reclaims runs whose lease lapsed, and settles the children of parents that already finished. | `FallbackIntervalChecker` |
+| `jobs.orphan-reclaim` | Reclaims rows stamped by an owner that is neither `Alive` nor `Suspected`. | The resolved `DeadNodeReconcileInterval` |
+| `jobs.reservations` | Deletes expired idempotency reservations and expired workflow signal keys and tombstones. | `FallbackIntervalChecker` |
+| `jobs.retention` | Deletes finished standalone time jobs, plain chains, and cron occurrences past their configured `ConfigureRetention` window (declared only when `ConfigureRetention` sets a window). | `FallbackIntervalChecker` |
+| `jobs.workflow-retention` | Deletes expired finished workflows past their stored `PurgeAfter` instant, in bounded batches. | `FallbackIntervalChecker` |
+
+- Every host keeps its own timer for each sweep and asks the duty when the timer fires. Re-dispatching timed-out work is not a duty: every host still does it.
+- A host whose sweep hangs or keeps throwing while it still heartbeats is replaced within `2 × interval + DeadThreshold + HeartbeatInterval + interval`: 125 seconds for the stall sweep at the defaults. A host that stops heartbeating is replaced within `SuspicionThreshold + HeartbeatInterval + interval`: 50 seconds.
+- While a hung host keeps heartbeating, the replacement keeps running the sweep at its normal interval until a higher-ranked host makes progress again.
+- A host whose scheduler is stopped through `IJobsHostScheduler` withdraws its duties, so another host takes the sweeps at the normal interval. It declares them again when the scheduler resumes.
+- The orphan sweep decides whether to run from the cached liveness snapshot, then still reads a fresh snapshot after it scans the stamped owners, so a node that registers in between is never reclaimed.
+- The in-memory store keeps its rows in the process, so every host runs every sweep. So does a host with no coordination heartbeat, or whose latest liveness read is older than `DeadThreshold`.
+- Hosts that share a coordination `ClusterName` must share the Jobs store. Give each Jobs store its own cluster name.
+
+**Verify:** with three hosts on one store, `INodeMembership.GetLivenessSnapshotAsync()` lists `jobs.stall-reclaim`, `jobs.orphan-reclaim`, `jobs.reservations`, and `jobs.workflow-retention` (plus `jobs.retention` when `ConfigureRetention` is set) in every running host's `DutyAges`. For each duty, the age stays below twice its interval on exactly one host.
 
 ## Stop and start the scheduler
 

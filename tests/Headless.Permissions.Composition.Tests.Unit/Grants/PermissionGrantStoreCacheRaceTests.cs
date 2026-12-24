@@ -126,6 +126,62 @@ public sealed class PermissionGrantStoreCacheRaceTests : TestBase
     }
 
     [Fact]
+    public async Task should_coalesce_concurrent_batched_misses_into_one_repository_load()
+    {
+        // given two concurrent batched checks missing the same provider target
+        _repository.Rows.Add(_Grant(_Permission, isGranted: true));
+        var loadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseLoad = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _repository.DuringNextLoad = async () =>
+        {
+            loadStarted.SetResult();
+            await releaseLoad.Task;
+        };
+
+        var first = _sut.IsGrantedAsync([_Permission, _OtherPermission], _ProviderName, _ProviderKey, AbortToken);
+        await loadStarted.Task.WaitAsync(AbortToken);
+        var second = _sut.IsGrantedAsync([_Permission, _OtherPermission], _ProviderName, _ProviderKey, AbortToken);
+
+        // when the first load completes and fills the cache
+        releaseLoad.SetResult();
+        var results = await Task.WhenAll(first, second);
+
+        // then the second caller observes the filled cache without hitting the repository again
+        _repository.LoadCount.Should().Be(1);
+        results[0][_Permission].Should().Be(PermissionGrantStatus.Granted);
+        results[1][_Permission].Should().Be(PermissionGrantStatus.Granted);
+    }
+
+    [Fact]
+    public async Task should_coalesce_concurrent_multi_key_misses_without_deadlock_when_keys_overlap_in_opposite_order()
+    {
+        // given two concurrent multi-key checks with overlapping keys in opposite order
+        _repository.Rows.Add(_Grant(_Permission, isGranted: true));
+        var loadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseLoad = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _repository.DuringNextLoad = async () =>
+        {
+            loadStarted.SetResult();
+            await releaseLoad.Task;
+        };
+
+        var first = _sut.IsGrantedAsync([_Permission], _ProviderName, [_ProviderKey, "editor"], AbortToken);
+        await loadStarted.Task.WaitAsync(AbortToken);
+        var second = _sut.IsGrantedAsync([_Permission], _ProviderName, ["editor", _ProviderKey], AbortToken);
+
+        // when the first load finishes
+        releaseLoad.SetResult();
+        var results = await Task.WhenAll(first, second).WaitAsync(AbortToken);
+
+        // then locks were acquired in deterministic order (no deadlock) and only one repository load ran
+        _repository.LoadCount.Should().Be(1);
+        results[0][_ProviderKey][_Permission].Should().Be(PermissionGrantStatus.Granted);
+        results[1][_ProviderKey][_Permission].Should().Be(PermissionGrantStatus.Granted);
+        results[0]["editor"][_Permission].Should().Be(PermissionGrantStatus.Undefined);
+        results[1]["editor"][_Permission].Should().Be(PermissionGrantStatus.Undefined);
+    }
+
+    [Fact]
     public async Task should_keep_an_enlisted_revoke_when_a_cache_miss_loaded_the_grant_before_its_commit()
     {
         // given
@@ -198,6 +254,29 @@ public sealed class PermissionGrantStoreCacheRaceTests : TestBase
     }
 
     [Fact]
+    public async Task should_drop_a_cached_grant_when_the_refresh_after_a_revoke_cannot_read_the_store()
+    {
+        // given a cached grant
+        _repository.Rows.Add(_Grant(_Permission, isGranted: true));
+        await _sut.IsGrantedAsync(_Permission, _ProviderName, _ProviderKey, AbortToken);
+        // The revoke's own read of the stored grant succeeds; the read that refreshes the cache after its write fails.
+        _repository.DuringNextLoad = () =>
+        {
+            _repository.DuringNextLoad = () => throw new InvalidOperationException("store down");
+
+            return Task.CompletedTask;
+        };
+
+        // when a revoke lands but its cache refresh cannot read the store
+        await _sut.RevokeAsync(_Permission, _ProviderName, _ProviderKey, AbortToken);
+
+        // then the next check loads the revoke instead of the cached grant
+        (await _sut.IsGrantedAsync(_Permission, _ProviderName, _ProviderKey, AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Prohibited);
+    }
+
+    [Fact]
     public async Task should_replace_cached_statuses_on_an_explicit_refresh()
     {
         // given a cached grant and a revoke written straight to storage, bypassing the store
@@ -210,6 +289,26 @@ public sealed class PermissionGrantStoreCacheRaceTests : TestBase
         await _sut.RefreshAsync(_ProviderName, _ProviderKey, AbortToken);
 
         // then
+        (await _sut.IsGrantedAsync(_Permission, _ProviderName, _ProviderKey, AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Prohibited);
+    }
+
+    [Fact]
+    public async Task should_throw_and_drop_cached_statuses_when_an_explicit_refresh_cannot_read_the_store()
+    {
+        // given a cached grant, a revoke written straight to storage, and a refresh whose store read fails
+        _repository.Rows.Add(_Grant(_Permission, isGranted: true));
+        await _sut.IsGrantedAsync(_Permission, _ProviderName, _ProviderKey, AbortToken);
+        _repository.Rows.Clear();
+        _repository.Rows.Add(_Grant(_Permission, isGranted: false));
+        _repository.DuringNextLoad = () => throw new InvalidOperationException("store down");
+
+        // when
+        var act = () => _sut.RefreshAsync(_ProviderName, _ProviderKey, AbortToken);
+
+        // then the caller sees the fault, and the next check loads the revoke instead of the cached grant
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("store down");
         (await _sut.IsGrantedAsync(_Permission, _ProviderName, _ProviderKey, AbortToken))
             .Should()
             .Be(PermissionGrantStatus.Prohibited);
@@ -250,12 +349,14 @@ public sealed class PermissionGrantStoreCacheRaceTests : TestBase
 
     /// <summary>
     /// One tenant's rows in memory. A read that loads rows for a cache fill returns what it read before running
-    /// <see cref="DuringNextLoad" />, the write racing it. A single insert lands its row, then runs
+    /// <see cref="DuringNextLoad" />, the write racing it. An insert lands its rows, then runs
     /// <see cref="DuringNextWrite" />, a second writer racing it, before it returns.
     /// </summary>
     private sealed class RacingGrantRepository : IPermissionGrantRepository
     {
         public List<PermissionGrantRecord> Rows { get; } = [];
+
+        public int LoadCount { get; private set; }
 
         public Func<Task>? DuringNextLoad { get; set; }
 
@@ -308,12 +409,17 @@ public sealed class PermissionGrantStoreCacheRaceTests : TestBase
             );
         }
 
-        public async Task InsertAsync(
-            PermissionGrantRecord permissionGrant,
+        public Task InsertAsync(PermissionGrantRecord permissionGrant, CancellationToken cancellationToken = default)
+        {
+            return InsertManyAsync([permissionGrant], cancellationToken);
+        }
+
+        public async Task InsertManyAsync(
+            IEnumerable<PermissionGrantRecord> permissionGrants,
             CancellationToken cancellationToken = default
         )
         {
-            Rows.Add(permissionGrant);
+            Rows.AddRange(permissionGrants);
 
             var racingWrite = DuringNextWrite;
             DuringNextWrite = null;
@@ -322,16 +428,6 @@ public sealed class PermissionGrantStoreCacheRaceTests : TestBase
             {
                 await racingWrite();
             }
-        }
-
-        public Task InsertManyAsync(
-            IEnumerable<PermissionGrantRecord> permissionGrants,
-            CancellationToken cancellationToken = default
-        )
-        {
-            Rows.AddRange(permissionGrants);
-
-            return Task.CompletedTask;
         }
 
         public Task DeleteAsync(PermissionGrantRecord permissionGrant, CancellationToken cancellationToken)
@@ -405,6 +501,7 @@ public sealed class PermissionGrantStoreCacheRaceTests : TestBase
 
         private async Task<List<PermissionGrantRecord>> _LoadAsync(Predicate<PermissionGrantRecord> match)
         {
+            LoadCount++;
             var loaded = Rows.FindAll(match);
             var racingWrite = DuringNextLoad;
             DuringNextLoad = null;

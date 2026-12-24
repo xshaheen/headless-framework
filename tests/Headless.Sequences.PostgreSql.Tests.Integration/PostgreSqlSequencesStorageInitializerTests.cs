@@ -156,7 +156,9 @@ public sealed class PostgreSqlSequencesStorageInitializerTests(PostgreSqlSequenc
 
     private IHost _CreateHost(Action<PostgreSqlSequencesOptions> configure, bool setupResources = true)
     {
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
 
         if (setupResources)
         {

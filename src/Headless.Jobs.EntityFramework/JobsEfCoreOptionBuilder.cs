@@ -2,6 +2,7 @@
 
 using Headless.Checks;
 using Headless.Jobs.Infrastructure;
+using Headless.Sql;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -29,7 +30,37 @@ public class JobsEfCoreOptionBuilder<TTimeJob, TCronJob>
     internal SequentialGuidType? GuidGeneratorKey { get; private set; }
     internal int PoolSize { get; set; } = 1024;
 
-    internal void UseClaimStrategy(Type openGenericStrategyType, SequentialGuidType guidGeneratorKey)
+    internal JobsSqlDialect? Dialect { get; private set; }
+
+    /// <summary>
+    /// Uses optimistic compare-and-swap claims with the database dialect that renders the store's lease SQL.
+    /// </summary>
+    /// <param name="dialect">The PostgreSQL, SQL Server, or SQLite dialect matching the Jobs context.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="dialect"/> is null.</exception>
+    /// <exception cref="InvalidOperationException">A claim strategy has already been selected.</exception>
+    public JobsEfCoreOptionBuilder<TTimeJob, TCronJob> UsePortableClaims(ISqlDialect dialect)
+    {
+        _SetDialect(dialect);
+        return this;
+    }
+
+    private void _SetDialect(ISqlDialect dialect)
+    {
+        if (Dialect is not null)
+        {
+            throw new InvalidOperationException(
+                "A Jobs EF claim strategy is already configured. Select exactly one database claim strategy."
+            );
+        }
+
+        Dialect = new JobsSqlDialect(dialect);
+    }
+
+    internal void UseClaimStrategy(
+        Type openGenericStrategyType,
+        SequentialGuidType guidGeneratorKey,
+        ISqlDialect dialect
+    )
     {
         Argument.IsNotNull(openGenericStrategyType);
 
@@ -44,14 +75,7 @@ public class JobsEfCoreOptionBuilder<TTimeJob, TCronJob>
             );
         }
 
-        if (ClaimStrategyTypeDefinition is not null)
-        {
-            throw new InvalidOperationException(
-                $"A native Jobs EF claim strategy is already configured ({ClaimStrategyTypeDefinition.FullName}). "
-                    + $"Cannot also configure {openGenericStrategyType.FullName}. Select exactly one database claim strategy."
-            );
-        }
-
+        _SetDialect(dialect);
         ClaimStrategyTypeDefinition = openGenericStrategyType;
         GuidGeneratorKey = guidGeneratorKey;
     }

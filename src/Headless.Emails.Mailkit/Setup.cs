@@ -21,6 +21,22 @@ public static class SetupMailkit
     {
         /// <summary>
         /// Registers MailKit SMTP as the default email provider, binding <see cref="MailkitSmtpOptions"/> from
+        /// the <see cref="MailkitSmtpOptions.SectionPath"/> (<c>Headless:Emails:Mailkit</c>) configuration section.
+        /// </summary>
+        /// <returns>The builder instance.</returns>
+        public HeadlessEmailsSetupBuilder UseMailkit()
+        {
+            setup.RegisterDefaultProvider(services =>
+                AddEmailsCore(services, name: null, static (s, n) =>
+                    s.Configure<MailkitSmtpOptions, MailkitSmtpOptionsValidator>(MailkitSmtpOptions.SectionPath, n)
+                )
+            );
+
+            return setup;
+        }
+
+        /// <summary>
+        /// Registers MailKit SMTP as the default email provider, binding <see cref="MailkitSmtpOptions"/> from
         /// the supplied configuration section.
         /// </summary>
         /// <param name="config">The configuration section that maps to <see cref="MailkitSmtpOptions"/> properties.</param>
@@ -31,10 +47,8 @@ public static class SetupMailkit
             Argument.IsNotNull(config);
 
             setup.RegisterDefaultProvider(services =>
-                AddEmailsCore(
-                    services,
-                    name: null,
-                    (s, n) => s.Configure<MailkitSmtpOptions, MailkitSmtpOptionsValidator>(config, n)
+                AddEmailsCore(services, name: null, (s, n) =>
+                    s.Configure<MailkitSmtpOptions, MailkitSmtpOptionsValidator>(config, n)
                 )
             );
 
@@ -53,10 +67,8 @@ public static class SetupMailkit
             Argument.IsNotNull(configure);
 
             setup.RegisterDefaultProvider(services =>
-                AddEmailsCore(
-                    services,
-                    name: null,
-                    (s, n) => s.Configure<MailkitSmtpOptions, MailkitSmtpOptionsValidator>(configure, n)
+                AddEmailsCore(services, name: null, (s, n) =>
+                    s.Configure<MailkitSmtpOptions, MailkitSmtpOptionsValidator>(configure, n)
                 )
             );
 
@@ -75,10 +87,8 @@ public static class SetupMailkit
             Argument.IsNotNull(configure);
 
             setup.RegisterDefaultProvider(services =>
-                AddEmailsCore(
-                    services,
-                    name: null,
-                    (s, n) => s.Configure<MailkitSmtpOptions, MailkitSmtpOptionsValidator>(configure, n)
+                AddEmailsCore(services, name: null, (s, n) =>
+                    s.Configure<MailkitSmtpOptions, MailkitSmtpOptionsValidator>(configure, n)
                 )
             );
 
@@ -126,35 +136,36 @@ public static class SetupMailkit
                 sp.GetRequiredService<ILogger<MailkitEmailSender>>()
             ));
 
+            services.AddSingleton<IBatchEmailSender>(static sp =>
+                (IBatchEmailSender)sp.GetRequiredService<IEmailSender>()
+            );
+
             return;
         }
 
-        services.AddKeyedSingleton<IPooledObjectPolicy<SmtpClient>>(
-            name,
-            (sp, _) =>
-                new SmtpClientPooledObjectPolicy(sp.GetRequiredService<IOptionsMonitor<MailkitSmtpOptions>>(), name)
+        services.AddKeyedSingleton<IPooledObjectPolicy<SmtpClient>>(name, (sp, _) =>
+            new SmtpClientPooledObjectPolicy(sp.GetRequiredService<IOptionsMonitor<MailkitSmtpOptions>>(), name)
         );
 
-        services.AddKeyedSingleton<ObjectPool<SmtpClient>>(
-            name,
-            (sp, _) =>
-            {
-                var maxPoolSize = sp.GetRequiredService<IOptionsMonitor<MailkitSmtpOptions>>().Get(name).MaxPoolSize;
-                var policy = sp.GetRequiredKeyedService<IPooledObjectPolicy<SmtpClient>>(name);
+        services.AddKeyedSingleton<ObjectPool<SmtpClient>>(name, (sp, _) =>
+        {
+            var maxPoolSize = sp.GetRequiredService<IOptionsMonitor<MailkitSmtpOptions>>().Get(name).MaxPoolSize;
+            var policy = sp.GetRequiredKeyedService<IPooledObjectPolicy<SmtpClient>>(name);
 
-                return new DefaultObjectPoolProvider { MaximumRetained = maxPoolSize }.Create(policy);
-            }
+            return new DefaultObjectPoolProvider { MaximumRetained = maxPoolSize }.Create(policy);
+        });
+
+        services.AddKeyedSingleton<IEmailSender>(name, (sp, _) =>
+            new MailkitEmailSender(
+                sp.GetRequiredKeyedService<ObjectPool<SmtpClient>>(name),
+                sp.GetRequiredService<IOptionsMonitor<MailkitSmtpOptions>>(),
+                name,
+                sp.GetRequiredService<ILogger<MailkitEmailSender>>()
+            )
         );
 
-        services.AddKeyedSingleton<IEmailSender>(
-            name,
-            (sp, _) =>
-                new MailkitEmailSender(
-                    sp.GetRequiredKeyedService<ObjectPool<SmtpClient>>(name),
-                    sp.GetRequiredService<IOptionsMonitor<MailkitSmtpOptions>>(),
-                    name,
-                    sp.GetRequiredService<ILogger<MailkitEmailSender>>()
-                )
+        services.AddKeyedSingleton<IBatchEmailSender>(name, (sp, _) =>
+            (IBatchEmailSender)sp.GetRequiredKeyedService<IEmailSender>(name)
         );
     }
 }
@@ -167,6 +178,26 @@ public static class SetupMailkitNamed
 {
     extension(HeadlessEmailInstanceBuilder instance)
     {
+        /// <summary>
+        /// Registers MailKit SMTP for this named instance, binding <see cref="MailkitSmtpOptions"/> from the
+        /// <c>Headless:Emails:Mailkit:{name}</c> configuration section. Named instances read only their own
+        /// sub-section and never inherit values from the default section.
+        /// </summary>
+        /// <returns>The instance builder instance.</returns>
+        public HeadlessEmailInstanceBuilder UseMailkit()
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(MailkitSmtpOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+                SetupMailkit.AddEmailsCore(services, name, (s, n) =>
+                    s.Configure<MailkitSmtpOptions, MailkitSmtpOptionsValidator>(sectionPath, n)
+                )
+            );
+
+            return instance;
+        }
+
         /// <summary>
         /// Registers MailKit SMTP for this named instance, binding <see cref="MailkitSmtpOptions"/> from the
         /// supplied configuration section. The instance owns its own keyed SMTP client pool, pool policy, and
@@ -182,10 +213,8 @@ public static class SetupMailkitNamed
             var name = instance.Name;
 
             instance.RegisterProvider(services =>
-                SetupMailkit.AddEmailsCore(
-                    services,
-                    name,
-                    (s, n) => s.Configure<MailkitSmtpOptions, MailkitSmtpOptionsValidator>(config, n)
+                SetupMailkit.AddEmailsCore(services, name, (s, n) =>
+                    s.Configure<MailkitSmtpOptions, MailkitSmtpOptionsValidator>(config, n)
                 )
             );
 
@@ -206,10 +235,8 @@ public static class SetupMailkitNamed
             var name = instance.Name;
 
             instance.RegisterProvider(services =>
-                SetupMailkit.AddEmailsCore(
-                    services,
-                    name,
-                    (s, n) => s.Configure<MailkitSmtpOptions, MailkitSmtpOptionsValidator>(configure, n)
+                SetupMailkit.AddEmailsCore(services, name, (s, n) =>
+                    s.Configure<MailkitSmtpOptions, MailkitSmtpOptionsValidator>(configure, n)
                 )
             );
 
@@ -230,10 +257,8 @@ public static class SetupMailkitNamed
             var name = instance.Name;
 
             instance.RegisterProvider(services =>
-                SetupMailkit.AddEmailsCore(
-                    services,
-                    name,
-                    (s, n) => s.Configure<MailkitSmtpOptions, MailkitSmtpOptionsValidator>(configure, n)
+                SetupMailkit.AddEmailsCore(services, name, (s, n) =>
+                    s.Configure<MailkitSmtpOptions, MailkitSmtpOptionsValidator>(configure, n)
                 )
             );
 

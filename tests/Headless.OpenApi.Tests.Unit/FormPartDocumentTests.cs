@@ -164,9 +164,7 @@ public sealed class FormPartDocumentTests : TestBase
         );
 
         // A Minimal API form model is a component, which the schema transformers constrain like a JSON body.
-        ((string?)_MultipartSchema(document, "/avatars")["$ref"])
-            .Should()
-            .Be("#/components/schemas/UpdateAvatar");
+        ((string?)_MultipartSchema(document, "/avatars")["$ref"]).Should().Be("#/components/schemas/UpdateAvatar");
         document.Schema("UpdateAvatar").Required().Should().Equal("avatar");
     }
 
@@ -211,10 +209,11 @@ public sealed class FormPartDocumentTests : TestBase
         ((int)properties["Age"]!["maximum"]!).Should().Be(120);
     }
 
-    private static Task<JsonNode> _GetMvcDocumentAsync()
-    {
-        return OpenApiTestHost.GetDocumentAsync(_ConfigureMvcServices, app => app.MapControllers(), "v1", AbortToken);
-    }
+    private static readonly SharedDocuments _MvcDocuments = new(cancellationToken =>
+        OpenApiTestHost.GetDocumentsAsync(_ConfigureMvcServices, app => app.MapControllers(), ["v1"], cancellationToken)
+    );
+
+    private static Task<JsonNode> _GetMvcDocumentAsync() => _MvcDocuments.ReadAsync("v1", AbortToken);
 
     private static void _ConfigureMvcServices(WebApplicationBuilder builder)
     {

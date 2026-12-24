@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Headless.Dashboard;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
@@ -453,6 +454,51 @@ public sealed class AggregationEndpointTests : TestBase
 
         var figures = (await _ReadAsync(response)).GetProperty("modules")[0].GetProperty("items");
         figures.EnumerateArray().Select(f => f.GetProperty("id").GetString()).Should().Equal("f1", "f2", "f3");
+    }
+
+    [Fact]
+    public async Task should_serve_a_figures_comparison_as_data_with_its_period_in_milliseconds()
+    {
+        _diagA.Overview = _ =>
+            Task.FromResult<IReadOnlyList<DashboardFigure>>([
+                new DashboardFigure
+                {
+                    Id = "failed",
+                    Label = "Failed runs, last 24 h",
+                    Value = 23,
+                    Comparison = new DashboardFigureComparison { Period = TimeSpan.FromHours(24), Value = 20 },
+                },
+                new DashboardFigure
+                {
+                    Id = "share",
+                    Label = "Runs that succeeded, last 24 h",
+                    Value = 98.2,
+                    Unit = "%",
+                    Comparison = new DashboardFigureComparison
+                    {
+                        Period = TimeSpan.FromHours(24),
+                        HigherIsBetter = true,
+                    },
+                },
+            ]);
+
+        await using var app = await _StartAsync(withDiagB: false);
+        using var client = app.GetTestClient();
+
+        using var response = await client.GetAsync("/dash/api/overview", AbortToken);
+
+        var figures = (await _ReadAsync(response)).GetProperty("modules")[0].GetProperty("items");
+        var failed = figures[0].GetProperty("comparison");
+        failed.GetProperty("periodMilliseconds").GetInt64().Should().Be(86_400_000);
+        failed.GetProperty("value").GetDouble().Should().Be(20);
+        failed.GetProperty("higherIsBetter").GetBoolean().Should().BeFalse();
+        failed.TryGetProperty("label", out _).Should().BeFalse("the server serves no words for the comparison");
+        var share = figures[1].GetProperty("comparison");
+        share
+            .GetProperty("value")
+            .ValueKind.Should()
+            .Be(JsonValueKind.Null, "an earlier period with no value is a gap");
+        share.GetProperty("higherIsBetter").GetBoolean().Should().BeTrue();
     }
 
     [Fact]
@@ -1019,7 +1065,7 @@ public sealed class AggregationEndpointTests : TestBase
     public async Task should_never_write_the_correlation_id_to_a_log_at_information_level_or_above()
     {
         const string correlationId = "ord-secret-7731";
-        using var capture = new CapturingLoggerProvider();
+        using var capture = new RecordingLoggerProvider();
         _diagA.Trace = (_, _) => _TraceAnswer(_TraceRun("run-1", at: 0));
         // A failing module logs a warning; that path must leave the id out too.
         _diagB.Trace = (_, _) => throw new InvalidOperationException("store is down");
@@ -1030,7 +1076,7 @@ public sealed class AggregationEndpointTests : TestBase
         using var response = await _PostAsync(client, "/dash/api/trace", new { correlationId });
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
-        var records = capture.Records;
+        var records = capture.Entries;
         // Information entries reach the capture, so the check below is not vacuous.
         records
             .Should()
@@ -1290,55 +1336,4 @@ public sealed class AggregationEndpointTests : TestBase
             Status = "Failed",
         };
     }
-
-    /// <summary>A logger provider that keeps every entry with its category, level, and rendered message.</summary>
-    private sealed class CapturingLoggerProvider : ILoggerProvider
-    {
-        private readonly Lock _lock = new();
-        private readonly List<LogRecord> _records = [];
-
-        public IReadOnlyList<LogRecord> Records
-        {
-            get
-            {
-                lock (_lock)
-                {
-                    return [.. _records];
-                }
-            }
-        }
-
-        public ILogger CreateLogger(string categoryName) => new CapturingLogger(this, categoryName);
-
-        public void Dispose() { }
-
-        private void _Add(LogRecord record)
-        {
-            lock (_lock)
-            {
-                _records.Add(record);
-            }
-        }
-
-        private sealed class CapturingLogger(CapturingLoggerProvider provider, string category) : ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state)
-                where TState : notnull => null;
-
-            public bool IsEnabled(LogLevel logLevel) => true;
-
-            public void Log<TState>(
-                LogLevel logLevel,
-                EventId eventId,
-                TState state,
-                Exception? exception,
-                Func<TState, Exception?, string> formatter
-            )
-            {
-                provider._Add(new LogRecord(category, logLevel, formatter(state, exception)));
-            }
-        }
-    }
-
-    private sealed record LogRecord(string Category, LogLevel Level, string Message);
 }

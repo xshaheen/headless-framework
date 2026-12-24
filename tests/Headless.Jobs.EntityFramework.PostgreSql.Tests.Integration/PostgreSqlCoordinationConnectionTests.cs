@@ -25,7 +25,9 @@ public sealed class PostgreSqlCoordinationConnectionTests(PostgreSqlJobsCoordina
     {
         await fixture.ResetDatabaseAsync(AbortToken);
         await using var dataSource = NpgsqlDataSource.Create(fixture.ConnectionString);
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
         builder.Services.AddDbContext<DataSourceApplicationContext>(db =>
         {

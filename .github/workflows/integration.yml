@@ -1,0 +1,238 @@
+name: "Integration"
+
+# Runs the integration suites a pull request reaches, on runners with Docker. This run is the integration proof of a pull
+# request, so the author does not repeat it locally. "Integration status" is its one result; it stays outside "CI status",
+# whose jobs must not wait for containers. The coverage job runs `make test-affected-integration`, which holds the changed
+# lines to the coverage floors. It is a report, so a miss or a slow run there never fails the status.
+#
+# scripts/integration-scope.py picks the suites and splits them into shards. The messaging suites have their own
+# workflow (messaging-integration.yml). Suites that need a cloud credential (Cloudflare R2, Azure Key Vault) skip those
+# tests here. Retries are off, so a test that fails once shows as a failure.
+on:
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  CONFIGURATION: Release
+
+jobs:
+  scope:
+    name: "Integration · scope"
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    outputs:
+      shards: ${{ steps.select.outputs.shards }}
+      coverage: ${{ steps.coverage.outputs.needed }}
+      spa: ${{ steps.coverage.outputs.spa }}
+    steps:
+      - name: "Check out repository"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          lfs: false
+          # The affected set diffs against the base commit, which a long-lived pull request may leave far behind.
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: "Choose the suites"
+        id: select
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          make --no-print-directory integration-scope EVENT="$EVENT" BASE="$BASE" > selection.txt
+          cat selection.txt >> "$GITHUB_OUTPUT"
+          {
+            echo "### Integration scope"
+            grep -E '^(reason|count)=' selection.txt | sed 's/^/- /'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Only a package that owns an integration project is held to coverage from the integration suites.
+      - name: "Check whether changed lines need integration coverage"
+        id: coverage
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          make --no-print-directory affected AFFECTED_BASE="$BASE" > affected.json
+          jq -r '"needed=\(.integration_packages | length > 0)", "spa=\(.spa)"' affected.json >> "$GITHUB_OUTPUT"
+
+  integration:
+    name: "Integration · shard ${{ matrix.shard.name }}"
+    needs: scope
+    if: needs.scope.outputs.shards != '[]'
+    # x64: SQL Server publishes no arm64 image.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.scope.outputs.shards) }}
+    steps:
+      - name: "Check out repository"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          lfs: false
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: "Set up .NET SDK"
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: "./global.json"
+
+      # CI's primary build leg owns the cache writes; this workflow only reads.
+      - name: "Restore NuGet cache"
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-v2-${{ hashFiles('**/packages.lock.json', 'global.json') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-v2-
+
+      - name: "Build and run the integration suites"
+        env:
+          PROJECTS: ${{ join(matrix.shard.projects, ' ') }}
+        run: >-
+          make ci-integration
+          INTEGRATION_PROJECTS="$PROJECTS"
+          MSBUILD_ARGS="-p:RunAnalyzers=false -p:MinVerSkip=true -p:GenerateSBOM=false -p:EnableSourceLink=false -p:PublishRepositoryUrl=false"
+
+      - name: "Upload test results"
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: integration-shard-${{ matrix.shard.name }}
+          path: |
+            artifacts/test-results/integration/**/*.trx
+            artifacts/test-results/integration/**/*.dmp
+            artifacts/test-results/integration/**/*.crash.sequence.log
+          if-no-files-found: warn
+          retention-days: 30
+
+  coverage:
+    name: "Integration · changed-line coverage"
+    needs: scope
+    if: needs.scope.outputs.coverage == 'true'
+    # x64: SQL Server publishes no arm64 image.
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: "Check out repository"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          lfs: false
+          # The changed lines diff against the base commit.
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: "Set up .NET SDK"
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: "./global.json"
+
+      # CI's primary build leg owns the cache writes; this workflow only reads.
+      - name: "Restore NuGet cache"
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-v2-${{ hashFiles('**/packages.lock.json', 'global.json') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-v2-
+
+      - name: "Restore .NET tools"
+        run: make tools
+
+      # The affected set can build a dashboard, and the build below only embeds its wwwroot/dist.
+      - name: "Restore dashboard SPA cache"
+        id: spa-cache
+        if: needs.scope.outputs.spa == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            src/Headless.Dashboard/wwwroot/dist
+            src/Headless.DevInbox.Dashboard/wwwroot/dist
+            src/Headless.Jobs.Dashboard/wwwroot/dist
+            src/Headless.Messaging.Dashboard/wwwroot/dist
+            src/Headless.Notifications.Dashboard/wwwroot/dist
+            src/Headless.RateLimiting.Dashboard/wwwroot/dist
+            src/Headless.Cluster.Dashboard/wwwroot/dist
+            src/Headless.Idempotency.Dashboard/wwwroot/dist
+            src/Headless.Leases.Dashboard/wwwroot/dist
+            src/Headless.Sequences.Dashboard/wwwroot/dist
+          key: spa-dist-v1-${{ hashFiles('pnpm-lock.yaml', 'package.json', 'pnpm-workspace.yaml', '.npmrc', 'eng/DashboardSpa.targets', 'src/Headless.*Dashboard/wwwroot/package.json', 'src/Headless.*Dashboard/wwwroot/index.html', 'src/Headless.*Dashboard/wwwroot/vite.config.*', 'src/Headless.*Dashboard/wwwroot/tsconfig*.json', 'src/Headless.*Dashboard/wwwroot/src/**', 'src/Headless.*Dashboard/wwwroot/public/**', 'src/Headless.Dashboard/wwwroot/packages/**') }}
+
+      - name: "Set up pnpm"
+        if: needs.scope.outputs.spa == 'true' && steps.spa-cache.outputs.cache-hit != 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: "Set up Node.js"
+        if: needs.scope.outputs.spa == 'true' && steps.spa-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: "Build dashboard SPAs"
+        if: needs.scope.outputs.spa == 'true' && steps.spa-cache.outputs.cache-hit != 'true'
+        run: make -j4 --output-sync=target dashboards DASHBOARD_BUILD_SCRIPT=build-only
+
+      - name: "Run the affected suites with coverage"
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          BuildDashboardSpa: "false"
+        run: make test-affected-integration AFFECTED_BASE="$BASE" PROOF_REUSE=false
+
+      - name: "Publish the coverage summary"
+        if: always()
+        run: |
+          set -euo pipefail
+          for summary in artifacts/proof/*-integration/summary.md; do
+            if [[ -f "$summary" ]]; then cat "$summary" >> "$GITHUB_STEP_SUMMARY"; fi
+          done
+
+  # The one check to require: it reports on every pull request, also when no suite was selected and the matrix was
+  # skipped, which a required matrix job could not do.
+  status:
+    name: "Integration status"
+    if: always()
+    needs: [scope, integration]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - name: "Check job results"
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          jq -r 'to_entries[] | "- \(.key): \(.value.result)"' <<<"$NEEDS" >> "$GITHUB_STEP_SUMMARY"
+          if jq -e 'any(.[]; .result == "failure" or .result == "cancelled")' <<<"$NEEDS" >/dev/null; then
+            echo "::error::An integration job failed or was cancelled."
+            exit 1
+          fi

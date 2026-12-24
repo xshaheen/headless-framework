@@ -34,6 +34,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 _currentTimeJobIds.Add(identity, id);
             }
 
+            if (job.WorkflowId is { } workflowId)
+            {
+                _AddWorkflowMemberIndex(workflowId, id);
+            }
+
             return true;
         }
     }
@@ -71,6 +76,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 _currentTimeJobIds.Add(identity, id);
             }
 
+            if (job.WorkflowId is { } workflowId)
+            {
+                _AddWorkflowMemberIndex(workflowId, id);
+            }
+
             return true;
         }
     }
@@ -90,14 +100,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     {
         lock (_keyedOperations)
         {
-            if (!_TryRemoveSlotRow(_timeJobs, _timeJobSlotCandidates, id, out removed))
+            if (!_TryRemoveTimeJobLocked(id, out removed))
             {
                 return false;
-            }
-
-            if (_CurrentTimeJobKey(removed) is { } key)
-            {
-                _currentTimeJobIds.Remove(key);
             }
         }
 
@@ -106,22 +111,61 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return true;
     }
 
+    private bool _TryRemoveTimeJobLocked(Guid id, [NotNullWhen(true)] out TTimeJob? removed)
+    {
+        if (!_TryRemoveSlotRow(_timeJobs, _timeJobSlotCandidates, id, out removed))
+        {
+            return false;
+        }
+
+        if (_CurrentTimeJobKey(removed) is { } key)
+        {
+            _currentTimeJobIds.Remove(key);
+        }
+
+        if (removed.WorkflowId is { } workflowId)
+        {
+            _RemoveWorkflowMemberIndex(workflowId, id);
+        }
+
+        _RemoveAllOwnerValuesLocked(JobValueOwnerKind.TimeJob, id);
+        _SyncDispatchGraceIndex(job: null, id);
+        return true;
+    }
+
     private bool _TryRemoveTimeJob(KeyValuePair<Guid, TTimeJob> expected)
     {
         lock (_keyedOperations)
         {
-            if (!_TryRemoveSlotRow(_timeJobs, _timeJobSlotCandidates, expected, _IsSlotCandidate(expected.Value)))
+            if (!_TryRemoveTimeJobLocked(expected))
             {
                 return false;
-            }
-
-            if (_CurrentTimeJobKey(expected.Value) is { } key)
-            {
-                _currentTimeJobIds.Remove(key);
             }
         }
 
         _RemoveAttempts(_timeJobAttempts, expected.Key);
+        return true;
+    }
+
+    private bool _TryRemoveTimeJobLocked(KeyValuePair<Guid, TTimeJob> expected)
+    {
+        if (!_TryRemoveSlotRow(_timeJobs, _timeJobSlotCandidates, expected, _IsSlotCandidate(expected.Value)))
+        {
+            return false;
+        }
+
+        if (_CurrentTimeJobKey(expected.Value) is { } key)
+        {
+            _currentTimeJobIds.Remove(key);
+        }
+
+        if (expected.Value.WorkflowId is { } workflowId)
+        {
+            _RemoveWorkflowMemberIndex(workflowId, expected.Key);
+        }
+
+        _RemoveAllOwnerValuesLocked(JobValueOwnerKind.TimeJob, expected.Key);
+        _SyncDispatchGraceIndex(job: null, expected.Key);
         return true;
     }
 

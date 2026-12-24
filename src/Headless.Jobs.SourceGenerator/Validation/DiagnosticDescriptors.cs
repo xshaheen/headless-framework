@@ -265,6 +265,18 @@ internal static class DiagnosticDescriptors
         customTags: _CustomTags
     );
 
+    public static readonly DiagnosticDescriptor InvalidExecutionTimeout = new(
+        "HF024",
+        _Resource("InvalidExecutionTimeoutTitle"),
+        _Resource("InvalidExecutionTimeoutMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("InvalidExecutionTimeoutMessage"),
+        helpLinkUri: _HelpLinkBase + "hf024",
+        customTags: _CustomTags
+    );
+
     private static LocalizableResourceString _Resource(string resourceName) =>
         new(resourceName, _Resources, typeof(DiagnosticDescriptors));
 }

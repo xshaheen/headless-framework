@@ -17,6 +17,17 @@ public interface IEncryptionFixture
 
     /// <summary>Chooses the key store under test, pointed at a database that cannot be reached.</summary>
     void ConfigureUnreachableKeyStore(HeadlessEncryptionSetupBuilder setup);
+
+    /// <summary>
+    /// Updates one stored key's creation timestamp directly in <paramref name="tableName" /> so conformance tests can
+    /// exercise store-clock age windows without sleeping for real time.
+    /// </summary>
+    Task BackdateKeyCreatedAtAsync(
+        string tableName,
+        Guid keyId,
+        DateTimeOffset createdAt,
+        CancellationToken cancellationToken = default
+    );
 }
 
 public static class EncryptionFixtureExtensions
@@ -38,10 +49,14 @@ public static class EncryptionFixtureExtensions
         this IEncryptionFixture fixture,
         string tableName,
         Action<LocalKeyEncryptionKeyOptions>? keys = null,
+        DateTimeOffset? initialUtcNow = null,
         CancellationToken cancellationToken = default
     )
     {
-        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        // The start is unrelated to the store's clock. A test that needs a set skew between the two reads the store's.
+        var clock = new FakeTimeProvider(
+            initialUtcNow ?? DateTimeOffset.Parse("2026-10-30T00:00:00Z", CultureInfo.InvariantCulture)
+        );
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<TimeProvider>(clock);

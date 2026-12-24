@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Testing;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Tests.Streaming;
@@ -51,18 +52,24 @@ internal static class FakeClock
         CancellationToken cancellationToken
     )
     {
-        var limit = DateTime.UtcNow + _RealLimit;
-
-        while (!reached())
-        {
-            if (DateTime.UtcNow > limit)
+        // Each failed probe moves the fake clock one step; the real interval between probes lets the loop's thread
+        // register its next timer before the following step.
+        await Eventually.UntilAsync(
+            () =>
             {
-                throw new TimeoutException("The expected state was not reached.");
-            }
+                if (reached())
+                {
+                    return true;
+                }
 
-            time.Advance(step);
-            await Task.Delay(10, cancellationToken);
-        }
+                time.Advance(step);
+
+                return false;
+            },
+            timeout: _RealLimit,
+            cancellationToken: cancellationToken,
+            conditionExpression: "the expected state is reached"
+        );
     }
 
     /// <summary>Advances the clock by <paramref name="total"/> in small steps, letting background loops run.</summary>
@@ -71,6 +78,7 @@ internal static class FakeClock
         for (var advanced = TimeSpan.Zero; advanced < total; advanced += Step)
         {
             time.Advance(Step);
+            // real-wait: loops on their own threads need a real moment between fake-clock steps
             await Task.Delay(10, cancellationToken);
         }
     }

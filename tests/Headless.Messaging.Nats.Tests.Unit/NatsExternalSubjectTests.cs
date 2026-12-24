@@ -107,9 +107,8 @@ public sealed class NatsExternalSubjectTests : TestBase
         var config = (IProviderMissingPayloadValidation)_Config(n =>
             _ = scenario switch
             {
-                "literal filter with PublishTo" => n.ExternalSubject(
-                    "acme.runs.result",
-                    s => s.PublishTo(_ => "acme.runs.result")
+                "literal filter with PublishTo" => n.ExternalSubject("acme.runs.result", s =>
+                    s.PublishTo(_ => "acme.runs.result")
                 ),
                 _ => n.ExternalSubject("acme.runs.result"),
             }
@@ -190,7 +189,7 @@ public sealed class NatsExternalSubjectTests : TestBase
     public void should_reject_a_negative_tenant_token_index()
     {
         // given
-        var builder = new MessageContractBuilder<RunResult>(_Name, "1");
+        var builder = new MessageContractBuilder<RunResult>(_Name, MessageLanes.Queue, "1");
 
         // when
         var act = () =>
@@ -360,9 +359,8 @@ public sealed class NatsExternalSubjectTests : TestBase
     public void should_fail_startup_when_a_bus_binding_is_covered_by_an_owned_work_queue_stream()
     {
         // given
-        var streams = new NatsStreamCatalog().Own(
-            _Stream,
-            s => s.Subjects("acme.>").Retention(StreamConfigRetention.Workqueue)
+        var streams = new NatsStreamCatalog().Own(_Stream, s =>
+            s.Subjects("acme.>").Retention(StreamConfigRetention.Workqueue)
         );
 
         // when
@@ -383,9 +381,8 @@ public sealed class NatsExternalSubjectTests : TestBase
         // given: a Queue lane has one durable per message, and a bound stream's retention is checked at the broker
         var streams = string.Equals(scenario, "bus-on-bound", StringComparison.Ordinal)
             ? new NatsStreamCatalog().Bind(_Stream, "acme.>")
-            : new NatsStreamCatalog().Own(
-                _Stream,
-                s => s.Subjects("acme.>").Retention(StreamConfigRetention.Workqueue)
+            : new NatsStreamCatalog().Own(_Stream, s =>
+                s.Subjects("acme.>").Retention(StreamConfigRetention.Workqueue)
             );
         var lane = string.Equals(scenario, "bus-on-bound", StringComparison.Ordinal)
             ? MessageLane.Bus
@@ -671,7 +668,7 @@ public sealed class NatsExternalSubjectTests : TestBase
 
     private static object _Config(Action<NatsMessageConfigBuilder<RunResult>> configure)
     {
-        var builder = new MessageContractBuilder<RunResult>(_Name, "1");
+        var builder = new MessageContractBuilder<RunResult>(_Name, MessageLanes.Queue, "1");
         builder.OnQueue(q => q.UseNats(configure));
         return builder.Build().Queue.ProviderConfigs.Values.Single();
     }
@@ -683,7 +680,11 @@ public sealed class NatsExternalSubjectTests : TestBase
         bool raw = false
     )
     {
-        var builder = new MessageContractBuilder<RunResult>(name, "1");
+        var builder = new MessageContractBuilder<RunResult>(
+            name,
+            lane == MessageLane.Bus ? MessageLanes.Bus : MessageLanes.Queue,
+            "1"
+        );
         if (lane == MessageLane.Bus)
         {
             builder.OnBus(b => b.UseNats(configure));

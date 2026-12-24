@@ -8,6 +8,7 @@
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+    <PackageReference Include="NJsonSchema" />
     <PackageReference Include="xunit.v3.mtp-v2" />
   </ItemGroup>
   <ItemGroup>
@@ -23,9 +24,30 @@
     <ProjectReference Include="..\..\src\Headless.Logging\Headless.Logging.csproj" />
     <ProjectReference Include="..\..\src\Headless.Messaging.Bus.Abstractions\Headless.Messaging.Bus.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Messaging.Queue.Abstractions\Headless.Messaging.Queue.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Sql.Sqlite\Headless.Sql.Sqlite.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
     <ProjectReference Include="..\..\test-assets\Headless.Jobs.DiscoveryFixture\Headless.Jobs.DiscoveryFixture.csproj" />
     <ProjectReference Include="..\..\test-assets\Headless.Jobs.GeneratedDiscoveryFixture\Headless.Jobs.GeneratedDiscoveryFixture.csproj" />
     <ProjectReference Include="..\Headless.Jobs.Tests.Harness\Headless.Jobs.Tests.Harness.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None
+      Include="..\..\src\Headless.Jobs.EntityFramework\packages.lock.json"
+      Link="JobsDependencies\Base.json"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <None
+      Include="..\..\src\Headless.Jobs.EntityFramework.PostgreSql\packages.lock.json"
+      Link="JobsDependencies\PostgreSql.json"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <None
+      Include="..\..\src\Headless.Jobs.EntityFramework.SqlServer\packages.lock.json"
+      Link="JobsDependencies\SqlServer.json"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\..\src\Headless.Jobs.Dashboard\ConfigurationSchema.json" Link="ConfigurationSchema.json" />
   </ItemGroup>
 </Project>

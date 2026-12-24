@@ -1,5 +1,6 @@
 import {
   DetailPanel,
+  EmptyState,
   FieldGrid,
   GridField,
   KeyValueTable,
@@ -12,8 +13,8 @@ import {
 } from '@headless/dashboard-sdk/components'
 import { useFormat } from '@headless/dashboard-sdk/locale'
 import { SandboxedHtmlFrame } from '@headless/dashboard-sdk/preview'
-import { DataTable } from '@headless/dashboard-sdk/table'
-import { addressLabel, senderLabel, type EmailDetail, type EmailRow } from '../inbox.ts'
+import { DataTable, type DataTableColumn } from '@headless/dashboard-sdk/table'
+import { addressLabel, senderLabel, type EmailAttachment, type EmailDetail, type EmailRow } from '../inbox.ts'
 import { captureStatus, captureTabs, ChannelView, DeleteAction, DownloadLink } from '../parts.tsx'
 
 export default function EmailsView() {
@@ -120,6 +121,8 @@ function EmailPanel({ email }: { email: EmailDetail }) {
 
 /** Who sent the email to whom, beside its body, as the board's facts column reads them. */
 function EmailFacts({ email }: { email: EmailDetail }) {
+  const tags = Object.entries(email.tags ?? {})
+
   return (
     <FieldGrid label="Message" columns={2}>
       <GridField label="From" span={2}>
@@ -138,10 +141,25 @@ function EmailFacts({ email }: { email: EmailDetail }) {
           <Mono>{email.bcc.map(addressLabel).join(', ')}</Mono>
         </GridField>
       ) : null}
+      {email.replyTo.length > 0 ? (
+        <GridField label="Reply-To" span={2}>
+          <Mono>{email.replyTo.map(addressLabel).join(', ')}</Mono>
+        </GridField>
+      ) : null}
       <GridField label="Sender">{senderLabel(email.senderName)}</GridField>
       <GridField label="Captured">
         <Timestamp value={email.capturedAt} />
       </GridField>
+      {email.idempotencyKey ? (
+        <GridField label="Idempotency key" span={2}>
+          <Mono>{email.idempotencyKey}</Mono>
+        </GridField>
+      ) : null}
+      {tags.length > 0 ? (
+        <GridField label="Tags" span={2}>
+          <Mono>{tags.map(([key, value]) => `${key}=${value}`).join(', ')}</Mono>
+        </GridField>
+      ) : null}
       {email.traceId ? (
         <GridField label="Trace id" span={2}>
           <Mono>{email.traceId}</Mono>
@@ -152,49 +170,89 @@ function EmailFacts({ email }: { email: EmailDetail }) {
 }
 
 function EmailHeaders({ email }: { email: EmailDetail }) {
+  const customHeaders = Object.entries(email.headers ?? {})
+  const tags = Object.entries(email.tags ?? {})
+
   const rows = [
     { name: 'From', value: addressLabel(email.from) },
     { name: 'To', value: email.to.map(addressLabel).join(', ') },
     ...(email.cc.length > 0 ? [{ name: 'Cc', value: email.cc.map(addressLabel).join(', ') }] : []),
     ...(email.bcc.length > 0 ? [{ name: 'Bcc', value: email.bcc.map(addressLabel).join(', ') }] : []),
+    ...(email.replyTo.length > 0 ? [{ name: 'Reply-To', value: email.replyTo.map(addressLabel).join(', ') }] : []),
     { name: 'Subject', value: email.subject },
     { name: 'Sender', value: senderLabel(email.senderName) },
     { name: 'Captured at', value: email.capturedAt },
+    ...(email.idempotencyKey ? [{ name: 'Idempotency key', value: email.idempotencyKey }] : []),
     ...(email.traceId ? [{ name: 'Trace id', value: email.traceId }] : []),
     ...(email.correlationId ? [{ name: 'Correlation id', value: email.correlationId }] : []),
   ]
 
-  return <KeyValueTable label="Headers" rows={rows} />
+  return (
+    <>
+      <KeyValueTable label="Headers" rows={rows} />
+      {customHeaders.length > 0 ? (
+        <>
+          <Text tone="label" as="h3">
+            Custom headers
+          </Text>
+          <KeyValueTable label="Custom headers" rows={customHeaders.map(([name, value]) => ({ name, value }))} />
+        </>
+      ) : null}
+      {tags.length > 0 ? (
+        <>
+          <Text tone="label" as="h3">
+            Tags
+          </Text>
+          <KeyValueTable label="Tags" rows={tags.map(([name, value]) => ({ name, value }))} />
+        </>
+      ) : null}
+    </>
+  )
 }
 
 function EmailAttachments({ email, path }: { email: EmailDetail; path: string }) {
   const format = useFormat()
 
   if (email.attachments.length === 0) {
-    return <Text tone="hint">This email has no attachments.</Text>
+    return <EmptyState title="This email has no attachments." />
   }
+
+  const hasContentId = email.attachments.some((attachment) => Boolean(attachment.contentId))
+  const columns: DataTableColumn<EmailAttachment & { id: string }>[] = [
+    { id: 'name', header: 'Name', cell: (row) => <Mono>{row.fileName}</Mono>, isRowHeader: true, width: '2fr' },
+    { id: 'type', header: 'Type', cell: (row) => row.contentType, kind: 'id', width: '1fr' },
+    ...(hasContentId
+      ? [
+          {
+            id: 'contentId',
+            header: 'Content id',
+            cell: (row: EmailAttachment & { id: string }) => (row.contentId ? `cid:${row.contentId}` : undefined),
+            kind: 'id' as const,
+            priority: 2 as const,
+            width: '1.5fr' as const,
+          },
+        ]
+      : []),
+    { id: 'size', header: 'Size', cell: (row) => format.size(row.sizeBytes), kind: 'number', width: 100 },
+    {
+      id: 'content',
+      header: 'Content',
+      cell: (row) =>
+        row.isOmitted ? (
+          'Content omitted (over the capture limit)'
+        ) : (
+          <DownloadLink path={`${path}/attachments/${row.index}`}>{`Download ${row.fileName}`}</DownloadLink>
+        ),
+      width: '2fr',
+    },
+  ]
 
   return (
     <DataTable
       label="Attachments"
       rows={email.attachments.map((attachment) => ({ ...attachment, id: String(attachment.index) }))}
       emptyState="This email has no attachments."
-      columns={[
-        { id: 'name', header: 'Name', cell: (row) => <Mono>{row.fileName}</Mono>, isRowHeader: true, width: '2fr' },
-        { id: 'type', header: 'Type', cell: (row) => row.contentType, kind: 'id', width: '1fr' },
-        { id: 'size', header: 'Size', cell: (row) => format.size(row.sizeBytes), kind: 'number', width: 100 },
-        {
-          id: 'content',
-          header: 'Content',
-          cell: (row) =>
-            row.isOmitted ? (
-              'Content omitted (over the capture limit)'
-            ) : (
-              <DownloadLink path={`${path}/attachments/${row.index}`}>{`Download ${row.fileName}`}</DownloadLink>
-            ),
-          width: '2fr',
-        },
-      ]}
+      columns={columns}
     />
   )
 }

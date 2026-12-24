@@ -1,8 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Diagnostics.Metrics;
 using Headless.Messaging;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using MessagingHeaders = Headless.Messaging.Headers;
 
@@ -39,88 +39,39 @@ public sealed class KafkaConsumerLagMetricTests(KafkaFixture fixture) : TestBase
         await session.Consumer.CommitAsync(first.SettlementValue, AbortToken);
 
         // then
-        var lagAfterFirst = await _WaitForLagAsync(group, session.Destination, expected: 1);
+        using var recorder = new TelemetryRecorder(MessagingDiagnostics.SourceName, spans: false);
+        var lagAfterFirst = await _WaitForLagAsync(recorder, group, session.Destination, expected: 1);
         lagAfterFirst.Should().Be(1);
 
         await session.Consumer.CommitAsync(second.SettlementValue, AbortToken);
-        var lagAfterSecond = await _WaitForLagAsync(group, session.Destination, expected: 0);
+        var lagAfterSecond = await _WaitForLagAsync(recorder, group, session.Destination, expected: 0);
         lagAfterSecond.Should().Be(0);
     }
 
-    private static async Task<long?> _WaitForLagAsync(string group, string topic, long expected)
-    {
-        long? last = null;
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
-
-        while (DateTime.UtcNow < deadline)
-        {
-            last = _ReadLag(group, topic);
-            if (last == expected)
+    private static Task<double?> _WaitForLagAsync(
+        TelemetryRecorder recorder,
+        string group,
+        string topic,
+        double expected
+    ) =>
+        Eventually.UntilAsync(
+            () =>
             {
-                return last;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(200), AbortToken);
-        }
-
-        return last;
-    }
-
-    private static long? _ReadLag(string group, string topic)
-    {
-        long? lag = null;
-        using var listener = new MeterListener
-        {
-            InstrumentPublished = (instrument, l) =>
-            {
-                if (
-                    string.Equals(instrument.Meter.Name, MessagingDiagnostics.SourceName, StringComparison.Ordinal)
-                    && string.Equals(instrument.Name, _InstrumentName, StringComparison.Ordinal)
-                )
-                {
-                    l.EnableMeasurementEvents(instrument);
-                }
+                recorder.Clear();
+                recorder.Observe();
+                return recorder
+                    .Of(_InstrumentName)
+                    .SingleOrDefault(m =>
+                        Equals(m.Tags["messaging.consumer.group.name"], group)
+                        && Equals(m.Tags["messaging.destination.name"], topic)
+                        && Equals(m.Tags["messaging.destination.partition.id"], "0")
+                    )
+                    ?.Value;
             },
-        };
-
-        listener.SetMeasurementEventCallback<long>(
-            (_, value, tags, _) =>
-            {
-                string? measuredGroup = null;
-                string? measuredTopic = null;
-                string? partition = null;
-                foreach (var tag in tags)
-                {
-                    switch (tag.Key)
-                    {
-                        case "messaging.consumer.group.name":
-                            measuredGroup = tag.Value as string;
-                            break;
-                        case "messaging.destination.name":
-                            measuredTopic = tag.Value as string;
-                            break;
-                        case "messaging.destination.partition.id":
-                            partition = tag.Value as string;
-                            break;
-                    }
-                }
-
-                if (
-                    string.Equals(measuredGroup, group, StringComparison.Ordinal)
-                    && string.Equals(measuredTopic, topic, StringComparison.Ordinal)
-                    && string.Equals(partition, "0", StringComparison.Ordinal)
-                )
-                {
-                    lag = value;
-                }
-            }
+            lag => lag == expected,
+            TimeSpan.FromSeconds(30),
+            TimeSpan.FromMilliseconds(200)
         );
-
-        listener.Start();
-        listener.RecordObservableInstruments();
-
-        return lag;
-    }
 
     private static TransportMessage _CreateMessage(string destination)
     {

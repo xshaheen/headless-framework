@@ -13,11 +13,16 @@ internal static class PostgreSqlCommitHealthCheck
         command?.ExecuteNonQuery();
     }
 
-    public static async ValueTask VerifyAsync(DbTransaction transaction, CancellationToken cancellationToken)
+    public static ValueTask VerifyAsync(DbTransaction transaction, CancellationToken cancellationToken)
     {
-        await using var command = _CreateCommand(transaction);
+        var command = _CreateCommand(transaction);
 
-        if (command is not null)
+        return command is null ? ValueTask.CompletedTask : _ExecuteAsync(command, cancellationToken);
+    }
+
+    private static async ValueTask _ExecuteAsync(DbCommand command, CancellationToken cancellationToken)
+    {
+        await using (command.ConfigureAwait(false))
         {
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -30,8 +35,8 @@ internal static class PostgreSqlCommitHealthCheck
             return null;
         }
 
-        var connection =
-            transaction.Connection ?? throw new InvalidOperationException("The PostgreSQL transaction is closed.");
+        var connection = transaction.Connection
+            ?? throw new InvalidOperationException("The PostgreSQL transaction is closed.");
         var command = connection.CreateCommand();
         // PostgreSQL answers COMMIT on an aborted transaction with ROLLBACK, a command tag Npgsql's commit API
         // discards. A statement on that transaction surfaces SQLSTATE 25P02 before a COMMIT can be sent. Remove this

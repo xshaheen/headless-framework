@@ -1,9 +1,10 @@
 using Headless.AuditLog;
 using Headless.Context;
 using Headless.EntityFramework;
+using Headless.EntityFramework.Testing;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Fixture;
 
@@ -432,6 +433,88 @@ public sealed class AuditLogIntegrationTests : TestBase
         entry.OldValues.Should().ContainKey("CustomerName");
     }
 
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task should_store_the_event_instant_and_apply_explicit_data_policy_before_enrichment(
+        bool standalone,
+        bool redact
+    )
+    {
+        var enricher = new EventEnricher();
+        var (sp, conn) = await AuditIntegrationFixture.CreateAsync(
+            configure: options =>
+            {
+                if (redact)
+                {
+                    options.SensitiveDataKeys.Add("email");
+                }
+            },
+            configureServices: services => services.AddSingleton<IAuditLogEntryEnricher>(enricher)
+        );
+        await using var connection = conn;
+        await using var provider = sp;
+        await using var scope = sp.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AuditTestDbContext>();
+        var request = new AuditLogWriteRequest
+        {
+            Action = "order.imported",
+            CreatedAt = new DateTimeOffset(2005, 3, 1, 1, 0, 0, TimeSpan.FromHours(3)),
+            Properties = new Dictionary<string, object?>(StringComparer.Ordinal) { ["reason"] = "import" },
+            Data = new(StringComparer.Ordinal)
+            {
+                ["recipients"] = new[] { new { Email = "original", Rank = 2 } },
+                ["contact"] = JsonElement.Parse("""{"EMAIL":"original"}"""),
+            },
+        };
+
+        if (standalone)
+        {
+            await scope
+                .ServiceProvider.GetRequiredService<IAuditLogWriter<AuditTestDbContext>>()
+                .WriteAsync(request, AbortToken);
+        }
+        else
+        {
+            await scope
+                .ServiceProvider.GetRequiredService<IAuditLog<AuditTestDbContext>>()
+                .LogAsync(request, AbortToken);
+            await db.SaveChangesAsync(AbortToken);
+        }
+
+        var expected = redact ? "***" : "original";
+        enricher.Reason.Should().Be("import");
+        enricher.Email.Should().Be(expected);
+        var row = await db.Set<AuditLogEntry>().AsNoTracking().SingleAsync(AbortToken);
+        row.CreatedAt.Should().Be(request.CreatedAt.Value.UtcDateTime);
+        row.CreatedAt.Kind.Should().Be(DateTimeKind.Utc);
+        row.NewValues!.Keys.Should().BeEquivalentTo("recipients", "contact");
+        var recipient = row.NewValues["recipients"].Should().BeOfType<JsonElement>().Which[0];
+        recipient.GetProperty("Email").GetString().Should().Be(expected);
+        recipient.GetProperty("Rank").GetInt32().Should().Be(2);
+        row.NewValues["contact"]
+            .Should()
+            .BeOfType<JsonElement>()
+            .Which.GetProperty("EMAIL")
+            .GetString()
+            .Should()
+            .Be(expected);
+    }
+
+    private sealed class EventEnricher : IAuditLogEntryEnricher
+    {
+        public string? Reason { get; private set; }
+        public string? Email { get; private set; }
+
+        public void Enrich(EntityEntry<AuditLogEntry> entry)
+        {
+            Reason = entry.Entity.Properties?.GetValueOrDefault("reason") as string;
+            var payload = JsonSerializer.SerializeToElement(entry.Entity.NewValues, AuditLogJson.SerializerOptions);
+            Email = payload.GetProperty("recipients")[0].GetProperty(nameof(Email)).GetString();
+        }
+    }
+
     [Fact]
     public async Task explicit_audit_log_async_creates_entry()
     {
@@ -591,10 +674,9 @@ public sealed class AuditLogIntegrationTests : TestBase
         // to the outer save pipeline catch block.
 
         // given
-        var interceptor = new ThrowOnceOnAuditSaveInterceptor();
-        var (sp, conn) = await AuditIntegrationFixture.CreateAsync(
-            configure: null,
-            configureDbContext: builder => builder.AddInterceptors(interceptor)
+        var interceptor = _FailFirstAuditSave();
+        var (sp, conn) = await AuditIntegrationFixture.CreateAsync(configure: null, configureDbContext: builder =>
+            builder.AddInterceptors(interceptor)
         );
         await using var _ = conn;
         await using var __ = sp;
@@ -624,10 +706,9 @@ public sealed class AuditLogIntegrationTests : TestBase
         // Sync mirror of save_changes_discards_audit_entries_when_audit_commit_throws.
 
         // given
-        var interceptor = new ThrowOnceOnAuditSaveInterceptor();
-        var (sp, conn) = await AuditIntegrationFixture.CreateAsync(
-            configure: null,
-            configureDbContext: builder => builder.AddInterceptors(interceptor)
+        var interceptor = _FailFirstAuditSave();
+        var (sp, conn) = await AuditIntegrationFixture.CreateAsync(configure: null, configureDbContext: builder =>
+            builder.AddInterceptors(interceptor)
         );
         await using var _ = conn;
         await using var __ = sp;
@@ -659,9 +740,8 @@ public sealed class AuditLogIntegrationTests : TestBase
         clientInfo.IpAddress.Returns("203.0.113.7");
         clientInfo.UserAgent.Returns("agent/1.0");
 
-        var (sp, conn) = await AuditIntegrationFixture.CreateAsync(
-            configure: null,
-            configureServices: services => services.AddSingleton(clientInfo)
+        var (sp, conn) = await AuditIntegrationFixture.CreateAsync(configure: null, configureServices: services =>
+            services.AddSingleton(clientInfo)
         );
         await using var _ = conn;
         await using var __ = sp;
@@ -708,14 +788,11 @@ public sealed class AuditLogIntegrationTests : TestBase
             .CaptureChanges(Arg.Any<IEnumerable<object>>(), Arg.Any<AuditCaptureContext>())
             .Returns(_ => throw new InvalidOperationException("Simulated capture failure."));
 
-        var (sp, conn) = await AuditIntegrationFixture.CreateAsync(
-            configure: null,
-            configureServices: services =>
-            {
-                services.Unregister<IAuditChangeCapture>();
-                services.AddSingleton(throwingCapture);
-            }
-        );
+        var (sp, conn) = await AuditIntegrationFixture.CreateAsync(configure: null, configureServices: services =>
+        {
+            services.Unregister<IAuditChangeCapture>();
+            services.AddSingleton(throwingCapture);
+        });
         await using var _ = conn;
         await using var __ = sp;
         await using var scope = sp.CreateAsyncScope();
@@ -749,14 +826,11 @@ public sealed class AuditLogIntegrationTests : TestBase
         var throwingUser = Substitute.For<ICurrentUser>();
         throwingUser.UserId.Returns(_ => throw new InvalidOperationException("Simulated claim failure."));
 
-        var (sp, conn) = await AuditIntegrationFixture.CreateAsync(
-            configure: null,
-            configureServices: services =>
-            {
-                services.Unregister<ICurrentUser>();
-                services.AddSingleton(throwingUser);
-            }
-        );
+        var (sp, conn) = await AuditIntegrationFixture.CreateAsync(configure: null, configureServices: services =>
+        {
+            services.Unregister<ICurrentUser>();
+            services.AddSingleton(throwingUser);
+        });
         await using var _ = conn;
         await using var __ = sp;
         await using var scope = sp.CreateAsyncScope();
@@ -806,47 +880,12 @@ public sealed class AuditLogIntegrationTests : TestBase
         count.Should().Be(0);
     }
 
-    private sealed class ThrowOnceOnAuditSaveInterceptor : SaveChangesInterceptor
+    // Fails the first save that carries a pending audit row, before it reaches the database.
+    private static SaveChangesFailureInterceptor<AuditLogEntry> _FailFirstAuditSave()
     {
-        private bool _hasThrown;
-
-        public override InterceptionResult<int> SavingChanges(
-            DbContextEventData eventData,
-            InterceptionResult<int> result
-        )
-        {
-            _ThrowIfAuditSave(eventData.Context);
-            return base.SavingChanges(eventData, result);
-        }
-
-        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
-            DbContextEventData eventData,
-            InterceptionResult<int> result,
-            CancellationToken cancellationToken = default
-        )
-        {
-            _ThrowIfAuditSave(eventData.Context);
-            return base.SavingChangesAsync(eventData, result, cancellationToken);
-        }
-
-        private void _ThrowIfAuditSave(DbContext? context)
-        {
-            if (_hasThrown || context is null)
-            {
-                return;
-            }
-
-            var hasPendingAuditRow = context
-                .ChangeTracker.Entries<AuditLogEntry>()
-                .Any(entry => entry.State == EntityState.Added);
-
-            if (!hasPendingAuditRow)
-            {
-                return;
-            }
-
-            _hasThrown = true;
-            throw new InvalidOperationException("Simulated audit save failure.");
-        }
+        return new SaveChangesFailureInterceptor<AuditLogEntry>(
+            static _ => new InvalidOperationException("Simulated audit save failure."),
+            static entry => entry.State == EntityState.Added
+        );
     }
 }

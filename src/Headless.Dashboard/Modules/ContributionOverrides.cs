@@ -26,6 +26,12 @@ namespace Headless.Dashboard;
 public sealed class ContributionOverrides
 {
     /// <summary>
+    /// The canonical configuration section path for dashboard contribution overrides
+    /// (<c>Headless:Dashboard:Contributions</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Dashboard:Contributions";
+
+    /// <summary>
     /// Gets or sets the ids of the disabled contributions. A sidebar section whose every entry is disabled is dropped.
     /// Bound from the <c>Disable</c> key.
     /// </summary>

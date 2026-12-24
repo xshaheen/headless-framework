@@ -1,0 +1,35 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Idempotency": {
+          "type": "object",
+          "properties": {
+            "Caching": {
+              "type": "object",
+              "description": "Where the cache-backed idempotency provider keeps its entries.",
+              "properties": {
+                "CacheName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the name of the keyed ICache instance that holds the records, or null (the default) for the application's remote cache: the registered IRemoteCache when there is one, and the default ICache otherwise."
+                },
+                "KeyPrefix": {
+                  "type": "string",
+                  "description": "Gets or sets the prefix of every cache key this provider writes: one entry per record plus the generation counter. Default: headless:idempotency:. Give applications that share one cache distinct prefixes, or they share records and generations.",
+                  "default": "headless:idempotency:"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

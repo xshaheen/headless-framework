@@ -67,24 +67,22 @@ internal sealed class TusS3TestHost : IDisposable
                 {
                     app.UseRouting();
                     app.UseEndpoints(endpoints =>
-                        endpoints.MapTus(
-                            Endpoint,
-                            _ =>
-                                Task.FromResult(
-                                    new DefaultTusConfiguration
+                        endpoints.MapTus(Endpoint, _ =>
+                            Task.FromResult(
+                                new DefaultTusConfiguration
+                                {
+                                    Store = store!,
+                                    Expiration =
+                                        absoluteExpiration ? new AbsoluteExpiration(TimeSpan.FromMinutes(30))
+                                        : slidingExpiration ? new SlidingExpiration(TimeSpan.FromMinutes(30))
+                                        : null,
+                                    Events = new Events
                                     {
-                                        Store = store!,
-                                        Expiration =
-                                            absoluteExpiration ? new AbsoluteExpiration(TimeSpan.FromMinutes(30))
-                                            : slidingExpiration ? new SlidingExpiration(TimeSpan.FromMinutes(30))
-                                            : null,
-                                        Events = new Events
-                                        {
-                                            OnFileCompleteAsync = context =>
-                                                onFileComplete?.Invoke(context) ?? Task.CompletedTask,
-                                        },
-                                    }
-                                )
+                                        OnFileCompleteAsync = context =>
+                                            onFileComplete?.Invoke(context) ?? Task.CompletedTask,
+                                    },
+                                }
+                            )
                         )
                     );
                 })

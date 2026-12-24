@@ -6,6 +6,7 @@ using Headless.Sms.Twilio;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Http;
 using Microsoft.Extensions.Http.Resilience;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -22,9 +23,31 @@ namespace Headless.Sms;
 public static class SetupTwilio
 {
     internal const string HttpClientName = "Headless:TwilioSms";
+    private static readonly TimeSpan _PooledConnectionLifetime = TimeSpan.FromMinutes(2);
 
     extension(HeadlessSmsSetupBuilder setup)
     {
+        /// <summary>
+        /// Selects Twilio, binding and validating <see cref="TwilioSmsOptions"/> from the
+        /// <see cref="TwilioSmsOptions.SectionPath"/> (<c>Headless:Sms:Twilio</c>) configuration section.
+        /// </summary>
+        /// <returns>The same builder, for chaining.</returns>
+        public HeadlessSmsSetupBuilder UseTwilio()
+        {
+            setup.RegisterDefaultProvider(services =>
+                AddTwilioSmsCore(
+                    services,
+                    name: null,
+                    static (s, n) =>
+                        s.Configure<TwilioSmsOptions, TwilioSmsOptionsValidator>(TwilioSmsOptions.SectionPath, n),
+                    configureClient: null,
+                    configureResilience: null
+                )
+            );
+
+            return setup;
+        }
+
         /// <summary>Selects Twilio, binding and validating <see cref="TwilioSmsOptions"/> from configuration.</summary>
         /// <remarks>
         /// HTTP retry is disabled by default because SMS sends are not idempotent. Pass
@@ -147,6 +170,20 @@ public static class SetupTwilio
             ? services.AddHttpClient(httpClientName)
             : services.AddHttpClient(httpClientName, configureClient);
 
+        // ITwilioRestClient is registered as a singleton and captures one HttpClient from IHttpClientFactory.
+        // Pinning a factory client defeats its 2-minute handler rotation, so disable handler rotation and bound
+        // pooled connection lifetimes on the primary handler instead so DNS changes still take effect.
+        httpClientBuilder.SetHandlerLifetime(Timeout.InfiniteTimeSpan);
+
+        // Adjust the effective primary handler rather than replacing it, so transport settings the host gave this
+        // client (proxy, certificates, timeouts) survive. A post-configure action runs after every Configure, so it
+        // sees a handler the host registered before or after UseTwilio.
+        services.PostConfigure<HttpClientFactoryOptions>(httpClientName, static options =>
+            options.HttpMessageHandlerBuilderActions.Add(static builder =>
+                _ConfigurePrimaryHandler(builder.PrimaryHandler)
+            )
+        );
+
         // SMS sends are not idempotent: a retried send can deliver twice. Twilio keeps a hand-written setup (its
         // sender wraps an SDK ITwilioRestClient the provider template cannot construct), but its pipeline is still
         // derived from the declared effect, so a host-wide default handler cannot re-enable retry.
@@ -154,12 +191,23 @@ public static class SetupTwilio
 
         if (name is null)
         {
+            services.TryAddSingleton<TwilioResponseStatusCapture>();
+            httpClientBuilder.AddHttpMessageHandler(static sp => new TwilioResponseStatusHandler(
+                sp.GetRequiredService<TwilioResponseStatusCapture>()
+            ));
+
             services.TryAddSingleton<ITwilioRestClient>(static sp =>
                 _CreateTwilioClient(sp, HttpClientName, optionsName: null)
             );
 
+            services.TryAddSingleton<ITwilioWebhookValidator>(static sp => new TwilioWebhookValidator(
+                sp.GetRequiredService<IOptionsMonitor<TwilioSmsOptions>>(),
+                optionsName: null
+            ));
+
             services.AddSingleton<ISmsSender>(static sp => new TwilioSmsSender(
                 sp.GetRequiredService<ITwilioRestClient>(),
+                sp.GetRequiredService<TwilioResponseStatusCapture>(),
                 sp.GetRequiredService<IOptionsMonitor<TwilioSmsOptions>>(),
                 optionsName: null,
                 sp.GetRequiredService<ILogger<TwilioSmsSender>>()
@@ -168,18 +216,50 @@ public static class SetupTwilio
             return;
         }
 
+        services.AddKeyedSingleton<TwilioResponseStatusCapture>(name);
+        httpClientBuilder.AddHttpMessageHandler(sp => new TwilioResponseStatusHandler(
+            sp.GetRequiredKeyedService<TwilioResponseStatusCapture>(name)
+        ));
+
         services.AddKeyedSingleton<ITwilioRestClient>(name, (sp, _) => _CreateTwilioClient(sp, httpClientName, name));
 
-        services.AddKeyedSingleton<ISmsSender>(
-            name,
-            (sp, _) =>
-                new TwilioSmsSender(
-                    sp.GetRequiredKeyedService<ITwilioRestClient>(name),
-                    sp.GetRequiredService<IOptionsMonitor<TwilioSmsOptions>>(),
-                    name,
-                    sp.GetRequiredService<ILogger<TwilioSmsSender>>()
-                )
+        services.AddKeyedSingleton<ITwilioWebhookValidator>(name, (sp, _) =>
+            new TwilioWebhookValidator(sp.GetRequiredService<IOptionsMonitor<TwilioSmsOptions>>(), name)
         );
+
+        services.AddKeyedSingleton<ISmsSender>(name, (sp, _) =>
+            new TwilioSmsSender(
+                sp.GetRequiredKeyedService<ITwilioRestClient>(name),
+                sp.GetRequiredKeyedService<TwilioResponseStatusCapture>(name),
+                sp.GetRequiredService<IOptionsMonitor<TwilioSmsOptions>>(),
+                name,
+                sp.GetRequiredService<ILogger<TwilioSmsSender>>()
+            )
+        );
+    }
+
+    private static void _ConfigurePrimaryHandler(HttpMessageHandler handler)
+    {
+        // Twilio's REST API never redirects. Following one would resend the account credentials and the
+        // non-idempotent send POST to another origin, so redirects stay off whatever handler the host supplied.
+        switch (handler)
+        {
+            case SocketsHttpHandler sockets:
+                sockets.AllowAutoRedirect = false;
+
+                // Keep a lifetime the host chose; bound only the unbounded default.
+                if (sockets.PooledConnectionLifetime == Timeout.InfiniteTimeSpan)
+                {
+                    sockets.PooledConnectionLifetime = _PooledConnectionLifetime;
+                }
+
+                break;
+            // HttpClientHandler hides its pool lifetime, so a host that picks it keeps unbounded pooled connections;
+            // the docs steer hosts to SocketsHttpHandler instead of rejecting a transport they chose deliberately.
+            case HttpClientHandler clientHandler:
+                clientHandler.AllowAutoRedirect = false;
+                break;
+        }
     }
 
     private static TwilioRestClient _CreateTwilioClient(
@@ -190,10 +270,11 @@ public static class SetupTwilio
     {
         var options = serviceProvider.GetRequiredService<IOptionsMonitor<TwilioSmsOptions>>().Get(optionsName);
         var httpClient = serviceProvider.GetRequiredService<IHttpClientFactory>().CreateClient(httpClientName);
+        var useApiKey = !string.IsNullOrEmpty(options.ApiKeySid);
 
         return new TwilioRestClient(
-            username: options.Sid,
-            password: options.AuthToken,
+            username: useApiKey ? options.ApiKeySid : options.Sid,
+            password: useApiKey ? options.ApiKeySecret : options.AuthToken,
             accountSid: options.Sid,
             region: options.Region,
             httpClient: new global::Twilio.Http.SystemNetHttpClient(httpClient),
@@ -213,6 +294,30 @@ public static class SetupTwilioNamed
 {
     extension(HeadlessSmsInstanceBuilder instance)
     {
+        /// <summary>
+        /// Uses Twilio for this named instance, binding and validating <see cref="TwilioSmsOptions"/> from the
+        /// <c>Headless:Sms:Twilio:{name}</c> configuration section. Named instances read only their own
+        /// sub-section and never inherit values from the default section.
+        /// </summary>
+        /// <returns>The instance builder, for chaining.</returns>
+        public HeadlessSmsInstanceBuilder UseTwilio()
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(TwilioSmsOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+                SetupTwilio.AddTwilioSmsCore(
+                    services,
+                    name,
+                    (s, n) => s.Configure<TwilioSmsOptions, TwilioSmsOptionsValidator>(sectionPath, n),
+                    configureClient: null,
+                    configureResilience: null
+                )
+            );
+
+            return instance;
+        }
+
         /// <summary>Uses Twilio for this named instance, binding and validating <see cref="TwilioSmsOptions"/> from configuration.</summary>
         /// <remarks>
         /// HTTP retry is disabled by default because SMS sends are not idempotent. Pass

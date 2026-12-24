@@ -7,83 +7,50 @@ namespace Tests;
 public sealed class IsNotNullOrWhiteSpace
 {
     [Fact]
-    public void should_throw_argument_null_exception_if_argument_is_null_or_empty_when_is_not_null_or_white_space()
+    public void should_return_argument_when_valid()
     {
-        // given
+        Argument.IsNotNullOrWhiteSpace("valid").Should().Be("valid");
+    }
+
+    [Fact]
+    public void should_throw_when_argument_is_null_empty_or_white_space()
+    {
         const string? nullArgument = null;
-        var customMessage = "Error argument is null";
+        const string nullMessage = "Error argument is null";
+        _AssertThrows<ArgumentNullException>(
+            () => Argument.IsNotNullOrWhiteSpace(nullArgument),
+            () => Argument.IsNotNullOrWhiteSpace(nullArgument, nullMessage),
+            $"Required argument \"{nameof(nullArgument)}\" was null. (Parameter '{nameof(nullArgument)}')",
+            $"{nullMessage} (Parameter '{nameof(nullArgument)}')"
+        );
 
-        // when
-        Action nullAction = () => Argument.IsNotNullOrWhiteSpace(nullArgument);
-        Action nullActionWithCustomMessage = () => Argument.IsNotNullOrWhiteSpace(nullArgument, customMessage);
-
-        // then
-        nullAction
-            .Should()
-            .ThrowExactly<ArgumentNullException>()
-            .WithMessage(
-                $"Required argument \"{nameof(nullArgument)}\" was null. (Parameter '{nameof(nullArgument)}')"
-            );
-
-        nullActionWithCustomMessage
-            .Should()
-            .ThrowExactly<ArgumentNullException>()
-            .WithMessage($"{customMessage} (Parameter '{nameof(nullArgument)}')");
-
-        // given
         const string emptyArgument = "";
-        customMessage = "Error argument is empty";
+        const string emptyMessage = "Error argument is empty";
+        _AssertThrows<ArgumentException>(
+            () => Argument.IsNotNullOrWhiteSpace(emptyArgument),
+            () => Argument.IsNotNullOrWhiteSpace(emptyArgument, emptyMessage),
+            $"Required argument \"{nameof(emptyArgument)}\" was empty. (Parameter '{nameof(emptyArgument)}')",
+            $"{emptyMessage} (Parameter '{nameof(emptyArgument)}')"
+        );
 
-        // when
-        Action emptyAction = () => Argument.IsNotNullOrWhiteSpace(emptyArgument);
-        Action emptyActionWithCustomMessage = () => Argument.IsNotNullOrWhiteSpace(emptyArgument, customMessage);
-
-        // then
-        emptyAction
-            .Should()
-            .ThrowExactly<ArgumentException>()
-            .WithMessage(
-                $"Required argument \"{nameof(emptyArgument)}\" was empty. (Parameter '{nameof(emptyArgument)}')"
-            );
-
-        emptyActionWithCustomMessage
-            .Should()
-            .ThrowExactly<ArgumentException>()
-            .WithMessage($"{customMessage} (Parameter '{nameof(emptyArgument)}')");
-    }
-
-    [Fact]
-    public void should_throw_argument_exception_if_argument_is_white_space_when_is_not_null_or_white_space()
-    {
-        // given
         const string argument = "   ";
-        const string customMessage = "Error argument is empty";
-
-        // when
-        Action action = () => Argument.IsNotNullOrWhiteSpace(argument);
-        Action actionWithCustomMessage = () => Argument.IsNotNullOrWhiteSpace(argument, customMessage);
-
-        // then
-        action
-            .Should()
-            .ThrowExactly<ArgumentException>()
-            .WithMessage(
-                $"Required argument \"{nameof(argument)}\" was empty or white space. (Parameter '{nameof(argument)}')"
-            );
-
-        actionWithCustomMessage
-            .Should()
-            .ThrowExactly<ArgumentException>()
-            .WithMessage($"{customMessage} (Parameter '{nameof(argument)}')");
+        _AssertThrows<ArgumentException>(
+            () => Argument.IsNotNullOrWhiteSpace(argument),
+            () => Argument.IsNotNullOrWhiteSpace(argument, emptyMessage),
+            $"Required argument \"{nameof(argument)}\" was empty or white space. (Parameter '{nameof(argument)}')",
+            $"{emptyMessage} (Parameter '{nameof(argument)}')"
+        );
     }
 
-    [Fact]
-    public void should_return_argument_if_argument_is_valid_when_is_not_null_or_white_space()
+    private static void _AssertThrows<TException>(
+        Action defaultCall,
+        Action customCall,
+        string defaultMessage,
+        string customMessage
+    )
+        where TException : Exception
     {
-        // given
-        const string argument = "valid";
-
-        // when & then
-        Argument.IsNotNullOrWhiteSpace(argument).Should().Be(argument);
+        defaultCall.Should().ThrowExactly<TException>().WithMessage(defaultMessage);
+        customCall.Should().ThrowExactly<TException>().WithMessage(customMessage);
     }
 }

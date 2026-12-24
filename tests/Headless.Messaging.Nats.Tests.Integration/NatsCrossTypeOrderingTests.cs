@@ -79,9 +79,7 @@ public sealed class NatsCrossTypeOrderingTests(NatsFixture fixture) : TestBase
         await using (var listener = await _ListenAsync(options, identity, names))
         {
             // then - every message the legacy durables had not settled arrives once, in stream order
-            (await listener.TakeAsync(3))
-                .Should()
-                .Equal("pending-1", "pending-2", "pending-3");
+            (await listener.TakeAsync(3)).Should().Equal("pending-1", "pending-2", "pending-3");
             await listener.ExpectNothingMoreAsync(() => _PublishAsync(names[1], "sentinel"), "sentinel");
         }
 
@@ -119,12 +117,10 @@ public sealed class NatsCrossTypeOrderingTests(NatsFixture fixture) : TestBase
         var natsOptions = new NatsMessagingOptions
         {
             Servers = fixture.ConnectionString,
-            StreamProvisioning = NatsStreamProvisioning.Reconcile,
             StreamOptions = config => config.Storage = StreamConfigStorage.Memory,
         };
-        natsOptions.Streams.Own(
-            streamName,
-            s => s.Subjects(NatsPhysicalAddress.Subject("", MessageLane.Bus, $"{key}.>"))
+        natsOptions.Streams.Own(streamName, s =>
+            s.Subjects(NatsPhysicalAddress.Subject("", MessageLane.Bus, $"{key}.>"))
         );
         var options = Options.Create(natsOptions);
         var stream = await _ProvisionAsync(options, names);
@@ -149,9 +145,7 @@ public sealed class NatsCrossTypeOrderingTests(NatsFixture fixture) : TestBase
         await _PublishAsync(names[0], "new");
 
         // then - only the message published after the switch
-        (await listener.TakeAsync(1))
-            .Should()
-            .Equal("new");
+        (await listener.TakeAsync(1)).Should().Equal("new");
         await listener.ExpectNothingMoreAsync(() => _PublishAsync(names[1], "sentinel"), "sentinel");
     }
 
@@ -160,14 +154,19 @@ public sealed class NatsCrossTypeOrderingTests(NatsFixture fixture) : TestBase
             new NatsMessagingOptions
             {
                 Servers = fixture.ConnectionString,
-                StreamProvisioning = NatsStreamProvisioning.Reconcile,
                 StreamOptions = config => config.Storage = StreamConfigStorage.Memory,
             }
         );
 
     private async Task<string> _ProvisionAsync(IOptions<NatsMessagingOptions> options, string[] names)
     {
-        await using var client = new NatsConsumerClient("provisioner", 0, options, _serviceProvider);
+        await using var client = new NatsConsumerClient(
+            "provisioner",
+            0,
+            options,
+            _serviceProvider,
+            provisionsTopology: true
+        );
         await client.ConnectAsync(AbortToken);
         await client.FetchMessageNamesAsync(names, AbortToken);
         return new NatsStreamProvisioner(options).StreamName(MessageLane.Bus, names[0]);
@@ -264,7 +263,9 @@ public sealed class NatsCrossTypeOrderingTests(NatsFixture fixture) : TestBase
 
         public Listener(string identity, IOptions<NatsMessagingOptions> options, IServiceProvider serviceProvider)
         {
-            var client = new NatsConsumerClient(identity, 0, options, serviceProvider);
+            // A client that creates its own streams and durable, as a runtime subscription does, so it runs the
+            // hand-off from the per-message durables itself.
+            var client = new NatsConsumerClient(identity, 0, options, serviceProvider, provisionsTopology: true);
             _client = client;
             client.OnMessageCallback = async (message, sender) =>
             {

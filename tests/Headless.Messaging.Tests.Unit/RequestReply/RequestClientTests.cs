@@ -57,16 +57,11 @@ public sealed class RequestClientTests : TestBase
         // given
         await using var provider = await _StartHostAsync();
         _responder.OnRequest = request => new ValueTask(
-            Replies.SendOkAsync(
-                provider,
-                request,
-                new PriceQuote(42m),
-                headers =>
-                {
-                    headers["x-quote-source"] = "cache";
-                    headers[Headers.CorrelationId] = "corr-1";
-                }
-            )
+            Replies.SendOkAsync(provider, request, new PriceQuote(42m), headers =>
+            {
+                headers["x-quote-source"] = "cache";
+                headers[Headers.CorrelationId] = "corr-1";
+            })
         );
 
         // when
@@ -83,6 +78,102 @@ public sealed class RequestClientTests : TestBase
             .Equal(new Dictionary<string, string?>(StringComparer.Ordinal) { ["x-quote-source"] = "cache" });
         reply.MessageId.Should().NotBeNullOrWhiteSpace();
         reply.CorrelationId.Should().Be("corr-1");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_complete_the_call_with_the_derived_response_when_the_response_contract_is_polymorphic(
+        bool found
+    )
+    {
+        // given — the host's own responder half answers under the declared abstract base, as a responder host does
+        await using var provider = await _StartHostAsync(configureServices: _DeclarePriceLookup);
+        PriceLookup answer = found ? new PriceFound(42m) : new PriceNotFound("sku-1");
+        _responder.OnRequest = request =>
+            provider
+                .GetRequiredService<ResponderReplies>()
+                .SendResponseAsync(
+                    new Message(request.Headers, value: null),
+                    answer,
+                    typeof(PriceLookup),
+                    responseHeaders: null,
+                    default
+                );
+
+        // when
+        var lookup = await _Client(provider)
+            .RequestAsync<PriceQuoteRequest, PriceLookup>(
+                new PriceQuoteRequest("sku-1"),
+                cancellationToken: AbortToken
+            );
+
+        // then — the caller gets the concrete subtype back, not a base it cannot construct
+        lookup.Should().BeOfType(answer.GetType()).And.Be(answer);
+    }
+
+    [Fact]
+    public async Task should_fault_the_call_as_response_not_sent_when_the_responder_returns_an_unlisted_subtype()
+    {
+        // given — the responder answers with a subtype its own base does not list, which it cannot serialize
+        await using var provider = await _StartHostAsync(configureServices: _DeclarePriceLookup);
+        _responder.OnRequest = request =>
+            provider
+                .GetRequiredService<ResponderReplies>()
+                .SendResponseAsync(
+                    new Message(request.Headers, value: null),
+                    new PriceUnlisted("discontinued"),
+                    typeof(PriceLookup),
+                    responseHeaders: null,
+                    default
+                );
+
+        // when
+        var act = () =>
+            _Client(provider)
+                .RequestAsync<PriceQuoteRequest, PriceLookup>(
+                    new PriceQuoteRequest("sku-1"),
+                    cancellationToken: AbortToken
+                );
+
+        // then — the caller learns the work ran without an answer, instead of waiting out its timeout
+        var thrown = await act.Should().ThrowAsync<RequestFaultedException>();
+        thrown.Which.Code.Should().Be(RequestFaultCodes.ResponseNotSent);
+    }
+
+    [Fact]
+    public async Task should_fail_the_call_as_unreadable_when_the_reply_names_a_subtype_the_caller_does_not_know()
+    {
+        // given — a responder on a newer contract answers with a discriminator this caller's base does not list
+        await using var provider = await _StartHostAsync(configureServices: _DeclarePriceLookup);
+        _responder.OnRequest = request => new ValueTask(
+            Replies.SendOkAsync(
+                provider,
+                request,
+                new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    ["$type"] = "discontinued",
+                    ["sku"] = "sku-1",
+                },
+                headers =>
+                {
+                    headers[Headers.MessageName] = PriceLookupContract.Name;
+                    headers[Headers.ContractVersion] = PriceLookupContract.Version;
+                }
+            )
+        );
+
+        // when
+        var act = () =>
+            _Client(provider)
+                .RequestAsync<PriceQuoteRequest, PriceLookup>(
+                    new PriceQuoteRequest("sku-1"),
+                    cancellationToken: AbortToken
+                );
+
+        // then — the work ran, so the call ends with the unreadable-body error rather than a timeout
+        var thrown = await act.Should().ThrowAsync<MessageDeserializationException>();
+        thrown.Which.InnerException.Should().BeAssignableTo<JsonException>();
     }
 
     [Fact]
@@ -108,6 +199,110 @@ public sealed class RequestClientTests : TestBase
             .Parse(request.Headers[Headers.RequestDeadline]!, CultureInfo.InvariantCulture)
             .Should()
             .Be(startedAt.AddSeconds(7));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_reject_an_excluded_queue_request_before_waiting_for_listener_or_registering_pending(
+        bool useInlineSingleLane
+    )
+    {
+        // given — PriceQuoteRequest is Bus-only (Queue excluded), PriceQuote is allowed, and the host is NOT
+        // started so the reply listener is never ready (a wait would time out or hang instead of failing immediately)
+        await using var provider = _BuildHost(configureServices: services =>
+            services.ConfigureMessaging(messaging =>
+            {
+                if (useInlineSingleLane)
+                {
+                    messaging.Message<PriceQuoteRequest>("pricing.quote-request", MessageLanes.Bus, "1");
+                }
+                else
+                {
+                    messaging.Message<PriceQuoteRequest>("pricing.quote-request", MessageLanes.Both, "1");
+                    messaging.RestrictTo<PriceQuoteRequest>(MessageLane.Bus);
+                }
+            })
+        );
+
+        // when
+        var act = () =>
+            _Client(provider)
+                .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                    new PriceQuoteRequest("sku-1"),
+                    new RequestOptions { Timeout = TimeSpan.FromMinutes(1) },
+                    AbortToken
+                );
+
+        // then
+        await act.Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage($"*{nameof(PriceQuoteRequest)}*Queue*Bus*");
+        _Pending(provider).PendingCount.Should().Be(0);
+        _Pending(provider).TrackedCount.Should().Be(0);
+        _responder.Sent.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_preserve_prefixed_versioned_schema_for_a_bus_only_reply_contract(bool useInlineSingleLane)
+    {
+        // given — request is Queue-only, reply is a versioned Bus-only contract ("tests.quote", "2") under prefix "acme"
+        await using var provider = await _StartHostAsync(
+            configureServices: services =>
+                services.ConfigureMessaging(messaging =>
+                {
+                    if (useInlineSingleLane)
+                    {
+                        messaging.Message<PriceQuoteRequest>("pricing.quote-request", MessageLanes.Queue, "1");
+                    }
+                    else
+                    {
+                        messaging.Message<PriceQuoteRequest>("pricing.quote-request", MessageLanes.Both, "1");
+                        messaging.RestrictTo<PriceQuoteRequest>(MessageLane.Queue);
+                        messaging.RestrictTo<PriceQuote>(MessageLane.Bus);
+                    }
+                }),
+            configureOptions: options => options.MessageNamePrefix = "acme",
+            priceQuoteLanes: useInlineSingleLane ? MessageLanes.Bus : MessageLanes.Both
+        );
+
+        // First prove the caller expects ("acme.tests.quote", "2") rather than falling back to version "1".
+        _responder.OnRequest = request => new ValueTask(
+            Replies.SendOkAsync(provider, request, new PriceQuote(99m), headers =>
+            {
+                headers[Headers.MessageName] = "acme.tests.quote";
+                headers[Headers.ContractVersion] = "1";
+            })
+        );
+
+        var mismatched = () =>
+            _Client(provider)
+                .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                    new PriceQuoteRequest("sku-1"),
+                    cancellationToken: AbortToken
+                );
+        await mismatched.Should().ThrowAsync<ResponseContractMismatchException>();
+
+        // Then prove ResponderReplies stamps the exact same prefixed versioned schema so the full round trip succeeds.
+        _responder.OnRequest = request =>
+            provider
+                .GetRequiredService<ResponderReplies>()
+                .SendResponseAsync(
+                    new Message(request.Headers, value: null),
+                    new PriceQuote(99m),
+                    typeof(PriceQuote),
+                    responseHeaders: null,
+                    default
+                );
+
+        // when
+        var quote = await _Client(provider)
+            .RequestAsync<PriceQuoteRequest, PriceQuote>(new PriceQuoteRequest("sku-2"), cancellationToken: AbortToken);
+
+        // then
+        quote.Should().Be(new PriceQuote(99m));
     }
 
     [Fact]
@@ -251,9 +446,7 @@ public sealed class RequestClientTests : TestBase
         await Replies.SendOkAsync(provider, request, new PriceQuote(11m));
 
         // then
-        (await call.WaitAsync(TimeSpan.FromSeconds(10), AbortToken))
-            .Should()
-            .Be(new PriceQuote(11m));
+        (await call.WaitAsync(TimeSpan.FromSeconds(10), AbortToken)).Should().Be(new PriceQuote(11m));
     }
 
     [Fact]
@@ -335,6 +528,7 @@ public sealed class RequestClientTests : TestBase
     [Theory]
     [InlineData("other.contract", null)]
     [InlineData(null, "9")]
+    [InlineData(nameof(PriceQuote), "1")]
     public async Task should_fail_with_a_contract_mismatch_when_the_reply_carries_another_response_contract(
         string? name,
         string? version
@@ -342,52 +536,11 @@ public sealed class RequestClientTests : TestBase
     {
         // given
         await using var provider = await _StartHostAsync();
-        _responder.OnRequest = request => new ValueTask(
-            Replies.SendOkAsync(
-                provider,
-                request,
-                new PriceQuote(1m),
-                h =>
-                {
-                    h[Headers.MessageName] = name ?? h[Headers.MessageName];
-                    h[Headers.ContractVersion] = version ?? h[Headers.ContractVersion];
-                }
-            )
-        );
-
-        // when
-        var act = () =>
-            _Client(provider)
-                .RequestAsync<PriceQuoteRequest, PriceQuote>(
-                    new PriceQuoteRequest("sku-1"),
-                    cancellationToken: AbortToken
-                );
-
-        // then
-        var thrown = await act.Should().ThrowAsync<ResponseContractMismatchException>();
-        thrown.Which.ExpectedMessageName.Should().Be(PriceQuoteContract.Name);
-        thrown.Which.ExpectedContractVersion.Should().Be(PriceQuoteContract.Version);
-        thrown.Which.ActualMessageName.Should().Be(name ?? PriceQuoteContract.Name);
-        thrown.Which.ActualContractVersion.Should().Be(version ?? PriceQuoteContract.Version);
-    }
-
-    [Fact]
-    public async Task should_expect_the_response_contract_declared_for_the_response_type()
-    {
-        // given — a reply stamped with the type's conventional name and version, not the declared contract
-        await using var provider = await _StartHostAsync();
-        _responder.OnRequest = request => new ValueTask(
-            Replies.SendOkAsync(
-                provider,
-                request,
-                new PriceQuote(9m),
-                h =>
-                {
-                    h[Headers.MessageName] = nameof(PriceQuote);
-                    h[Headers.ContractVersion] = "1";
-                }
-            )
-        );
+        _responder.OnRequest = request => new ValueTask(Replies.SendOkAsync(provider, request, new PriceQuote(1m), h =>
+            {
+                h[Headers.MessageName] = name ?? h[Headers.MessageName];
+                h[Headers.ContractVersion] = version ?? h[Headers.ContractVersion];
+            }));
 
         // when
         var act = () =>
@@ -401,8 +554,8 @@ public sealed class RequestClientTests : TestBase
         var thrown = await act.Should().ThrowAsync<ResponseContractMismatchException>();
         thrown.Which.ExpectedMessageName.Should().Be(PriceQuoteContract.Name);
         thrown.Which.ExpectedContractVersion.Should().Be(PriceQuoteContract.Version);
-        thrown.Which.ActualMessageName.Should().Be(nameof(PriceQuote));
-        thrown.Which.ActualContractVersion.Should().Be("1");
+        thrown.Which.ActualMessageName.Should().Be(name ?? PriceQuoteContract.Name);
+        thrown.Which.ActualContractVersion.Should().Be(version ?? PriceQuoteContract.Version);
     }
 
     [Fact]
@@ -447,9 +600,7 @@ public sealed class RequestClientTests : TestBase
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
 
         // then
-        (await call)
-            .Should()
-            .Be(new PriceQuote(5m));
+        (await call).Should().Be(new PriceQuote(5m));
     }
 
     [Fact]
@@ -571,7 +722,9 @@ public sealed class RequestClientTests : TestBase
     public async Task should_stamp_the_ambient_tenant_and_round_trip_it_when_the_host_propagates_tenants()
     {
         // given
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.AddHeadlessTenancy(tenancy => tenancy.Messaging(messaging => messaging.PropagateTenant()));
         await using var provider = await _StartHostAsync(services: builder.Services);
         _responder.OnRequest = request => new ValueTask(Replies.SendOkAsync(provider, request, new PriceQuote(7m)));
@@ -703,83 +856,37 @@ public sealed class RequestClientTests : TestBase
         quote.Should().Be(new PriceQuote(2m));
     }
 
-    [Fact]
-    public async Task should_cap_a_nested_request_timeout_at_the_inbound_request_remaining_deadline()
-    {
-        // given — the consumer answers a request that has 3 seconds left and asks for 10
-        await using var provider = await _StartHostAsync();
-        var now = _time.GetUtcNow();
-        provider.GetRequiredService<IConsumeContextAccessor>().Current = _ConsumeContext(
-            unitOfWork: null,
-            _InboundRequestHeaders(now.AddSeconds(3))
-        );
-
-        // when
-        var call = _Client(provider)
-            .RequestAsync<PriceQuoteRequest, PriceQuote>(
-                new PriceQuoteRequest("sku-1"),
-                new RequestOptions { Timeout = TimeSpan.FromSeconds(10) },
-                AbortToken
-            );
-        var sent = await _responder.NextRequestAsync(AbortToken);
-        _time.Advance(TimeSpan.FromSeconds(3));
-
-        // then
-        _SentDeadline(sent).Should().Be(now.AddSeconds(3), "the outbound deadline never passes the inbound one");
-        var thrown = await call.Awaiting(x => x).Should().ThrowAsync<RequestTimeoutException>();
-        thrown.Which.Timeout.Should().Be(TimeSpan.FromSeconds(3));
-    }
-
-    [Fact]
-    public async Task should_cap_the_default_timeout_at_the_inbound_request_remaining_deadline()
-    {
-        // given — no per-call timeout, a 30 second default, and 5 seconds left upstream
-        await using var provider = await _StartHostAsync();
-        var now = _time.GetUtcNow();
-        provider.GetRequiredService<IConsumeContextAccessor>().Current = _ConsumeContext(
-            unitOfWork: null,
-            _InboundRequestHeaders(now.AddSeconds(5))
-        );
-
-        // when
-        var call = _Client(provider)
-            .RequestAsync<PriceQuoteRequest, PriceQuote>(new PriceQuoteRequest("sku-1"), cancellationToken: AbortToken);
-        var sent = await _responder.NextRequestAsync(AbortToken);
-
-        // then
-        _SentDeadline(sent).Should().Be(now.AddSeconds(5));
-        _time.Advance(TimeSpan.FromSeconds(5));
-        (await call.Awaiting(x => x).Should().ThrowAsync<RequestTimeoutException>())
-            .Which.Timeout.Should()
-            .Be(TimeSpan.FromSeconds(5));
-    }
-
-    [Fact]
-    public async Task should_keep_a_requested_timeout_shorter_than_the_inbound_remaining_deadline()
+    [Theory]
+    [InlineData(3, 10, 3)] // explicit timeout capped at inbound remaining deadline
+    [InlineData(5, null, 5)] // 30s default timeout capped at inbound remaining deadline
+    [InlineData(30, 2, 2)] // shorter requested timeout kept under inbound remaining deadline
+    public async Task should_resolve_nested_request_timeout_against_the_inbound_remaining_deadline(
+        int inboundSeconds,
+        int? requestedSeconds,
+        int expectedSeconds
+    )
     {
         // given
         await using var provider = await _StartHostAsync();
         var now = _time.GetUtcNow();
         provider.GetRequiredService<IConsumeContextAccessor>().Current = _ConsumeContext(
             unitOfWork: null,
-            _InboundRequestHeaders(now.AddSeconds(30))
+            _InboundRequestHeaders(now.AddSeconds(inboundSeconds))
         );
+        var options = requestedSeconds is { } s ? new RequestOptions { Timeout = TimeSpan.FromSeconds(s) } : null;
 
         // when
         var call = _Client(provider)
-            .RequestAsync<PriceQuoteRequest, PriceQuote>(
-                new PriceQuoteRequest("sku-1"),
-                new RequestOptions { Timeout = TimeSpan.FromSeconds(2) },
-                AbortToken
-            );
+            .RequestAsync<PriceQuoteRequest, PriceQuote>(new PriceQuoteRequest("sku-1"), options, AbortToken);
         var sent = await _responder.NextRequestAsync(AbortToken);
-        _time.Advance(TimeSpan.FromSeconds(2));
+        var expectedTimeout = TimeSpan.FromSeconds(expectedSeconds);
+        _time.Advance(expectedTimeout);
 
         // then
-        _SentDeadline(sent).Should().Be(now.AddSeconds(2));
+        _SentDeadline(sent).Should().Be(now + expectedTimeout, "the outbound deadline never passes the inbound one");
         (await call.Awaiting(x => x).Should().ThrowAsync<RequestTimeoutException>())
             .Which.Timeout.Should()
-            .Be(TimeSpan.FromSeconds(2));
+            .Be(expectedTimeout);
     }
 
     [Fact]
@@ -1002,13 +1109,17 @@ public sealed class RequestClientTests : TestBase
         Action<IServiceCollection>? configureServices = null,
         IServiceCollection? services = null,
         bool requests = true,
-        Action<MessagingOptions>? configureOptions = null
+        Action<MessagingOptions>? configureOptions = null,
+        MessageLanes priceQuoteLanes = MessageLanes.Both
     )
     {
         services ??= new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<TimeProvider>(_time);
-        services.ConfigureMessaging(m => m.Message<PriceQuote>(PriceQuoteContract.Name, PriceQuoteContract.Version));
+        services.AddKeyedSingleton<TimeProvider>(MessagingOptions.BackoffClockServiceKey, _time);
+        services.ConfigureMessaging(m =>
+            m.Message<PriceQuote>(PriceQuoteContract.Name, priceQuoteLanes, PriceQuoteContract.Version)
+        );
         configureServices?.Invoke(services);
 
         var messaging = services.AddHeadlessMessaging(setup =>
@@ -1036,7 +1147,8 @@ public sealed class RequestClientTests : TestBase
         Action<RequestReplyOptions>? configureRequests = null,
         IServiceCollection? services = null,
         bool requests = true,
-        Action<MessagingOptions>? configureOptions = null
+        Action<MessagingOptions>? configureOptions = null,
+        MessageLanes priceQuoteLanes = MessageLanes.Both
     )
     {
         var provider = _BuildHost(
@@ -1045,13 +1157,19 @@ public sealed class RequestClientTests : TestBase
             configureServices,
             services,
             requests,
-            configureOptions
+            configureOptions,
+            priceQuoteLanes
         );
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         return provider;
     }
 
     private static IRequestClient _Client(IServiceProvider provider) => provider.GetRequiredService<IRequestClient>();
+
+    private static void _DeclarePriceLookup(IServiceCollection services) =>
+        services.ConfigureMessaging(m =>
+            m.Message<PriceLookup>(PriceLookupContract.Name, MessageLanes.Queue, PriceLookupContract.Version)
+        );
 
     private static PendingRequests _Pending(IServiceProvider provider) =>
         provider.GetRequiredService<PendingRequests>();

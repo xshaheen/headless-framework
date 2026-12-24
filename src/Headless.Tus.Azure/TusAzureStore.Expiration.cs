@@ -143,24 +143,27 @@ public sealed partial class TusAzureStore : ITusExpirationStore
     /// </remarks>
     public async Task<IEnumerable<string>> GetExpiredFilesAsync(CancellationToken cancellationToken)
     {
-        var expiredUploads = await _GetExpiredUploadsAsync(cancellationToken).ConfigureAwait(false);
+        var expiredUploads = await _GetExpiredUploadsAsync(includeFinished: false, cancellationToken)
+            .ConfigureAwait(false);
 
         return expiredUploads.ConvertAll(upload => upload.FileId);
     }
 
     /// <summary>
-    /// Enumerates the expired incomplete uploads together with the tenant each blob sits under and the ETag it
-    /// had when it was judged expired, so the reaper can delete only blobs that are still in that state.
+    /// Enumerates the expired incomplete uploads, and with <paramref name="includeFinished"/> the finished uploads
+    /// whose removal deadline passed, together with the tenant each blob sits under and the ETag it had when it
+    /// was judged, so the reaper can delete only blobs that are still in that state.
     /// </summary>
     /// <remarks>
     /// One flat listing of the prefix returns the blobs kept outside any tenant and every tenant's, so the pass
     /// never reads the ambient tenant: it takes each upload's tenant from the blob's own name.
     /// </remarks>
-    private async Task<List<(string? Tenant, string FileId, ETag ETag)>> _GetExpiredUploadsAsync(
+    private async Task<List<ExpiredBlob>> _GetExpiredUploadsAsync(
+        bool includeFinished,
         CancellationToken cancellationToken
     )
     {
-        var expiredFiles = new List<(string? Tenant, string FileId, ETag ETag)>();
+        var expiredFiles = new List<ExpiredBlob>();
         var now = _timeProvider.GetUtcNow();
 
         try
@@ -177,18 +180,19 @@ public sealed partial class TusAzureStore : ITusExpirationStore
             {
                 var metadata = TusAzureMetadata.FromAzure(blobItem.Metadata);
 
-                if (!(metadata.ExpiresAt <= now))
-                {
-                    continue;
-                }
-
                 // The same offset GetUploadOffsetAsync reports to resuming clients: the committed length
                 // (staged checksum-header blocks are excluded), capped while a checksum-trailer chunk waits
                 // for verification.
                 var verifiedLength = metadata.GetVerifiedLength(blobItem.Properties.ContentLength ?? 0);
                 var isIncomplete = _IsIncompleteUpload(metadata.UploadLength, verifiedLength);
 
-                if (!isIncomplete)
+                // A finished upload still carries the expiration its last write refreshed, which never removes it;
+                // only the deadline recorded for it once it finished does.
+                var isDue = isIncomplete
+                    ? metadata.ExpiresAt <= now
+                    : includeFinished && metadata.FinishedExpiresAt <= now;
+
+                if (!isDue)
                 {
                     continue;
                 }
@@ -199,7 +203,7 @@ public sealed partial class TusAzureStore : ITusExpirationStore
                     && blobItem.Properties.ETag is { } etag
                 )
                 {
-                    expiredFiles.Add((tenant, fileId, etag));
+                    expiredFiles.Add(new ExpiredBlob(tenant, fileId, etag, metadata.RawMetadata, !isIncomplete));
                 }
             }
         }
@@ -249,16 +253,52 @@ public sealed partial class TusAzureStore : ITusExpirationStore
     /// from outside any tenant.
     /// </para>
     /// </remarks>
-    public async Task<int> RemoveExpiredFilesAsync(CancellationToken cancellationToken)
+    public Task<int> RemoveExpiredFilesAsync(CancellationToken cancellationToken)
     {
-        var expiredUploads = await _GetExpiredUploadsAsync(cancellationToken).ConfigureAwait(false);
+        return _RemoveExpiredUploadsAsync(beforeRemove: null, cancellationToken);
+    }
+
+    /// <summary>
+    /// Deletes the expired incomplete uploads, and with <paramref name="beforeRemove"/> also the finished uploads
+    /// whose removal deadline passed, handing each to <paramref name="beforeRemove"/> first.
+    /// </summary>
+    private async Task<int> _RemoveExpiredUploadsAsync(
+        Func<TusExpiredUpload, CancellationToken, ValueTask>? beforeRemove,
+        CancellationToken cancellationToken
+    )
+    {
+        var expiredUploads = await _GetExpiredUploadsAsync(includeFinished: beforeRemove is not null, cancellationToken)
+            .ConfigureAwait(false);
         var removedCount = 0;
 
-        foreach (var (tenant, fileId, etag) in expiredUploads)
+        foreach (var (tenant, fileId, etag, rawMetadata, isFinished) in expiredUploads)
         {
             try
             {
                 await _EnsureValidFileIdAsync(fileId).ConfigureAwait(false);
+
+                if (beforeRemove is not null)
+                {
+                    var upload = new TusExpiredUpload
+                    {
+                        FileId = fileId,
+                        Metadata = rawMetadata,
+                        IsFinished = isFinished,
+                    };
+
+                    try
+                    {
+                        await beforeRemove(upload, cancellationToken).ConfigureAwait(false);
+                    }
+#pragma warning disable CA1031 // Whatever the callback threw, the contract is the same: keep the upload, go on.
+                    catch (Exception e)
+#pragma warning restore CA1031
+                    {
+                        _logger.ExpiredFileKeptByCallback(e, fileId);
+
+                        continue;
+                    }
+                }
 
                 var blobClient = _containerClient.GetBlobClient(TusBlobName.Build(_options.BlobPrefix, fileId, tenant));
                 var conditions = new BlobRequestConditions { IfMatch = etag };
@@ -291,6 +331,15 @@ public sealed partial class TusAzureStore : ITusExpirationStore
     }
 
     private const int _MaxExpirationWriteAttempts = 3;
+
+    /// <summary>A blob the cleanup judged due for removal, as the listing showed it.</summary>
+    private readonly record struct ExpiredBlob(
+        string? Tenant,
+        string FileId,
+        ETag ETag,
+        string? RawMetadata,
+        bool IsFinished
+    );
 }
 
 internal static partial class TusAzureStoreExpirationLog
@@ -320,6 +369,13 @@ internal static partial class TusAzureStoreExpirationLog
 
     [LoggerMessage(EventId = 3211, Level = LogLevel.Information, Message = "Removed {RemovedCount} expired files")]
     internal static partial void ExpiredFilesRemoved(this ILogger logger, int removedCount);
+
+    [LoggerMessage(
+        EventId = 3312,
+        Level = LogLevel.Information,
+        Message = "Kept expired file {FileId}: the callback that runs before its removal failed"
+    )]
+    internal static partial void ExpiredFileKeptByCallback(this ILogger logger, Exception e, string fileId);
 
     [LoggerMessage(
         EventId = 3252,

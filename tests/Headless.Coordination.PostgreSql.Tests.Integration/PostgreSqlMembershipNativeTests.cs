@@ -114,9 +114,18 @@ public sealed class PostgreSqlMembershipNativeTests(PostgreSqlMembershipFixture 
             new NodeIncarnation(secondIdentity.Incarnation.Value + 1)
         );
 
-        var staleAccepted = await store.HeartbeatAsync(firstIdentity, AbortToken);
-        var impossibleAccepted = await store.HeartbeatAsync(impossibleIdentity, AbortToken);
-        var currentAccepted = await store.HeartbeatAsync(secondIdentity, AbortToken);
+        var staleAccepted = await store.HeartbeatAsync(
+            new MembershipHeartbeatRequest { Identity = firstIdentity },
+            AbortToken
+        );
+        var impossibleAccepted = await store.HeartbeatAsync(
+            new MembershipHeartbeatRequest { Identity = impossibleIdentity },
+            AbortToken
+        );
+        var currentAccepted = await store.HeartbeatAsync(
+            new MembershipHeartbeatRequest { Identity = secondIdentity },
+            AbortToken
+        );
         var currentIncarnation = await _ReadCurrentIncarnationAsync(
             connectionString: fixture.ConnectionString,
             cluster
@@ -132,12 +141,12 @@ public sealed class PostgreSqlMembershipNativeTests(PostgreSqlMembershipFixture 
     public async Task should_prune_both_descriptor_and_liveness_rows_after_retention_window()
     {
         var cluster = _Cluster();
-        await using var node = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var node = await fixture.CreateShortRetentionNodeAsync(cluster, "node-a", AbortToken);
         await node.Membership.RegisterAsync(AbortToken);
 
         // Age past the prune window, then trigger exactly one liveness read so the read-path prune runs a single pass.
         // real-wait: PostgreSQL clock_timestamp() ages the node's beat, so only real time moves it into the band
-        await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterPruneWait, AbortToken);
+        await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterShortPruneWait, AbortToken);
         await node.Membership.GetLivenessSnapshotAsync(AbortToken);
 
         await using var connection = new NpgsqlConnection(fixture.ConnectionString);
@@ -203,9 +212,7 @@ public sealed class PostgreSqlMembershipNativeTests(PostgreSqlMembershipFixture 
         var store = node.Services.GetRequiredService<IMembershipStore>();
 
         // Alive immediately after register (durable liveness established without a loop tick).
-        (await store.ReadNodeLivenessAsync(identity, AbortToken))
-            .Should()
-            .Be(NodeLivenessState.Alive);
+        (await store.ReadNodeLivenessAsync(identity, AbortToken)).Should().Be(NodeLivenessState.Alive);
 
         // Aged into the suspicion band -> Suspected.
         // real-wait: PostgreSQL clock_timestamp() ages the node's beat, so only real time moves it into the band
@@ -247,24 +254,18 @@ public sealed class PostgreSqlMembershipNativeTests(PostgreSqlMembershipFixture 
         var unregistered = new NodeIdentity(new NodeId("node-z"), new NodeIncarnation(1));
 
         // Superseded prior incarnation is not current-generation -> absent (null).
-        (await store.ReadNodeLivenessAsync(firstIdentity, AbortToken))
-            .Should()
-            .BeNull();
+        (await store.ReadNodeLivenessAsync(firstIdentity, AbortToken)).Should().BeNull();
         // Never-registered node -> absent (null).
-        (await store.ReadNodeLivenessAsync(unregistered, AbortToken))
-            .Should()
-            .BeNull();
+        (await store.ReadNodeLivenessAsync(unregistered, AbortToken)).Should().BeNull();
         // The current incarnation is still alive.
-        (await store.ReadNodeLivenessAsync(secondIdentity, AbortToken))
-            .Should()
-            .Be(NodeLivenessState.Alive);
+        (await store.ReadNodeLivenessAsync(secondIdentity, AbortToken)).Should().Be(NodeLivenessState.Alive);
     }
 
     [Fact]
     public async Task should_return_null_without_pruning_for_retention_expired_targeted_read()
     {
         var cluster = _Cluster();
-        await using var node = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var node = await fixture.CreateShortRetentionNodeAsync(cluster, "node-a", AbortToken);
         var identity = await node.Membership.RegisterAsync(AbortToken);
         var store = node.Services.GetRequiredService<IMembershipStore>();
 
@@ -272,7 +273,7 @@ public sealed class PostgreSqlMembershipNativeTests(PostgreSqlMembershipFixture 
         // prune the row. The snapshot path produces absence by deleting; the targeted path must produce the same
         // absence by classification (returning null) without writing.
         // real-wait: PostgreSQL clock_timestamp() ages the node's beat, so only real time moves it into the band
-        await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterPruneWait, AbortToken);
+        await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterShortPruneWait, AbortToken);
 
         var state = await store.ReadNodeLivenessAsync(identity, AbortToken);
 

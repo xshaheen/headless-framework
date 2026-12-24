@@ -37,15 +37,15 @@ internal static class AggregationEndpoints
         // Every module also filters by the session, but the endpoints still need one first: Basic and API key open
         // every module to any signed-in user, so without it they would answer anonymous callers too.
         dashboard
-            .MapGet("/api/needs-you", _Handler(_GetNeedsYouAsync))
+            .MapGet("/api/needs-you", _GetNeedsYouAsync)
             .RequireDashboardShellAccess(moduleId: null)
             .ExcludeFromDescription();
         dashboard
-            .MapGet("/api/overview", _Handler(_GetOverviewAsync))
+            .MapGet("/api/overview", _GetOverviewAsync)
             .RequireDashboardShellAccess(moduleId: null)
             .ExcludeFromDescription();
         dashboard
-            .MapPost("/api/resolve", _Handler(_ResolveAsync))
+            .MapPost("/api/resolve", _ResolveAsync)
             .RequireDashboardShellAccess(moduleId: null)
             .RequireDashboardRequestIntegrity()
             .ExcludeFromDescription();
@@ -56,26 +56,18 @@ internal static class AggregationEndpoints
             .RequireDashboardShellAccess(moduleId: null)
             .ExcludeFromDescription();
         dashboard
-            .MapPost("/api/trace", _Handler(_GetTraceAsync))
+            .MapPost("/api/trace", _GetTraceAsync)
             .RequireDashboardShellAccess(moduleId: null)
             .RequireDashboardRequestIntegrity()
             .ExcludeFromDescription();
         dashboard
-            .MapGet("/api/related", _Handler(_GetRelatedAsync))
+            .MapGet("/api/related", _GetRelatedAsync)
             .RequireDashboardShellAccess(moduleId: null)
             .ExcludeFromDescription();
         dashboard
-            .MapGet("/api/counts", _Handler(_GetCountsAsync))
+            .MapGet("/api/counts", _GetCountsAsync)
             .RequireDashboardShellAccess(moduleId: null)
             .ExcludeFromDescription();
-    }
-
-    // A lambda returning Task<IResult> binds to the RequestDelegate overload, which discards the result.
-    private static Func<HttpContext, Task<IResult>> _Handler(
-        Func<HttpContext, CancellationToken, Task<IResult>> handler
-    )
-    {
-        return context => handler(context, context.RequestAborted);
     }
 
     private static async Task<IResult> _GetNeedsYouAsync(HttpContext context, CancellationToken cancellationToken)
@@ -126,7 +118,7 @@ internal static class AggregationEndpoints
                     answer.Module.Id,
                     answer.Module.DisplayName,
                     Stale: false,
-                    [.. overview.Figures.Take(_MaxFigures)],
+                    [.. overview.Figures.Take(_MaxFigures).Select(FigureResponse.From)],
                     overview.Tracks,
                     _Unavailable(overview.UnavailableSources)
                 )
@@ -697,10 +689,42 @@ internal static class AggregationEndpoints
         string Id,
         string DisplayName,
         bool Stale,
-        IReadOnlyList<DashboardFigure> Items,
+        IReadOnlyList<FigureResponse> Items,
         IReadOnlyList<DashboardScheduleTrack> Tracks,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Unavailable
     );
+
+    /// <summary>One Overview figure as the shell reads it.</summary>
+    private sealed record FigureResponse(
+        string Id,
+        string Label,
+        double Value,
+        string? Unit,
+        FigureComparisonResponse? Comparison
+    )
+    {
+        public static FigureResponse From(DashboardFigure figure) =>
+            new(
+                figure.Id,
+                figure.Label,
+                figure.Value,
+                figure.Unit,
+                figure.Comparison is { } comparison
+                    ? new FigureComparisonResponse(
+                        // Whole milliseconds, as every dashboard duration travels, so the shell reads a number.
+                        (long)comparison.Period.TotalMilliseconds,
+                        comparison.Value,
+                        comparison.HigherIsBetter
+                    )
+                    : null
+            );
+    }
+
+    /// <summary>
+    /// A figure's comparison as data: the earlier period's length and its value (<see langword="null"/> when it has none), so the
+    /// shell words the change and the period in the reader's locale.
+    /// </summary>
+    private sealed record FigureComparisonResponse(long PeriodMilliseconds, double? Value, bool HigherIsBetter);
 
     private sealed record AttentionItemResponse(
         string Id,

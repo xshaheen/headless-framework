@@ -31,10 +31,13 @@ internal static class JobsDashboardHttpHost
         RecordingOperatorLog log,
         CancellationToken cancellationToken,
         bool addJobs = true,
-        Action<IServiceCollection>? configure = null
+        Action<IServiceCollection>? configure = null,
+        Action<HeadlessDashboardSetupBuilder>? configureDashboard = null
     )
     {
-        var builder = WebApplication.CreateSlimBuilder();
+        var builder = WebApplication.CreateSlimBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton<TimeProvider>(time);
@@ -53,14 +56,16 @@ internal static class JobsDashboardHttpHost
         }
 
         builder.Services.AddHeadlessDashboard(dashboard =>
+        {
             dashboard
                 .WithHostAuthentication(host =>
                 {
                     host.ViewPolicy = "JobsViewers";
                     host.OperatePolicy = "JobsOperators";
                 })
-                .AddJobs()
-        );
+                .AddJobs();
+            configureDashboard?.Invoke(dashboard);
+        });
         builder.Services.AddSingleton<IDashboardOperatorLog>(log);
         configure?.Invoke(builder.Services);
 

@@ -59,6 +59,58 @@ public sealed class HF2002JobsTests : TestBase
     }
 
     [Fact]
+    public async Task should_report_signal_async_and_fix_it_onto_the_unit_jobs()
+    {
+        const string body = """
+            public sealed class Handler(IJobScheduler scheduler, IUnitOfWorkFactory factory)
+            {
+                private static readonly JobSignalKey<ReindexOrder> _Key = new("orders.reindexed", "v1");
+
+                public Task Handle(DbContext db, CancellationToken ct) =>
+                    factory.RunAsync(db, async (unit, token) =>
+                    {
+                        await scheduler.SignalAsync(_Key, "order-1", new ReindexOrder(1), token);
+                    }, cancellationToken: ct);
+            }
+            """;
+
+        var diagnostics = await _AnalyzeAsync(body);
+
+        _ShouldReport(diagnostics, "unit.Jobs");
+        (await AnalyzerHarness.FixAsync(_Prelude + body, AbortToken))
+            .Should()
+            .Contain("await unit.Jobs.SignalAsync(_Key, \"order-1\", new ReindexOrder(1), token);");
+    }
+
+    [Fact]
+    public async Task should_report_signal_async_options_overload_and_fix_it_onto_the_unit_jobs()
+    {
+        const string body = """
+            public sealed class Handler(IJobScheduler scheduler, IUnitOfWorkFactory factory)
+            {
+                private static readonly JobSignalKey<ReindexOrder> _Key = new("orders.reindexed", "v1");
+
+                public Task Handle(DbContext db, CancellationToken ct) =>
+                    factory.RunAsync(db, async (unit, token) =>
+                    {
+                        await scheduler.SignalAsync(
+                            _Key,
+                            "order-1",
+                            new ReindexOrder(1),
+                            new JobSignalOptions { TenantId = "tenant-a" },
+                            token
+                        );
+                    }, cancellationToken: ct);
+            }
+            """;
+
+        var diagnostics = await _AnalyzeAsync(body);
+
+        _ShouldReport(diagnostics, "unit.Jobs");
+        (await AnalyzerHarness.FixAsync(_Prelude + body, AbortToken)).Should().Contain("await unit.Jobs.SignalAsync(");
+    }
+
+    [Fact]
     public async Task should_fix_a_scheduler_builder_overload()
     {
         const string body = """
@@ -140,10 +192,20 @@ public sealed class HF2002JobsTests : TestBase
             """
             public sealed class Handler(IUnitOfWorkFactory factory)
             {
+                private static readonly JobSignalKey<ReindexOrder> _Key = new("orders.reindexed", "v1");
+
                 public Task Handle(DbContext db, CancellationToken ct) =>
                     factory.RunAsync(db, async (unit, token) =>
                     {
                         await unit.Jobs.EnqueueAsync(new ReindexOrder(1), token);
+                        await unit.Jobs.SignalAsync(_Key, "order-1", new ReindexOrder(1), token);
+                        await unit.Jobs.SignalAsync(
+                            _Key,
+                            "order-2",
+                            new ReindexOrder(2),
+                            new JobSignalOptions { TenantId = "tenant-a" },
+                            token
+                        );
                         await unit.TimeJobs<ReportJob>().AddAsync(new ReportJob(), token);
                         await unit.CronJobs<NightlyJob>().AddAsync(new NightlyJob(), token);
 

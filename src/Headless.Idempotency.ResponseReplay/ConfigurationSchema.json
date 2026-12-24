@@ -1,0 +1,112 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Idempotency": {
+          "type": "object",
+          "properties": {
+            "ResponseReplay": {
+              "type": "object",
+              "description": "Configures the behavior of the idempotency middleware: key derivation, retention, in-flight concurrency strategy and lease, body-fingerprinting limits, response header allowlisting, and store-error handling. All options can be set globally via AddHeadlessHttpIdempotency() and overridden per endpoint via WithIdempotency().",
+              "properties": {
+                "HeaderName": {
+                  "type": "string",
+                  "description": "Request header that carries the idempotency key. Defaults to Idempotency-Key (per IETF draft-ietf-httpapi-idempotency-key-header). This value is read at the start of the middleware pipeline, before endpoint metadata is resolved, so per-endpoint overrides via Configure are ignored for this property.",
+                  "default": "Idempotency-Key"
+                },
+                "InFlightLease": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "How long the admitted attempt owns its key unless renewed. The middleware renews the lease every third of this duration while the handler runs, so it only bounds how long a crashed attempt blocks its key before the next request takes it over. Defaults to 1 minute; must be between 1 second and 1 hour.",
+                  "default": "00:01:00"
+                },
+                "InFlightLockTimeout": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "How long a request waits for the running attempt when InFlightStrategy is InFlightStrategy.WaitAndReplay, before it gives up with 409 g:idempotency_in_flight_timeout. Defaults to 30 seconds. Capped at 1 minute by validation: each waiting request holds its connection and polls the store for this long, so high concurrency with a long wait multiplies both.",
+                  "default": "00:00:30"
+                },
+                "InFlightStrategy": {
+                  "type": "string",
+                  "enum": [
+                    "Reject",
+                    "WaitAndReplay"
+                  ],
+                  "description": "How concurrent in-flight requests with the same key are handled.",
+                  "default": "Reject"
+                },
+                "KeyRequired": {
+                  "type": "boolean",
+                  "description": "Whether a request without an idempotency key is refused with 400 (Codes.IdempotencyKeyRequired) instead of running without idempotency. Defaults to false.",
+                  "default": false
+                },
+                "MaxBodySizeForHashing": {
+                  "type": "integer",
+                  "description": "Maximum body size in bytes eligible for fingerprinting. Defaults to 1 MiB. Capped at 64 MiB.",
+                  "default": 1048576
+                },
+                "Methods": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "HTTP methods for which idempotency is enforced. GET is never valid."
+                },
+                "MismatchStatusCode": {
+                  "type": "integer",
+                  "description": "HTTP status code returned when the same idempotency key is reused with a different request body. Must be 409 (Conflict) or 422 (Unprocessable Entity). Defaults to 422. Use 409 when clients should treat the mismatch as a general conflict; use 422 (default) when clients should treat it as a semantic validation error on the idempotency_key field (matches the Stripe and OpenAPI convention).",
+                  "default": 422
+                },
+                "OnStoreError": {
+                  "type": "string",
+                  "enum": [
+                    "Throw",
+                    "FailOpen"
+                  ],
+                  "description": "How the middleware reacts when the durable idempotency store throws before the handler runs or while a request waits on another attempt. Defaults to OnStoreErrorBehavior.Throw: a store that fails open silently drops the guarantee it exists for. A completion or release failure after the response started is always logged, never thrown.",
+                  "default": "Throw"
+                },
+                "OversizeBehavior": {
+                  "type": "string",
+                  "enum": [
+                    "Reject",
+                    "PassThrough"
+                  ],
+                  "description": "How requests whose body exceeds MaxBodySizeForHashing are handled.",
+                  "default": "Reject"
+                },
+                "ReplayHeaderAllowlist": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Response headers copied into the stored response at capture time (and replayed verbatim). Headers not in this set are dropped at capture; Set-Cookie and traceparent are excluded by design."
+                },
+                "RequestBodyBufferThreshold": {
+                  "type": "integer",
+                  "description": "Number of request-body bytes retained in memory before buffering spills to a temporary file. Defaults to 1 MiB + 1 byte. This controls memory use only; MaxBodySizeForHashing remains the independent fingerprinting limit.",
+                  "default": 1048577
+                },
+                "RequireUserIdentity": {
+                  "type": "boolean",
+                  "description": "Whether the default key derivation requires an authenticated user identity. Defaults to true. When true and no KeyDeriver is set, requests without a resolved ICurrentUser.UserId are passed through without idempotency, so two anonymous callers cannot cross-replay each other's responses on a shared idempotency key.",
+                  "default": true
+                },
+                "Retention": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "How long a completed response replays, and how long a released key's record is kept, in the durable store. Defaults to 24 hours.",
+                  "default": "1.00:00:00"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

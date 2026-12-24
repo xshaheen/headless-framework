@@ -17,14 +17,14 @@ internal static class StorageRequestScenario
     public static async Task RunAsync()
     {
         var payload = UploadProfiles.CreatePayload();
-        await using var minio = await MinioServer.StartAsync();
+        await using var rustFs = await RustFsServer.StartAsync();
 
         Console.WriteLine("| Store | Profile | PATCHes | Requests | Total / PATCHes | Seconds | Breakdown |");
         Console.WriteLine("|---|---|---:|---:|---:|---:|---|");
 
         foreach (var store in Enum.GetValues<TusStoreKind>())
         {
-            await using var host = await TusUploadHost.StartAsync(store, minio);
+            await using var host = await TusUploadHost.StartAsync(store, rustFs);
 
             foreach (var profile in Enum.GetValues<UploadProfile>())
             {

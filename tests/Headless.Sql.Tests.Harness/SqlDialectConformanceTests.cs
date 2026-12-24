@@ -3,6 +3,7 @@
 using System.Buffers;
 using System.Data.Common;
 using System.Globalization;
+using Headless.Primitives;
 using Headless.Sql;
 using Headless.Testing.Tests;
 using Nito.AsyncEx;
@@ -51,8 +52,15 @@ public abstract class SqlDialectConformanceTests : TestBase
     /// </summary>
     protected abstract string DeadlockSurvivorSql { get; }
 
+    /// <summary>
+    /// A query for the engine's current UTC instant, written in the engine's own SQL rather than rendered by the
+    /// dialect, so a dialect that stamps the wrong clock cannot agree with itself.
+    /// </summary>
+    protected abstract string EngineClockSql { get; }
+
     private string _Column(string pascal) => Dialect.Quote(Dialect.Name(pascal));
 
+    [Fact]
     public virtual async Task should_insert_then_update_and_report_which()
     {
         var table = await _CreateTableAsync();
@@ -70,6 +78,7 @@ public abstract class SqlDialectConformanceTests : TestBase
             .Be((SqlUpsertOutcome.Updated, 2L));
     }
 
+    [Fact]
     public virtual async Task should_refuse_an_update_the_guard_rejects_and_write_nothing()
     {
         var table = await _CreateTableAsync();
@@ -81,6 +90,7 @@ public abstract class SqlDialectConformanceTests : TestBase
         (await _ReadValueAsync(table, "k")).Should().Be(5);
     }
 
+    [Fact]
     public virtual async Task should_insert_exactly_once_when_racers_upsert_one_key()
     {
         const int racers = 16;
@@ -95,6 +105,7 @@ public abstract class SqlDialectConformanceTests : TestBase
         (await _ReadValueAsync(table, "hot")).Should().Be(racers);
     }
 
+    [Fact]
     public virtual async Task should_claim_at_most_the_batch_and_never_the_same_row_twice()
     {
         var table = await _CreateTableAsync();
@@ -136,6 +147,7 @@ public abstract class SqlDialectConformanceTests : TestBase
         claimedByFirst.Should().BeEquivalentTo(["row-00", "row-01", "row-02", "row-03"]);
     }
 
+    [Fact]
     public virtual async Task should_match_list_parameters_of_every_kind_and_nothing_for_an_empty_list()
     {
         var table = await _CreateTableAsync();
@@ -163,6 +175,7 @@ public abstract class SqlDialectConformanceTests : TestBase
         (await _CountWhereInAsync(table, "Key", SqlColumnType.KeyText(64), Array.Empty<string>())).Should().Be(0);
     }
 
+    [Fact]
     public virtual async Task should_match_tuple_lists_row_by_row_and_never_across_rows()
     {
         var table = await _CreateTableAsync();
@@ -204,7 +217,9 @@ public abstract class SqlDialectConformanceTests : TestBase
                     ["b", 2L],
                 ]
             )
-        ).Should().Be(2);
+        )
+            .Should()
+            .Be(2);
         (
             await _CountWhereInTuplesAsync(
                 table,
@@ -214,10 +229,13 @@ public abstract class SqlDialectConformanceTests : TestBase
                     [id, stamp.ToOffset(TimeSpan.FromHours(2))],
                 ]
             )
-        ).Should().Be(1, "the same instant matches whatever offset it is written with");
+        )
+            .Should()
+            .Be(1, "the same instant matches whatever offset it is written with");
         (await _CountWhereInTuplesAsync(table, ["Key", "Value"], keyAndValue, [])).Should().Be(0);
     }
 
+    [Fact]
     public virtual async Task should_delete_by_the_database_clock_in_a_clocked_statement()
     {
         var table = await _CreateTableAsync();
@@ -245,6 +263,7 @@ public abstract class SqlDialectConformanceTests : TestBase
     /// A one-row read may read the clock inline, so it must still read the clock when the statement runs, not when the
     /// transaction began: inside one transaction a row stamped by an earlier statement is already in the past.
     /// </summary>
+    [Fact]
     public virtual async Task should_read_one_row_by_the_clock_at_the_statement_not_at_the_transaction_start()
     {
         var table = await _CreateTableAsync();
@@ -283,6 +302,7 @@ public abstract class SqlDialectConformanceTests : TestBase
             .Be(1, "a clock frozen at the transaction start would still see the stamp as now");
     }
 
+    [Fact]
     public virtual async Task should_insert_and_report_the_values_it_wrote()
     {
         var table = await _CreateTableAsync();
@@ -310,6 +330,7 @@ public abstract class SqlDialectConformanceTests : TestBase
         (await reader.ReadAsync(AbortToken)).Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_lock_a_batch_in_order_and_skip_rows_another_transaction_holds()
     {
         var table = await _CreateTableAsync();
@@ -351,6 +372,7 @@ public abstract class SqlDialectConformanceTests : TestBase
         lockedBySecond.Should().Equal(["row-02", "row-03"], "a locked batch skips rows another transaction holds");
     }
 
+    [Fact]
     public virtual async Task should_make_holders_of_one_transaction_lock_wait_in_turn()
     {
         var resource = $"conformance.{Guid.NewGuid():N}";
@@ -368,6 +390,7 @@ public abstract class SqlDialectConformanceTests : TestBase
         await waiting;
     }
 
+    [Fact]
     public virtual async Task should_hold_every_name_one_transaction_lock_statement_takes()
     {
         var resources = Enumerable.Range(0, 3).Select(_ => $"conformance.{Guid.NewGuid():N}").ToArray();
@@ -385,11 +408,13 @@ public abstract class SqlDialectConformanceTests : TestBase
         await waiting;
     }
 
+    [Fact]
     public virtual async Task should_step_a_change_marker_past_a_previous_marker_the_clock_has_not_passed()
     {
-        // given: one marker a day ahead of the database clock and one long behind it
+        // given: one marker far ahead of the database clock and one long behind it
         var table = await _CreateTableAsync();
-        var ahead = DateTimeOffset.UtcNow.AddDays(1);
+        // Finer than any engine stores, so the step is taken from a marker the engine already cut to its precision.
+        var ahead = new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero).AddTicks(1_234_567);
         var behind = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
         await _ExecuteAsync(
             $"INSERT INTO {table} ({_Column("Key")}, {_Column("Value")}, {_Column("Stamp")}) VALUES ('ahead', 1, @a), ('behind', 2, @b)",
@@ -414,8 +439,11 @@ public abstract class SqlDialectConformanceTests : TestBase
             return _Instant((await command.ExecuteScalarAsync(AbortToken))!);
         }
 
+        await using var clock = await _OpenAsync();
         var stepped = await nextMarker("ahead");
+        var before = await _ReadDatabaseNowAsync(clock);
         var clocked = await nextMarker("behind");
+        var after = await _ReadDatabaseNowAsync(clock);
 
         // then: a marker the clock has not passed moves by exactly the dialect's precision; a passed one takes the clock
         var stored = _Instant(
@@ -427,9 +455,10 @@ public abstract class SqlDialectConformanceTests : TestBase
             )!
         );
         stepped.Should().Be(stored + Dialect.TimestampPrecision);
-        clocked.Should().BeAfter(DateTimeOffset.UtcNow.AddHours(-1)).And.BeBefore(ahead);
+        clocked.Should().BeOnOrAfter(before).And.BeOnOrBefore(after);
     }
 
+    [Fact]
     public virtual async Task should_render_portable_expressions()
     {
         var table = await _CreateTableAsync();
@@ -471,22 +500,16 @@ public abstract class SqlDialectConformanceTests : TestBase
                 .Be(stamp.AddSeconds(2));
         }
 
+        (await _KeysAsync(table, Dialect.Limit("l", "o"), command =>
+            {
+                Dialect.AddParameter(command, "l", SqlColumnType.Int32, 1);
+                Dialect.AddParameter(command, "o", SqlColumnType.Int64, 1L);
+            }))
+            .Should()
+            .Equal("b");
         (
-            await _KeysAsync(
-                table,
-                Dialect.Limit("l", "o"),
-                command =>
-                {
-                    Dialect.AddParameter(command, "l", SqlColumnType.Int32, 1);
-                    Dialect.AddParameter(command, "o", SqlColumnType.Int64, 1L);
-                }
-            )
-        ).Should().Equal("b");
-        (
-            await _KeysAsync(
-                table,
-                Dialect.Limit("l"),
-                command => Dialect.AddParameter(command, "l", SqlColumnType.Int32, 2)
+            await _KeysAsync(table, Dialect.Limit("l"), command =>
+                Dialect.AddParameter(command, "l", SqlColumnType.Int32, 2)
             )
         )
             .Should()
@@ -511,15 +534,15 @@ public abstract class SqlDialectConformanceTests : TestBase
 
         byte[] bytes = [1, 2, 3, 4];
         (
-            await _ScalarObjectAsync(
-                "SELECT @b",
-                command => Dialect.AddParameter(command, "b", SqlColumnType.FixedBinary(4), bytes)
+            await _ScalarObjectAsync("SELECT @b", command =>
+                Dialect.AddParameter(command, "b", SqlColumnType.FixedBinary(4), bytes)
             )
         )
             .Should()
             .BeEquivalentTo(bytes);
     }
 
+    [Fact]
     public virtual async Task should_round_trip_binary_memory_whether_it_spans_its_array_or_not()
     {
         // Over 8,000 bytes, so SQL Server binds varbinary(max) rather than a sized varbinary.
@@ -537,15 +560,15 @@ public abstract class SqlDialectConformanceTests : TestBase
 
         foreach (var (name, value) in cases)
         {
-            var read = await _ScalarObjectAsync(
-                "SELECT @b",
-                command => Dialect.AddParameter(command, "b", SqlColumnType.Binary, value)
+            var read = await _ScalarObjectAsync("SELECT @b", command =>
+                Dialect.AddParameter(command, "b", SqlColumnType.Binary, value)
             );
 
             read.Should().BeOfType<byte[]>(name).Which.Should().Equal(value.ToArray(), name);
         }
     }
 
+    [Fact]
     public virtual async Task should_read_without_waiting_on_a_row_another_transaction_holds()
     {
         var table = await _CreateTableAsync();
@@ -571,6 +594,7 @@ public abstract class SqlDialectConformanceTests : TestBase
             .BeInRange(0, 1);
     }
 
+    [Fact]
     public virtual async Task should_insert_and_lock_by_a_partial_key()
     {
         var table = await _CreateTableAsync();
@@ -616,6 +640,52 @@ public abstract class SqlDialectConformanceTests : TestBase
         keys.Should().Equal("first");
     }
 
+    [Fact]
+    public virtual async Task should_insert_each_absent_key_of_a_list_once_and_keep_the_transaction_usable()
+    {
+        var table = await _CreateTableAsync();
+        var index = Dialect.Quote(Dialect.Name($"UxOwnerKey{Guid.NewGuid():N}"));
+        await _ExecuteAsync($"CREATE UNIQUE INDEX {index} ON {table} ({_Column("Value")}, {_Column("Key")});", _ =>
+        { });
+        var type = SqlColumnType.KeyText(64);
+        var insert = Dialect.Render(
+            new SqlInsertListIfAbsent(
+                table,
+                [new SqlKeyColumn(_Column("Value"), "v")],
+                new SqlKeyColumn(_Column("Key"), "keys"),
+                type,
+                new SqlKeyIndex(index, [_Column("Value"), _Column("Key")])
+            )
+        );
+
+        await using (var connection = await _OpenAsync())
+        {
+            await using var transaction = await connection.BeginTransactionAsync(AbortToken);
+
+            (await insertAsync("a", "b")).Should().Be(2);
+            (await insertAsync("b", "c", "c", "B", "\u0645\"'\\")).Should().Be(3, "b is stored and c repeats");
+            (await insertAsync("a", "c")).Should().Be(0);
+            (await insertAsync()).Should().Be(0, "an empty list has nothing to insert");
+
+            await transaction.CommitAsync(AbortToken);
+
+            async Task<int> insertAsync(params string[] keys)
+            {
+                await using var command = connection.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText = insert;
+                Dialect.AddParameter(command, "v", SqlColumnType.Int64, 7L);
+                Dialect.AddListParameter(command, "keys", type, keys);
+
+                return await command.ExecuteNonQueryAsync(AbortToken);
+            }
+        }
+
+        (await _KeysAsync(table, "", _ => { })).Should().BeEquivalentTo("a", "b", "c", "B", "\u0645\"'\\");
+        (await _ReadValueAsync(table, "c")).Should().Be(7, "every row takes the shared key");
+    }
+
+    [Fact]
     public virtual async Task should_fail_loudly_once_the_engine_has_doomed_the_callers_transaction()
     {
         var table = await _CreateTableAsync();
@@ -676,19 +746,11 @@ public abstract class SqlDialectConformanceTests : TestBase
 
                 return new[]
                 {
-                    _AutonomousIncrementAsync(
-                        table,
-                        $"p{pair}-a",
-                        $"p{pair}-b",
-                        rendezvous,
-                        () => Interlocked.Increment(ref deadlocks)
+                    _AutonomousIncrementAsync(table, $"p{pair}-a", $"p{pair}-b", rendezvous, () =>
+                        Interlocked.Increment(ref deadlocks)
                     ),
-                    _AutonomousIncrementAsync(
-                        table,
-                        $"p{pair}-b",
-                        $"p{pair}-a",
-                        rendezvous,
-                        () => Interlocked.Increment(ref deadlocks)
+                    _AutonomousIncrementAsync(table, $"p{pair}-b", $"p{pair}-a", rendezvous, () =>
+                        Interlocked.Increment(ref deadlocks)
                     ),
                 };
             })
@@ -703,9 +765,7 @@ public abstract class SqlDialectConformanceTests : TestBase
         for (var pair = 0; pair < pairs; pair++)
         {
             // Two calls touch each row once each; a victim's rolled-back attempt leaking into the total would make 3.
-            (await _ReadValueAsync(table, $"p{pair}-a"))
-                .Should()
-                .Be(2);
+            (await _ReadValueAsync(table, $"p{pair}-a")).Should().Be(2);
             (await _ReadValueAsync(table, $"p{pair}-b")).Should().Be(2);
         }
     }
@@ -1047,7 +1107,7 @@ public abstract class SqlDialectConformanceTests : TestBase
     private async Task<DateTimeOffset> _ReadDatabaseNowAsync(DbConnection connection)
     {
         await using var command = connection.CreateCommand();
-        command.CommandText = Dialect.Render(new SqlClockedStatement($"SELECT {SqlDialectTokens.Now}"));
+        command.CommandText = EngineClockSql;
 
         return _Instant((await command.ExecuteScalarAsync(AbortToken))!);
     }
@@ -1096,6 +1156,70 @@ public abstract class SqlDialectConformanceTests : TestBase
         command.Parameters.AddRange(Dialect.CreateTupleListParameters("rows", types, rows).ToArray());
 
         return Convert.ToInt64(await command.ExecuteScalarAsync(AbortToken), CultureInfo.InvariantCulture);
+    }
+
+    [Fact]
+    public virtual async Task should_store_read_and_pick_localized_text_json()
+    {
+        var table = await _CreateTableAsync();
+        var keyCol = _Column("Key");
+        var valueCol = _Column("Value");
+        var payloadCol = _Column("Payload");
+
+        var coffee = LocalizedText.Create(("ar", "قهوة"), ("en", "Coffee"));
+        var tea = LocalizedText.Create(("ar-EG", "شاي"), ("en", "Tea"));
+        var juice = LocalizedText.Create(("en", "Juice"));
+
+        await using var conn = await _OpenAsync();
+
+        foreach (
+            var (k, v, payload) in new (string, long, LocalizedText?)[]
+            {
+                ("1", 1, coffee),
+                ("2", 2, tea),
+                ("3", 3, juice),
+                ("4", 4, null),
+            }
+        )
+        {
+            await using var insert = conn.CreateCommand();
+#pragma warning disable CA2100 // Table and column names come from the dialect's identifier quoting.
+            insert.CommandText = $"INSERT INTO {table} ({keyCol}, {valueCol}, {payloadCol}) VALUES (@k, @v, @p)";
+#pragma warning restore CA2100
+            Dialect.AddParameter(insert, "k", SqlColumnType.KeyText(64), k);
+            Dialect.AddParameter(insert, "v", SqlColumnType.Int64, v);
+            Dialect.AddLocalizedTextParameter(insert, "p", payload);
+            await insert.ExecuteNonQueryAsync(AbortToken);
+        }
+
+        var pickExpr = Dialect.LocalizedPick(payloadCol, "loc", "ar-EG", "en");
+        await using var query = conn.CreateCommand();
+#pragma warning disable CA2100 // Table, column, and pick expressions come from the dialect.
+        query.CommandText = $"SELECT {keyCol}, {payloadCol}, {pickExpr} FROM {table} ORDER BY {valueCol}";
+#pragma warning restore CA2100
+        Dialect.AddLocalizedPickParameters(query, "loc", "ar-EG", "en");
+
+        var rows = new List<(string Key, LocalizedText? Full, LocalizedText NonNull, string? Picked)>();
+        await using var reader = await query.ExecuteReaderAsync(AbortToken);
+
+        while (await reader.ReadAsync(AbortToken))
+        {
+            rows.Add(
+                (
+                    reader.GetString(0),
+                    reader.GetLocalizedTextOrNull(1),
+                    reader.GetLocalizedText(1),
+                    reader.IsDBNull(2) ? null : reader.GetString(2)
+                )
+            );
+        }
+
+        rows.Select(x => x.Picked).Should().Equal("قهوة", "شاي", "Juice", null);
+        rows[0].Full!.Equals(coffee).Should().BeTrue();
+        rows[1].Full!.Equals(tea).Should().BeTrue();
+        rows[2].Full!.Equals(juice).Should().BeTrue();
+        rows[3].Full.Should().BeNull();
+        rows[3].NonNull.Should().BeSameAs(LocalizedText.Empty);
     }
 
     private async Task<long?> _ReadValueAsync(string table, string key)

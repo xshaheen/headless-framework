@@ -42,15 +42,13 @@ public static class JsonPropertiesModifiers<TClass>
                 return;
             }
 
-            _RemoveAll(
-                jsonTypeInfo.Properties,
-                x =>
-                    x.AttributeProvider is MemberInfo memberInfo
-                    && string.Equals(
-                        memberInfo.Name,
-                        ((MemberExpression)propertySelector.Body).Member.Name,
-                        StringComparison.Ordinal
-                    )
+            _RemoveAll(jsonTypeInfo.Properties, x =>
+                x.AttributeProvider is MemberInfo memberInfo
+                && string.Equals(
+                    memberInfo.Name,
+                    ((MemberExpression)propertySelector.Body).Member.Name,
+                    StringComparison.Ordinal
+                )
             );
         };
     }

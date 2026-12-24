@@ -1,0 +1,86 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Headless.Sms.Connekio.ConnekioSmsOptions": {
+      "type": "object",
+      "description": "Options for the Connekio SMS provider.",
+      "properties": {
+        "AccountId": {
+          "type": "string",
+          "description": "The Connekio account identifier, included in the Basic auth credential string."
+        },
+        "BatchSmsEndpoint": {
+          "type": "string",
+          "description": "The Connekio endpoint for sending a batch SMS to multiple recipients. Defaults to the Connekio production URL.",
+          "default": "https://api.connekio.com/sms/batch"
+        },
+        "Password": {
+          "type": "string",
+          "description": "The Connekio account password used for Basic authentication."
+        },
+        "Sender": {
+          "type": "string",
+          "description": "The registered sender name or number displayed to recipients."
+        },
+        "SingleSmsEndpoint": {
+          "type": "string",
+          "description": "The Connekio endpoint for sending a single SMS. Defaults to the Connekio production URL.",
+          "default": "https://api.connekio.com/sms/single"
+        },
+        "UserName": {
+          "type": "string",
+          "description": "The Connekio account username used for Basic authentication."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Sms": {
+          "type": "object",
+          "properties": {
+            "Connekio": {
+              "type": "object",
+              "description": "Options for the Connekio SMS provider.",
+              "properties": {
+                "AccountId": {
+                  "type": "string",
+                  "description": "The Connekio account identifier, included in the Basic auth credential string."
+                },
+                "BatchSmsEndpoint": {
+                  "type": "string",
+                  "description": "The Connekio endpoint for sending a batch SMS to multiple recipients. Defaults to the Connekio production URL.",
+                  "default": "https://api.connekio.com/sms/batch"
+                },
+                "Password": {
+                  "type": "string",
+                  "description": "The Connekio account password used for Basic authentication."
+                },
+                "Sender": {
+                  "type": "string",
+                  "description": "The registered sender name or number displayed to recipients."
+                },
+                "SingleSmsEndpoint": {
+                  "type": "string",
+                  "description": "The Connekio endpoint for sending a single SMS. Defaults to the Connekio production URL.",
+                  "default": "https://api.connekio.com/sms/single"
+                },
+                "UserName": {
+                  "type": "string",
+                  "description": "The Connekio account username used for Basic authentication."
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/Headless.Sms.Connekio.ConnekioSmsOptions"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

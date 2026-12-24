@@ -327,6 +327,61 @@ describe('messaging detail panel', () => {
     expect(body.textContent).not.toContain('headless-corr-id')
   })
 
+  it('shows culture and UI culture in Identity when present, including when payloads are withheld, and omits them when absent', async () => {
+    const actor = user()
+    const fromHeaders = message('received', 'Succeeded', { name: 'a.headers' })
+    const withheld = message('received', 'Succeeded', { name: 'a.withheld' })
+    const plain = message('received', 'Succeeded', { name: 'a.plain' })
+    open(
+      {
+        received: [fromHeaders, withheld, plain],
+        extra: (request) => {
+          if (request.path === `messaging/messages/received/${fromHeaders.id}`) {
+            return {
+              row: fromHeaders,
+              headers: { 'headless-culture': 'fr-FR', 'headless-ui-culture': 'ar-EG' },
+              content: '{}',
+            }
+          }
+
+          if (request.path === `messaging/messages/received/${withheld.id}`) {
+            return {
+              row: withheld,
+              headers: {},
+              content: '',
+              culture: 'de-DE',
+              uiCulture: 'en-US',
+              payloadWithheld: true,
+            }
+          }
+
+          return undefined
+        },
+      },
+      { path: 'received' },
+    )
+
+    function identity(id: string) {
+      return within(screen.getByRole('region', { name: `Message ${id}` })).getByRole('region', { name: 'Identity' })
+    }
+
+    function field(scope: HTMLElement, label: string) {
+      return within(scope).getByText(label, { selector: 'dt' }).nextElementSibling?.textContent
+    }
+
+    await actor.click(await screen.findByRole('row', { name: /a\.headers/ }))
+    await waitFor(() => expect(field(identity(fromHeaders.id), 'Culture')).toBe('fr-FR'))
+    expect(field(identity(fromHeaders.id), 'UI culture')).toBe('ar-EG')
+
+    await actor.click(screen.getByRole('row', { name: /a\.withheld/ }))
+    await waitFor(() => expect(field(identity(withheld.id), 'Culture')).toBe('de-DE'))
+    expect(field(identity(withheld.id), 'UI culture')).toBe('en-US')
+
+    await actor.click(screen.getByRole('row', { name: /a\.plain/ }))
+    await waitFor(() => expect(within(identity(plain.id)).queryByText('Culture', { selector: 'dt' })).toBeNull())
+    expect(within(identity(plain.id)).queryByText('UI culture', { selector: 'dt' })).toBeNull()
+  })
+
   function withHeaders(row: { id: string }, headers: Record<string, string>) {
     return (request: ApiRequest) =>
       request.path === `messaging/messages/received/${row.id}` ? { row, headers, content: '{}' } : undefined
@@ -651,6 +706,63 @@ describe('messaging consumers ordering', () => {
     const panel = screen.getByRole('region', { name: /^Consumer / })
     expect(within(panel).getByText('Concurrency')).toBeTruthy()
     expect(within(panel).queryByText('Ordering')).toBeNull()
+  })
+})
+
+describe('messaging consumers batch settings', () => {
+  function field(scope: HTMLElement, label: string) {
+    return within(scope).getByText(label, { selector: 'dt' }).nextElementSibling?.textContent
+  }
+
+  it('shows a batch consumer’s limits and counts its concurrency in batches', async () => {
+    const actor = user()
+    open(
+      {
+        consumers: [
+          {
+            ...consumer,
+            batch: { maxSize: 500, maxWaitSeconds: 1 },
+            batchMiddleware: ['Billing.BatchAuditMiddleware'],
+          },
+        ],
+      },
+      { path: 'consumers' },
+    )
+
+    await actor.click(await screen.findByRole('row', { name: /Billing\.OrderPlacedConsumer/ }))
+
+    const panel = screen.getByRole('region', { name: /^Consumer / })
+    expect(field(panel, 'Batch')).toBe('500 messages / 1 s')
+    expect(field(panel, 'Concurrency')).toBe('4 batches in flight')
+    expect(
+      within(within(panel).getByRole('region', { name: 'Batch middleware' })).getByText('Billing.BatchAuditMiddleware'),
+    ).toBeTruthy()
+  })
+
+  it('reads a sub-second wait and one batch in flight', async () => {
+    const actor = user()
+    open(
+      { consumers: [{ ...consumer, concurrency: 1, batch: { maxSize: 50, maxWaitSeconds: 0.25 } }] },
+      { path: 'consumers' },
+    )
+
+    await actor.click(await screen.findByRole('row', { name: /Billing\.OrderPlacedConsumer/ }))
+
+    const panel = screen.getByRole('region', { name: /^Consumer / })
+    expect(field(panel, 'Batch')).toBe('50 messages / 0.25 s')
+    expect(field(panel, 'Concurrency')).toBe('1 batch in flight')
+  })
+
+  it('shows no batch row and a plain concurrency for a consumer that is not a batch consumer', async () => {
+    const actor = user()
+    open({ consumers: [consumer] }, { path: 'consumers' })
+
+    await actor.click(await screen.findByRole('row', { name: /Billing\.OrderPlacedConsumer/ }))
+
+    const panel = screen.getByRole('region', { name: /^Consumer / })
+    expect(field(panel, 'Concurrency')).toBe('4')
+    expect(within(panel).queryByText('Batch', { selector: 'dt' })).toBeNull()
+    expect(within(panel).queryByRole('region', { name: 'Batch middleware' })).toBeNull()
   })
 })
 

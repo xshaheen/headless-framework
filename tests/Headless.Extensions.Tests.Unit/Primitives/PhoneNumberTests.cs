@@ -67,9 +67,7 @@ public sealed class PhoneNumberTests
         phoneNumber1.GetHashCode().Should().NotBe(phoneNumber3.GetHashCode());
 
         // then - == operator
-        (phoneNumber1 == phoneNumber2)
-            .Should()
-            .BeTrue();
+        (phoneNumber1 == phoneNumber2).Should().BeTrue();
         (phoneNumber1 == phoneNumber3).Should().BeFalse();
         (phoneNumber1 != phoneNumber3).Should().BeTrue();
     }

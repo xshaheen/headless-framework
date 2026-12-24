@@ -7,11 +7,16 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@babel/core": "8.1.2",
-    "@rolldown/plugin-babel": "0.3.1",
+    "@babel/core": "8.1.7",
+    "@rolldown/plugin-babel": "0.3.2",
     "@tailwindcss/vite": "4.3.5",
-    "@vitejs/plugin-react": "6.3.0",
+    "@vitejs/plugin-react": "6.3.1",
     "babel-plugin-react-compiler": "1.0.0",
-    "vite": "8.3.8"
+    "vite": "8.4.3"
+  },
+  "devDependencies": {
+    "@headless/dashboard-sdk": "workspace:*",
+    "@tanstack/react-query": "5.108.7",
+    "react-aria-components": "1.23.0"
   }
 }

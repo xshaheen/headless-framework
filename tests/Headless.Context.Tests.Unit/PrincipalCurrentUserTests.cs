@@ -45,10 +45,13 @@ public sealed class PrincipalCurrentUserTests
     public void should_not_expose_user_id_or_roles_when_unauthenticated_principal()
     {
         // given
-        UserId userId = "user-123";
+        var userId = new UserId("user-123");
 
         var principal = new ClaimsPrincipal(
-            new ClaimsIdentity([new Claim(UserClaimTypes.UserId, userId), new Claim(UserClaimTypes.Roles, "admin")])
+            new ClaimsIdentity([
+                new Claim(UserClaimTypes.UserId, userId.ToString()),
+                new Claim(UserClaimTypes.Roles, "admin"),
+            ])
         );
 
         var sut = new PrincipalCurrentUser(principal);
@@ -63,11 +66,11 @@ public sealed class PrincipalCurrentUserTests
     public void should_return_the_same_identity_values_when_read_repeatedly()
     {
         // given
-        UserId userId = "user-123";
+        var userId = new UserId("user-123");
         var principal = new ClaimsPrincipal(
             new ClaimsIdentity(
                 [
-                    new Claim(UserClaimTypes.UserId, userId),
+                    new Claim(UserClaimTypes.UserId, userId.ToString()),
                     new Claim(UserClaimTypes.AccountId, "account-9"),
                     new Claim(UserClaimTypes.Roles, "admin"),
                 ],

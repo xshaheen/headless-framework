@@ -4,28 +4,24 @@ using System.Diagnostics.Tracing;
 
 namespace Headless.Messaging.Dashboard;
 
-internal sealed class MessagingMetricsEventListener : EventListener
+/// <summary>Keeps the last <see cref="HistorySize"/> seconds of this host's messaging counters for the dashboard.</summary>
+/// <param name="timeProvider">Labels the series; the counters themselves arrive once per real second.</param>
+/// <param name="subscribe">
+/// <see langword="false"/> measures nothing, so a test can read the state before the first counter arrives.
+/// </param>
+internal sealed class MessagingMetricsEventListener(TimeProvider? timeProvider = null, bool subscribe = true)
+    : EventListener
 {
     public const int HistorySize = 300;
-    private readonly TimeProvider _timeProvider;
 
-    public MessagingMetricsEventListener(TimeProvider? timeProvider = null)
-    {
-        _timeProvider = timeProvider ?? TimeProvider.System;
+    // The EventListener constructor calls OnEventSourceCreated for each source that already exists, so everything that
+    // callback reads must be set by an initializer: initializers run before the base constructor, a body after it.
+    private readonly bool _subscribe = subscribe;
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
-        // The seconds before the listener started were never measured, so they read as no value, not as zero: a
-        // chart of a node that just started must not show five minutes of idle throughput it never saw.
-        for (var i = 0; i < HistorySize; i++)
-        {
-            PublishedPerSec.Add(null);
-            InvokeSubscriberPerSec.Add(null);
-            InvokeSubscriberElapsedMs.Add(null);
-        }
-    }
-
-    public CircularBuffer<int?> PublishedPerSec { get; } = [with(HistorySize)];
-    public CircularBuffer<int?> InvokeSubscriberPerSec { get; } = [with(HistorySize)];
-    public CircularBuffer<int?> InvokeSubscriberElapsedMs { get; } = [with(HistorySize)];
+    public CircularBuffer<int?> PublishedPerSec { get; } = _Unmeasured();
+    public CircularBuffer<int?> InvokeSubscriberPerSec { get; } = _Unmeasured();
+    public CircularBuffer<int?> InvokeSubscriberElapsedMs { get; } = _Unmeasured();
 
     /// <summary>Returns the consumed-per-second values of the last <paramref name="seconds"/> seconds, oldest first.</summary>
     public IReadOnlyList<int?> LastSeconds(int seconds)
@@ -80,7 +76,10 @@ internal sealed class MessagingMetricsEventListener : EventListener
 
     protected override void OnEventSourceCreated(EventSource source)
     {
-        if (!source.Name.Equals(MessageDiagnosticListenerNames.MetricListenerName, StringComparison.Ordinal))
+        if (
+            !_subscribe
+            || !source.Name.Equals(MessageDiagnosticListenerNames.MetricListenerName, StringComparison.Ordinal)
+        )
         {
             return;
         }
@@ -99,7 +98,9 @@ internal sealed class MessagingMetricsEventListener : EventListener
 
     protected override void OnEventWritten(EventWrittenEventArgs eventData)
     {
-        if (!eventData.EventName!.Equals("EventCounters", StringComparison.Ordinal))
+        // The runtime sends counters as self-describing events, which reach every listener in the process once any one of
+        // them enables the source, so not subscribing is not enough to receive none.
+        if (!_subscribe || !eventData.EventName!.Equals("EventCounters", StringComparison.Ordinal))
         {
             return;
         }
@@ -133,5 +134,19 @@ internal sealed class MessagingMetricsEventListener : EventListener
             var v = Convert.ToInt32(val[2], CultureInfo.InvariantCulture);
             InvokeSubscriberElapsedMs.Add(v == 0 ? null : v);
         }
+    }
+
+    // The seconds before the listener started were never measured, so they read as no value, not as zero: a chart of a
+    // node that just started must not show five minutes of idle throughput it never saw.
+    private static CircularBuffer<int?> _Unmeasured()
+    {
+        var buffer = new CircularBuffer<int?>(HistorySize);
+
+        for (var i = 0; i < HistorySize; i++)
+        {
+            buffer.Add(null);
+        }
+
+        return buffer;
     }
 }

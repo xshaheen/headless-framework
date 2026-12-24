@@ -4,7 +4,6 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
-using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using System.Text;
 using Headless.Caching.Scripts;
@@ -561,6 +560,140 @@ public sealed class RedisCache(
                 return false;
             }
         }
+    }
+
+    public async ValueTask<int> TryInsertAllAsync<T>(
+        IDictionary<string, T> value,
+        TimeSpan? expiration,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(value);
+        Argument.IsPositive(expiration);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (value.Count is 0)
+        {
+            return 0;
+        }
+
+        expiration = _NormalizeExpiration(expiration);
+
+        var items = new (string CallerKey, RedisKey RedisKey, T Value, RedisValue FramedValue)[value.Count];
+        var index = 0;
+        var now = timeProvider.GetUtcNow();
+
+        foreach (var kvp in value)
+        {
+            Argument.IsNotNullOrEmpty(kvp.Key);
+            items[index++] = (kvp.Key, _GetKey(kvp.Key), kvp.Value, _ToFramedRedisValue(kvp.Value, expiration, now));
+        }
+
+        if (IsCluster)
+        {
+            var slotBuckets = _GroupBySlot(items, static item => item.RedisKey);
+            var slotWrites = new List<Func<Task<int>>>(slotBuckets.Count);
+
+            foreach (var bucket in slotBuckets.Values)
+            {
+                slotWrites.Add(() => _TryInsertAllSlotAsync([.. bucket], expiration, cancellationToken));
+            }
+
+            var slotCounts = await Task.WhenAllBoundedAsync(slotWrites, _MaxInFlightSlotCommands).ConfigureAwait(false);
+            return slotCounts.Sum();
+        }
+
+        return await _TryInsertAllSlotAsync(items, expiration, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<int> _TryInsertAllSlotAsync<T>(
+        (string CallerKey, RedisKey RedisKey, T Value, RedisValue FramedValue)[] items,
+        TimeSpan? expiration,
+        CancellationToken cancellationToken
+    )
+    {
+        var keys = new RedisKey[items.Length * 2];
+        var args = new RedisValue[items.Length + 1];
+        args[0] = _FrameTtl(expiration);
+
+        for (var i = 0; i < items.Length; i++)
+        {
+            var item = items[i];
+            keys[i] = item.RedisKey;
+            keys[items.Length + i] = _NativeGenerationKey(item.RedisKey);
+            args[i + 1] = item.FramedValue;
+        }
+
+        var result = await _database
+            .ScriptEvaluateAsync(NativeGenerationScript.InsertFrames, keys, args)
+            .ConfigureAwait(false);
+
+        var rejected = (RedisResult[]?)result;
+
+        if (rejected is not { Length: > 0 })
+        {
+            return items.Length;
+        }
+
+        var insertedCount = items.Length - rejected.Length;
+
+        // Batch-read the physically present keys in this slot to distinguish live entries from logically dead ones
+        // (fail-safe reserve, logical clear/flush, or tag invalidation).
+        var rejectedKeys = new RedisKey[rejected.Length];
+
+        for (var r = 0; r < rejected.Length; r++)
+        {
+            rejectedKeys[r] = items[(int)rejected[r] - 1].RedisKey;
+        }
+
+        var currentValues = await _database
+            .StringGetAsync(rejectedKeys, CommandFlags.DemandMaster)
+            .ConfigureAwait(false);
+
+        for (var r = 0; r < rejected.Length; r++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var item = items[(int)rejected[r] - 1];
+            var current = currentValues[r];
+
+            if (current.IsNull)
+            {
+                if (
+                    await TryInsertAsync(item.CallerKey, item.Value, expiration, cancellationToken)
+                        .ConfigureAwait(false)
+                )
+                {
+                    insertedCount++;
+                }
+
+                continue;
+            }
+
+            if (
+                await _IsLogicallyPresentAsync(
+                        item.RedisKey,
+                        (ReadOnlyMemory<byte>)current,
+                        CommandFlags.DemandMaster,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false)
+            )
+            {
+                continue;
+            }
+
+            if (
+                await _OverwriteIfUnchangedAsync(item.RedisKey, current, item.Value, expiration, cancellationToken)
+                    .ConfigureAwait(false)
+                || await TryInsertAsync(item.CallerKey, item.Value, expiration, cancellationToken).ConfigureAwait(false)
+            )
+            {
+                insertedCount++;
+            }
+        }
+
+        return insertedCount;
     }
 
     private async ValueTask<bool> _OverwriteIfUnchangedAsync<T>(
@@ -1691,18 +1824,40 @@ public sealed class RedisCache(
         }
     }
 
-    public async ValueTask<CacheValue<ICollection<T>>> GetSetAsync<T>(
+    public ValueTask<CacheValue<ICollection<T>>> GetSetAsync<T>(
         string key,
-        int? pageIndex = null,
+        int pageIndex = 1,
         int pageSize = 100,
         CancellationToken cancellationToken = default
     )
     {
         Argument.IsNotNullOrEmpty(key);
-        Argument.IsPositive(pageSize);
         Argument.IsPositive(pageIndex);
+        Argument.IsPositive(pageSize);
         cancellationToken.ThrowIfCancellationRequested();
 
+        return _GetSetMembersAsync<T>(key, skip: (pageIndex - 1L) * pageSize, take: pageSize, cancellationToken);
+    }
+
+    public ValueTask<CacheValue<ICollection<T>>> GetAllSetMembersAsync<T>(
+        string key,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNullOrEmpty(key);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // A negative take tells the live-members script to return the whole set.
+        return _GetSetMembersAsync<T>(key, skip: 0, take: -1, cancellationToken);
+    }
+
+    private async ValueTask<CacheValue<ICollection<T>>> _GetSetMembersAsync<T>(
+        string key,
+        long skip,
+        long take,
+        CancellationToken cancellationToken
+    )
+    {
         var redisKey = (RedisKey)_GetKey(key);
         var generation = await _ReadNativeFlushGenerationAsync(cancellationToken).ConfigureAwait(false);
         var generationKey = _NativeGenerationKey(redisKey, generation);
@@ -1710,14 +1865,7 @@ public sealed class RedisCache(
         // Members expire by Redis's clock (the set-add script scores and prunes them with TIME), so the live-member
         // cutoff is computed there too rather than from the app clock.
         var set = await SetGetLiveMembersScriptDefinition
-            .EvaluateAsync(
-                _database,
-                redisKey,
-                generationKey,
-                skip: pageIndex.HasValue ? (pageIndex.Value - 1L) * pageSize : 0,
-                take: pageIndex.HasValue ? pageSize : -1,
-                generation
-            )
+            .EvaluateAsync(_database, redisKey, generationKey, skip, take, generation)
             .ConfigureAwait(false);
 
         return _RedisValuesToCacheValue<T>(set);
@@ -2077,7 +2225,7 @@ public sealed class RedisCache(
         // next read observes it without waiting for the refresh window (mirrors RemoveByTagAsync's own-read stamp).
         // Raise-only: never lower a marker we already know to be newer.
         var ms = RedisCacheEntryFrame.ToUnixTimeMilliseconds(invalidatedAt.UtcDateTime);
-        var ticks = _StopwatchTicks();
+        var ticks = _ClockTicks();
 
         _RaiseTagMarker(tag, ms, ticks);
     }
@@ -2104,7 +2252,7 @@ public sealed class RedisCache(
         }
 
         var values = await _BulkStringGetOrderedAsync(keys, CommandFlags.DemandMaster).ConfigureAwait(false);
-        var ticks = _StopwatchTicks();
+        var ticks = _ClockTicks();
         var confirmed = new Dictionary<string, DateTime>(tags.Count, StringComparer.Ordinal);
 
         for (var i = 0; i < tags.Count; i++)
@@ -2130,7 +2278,7 @@ public sealed class RedisCache(
 
         // Raise-only: a stale push must not lower a newer clear generation this node already observed.
         _clearMarkerMs.InterlockedRaiseTo(ms);
-        Interlocked.Exchange(ref _clearMarkerFetchedTicks, _StopwatchTicks());
+        Interlocked.Exchange(ref _clearMarkerFetchedTicks, _ClockTicks());
     }
 
     /// <inheritdoc />
@@ -2140,7 +2288,7 @@ public sealed class RedisCache(
 
         // Raise-only: a stale push must not lower a newer remove generation this node already observed.
         _removeMarkerMs.InterlockedRaiseTo(ms);
-        Interlocked.Exchange(ref _removeMarkerFetchedTicks, _StopwatchTicks());
+        Interlocked.Exchange(ref _removeMarkerFetchedTicks, _ClockTicks());
     }
 
     /// <inheritdoc />
@@ -2474,9 +2622,11 @@ public sealed class RedisCache(
         return string.Concat(_keyPrefix, _RemoveMarkerSuffix);
     }
 
-    private static long _StopwatchTicks()
+    // Marker freshness is a cache window, so it follows the registered clock like every other expiry here: a test that
+    // advances a fake clock ages the cached markers instead of waiting real time.
+    private long _ClockTicks()
     {
-        return Stopwatch.GetTimestamp();
+        return timeProvider.GetTimestamp();
     }
 
     private bool _MarkerIsFresh(long fetchedTicks)
@@ -2486,7 +2636,7 @@ public sealed class RedisCache(
             return false;
         }
 
-        var elapsed = Stopwatch.GetElapsedTime(fetchedTicks);
+        var elapsed = timeProvider.GetElapsedTime(fetchedTicks);
         return elapsed < cacheOptions.TagMarkerRefreshWindow;
     }
 
@@ -2573,7 +2723,7 @@ public sealed class RedisCache(
             }
 
             var values = await _BulkStringGetOrderedAsync(markerKeys).ConfigureAwait(false);
-            var fetchedTicks = _StopwatchTicks();
+            var fetchedTicks = _ClockTicks();
             index = 0;
 
             if (!clearIsFresh)
@@ -2731,7 +2881,7 @@ public sealed class RedisCache(
         var refreshWindow = cacheOptions.TagMarkerRefreshWindow;
         var last = Interlocked.Read(ref _lastMarkerCachePruneTicks);
 
-        if (last != long.MinValue && Stopwatch.GetElapsedTime(last) < refreshWindow)
+        if (last != long.MinValue && timeProvider.GetElapsedTime(last) < refreshWindow)
         {
             return;
         }
@@ -2744,7 +2894,7 @@ public sealed class RedisCache(
 
         try
         {
-            Interlocked.Exchange(ref _lastMarkerCachePruneTicks, _StopwatchTicks());
+            Interlocked.Exchange(ref _lastMarkerCachePruneTicks, _ClockTicks());
 
             var staleThreshold = refreshWindow * _MarkerCacheStaleMultiplier;
 
@@ -2760,7 +2910,7 @@ public sealed class RedisCache(
 
                 if (
                     entry.FetchedTicks != long.MinValue
-                    && Stopwatch.GetElapsedTime(entry.FetchedTicks) < staleThreshold
+                    && timeProvider.GetElapsedTime(entry.FetchedTicks) < staleThreshold
                 )
                 {
                     continue;
@@ -2798,16 +2948,13 @@ public sealed class RedisCache(
             .Select(static kvp => (kvp.Key, kvp.Value.MarkerMs, kvp.Value.FetchedTicks))
             .ToArray();
 
-        Array.Sort(
-            snapshot,
-            static (a, b) =>
-            {
-                var aRaised = a.MarkerMs != _MarkerAbsent;
-                var bRaised = b.MarkerMs != _MarkerAbsent;
+        Array.Sort(snapshot, static (a, b) =>
+        {
+            var aRaised = a.MarkerMs != _MarkerAbsent;
+            var bRaised = b.MarkerMs != _MarkerAbsent;
 
-                return aRaised != bRaised ? (aRaised ? 1 : -1) : a.FetchedTicks.CompareTo(b.FetchedTicks);
-            }
-        );
+            return aRaised != bRaised ? (aRaised ? 1 : -1) : a.FetchedTicks.CompareTo(b.FetchedTicks);
+        });
 
         var toRemove = Math.Min(overflow, snapshot.Length);
 
@@ -2859,7 +3006,7 @@ public sealed class RedisCache(
         }
 
         var values = await _BulkStringGetOrderedAsync(markerKeys).ConfigureAwait(false);
-        var fetchedTicks = _StopwatchTicks();
+        var fetchedTicks = _ClockTicks();
 
         for (var i = 0; i < staleList.Count; i++)
         {

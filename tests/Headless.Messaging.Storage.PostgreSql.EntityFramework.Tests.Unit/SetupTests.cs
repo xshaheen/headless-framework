@@ -136,9 +136,8 @@ public sealed class SetupTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddDbContext<TestMessagingDbContext>(builder =>
-            builder.UseNpgsql(
-                "Host=localhost;Database=entity;Username=postgres;Password=postgres",
-                npgsql => npgsql.ConfigureDataSource(_ => { })
+            builder.UseNpgsql("Host=localhost;Database=entity;Username=postgres;Password=postgres", npgsql =>
+                npgsql.ConfigureDataSource(_ => { })
             )
         );
         services.AddHeadlessMessaging(setup =>

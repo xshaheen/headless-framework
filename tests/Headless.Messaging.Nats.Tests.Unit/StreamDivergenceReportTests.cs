@@ -221,7 +221,7 @@ public sealed class StreamDivergenceReportTests : TestBase
         var message = NatsStreamReconciliation.ComposeDivergenceMessage(
             "headless-bus-orders",
             [new StreamDivergence(nameof(StreamConfig.MaxMsgs), "100", "999", IsImmutable: false)],
-            NatsStreamProvisioning.Verify
+            offerProvision: true
         );
 
         message.Should().Contain("headless-bus-orders");
@@ -239,7 +239,7 @@ public sealed class StreamDivergenceReportTests : TestBase
                 new StreamDivergence(nameof(StreamConfig.MaxMsgs), "100", "999", IsImmutable: false),
                 new StreamDivergence(nameof(StreamConfig.NumReplicas), "1", "3", IsImmutable: false),
             ],
-            NatsStreamProvisioning.Verify
+            offerProvision: true
         );
 
         message.Should().Contain(nameof(StreamConfig.MaxMsgs));
@@ -247,32 +247,32 @@ public sealed class StreamDivergenceReportTests : TestBase
     }
 
     [Fact]
-    public void should_offer_reconcile_as_the_remedy_for_a_mutable_divergence()
+    public void should_offer_resources_provision_as_the_remedy_for_a_mutable_divergence()
     {
         var message = NatsStreamReconciliation.ComposeDivergenceMessage(
             "s",
             [new StreamDivergence(nameof(StreamConfig.MaxMsgs), "100", "999", IsImmutable: false)],
-            NatsStreamProvisioning.Verify
+            offerProvision: true
         );
 
-        message.Should().Contain(nameof(NatsStreamProvisioning.Reconcile));
+        message.Should().Contain("resources provision");
     }
 
     [Fact]
-    public void should_not_offer_reconcile_as_the_remedy_for_an_immutable_divergence()
+    public void should_say_resources_provision_cannot_converge_an_immutable_divergence()
     {
         var message = NatsStreamReconciliation.ComposeDivergenceMessage(
             "s",
             [new StreamDivergence(nameof(StreamConfig.Storage), "File", "Memory", IsImmutable: true)],
-            NatsStreamProvisioning.Verify
+            offerProvision: false
         );
 
-        message.Should().NotContain(nameof(NatsStreamProvisioning.Reconcile));
+        message.Should().Contain("'resources provision' cannot converge");
         message.Should().Contain("Recreate or migrate");
     }
 
     [Fact]
-    public void should_not_repeat_reconcile_back_to_an_operator_already_reconciling()
+    public void should_not_offer_resources_provision_when_provisioning_itself_reports_the_divergence()
     {
         var message = NatsStreamReconciliation.ComposeDivergenceMessage(
             "s",
@@ -280,10 +280,10 @@ public sealed class StreamDivergenceReportTests : TestBase
                 new StreamDivergence(nameof(StreamConfig.MaxMsgs), "100", "999", IsImmutable: false),
                 new StreamDivergence(nameof(StreamConfig.Storage), "File", "Memory", IsImmutable: true),
             ],
-            NatsStreamProvisioning.Reconcile
+            offerProvision: false
         );
 
-        message.Should().NotContain($"NatsStreamProvisioning.{nameof(NatsStreamProvisioning.Reconcile)}");
+        message.Should().NotContain("AddDeployStepsOnStartup");
         message.Should().Contain("Recreate or migrate");
     }
 
@@ -300,7 +300,7 @@ public sealed class StreamDivergenceReportTests : TestBase
                     IsImmutable: false
                 ),
             ],
-            NatsStreamProvisioning.Verify
+            offerProvision: true
         );
 
         message.Should().Contain("headless.bus.orders.shipped");

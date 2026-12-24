@@ -62,9 +62,11 @@ internal sealed class MessagingModuleApi(
         routes.MapGet("/published", _ListPublishedAsync);
         routes.MapGet("/received", _ListReceivedAsync);
         // A search reads and changes nothing; it is a POST so the text it searches for stays out of URLs and logs.
-        routes.MapPost("/published/search", _SearchPublishedAsync).WithMetadata(MessagingReadEndpoint.Instance);
-        routes.MapPost("/received/search", _SearchReceivedAsync).WithMetadata(MessagingReadEndpoint.Instance);
+        routes.MapPost("/published/search", _SearchPublishedAsync).WithMetadata(DashboardReadEndpoint.Instance);
+        routes.MapPost("/received/search", _SearchReceivedAsync).WithMetadata(DashboardReadEndpoint.Instance);
         routes.MapGet("/messages/{kind}/{id}", _GetMessageAsync);
+        // Gated by the view permission only: it says whether a claimed body still exists and returns none of it.
+        routes.MapGet("/messages/{kind}/{id}" + ClaimCheckStateSuffix, _GetClaimCheckStateAsync);
         routes.MapGet("/received/generations", _ListGenerationsAsync);
         routes.MapGet("/scheduled", _ListScheduledAsync);
         routes.MapGet("/receipts", _ListReceiptsAsync);
@@ -97,23 +99,27 @@ internal sealed class MessagingModuleApi(
         return _ReadReceivedAsync(request, search: null, cancellationToken);
     }
 
-    private Task<Results<JsonHttpResult<MessagingRowList>, ValidationProblem, NotFound>> _SearchPublishedAsync(
-        HttpContext context,
-        CancellationToken cancellationToken
-    )
+    /// <summary>The refusal of a content search from a user without the payload permission.</summary>
+    internal const string ContentSearchNeedsPayload =
+        "Needs payload permission: a content search reads stored message bodies. Search by correlation id instead.";
+
+    private Task<
+        Results<JsonHttpResult<MessagingRowList>, ValidationProblem, NotFound, ProblemHttpResult>
+    > _SearchPublishedAsync(HttpContext context, CancellationToken cancellationToken)
     {
         return _SearchAsync(context, _ReadPublishedAsync, cancellationToken);
     }
 
-    private Task<Results<JsonHttpResult<MessagingRowList>, ValidationProblem, NotFound>> _SearchReceivedAsync(
-        HttpContext context,
-        CancellationToken cancellationToken
-    )
+    private Task<
+        Results<JsonHttpResult<MessagingRowList>, ValidationProblem, NotFound, ProblemHttpResult>
+    > _SearchReceivedAsync(HttpContext context, CancellationToken cancellationToken)
     {
         return _SearchAsync(context, _ReadReceivedAsync, cancellationToken);
     }
 
-    private static async Task<Results<JsonHttpResult<MessagingRowList>, ValidationProblem, NotFound>> _SearchAsync(
+    private static async Task<
+        Results<JsonHttpResult<MessagingRowList>, ValidationProblem, NotFound, ProblemHttpResult>
+    > _SearchAsync(
         HttpContext context,
         Func<
             MessagingListRequest,
@@ -155,10 +161,31 @@ internal sealed class MessagingModuleApi(
             .Instance.ValidateAsync(request, cancellationToken)
             .ConfigureAwait(false);
 
-        return validation.IsValid
-            ? await list(request.ToListRequest(), request, cancellationToken).ConfigureAwait(false)
-            : DashboardValidation.Problem(validation);
+        if (!validation.IsValid)
+        {
+            return DashboardValidation.Problem(validation);
+        }
+
+        // A content search matches stored bodies, so a viewer who may not read them could still probe whether a value
+        // appears in any message. A correlation id has its own column and stays searchable.
+        if (!string.IsNullOrEmpty(request.Content) && !await CanReadPayloadAsync(context).ConfigureAwait(false))
+        {
+            return TypedResults.Problem(ContentSearchNeedsPayload, statusCode: StatusCodes.Status403Forbidden);
+        }
+
+        return await list(request.ToListRequest(), request, cancellationToken).ConfigureAwait(false) switch
+        {
+            { Result: JsonHttpResult<MessagingRowList> rows } => rows,
+            { Result: ValidationProblem problem } => problem,
+            _ => TypedResults.NotFound(),
+        };
     }
+
+    /// <summary>Whether the current request may read stored message headers and bodies, or search their content.</summary>
+    internal static Task<bool> CanReadPayloadAsync(HttpContext context) =>
+        context
+            .RequestServices.GetRequiredService<DashboardPermissions>()
+            .CanReadPayloadAsync(context, MessagingDashboardOptions.ModuleId);
 
     private Task<Results<JsonHttpResult<MessagingRowList>, ValidationProblem, NotFound>> _ReadPublishedAsync(
         MessagingListRequest request,
@@ -387,7 +414,88 @@ internal sealed class MessagingModuleApi(
         return reasons;
     }
 
+    /// <summary>The path segment that turns a message detail route into its claim-check state.</summary>
+    internal const string ClaimCheckStateSuffix = "/claim-check";
+
+    /// <summary>
+    /// The longest a claim-check state read waits on the claim check: under the forwarding read timeout, so a slow store
+    /// answers as unknown instead of failing the whole read.
+    /// </summary>
+    internal static readonly TimeSpan ClaimCheckProbeTimeout = TimeSpan.FromSeconds(1);
+
+    private async Task<Results<JsonHttpResult<MessagingClaimCheckState>, NotFound>> _GetClaimCheckStateAsync(
+        string kind,
+        string id,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            !MessagingViews.TryParseKind(kind, out var type)
+            || !MessagingObjectId.TryParse(id, out var objectId)
+            || await _sources.FindAsync(type, objectId, cancellationToken).ConfigureAwait(false) is not { } found
+            || MessagingClaimCheckView.From(found.Message.Origin.Headers) is not { } claim
+        )
+        {
+            return TypedResults.NotFound();
+        }
+
+        return TypedResults.Json(
+            new MessagingClaimCheckState(
+                await _ProbeClaimCheckAsync(found.Message.Origin.Name, claim.Location, cancellationToken)
+                    .ConfigureAwait(false)
+            ),
+            MessagingDashboardJsonContext.Default.MessagingClaimCheckState
+        );
+    }
+
+    // One existence read, bounded on the registered clock as the shell bounds its module calls. A node without a claim
+    // check, a store that fails, and one that does not answer in time all read as unknown, never as missing.
+    private async Task<string> _ProbeClaimCheckAsync(
+        string messageName,
+        string location,
+        CancellationToken cancellationToken
+    )
+    {
+        if (_services.GetService<IMessageClaimCheck>() is not { } claimCheck)
+        {
+            return MessagingClaimCheckState.Unknown;
+        }
+
+        using var timeout = new CancellationTokenSource(
+            ClaimCheckProbeTimeout,
+            _services.GetService<TimeProvider>() ?? TimeProvider.System
+        );
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+
+        try
+        {
+            var exists = await claimCheck
+                .ExistsAsync(messageName, location, linked.Token)
+                .AsTask()
+                .WaitAsync(linked.Token)
+                .ConfigureAwait(false);
+
+            return exists ? MessagingClaimCheckState.Exists : MessagingClaimCheckState.Missing;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return MessagingClaimCheckState.Unknown;
+        }
+        catch (MessageClaimCheckException)
+        {
+            // A location outside the message's own folder is never read, so its body cannot be shown either.
+            return MessagingClaimCheckState.Missing;
+        }
+#pragma warning disable CA1031 // One store's failure stays in this one field instead of failing the detail page.
+        catch (Exception exception) when (exception is not OperationCanceledException)
+#pragma warning restore CA1031
+        {
+            return MessagingClaimCheckState.Unknown;
+        }
+    }
+
     private async Task<Results<JsonHttpResult<MessagingMessageDetail>, NotFound>> _GetMessageAsync(
+        HttpContext context,
         string kind,
         string id,
         CancellationToken cancellationToken
@@ -412,18 +520,20 @@ internal sealed class MessagingModuleApi(
             )
             .ConfigureAwait(false);
 
+        var detail = new MessagingMessageDetail(
+            view is null
+                ? MessagingRowView.From(found.Id, type, found.Message)
+                : MessagingRowView.From(found.Id, view) with
+                {
+                    Reason = MessagingViews.ReasonOf(view.StatusName, found.Message.ExceptionInfo),
+                },
+            new Dictionary<string, string?>(found.Message.Origin.Headers, StringComparer.Ordinal),
+            found.Message.Content,
+            found.Message.ExceptionInfo
+        );
+
         return TypedResults.Json(
-            new MessagingMessageDetail(
-                view is null
-                    ? MessagingRowView.From(found.Id, type, found.Message)
-                    : MessagingRowView.From(found.Id, view) with
-                    {
-                        Reason = MessagingViews.ReasonOf(view.StatusName, found.Message.ExceptionInfo),
-                    },
-                new Dictionary<string, string?>(found.Message.Origin.Headers, StringComparer.Ordinal),
-                found.Message.Content,
-                found.Message.ExceptionInfo
-            ),
+            await CanReadPayloadAsync(context).ConfigureAwait(false) ? detail : detail.Withheld(),
             MessagingDashboardJsonContext.Default.MessagingMessageDetail
         );
     }
@@ -963,7 +1073,7 @@ internal sealed class MessagingModuleApi(
         }
 
         var directory = forwarding?.IsEnabled == true ? forwarding.Directory : null;
-        IReadOnlyList<MessagingPeer> peers;
+        IReadOnlyList<DiscoveredPeer> peers;
 
         if (string.IsNullOrEmpty(request.Node))
         {
@@ -1002,6 +1112,7 @@ internal sealed class MessagingModuleApi(
                 : await NodePing
                     .PingAsync(
                         forwarding!.Client,
+                        forwarding.NodeName,
                         peers,
                         _services.GetService<TimeProvider>() ?? TimeProvider.System,
                         cancellationToken

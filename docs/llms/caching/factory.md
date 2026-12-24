@@ -28,7 +28,7 @@ The mechanisms combine freely, except that sliding expiration excludes both fail
 
 ## Rules
 
-- Enable fail-safe per entry with `CacheEntryOptions.IsFailSafeEnabled = true`. Only `GetOrAddAsync` reads a fail-safe reserve. `GetAsync`, `GetAllAsync`, `GetByPrefixAsync`, `GetSetAsync`, and `ExistsAsync` see only logical expiration.
+- Enable fail-safe per entry with `CacheEntryOptions.IsFailSafeEnabled = true`. Only `GetOrAddAsync` reads a fail-safe reserve. `GetAsync`, `GetAllAsync`, `GetByPrefixAsync`, `GetSetAsync`, `GetAllSetMembersAsync`, and `ExistsAsync` see only logical expiration.
 - Set `FactorySoftTimeout` only together with fail-safe. Without fail-safe a soft timeout does nothing, and the cache logs that once per key.
 - Set `FactoryHardTimeout` to bound a cold-cache wait. With no stale value to serve, it throws `CacheFactoryTimeoutException`.
 - Set a finite `BackgroundFactoryCeiling` whenever fail-safe is on together with a finite `FactorySoftTimeout`. That combination detaches the factory, and options validation throws when the ceiling is left infinite.
@@ -258,7 +258,7 @@ public sealed class ReportService(ICache cache, IReportRepository repository)
 
 ### Configuration
 
-`UseDistributedFactoryLock` has three shapes: parameterless, `Action<CacheFactoryLockOptions>`, and `Action<CacheFactoryLockOptions, IServiceProvider>`.
+`UseDistributedFactoryLock` has four shapes: parameterless (binds `Headless:Caching:DistributedLocks` via `CacheFactoryLockOptions.SectionPath` when `IConfiguration` is registered), `IConfiguration`, `Action<CacheFactoryLockOptions>`, and `Action<CacheFactoryLockOptions, IServiceProvider>`. Ships a generated `ConfigurationSchema.json` for IDE completion.
 
 | Option | Default | Description |
 | --- | --- | --- |

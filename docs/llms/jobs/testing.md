@@ -1,11 +1,176 @@
 ---
 domain: Jobs (Background Jobs)
-packages:
+packages: Jobs.Testing
 ---
 
 # Test code that uses jobs
 
-> Part of [Jobs](../jobs.md). Unit-test a job handler, run a test host that schedules without executing, and know what integration hosts do with Jobs at startup.
+> Part of [Jobs](../jobs.md). Unit-test a job handler, drive workflows deterministically with `JobWorkflowTestHarness`, run a test host that schedules without executing, and know what integration hosts do with Jobs at startup.
+
+## Headless.Jobs.Testing
+
+`JobWorkflowTestHarness` runs the real in-memory scheduler, middleware pipeline, retry pipeline, step results, and checkpoints under a controllable `FakeTimeProvider` with a bounded `RunUntilIdleAsync` and zero wall-clock waits.
+
+```bash
+dotnet add package Headless.Jobs.Testing
+```
+
+```csharp
+using Headless.Jobs;
+using Headless.Jobs.Testing;
+
+public static class WorkflowHarnessExample
+{
+    private static readonly JobStepKey<string> _ReserveKey = new("orders.reserve", "v1");
+
+    public static async Task VerifyWorkflowAsync(CancellationToken ct)
+    {
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .AddJob<ReserveStock>("orders.reserve", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ChargeCard>("orders.charge", (_, _) => ValueTask.CompletedTask)
+            .Build();
+
+        harness.Stub(_ReserveKey, (_, _) => ValueTask.FromResult("hold-42"));
+        harness.Stub(
+            "charge",
+            async (ctx, token) =>
+            {
+                var hold = await ctx.GetStepResultAsync(_ReserveKey, token);
+                if (!hold.TryGetValue(out var holdId))
+                {
+                    ctx.Fail("Missing stock hold.");
+                }
+            }
+        );
+
+        var builder = JobWorkflow.Named("checkout").Start(new ReserveStock("ord-1"));
+        builder.Root.Named(_ReserveKey).Then(new ChargeCard("ord-1")).Named("charge");
+
+        var workflowId = await harness.Scheduler.EnqueueAsync(builder.Build(), ct);
+        await harness.RunUntilIdleAsync(cancellationToken: ct);
+
+        var run = await harness.GetWorkflowAsync(workflowId, ct);
+        // Assert run.Status == JobWorkflowStatus.Succeeded and harness.InvocationCount(_ReserveKey) == 1.
+    }
+}
+```
+
+- **Real attempts, real `JobContext`.** Stubs execute through an innermost execute middleware, so tenancy, culture, serialization, retries, checkpoints, decisions, and step-result commits all follow real scheduler semantics.
+- **Stubbing and counts.** Stub by typed `JobStepKey<T>`, by step label, by `(label, branchId)` for a specific fan-out branch, by row `Guid`, or by function name. Inspect `harness.Invocations` and `harness.InvocationCount(...)`.
+- **Decisions and pruning.** Drive a decider with `harness.StubDecision(label, path)` (or `StubDecisionById` / `StubDecisionForFunction`, including dynamic selectors), then inspect `harness.GetSelectedDecisionAsync(workflowId, label, ct)`, `harness.GetSkippedWorkflowStepsAsync(workflowId, ct)`, and each invocation's `DecisionPath` and `SelectedDecisionPath`.
+- **External waits and signals.** Deliver signals through the real `harness.Scheduler.SignalAsync(key, occurrence, payload, ct)` (there is no wrapper on the harness) and drive wait timeouts deterministically with `harness.AdvanceClockAsync(delta)`.
+- **Saga compensation and operator repair.** Fail a step with `harness.StubFail(...)`, script crashes around arming and effects with `CrashBeforeArming`, `CrashAfterArming`, and `CrashAfterEffect`, assert reverse rollback sequence with `harness.GetCompensationOrder(workflowId)` / `harness.CompensationInvocations`, drive dispatch-grace expiry with `AdvanceClockAsync` or `SweepExpiredDispatchGraceAsync`, and invoke `ResumeCompensationAsync`, `SkipCompensationAsync`, `ResolveWorkflowAsync`, `RetryWorkflowAsync`, `GetWorkflowCompensationsAsync`, and `GetWorkflowEventsAsync`.
+- **Clock and crash recovery.** Use `harness.AdvanceClockAsync(delta)` to wake delayed retries, fire armed wait timeouts, expire workflow deadlines (`JobWorkflowBuilder.Deadline(...)`), expire workflow dispatch grace, or trigger stalled-lease reclamation after `harness.SimulateCrash(context)`.
+
+```csharp
+using Headless.Jobs;
+using Headless.Jobs.Testing;
+
+public static class CompensationHarnessExample
+{
+    public static async Task VerifyCompensationAsync(CancellationToken ct)
+    {
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .AddJob<ReserveStock>("orders.reserve", (_, _) => ValueTask.CompletedTask)
+            .AddJob<CancelOrder>("orders.release-stock", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ShipOrder>("orders.ship", (_, _) => ValueTask.CompletedTask)
+            .Build();
+
+        harness.StubFail("ship", "carrier unavailable");
+
+        var builder = JobWorkflow.Named("checkout-saga").Start(new ReserveStock("ord-1"), new JobOptions { Retries = 0 });
+        builder
+            .Root.Named("reserve")
+            .CompensateWith(new CancelOrder("ord-1"), new JobCompensationOptions { Retries = 0 })
+            .Then(new ShipOrder("ord-1"), new JobOptions { Retries = 0 })
+            .Named("ship");
+
+        var workflowId = await harness.Scheduler.EnqueueAsync(builder.Build(), ct);
+        await harness.RunUntilIdleAsync(cancellationToken: ct);
+
+        var run = await harness.GetWorkflowAsync(workflowId, ct);
+        var order = harness.GetCompensationOrder(workflowId);
+        // Assert run.Status == JobWorkflowStatus.Compensated and order equals ["orders.release-stock"].
+    }
+}
+```
+
+```csharp
+using Headless.Jobs;
+using Headless.Jobs.Testing;
+
+public static class DeadlineHarnessExample
+{
+    public static async Task VerifyDeadlineAsync(CancellationToken ct)
+    {
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .AddJob<ReserveStock>("orders.reserve", (_, _) => ValueTask.CompletedTask)
+            .AddJob<CancelOrder>("orders.release-stock", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ShipOrder>("orders.ship", (_, _) => ValueTask.CompletedTask)
+            .Build();
+
+        var builder = JobWorkflow
+            .Named("checkout-deadline")
+            .Deadline(TimeSpan.FromMinutes(5))
+            .Start(new ReserveStock("ord-1"), new JobOptions { Retries = 0 });
+        builder
+            .Root.Named("reserve")
+            .CompensateWith(new CancelOrder("ord-1"), new JobCompensationOptions { Retries = 0 })
+            .Then(new ShipOrder("ord-1"), harness.Clock.GetUtcNow().AddMinutes(10), new JobOptions { Retries = 0 })
+            .Named("ship");
+
+        var workflowId = await harness.Scheduler.EnqueueAsync(builder.Build(), ct);
+        await harness.RunUntilIdleAsync(cancellationToken: ct);
+        await harness.AdvanceClockAsync(TimeSpan.FromMinutes(6), cancellationToken: ct);
+
+        var run = await harness.GetWorkflowAsync(workflowId, ct);
+        // Assert run.Status == JobWorkflowStatus.Compensated and run.EndReason == JobWorkflowEndReason.Deadline.
+    }
+}
+```
+
+```csharp
+using Headless.Jobs;
+using Headless.Jobs.Testing;
+
+public static class DecisionHarnessExample
+{
+    private static readonly JobDecisionPath _Approve = new("approve");
+    private static readonly JobDecisionPath _Reject = new("reject");
+
+    public static async Task VerifyDecisionAsync(CancellationToken ct)
+    {
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .AddJob<ProcessOrder>("orders.decide", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ShipOrder>("orders.ship", (_, _) => ValueTask.CompletedTask)
+            .AddJob<CancelOrder>("orders.cancel", (_, _) => ValueTask.CompletedTask)
+            .Build();
+
+        harness.StubDecision("decide", _Approve);
+
+        var builder = JobWorkflow.Named("risk").Start(new ProcessOrder("ord-1"));
+        builder
+            .Root.Named("decide")
+            .Decide(paths =>
+            {
+                paths
+                    .Path(_Approve, p => p.Then(new ShipOrder("ord-1")).Named("ship"))
+                    .Path(_Reject, p => p.Then(new CancelOrder("ord-1")).Named("cancel"));
+            });
+
+        var workflowId = await harness.Scheduler.EnqueueAsync(builder.Build(), ct);
+        await harness.RunUntilIdleAsync(cancellationToken: ct);
+
+        var selected = await harness.GetSelectedDecisionAsync(workflowId, "decide", ct);
+        var skipped = await harness.GetSkippedWorkflowStepsAsync(workflowId, ct);
+        // Assert selected == _Approve, skipped contains "cancel" with a SkippedReason, and harness.InvocationCount("cancel") == 0.
+    }
+}
+```
 
 ## Unit-test a handler
 
@@ -82,4 +247,27 @@ builder.Services.AddHeadlessJobs(options =>
 - **Database reset** clears the Jobs tables, including seeded cron definitions. A test that relies on them adds the cron-job table to `TablesToPreserve` ([testing.md](../testing.md#tables-a-reset-preserves)).
 - **Time.** In-memory leases follow the registered `TimeProvider`. EF leases follow the database clock, so a fake application clock does not control lease deadlines in an EF test. Callback timeouts (`OnExhaustedTimeout`) and post-commit signal timeouts wait real time, so a `FakeTimeProvider` that never advances still releases a hung callback.
 - **The in-memory store** loses cron rows on every restart. A host on it needs `AddDeployStepsOnStartup(o => o.Resources = ResourceStartupAction.None)` to reseed.
-- **Running jobs in a test.** With background services on, a due job runs on the host's scheduler. Wait on a signal your handler sets rather than a fixed delay.
+- **Running jobs in a test.** With background services on, a due job runs on the host's scheduler. Register `services.AddJobStateObserver()` (or a custom `IJobStateObserver`) to observe committed status transitions (`JobStateTransition`) after persistence commits, and await them without SQL polling or delays:
+
+  ```csharp
+  using Headless.Jobs;
+  using Microsoft.Extensions.DependencyInjection;
+
+  public static class JobStateObserverExample
+  {
+      public static void Register(IServiceCollection services) => services.AddJobStateObserver();
+
+      public static async Task WaitAsync(IServiceProvider services, Guid jobId, Guid cronJobId, CancellationToken ct)
+      {
+          var observer = services.GetRequiredService<JobStateObserver>();
+          var terminal = await observer.WaitForTerminalAsync(jobId, cancellationToken: ct);
+          var done = await observer.WaitForStatusAsync(jobId, JobStatus.Succeeded, cancellationToken: ct);
+          var cronDone = await observer.WaitForAsync(
+              t => t.Type == JobType.CronJobOccurrence && t.ParentId == cronJobId && t.IsTerminal,
+              cancellationToken: ct
+          );
+      }
+  }
+  ```
+
+  `JobStateObserver` retains transitions in memory until `Clear()` is called, so register it only on test hosts. Its `WaitFor*` timeouts run on wall time (`TimeProvider.System`) so a frozen `FakeTimeProvider` cannot hang a failing wait.

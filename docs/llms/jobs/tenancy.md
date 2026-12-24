@@ -41,7 +41,11 @@ Rules 1 and 2 and the bounds checks always run, even with the seam flags off. A 
 
 **Cross-tenant scheduling.** An explicit tenant that differs from the ambient one logs a warning (`JobCrossTenantEnqueue`, or `JobChainDescendantCrossTenant` for a chain step) and is honored by default. Any in-process code can already switch tenants with `ICurrentTenant.Change`, so this guard catches accidents, such as a stale `TenantId` on a reused options object, not attackers. `RejectCrossTenantEnqueue()` turns the mismatch into a `JobValidatorException`. An explicit tenant supplied from system scope (no ambient tenant) is always honored, so cron fan-out keeps working.
 
-**Chains.** Each chain descendant follows the root's rules. A descendant without a tenant inherits the root's resolved tenant. A descendant's own explicit `TenantId` wins and is validated. A descendant marked `IsSystemJob` is rejected when an ambient tenant is present, and otherwise stays tenantless.
+**Workflows.** A `JobWorkflow` runs in one tenant scope: every step resolves to the same `TenantId`, or all run in system scope. A descendant without an explicit tenant inherits the root's resolved tenant; a descendant whose explicit tenant differs from the root's, or that mixes system scope with a tenant, is rejected before anything is written. `IJobScheduler.GetWorkflowAsync` and `CancelWorkflowAsync` check the caller's tenant against the workflow instance's `TenantId` using the same rule as `CancelKeyedAsync` (a system-scope workflow is refused to a tenanted caller, and another tenant's workflow is refused when `RejectCrossTenantEnqueue()` is enabled), returning `null` or `false` on refusal.
+
+**Workflow signals.** Signal keys are scoped by `(TenantId or system, SignalName, Occurrence)`. `IJobScheduler.SignalAsync` and `unit.Jobs.SignalAsync` resolve the target tenant from `JobSignalOptions.TenantId` when given, otherwise from the ambient `ICurrentTenant.Id` (falling back to system scope when unset). A system-scope webhook or background worker targeting a tenant-scoped workflow must pass `new JobSignalOptions { TenantId = tenantId }`; omitting it stores the reply in system scope while the tenant wait stays armed. Under `RejectCrossTenantEnqueue()`, passing an explicit `JobSignalOptions.TenantId` that differs from a non-null ambient tenant throws `JobValidatorException`.
+
+**Raw chains.** Trees inserted directly through `ITimeJobManager` (without a workflow instance) still resolve each node's tenant independently, inheriting the root's resolved tenant when unset.
 
 ### Execution-time restore
 
@@ -53,7 +57,7 @@ Rules 1 and 2 and the bounds checks always run, even with the seam flags off. A 
 
 ### Cron fan-out
 
-Cron is system scope, so tenant-scoped recurring work is application code: a system-scope cron handler lists tenants and schedules one tenant-scoped time job per tenant with an explicit `JobOptions.TenantId`.
+Cron is system scope, so tenant-scoped recurring work is application code: a system-scope cron handler lists tenants and schedules one tenant-scoped time job per tenant with an explicit `JobOptions.TenantId`. Key each enqueue by the cron occurrence, because the handler can run again for the same occurrence (a retry, a crash re-run under `NodeDeathPolicy.Retry`, or a requeue), and an unkeyed enqueue schedules every tenant's job a second time.
 
 ```csharp
 using Headless.Jobs;
@@ -78,13 +82,25 @@ public sealed class NightlyReportFanOutJob(
 {
     public async ValueTask ExecuteAsync(JobContext context, CancellationToken ct)
     {
+        // ScheduledFor is the occurrence's own instant: every run of this occurrence sees the same value,
+        // and the next night's occurrence sees a new one.
+        var occurrenceKey = $"nightly-report:{context.ScheduledFor:O}";
+
         foreach (var tenantId in await tenants.ListActiveTenantIdsAsync(ct))
         {
             // An explicit TenantId is required: the cron handler runs as system scope, so there is no
             // ambient tenant for PropagateTenant() to capture. Relying on capture here persists tenantless jobs.
             await scheduler.EnqueueAsync(
                 new TenantReportRequest("nightly"),
-                new JobOptions { TenantId = tenantId, Description = $"nightly-report-{tenantId}" },
+                new JobOptions
+                {
+                    TenantId = tenantId,
+                    Description = $"nightly-report-{tenantId}",
+                    // The reservation is scoped per tenant, so one key per occurrence serves every tenant.
+                    IdempotencyKey = occurrenceKey,
+                    // Required with a key. Longer than the one-day cron period, so a late re-run still finds it.
+                    IdempotencyTtl = TimeSpan.FromDays(2),
+                },
                 ct
             );
         }
@@ -92,6 +108,11 @@ public sealed class NightlyReportFanOutJob(
 }
 ```
 
+- **Key.** Build the idempotency key from `JobContext.ScheduledFor`, never from the current time, which differs on every run. A dashboard "run now" creates a new occurrence stamped with the instant it was requested, so it gets its own key and fans out again.
+- **Scope.** The reservation is (tenant, function, contract version, key), so the same key under two tenants reserves two separate jobs. You do not need the tenant id in the key.
+- **TTL.** `IdempotencyTtl` is required whenever `IdempotencyKey` is set: without it, `EnqueueAsync` throws `ArgumentException`. Make it longer than the cron period so the window covers the occurrence's re-runs. It may run from 1 second to 30 days ([scheduling.md](scheduling.md#deduplicate-an-enqueue)).
+- **Re-run.** When the occurrence runs again inside the window, each `EnqueueAsync` returns the job id the first run created and schedules nothing new, so each tenant still has one job for that occurrence.
+
 `IAppTenantDirectory` stands for an application-owned tenant list. When the host configures a tenant catalog with `.Catalog(...)`, use the framework's `Headless.MultiTenancy.ITenantDirectory.GetAllAsync()` instead ([multi-tenancy.md](../multi-tenancy/background-work.md#cron-fan-out)). The framework ships no per-tenant cron rows or per-tenant cron expressions.
 
-**Verify:** after one fan-out run, the store holds one time job per tenant, each with its `TenantId`.
+**Verify:** after one fan-out run, the store holds one time job per tenant, each with its `TenantId`. Run the same occurrence again: the store still holds one time job per tenant for it.

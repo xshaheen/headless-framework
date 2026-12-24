@@ -16,7 +16,11 @@ public sealed record CapturedPlan(string QueryText, string Plan);
 /// </summary>
 public static partial class PlanScanOracle
 {
-    /// <summary>The statements the scenario itself runs carry this marker, so their plans are never judged.</summary>
+    /// <summary>
+    /// The statements the scenario itself runs carry this marker, so their plans are never judged. It sits inside the
+    /// statement, after its first keyword, because SQL Server's Query Store keeps a statement's text from that keyword
+    /// on and drops a comment before it.
+    /// </summary>
     public const string ProbeMarker = "chaos-probe";
 
     /// <summary>

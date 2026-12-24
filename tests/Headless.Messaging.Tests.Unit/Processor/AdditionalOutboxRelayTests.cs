@@ -7,6 +7,7 @@ using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Processor;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -23,7 +24,6 @@ public sealed class AdditionalOutboxRelayTests : TestBase
 {
     private readonly IDataStorage _primary = AdditionalOutboxDoubles.CreateRelationalStorage("orders");
     private readonly MessagingOutbox _billing = AdditionalOutboxDoubles.CreateOutbox("billing");
-    private readonly CancellationTokenSource _cancellation = new();
 
     public AdditionalOutboxRelayTests()
     {
@@ -32,12 +32,6 @@ public sealed class AdditionalOutboxRelayTests : TestBase
         _primary
             .GetPublishedMessagesOfNeedRetryAsync(Arg.Any<MessageLane>(), Arg.Any<CancellationToken>())
             .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-    }
-
-    protected override async ValueTask DisposeAsyncCore()
-    {
-        _cancellation.Dispose();
-        await base.DisposeAsyncCore();
     }
 
     [Fact]
@@ -149,20 +143,9 @@ public sealed class AdditionalOutboxRelayTests : TestBase
             .ClaimDelayedMessagesAsync(Arg.Any<CancellationToken>())
             .Returns(ValueTask.FromResult<IReadOnlyList<MediumMessage>>([]));
 
-        // when — each runs one pass, then is stopped while it waits for the next
-        using var delayedCancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
-        await using (var context = new ProcessingContext(provider, TimeProvider.System, delayedCancellation.Token))
-        {
-            var runDelayed = () => delayed.ProcessAsync(context);
-            await runDelayed.Should().ThrowAsync<OperationCanceledException>();
-        }
-
-        using var collectorCancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
-        await using (var context = new ProcessingContext(provider, TimeProvider.System, collectorCancellation.Token))
-        {
-            var runCollector = () => collector.ProcessAsync(context);
-            await runCollector.Should().ThrowAsync<OperationCanceledException>();
-        }
+        // when
+        await _RunOnePassAsync(delayed, provider);
+        await _RunOnePassAsync(collector, provider);
 
         // then
         await ((IDelayedMessageClaimStorage)shipping.Storage)
@@ -223,11 +206,10 @@ public sealed class AdditionalOutboxRelayTests : TestBase
             dispatcher,
             Options.Create(new MessagingOptions())
         );
-        await using var context = _CreateContext(TimeSpan.FromMilliseconds(200));
+        await using var provider = _CreateProvider();
 
         // when
-        var act = () => sut.ProcessAsync(context);
-        await act.Should().ThrowAsync<OperationCanceledException>();
+        await _RunOnePassAsync(sut, provider);
 
         // then
         ((ICommittedDelayedMessageDispatcher)dispatcher)
@@ -265,12 +247,9 @@ public sealed class AdditionalOutboxRelayTests : TestBase
             Options.Create(new MessagingOptions()),
             provider
         );
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
-        await using var context = new ProcessingContext(provider, TimeProvider.System, cancellation.Token);
 
         // when
-        var act = () => sut.ProcessAsync(context);
-        await act.Should().ThrowAsync<OperationCanceledException>();
+        await _RunOnePassAsync(sut, provider);
 
         // then
         await _billing
@@ -322,9 +301,7 @@ public sealed class AdditionalOutboxRelayTests : TestBase
         var act = () => sut.ReclaimAsync(["node@5"], AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<TimeoutException>())
-            .Which.Should()
-            .BeSameAs(failure);
+        (await act.Should().ThrowAsync<TimeoutException>()).Which.Should().BeSameAs(failure);
         await _primary
             .Received(1)
             .ReclaimDeadPublishedOwnersAsync(Arg.Any<IReadOnlyCollection<string>>(), CancellationToken.None);
@@ -383,18 +360,33 @@ public sealed class AdditionalOutboxRelayTests : TestBase
         );
     }
 
-    private ProcessingContext _CreateContext(TimeSpan? cancelAfter = null)
+    private ProcessingContext _CreateContext()
     {
-        var provider = new ServiceCollection()
+        return new ProcessingContext(_CreateProvider(), TimeProvider.System, AbortToken);
+    }
+
+    private ServiceProvider _CreateProvider()
+    {
+        return new ServiceCollection()
             .AddSingleton(_primary)
             .AddSingleton(AdditionalOutboxDoubles.CreateOutboxes(_primary, _billing))
             .BuildServiceProvider();
-        if (cancelAfter is { } delay)
-        {
-            _cancellation.CancelAfter(delay);
-        }
+    }
 
-        return new ProcessingContext(provider, TimeProvider.System, _cancellation.Token);
+    // The processor is stopped only once it waits for its next pass. A stop after a fixed time can come before the
+    // pass on a busy machine, and a collector that is already stopping cleans nothing.
+    private static async Task _RunOnePassAsync(IProcessor sut, IServiceProvider provider)
+    {
+        var clock = new TimerSignalingFakeTimeProvider();
+        using var stopping = new CancellationTokenSource();
+        await using var context = new ProcessingContext(provider, clock, stopping.Token);
+
+        var pass = sut.ProcessAsync(context);
+        await clock.WaitForTimerAsync(AbortToken);
+        await stopping.CancelAsync();
+
+        var act = async () => await pass.Bounded();
+        await act.Should().ThrowAsync<OperationCanceledException>();
     }
 
     private static async Task _RunPublishBusCycleAsync(MessageNeedToRetryProcessor sut, ProcessingContext context)
@@ -416,7 +408,7 @@ public sealed class AdditionalOutboxRelayTests : TestBase
             Origin = new Message(),
             Content = "{}",
             Lane = MessageLane.Bus,
-            ExpiresAt = DateTimeOffset.UtcNow.AddSeconds(30),
+            ExpiresAt = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero).AddSeconds(30),
         };
     }
 }

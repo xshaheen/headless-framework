@@ -17,7 +17,9 @@ internal sealed partial class InMemoryDataStorage(
     IMessageSerializer serializer,
     IGuidGenerator guidGenerator,
     TimeProvider timeProvider,
-    INodeMembership nodeMembership
+    INodeMembership nodeMembership,
+    IOutboxStoreInterceptor? storeInterceptor = null,
+    MessagingMetrics? metrics = null
 )
     : IDataStorage,
         IDelayedMessageClaimStorage,
@@ -26,6 +28,8 @@ internal sealed partial class InMemoryDataStorage(
         IDeliveryCoordinationResolver,
         ICoordinatedMessageStore
 {
+    private readonly MessagingMetrics _metrics = metrics ?? MessagingMetrics.Default;
+
     public ConcurrentDictionary<Guid, MemoryMessage> PublishedMessages { get; } = new();
 
     public ConcurrentDictionary<Guid, MemoryMessage> ReceivedMessages { get; } = new();
@@ -77,7 +81,9 @@ internal sealed partial class InMemoryDataStorage(
         // outbox buffer's dispatcher hand-off, which OutboxMessageWriter enlists only after this call returns.
         var buffer = unitOfWork.GetOrAdd(this, static (unit, storage) => new CoordinatedPublishBuffer(unit, storage));
         var (stored, row) = _CreateRow(name, message, publishAt);
+        storeInterceptor?.BeforeStore(name, stored, transaction: null);
         buffer.Add(row);
+        storeInterceptor?.AfterStore(name, stored, transaction: null);
 
         return ValueTask.FromResult(stored);
     }
@@ -472,84 +478,121 @@ internal sealed partial class InMemoryDataStorage(
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (!ReceivedMessages.TryGetValue(message.StorageId, out var current))
+            var outcome = _ChangeReceiveState(
+                message,
+                state,
+                contentWrite,
+                retryDelay,
+                keepLease,
+                originalRetries,
+                originalInlineAttempts,
+                settleWitness: null
+            );
+
+            return ValueTask.FromResult(outcome == ReceivedRowOutcome.Applied);
+        }
+    }
+
+    /// <summary>
+    /// Writes one received row's state under the guards the relational providers apply, and reports why a refused
+    /// write was refused. The caller holds <see cref="_receivedUpsertLock"/>.
+    /// </summary>
+    private ReceivedRowOutcome _ChangeReceiveState(
+        MediumMessage message,
+        StatusName state,
+        MessageContentWrite contentWrite,
+        RetryDelay? retryDelay,
+        bool keepLease,
+        int? originalRetries,
+        int? originalInlineAttempts,
+        Guid? settleWitness
+    )
+    {
+        if (!ReceivedMessages.TryGetValue(message.StorageId, out var current))
+        {
+            return ReceivedRowOutcome.NotFound;
+        }
+
+        lock (current)
+        {
+            // Mirror the SQL providers' terminal guard (see ChangePublishStateAsync above).
+            if (MessageTerminalState.IsTerminal(current.StatusName, current.NextRetryAt))
             {
-                return ValueTask.FromResult(false);
+                return ReceivedRowOutcome.Terminal;
             }
 
-            bool updated;
-            lock (current)
+            if (originalRetries.HasValue && current.Retries != originalRetries.Value)
             {
-                // Mirror the SQL providers' terminal guard (see ChangePublishStateAsync above).
-                if (MessageTerminalState.IsTerminal(current.StatusName, current.NextRetryAt))
-                {
-                    return ValueTask.FromResult(false);
-                }
+                return ReceivedRowOutcome.Stale;
+            }
 
-                if (originalRetries.HasValue && current.Retries != originalRetries.Value)
-                {
-                    return ValueTask.FromResult(false);
-                }
+            if (originalInlineAttempts.HasValue && current.InlineAttempts != originalInlineAttempts.Value)
+            {
+                return ReceivedRowOutcome.Stale;
+            }
 
-                if (originalInlineAttempts.HasValue && current.InlineAttempts != originalInlineAttempts.Value)
-                {
-                    return ValueTask.FromResult(false);
-                }
+            if (current.InboxGeneration is not null && !_MatchesInboxFence(current, message.InboxAttemptFence))
+            {
+                return ReceivedRowOutcome.Stale;
+            }
 
-                if (current.InboxGeneration is not null && !_MatchesInboxFence(current, message.InboxAttemptFence))
-                {
-                    return ValueTask.FromResult(false);
-                }
-
-                if (
-                    !_TryEndLease(
-                        current,
-                        message,
-                        state,
-                        retryDelay,
-                        keepLease,
-                        fenced: originalInlineAttempts.HasValue,
-                        out var lease
-                    )
+            if (
+                !_TryEndLease(
+                    current,
+                    message,
+                    state,
+                    retryDelay,
+                    keepLease,
+                    fenced: originalInlineAttempts.HasValue,
+                    out var lease
                 )
-                {
-                    return ValueTask.FromResult(false);
-                }
+            )
+            {
+                return ReceivedRowOutcome.Stale;
+            }
 
-                var utcNextRetryAt = retryDelay?.ResolveDueAt(timeProvider.GetUtcNow(), current.NextRetryAt);
-                current.StatusName = state;
-                current.ExpiresAt = message.ExpiresAt;
-                current.NextRetryAt = utcNextRetryAt;
-                _ApplyLease(current, message, lease, fenced: originalInlineAttempts.HasValue);
-                current.Retries = message.Retries;
-                current.InlineAttempts = message.InlineAttempts;
-                current.PreEntryFailures = message.PreEntryFailures;
+            var utcNextRetryAt = retryDelay?.ResolveDueAt(timeProvider.GetUtcNow(), current.NextRetryAt);
+            current.StatusName = state;
+            current.ExpiresAt = message.ExpiresAt;
+            current.NextRetryAt = utcNextRetryAt;
+            _ApplyLease(current, message, lease, fenced: originalInlineAttempts.HasValue);
+            current.Retries = message.Retries;
+            current.InlineAttempts = message.InlineAttempts;
+            current.PreEntryFailures = message.PreEntryFailures;
+            if (settleWitness is { } witness && current.InboxAttemptFence is { } fence)
+            {
+                // The witness becomes the inbox row's attempt identity, as the relational providers record it; the
+                // caller's copy follows it, so later writes of the same attempt still pass the fence.
+                current.InboxAttemptFence = fence with { AttemptId = witness };
+                message.InboxAttemptFence = current.InboxAttemptFence;
+            }
+            else
+            {
                 current.InboxAttemptFence = keepLease ? current.InboxAttemptFence : null;
-                if (
-                    current.InboxGeneration is not null
-                    && state is StatusName.Succeeded or StatusName.Failed
-                    && utcNextRetryAt is null
-                )
-                {
-                    var terminalAt = timeProvider.GetUtcNow();
-                    current.TerminalAt = terminalAt;
-                    current.EffectiveExpiresAt = terminalAt.Add(current.InboxRetention);
-                }
-
-                // A finished row stops holding its sequential consumer's key in the same write.
-                if (MessageTerminalState.IsTerminal(current.StatusName, current.NextRetryAt))
-                {
-                    current.SequenceKey = null;
-                }
-
-                _WriteContent(current, message, contentWrite);
-                current.ExceptionInfo = message.ExceptionInfo;
-                current.FailureFingerprint = message.FailureFingerprint;
-                _StampChange(current);
-                updated = true;
             }
 
-            return ValueTask.FromResult(updated);
+            if (
+                current.InboxGeneration is not null
+                && state is StatusName.Succeeded or StatusName.Failed
+                && utcNextRetryAt is null
+            )
+            {
+                var terminalAt = timeProvider.GetUtcNow();
+                current.TerminalAt = terminalAt;
+                current.EffectiveExpiresAt = terminalAt.Add(current.InboxRetention);
+            }
+
+            // A finished row stops holding its sequential consumer's key in the same write.
+            if (MessageTerminalState.IsTerminal(current.StatusName, current.NextRetryAt))
+            {
+                current.SequenceKey = null;
+            }
+
+            _WriteContent(current, message, contentWrite);
+            current.ExceptionInfo = message.ExceptionInfo;
+            current.FailureFingerprint = message.FailureFingerprint;
+            _StampChange(current);
+            return ReceivedRowOutcome.Applied;
         }
     }
 
@@ -604,6 +647,7 @@ internal sealed partial class InMemoryDataStorage(
                 if (
                     candidate.SequenceNo < row.SequenceNo
                     && (earliest is null || candidate.SequenceNo < earliest.SequenceNo)
+                    && string.Equals(candidate.Version, row.Version, StringComparison.Ordinal)
                     && string.Equals(candidate.SequenceKey, key, StringComparison.Ordinal)
                     && string.Equals(candidate.ConsumerIdentity, row.ConsumerIdentity, StringComparison.Ordinal)
                     && !MessageTerminalState.IsTerminal(candidate.StatusName, candidate.NextRetryAt)
@@ -613,9 +657,14 @@ internal sealed partial class InMemoryDataStorage(
                 }
             }
 
-            return ValueTask.FromResult<SequenceBlock?>(
-                earliest is null ? null : new SequenceBlock(earliest.NextRetryAt)
-            );
+            if (earliest is null)
+            {
+                return ValueTask.FromResult<SequenceBlock?>(null);
+            }
+
+            var now = timeProvider.GetUtcNow();
+            var wait = earliest.NextRetryAt is { } due && due > now ? due - now : TimeSpan.Zero;
+            return ValueTask.FromResult<SequenceBlock?>(new SequenceBlock(wait));
         }
     }
 
@@ -841,7 +890,7 @@ internal sealed partial class InMemoryDataStorage(
         CancellationToken cancellationToken = default
     )
     {
-        return _StoreMessageAsync(name, message, publishAt: null, cancellationToken);
+        return StorePublishedAsync(name, message, publishAt: null, prepare: null, cancellationToken);
     }
 
     public ValueTask<MediumMessage> StoreScheduledMessageAsync(
@@ -852,23 +901,42 @@ internal sealed partial class InMemoryDataStorage(
         CancellationToken cancellationToken = default
     )
     {
-        return _StoreMessageAsync(name, message, publishAt, cancellationToken);
+        return StorePublishedAsync(name, message, publishAt, prepare: null, cancellationToken);
     }
 
-    private ValueTask<MediumMessage> _StoreMessageAsync(
+    internal ValueTask<MediumMessage> StorePublishedAsync(
         string name,
         MediumMessage message,
         DateTimeOffset? publishAt,
+        Action<MediumMessage>? prepare,
         CancellationToken cancellationToken
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
 
         var (stored, row) = _CreateRow(name, message, publishAt);
+        storeInterceptor?.BeforeStore(name, stored, transaction: null);
+        if (prepare is not null)
+        {
+            prepare(stored);
+            row.Added = stored.Added;
+            row.NextRetryAt = stored.NextRetryAt;
+        }
+
         _StampChange(row);
         PublishedMessages[stored.StorageId] = row;
+        storeInterceptor?.AfterStore(name, stored, transaction: null);
 
         return ValueTask.FromResult(stored);
+    }
+
+    // A replay replaces the current generation under this lock. A snapshot must see both changes together.
+    internal TResult ReadReceived<TResult>(Func<IEnumerable<MemoryMessage>, TResult> read)
+    {
+        lock (_receivedUpsertLock)
+        {
+            return read(ReceivedMessages.Values);
+        }
     }
 
     private (MediumMessage Stored, MemoryMessage Row) _CreateRow(
@@ -945,8 +1013,7 @@ internal sealed partial class InMemoryDataStorage(
         CancellationToken cancellationToken = default
     )
     {
-        var origin =
-            serializer.Deserialize(content)
+        var origin = serializer.Deserialize(content)
             ?? throw new InvalidOperationException("Failed to deserialize received exception message content.");
 
         return StoreReceivedExceptionMessageAsync(
@@ -1363,7 +1430,7 @@ internal sealed partial class InMemoryDataStorage(
                         _RemoveFromIdentityIndex(removedMsg);
                         if (removedMsg.InboxKey is { } key)
                         {
-                            MessagingMetrics.RecordInbox(
+                            _metrics.RecordInbox(
                                 InboxMetricKind.Retention,
                                 key.ConsumerIdentity,
                                 key.Lane,

@@ -22,6 +22,25 @@ public static class SetupTurnstile
     extension(HeadlessCaptchaSetupBuilder setup)
     {
         /// <summary>
+        /// Uses Cloudflare Turnstile as the default verifier, binding <see cref="TurnstileOptions"/> from the
+        /// <see cref="TurnstileOptions.SectionPath"/> (<c>Headless:Captcha:Turnstile</c>) configuration section.
+        /// </summary>
+        /// <returns>The setup builder for chaining.</returns>
+        public HeadlessCaptchaSetupBuilder UseTurnstile()
+        {
+            setup.RegisterDefault(CaptchaConstants.TurnstileProvider, services =>
+            {
+                services.Configure<TurnstileOptions, TurnstileOptionsValidator>(
+                    TurnstileOptions.SectionPath,
+                    CaptchaConstants.TurnstileProvider
+                );
+                AddTurnstileCore(services, CaptchaConstants.TurnstileProvider, isDefault: true);
+            });
+
+            return setup;
+        }
+
+        /// <summary>
         /// Uses Cloudflare Turnstile as the default verifier, binding <see cref="TurnstileOptions"/> from configuration.
         /// </summary>
         /// <param name="configuration">The configuration section to bind (for example <c>Headless:Captcha:Turnstile</c>).</param>
@@ -30,17 +49,14 @@ public static class SetupTurnstile
         {
             Argument.IsNotNull(configuration);
 
-            setup.RegisterDefault(
-                CaptchaConstants.TurnstileProvider,
-                services =>
-                {
-                    services.Configure<TurnstileOptions, TurnstileOptionsValidator>(
-                        configuration,
-                        CaptchaConstants.TurnstileProvider
-                    );
-                    AddTurnstileCore(services, CaptchaConstants.TurnstileProvider, isDefault: true);
-                }
-            );
+            setup.RegisterDefault(CaptchaConstants.TurnstileProvider, services =>
+            {
+                services.Configure<TurnstileOptions, TurnstileOptionsValidator>(
+                    configuration,
+                    CaptchaConstants.TurnstileProvider
+                );
+                AddTurnstileCore(services, CaptchaConstants.TurnstileProvider, isDefault: true);
+            });
 
             return setup;
         }
@@ -55,17 +71,14 @@ public static class SetupTurnstile
         {
             Argument.IsNotNull(setupAction);
 
-            setup.RegisterDefault(
-                CaptchaConstants.TurnstileProvider,
-                services =>
-                {
-                    services.Configure<TurnstileOptions, TurnstileOptionsValidator>(
-                        setupAction,
-                        CaptchaConstants.TurnstileProvider
-                    );
-                    AddTurnstileCore(services, CaptchaConstants.TurnstileProvider, isDefault: true);
-                }
-            );
+            setup.RegisterDefault(CaptchaConstants.TurnstileProvider, services =>
+            {
+                services.Configure<TurnstileOptions, TurnstileOptionsValidator>(
+                    setupAction,
+                    CaptchaConstants.TurnstileProvider
+                );
+                AddTurnstileCore(services, CaptchaConstants.TurnstileProvider, isDefault: true);
+            });
 
             return setup;
         }
@@ -80,17 +93,14 @@ public static class SetupTurnstile
         {
             Argument.IsNotNull(setupAction);
 
-            setup.RegisterDefault(
-                CaptchaConstants.TurnstileProvider,
-                services =>
-                {
-                    services.Configure<TurnstileOptions, TurnstileOptionsValidator>(
-                        setupAction,
-                        CaptchaConstants.TurnstileProvider
-                    );
-                    AddTurnstileCore(services, CaptchaConstants.TurnstileProvider, isDefault: true);
-                }
-            );
+            setup.RegisterDefault(CaptchaConstants.TurnstileProvider, services =>
+            {
+                services.Configure<TurnstileOptions, TurnstileOptionsValidator>(
+                    setupAction,
+                    CaptchaConstants.TurnstileProvider
+                );
+                AddTurnstileCore(services, CaptchaConstants.TurnstileProvider, isDefault: true);
+            });
 
             return setup;
         }
@@ -101,32 +111,26 @@ public static class SetupTurnstile
         services.TryAddTransient<ICaptchaLanguageCodeProvider, CultureInfoCaptchaLanguageCodeProvider>();
 
         services
-            .AddHttpClient(
-                name,
-                (sp, client) =>
-                {
-                    var options = sp.GetRequiredService<IOptionsMonitor<TurnstileOptions>>().Get(name);
-                    client.BaseAddress = new Uri(options.VerifyBaseUrl);
-                }
-            )
+            .AddHttpClient(name, (sp, client) =>
+            {
+                var options = sp.GetRequiredService<IOptionsMonitor<TurnstileOptions>>().Get(name);
+                client.BaseAddress = new Uri(options.VerifyBaseUrl);
+            })
             // Turnstile tokens are single-use: a replayed siteverify POST is rejected as a duplicate. Declaring the
             // effect also removes a host-wide resilience handler, whose retry would otherwise wrap this one.
             .AddEffectResilienceHandler(OutboundEffect.Unsafe);
 
-        services.AddKeyedSingleton<ITurnstileVerifier>(
-            name,
-            (sp, key) =>
-                new TurnstileSiteVerify(
-                    (string)key,
-                    sp.GetRequiredService<IOptionsMonitor<TurnstileOptions>>(),
-                    sp.GetRequiredService<IHttpClientFactory>(),
-                    sp.GetService<ILogger<TurnstileSiteVerify>>(),
-                    sp.GetService<IHostEnvironment>()?.IsDevelopment() == true
-                )
+        services.AddKeyedSingleton<ITurnstileVerifier>(name, (sp, key) =>
+            new TurnstileSiteVerify(
+                (string)key,
+                sp.GetRequiredService<IOptionsMonitor<TurnstileOptions>>(),
+                sp.GetRequiredService<IHttpClientFactory>(),
+                sp.GetService<ILogger<TurnstileSiteVerify>>(),
+                sp.GetService<IHostEnvironment>()?.IsDevelopment() == true
+            )
         );
-        services.AddKeyedSingleton<ICaptchaVerifier>(
-            name,
-            (sp, key) => sp.GetRequiredKeyedService<ITurnstileVerifier>(key)
+        services.AddKeyedSingleton<ICaptchaVerifier>(name, (sp, key) =>
+            sp.GetRequiredKeyedService<ITurnstileVerifier>(key)
         );
 
         if (isDefault)
@@ -150,6 +154,26 @@ public static class SetupTurnstileNamed
 {
     extension(HeadlessCaptchaInstanceBuilder instance)
     {
+        /// <summary>
+        /// Uses Cloudflare Turnstile for this named instance, binding <see cref="TurnstileOptions"/> from the
+        /// <c>Headless:Captcha:Turnstile:{name}</c> configuration section. Named instances read only their own
+        /// sub-section and never inherit values from the default section.
+        /// </summary>
+        /// <returns>The instance builder for chaining.</returns>
+        public HeadlessCaptchaInstanceBuilder UseTurnstile()
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(TurnstileOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+            {
+                services.Configure<TurnstileOptions, TurnstileOptionsValidator>(sectionPath, name);
+                SetupTurnstile.AddTurnstileCore(services, name, isDefault: false);
+            });
+
+            return instance;
+        }
+
         /// <summary>Uses Cloudflare Turnstile for this named instance, binding <see cref="TurnstileOptions"/> from configuration.</summary>
         /// <param name="configuration">The configuration section to bind.</param>
         /// <returns>The instance builder for chaining.</returns>

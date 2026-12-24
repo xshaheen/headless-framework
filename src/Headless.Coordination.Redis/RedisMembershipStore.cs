@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using Headless.Checks;
 using Headless.Coordination.Redis.Scripts;
 using Headless.Redis;
 using Headless.Serializer;
@@ -26,8 +27,9 @@ internal sealed partial class RedisMembershipStore(
 
     private readonly ConcurrentDictionary<NodeIdentity, NodeDescriptor> _descriptors = new();
 
-    // Metadata serialized once at descriptor upsert and reused on the hot heartbeat path.
+    // Metadata and endpoints serialized once at descriptor upsert and reused on the hot heartbeat path.
     private readonly ConcurrentDictionary<NodeIdentity, string> _metadataJson = new();
+    private readonly ConcurrentDictionary<NodeIdentity, string> _endpointsJson = new();
 
     private CoordinationOptions Options => coordinationOptions.Value;
 
@@ -77,15 +79,23 @@ internal sealed partial class RedisMembershipStore(
         cancellationToken.ThrowIfCancellationRequested();
 
         var metadataJson = _SerializeDictionary(descriptor.Metadata);
+        var endpointsJson = _SerializeDictionary(descriptor.Endpoints);
 
         // Durably establish liveness at register by running the same guarded write the first heartbeat would
-        // have done (HSET role/metadata into :known, ZADD member into :live with server TIME, gated on the
+        // have done (HSET role/metadata/endpoints into :known, ZADD member into :live with server TIME, gated on the
         // freshly-allocated incarnation). A stale/impossible incarnation is rejected.
         var result = await scriptsLoader
             .EvaluateAsync(
                 Db,
                 RedisMembershipHeartbeatScriptDefinition.Instance,
-                _CreateHeartbeatParams(descriptor.Identity, descriptor.Role, metadataJson, allowCreate: true),
+                _CreateHeartbeatParams(
+                    descriptor.Identity,
+                    descriptor.Role,
+                    metadataJson,
+                    endpointsJson,
+                    dutyAgesJson: string.Empty,
+                    allowCreate: true
+                ),
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -98,16 +108,38 @@ internal sealed partial class RedisMembershipStore(
         }
 
         // Write-through cache for the hot heartbeat path, filled only for an accepted registration so a refused
-        // identity never leaves role/metadata behind.
+        // identity never leaves role/metadata/endpoints behind.
         _descriptors[descriptor.Identity] = descriptor;
         _metadataJson[descriptor.Identity] = metadataJson;
+        _endpointsJson[descriptor.Identity] = endpointsJson;
+        _ForgetSupersededIncarnations(descriptor.Identity);
 
         return true;
     }
 
-    public async ValueTask<bool> HeartbeatAsync(NodeIdentity identity, CancellationToken cancellationToken = default)
+    // A process that rejoins registers a new incarnation each time, and the store refuses every beat of the ones before.
+    private void _ForgetSupersededIncarnations(NodeIdentity current)
     {
+        foreach (var (identity, _) in _descriptors)
+        {
+            if (identity.NodeId == current.NodeId && identity.Incarnation < current.Incarnation)
+            {
+                _descriptors.TryRemove(identity, out _);
+                _metadataJson.TryRemove(identity, out _);
+                _endpointsJson.TryRemove(identity, out _);
+            }
+        }
+    }
+
+    public async ValueTask<bool> HeartbeatAsync(
+        MembershipHeartbeatRequest heartbeat,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(heartbeat);
         cancellationToken.ThrowIfCancellationRequested();
+
+        var identity = heartbeat.Identity;
 
         _descriptors.TryGetValue(identity, out var descriptor);
 
@@ -120,6 +152,8 @@ internal sealed partial class RedisMembershipStore(
                     identity,
                     descriptor?.Role,
                     _MetadataJson(identity, descriptor),
+                    _EndpointsJson(identity, descriptor),
+                    MembershipDutyAgesFormat.Serialize(heartbeat.DutyAges) ?? string.Empty,
                     allowCreate: false
                 ),
                 cancellationToken
@@ -151,7 +185,8 @@ internal sealed partial class RedisMembershipStore(
                     identity.ToString(),
                     _ToMilliseconds(Options.DeadThreshold),
                     descriptor?.Role ?? string.Empty,
-                    _MetadataJson(identity, descriptor)
+                    _MetadataJson(identity, descriptor),
+                    _EndpointsJson(identity, descriptor)
                 ),
                 cancellationToken
             )
@@ -298,6 +333,8 @@ internal sealed partial class RedisMembershipStore(
             var role = (string)fields[2]!;
             var metadataJson = (string)fields[3]!;
             var lastBeat = DateTimeOffset.FromUnixTimeMilliseconds((long)fields[4]);
+            var endpointsJson = fields.Length >= 6 ? (string)fields[5]! : "{}";
+            var dutyAgesJson = fields.Length >= 7 ? (string?)fields[6] : null;
 
             snapshots.Add(
                 new NodeLivenessSnapshot(
@@ -307,6 +344,10 @@ internal sealed partial class RedisMembershipStore(
                     _DeserializeDictionary(metadataJson),
                     lastBeat
                 )
+                {
+                    Endpoints = _DeserializeDictionary(endpointsJson),
+                    DutyAges = MembershipDutyAgesFormat.Parse(dutyAgesJson),
+                }
             );
         }
 
@@ -337,6 +378,13 @@ internal sealed partial class RedisMembershipStore(
         return _metadataJson.TryGetValue(identity, out var cached)
             ? cached
             : _SerializeDictionary(descriptor?.Metadata);
+    }
+
+    private string _EndpointsJson(NodeIdentity identity, NodeDescriptor? descriptor)
+    {
+        return _endpointsJson.TryGetValue(identity, out var cached)
+            ? cached
+            : _SerializeDictionary(descriptor?.Endpoints);
     }
 
     private RedisKey _LiveKey()
@@ -393,6 +441,8 @@ internal sealed partial class RedisMembershipStore(
         NodeIdentity identity,
         string? role,
         string metadataJson,
+        string endpointsJson,
+        string dutyAgesJson,
         bool allowCreate
     )
     {
@@ -406,7 +456,9 @@ internal sealed partial class RedisMembershipStore(
             _ToMilliseconds(Options.DeadThreshold),
             allowCreate ? 1 : 0,
             role ?? string.Empty,
-            metadataJson
+            metadataJson,
+            endpointsJson,
+            dutyAgesJson
         );
     }
 

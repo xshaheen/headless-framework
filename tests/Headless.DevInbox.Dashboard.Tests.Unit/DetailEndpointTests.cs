@@ -65,8 +65,67 @@ public sealed class DetailEndpointTests : TestBase
         detail.GetProperty("cc")[0].GetProperty("address").GetString().Should().Be("grace@example.com");
         detail.GetProperty("textBody").GetString().Should().Be("Hi");
         detail.GetProperty("hasHtml").GetBoolean().Should().BeTrue();
+        detail.GetProperty("replyTo").GetArrayLength().Should().Be(0);
+        detail.TryGetProperty("headers", out _).Should().BeFalse();
+        detail.TryGetProperty("tags", out _).Should().BeFalse();
+        detail.TryGetProperty("idempotencyKey", out _).Should().BeFalse();
         detail.TryGetProperty("htmlBody", out _).Should().BeFalse();
         detail.TryGetProperty("failureError", out _).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_show_email_reply_to_custom_headers_tags_idempotency_key_and_attachment_content_id()
+    {
+        // given
+        await using var app = await DevInboxTestHost.StartAsync(AbortToken);
+        using var client = DevInboxTestHost.Client(app);
+        var email = await DevInboxTestHost.SendEmailAsync(
+            app,
+            "Campaign",
+            AbortToken,
+            html: """<img src="cid:brand-logo">""",
+            text: "Hello",
+            replyTo: [new("support@example.com", "Support")],
+            headers: new Dictionary<string, string>(StringComparer.Ordinal) { ["X-Campaign"] = "launch" },
+            tags: new Dictionary<string, string>(StringComparer.Ordinal) { ["template"] = "welcome" },
+            idempotencyKey: "idem-123",
+            attachments:
+            [
+                new()
+                {
+                    Name = "logo.png",
+                    File = new byte[] { 0x89, 0x50, 0x4E, 0x47 },
+                    ContentType = "image/png",
+                    ContentId = "<brand-logo>",
+                },
+                new()
+                {
+                    Name = "terms.pdf",
+                    File = "%PDF-1.4"u8.ToArray(),
+                    ContentType = "application/pdf",
+                },
+            ]
+        );
+
+        // when
+        var detail = await DevInboxTestHost.GetJsonAsync(
+            client,
+            $"{DevInboxTestHost.Api}/emails/{email.Id}",
+            AbortToken
+        );
+
+        // then
+        detail.GetProperty("replyTo")[0].GetProperty("address").GetString().Should().Be("support@example.com");
+        detail.GetProperty("replyTo")[0].GetProperty("displayName").GetString().Should().Be("Support");
+        detail.GetProperty("headers").GetProperty("X-Campaign").GetString().Should().Be("launch");
+        detail.GetProperty("tags").GetProperty("template").GetString().Should().Be("welcome");
+        detail.GetProperty("idempotencyKey").GetString().Should().Be("idem-123");
+
+        var inlineAttachment = detail.GetProperty("attachments")[0];
+        inlineAttachment.GetProperty("contentId").GetString().Should().Be("brand-logo");
+
+        var regularAttachment = detail.GetProperty("attachments")[1];
+        regularAttachment.TryGetProperty("contentId", out _).Should().BeFalse();
     }
 
     [Theory]

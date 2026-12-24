@@ -14,6 +14,8 @@ namespace Tests.Execution;
 /// </summary>
 public sealed class JobsLeaseLossLoggingTests : TestBase
 {
+    private static readonly DateTime _ScheduledAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
     // Event IDs are written out here, not read from the code under test, so a renumbering fails.
     private const int _LeaseLostEventId = 3130;
     private const int _LeaseLostSuppressedEventId = 3131;
@@ -53,7 +55,7 @@ public sealed class JobsLeaseLossLoggingTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = function,
             Type = JobType.TimeJob,
-            ExecutionTime = DateTime.UtcNow,
+            ExecutionTime = _ScheduledAt,
             RetryIntervals = [0],
             Status = JobStatus.Queued,
             RunCondition = RunCondition.OnSuccess,
@@ -74,7 +76,9 @@ public sealed class JobsLeaseLossLoggingTests : TestBase
     )
     {
         var manager = Substitute.For<IInternalJobManager>();
-        manager.RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(1));
+        manager
+            .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(JobLeaseRenewalResult.Active));
         manager
             .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(1));
@@ -84,6 +88,7 @@ public sealed class JobsLeaseLossLoggingTests : TestBase
 
         var identity = Substitute.For<IJobsOwnerIdentity>();
         identity.MembershipLostToken.Returns(membershipLost);
+        identity.GetMembershipLostToken(Arg.Any<string?>()).Returns(membershipLost);
         identity
             .TryGetStampOwner(out Arg.Any<string?>())
             .Returns(call =>

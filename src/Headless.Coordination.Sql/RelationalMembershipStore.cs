@@ -131,7 +131,7 @@ internal sealed class RelationalMembershipStore : IMembershipStore
                               AND g.{t.CurrentIncarnation} = @Incarnation
                         )
                     """,
-                    Set: $"{t.LastBeat} = {_Later(t.LastBeat, now)}",
+                    Set: $"{t.LastBeat} = {_Later(t.LastBeat, now)}, {t.DutyAges} = @DutyAges",
                     Returning: [t.LastBeat]
                 )
             );
@@ -205,7 +205,7 @@ internal sealed class RelationalMembershipStore : IMembershipStore
         _readLivenessSql = dialect.Render(
             new SqlClockedStatement(
                 $"""
-                SELECT l.{t.NodeId}, l.{t.Incarnation}, d.{t.Role}, d.{t.Metadata}, {state}, l.{t.LastBeat}
+                SELECT l.{t.NodeId}, l.{t.Incarnation}, d.{t.Role}, d.{t.Metadata}, {state}, l.{t.LastBeat}, d.{t.Endpoints}, l.{t.DutyAges}
                 FROM {t.Liveness} l
                 {currentGeneration}
                 LEFT JOIN {t.Descriptor} d
@@ -262,15 +262,8 @@ internal sealed class RelationalMembershipStore : IMembershipStore
                 await using var command = _Command(_allocateSql, connection, transaction);
                 _AddNode(command, nodeId);
 
-                var upserted = await _ExecuteAsync(
-                        () =>
-                            SqlUpsertCommand.ExecuteAsync(
-                                command,
-                                static (reader, _) => ValueTask.FromResult(reader.GetInt64(1)),
-                                ct
-                            ),
-                        ct
-                    )
+                var upserted = await SqlUpsertCommand
+                    .ExecuteAsync(command, static (reader, _) => ValueTask.FromResult(reader.GetInt64(1)), ct)
                     .ConfigureAwait(false);
 
                 return upserted.Match(
@@ -304,8 +297,7 @@ internal sealed class RelationalMembershipStore : IMembershipStore
                     {
                         _AddNode(locked, descriptor.Identity.NodeId);
 
-                        var current = await _ExecuteAsync(() => locked.ExecuteScalarAsync(ct), ct)
-                            .ConfigureAwait(false);
+                        var current = await locked.ExecuteScalarAsync(ct).ConfigureAwait(false);
 
                         if (current is not long incarnation || incarnation != descriptor.Identity.Incarnation.Value)
                         {
@@ -325,12 +317,12 @@ internal sealed class RelationalMembershipStore : IMembershipStore
                             descriptor.Role
                         );
                         _dialect.AddParameter(insert, "Metadata", SqlColumnType.Json, metadata);
-                        await _ExecuteAsync(() => insert.ExecuteNonQueryAsync(ct), ct).ConfigureAwait(false);
+                        await insert.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                     }
 
                     await using var liveness = _Command(_upsertLivenessSql, connection, transaction);
                     _AddIncarnation(liveness, descriptor.Identity);
-                    await _ExecuteAsync(() => liveness.ExecuteNonQueryAsync(ct), ct).ConfigureAwait(false);
+                    await liveness.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
 
                     return true;
                 },
@@ -339,9 +331,13 @@ internal sealed class RelationalMembershipStore : IMembershipStore
             .ConfigureAwait(false);
     }
 
-    public ValueTask<bool> HeartbeatAsync(NodeIdentity identity, CancellationToken cancellationToken = default)
+    public ValueTask<bool> HeartbeatAsync(MembershipHeartbeatRequest heartbeat, CancellationToken cancellationToken)
     {
+        Argument.IsNotNull(heartbeat);
         cancellationToken.ThrowIfCancellationRequested();
+
+        var identity = heartbeat.Identity;
+        var dutyAges = MembershipDutyAgesFormat.Serialize(heartbeat.DutyAges);
 
         return _RunAsync(
             "coordination.heartbeat",
@@ -350,17 +346,15 @@ internal sealed class RelationalMembershipStore : IMembershipStore
                 await using var command = _Command(_heartbeatSql, connection, transaction);
                 _AddIncarnation(command, identity);
                 _dialect.AddDuration(command, "DeadThreshold", _options.DeadThreshold);
+                _dialect.AddParameter(command, "DutyAges", SqlColumnType.Json, dutyAges);
 
-                var beat = await _ExecuteAsync(
-                        () =>
-                            SqlFencedCommand.ExecuteAsync(
-                                command,
-                                lockedRead: true,
-                                static (reader, _) => ValueTask.FromResult(new LockedGeneration(reader.GetInt64(0))),
-                                static (reader, token) =>
-                                    new ValueTask<DateTimeOffset>(reader.GetFieldValueAsync<DateTimeOffset>(1, token)),
-                                ct
-                            ),
+                var beat = await SqlFencedCommand
+                    .ExecuteAsync(
+                        command,
+                        lockedRead: true,
+                        static (reader, _) => ValueTask.FromResult(new LockedGeneration(reader.GetInt64(0))),
+                        static (reader, token) =>
+                            new ValueTask<DateTimeOffset>(reader.GetFieldValueAsync<DateTimeOffset>(1, token)),
                         ct
                     )
                     .ConfigureAwait(false);
@@ -398,8 +392,7 @@ internal sealed class RelationalMembershipStore : IMembershipStore
                     _dialect.AddDuration(command, "Retention", RetentionThreshold);
 
                     var rows = new List<NodeLivenessSnapshot>();
-                    await using var reader = await _ExecuteAsync(() => command.ExecuteReaderAsync(ct), ct)
-                        .ConfigureAwait(false);
+                    await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
 
                     while (await reader.ReadAsync(ct).ConfigureAwait(false))
                     {
@@ -432,7 +425,7 @@ internal sealed class RelationalMembershipStore : IMembershipStore
                 _AddThresholds(command);
                 _dialect.AddDuration(command, "Retention", RetentionThreshold);
 
-                var state = await _ExecuteAsync(() => command.ExecuteScalarAsync(ct), ct).ConfigureAwait(false);
+                var state = await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
 
                 return state is null or DBNull ? (NodeLivenessState?)null : _State(state);
             },
@@ -454,8 +447,7 @@ internal sealed class RelationalMembershipStore : IMembershipStore
                     _dialect.AddDuration(command, "SuspicionThreshold", _options.SuspicionThreshold);
 
                     var rows = new List<NodeIdentity>();
-                    await using var reader = await _ExecuteAsync(() => command.ExecuteReaderAsync(ct), ct)
-                        .ConfigureAwait(false);
+                    await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
 
                     while (await reader.ReadAsync(ct).ConfigureAwait(false))
                     {
@@ -479,8 +471,10 @@ internal sealed class RelationalMembershipStore : IMembershipStore
     // The prune removes rows older than the retention threshold, so running it more often than a fraction of
     // that window cannot remove anything new; it ran as two DELETE transactions before EVERY liveness read
     // (every heartbeat of every node). The Redis provider moved its prune to a background service for the
-    // same reason; here a time-based throttle keeps it on the read path without per-tick transactions.
-    private long _lastPruneTicks;
+    // same reason; here a time-based throttle keeps it on the read path without per-tick transactions. The throttle
+    // measures elapsed time on the registered clock, so a test that advances a fake clock steps it like every other
+    // schedule; the DELETE itself still compares rows against the store's clock.
+    private long _lastPruneTimestamp = long.MinValue;
 
     // Deterministic seam for the membership oracle, which compares the stored rows after every step and so needs
     // each snapshot read to prune. Production keeps the one-minute throttle.
@@ -488,12 +482,14 @@ internal sealed class RelationalMembershipStore : IMembershipStore
 
     private async ValueTask _PruneAsync()
     {
-        var now = DateTimeOffset.UtcNow;
+        var last = Volatile.Read(ref _lastPruneTimestamp);
 
-        if (now.UtcTicks - Volatile.Read(ref _lastPruneTicks) < MinPruneInterval.Ticks)
+        if (last != long.MinValue && _timeProvider.GetElapsedTime(last) < MinPruneInterval)
         {
             return;
         }
+
+        var startedAt = _timeProvider.GetTimestamp();
 
         // Best-effort cleanup the next read retries: not cancelled with the caller's read, and a failure that outlives
         // the deadlock retries is logged instead of failing the read it precedes.
@@ -516,7 +512,7 @@ internal sealed class RelationalMembershipStore : IMembershipStore
                 )
                 .ConfigureAwait(false);
 
-            Volatile.Write(ref _lastPruneTicks, now.UtcTicks);
+            Volatile.Write(ref _lastPruneTimestamp, startedAt);
         }
         catch (DbException ex)
         {
@@ -538,7 +534,7 @@ internal sealed class RelationalMembershipStore : IMembershipStore
                     await using var command = _Command(sql, connection, transaction);
                     _AddIncarnation(command, identity);
 
-                    return await _ExecuteAsync(() => command.ExecuteNonQueryAsync(ct), ct).ConfigureAwait(false);
+                    return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                 },
                 cancellationToken
             )
@@ -621,8 +617,19 @@ internal sealed class RelationalMembershipStore : IMembershipStore
             : _Deserialize(reader.GetString(3));
 
         var lastBeat = await reader.GetFieldValueAsync<DateTimeOffset>(5, cancellationToken).ConfigureAwait(false);
+        var endpoints = await reader.IsDBNullAsync(6, cancellationToken).ConfigureAwait(false)
+            ? [with(StringComparer.Ordinal)]
+            : _Deserialize(reader.GetString(6));
 
-        return new NodeLivenessSnapshot(identity, _State(reader.GetValue(4)), role, metadata, lastBeat);
+        var dutyAges = await reader.IsDBNullAsync(7, cancellationToken).ConfigureAwait(false)
+            ? null
+            : reader.GetString(7);
+
+        return new NodeLivenessSnapshot(identity, _State(reader.GetValue(4)), role, metadata, lastBeat)
+        {
+            Endpoints = endpoints,
+            DutyAges = MembershipDutyAgesFormat.Parse(dutyAges),
+        };
     }
 
     private string _Serialize(IReadOnlyDictionary<string, string> value)
@@ -646,19 +653,6 @@ internal sealed class RelationalMembershipStore : IMembershipStore
     {
         // CASE rather than GREATEST, which SQL Server only has from 2022.
         return $"CASE WHEN {stored} > {now} THEN {stored} ELSE {now} END";
-    }
-
-    private static async Task<T> _ExecuteAsync<T>(Func<Task<T>> execute, CancellationToken cancellationToken)
-    {
-        try
-        {
-            return await execute().ConfigureAwait(false);
-        }
-        // SqlClient reports a command it cancelled mid-flight as a provider error; surface the cancellation asked for.
-        catch (Exception ex) when (SqlCancellation.IsCancellation(ex, cancellationToken))
-        {
-            throw SqlCancellation.ToOperationCanceled(ex, cancellationToken);
-        }
     }
 
     private sealed record LockedGeneration(long CurrentIncarnation);

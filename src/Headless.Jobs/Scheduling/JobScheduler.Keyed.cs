@@ -124,10 +124,10 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob>
 
     private JobFunctionDescriptor _GetKeyedDescriptor<TArgs>()
     {
-        if (typeof(TArgs) == typeof(JobChain))
+        if (typeof(TArgs) == typeof(JobWorkflow))
         {
             throw new NotSupportedException(
-                "Keyed JobChain scheduling and control are unsupported. A JobChain is a static conditional continuation tree."
+                "Keyed JobWorkflow scheduling and control are unsupported. A JobWorkflow is a static conditional continuation tree."
             );
         }
 
@@ -170,6 +170,8 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob>
             RetryIntervals = options?.RetryIntervals,
             OnNodeDeath = options?.OnNodeDeath ?? NodeDeathPolicy.Retry,
             TenantId = options?.TenantId,
+            Culture = options?.Culture,
+            UICulture = options?.UICulture,
             IsSystemJob = options?.IsSystemJob ?? false,
         };
         return _timeJobManager.ScheduleKeyedAsync(key, entity, expectedGeneration, cancellationToken);

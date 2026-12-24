@@ -5,6 +5,8 @@ using Headless.Coordination;
 using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Messaging;
+using Headless.Sql;
+using Headless.Sql.PostgreSql;
 using Headless.Testing.Testcontainers;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
@@ -102,6 +104,8 @@ public sealed class PostgreSqlClusterFixture : ClusterStoreFixture
             setup.UsePostgreSql(connectionString);
 
         public void ConfigureStore(DbContextOptionsBuilder db) => db.UseNpgsql(connectionString);
+
+        public ISqlDialect Dialect => PostgreSqlDialect.Instance;
 
         public void ConfigureClaims(JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity> builder) =>
             builder.UsePostgreSqlClaims();

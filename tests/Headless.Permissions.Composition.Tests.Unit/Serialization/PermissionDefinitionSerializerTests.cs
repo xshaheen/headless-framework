@@ -236,7 +236,82 @@ public sealed class PermissionDefinitionSerializerTests : TestBase
 
         // then - empty providers list results in null
         record.Providers.Should().BeNull();
+        record.IsSecurityCritical.Should().BeFalse();
+        record.DependsOn.Should().BeNull();
     }
 
     #endregion
+
+    [Fact]
+    public void should_serialize_advisory_metadata_and_detect_diffs_and_patch()
+    {
+        // given
+        var group = new PermissionGroupDefinition("Orders");
+        var original = group.AddChild("Orders.Refund");
+        var updated = new PermissionGroupDefinition("Orders")
+            .AddChild("Orders.Refund")
+            .AddDependencies("Orders.View", "Payments.View")
+            .WithSecurityCritical();
+
+        // when
+        var originalRecord = _sut.Serialize(original, group);
+        var updatedRecord = _sut.Serialize(updated, group);
+        var changedCriticalOnly = new PermissionDefinitionRecord(
+            Guid.NewGuid(),
+            "Orders",
+            "Orders.Refund",
+            parentName: null,
+            displayName: "Orders.Refund",
+            isSecurityCritical: true
+        );
+        var changedDependsOnly = new PermissionDefinitionRecord(
+            Guid.NewGuid(),
+            "Orders",
+            "Orders.Refund",
+            parentName: null,
+            displayName: "Orders.Refund",
+            dependsOn: """["Orders.View"]"""
+        );
+
+        // then
+        originalRecord.IsSecurityCritical.Should().BeFalse();
+        originalRecord.DependsOn.Should().BeNull();
+        updatedRecord.IsSecurityCritical.Should().BeTrue();
+        updatedRecord.DependsOn.Should().Be("""["Orders.View","Payments.View"]""");
+        PermissionDefinitionSerializer
+            .DeserializeDependsOn(updatedRecord.DependsOn)
+            .Should()
+            .Equal("Orders.View", "Payments.View");
+        PermissionDefinitionSerializer.DeserializeDependsOn(null).Should().BeEmpty();
+        PermissionDefinitionSerializer.DeserializeDependsOn("null").Should().BeEmpty();
+
+        originalRecord.HasSameData(changedCriticalOnly).Should().BeFalse();
+        originalRecord.HasSameData(changedDependsOnly).Should().BeFalse();
+
+        originalRecord.Patch(updatedRecord);
+        originalRecord.HasSameData(updatedRecord).Should().BeTrue();
+        originalRecord.IsSecurityCritical.Should().BeTrue();
+        originalRecord.DependsOn.Should().Be("""["Orders.View","Payments.View"]""");
+    }
+
+    [Fact]
+    public void should_refuse_a_provider_list_longer_than_its_column()
+    {
+        // given
+        var group = new PermissionGroupDefinition("Orders");
+        var fits = group.AddChild("Orders.View");
+        fits.Providers.Add(new string('a', PermissionDefinitionRecordConstants.ProvidersMaxLength));
+        var tooLong = group.AddChild("Orders.Refund");
+        tooLong.Providers.Add("Role");
+        tooLong.Providers.Add(new string('a', PermissionDefinitionRecordConstants.ProvidersMaxLength - 4));
+
+        // when
+        var act = () => _sut.Serialize(tooLong, group);
+
+        // then — the joined value is what the column holds, separators included
+        _sut.Serialize(fits, group)
+            .Providers.Should()
+            .HaveLength(PermissionDefinitionRecordConstants.ProvidersMaxLength);
+        act.Should().Throw<ArgumentOutOfRangeException>();
+    }
 }

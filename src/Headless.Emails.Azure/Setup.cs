@@ -23,6 +23,32 @@ public static class SetupAzureEmail
     {
         /// <summary>
         /// Selects Azure Communication Services Email as the default email provider, binding
+        /// <see cref="AzureCommunicationEmailOptions"/> from the
+        /// <see cref="AzureCommunicationEmailOptions.SectionPath"/> (<c>Headless:Emails:Azure</c>) configuration
+        /// section.
+        /// </summary>
+        /// <returns>The same builder for chaining.</returns>
+        /// <remarks>
+        /// Configuration binding supports only the connection-string and endpoint + access-key auth modes.
+        /// Managed-identity (<see cref="AzureCommunicationEmailOptions.TokenCredential"/>) auth requires a
+        /// delegate overload, since a credential cannot be bound from configuration.
+        /// </remarks>
+        public HeadlessEmailsSetupBuilder UseAzure()
+        {
+            setup.RegisterDefaultProvider(services =>
+                AddEmailsCore(services, name: null, static (s, n) =>
+                    s.Configure<AzureCommunicationEmailOptions, AzureCommunicationEmailOptionsValidator>(
+                        AzureCommunicationEmailOptions.SectionPath,
+                        n
+                    )
+                )
+            );
+
+            return setup;
+        }
+
+        /// <summary>
+        /// Selects Azure Communication Services Email as the default email provider, binding
         /// <see cref="AzureCommunicationEmailOptions"/> from the supplied configuration section.
         /// </summary>
         /// <param name="configuration">The configuration section to bind provider options from.</param>
@@ -38,14 +64,11 @@ public static class SetupAzureEmail
             Argument.IsNotNull(configuration);
 
             setup.RegisterDefaultProvider(services =>
-                AddEmailsCore(
-                    services,
-                    name: null,
-                    (s, n) =>
-                        s.Configure<AzureCommunicationEmailOptions, AzureCommunicationEmailOptionsValidator>(
-                            configuration,
-                            n
-                        )
+                AddEmailsCore(services, name: null, (s, n) =>
+                    s.Configure<AzureCommunicationEmailOptions, AzureCommunicationEmailOptionsValidator>(
+                        configuration,
+                        n
+                    )
                 )
             );
 
@@ -64,14 +87,8 @@ public static class SetupAzureEmail
             Argument.IsNotNull(configure);
 
             setup.RegisterDefaultProvider(services =>
-                AddEmailsCore(
-                    services,
-                    name: null,
-                    (s, n) =>
-                        s.Configure<AzureCommunicationEmailOptions, AzureCommunicationEmailOptionsValidator>(
-                            configure,
-                            n
-                        )
+                AddEmailsCore(services, name: null, (s, n) =>
+                    s.Configure<AzureCommunicationEmailOptions, AzureCommunicationEmailOptionsValidator>(configure, n)
                 )
             );
 
@@ -91,14 +108,8 @@ public static class SetupAzureEmail
             Argument.IsNotNull(configure);
 
             setup.RegisterDefaultProvider(services =>
-                AddEmailsCore(
-                    services,
-                    name: null,
-                    (s, n) =>
-                        s.Configure<AzureCommunicationEmailOptions, AzureCommunicationEmailOptionsValidator>(
-                            configure,
-                            n
-                        )
+                AddEmailsCore(services, name: null, (s, n) =>
+                    s.Configure<AzureCommunicationEmailOptions, AzureCommunicationEmailOptionsValidator>(configure, n)
                 )
             );
 
@@ -134,18 +145,15 @@ public static class SetupAzureEmail
 
         // Capture `name` rather than casting the resolution key: the keyed dependencies and named options
         // snapshot must be resolved under this instance's name (keyed DI does not cascade the key).
-        services.AddKeyedSingleton<EmailClient>(
-            name,
-            (sp, _) => _CreateClient(sp.GetRequiredService<IOptionsMonitor<AzureCommunicationEmailOptions>>().Get(name))
+        services.AddKeyedSingleton<EmailClient>(name, (sp, _) =>
+            _CreateClient(sp.GetRequiredService<IOptionsMonitor<AzureCommunicationEmailOptions>>().Get(name))
         );
 
-        services.AddKeyedSingleton<IEmailSender>(
-            name,
-            (sp, _) =>
-                new AzureCommunicationEmailSender(
-                    sp.GetRequiredKeyedService<EmailClient>(name),
-                    sp.GetRequiredService<ILogger<AzureCommunicationEmailSender>>()
-                )
+        services.AddKeyedSingleton<IEmailSender>(name, (sp, _) =>
+            new AzureCommunicationEmailSender(
+                sp.GetRequiredKeyedService<EmailClient>(name),
+                sp.GetRequiredService<ILogger<AzureCommunicationEmailSender>>()
+            )
         );
     }
 
@@ -184,6 +192,27 @@ public static class SetupAzureEmailNamed
     {
         /// <summary>
         /// Uses Azure Communication Services Email for this named instance, binding
+        /// <see cref="AzureCommunicationEmailOptions"/> from the <c>Headless:Emails:Azure:{name}</c> configuration
+        /// section. Named instances read only their own sub-section and never inherit values from the default
+        /// section.
+        /// </summary>
+        /// <returns>The instance builder for chaining.</returns>
+        public HeadlessEmailInstanceBuilder UseAzure()
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(AzureCommunicationEmailOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+                SetupAzureEmail.AddEmailsCore(services, name, (s, n) =>
+                    s.Configure<AzureCommunicationEmailOptions, AzureCommunicationEmailOptionsValidator>(sectionPath, n)
+                )
+            );
+
+            return instance;
+        }
+
+        /// <summary>
+        /// Uses Azure Communication Services Email for this named instance, binding
         /// <see cref="AzureCommunicationEmailOptions"/> from the supplied configuration section. The instance
         /// owns its own keyed <see cref="EmailClient"/> and named options; it never touches the default sender.
         /// </summary>
@@ -197,14 +226,11 @@ public static class SetupAzureEmailNamed
             var name = instance.Name;
 
             instance.RegisterProvider(services =>
-                SetupAzureEmail.AddEmailsCore(
-                    services,
-                    name,
-                    (s, n) =>
-                        s.Configure<AzureCommunicationEmailOptions, AzureCommunicationEmailOptionsValidator>(
-                            configuration,
-                            n
-                        )
+                SetupAzureEmail.AddEmailsCore(services, name, (s, n) =>
+                    s.Configure<AzureCommunicationEmailOptions, AzureCommunicationEmailOptionsValidator>(
+                        configuration,
+                        n
+                    )
                 )
             );
 
@@ -225,14 +251,8 @@ public static class SetupAzureEmailNamed
             var name = instance.Name;
 
             instance.RegisterProvider(services =>
-                SetupAzureEmail.AddEmailsCore(
-                    services,
-                    name,
-                    (s, n) =>
-                        s.Configure<AzureCommunicationEmailOptions, AzureCommunicationEmailOptionsValidator>(
-                            configure,
-                            n
-                        )
+                SetupAzureEmail.AddEmailsCore(services, name, (s, n) =>
+                    s.Configure<AzureCommunicationEmailOptions, AzureCommunicationEmailOptionsValidator>(configure, n)
                 )
             );
 
@@ -254,14 +274,8 @@ public static class SetupAzureEmailNamed
             var name = instance.Name;
 
             instance.RegisterProvider(services =>
-                SetupAzureEmail.AddEmailsCore(
-                    services,
-                    name,
-                    (s, n) =>
-                        s.Configure<AzureCommunicationEmailOptions, AzureCommunicationEmailOptionsValidator>(
-                            configure,
-                            n
-                        )
+                SetupAzureEmail.AddEmailsCore(services, name, (s, n) =>
+                    s.Configure<AzureCommunicationEmailOptions, AzureCommunicationEmailOptionsValidator>(configure, n)
                 )
             );
 

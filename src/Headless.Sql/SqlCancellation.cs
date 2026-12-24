@@ -46,9 +46,13 @@ public static class SqlCancellation
     }
 
     /// <summary>Creates the <see cref="OperationCanceledException" /> that reports <paramref name="exception" />.</summary>
-    /// <param name="exception">The driver's fault; it becomes the inner exception.</param>
+    /// <param name="exception">The failure, as thrown; wrappers such as EF's <c>DbUpdateException</c> are walked.</param>
     /// <param name="cancellationToken">The caller's cancelled token.</param>
-    /// <returns>The cancellation, carrying <paramref name="cancellationToken" /> and the driver's fault.</returns>
+    /// <returns>
+    /// The cancellation, carrying <paramref name="cancellationToken" />. Its <see cref="Exception.InnerException" /> is
+    /// the driver's <see cref="System.Data.Common.DbException" /> itself, not a wrapper around it, or
+    /// <paramref name="exception" /> when it carries none.
+    /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="exception" /> is <see langword="null" />.</exception>
     public static OperationCanceledException ToOperationCanceled(
         Exception exception,
@@ -57,7 +61,11 @@ public static class SqlCancellation
     {
         Argument.IsNotNull(exception);
 
-        return new OperationCanceledException("The database command was cancelled.", exception, cancellationToken);
+        return new OperationCanceledException(
+            "The database command was cancelled.",
+            RelationalFaults.FindDatabaseException(exception) ?? exception,
+            cancellationToken
+        );
     }
 
     /// <summary>Awaits <paramref name="call" />, reporting a database fault the cancel caused as the cancellation.</summary>

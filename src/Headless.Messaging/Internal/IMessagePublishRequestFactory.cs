@@ -57,12 +57,23 @@ internal interface IMessagePublishRequestFactory
     );
 
     /// <summary>
-    /// Resolves the contract name and version a message of <paramref name="messageType"/> carries on
-    /// <paramref name="lane"/>, by the same rules a publish uses: the registered name mapping or the naming convention,
-    /// with the host's message-name prefix, and the declared contract version or the initial one.
+    /// Checks whether this host's lane restriction policy allows sending <paramref name="declaredMessageType"/> (and any
+    /// destination name already available from explicit options, mappings, or conventions) on <paramref name="lane"/>.
+    /// Does not throw when an unrestricted call has no initial destination name yet, allowing publish middleware to
+    /// supply one.
     /// </summary>
-    /// <exception cref="InvalidOperationException">No name mapping or convention names the type.</exception>
-    (string MessageName, string ContractVersion) ResolveContract(Type messageType, MessageLane lane);
+    /// <exception cref="InvalidOperationException">
+    /// The declared type or available destination name is excluded on <paramref name="lane"/>.
+    /// </exception>
+    void EnsureLaneAllowed(Type declaredMessageType, MessageLane lane, MessageOptions? options);
+
+    /// <summary>
+    /// Resolves the reply schema name and contract version for <paramref name="responseType"/> independently of
+    /// messaging lanes, applying the host's message-name prefix once and preserving fallback lookup for undeclared
+    /// schemas.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">No contract, name mapping, or convention names the type.</exception>
+    (string MessageName, string ContractVersion) ResolveReplyContract(Type responseType);
 }
 
 internal sealed class MessagePublishRequestFactory(
@@ -73,7 +84,8 @@ internal sealed class MessagePublishRequestFactory(
     ICurrentTenant currentTenant,
     IMessageMetadataRegistry? metadataRegistry = null,
     IConsumeContextAccessor? consumeContextAccessor = null,
-    IMessageCapabilityGate? capabilityGate = null
+    IMessageCapabilityGate? capabilityGate = null,
+    ConsumerRegistry? hostRegistry = null
 ) : IMessagePublishRequestFactory
 {
     // Every publish writes at least eight framework headers (id, version, correlation, sequence, name, type, sent time,
@@ -126,6 +138,9 @@ internal sealed class MessagePublishRequestFactory(
         Headers.InReplyTo,
         Headers.ReplyStatus,
         Headers.TransportAddress,
+        Headers.ClaimCheck,
+        Headers.Culture,
+        Headers.UICulture,
     ];
 
     private static readonly HashSet<string> _ProviderReservedHeaders = new(_ReservedHeaders, StringComparer.Ordinal)
@@ -136,6 +151,36 @@ internal sealed class MessagePublishRequestFactory(
 
     private readonly ConditionalWeakTable<Type, ConcurrentDictionary<MessageLane, string>> _messageNameCache = [];
     private readonly MessagingOptions _options = optionsAccessor.Value;
+
+    // A host can replace IConsumerRegistry for name lookup. Its declarations still govern sends and reply schemas.
+    private readonly MessageLanePolicy _lanePolicy = hostRegistry?.LanePolicy ?? MessageLanePolicy.Empty;
+
+    private readonly FrozenDictionary<Type, MessageContract> _contracts = hostRegistry?.Contracts.ToFrozenDictionary(
+        static contract => contract.MessageType
+    ) ?? [];
+
+    public void EnsureLaneAllowed(Type declaredMessageType, MessageLane lane, MessageOptions? options)
+    {
+        Argument.IsNotNull(declaredMessageType);
+
+        if (_lanePolicy.IsEmpty || !Enum.IsDefined(lane))
+        {
+            return;
+        }
+
+        var verb = _VerbFor(lane);
+        _lanePolicy.EnsureTypeAllowed(declaredMessageType, lane, verb);
+
+        if (options?.MessageType?.Type is { } optionMessageType && optionMessageType != declaredMessageType)
+        {
+            _lanePolicy.EnsureTypeAllowed(optionMessageType, lane, verb);
+        }
+
+        if (_TryResolveAvailableMessageName(declaredMessageType, lane, options?.MessageName, out var effectiveName))
+        {
+            _lanePolicy.EnsureMessageNameAllowed(effectiveName, lane, verb);
+        }
+    }
 
     public PreparedPublishMessage Create<T>(
         T? contentObj,
@@ -191,14 +236,19 @@ internal sealed class MessagePublishRequestFactory(
         );
     }
 
-    public (string MessageName, string ContractVersion) ResolveContract(Type messageType, MessageLane lane)
+    public (string MessageName, string ContractVersion) ResolveReplyContract(Type responseType)
     {
-        Argument.IsNotNull(messageType);
+        Argument.IsNotNull(responseType);
 
-        var messageName = _ResolveMessageName(messageType, lane, explicitMessageName: null);
+        if (_contracts.TryGetValue(responseType, out var contract))
+        {
+            return (_options.ApplyMessageNamePrefix(contract.Name), contract.Version);
+        }
+
+        // Undeclared replies retain the request protocol's existing mapping and convention lookup.
+        var messageName = _ResolveMessageName(responseType, MessageLane.Queue, explicitMessageName: null);
         MessageMetadata? metadata = null;
-        metadataRegistry?.TryGet(new MessageRouteKey(messageType, messageName, lane), out metadata);
-
+        metadataRegistry?.TryGet(new MessageRouteKey(responseType, messageName, MessageLane.Queue), out metadata);
         return (messageName, metadata?.ContractVersion ?? MessageOptions.InitialContractVersion);
     }
 
@@ -220,15 +270,31 @@ internal sealed class MessagePublishRequestFactory(
             Argument.IsPositive(requestedDelay);
         }
 
+        if (!_lanePolicy.IsEmpty)
+        {
+            var verb = _VerbFor(lane);
+            _lanePolicy.EnsureTypeAllowed(declaredMessageType, lane, verb);
+
+            if (options?.MessageType?.Type is { } optionMessageType && optionMessageType != declaredMessageType)
+            {
+                _lanePolicy.EnsureTypeAllowed(optionMessageType, lane, verb);
+            }
+        }
+
+        var messageName = _ResolveMessageName(declaredMessageType, lane, options?.MessageName);
+        if (!_lanePolicy.IsEmpty)
+        {
+            _lanePolicy.EnsureMessageNameAllowed(messageName, lane, _VerbFor(lane));
+        }
+
+        MessageMetadata? metadata = null;
+        metadataRegistry?.TryGet(new MessageRouteKey(declaredMessageType, messageName, lane), out metadata);
+
         // The delivery deadline is measured from the publish call, not the schedule's due time, so the same
         // DeliverWithin bounds immediate, delayed, and absolutely scheduled publishes alike. A request already carries
         // its own deadline, and dropping it anywhere would leave its caller waiting out the timeout for a reply that
-        // cannot come, so a DeliverWithin that publish middleware set on one is ignored.
-        var deliverBy = request is null ? _ResolveDeliverBy(options, publishAt, delayTime) : null;
-
-        var messageName = _ResolveMessageName(declaredMessageType, lane, options?.MessageName);
-        MessageMetadata? metadata = null;
-        metadataRegistry?.TryGet(new MessageRouteKey(declaredMessageType, messageName, lane), out metadata);
+        // cannot come, so neither a contract default nor a DeliverWithin that publish middleware set applies to one.
+        var deliverBy = request is null ? _ResolveDeliverBy(options, metadata, publishAt, delayTime) : null;
 
         var headers = _CreateHeaders(
             declaredMessageType,
@@ -245,7 +311,10 @@ internal sealed class MessagePublishRequestFactory(
             headers[Headers.DeliverBy] = deadline.ToString("O", CultureInfo.InvariantCulture);
         }
 
-        if (options?.RoutingAffinityKey is { } affinityKey)
+        var affinityKey = options?.RoutingAffinityKey
+            ?? _ResolveRoutingAffinityKeyFromSelector(metadata, contentObj, declaredMessageType);
+
+        if (affinityKey is not null)
         {
             if (metadata is null || capabilityGate is null)
             {
@@ -259,9 +328,9 @@ internal sealed class MessagePublishRequestFactory(
         }
 
         _ApplyProviderHeaderContributions(headers, metadata, contentObj, declaredMessageType, messageName, lane);
-        if (options?.RoutingAffinityKey is { } contributedAffinityKey)
+        if (affinityKey is not null)
         {
-            capabilityGate!.ValidateRoutingAffinityKey(messageName, lane, contributedAffinityKey, headers);
+            capabilityGate!.ValidateRoutingAffinityKey(messageName, lane, affinityKey, headers);
         }
 
         headers[Headers.SentTime] = publishAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
@@ -282,6 +351,7 @@ internal sealed class MessagePublishRequestFactory(
             Lane = lane,
             DeclaredMessageType = declaredMessageType,
             ConcreteMessageType = contentObj?.GetType() ?? declaredMessageType,
+            ClaimCheckThreshold = _ResolveClaimCheckThreshold(metadata),
         };
     }
 
@@ -311,6 +381,7 @@ internal sealed class MessagePublishRequestFactory(
 
         _ValidateCustomHeaderNames(headers);
         _ApplyTenantId(headers, options);
+        _ApplyCulture(headers, options);
 
         // A request's message id is never caller- or middleware-chosen: each request gets a fresh one, so inbox
         // duplicate detection cannot swallow a retried call, and correlation never depends on it.
@@ -451,6 +522,49 @@ internal sealed class MessagePublishRequestFactory(
                 ex
             );
         }
+    }
+
+    private static string? _ResolveRoutingAffinityKeyFromSelector<T>(
+        MessageMetadata? metadata,
+        T? contentObj,
+        Type messageType
+    )
+    {
+        if (metadata?.RoutingAffinityKeySelector is null || contentObj is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var value = metadata.RoutingAffinityKeySelector(contentObj);
+            return string.IsNullOrWhiteSpace(value) ? null : value;
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException(
+                $"RouteBy selector failed for message type '{messageType.FullName ?? messageType.Name}'.",
+                ex
+            );
+        }
+    }
+
+    private static int? _ResolveClaimCheckThreshold(MessageMetadata? metadata)
+    {
+        if (metadata is null)
+        {
+            return null;
+        }
+
+        foreach (var config in metadata.ProviderConfigs.Values)
+        {
+            if (config is IMessageClaimCheckContract claimCheck)
+            {
+                return claimCheck.ThresholdBytes;
+            }
+        }
+
+        return null;
     }
 
     private static void _ApplyProviderHeaderContributions<T>(
@@ -714,6 +828,45 @@ internal sealed class MessagePublishRequestFactory(
         _ValidateHeaderValue(Headers.TenantId, tenantId);
     }
 
+    private void _ApplyCulture(Dictionary<string, string?> headers, MessageOptions? options)
+    {
+        var captureAmbient =
+            _options.PropagateCulture
+            && options?.SuppressAmbientBusinessContext != true
+            && options?.IsSystemMessage != true;
+
+        if (
+            !CultureHelper.TryResolveTags(
+                options?.Culture,
+                options?.UICulture,
+                captureAmbient,
+                MessageOptions.CultureMaxLength,
+                out var resolvedCulture,
+                out var resolvedUICulture,
+                out var invalidTag,
+                out var invalidIsUICulture
+            )
+        )
+        {
+            var paramName = invalidIsUICulture ? nameof(MessageOptions.UICulture) : nameof(MessageOptions.Culture);
+            var safeTag = LogSanitizer.Sanitize(invalidTag!, MessageOptions.CultureMaxLength);
+            throw new ArgumentException(
+                $"Options.{paramName} '{safeTag}' is not a valid culture name (must be a recognized BCP-47 culture tag of at most {MessageOptions.CultureMaxLength} characters).",
+                paramName
+            );
+        }
+
+        if (resolvedCulture is not null)
+        {
+            headers[Headers.Culture] = resolvedCulture;
+        }
+
+        if (resolvedUICulture is not null)
+        {
+            headers[Headers.UICulture] = resolvedUICulture;
+        }
+    }
+
     private static void _ValidateCustomHeaderNames(Dictionary<string, string?> headers)
     {
         foreach (var headerName in headers.Keys)
@@ -741,30 +894,46 @@ internal sealed class MessagePublishRequestFactory(
     }
 
     /// <summary>
-    /// The absolute delivery deadline for a publish, or <see langword="null"/> when the caller set no
-    /// <see cref="MessageOptions.DeliverWithin"/>. Rejects a non-positive period before any side effect, and a
+    /// The absolute delivery deadline for a publish, or <see langword="null"/> when neither the caller's
+    /// <see cref="MessageOptions.DeliverWithin"/> nor the contract's default sets one. Rejects a non-positive per-call
+    /// period before any side effect (the contract builder already rejected a non-positive default), and a
     /// schedule whose due time (<paramref name="publishAt"/>) lands at or after the deadline: such a message could
     /// never be delivered, so accepting it would only move the drop into the relay.
     /// </summary>
-    private DateTimeOffset? _ResolveDeliverBy(MessageOptions? options, DateTimeOffset publishAt, TimeSpan? delayTime)
+    private DateTimeOffset? _ResolveDeliverBy(
+        MessageOptions? options,
+        MessageMetadata? metadata,
+        DateTimeOffset publishAt,
+        TimeSpan? delayTime
+    )
     {
-        if (options?.DeliverWithin is not { } deliverWithin)
+        // A per-call value wins over the contract default, shorter or longer.
+        string source;
+        TimeSpan deliverWithin;
+        if (options?.DeliverWithin is { } perCall)
+        {
+            Argument.IsPositive(
+                perCall,
+                "Options.DeliverWithin must be a positive period; the message is dropped once it passes."
+            );
+            (source, deliverWithin) = ("Options.DeliverWithin", perCall);
+        }
+        else if (metadata?.DeliverWithin is { } contractDefault)
+        {
+            (source, deliverWithin) = ("The contract's DeliverWithin", contractDefault);
+        }
+        else
         {
             return null;
         }
-
-        Argument.IsPositive(
-            deliverWithin,
-            "Options.DeliverWithin must be a positive period; the message is dropped once it passes."
-        );
 
         var deliverBy = timeProvider.GetUtcNow().Add(deliverWithin);
         if (publishAt >= deliverBy)
         {
             var dueIn = delayTime is { } delay ? $"delayed by {delay}" : $"scheduled at {publishAt:O}";
             throw new ArgumentException(
-                $"Options.DeliverWithin ({deliverWithin}) ends at or after the message becomes deliverable ({dueIn}), "
-                    + "so it could never be delivered. Lengthen DeliverWithin or shorten the delay or schedule.",
+                $"{source} ({deliverWithin}) ends at or after the message becomes deliverable ({dueIn}), "
+                    + "so it could never be delivered. Pass a longer Options.DeliverWithin or shorten the delay or schedule.",
                 nameof(options)
             );
         }
@@ -772,32 +941,56 @@ internal sealed class MessagePublishRequestFactory(
         return deliverBy;
     }
 
-    private string _ResolveMessageName(Type messageType, MessageLane lane, string? explicitMessageName)
+    private bool _TryResolveAvailableMessageName(
+        Type messageType,
+        MessageLane lane,
+        string? explicitMessageName,
+        [NotNullWhen(true)] out string? messageName
+    )
     {
         if (!string.IsNullOrWhiteSpace(explicitMessageName))
         {
-            MessagingOptions.ValidateMessageName(explicitMessageName);
-            return _options.ApplyMessageNamePrefix(explicitMessageName);
+            messageName = _options.ApplyMessageNamePrefix(explicitMessageName);
+            return true;
         }
 
         var namesByLane = _messageNameCache.GetValue(messageType, static _ => []);
         if (namesByLane.TryGetValue(lane, out var cachedName))
         {
-            return cachedName;
+            messageName = cachedName;
+            return true;
         }
 
-        if (consumerRegistry.TryGetRawMessageName(messageType, lane, out var messageName))
+        if (consumerRegistry.TryGetRawMessageName(messageType, lane, out var mappedName))
         {
-            messageName = _options.ApplyMessageNamePrefix(messageName);
+            messageName = _options.ApplyMessageNamePrefix(mappedName);
             namesByLane[lane] = messageName;
-            return messageName;
+            return true;
         }
 
-        if (_options.Conventions?.GetMessageName(messageType) is { } conventionMessageName)
+        if (_options.Conventions?.GetMessageName(messageType) is { } conventionName)
         {
-            conventionMessageName = _options.ApplyMessageNamePrefix(conventionMessageName);
-            namesByLane[lane] = conventionMessageName;
-            return conventionMessageName;
+            messageName = _options.ApplyMessageNamePrefix(conventionName);
+            namesByLane[lane] = messageName;
+            return true;
+        }
+
+        messageName = null;
+        return false;
+    }
+
+    private static string _VerbFor(MessageLane lane) => lane == MessageLane.Queue ? "enqueue" : "publish";
+
+    private string _ResolveMessageName(Type messageType, MessageLane lane, string? explicitMessageName)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitMessageName))
+        {
+            MessagingOptions.ValidateMessageName(explicitMessageName);
+        }
+
+        if (_TryResolveAvailableMessageName(messageType, lane, explicitMessageName, out var messageName))
+        {
+            return messageName;
         }
 
         throw new InvalidOperationException(
@@ -821,4 +1014,10 @@ internal sealed class PreparedPublishMessage
     public required Type DeclaredMessageType { get; init; }
 
     public required Type ConcreteMessageType { get; init; }
+
+    /// <summary>
+    /// The longest body the lane sends inline when its contract opted into the claim check; <see langword="null"/>
+    /// when it did not.
+    /// </summary>
+    public int? ClaimCheckThreshold { get; init; }
 }

@@ -13,9 +13,8 @@ public sealed class SmsSenderProviderTests
         services.AddHeadlessSms(static setup =>
         {
             setup.UseNoop();
-            setup.AddNamed(
-                "audit",
-                static instance => instance.UseDevelopment(Path.Combine(Path.GetTempPath(), "sms.txt"))
+            setup.AddNamed("audit", static instance =>
+                instance.UseDevelopment(Path.Combine(Path.GetTempPath(), "sms.txt"))
             );
         });
 
@@ -74,9 +73,7 @@ public sealed class SmsSenderProviderTests
         var senderProvider = provider.GetRequiredService<ISmsSenderProvider>();
 
         // when / then
-        ((Action)(() => senderProvider.GetSender(null!)))
-            .Should()
-            .Throw<ArgumentException>();
+        ((Action)(() => senderProvider.GetSender(null!))).Should().Throw<ArgumentException>();
         ((Action)(() => senderProvider.GetSender(" "))).Should().Throw<ArgumentException>();
     }
 
@@ -88,9 +85,7 @@ public sealed class SmsSenderProviderTests
         var senderProvider = provider.GetRequiredService<ISmsSenderProvider>();
 
         // when / then
-        ((Action)(() => senderProvider.GetSenderOrNull(null!)))
-            .Should()
-            .Throw<ArgumentException>();
+        ((Action)(() => senderProvider.GetSenderOrNull(null!))).Should().Throw<ArgumentException>();
         ((Action)(() => senderProvider.GetSenderOrNull(" "))).Should().Throw<ArgumentException>();
     }
 

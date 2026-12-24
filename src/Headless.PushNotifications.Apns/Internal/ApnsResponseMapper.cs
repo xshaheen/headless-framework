@@ -65,7 +65,7 @@ internal static class ApnsResponseMapper
 
         return new ApnsSendResult
         {
-            Response = Map(deviceToken, apnsId, status, error.Reason, treatBadDeviceTokenAsUnregistered),
+            Response = Map(deviceToken, apnsId, status, error.Reason, treatBadDeviceTokenAsUnregistered, failureKind),
             StatusCode = status,
             Reason = error.Reason,
             ApnsId = apnsId,
@@ -88,7 +88,8 @@ internal static class ApnsResponseMapper
         string apnsId,
         HttpStatusCode status,
         string? reason,
-        bool treatBadDeviceTokenAsUnregistered
+        bool treatBadDeviceTokenAsUnregistered,
+        ApnsFailureKind? apnsFailureKind = null
     )
     {
         if (status == HttpStatusCode.OK)
@@ -113,7 +114,30 @@ internal static class ApnsResponseMapper
             return PushNotificationResponse.Unregistered(deviceToken);
         }
 
-        return PushNotificationResponse.Failed(deviceToken, DescribeRejection(status, reason));
+        var classified = apnsFailureKind ?? ApnsFailureClassifier.Classify(status, reason);
+
+        return PushNotificationResponse.Failed(
+            deviceToken,
+            DescribeRejection(status, reason),
+            ToPushFailureKind(classified)
+        );
+    }
+
+    public static PushFailureKind ToPushFailureKind(ApnsFailureKind? kind)
+    {
+        return kind switch
+        {
+            ApnsFailureKind.DeviceTokenInvalid => PushFailureKind.InvalidToken,
+            ApnsFailureKind.Throttled => PushFailureKind.RateLimited,
+            ApnsFailureKind.ServerError => PushFailureKind.Transient,
+            ApnsFailureKind.Authentication => PushFailureKind.AuthFailure,
+            ApnsFailureKind.Configuration => PushFailureKind.Configuration,
+            ApnsFailureKind.Payload => PushFailureKind.InvalidPayload,
+            // An HTTP-level Transport classification (e.g. APNs IdleTimeout) came back as an explicit rejection;
+            // caught transport exceptions go through PushFailureKinds.FromException instead.
+            ApnsFailureKind.Transport => PushFailureKind.Transient,
+            _ => PushFailureKind.Unknown,
+        };
     }
 
     public static string DescribeRejection(HttpStatusCode status, string? reason)

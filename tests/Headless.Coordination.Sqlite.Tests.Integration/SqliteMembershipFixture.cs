@@ -10,7 +10,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Tests;
 
 [UsedImplicitly]
-[CollectionDefinition(DisableParallelization = true)]
+[CollectionDefinition]
 public sealed class SqliteMembershipFixture
     : ICollectionFixture<SqliteMembershipFixture>,
         ICoordinationOracleFixture,
@@ -34,6 +34,17 @@ public sealed class SqliteMembershipFixture
     public void ConfigureProvider(IServiceCollection services, HeadlessCoordinationSetupBuilder setup)
     {
         setup.UseSqlite(options => options.ConnectionString = ConnectionString);
+    }
+
+    public async Task<DateTimeOffset> ReadStoreClockAsync(CancellationToken cancellationToken)
+    {
+        await using var connection = await _OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT strftime('%Y-%m-%d %H:%M:%f', 'now') || '+00:00'";
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+
+        return await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken);
     }
 
     public async Task ShiftAsync(string clusterName, string nodeId, TimeSpan delta, CancellationToken cancellationToken)
@@ -123,6 +134,17 @@ public sealed class SqliteMembershipFixture
         return tables;
     }
 
+    public async Task ExecuteAsync(string sql, CancellationToken cancellationToken)
+    {
+        await using var connection = await _OpenAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.Transaction = (SqliteTransaction)transaction;
+        command.CommandText = sql;
+        await command.ExecuteNonQueryAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
     private async Task<SqliteConnection> _OpenAsync(CancellationToken cancellationToken)
     {
         var connection = new SqliteConnection(ConnectionString);
@@ -131,3 +153,7 @@ public sealed class SqliteMembershipFixture
         return connection;
     }
 }
+
+/// <summary>The differential oracle, the longest test here, on a database file of its own.</summary>
+[CollectionDefinition]
+public sealed class SqliteMembershipOracleCollection : ICollectionFixture<SqliteMembershipFixture>;

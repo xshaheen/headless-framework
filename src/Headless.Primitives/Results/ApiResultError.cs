@@ -45,17 +45,88 @@ public abstract record ApiResultError
     /// <returns>A new descriptor for this error.</returns>
     public ErrorDescriptor ToErrorDescriptor()
     {
-        var descriptor = new ErrorDescriptor(Code, Message);
+        return Metadata is { Count: > 0 } metadata
+            ? new ErrorDescriptor(Code, Message, metadata)
+            : new ErrorDescriptor(Code, Message);
+    }
 
-        if (Metadata is { Count: > 0 } metadata)
+    /// <summary>
+    /// Finds the first leaf descriptor with the given code in depth-first order. Errors without a descriptor
+    /// project their message and metadata through <see cref="ToErrorDescriptor"/>.
+    /// </summary>
+    /// <param name="code">The machine-readable code to match using ordinal comparison.</param>
+    /// <returns>The matching descriptor, or <see langword="null"/> if no leaf matches.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="code"/> is <see langword="null"/>.</exception>
+    public ErrorDescriptor? FindDescriptor(string code)
+    {
+        return VisitDescriptors(Argument.IsNotNull(code), destination: null);
+    }
+
+    // A lookup stops at the first match. Flattening follows the same order and collects every leaf.
+    internal ErrorDescriptor? VisitDescriptors(string? code, List<ErrorDescriptor>? destination)
+    {
+        switch (this)
         {
-            foreach (var (key, value) in metadata)
-            {
-                descriptor.WithParam(key, value);
-            }
+            case AggregateError aggregate:
+                for (var i = 0; i < aggregate.Errors.Count; i++)
+                {
+                    if (aggregate.Errors[i].VisitDescriptors(code, destination) is { } match)
+                    {
+                        return match;
+                    }
+                }
+
+                return null;
+            case ConflictError conflict:
+                return visitList(conflict.Errors);
+            case ValidationError validation:
+                foreach (var field in validation.Errors.Values)
+                {
+                    if (visitList(field) is { } match)
+                    {
+                        return match;
+                    }
+                }
+
+                return null;
         }
 
-        return descriptor;
+        if (code is not null && !string.Equals(Code, code, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var descriptor = this switch
+        {
+            ForbiddenError forbidden => forbidden.Error,
+            UnauthorizedError unauthorized => unauthorized.Error,
+            PreconditionFailedError precondition => precondition.Error,
+            TooManyRequestsError limited => limited.Error,
+            ServiceUnavailableError unavailable => unavailable.Error,
+            _ => null,
+        } ?? ToErrorDescriptor();
+
+        destination?.Add(descriptor);
+        return destination is null ? descriptor : null;
+
+        ErrorDescriptor? visitList(IReadOnlyList<ErrorDescriptor> descriptors)
+        {
+            if (destination is not null)
+            {
+                destination.AddRange(descriptors);
+                return null;
+            }
+
+            for (var i = 0; i < descriptors.Count; i++)
+            {
+                if (string.Equals(descriptors[i].Code, code, StringComparison.Ordinal))
+                {
+                    return descriptors[i];
+                }
+            }
+
+            return null;
+        }
     }
 
     private sealed record SimpleError(string Code, string Message) : ApiResultError
@@ -136,11 +207,7 @@ public sealed record AggregateError : ApiResultError
     {
         var descriptors = new List<ErrorDescriptor>();
 
-        foreach (var error in Errors)
-        {
-            _AppendErrorDescriptors(error, descriptors);
-        }
-
+        VisitDescriptors(code: null, descriptors);
         return descriptors;
     }
 
@@ -178,39 +245,6 @@ public sealed record AggregateError : ApiResultError
         }
 
         return true;
-    }
-
-    private static void _AppendErrorDescriptors(ApiResultError error, List<ErrorDescriptor> descriptors)
-    {
-        switch (error)
-        {
-            case AggregateError aggregate:
-                foreach (var nested in aggregate.Errors)
-                {
-                    _AppendErrorDescriptors(nested, descriptors);
-                }
-
-                break;
-            case ConflictError conflict:
-                descriptors.AddRange(conflict.Errors);
-                break;
-            case ForbiddenError forbidden:
-                descriptors.Add(forbidden.Error);
-                break;
-            case UnauthorizedError { Error: not null } unauthorized:
-                descriptors.Add(unauthorized.Error);
-                break;
-            case ValidationError validation:
-                foreach (var validationErrors in validation.Errors.Values)
-                {
-                    descriptors.AddRange(validationErrors);
-                }
-
-                break;
-            default:
-                descriptors.Add(error.ToErrorDescriptor());
-                break;
-        }
     }
 }
 
@@ -264,7 +298,7 @@ public sealed record UnauthorizedError : ApiResultError
     public ErrorDescriptor? Error { get; }
 
     /// <inheritdoc/>
-    public override string Code => Error?.Code ?? "unauthorized";
+    public override string Code => Error?.Code ?? ApiResultErrorCodes.Unauthorized;
 
     /// <inheritdoc/>
     public override string Message => Error?.Description ?? "Authentication required.";
@@ -366,6 +400,162 @@ public sealed record ConflictError : ApiResultError
 
     /// <inheritdoc/>
     public override int GetHashCode() => ApiResultErrorEquality.GetSequenceHashCode(Errors);
+}
+
+/// <summary>
+/// A precondition the request sent evaluated to false (for example a stale <c>If-Match</c> tag or
+/// <c>If-None-Match: *</c> on an existing resource). Maps to HTTP 412 Precondition Failed.
+/// </summary>
+[PublicAPI]
+public sealed record PreconditionFailedError : ApiResultError
+{
+    /// <summary>Cached singleton instance for the standard <c>g:precondition_failed</c> failure.</summary>
+    public static readonly PreconditionFailedError Instance = new();
+
+    /// <summary>Initializes the generic precondition-failed error without a custom descriptor.</summary>
+    public PreconditionFailedError() { }
+
+    /// <summary>Initializes a precondition-failed error carrying a structured descriptor.</summary>
+    /// <param name="error">The descriptor exposed in the 412 ProblemDetails response.</param>
+    public PreconditionFailedError(ErrorDescriptor error)
+    {
+        Error = Argument.IsNotNull(error);
+    }
+
+    /// <summary>The optional descriptor exposed in the 412 ProblemDetails response.</summary>
+    public ErrorDescriptor? Error { get; }
+
+    /// <inheritdoc/>
+    public override string Code => Error?.Code ?? ApiResultErrorCodes.PreconditionFailed;
+
+    /// <inheritdoc/>
+    public override string Message => Error?.Description ?? "A precondition the request sent evaluated to false.";
+
+    /// <summary>Determines equality from descriptor presence plus the public code and message.</summary>
+    /// <param name="other">The precondition-failed error to compare with.</param>
+    /// <returns><see langword="true"/> when both errors carry the same code and message.</returns>
+    public bool Equals(PreconditionFailedError? other) =>
+        other is not null
+        && (Error is null) == (other.Error is null)
+        && string.Equals(Code, other.Code, StringComparison.Ordinal)
+        && string.Equals(Message, other.Message, StringComparison.Ordinal);
+
+    /// <inheritdoc/>
+    public override int GetHashCode() => HashCode.Combine(Error is not null, Code, Message);
+}
+
+/// <summary>
+/// The caller spent a rate or attempt budget and must wait before trying again. Maps to HTTP 429 Too Many Requests
+/// with a <c>Retry-After</c> header.
+/// </summary>
+[PublicAPI]
+public sealed record TooManyRequestsError : ApiResultError
+{
+    /// <summary>Initializes a too-many-requests error with the wait duration and an optional descriptor.</summary>
+    /// <param name="retryAfter">How long the caller must wait before the budget reopens.</param>
+    /// <param name="error">Optional descriptor naming the exhausted budget.</param>
+    /// <param name="limit">Optional maximum permits allowed per window; must be positive when supplied.</param>
+    /// <param name="windowSeconds">Optional window length in whole seconds; must be positive when supplied.</param>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="limit"/> or <paramref name="windowSeconds"/> is supplied and not positive.
+    /// </exception>
+    public TooManyRequestsError(
+        TimeSpan retryAfter,
+        ErrorDescriptor? error = null,
+        int? limit = null,
+        int? windowSeconds = null
+    )
+    {
+        Argument.IsPositive(limit);
+        Argument.IsPositive(windowSeconds);
+
+        RetryAfter = retryAfter;
+        Error = error;
+        Limit = limit;
+        WindowSeconds = windowSeconds;
+    }
+
+    /// <summary>How long the caller must wait before the budget reopens.</summary>
+    public TimeSpan RetryAfter { get; }
+
+    /// <summary>The optional descriptor naming the exhausted budget.</summary>
+    public ErrorDescriptor? Error { get; }
+
+    /// <summary>Optional maximum number of permits allowed per window.</summary>
+    public int? Limit { get; }
+
+    /// <summary>Optional length of the rate-limit window in whole seconds.</summary>
+    public int? WindowSeconds { get; }
+
+    /// <inheritdoc/>
+    public override string Code => Error?.Code ?? ApiResultErrorCodes.RateLimitExceeded;
+
+    /// <inheritdoc/>
+    public override string Message => Error?.Description ?? "Too many requests. Try again later.";
+
+    /// <summary>Determines equality from retry window, quota metadata, descriptor presence, code, and message.</summary>
+    /// <param name="other">The too-many-requests error to compare with.</param>
+    /// <returns><see langword="true"/> when both errors carry equivalent rate-limit state and descriptor text.</returns>
+    public bool Equals(TooManyRequestsError? other) =>
+        other is not null
+        && RetryAfter == other.RetryAfter
+        && Limit == other.Limit
+        && WindowSeconds == other.WindowSeconds
+        && (Error is null) == (other.Error is null)
+        && string.Equals(Code, other.Code, StringComparison.Ordinal)
+        && string.Equals(Message, other.Message, StringComparison.Ordinal);
+
+    /// <inheritdoc/>
+    public override int GetHashCode() =>
+        HashCode.Combine(RetryAfter, Limit, WindowSeconds, Error is not null, Code, Message);
+}
+
+/// <summary>
+/// A dependency the request needs cannot answer now, so the same request can succeed once it recovers. Maps to
+/// HTTP 503 Service Unavailable with <c>Cache-Control: no-store</c>.
+/// </summary>
+[PublicAPI]
+public sealed record ServiceUnavailableError : ApiResultError
+{
+    /// <summary>Cached singleton instance for the generic 503 failure without a descriptor or retry delay.</summary>
+    public static readonly ServiceUnavailableError Instance = new();
+
+    /// <summary>Initializes a generic service-unavailable error without a descriptor or retry duration.</summary>
+    public ServiceUnavailableError() { }
+
+    /// <summary>Initializes a service-unavailable error carrying a descriptor and optional retry duration.</summary>
+    /// <param name="error">Optional descriptor describing the failed capability.</param>
+    /// <param name="retryAfter">Optional wait duration when the outage has a known recovery window.</param>
+    public ServiceUnavailableError(ErrorDescriptor? error, TimeSpan? retryAfter = null)
+    {
+        Error = error;
+        RetryAfter = retryAfter;
+    }
+
+    /// <summary>The optional descriptor exposed in the 503 ProblemDetails response.</summary>
+    public ErrorDescriptor? Error { get; }
+
+    /// <summary>Optional wait duration written to <c>Retry-After</c> and <c>retryAfter</c> when known.</summary>
+    public TimeSpan? RetryAfter { get; }
+
+    /// <inheritdoc/>
+    public override string Code => Error?.Code ?? ApiResultErrorCodes.ServiceUnavailable;
+
+    /// <inheritdoc/>
+    public override string Message => Error?.Description ?? "The service is temporarily unavailable. Try again later.";
+
+    /// <summary>Determines equality from retry duration, descriptor presence, code, and message.</summary>
+    /// <param name="other">The service-unavailable error to compare with.</param>
+    /// <returns><see langword="true"/> when both errors carry the same retry delay, code, and message.</returns>
+    public bool Equals(ServiceUnavailableError? other) =>
+        other is not null
+        && RetryAfter == other.RetryAfter
+        && (Error is null) == (other.Error is null)
+        && string.Equals(Code, other.Code, StringComparison.Ordinal)
+        && string.Equals(Message, other.Message, StringComparison.Ordinal);
+
+    /// <inheritdoc/>
+    public override int GetHashCode() => HashCode.Combine(RetryAfter, Error is not null, Code, Message);
 }
 
 /// <summary>

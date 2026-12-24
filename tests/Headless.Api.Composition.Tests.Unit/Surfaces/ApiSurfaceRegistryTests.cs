@@ -14,16 +14,13 @@ public sealed class ApiSurfaceRegistryTests : TestBase
     {
         ApiSurfaceBuilder? configured = null;
         var services = new ServiceCollection();
-        services.AddHeadlessApiSurface(
-            "portal",
-            surface =>
-            {
-                configured = surface;
-                surface.RoutePrefix = "/api/portal/";
-                surface.DefaultAuthorizationPolicy = "PortalUser";
-                surface.DefaultTenancyMode = ApiSurfaceTenancyMode.RequireTenant;
-            }
-        );
+        services.AddHeadlessApiSurface("portal", surface =>
+        {
+            configured = surface;
+            surface.RoutePrefix = "/api/portal/";
+            surface.DefaultAuthorizationPolicy = "PortalUser";
+            surface.DefaultTenancyMode = ApiSurfaceTenancyMode.RequireTenant;
+        });
         configured!.RoutePrefix = "changed";
         configured.OpenApi.Title = "changed";
         using var firstHost = services.BuildServiceProvider();
@@ -45,15 +42,11 @@ public sealed class ApiSurfaceRegistryTests : TestBase
     public void should_reject_invalid_configuration(string name, string document, int tenancyMode)
     {
         var services = new ServiceCollection();
-        var act = () =>
-            services.AddHeadlessApiSurface(
-                name,
-                surface =>
-                {
-                    surface.OpenApi.DocumentName = document;
-                    surface.DefaultTenancyMode = (ApiSurfaceTenancyMode)tenancyMode;
-                }
-            );
+        var act = () => services.AddHeadlessApiSurface(name, surface =>
+            {
+                surface.OpenApi.DocumentName = document;
+                surface.DefaultTenancyMode = (ApiSurfaceTenancyMode)tenancyMode;
+            });
         act.Should().Throw<OptionsValidationException>();
     }
 

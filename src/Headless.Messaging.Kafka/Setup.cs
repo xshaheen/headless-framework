@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Diagnostics.Metrics;
 using Headless.Checks;
 using Headless.Hosting;
 using Headless.Messaging.Internal;
@@ -7,6 +8,7 @@ using Headless.Messaging.Kafka;
 using Headless.Messaging.Transport;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 
 namespace Headless.Messaging;
@@ -21,8 +23,30 @@ namespace Headless.Messaging;
 /// </remarks>
 public static class SetupMessagingKafka
 {
+    /// <summary>
+    /// The <see cref="IResourceProvisioner.Kind" /> of the Kafka topology (the topics the registered Queue consumers and
+    /// messages need), which <c>resources provision -k</c> selects and a provisioner that needs the topology selects in
+    /// its <c>DependsOn</c>.
+    /// </summary>
+    public const string TopologyResourceKind = "Kafka";
+
     extension(MessagingSetupBuilder setup)
     {
+        /// <summary>
+        /// Registers Apache Kafka as the message transport, binding and validating
+        /// <see cref="KafkaMessagingOptions"/> from the <see cref="KafkaMessagingOptions.SectionPath"/>
+        /// (<c>Headless:Messaging:Kafka</c>) configuration section.
+        /// </summary>
+        /// <returns>The same <paramref name="setup"/> builder for chaining.</returns>
+        public MessagingSetupBuilder UseKafka()
+        {
+            return _RegisterKafka(setup, static services =>
+                services.Configure<KafkaMessagingOptions, KafkaMessagingOptionsValidator>(
+                    KafkaMessagingOptions.SectionPath
+                )
+            );
+        }
+
         /// <summary>
         /// Registers Apache Kafka as the message transport, connecting to the given bootstrap servers.
         /// </summary>
@@ -47,9 +71,8 @@ public static class SetupMessagingKafka
         {
             Argument.IsNotNull(config);
 
-            return _RegisterKafka(
-                setup,
-                services => services.Configure<KafkaMessagingOptions, KafkaMessagingOptionsValidator>(config)
+            return _RegisterKafka(setup, services =>
+                services.Configure<KafkaMessagingOptions, KafkaMessagingOptionsValidator>(config)
             );
         }
 
@@ -63,9 +86,8 @@ public static class SetupMessagingKafka
         {
             Argument.IsNotNull(configure);
 
-            return _RegisterKafka(
-                setup,
-                services => services.Configure<KafkaMessagingOptions, KafkaMessagingOptionsValidator>(configure)
+            return _RegisterKafka(setup, services =>
+                services.Configure<KafkaMessagingOptions, KafkaMessagingOptionsValidator>(configure)
             );
         }
 
@@ -83,9 +105,8 @@ public static class SetupMessagingKafka
         {
             Argument.IsNotNull(configure);
 
-            return _RegisterKafka(
-                setup,
-                services => services.Configure<KafkaMessagingOptions, KafkaMessagingOptionsValidator>(configure)
+            return _RegisterKafka(setup, services =>
+                services.Configure<KafkaMessagingOptions, KafkaMessagingOptionsValidator>(configure)
             );
         }
     }
@@ -145,8 +166,21 @@ public static class SetupMessagingKafka
             );
 
             services.AddSingleton<IQueueTransport, KafkaTransport>();
+            services.TryAddSingleton(sp =>
+            {
+#pragma warning disable CA2000 // The host's factory owns and disposes its meters.
+                return sp.GetService<IMeterFactory>() is { } factory
+                    ? new KafkaConsumerLagMetrics(MessagingDiagnostics.MeterFor(factory))
+                    : KafkaConsumerLagMetrics.Default;
+#pragma warning restore CA2000
+            });
             services.AddSingleton<IConsumerClientFactory, KafkaConsumerClientFactory>();
             services.AddSingleton<IKafkaProducerProvider, KafkaProducerProvider>();
+
+            // The shared topology is the deployment's: resources provision creates it, and the transport only checks it.
+            services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<ITransportTopologyProvisioner, KafkaTopologyProvisioner>()
+            );
         }
     }
 }

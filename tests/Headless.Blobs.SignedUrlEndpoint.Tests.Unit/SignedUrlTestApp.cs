@@ -2,6 +2,7 @@
 
 using Headless.Blobs;
 using Headless.DataProtection;
+using Headless.Hosting;
 using Headless.MultiTenancy;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
@@ -71,9 +72,8 @@ internal sealed class SignedUrlTestApp : IAsyncDisposable
         builder.Services.AddHeadlessBlobs(setup =>
         {
             setup.UseFileSystem(options => options.BaseDirectoryPath = Path.Combine(root, "default"));
-            setup.AddNamed(
-                NamedStore,
-                instance => instance.UseFileSystem(options => options.BaseDirectoryPath = Path.Combine(root, "named"))
+            setup.AddNamed(NamedStore, instance =>
+                instance.UseFileSystem(options => options.BaseDirectoryPath = Path.Combine(root, "named"))
             );
             setup.UseSignedUrlEndpoint(options => options.BaseUrl = new Uri("http://localhost"));
         });
@@ -98,6 +98,12 @@ internal sealed class SignedUrlTestApp : IAsyncDisposable
         await app
             .Services.GetRequiredKeyedService<IBlobContainerManager>(NamedStore)
             .EnsureContainerAsync(Container, cancellationToken);
+
+        if (persistKeysToBlobStorage)
+        {
+            // The host never creates the key container or the first key; the deploy step does.
+            await app.Services.ProvisionResourcesAsync(cancellationToken);
+        }
 
         return testApp;
     }

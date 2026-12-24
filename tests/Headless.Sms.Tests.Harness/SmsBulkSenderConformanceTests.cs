@@ -20,6 +20,7 @@ public abstract class SmsBulkSenderConformanceTests
     /// <summary>Wires the provider so that the bulk send faults at the transport layer.</summary>
     protected abstract IBulkSmsSender CreateFaultingSender();
 
+    [Fact]
     public virtual async Task should_reject_a_null_request()
     {
         var sender = CreateSuccessfulSender();
@@ -29,6 +30,7 @@ public abstract class SmsBulkSenderConformanceTests
         await act.Should().ThrowAsync<ArgumentNullException>();
     }
 
+    [Fact]
     public virtual async Task should_reject_a_request_without_destinations()
     {
         var sender = CreateSuccessfulSender();
@@ -39,6 +41,7 @@ public abstract class SmsBulkSenderConformanceTests
         await act.Should().ThrowAsync<ArgumentException>();
     }
 
+    [Fact]
     public virtual async Task should_reject_null_destinations()
     {
         var sender = CreateSuccessfulSender();
@@ -49,6 +52,7 @@ public abstract class SmsBulkSenderConformanceTests
         await act.Should().ThrowAsync<ArgumentNullException>();
     }
 
+    [Fact]
     public virtual async Task should_reject_a_request_with_an_empty_body()
     {
         var sender = CreateSuccessfulSender();
@@ -63,6 +67,7 @@ public abstract class SmsBulkSenderConformanceTests
         await act.Should().ThrowAsync<ArgumentException>();
     }
 
+    [Fact]
     public virtual async Task should_return_a_result_for_every_recipient()
     {
         var sender = CreateSuccessfulSender();
@@ -75,6 +80,7 @@ public abstract class SmsBulkSenderConformanceTests
         response.Results.Select(r => r.Destination).Should().Equal(request.Destinations);
     }
 
+    [Fact]
     public virtual async Task should_report_a_transient_failure_on_a_transport_fault()
     {
         var sender = CreateFaultingSender();
@@ -87,6 +93,7 @@ public abstract class SmsBulkSenderConformanceTests
         response.Results.Should().AllSatisfy(r => r.Result.FailureKind.Should().Be(SmsFailureKind.Transient));
     }
 
+    [Fact]
     public virtual async Task should_propagate_cancellation()
     {
         var sender = CreateSuccessfulSender();

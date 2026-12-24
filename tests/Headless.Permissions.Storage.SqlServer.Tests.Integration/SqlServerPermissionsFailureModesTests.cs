@@ -56,9 +56,7 @@ public sealed class SqlServerPermissionsFailureModesTests(SqlServerPermissionsFi
             // then — every host started, so each verified its schema; exactly one of each table exists, and the
             // full 5-index complement is present (regression guard: a CATCH that swallows a real
             // CREATE INDEX failure would otherwise pass the table-count assertion silently).
-            (await _CountTablesAsync("permissions_sql_concurrent", "PermissionGrants"))
-                .Should()
-                .Be(1);
+            (await _CountTablesAsync("permissions_sql_concurrent", "PermissionGrants")).Should().Be(1);
             (await _CountTablesAsync("permissions_sql_concurrent", "PermissionDefinitions")).Should().Be(1);
             (await _CountTablesAsync("permissions_sql_concurrent", "PermissionGroupDefinitions")).Should().Be(1);
             (await _CountIndexesAsync("permissions_sql_concurrent")).Should().Be(6);
@@ -78,7 +76,9 @@ public sealed class SqlServerPermissionsFailureModesTests(SqlServerPermissionsFi
         bool setupResources = true
     )
     {
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         // unify: management-core deps
         builder.Services.AddSingleton(TimeProvider.System);
         // Grant caching is required, and the host refuses to start without a registered cache.

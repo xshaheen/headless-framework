@@ -1,6 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Buffers;
+using System.Text.Json;
+using Headless.Hosting;
 using Headless.Messaging;
+using Headless.Messaging.Internal;
 using Headless.Messaging.Kafka;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Transport;
@@ -31,7 +35,9 @@ public sealed class SetupTests : TestBase
             });
         });
         services.ConfigureMessaging(messaging =>
-            messaging.Message<KafkaBusContract>("orders").OnQueue(queue => queue.RequireRoutingAffinity())
+            messaging
+                .Message<KafkaBusContract>("orders", MessageLanes.Queue)
+                .OnQueue(queue => queue.RequireRoutingAffinity())
         );
         services.AddSingleton<IKafkaProducerProvider>(_ =>
         {
@@ -68,7 +74,7 @@ public sealed class SetupTests : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<KafkaBusContract>("orders.changed");
+            messaging.Message<KafkaBusContract>("orders.changed", MessageLanes.Both);
             messaging.AddModule<KafkaBusConsumerModule>();
         });
         services.AddMessagingProviderCapabilities(
@@ -97,13 +103,15 @@ public sealed class SetupTests : TestBase
     [Fact]
     public async Task should_accept_message_contract_at_startup_when_transport_carries_only_the_queue()
     {
-        // A contract names the message on both lanes, so startup must skip the Bus lane Kafka does not carry. Bootstrap
-        // reaches storage only after that validation, and the storage stops it there, before any processor starts.
+        // A MessageLanes.Both contract allows either lane, so startup must skip the Bus lane Kafka does not carry.
+        // Bootstrap reaches storage only after that validation, and the storage stops it there, before any processor starts.
         var storageResolveCalls = 0;
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddHeadlessMessaging(options => options.UseKafka("localhost:9092"));
-        services.ConfigureMessaging(messaging => messaging.Message<KafkaBusContract>("orders.changed", "v1"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<KafkaBusContract>("orders.changed", MessageLanes.Both, "v1")
+        );
         services.AddMessagingProviderCapabilities(
             MessagingProviderCapabilities.Storage(
                 "TestStorage",
@@ -124,6 +132,140 @@ public sealed class SetupTests : TestBase
 
         await act.Should().ThrowAsync<StorageReachedException>();
         storageResolveCalls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_reject_bus_only_contract_at_startup_when_transport_carries_only_the_queue()
+    {
+        // An explicit single-lane Bus contract requires the default transport to support Bus even with zero consumers.
+        var storageResolveCalls = 0;
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessMessaging(options => options.UseKafka("localhost:9092"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<KafkaBusContract>("orders.changed", MessageLanes.Bus, "v1")
+        );
+        services.AddMessagingProviderCapabilities(
+            MessagingProviderCapabilities.Storage(
+                "TestStorage",
+                [MessageLane.Bus, MessageLane.Queue],
+                supportsDelayedScheduling: true,
+                inboxGuarantee: InboxGuarantee.Transactional
+            )
+        );
+        services.AddSingleton<IStorageTableNames>(_ =>
+        {
+            storageResolveCalls++;
+            return new FixedStorageTableNames();
+        });
+
+        await using var provider = services.BuildServiceProvider();
+        var act = () => provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+
+        await act.Should()
+            .ThrowAsync<MessagingConfigurationException>()
+            .WithMessage("*Kafka*does not support Bus*Supported lanes: Queue*");
+        storageResolveCalls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_skip_optional_bus_announcement_on_kafka_without_creating_topics_or_metadata_capability_cycle()
+    {
+        var storageResolveCalls = 0;
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.ConfigureMessaging(static messaging =>
+        {
+            messaging.OptionalMessage<KafkaBusContract>("framework.optional.changed", MessageLanes.Bus, "v1");
+            messaging.Message<KafkaQueueContract>("orders.process", MessageLanes.Queue, "v1");
+        });
+        services.AddHeadlessMessaging(static options => options.UseKafka("localhost:9092"));
+        services.AddMessagingProviderCapabilities(
+            MessagingProviderCapabilities.Storage(
+                "TestStorage",
+                [MessageLane.Bus, MessageLane.Queue],
+                supportsDelayedScheduling: true,
+                inboxGuarantee: InboxGuarantee.Transactional
+            )
+        );
+        services.AddSingleton(Substitute.For<IDataStorage>());
+        services.AddSingleton<IStorageTableNames>(_ =>
+        {
+            storageResolveCalls++;
+            throw new StorageReachedException();
+        });
+
+        await using var provider = services.BuildServiceProvider();
+
+        // Optional bus resolution skips without instantiating IBus/IBusTransport or cycling with capabilities.
+        OptionalAnnouncementBus.Resolve(provider).Should().BeNull();
+
+        // Host manifest and Kafka topology omit the skipped optional Bus announcement and create no queue for it.
+        var section = provider
+            .GetServices<IHostManifestSection>()
+            .Single(static x => string.Equals(x.Name, "messaging", StringComparison.Ordinal));
+        var buffer = new ArrayBufferWriter<byte>();
+        await using (var writer = new Utf8JsonWriter(buffer))
+        {
+            section.Write(writer);
+        }
+
+        using var document = JsonDocument.Parse(buffer.WrittenMemory);
+        document
+            .RootElement.GetProperty("messages")
+            .EnumerateArray()
+            .Select(static x => x.GetProperty("name").GetString())
+            .Should()
+            .Equal("orders.process");
+
+        var metadata = provider.GetRequiredService<IMessageMetadataRegistry>();
+        metadata.GetAll().Should().ContainSingle().Which.Route.MessageName.Should().Be("orders.process");
+        var topology = TransportTopologyProvisionerSource.BuildTopology(
+            provider.GetRequiredService<MethodMatcherCache>(),
+            metadata,
+            provider.GetRequiredService<IMessagingCapabilityModel>()
+        );
+        topology.Messages.Should().Equal(new TopologyMessage("orders.process", MessageLane.Queue));
+        KafkaTopologyProvisioner.Topics(topology).Select(static t => t.Name).Should().Equal("orders.process");
+
+        var act = () => provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+        await act.Should().ThrowAsync<StorageReachedException>();
+        storageResolveCalls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_reject_kafka_startup_when_explicit_bus_contract_duplicates_optional_announcement()
+    {
+        var storageResolveCalls = 0;
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessMessaging(static options => options.UseKafka("localhost:9092"));
+        services.ConfigureMessaging(static messaging =>
+        {
+            messaging.OptionalMessage<KafkaBusContract>("framework.optional.changed", MessageLanes.Bus, "v1");
+            messaging.Message<KafkaBusContract>("framework.optional.changed", MessageLanes.Bus, "v1");
+        });
+        services.AddMessagingProviderCapabilities(
+            MessagingProviderCapabilities.Storage(
+                "TestStorage",
+                [MessageLane.Bus, MessageLane.Queue],
+                supportsDelayedScheduling: true,
+                inboxGuarantee: InboxGuarantee.Transactional
+            )
+        );
+        services.AddSingleton<IStorageTableNames>(_ =>
+        {
+            storageResolveCalls++;
+            return new FixedStorageTableNames();
+        });
+
+        await using var provider = services.BuildServiceProvider();
+        var act = () => provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+
+        await act.Should()
+            .ThrowAsync<MessagingConfigurationException>()
+            .WithMessage("*Kafka*does not support Bus*Supported lanes: Queue*");
+        storageResolveCalls.Should().Be(0);
     }
 
     [Fact]
@@ -222,7 +364,34 @@ public sealed class SetupTests : TestBase
         producers1.Should().BeSameAs(producers2);
     }
 
+    [Fact]
+    public async Task should_offer_the_topics_as_one_kafka_topology_resource_when_use_kafka()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessMessaging(options => options.UseKafka("localhost:9092"));
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var resources = new List<Headless.Hosting.IResourceProvisioner>();
+        foreach (var source in provider.GetServices<Headless.Hosting.IResourceProvisionerSource>())
+        {
+            resources.AddRange(await source.GetProvisionersAsync(AbortToken));
+        }
+
+        // then — one resource, which gates readiness rather than failing the start
+        provider.GetServices<ITransportTopologyProvisioner>().Should().ContainSingle();
+        var topology = resources.Should().ContainSingle(r => r.Kind == SetupMessagingKafka.TopologyResourceKind).Which;
+        topology.Name.Should().Be("topology");
+        topology.StartupCheck.Should().Be(Headless.Hosting.ResourceStartupCheck.GateReadiness);
+        topology.CanPurge.Should().BeTrue();
+        topology.CanDelete.Should().BeTrue();
+    }
+
     private sealed record KafkaBusContract;
+
+    private sealed record KafkaQueueContract;
 
     // A Bus consumer is what puts a message on the Bus lane, which Kafka does not have.
     private sealed class KafkaBusConsumer : IConsume<KafkaBusContract>

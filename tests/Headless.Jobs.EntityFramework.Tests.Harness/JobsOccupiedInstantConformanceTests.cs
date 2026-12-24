@@ -3,8 +3,6 @@
 using System.Globalization;
 using Headless.Jobs;
 using Headless.Testing.Tests;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 
 namespace Tests;
 
@@ -119,27 +117,16 @@ public abstract class JobsOccupiedInstantConformanceTests<TFixture>(TFixture fix
             ),
         ];
 
+    [Fact]
     public virtual async Task the_occupied_instant_matrix_governs_materialization()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("matrix-materialize");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await fixture.StartHostAsync("matrix-materialize", start: false, cancellationToken: ct);
+        var persistence = host.Persistence;
 
         foreach (var testCase in Matrix)
         {
-            var cronId = Guid.NewGuid();
-            await fixture.SeedCronJobAsync(
-                cronId,
-                "matrix-materialize",
-                "* * * * *",
-                NodeDeathPolicy.Retry,
-                ct,
-                reconciledThroughOffsetSeconds: -600,
-                nextDueOffsetSeconds: -300
-            );
-            var seeded = await fixture.ReadCronSchedulePositionAsync(cronId, ct);
+            var (cronId, seeded) = await _SeedDueCronAsync("matrix-materialize", ct);
             var occurrenceId = Guid.NewGuid();
             await _SeedCaseAsync(cronId, occurrenceId, testCase, seeded.NextDueUtc, ct);
 
@@ -192,27 +179,16 @@ public abstract class JobsOccupiedInstantConformanceTests<TFixture>(TFixture fix
         }
     }
 
+    [Fact]
     public virtual async Task the_occupied_instant_matrix_governs_recovery()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("matrix-recovery");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await fixture.StartHostAsync("matrix-recovery", start: false, cancellationToken: ct);
+        var persistence = host.Persistence;
 
         foreach (var testCase in Matrix)
         {
-            var cronId = Guid.NewGuid();
-            await fixture.SeedCronJobAsync(
-                cronId,
-                "matrix-recovery",
-                "* * * * *",
-                NodeDeathPolicy.Retry,
-                ct,
-                reconciledThroughOffsetSeconds: -600,
-                nextDueOffsetSeconds: -300
-            );
-            var seeded = await fixture.ReadCronSchedulePositionAsync(cronId, ct);
+            var (cronId, seeded) = await _SeedDueCronAsync("matrix-recovery", ct);
             var missedInstant = seeded.NextDueUtc;
             var occurrenceId = Guid.NewGuid();
             await _SeedCaseAsync(cronId, occurrenceId, testCase, missedInstant, ct);
@@ -235,7 +211,7 @@ public abstract class JobsOccupiedInstantConformanceTests<TFixture>(TFixture fix
                     EarliestMissedUtc = missedInstant,
                     MissedInstantsUtc = [missedInstant],
                     CoalescedOccurrenceId = coalescedId,
-                    OperationTimeUtc = DateTimeOffset.UtcNow,
+                    OperationTimeUtc = FixedInstants.LongPast,
                 },
                 ct
             );
@@ -288,6 +264,7 @@ public abstract class JobsOccupiedInstantConformanceTests<TFixture>(TFixture fix
         }
     }
 
+    [Fact]
     public virtual async Task the_occupied_instant_matrix_governs_the_claim_path()
     {
         var ct = AbortToken;
@@ -297,74 +274,63 @@ public abstract class JobsOccupiedInstantConformanceTests<TFixture>(TFixture fix
         // defect this suite exists to prevent.
         foreach (var useNativeClaims in new[] { true, false })
         {
-            await fixture.ResetDatabaseAsync(ct);
-            using var host = fixture.BuildHost(
+            await using var host = await fixture.StartHostAsync(
                 $"matrix-claim-{(useNativeClaims ? "native" : "cas")}",
-                useNativeClaims: useNativeClaims
+                useNativeClaims: useNativeClaims,
+                cancellationToken: ct
             );
-            await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-            await host.StartAsync(ct);
+            var persistence = host.Persistence;
+            var strategy = useNativeClaims ? "native" : "portable CAS";
 
-            try
+            foreach (var testCase in Matrix)
             {
-                var persistence = _Persistence(host);
+                var cronId = Guid.NewGuid();
+                await fixture.SeedCronJobAsync(cronId, "matrix-claim", "* * * * *", NodeDeathPolicy.Retry, ct);
+                var executionTime = (await _ReadWholeSecondStoreNowAsync(ct)).AddMinutes(-1);
+                var occurrenceId = Guid.NewGuid();
+                await _SeedCaseAsync(cronId, occurrenceId, testCase, executionTime, ct);
 
-                foreach (var testCase in Matrix)
+                var context = new JobManagerDispatchContext(cronId)
                 {
-                    var cronId = Guid.NewGuid();
-                    await fixture.SeedCronJobAsync(cronId, "matrix-claim", "* * * * *", NodeDeathPolicy.Retry, ct);
-                    var executionTime = _WholeSecondsUtcNow().AddMinutes(-1);
-                    var occurrenceId = Guid.NewGuid();
-                    await _SeedCaseAsync(cronId, occurrenceId, testCase, executionTime, ct);
+                    FunctionName = "matrix-claim",
+                    Expression = "* * * * *",
+                    OnNodeDeath = NodeDeathPolicy.Retry,
+                    NextCronOccurrence = null,
+                };
 
-                    var context = new JobManagerDispatchContext(cronId)
-                    {
-                        FunctionName = "matrix-claim",
-                        Expression = "* * * * *",
-                        OnNodeDeath = NodeDeathPolicy.Retry,
-                        NextCronOccurrence = null,
-                    };
+                var claimed = await persistence
+                    .QueueCronJobOccurrencesAsync((executionTime, [context]), ct)
+                    .ToArrayAsync(ct);
 
-                    var claimed = await persistence
-                        .QueueCronJobOccurrencesAsync((executionTime, [context]), ct)
-                        .ToArrayAsync(ct);
-
-                    var strategy = useNativeClaims ? "native" : "portable CAS";
-
-                    if (testCase.AccountsForInstant)
-                    {
-                        claimed
-                            .Should()
-                            .BeEmpty(
-                                "case '{0}' on the {1} strategy accounts for the instant — firing again would "
-                                    + "double-run the tick",
-                                testCase.Name,
-                                strategy
-                            );
-                        (await _CountAtInstantAsync(cronId, ct))
-                            .Should()
-                            .Be(1, "case '{0}' on the {1} strategy must not insert", testCase.Name, strategy);
-                    }
-                    else
-                    {
-                        claimed
-                            .Should()
-                            .ContainSingle(
-                                "case '{0}' on the {1} strategy still owes its fire — the seeding migration retired "
-                                    + "the row without creating a replacement",
-                                testCase.Name,
-                                strategy
-                            );
-                        claimed[0].Id.Should().NotBe(occurrenceId);
-                        (await _CountAtInstantAsync(cronId, ct))
-                            .Should()
-                            .Be(2, "case '{0}' on the {1} strategy inserts the owed row", testCase.Name, strategy);
-                    }
+                if (testCase.AccountsForInstant)
+                {
+                    claimed
+                        .Should()
+                        .BeEmpty(
+                            "case '{0}' on the {1} strategy accounts for the instant — firing again would "
+                                + "double-run the tick",
+                            testCase.Name,
+                            strategy
+                        );
+                    (await _CountAtInstantAsync(cronId, ct))
+                        .Should()
+                        .Be(1, "case '{0}' on the {1} strategy must not insert", testCase.Name, strategy);
                 }
-            }
-            finally
-            {
-                await host.StopAsync(ct);
+                else
+                {
+                    claimed
+                        .Should()
+                        .ContainSingle(
+                            "case '{0}' on the {1} strategy still owes its fire — the seeding migration retired "
+                                + "the row without creating a replacement",
+                            testCase.Name,
+                            strategy
+                        );
+                    claimed[0].Id.Should().NotBe(occurrenceId);
+                    (await _CountAtInstantAsync(cronId, ct))
+                        .Should()
+                        .Be(2, "case '{0}' on the {1} strategy inserts the owed row", testCase.Name, strategy);
+                }
             }
         }
     }
@@ -374,51 +340,35 @@ public abstract class JobsOccupiedInstantConformanceTests<TFixture>(TFixture fix
     /// rows. Ordering by <c>CreatedAt</c> alone would report the older terminal row and hand the dispatcher an
     /// occurrence id that can never run.
     /// </summary>
+    [Fact]
     public virtual async Task a_live_row_is_reported_over_an_older_terminal_row_at_the_same_instant()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("matrix-coexist");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await fixture.StartHostAsync("matrix-coexist", start: false, cancellationToken: ct);
+        var (cronId, seeded) = await _SeedDueCronAsync("matrix-coexist", ct);
 
-        var cronId = Guid.NewGuid();
-        await fixture.SeedCronJobAsync(
-            cronId,
-            "matrix-coexist",
-            "* * * * *",
-            NodeDeathPolicy.Retry,
-            ct,
-            reconciledThroughOffsetSeconds: -600,
-            nextDueOffsetSeconds: -300
-        );
-        var seeded = await fixture.ReadCronSchedulePositionAsync(cronId, ct);
+        Task seedAsync(Guid id, JobStatus status) =>
+            fixture.SeedCronOccurrenceAsync(
+                id,
+                cronId,
+                (int)status,
+                ownerId: null,
+                NodeDeathPolicy.Retry,
+                lockedUntil: null,
+                seeded.NextDueUtc,
+                ct
+            );
 
         // The terminal row is created FIRST, so CreatedAt ordering alone would surface it.
         var terminalId = Guid.NewGuid();
-        await fixture.SeedCronOccurrenceAsync(
-            terminalId,
-            cronId,
-            (int)JobStatus.Cancelled,
-            ownerId: null,
-            NodeDeathPolicy.Retry,
-            lockedUntil: null,
-            seeded.NextDueUtc,
-            ct
-        );
         var liveId = Guid.NewGuid();
-        await fixture.SeedCronOccurrenceAsync(
-            liveId,
-            cronId,
-            (int)JobStatus.Idle,
-            ownerId: null,
-            NodeDeathPolicy.Retry,
-            lockedUntil: null,
-            seeded.NextDueUtc,
+        await seedAsync(terminalId, JobStatus.Cancelled);
+        await seedAsync(liveId, JobStatus.Idle);
+
+        var result = await host.Persistence.MaterializeCronScheduleOccurrenceAsync(
+            _Materialization(cronId, seeded),
             ct
         );
-
-        var result = await persistence.MaterializeCronScheduleOccurrenceAsync(_Materialization(cronId, seeded), ct);
 
         result
             .Outcome.Should()
@@ -430,12 +380,29 @@ public abstract class JobsOccupiedInstantConformanceTests<TFixture>(TFixture fix
         (await _CountAtInstantAsync(cronId, ct)).Should().Be(2, "neither row is disturbed and none is added");
     }
 
-    private static bool _IsLive(MatrixCase testCase)
+    private async Task<(Guid CronId, CronSchedulePosition Position)> _SeedDueCronAsync(
+        string function,
+        CancellationToken ct
+    )
     {
-        // A raw status no binary writes is not live by construction, whatever the enum field says.
-        return testCase.RawStatus is null
-            && testCase.Status is JobStatus.Idle or JobStatus.Queued or JobStatus.InProgress;
+        var cronId = Guid.NewGuid();
+        await fixture.SeedCronJobAsync(
+            cronId,
+            function,
+            "* * * * *",
+            NodeDeathPolicy.Retry,
+            ct,
+            reconciledThroughOffsetSeconds: -600,
+            nextDueOffsetSeconds: -300
+        );
+        return (cronId, await fixture.ReadCronSchedulePositionAsync(cronId, ct));
     }
+
+    private static bool _IsLive(MatrixCase testCase) =>
+        // A raw status no binary writes is not live by construction, whatever the enum field says.
+        testCase.RawStatus
+            is null
+        && testCase.Status is JobStatus.Idle or JobStatus.Queued or JobStatus.InProgress;
 
     private Task _SeedCaseAsync(
         Guid cronJobId,
@@ -443,11 +410,10 @@ public abstract class JobsOccupiedInstantConformanceTests<TFixture>(TFixture fix
         MatrixCase testCase,
         DateTime executionTime,
         CancellationToken cancellationToken
-    )
-    {
+    ) =>
         // A live row is seeded WITHOUT a lease so the claim path's acquire predicate is not the thing under test;
         // the accounting verdict is.
-        return fixture.SeedCronOccurrenceAsync(
+        fixture.SeedCronOccurrenceAsync(
             occurrenceId,
             cronJobId,
             (int)testCase.Status,
@@ -460,34 +426,26 @@ public abstract class JobsOccupiedInstantConformanceTests<TFixture>(TFixture fix
             testCase.Disposition,
             testCase.RawStatus
         );
-    }
 
-    private async Task<int> _CountAtInstantAsync(Guid cronJobId, CancellationToken cancellationToken)
-    {
-        await using var connection = fixture.CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = fixture.Sql(
-            $"SELECT COUNT(*) FROM {fixture.QualifiedCronJobOccurrencesTable} WHERE \"CronJobId\" = @cronJobId;"
+    private Task<int> _CountAtInstantAsync(Guid cronJobId, CancellationToken cancellationToken) =>
+        fixture.QuerySingleRowAsync(
+            $"SELECT COUNT(*) FROM {fixture.QualifiedCronJobOccurrencesTable} WHERE \"CronJobId\" = @cronJobId;",
+            static (reader, _) => Task.FromResult(Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture)),
+            "COUNT(*) query must return one row",
+            cancellationToken,
+            ("@cronJobId", cronJobId)
         );
-        JobsCoordinationFixtureExtensions.AddParameter(command, "@cronJobId", cronJobId);
-
-        return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
-    }
 
     /// <summary>
     /// PostgreSQL materializes <c>DateTime</c> at microsecond granularity, so a tick-precision instant would miss
     /// every equality predicate under test and the scenario would pass for a reason unrelated to accounting.
     /// </summary>
-    private static DateTime _WholeSecondsUtcNow()
+    private async Task<DateTime> _ReadWholeSecondStoreNowAsync(CancellationToken cancellationToken)
     {
-        var now = DateTime.UtcNow;
+        var now = await fixture.ReadStoreUtcNowAsync(cancellationToken);
 
         return new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, now.Second, DateTimeKind.Utc);
     }
-
-    private static IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _Persistence(IHost host) =>
-        host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
 
     private static CronScheduleMaterialization _Materialization(Guid cronJobId, CronSchedulePosition position) =>
         new()

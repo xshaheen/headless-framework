@@ -152,8 +152,7 @@ public sealed partial class TusS3Store
             var partialFileId = partialFiles[i];
             await _EnsureValidFileIdAsync(partialFileId).ConfigureAwait(false);
 
-            var upload =
-                await _stateStore.LoadAsync(keys, partialFileId, cancellationToken).ConfigureAwait(false)
+            var upload = await _stateStore.LoadAsync(keys, partialFileId, cancellationToken).ConfigureAwait(false)
                 ?? throw new TusStoreException($"Partial file {partialFileId} does not exist");
 
             if ((upload.Completed?.Concat ?? upload.State?.Concat) is not { Kind: TusS3ConcatKind.Partial })
@@ -244,20 +243,16 @@ public sealed partial class TusS3Store
             };
 
             await Parallel
-                .ForEachAsync(
-                    plan,
-                    parallelOptions,
-                    async (part, token) =>
-                    {
-                        var etag = part.IsCopy
-                            ? await _CopyFinalPartAsync(keys, fileId, uploadId, partialFiles, part, token)
-                                .ConfigureAwait(false)
-                            : await _StreamFinalPartAsync(keys, fileId, uploadId, partialFiles, part, token)
-                                .ConfigureAwait(false);
+                .ForEachAsync(plan, parallelOptions, async (part, token) =>
+                {
+                    var etag = part.IsCopy
+                        ? await _CopyFinalPartAsync(keys, fileId, uploadId, partialFiles, part, token)
+                            .ConfigureAwait(false)
+                        : await _StreamFinalPartAsync(keys, fileId, uploadId, partialFiles, part, token)
+                            .ConfigureAwait(false);
 
-                        etags[part.Number - 1] = new PartETag(part.Number, etag);
-                    }
-                )
+                    etags[part.Number - 1] = new PartETag(part.Number, etag);
+                })
                 .ConfigureAwait(false);
 
             var request = new CompleteMultipartUploadRequest
@@ -372,36 +367,31 @@ public sealed partial class TusS3Store
         };
 
         await Parallel
-            .ForAsync(
-                0,
-                positions.Length,
-                parallelOptions,
-                async (i, token) =>
-                {
-                    var source = part.Sources[i];
-                    var partialFileId = partialFiles[source.PartialIndex];
+            .ForAsync(0, positions.Length, parallelOptions, async (i, token) =>
+            {
+                var source = part.Sources[i];
+                var partialFileId = partialFiles[source.PartialIndex];
 
-                    try
-                    {
-                        await TusS3Requests
-                            .ReadRangeAsync(
-                                _s3,
-                                _options.Bucket,
-                                keys.FinishedObject(partialFileId),
-                                source.Offset,
-                                buffer.AsMemory(positions[i], (int)source.Length),
-                                () =>
-                                    $"The finished object of file {partialFileId} holds fewer bytes than its upload recorded.",
-                                token
-                            )
-                            .ConfigureAwait(false);
-                    }
-                    catch (AmazonS3Exception e) when (_IsMissingObject(e))
-                    {
-                        throw new TusStoreException($"Partial file {partialFileId} does not exist");
-                    }
+                try
+                {
+                    await TusS3Requests
+                        .ReadRangeAsync(
+                            _s3,
+                            _options.Bucket,
+                            keys.FinishedObject(partialFileId),
+                            source.Offset,
+                            buffer.AsMemory(positions[i], (int)source.Length),
+                            () =>
+                                $"The finished object of file {partialFileId} holds fewer bytes than its upload recorded.",
+                            token
+                        )
+                        .ConfigureAwait(false);
                 }
-            )
+                catch (AmazonS3Exception e) when (_IsMissingObject(e))
+                {
+                    throw new TusStoreException($"Partial file {partialFileId} does not exist");
+                }
+            })
             .ConfigureAwait(false);
     }
 

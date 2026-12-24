@@ -67,11 +67,14 @@ public sealed class OrderService(ICacheProvider cacheProvider)
 
 ### Configuration
 
+Canonical section `Headless:Caching:InMemory` (`InMemoryCacheOptions.SectionPath`; named instances bind `Headless:Caching:InMemory:{name}` via parameterless `UseInMemory()`). Ships a generated `ConfigurationSchema.json` for IDE completion.
+
 | Option | Default | Description |
 | --- | --- | --- |
 | `KeyPrefix` | `""` | Prefix for all cache keys. |
 | `DefaultEntryOptions` | `null` | Default `CacheEntryOptions` for the option-less `GetOrAddAsync` overloads; `null` makes them throw. |
-| `MaxItems` | 10000 | Most items before LRU eviction. |
+| `MaxItems` | 10000 | Most items before `CapacityPolicy` applies. `null` removes the cap. |
+| `CapacityPolicy` | `EvictLru` | What a write does at `MaxItems` or `MaxMemorySize`. `EvictLru` evicts live entries. `RejectNewEntries` refuses the write; see [Refuse writes at capacity](#refuse-writes-at-capacity). |
 | `CloneValues` | `false` | Clone values on read and write, so callers cannot mutate a cached instance. Without it the cache stores and returns object references. |
 | `MaxMemorySize` | `null` | Most total bytes. Requires `SizeCalculator`. |
 | `SizeCalculator` | `null` | Computes an entry's size in bytes. Required for `MaxMemorySize` and `MaxEntrySize`. |
@@ -87,11 +90,37 @@ public sealed class OrderService(ICacheProvider cacheProvider)
 - **Memory.** Long `FailSafeMaxDuration` values and long sliding caps keep more entries in process memory, and so do background refreshes while they run. Bound memory with `MaxItems`, `MaxMemorySize`, and LRU compaction. Each sweep reaps every expired entry it finds, and a compaction reaps expired entries before it evicts live ones.
 - **Lazy eviction.** An entry past its physical expiry stays in memory until a value read or the next sweep reaps it. Every mutation that inspects the current value (`IncrementAsync`, `SetIfHigherAsync`, `SetIfLowerAsync`, `TryReplaceAsync`, `TryReplaceIfEqualAsync`, `RemoveIfEqualAsync`, `SetAddAsync`, `SetRemoveAsync`) treats such an entry as absent and starts over, as Redis does.
 - **Null expiration on counters.** A `null` expiration keeps a live counter's expiration on `IncrementAsync`, as Redis `INCRBY` does. On `SetIfHigherAsync` and `SetIfLowerAsync` it stores the new value with no expiration, as Redis `SET` does.
-- **What counts and lists see.** `GetCountAsync` and key listing follow physical expiration, so they include entries inside their fail-safe reserve and entries a tag or clear invalidated. `GetAsync`, `GetAllAsync`, `GetByPrefixAsync`, `GetSetAsync`, `ExistsAsync`, and `GetExpirationAsync` follow logical expiration.
+- **What counts and lists see.** `GetCountAsync` and key listing follow physical expiration, so they include entries inside their fail-safe reserve and entries a tag or clear invalidated. `GetAsync`, `GetAllAsync`, `GetByPrefixAsync`, `GetSetAsync`, `GetAllSetMembersAsync`, `ExistsAsync`, and `GetExpirationAsync` follow logical expiration.
 - **Markers.** Tag and clear markers are pruned once no entry they could invalidate can still exist. A tagged entry written with no physical expiry turns that pruning off. `FlushAsync` resets the markers with the keyspace; `ClearAsync` keeps them.
 - **Events.** `Hit`, `Miss`, `Set`, and `Remove` (`Tier = l1`), `Eviction` with its reason (`expired`, `capacity`, `removed`, or `flushed`, lazy read-path reaps included), and the bulk `RemoveAll`, `RemoveByPrefix`, `RemoveByTag`, `Clear`, and `Flush`. See [Observability](observability.md#events).
 - Implements `IBufferCache`. See [Byte payloads](adapters.md#byte-payloads).
 - **Registrations.** `IInMemoryCache` as singleton (both `setup.UseInMemory(...)` and `setup.AddMemoryTier(...)`), and a keyed `ICache` under the role key `CacheConstants.MemoryCacheProvider` (`Headless.Caching:Memory`). As the default provider it also registers `ICache` and `ICache<T>`. `setup.AddNamed(name, i => i.UseInMemory(...))` registers a keyed `ICache` under `name`.
+
+### Refuse writes at capacity
+
+Use `InMemoryCacheCapacityPolicy.RejectNewEntries` for entries whose loss is a security failure, such as attempt counters. Under `EvictLru`, a caller who sprays new keys can push out a live lockout.
+
+```csharp
+builder.Services.AddHeadlessCaching(setup =>
+{
+    setup.UseInMemory();
+    setup.AddNamed("security-limits", instance => instance.UseInMemory(options =>
+    {
+        options.MaxItems = 100_000;
+        options.CapacityPolicy = InMemoryCacheCapacityPolicy.RejectNewEntries;
+    }));
+});
+```
+
+**Verify:** in a test, set `MaxItems` to 1 and write two keys. The second write throws `CacheCapacityExceededException`, and the first key still reads back.
+
+- A write that needs room first frees every entry no read would serve: expired entries, fail-safe reserves past their logical expiry, and entries a tag or clear invalidated. If live entries still leave no room, the write throws `CacheCapacityExceededException`. The message never carries the key.
+- At `MaxItems`, you can still update, increment, replace, and remove existing keys. At `MaxMemorySize`, an update that grows the entry is refused too, and the stored value stays.
+- `UpsertAllAsync` and `TryInsertAllAsync` throw at the first item that does not fit. The items before it stay stored.
+- `GetOrAddAsync` throws after the factory ran when its value does not fit. Keep recomputable data in an `EvictLru` cache.
+- Do not use this policy for the local tier of a hybrid cache. A full local tier would fail calls the remote tier can answer.
+- Writes and removals run one at a time under this policy. Reads of live entries stay lock-free.
+- Size the cap for the live entries you expect. A full cache refuses every new key until an entry expires or is removed. Without `MaxItems` or `MaxMemorySize`, the policy fails options validation.
 
 ---
 
@@ -116,7 +145,7 @@ builder.Services.AddSingleton<IConnectionMultiplexer>(redis);
 builder.Services.AddHeadlessCaching(setup => setup.UseRedis(options => options.KeyPrefix = "myapp:"));
 ```
 
-`UseRedis` has no parameterless shape. Every shape, the `IConfiguration` one included, uses the registered `IConnectionMultiplexer` when `ConnectionMultiplexer` is unset. Set it to give one cache its own connection. Options validation fails at startup when neither exists. The setup never creates a multiplexer.
+`UseRedis()` and `AddRedisTier()` bind `Headless:Caching:Redis` (`RedisCacheOptions.SectionPath`); named `UseRedis()` binds `Headless:Caching:Redis:{name}` without inheriting defaults. Every shape, the parameterless and `IConfiguration` ones included, uses the registered `IConnectionMultiplexer` when `ConnectionMultiplexer` is unset. Set it in code to give one cache its own connection. Options validation fails at startup when neither exists. The setup never creates a multiplexer.
 
 **Verify:** the readiness health check `cache-redis` (tags `ready`, `headless`, `redis`) reports Redis reachable; a named instance adds `cache-redis-{name}`. See [Health checks](../utilities.md#health-checks).
 
@@ -162,18 +191,20 @@ builder.Services.AddHeadlessCaching(setup =>
 
 ### Configuration
 
+Canonical section `Headless:Caching:Redis` (`RedisCacheOptions.SectionPath`; named instances bind `Headless:Caching:Redis:{name}` via parameterless `UseRedis()`). Ships a generated `ConfigurationSchema.json` for IDE completion.
+
 | Option | Default | Description |
 | --- | --- | --- |
 | `ConnectionMultiplexer` | The registered `IConnectionMultiplexer` | The StackExchange.Redis multiplexer the cache uses. |
 | `KeyPrefix` | `""` | Prefix for all cache keys and for the tag and clear marker keys. |
 | `DefaultEntryOptions` | `null` | Default `CacheEntryOptions` for the option-less `GetOrAddAsync` overloads; `null` makes them throw. |
 | `ReadMode` | `CommandFlags.None` | StackExchange.Redis flags for read operations, such as `PreferReplica`. |
-| `TagMarkerRefreshWindow` | 2 seconds | How long a tag or clear marker read from Redis is reused before the next read fetches it again. A longer window saves round trips but delays when this instance sees another instance's invalidation; see [How fast other instances see it](invalidation.md#how-fast-other-instances-see-it). Must be greater than zero. |
+| `TagMarkerRefreshWindow` | 2 seconds | How long a tag or clear marker read from Redis is reused before the next read fetches it again, measured on the registered `TimeProvider`. A test with a `FakeTimeProvider` advances it past the window to make one instance see another's invalidation. A longer window saves round trips but delays when this instance sees another instance's invalidation; see [How fast other instances see it](invalidation.md#how-fast-other-instances-see-it). Must be greater than zero. |
 
 ### Runtime behavior
 
 - **Timeouts.** StackExchange.Redis takes no `CancellationToken`. Bound Redis calls with `ConfigurationOptions.SyncTimeout` and `AsyncTimeout`. `FactorySoftTimeout` and `FactoryHardTimeout` bound the factory, not Redis.
-- **Stored format.** Scalar writes (`UpsertAsync`, `TryInsertAsync`, `TryReplaceAsync`, `TryReplaceIfEqualAsync`, `UpsertAllAsync`, `UpsertEntryAsync`) store a versioned binary envelope around the serialized value. Do not read a Redis string written by the cache as your payload; only atomic counters (`IncrementAsync`, `SetIfHigherAsync`, `SetIfLowerAsync`) are plain Redis numeric strings. `byte[]` and `string` values skip the serializer.
+- **Stored format.** Scalar writes (`UpsertAsync`, `TryInsertAsync`, `TryInsertAllAsync`, `TryReplaceAsync`, `TryReplaceIfEqualAsync`, `UpsertAllAsync`, `UpsertEntryAsync`) store a versioned binary envelope around the serialized value. Do not read a Redis string written by the cache as your payload; only atomic counters (`IncrementAsync`, `SetIfHigherAsync`, `SetIfLowerAsync`) are plain Redis numeric strings. `byte[]` and `string` values skip the serializer.
 - **Native values and flush.** Counters remain numeric strings and sets remain sorted sets at their original keys. A primary read samples the flush generation before a native mutation. A same-slot script compares the generation, applies the operation and records the new entry's generation with its TTL. Reads miss entries from an older generation. Cache instances sharing native keys should all run the updated provider before relying on native flush behavior.
 - **Redis ACLs.** Prefix-limited Redis users need access to the data prefix, its generation keys, and the shared count indicator. For `app-a:`, also allow `\0__native:{*}:app-a:*` and `\0__native:{*}:\0__remove:count-mode`, where `\0` denotes a literal NUL. Framed writes and deletes use Lua to remove obsolete generation keys together with the data change. Cache key prefixes may not contain NUL.
 - **Physical counts.** `GetCountAsync` includes physically present entries after logical invalidation and excludes internal keys. A prefix count scans matching keys. An unprefixed count scans when database metadata is unknown or variable. After a scan finds only fixed metadata, unprefixed counts use `DBSIZE` and subtract the fixed keys for up to one minute. Expiring that result bounds count drift if Redis evicts the indicator while a writer creates metadata. Upgrade all cache writers that share the database before relying on the fast path.
@@ -182,8 +213,8 @@ builder.Services.AddHeadlessCaching(setup =>
 - **TTL.** The key TTL follows physical expiration, so with fail-safe on Redis keeps the key after logical expiry. With sliding expiration the TTL follows the idle deadline. A positive expiration under 1 ms rounds up to 1 ms. An expiration past `DateTime.MaxValue` (`TimeSpan.MaxValue`) stores no expiry.
 - **`SetIfHigherAsync` and `SetIfLowerAsync`** on `long` compare and subtract as Lua doubles, exact only up to 2^53.
 - **Prefixes are literal.** `RemoveByPrefixAsync`, `GetCountAsync`, `GetAllKeysByPrefixAsync`, and `GetByPrefixAsync` escape `* ? [ ] \` in the `KeyPrefix`, the caller's prefix, and a tenant id, so a prefix such as `a*` never matches `abc:1`.
-- **Conditional writes** agree with reads: when `SET NX` is refused because the key holds a logically dead entry, `TryInsertAsync` overwrites it only while the key still holds those bytes, so a live entry another writer stored in between wins. `TryReplaceAsync`, `TryReplaceIfEqualAsync`, and `RemoveIfEqualAsync` check that the entry is logically present first. Each check costs one extra read.
-- **Redis Cluster.** Every operation works on a cluster, tags and `ClearAsync` included. The cache detects a cluster from the first connected server and keeps that answer; while no endpoint is connected it decides again on each call. A bulk call splits into one command per hash slot and keeps at most 16 in flight, so a very large call goes in waves instead of hitting command timeouts. A failing slot does not stop the others: `UpsertAllAsync`, the bulk reads, and `RemoveByPrefixAsync` finish every other slot (and, for `RemoveByPrefixAsync`, every other primary) before the first failure surfaces. `RemoveAllAsync` logs the failed slot and returns the count of keys it did remove.
+- **Conditional writes** agree with reads: when `SET NX` is refused because a key holds a logically dead entry, `TryInsertAsync` and `TryInsertAllAsync` overwrite it only while the key still holds those bytes, so a live entry another writer stored in between wins. `TryReplaceAsync`, `TryReplaceIfEqualAsync`, and `RemoveIfEqualAsync` check that the entry is logically present first. Each check costs one extra read.
+- **Redis Cluster.** Every operation works on a cluster, tags and `ClearAsync` included. The cache detects a cluster from the first connected server and keeps that answer; while no endpoint is connected it decides again on each call. A bulk call splits into one command per hash slot and keeps at most 16 in flight, so a very large call goes in waves instead of hitting command timeouts. A failing slot does not stop the others: `UpsertAllAsync`, `TryInsertAllAsync`, the bulk reads, and `RemoveByPrefixAsync` finish every other slot (and, for `RemoveByPrefixAsync`, every other primary) before the first failure surfaces. `RemoveAllAsync` logs the failed slot and returns the count of keys it did remove.
 - **Scripts.** Lua scripts load in the background after the host starts, onto every writable node of each Redis cache. The warm-up does not hold readiness: a script not yet loaded loads on its first use, which costs that call one extra round trip. A Redis outage at start does not stop the host; the `cache-redis` check reports it.
 - **`IRemoteCache` extras.** `GetWithExpirationAsync<T>` and `GetAllWithExpirationAsync<T>` return values with their remaining TTL in one round trip.
 - **Events.** `Hit`, `Miss`, `Set`, and `Remove` (`Tier = l2`), and the bulk `RemoveAll`, `RemoveByPrefix`, `RemoveByTag`, `Clear`, and `Flush`. Redis evictions happen on the server, so there is no `Eviction` event. See [Observability](observability.md#events).

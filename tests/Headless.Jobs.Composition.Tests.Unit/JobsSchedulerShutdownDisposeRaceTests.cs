@@ -22,6 +22,7 @@ namespace Tests;
 /// </summary>
 public sealed class JobsSchedulerShutdownDisposeRaceTests : TestBase
 {
+    private static readonly DateTime _ScheduledAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
     private static readonly TimeSpan _waitBudget = TimeSpan.FromSeconds(10);
 
     [Fact]
@@ -83,6 +84,7 @@ public sealed class JobsSchedulerShutdownDisposeRaceTests : TestBase
         var manager = _IdleManager();
 
         using var host = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(5));
@@ -100,7 +102,7 @@ public sealed class JobsSchedulerShutdownDisposeRaceTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = "dispose-race-drain",
             Type = JobType.TimeJob,
-            ExecutionTime = DateTime.UtcNow,
+            ExecutionTime = _ScheduledAt,
             RetryIntervals = [0],
             Status = JobStatus.Queued,
             RunCondition = RunCondition.OnSuccess,
@@ -115,6 +117,7 @@ public sealed class JobsSchedulerShutdownDisposeRaceTests : TestBase
         await started.Task.WaitAsync(_waitBudget, AbortToken);
 
         var stop = host.StopAsync(CancellationToken.None);
+        // real-wait: a negative check; nothing signals that the drain reached its wait
         await Task.Delay(200, AbortToken);
         stop.IsCompleted.Should().BeFalse("the drain must still be waiting on the in-flight job");
 
@@ -147,7 +150,9 @@ public sealed class JobsSchedulerShutdownDisposeRaceTests : TestBase
         manager
             .SetTickersInProgress(Arg.Any<JobExecutionState[]>(), Arg.Any<CancellationToken>())
             .Returns(call => Task.FromResult(call.Arg<JobExecutionState[]>()));
-        manager.RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(1));
+        manager
+            .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(JobLeaseRenewalResult.Active));
         manager
             .IsTimeJobCancellationRequestedAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<bool?>(false));

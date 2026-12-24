@@ -75,12 +75,15 @@ internal static class JobParser
                     values.Identity!,
                     values.CronExpression,
                     values.TimeZone,
+                    values.Culture,
+                    values.UICulture,
                     values.Priority,
                     values.MaxConcurrency,
                     values.ClusterMaxConcurrency,
                     values.OnMissedRun,
                     values.MissedRunGraceSeconds,
                     values.OnOverlap,
+                    values.TimeoutSeconds,
                     values.ContractVersion,
                     values.FailurePolicy?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
                 );
@@ -128,12 +131,15 @@ internal sealed record JobAttributeValues(
     string? Identity,
     string? CronExpression,
     string? TimeZone,
+    string? Culture,
+    string? UICulture,
     int Priority,
     int MaxConcurrency,
     int ClusterMaxConcurrency,
     int? OnMissedRun,
     int? MissedRunGraceSeconds,
     int? OnOverlap,
+    int? TimeoutSeconds,
     string ContractVersion,
     ITypeSymbol? FailurePolicy
 )
@@ -144,6 +150,8 @@ internal sealed record JobAttributeValues(
             attribute.ConstructorArguments.Length > 0 ? attribute.ConstructorArguments[0].Value as string : null;
         string? cronExpression = null;
         string? timeZone = null;
+        string? culture = null;
+        string? uiCulture = null;
         var priority = SourceGeneratorConstants.NormalJobPriority;
         var maxConcurrency = 0;
         var clusterMaxConcurrency = 0;
@@ -155,6 +163,7 @@ internal sealed record JobAttributeValues(
         int? onMissedRun = null;
         int? missedRunGraceSeconds = null;
         int? onOverlap = null;
+        int? timeoutSeconds = null;
         ITypeSymbol? failurePolicy = null;
 
         foreach (var named in attribute.NamedArguments)
@@ -167,6 +176,12 @@ internal sealed record JobAttributeValues(
                     break;
                 case "TimeZone":
                     timeZone = value as string;
+                    break;
+                case "Culture":
+                    culture = value as string;
+                    break;
+                case "UICulture":
+                    uiCulture = value as string;
                     break;
                 case "Priority" when value is int priorityValue:
                     priority = priorityValue;
@@ -189,6 +204,9 @@ internal sealed record JobAttributeValues(
                 case "OnOverlap" when value is int overlapValue:
                     onOverlap = overlapValue;
                     break;
+                case "TimeoutSeconds" when value is int timeoutValue:
+                    timeoutSeconds = timeoutValue;
+                    break;
                 // An unresolved type is already a compiler error at the attribute, so it is not reported again.
                 case "FailurePolicy" when value is ITypeSymbol { TypeKind: not TypeKind.Error } policyValue:
                     failurePolicy = policyValue;
@@ -200,12 +218,15 @@ internal sealed record JobAttributeValues(
             identity,
             cronExpression,
             timeZone,
+            culture,
+            uiCulture,
             priority,
             maxConcurrency,
             clusterMaxConcurrency,
             onMissedRun,
             missedRunGraceSeconds,
             onOverlap,
+            timeoutSeconds,
             contractVersion,
             failurePolicy
         );

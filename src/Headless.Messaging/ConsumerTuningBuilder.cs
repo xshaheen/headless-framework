@@ -21,7 +21,18 @@ namespace Headless.Messaging;
 [PublicAPI]
 public sealed class ConsumerTuningBuilder : IConsumerProviderConfigBuilder
 {
+    /// <summary>The most messages a batch consumer receives in one batch when it is not tuned.</summary>
+    public const int DefaultBatchMaxSize = 100;
+
+    /// <summary>The largest batch a consumer can be tuned to receive.</summary>
+    /// <remarks>It keeps the bulk statement that settles one batch within the limits of every supported database.</remarks>
+    public const int MaxBatchSize = 1000;
+
+    /// <summary>How long the first message of a batch waits for more when the consumer is not tuned.</summary>
+    internal static readonly TimeSpan DefaultBatchMaxWait = TimeSpan.FromSeconds(1);
+
     private readonly List<Type> _middleware = [];
+    private readonly List<Type> _batchMiddleware = [];
     private readonly ProviderConfigBag _providerConfigs = new();
     private byte? _concurrency;
     private TimeSpan? _inboxRetention;
@@ -30,6 +41,8 @@ public sealed class ConsumerTuningBuilder : IConsumerProviderConfigBuilder
     private ConsumerRateLimit? _rateLimit;
     private bool? _sequential;
     private string? _transport;
+    private int? _batchMaxSize;
+    private TimeSpan? _batchMaxWait;
 
     internal ConsumerTuningBuilder(string identity)
     {
@@ -37,6 +50,31 @@ public sealed class ConsumerTuningBuilder : IConsumerProviderConfigBuilder
     }
 
     internal string Identity { get; }
+
+    /// <summary>
+    /// Sets how a batch consumer, one that implements <see cref="IConsumeBatch{TMessage}"/>, groups its messages: a
+    /// batch is handed to the consumer once it holds <paramref name="maxSize"/> messages, or once its oldest message has
+    /// waited <paramref name="maxWait"/>, whichever comes first. A batch consumer that is not tuned uses
+    /// <see cref="DefaultBatchMaxSize"/> messages and a one-second wait.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="Concurrency"/> on a batch consumer counts batches in flight, not messages. Startup fails when
+    /// <paramref name="maxWait"/> is not shorter than <see cref="RetryPolicyOptions.InitialDispatchGrace"/>, because a
+    /// message still waiting in a batch past that grace would be picked up again as crash-recovery work. Tuning a consumer
+    /// that does not implement <see cref="IConsumeBatch{TMessage}"/> fails startup.
+    /// </remarks>
+    /// <param name="maxSize">The most messages in one batch, from 1 to <see cref="MaxBatchSize"/>.</param>
+    /// <param name="maxWait">How long the first message of a batch waits for more; must be positive.</param>
+    /// <returns>This builder, for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="maxSize"/> is outside 1 to <see cref="MaxBatchSize"/>, or <paramref name="maxWait"/> is not positive.
+    /// </exception>
+    public ConsumerTuningBuilder Batch(int maxSize, TimeSpan maxWait)
+    {
+        _batchMaxSize = Argument.IsInclusiveBetween(maxSize, 1, MaxBatchSize);
+        _batchMaxWait = Argument.IsPositive(maxWait);
+        return this;
+    }
 
     /// <summary>Limits the number of messages this consumer handles concurrently on this host.</summary>
     /// <param name="maxConcurrent">Maximum concurrent deliveries; must be greater than zero.</param>
@@ -199,6 +237,30 @@ public sealed class ConsumerTuningBuilder : IConsumerProviderConfigBuilder
         return this;
     }
 
+    /// <summary>
+    /// Runs <typeparamref name="TMiddleware"/> once around every batch this consumer handles on this host, inside the
+    /// lane-wide and per-message batch middleware. The middleware is resolved from each batch's own service scope; when
+    /// it is not registered yet, it is registered as scoped. Per-message consume middleware never runs around a batch,
+    /// so this is the way to wrap one consumer's batches. Tuning a consumer that does not implement
+    /// <see cref="IConsumeBatch{TMessage}"/> with it fails startup.
+    /// </summary>
+    /// <typeparam name="TMiddleware">
+    /// The batch middleware type. It sees the untyped <see cref="ConsumeBatchContext"/> because one consumer may handle
+    /// several messages.
+    /// </typeparam>
+    /// <returns>This builder, for chaining.</returns>
+    public ConsumerTuningBuilder UseBatchMiddleware<TMiddleware>()
+        where TMiddleware : class, IConsumeBatchMiddleware<ConsumeBatchContext>
+    {
+        // The same middleware tuned twice onto one consumer still runs once.
+        if (!_batchMiddleware.Contains(typeof(TMiddleware)))
+        {
+            _batchMiddleware.Add(typeof(TMiddleware));
+        }
+
+        return this;
+    }
+
     void IConsumerProviderConfigBuilder.SetConsumerProviderConfig(object config)
     {
         _providerConfigs.Set(config);
@@ -216,7 +278,12 @@ public sealed class ConsumerTuningBuilder : IConsumerProviderConfigBuilder
             _rateLimit,
             _sequential,
             _transport
-        );
+        )
+        {
+            BatchMaxSize = _batchMaxSize,
+            BatchMaxWait = _batchMaxWait,
+            BatchMiddleware = [.. _batchMiddleware],
+        };
 
     internal static TimeSpan ValidateInboxRetention(TimeSpan retention)
     {
@@ -242,7 +309,20 @@ internal sealed record ConsumerTuning(
     ConsumerRateLimit? RateLimit = null,
     bool? Sequential = null,
     string? Transport = null
-);
+)
+{
+    /// <summary>The most messages in one batch, when this tuning sets it.</summary>
+    public int? BatchMaxSize { get; init; }
+
+    /// <summary>How long the first message of a batch waits for more, when this tuning sets it.</summary>
+    public TimeSpan? BatchMaxWait { get; init; }
+
+    /// <summary>Batch middleware this tuning attaches to the consumer, in the order it runs.</summary>
+    public Type[] BatchMiddleware { get; init; } = [];
+
+    /// <summary>Whether this tuning sets anything only a batch consumer can use.</summary>
+    public bool TunesBatch => BatchMaxSize is not null || BatchMaxWait is not null || BatchMiddleware.Length != 0;
+}
 
 /// <summary>One <c>Tune</c> call recorded in the service collection.</summary>
 internal sealed record MessagingTuningContribution(ConsumerTuning Tuning);
@@ -265,7 +345,7 @@ internal static class MessagingTuningRecording
         configure(builder);
         var tuning = builder.Build();
 
-        foreach (var middleware in tuning.Middleware)
+        foreach (var middleware in tuning.Middleware.Concat(tuning.BatchMiddleware))
         {
             services.TryAdd(ServiceDescriptor.Scoped(middleware, middleware));
         }

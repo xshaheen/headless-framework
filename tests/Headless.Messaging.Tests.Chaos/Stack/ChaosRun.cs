@@ -300,7 +300,9 @@ public sealed class ChaosRun : IAsyncDisposable
             ? (_stack.BrokerProxy.Host, _stack.BrokerProxy.Port)
             : (_stack.BrokerHost, _stack.BrokerPort);
 
-        var builder = Host.CreateEmptyApplicationBuilder(settings: null);
+        var builder = Host.CreateEmptyApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         var services = builder.Services;
 
         // A host start only verifies the broker topology, so each chaos host provisions it first, as a deploy would.
@@ -374,25 +376,22 @@ public sealed class ChaosRun : IAsyncDisposable
                 return Task.CompletedTask;
             };
 
-            setup.Tune(
-                ChaosModule.WorkConsumer,
-                consumer =>
-                {
-                    consumer.Concurrency(Settings.WorkConcurrency).FailurePolicy(Settings.WorkFailurePolicy);
+            setup.Tune(ChaosModule.WorkConsumer, consumer =>
+            {
+                consumer.Concurrency(Settings.WorkConcurrency).FailurePolicy(Settings.WorkFailurePolicy);
 
-                    if (Settings.WorkCircuitBreaker is { } circuitBreaker)
-                    {
-                        consumer.CircuitBreaker(circuitBreaker);
-                    }
+                if (Settings.WorkCircuitBreaker is { } circuitBreaker)
+                {
+                    consumer.CircuitBreaker(circuitBreaker);
                 }
-            );
+            });
             Settings.ConfigureMessaging?.Invoke(setup);
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<ChaosWork>(ChaosModule.WorkName);
-            messaging.Message<ChaosRequest>(ChaosModule.RequestName);
-            messaging.Message<ChaosReply>(ChaosModule.ReplyName);
+            messaging.Message<ChaosWork>(ChaosModule.WorkName, MessageLanes.Queue);
+            messaging.Message<ChaosRequest>(ChaosModule.RequestName, MessageLanes.Queue);
+            messaging.Message<ChaosReply>(ChaosModule.ReplyName, MessageLanes.Queue);
             messaging.AddModule<ChaosModule>();
         });
 

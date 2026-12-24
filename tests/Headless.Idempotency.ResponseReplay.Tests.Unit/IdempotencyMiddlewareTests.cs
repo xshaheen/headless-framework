@@ -6,6 +6,7 @@ using Headless.Context;
 using Headless.Http;
 using Headless.Idempotency;
 using Headless.Primitives;
+using Headless.Testing;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Logging;
@@ -113,9 +114,8 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         );
         IHttpIdempotencyContext? seen = null;
 
-        await middleware.InvokeAsync(
-            CreateContext(idempotencyKey: "k1"),
-            ctx => _Run(() => seen = ctx.GetHttpIdempotencyContext())
+        await middleware.InvokeAsync(CreateContext(idempotencyKey: "k1"), ctx =>
+            _Run(() => seen = ctx.GetHttpIdempotencyContext())
         );
 
         seen!.Scope.Should().Be("idem::POST:/v1/test:k1");
@@ -171,17 +171,13 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         var context = CreateContext(idempotencyKey: "k1", body: [1, 2, 3]);
         IHttpIdempotencyContext? seen = null;
 
-        await middleware.InvokeAsync(
-            context,
-            async ctx =>
-            {
-                seen = ctx.GetHttpIdempotencyContext();
-                ctx.Response.StatusCode = StatusCodes.Status201Created;
-                ctx.Response.Headers.ContentType = "application/json";
-                ctx.Response.Headers.Append("Set-Cookie", "session=abc");
-                await ctx.Response.WriteAsync("{\"id\":1}", AbortToken);
-            }
-        );
+        await middleware.InvokeAsync(context, async ctx =>
+        {
+            seen = ctx.GetHttpIdempotencyContext();
+            ctx.Response.StatusCode = StatusCodes.Status201Created;
+            ctx.Response.Headers.ContentType = "application/json";
+            await ctx.Response.WriteAsync("{\"id\":1}", AbortToken);
+        });
 
         seen.Should().NotBeNull();
         seen!.IsTakeover.Should().BeFalse();
@@ -205,7 +201,7 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         var stored = (ReadOnlyMemory<byte>)complete[1]!;
         var snapshot = IdempotencyResponseSnapshot.Decode(stored);
         snapshot.StatusCode.Should().Be(201);
-        snapshot.Headers.Should().ContainKey("Content-Type").And.NotContainKey("Set-Cookie");
+        snapshot.Headers.Should().ContainKey("Content-Type");
         Encoding.UTF8.GetString(snapshot.Body.Span).Should().Be("{\"id\":1}");
     }
 
@@ -219,15 +215,12 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         var context = CreateContext(idempotencyKey: "k1", body: [1, 2, 3]);
         var originalBody = (MemoryStream)context.Response.Body;
 
-        await middleware.InvokeAsync(
-            context,
-            async ctx =>
-            {
-                ctx.Response.StatusCode = StatusCodes.Status201Created;
-                await using var writer = new StreamWriter(ctx.Response.Body);
-                await writer.WriteAsync("{\"id\":1}");
-            }
-        );
+        await middleware.InvokeAsync(context, async ctx =>
+        {
+            ctx.Response.StatusCode = StatusCodes.Status201Created;
+            await using var writer = new StreamWriter(ctx.Response.Body);
+            await writer.WriteAsync("{\"id\":1}");
+        });
 
         CallCount(operations, nameof(IIdempotentOperations.ReleaseAsync)).Should().Be(0);
         var complete = operations
@@ -248,9 +241,8 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         var middleware = CreateMiddleware(operations: operations);
         bool? takeover = null;
 
-        await middleware.InvokeAsync(
-            CreateContext(idempotencyKey: "k1"),
-            ctx => _Run(() => takeover = ctx.GetHttpIdempotencyContext()!.IsTakeover)
+        await middleware.InvokeAsync(CreateContext(idempotencyKey: "k1"), ctx =>
+            _Run(() => takeover = ctx.GetHttpIdempotencyContext()!.IsTakeover)
         );
 
         takeover.Should().BeTrue();
@@ -265,9 +257,8 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         var operations = CreateAdmittingOperations();
         var middleware = CreateMiddleware(operations: operations);
 
-        await middleware.InvokeAsync(
-            CreateContext(idempotencyKey: "k1"),
-            ctx => _Run(() => ctx.Response.StatusCode = status)
+        await middleware.InvokeAsync(CreateContext(idempotencyKey: "k1"), ctx =>
+            _Run(() => ctx.Response.StatusCode = status)
         );
 
         await operations.Received(1).ReleaseAsync(Arg.Any<IdempotentAdmission>(), Arg.Is(CancellationToken.None));
@@ -288,9 +279,8 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         var operations = CreateAdmittingOperations();
         var middleware = CreateMiddleware(operations: operations);
 
-        await middleware.InvokeAsync(
-            CreateContext(idempotencyKey: "k1"),
-            ctx => _Run(() => ctx.Response.StatusCode = 422)
+        await middleware.InvokeAsync(CreateContext(idempotencyKey: "k1"), ctx =>
+            _Run(() => ctx.Response.StatusCode = 422)
         );
 
         CallCount(operations, nameof(IIdempotentOperations.CompleteAsync)).Should().Be(1);
@@ -305,13 +295,133 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
             operations: operations
         );
 
-        await middleware.InvokeAsync(
-            CreateContext(idempotencyKey: "k1"),
-            ctx => _Run(() => ctx.Response.StatusCode = 200)
+        await middleware.InvokeAsync(CreateContext(idempotencyKey: "k1"), ctx =>
+            _Run(() => ctx.Response.StatusCode = 200)
         );
 
         CallCount(operations, nameof(IIdempotentOperations.ReleaseAsync)).Should().Be(1);
         CallCount(operations, nameof(IIdempotentOperations.CompleteAsync)).Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData("no-store")]
+    [InlineData("private")]
+    [InlineData("No-Store")]
+    [InlineData("max-age=0, no-store")]
+    [InlineData("private, max-age=60")]
+    public async Task should_release_instead_of_complete_when_a_2xx_response_forbids_storing_it(string cacheControl)
+    {
+        var operations = CreateAdmittingOperations();
+        var middleware = CreateMiddleware(operations: operations);
+
+        await middleware.InvokeAsync(CreateContext(idempotencyKey: "k1"), async ctx =>
+        {
+            ctx.Response.StatusCode = StatusCodes.Status200OK;
+            ctx.Response.Headers.CacheControl = cacheControl;
+            await ctx.Response.WriteAsync("{\"secret\":\"s1\"}", AbortToken);
+        });
+
+        CallCount(operations, nameof(IIdempotentOperations.ReleaseAsync)).Should().Be(1);
+        CallCount(operations, nameof(IIdempotentOperations.CompleteAsync))
+            .Should()
+            .Be(0, "the body must not be stored");
+    }
+
+    [Fact]
+    public async Task should_release_instead_of_complete_when_a_2xx_response_sets_a_cookie()
+    {
+        var operations = CreateAdmittingOperations();
+        var middleware = CreateMiddleware(operations: operations);
+
+        await middleware.InvokeAsync(CreateContext(idempotencyKey: "k1"), async ctx =>
+        {
+            ctx.Response.StatusCode = StatusCodes.Status200OK;
+            ctx.Response.Cookies.Append("refresh", "r1");
+            await ctx.Response.WriteAsync("{\"id\":1}", AbortToken);
+        });
+
+        CallCount(operations, nameof(IIdempotentOperations.ReleaseAsync)).Should().Be(1);
+        CallCount(operations, nameof(IIdempotentOperations.CompleteAsync))
+            .Should()
+            .Be(0, "a replay would drop the cookie");
+    }
+
+    [Fact]
+    public async Task should_complete_a_2xx_response_with_a_cacheable_cache_control_using_default_predicate()
+    {
+        var operations = CreateAdmittingOperations();
+        var middleware = CreateMiddleware(operations: operations);
+
+        await middleware.InvokeAsync(CreateContext(idempotencyKey: "k1"), async ctx =>
+        {
+            ctx.Response.StatusCode = StatusCodes.Status200OK;
+            ctx.Response.Headers.CacheControl = "no-cache, max-age=0";
+            await ctx.Response.WriteAsync("{\"id\":1}", AbortToken);
+        });
+
+        CallCount(operations, nameof(IIdempotentOperations.CompleteAsync)).Should().Be(1);
+        CallCount(operations, nameof(IIdempotentOperations.ReleaseAsync)).Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("no-store", false)]
+    public async Task should_judge_the_endpoint_cache_control_not_a_default_added_when_the_response_started(
+        string? endpointCacheControl,
+        bool stored
+    )
+    {
+        var operations = CreateAdmittingOperations();
+        var middleware = CreateMiddleware(operations: operations);
+
+        await middleware.InvokeAsync(CreateContext(idempotencyKey: "k1"), async ctx =>
+        {
+            ctx.Response.StatusCode = StatusCodes.Status200OK;
+
+            if (endpointCacheControl is not null)
+            {
+                ctx.Response.Headers.CacheControl = endpointCacheControl;
+            }
+
+            await ctx.Response.WriteAsync("{\"id\":1}", AbortToken);
+
+            // The first write starts the response, and UseHeadless()'s no-cache middleware, which wraps this one, fills
+            // a missing Cache-Control from Response.OnStarting.
+            var started = new StartedResponseFeature { StatusCode = StatusCodes.Status200OK };
+            started.Headers.CacheControl = endpointCacheControl ?? "no-cache,no-store,must-revalidate";
+            ctx.Features.Set<IHttpResponseFeature>(started);
+        });
+
+        CallCount(operations, nameof(IIdempotentOperations.CompleteAsync)).Should().Be(stored ? 1 : 0);
+        CallCount(operations, nameof(IIdempotentOperations.ReleaseAsync)).Should().Be(stored ? 0 : 1);
+    }
+
+    [Fact]
+    public async Task should_store_a_no_store_cookie_setting_response_without_its_cookie_when_consumer_predicate_accepts_it()
+    {
+        var operations = CreateAdmittingOperations();
+        var middleware = CreateMiddleware(
+            options: Monitor(new HttpIdempotencyOptions { ShouldCacheResponse = _ => true }),
+            operations: operations
+        );
+
+        await middleware.InvokeAsync(CreateContext(idempotencyKey: "k1"), async ctx =>
+        {
+            ctx.Response.StatusCode = StatusCodes.Status201Created;
+            ctx.Response.Headers.CacheControl = "no-store";
+            ctx.Response.Headers.Append("Set-Cookie", "session=abc");
+            await ctx.Response.WriteAsync("{\"id\":1}", AbortToken);
+        });
+
+        CallCount(operations, nameof(IIdempotentOperations.ReleaseAsync)).Should().Be(0);
+        var complete = operations
+            .ReceivedCalls()
+            .Should()
+            .ContainSingle(c => c.GetMethodInfo().Name == nameof(IIdempotentOperations.CompleteAsync))
+            .Which.GetArguments();
+        var snapshot = IdempotencyResponseSnapshot.Decode((ReadOnlyMemory<byte>)complete[1]!);
+        snapshot.StatusCode.Should().Be(201);
+        snapshot.Headers.Should().ContainKey("Cache-Control").And.NotContainKey("Set-Cookie");
     }
 
     [Fact]
@@ -336,14 +446,11 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         var context = CreateContext(idempotencyKey: "k1");
 
         // when
-        await middleware.InvokeAsync(
-            context,
-            async ctx =>
-            {
-                ctx.Response.StatusCode = 200;
-                await ctx.Response.WriteAsync(new string('x', 64), AbortToken);
-            }
-        );
+        await middleware.InvokeAsync(context, async ctx =>
+        {
+            ctx.Response.StatusCode = 200;
+            await ctx.Response.WriteAsync(new string('x', 64), AbortToken);
+        });
 
         // then - the caller still gets its 200, and the key holds a 409 a retry will replay
         context.Response.StatusCode.Should().Be(200);
@@ -351,7 +458,10 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         CallCount(operations, nameof(IIdempotentOperations.CompleteAsync)).Should().Be(1);
         var snapshot = IdempotencyResponseSnapshot.Decode(stored);
         snapshot.StatusCode.Should().Be(409);
-        Encoding.UTF8.GetString(snapshot.Body.Span).Should().Contain(HttpIdempotencyErrorCodes.ResponseTooLarge);
+        Encoding
+            .UTF8.GetString(snapshot.Body.Span)
+            .Should()
+            .Contain(HttpIdempotencyErrors.Codes.IdempotencyResponseTooLarge);
     }
 
     [Fact]
@@ -365,14 +475,11 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         );
 
         // when
-        await middleware.InvokeAsync(
-            CreateContext(idempotencyKey: "k1"),
-            async ctx =>
-            {
-                ctx.Response.StatusCode = 503;
-                await ctx.Response.WriteAsync(new string('x', 64), AbortToken);
-            }
-        );
+        await middleware.InvokeAsync(CreateContext(idempotencyKey: "k1"), async ctx =>
+        {
+            ctx.Response.StatusCode = 503;
+            await ctx.Response.WriteAsync(new string('x', 64), AbortToken);
+        });
 
         // then
         CallCount(operations, nameof(IIdempotentOperations.ReleaseAsync)).Should().Be(1);
@@ -409,15 +516,14 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         var context = CreateContext(idempotencyKey: "k1");
         var originalBody = context.Response.Body;
 
-        await middleware.InvokeAsync(
-            context,
-            _ => throw new StaleAdmissionException(new IdempotencyKey(TestTenant, "k1"), 1, IdempotentLeaseStatus.Stale)
+        await middleware.InvokeAsync(context, _ =>
+            throw new StaleAdmissionException(new IdempotencyKey(TestTenant, "k1"), 1, IdempotentLeaseStatus.Stale)
         );
 
         context.Response.Body.Should().BeSameAs(originalBody);
         context.Response.StatusCode.Should().Be(StatusCodes.Status409Conflict);
         var body = await ReadResponseAsync(context);
-        body.Should().Contain(HttpIdempotencyErrorCodes.InFlight);
+        body.Should().Contain(HttpIdempotencyErrors.Codes.IdempotencyInFlight);
         CallCount(operations, nameof(IIdempotentOperations.ReleaseAsync)).Should().Be(1);
         CallCount(operations, nameof(IIdempotentOperations.CompleteAsync)).Should().Be(0);
     }
@@ -431,14 +537,8 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         context.Features.Set<IHttpResponseFeature>(new StartedResponseFeature());
 
         var act = () =>
-            middleware.InvokeAsync(
-                context,
-                _ =>
-                    throw new StaleAdmissionException(
-                        new IdempotencyKey(TestTenant, "k1"),
-                        1,
-                        IdempotentLeaseStatus.Stale
-                    )
+            middleware.InvokeAsync(context, _ =>
+                throw new StaleAdmissionException(new IdempotencyKey(TestTenant, "k1"), 1, IdempotentLeaseStatus.Stale)
             );
 
         await act.Should().ThrowAsync<StaleAdmissionException>();
@@ -463,9 +563,8 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         );
 
         var act = () =>
-            middleware.InvokeAsync(
-                CreateContext(idempotencyKey: "k1"),
-                ctx => _Run(() => ctx.Response.StatusCode = 201)
+            middleware.InvokeAsync(CreateContext(idempotencyKey: "k1"), ctx =>
+                _Run(() => ctx.Response.StatusCode = 201)
             );
 
         await act.Should().NotThrowAsync();
@@ -479,9 +578,8 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         var middleware = CreateMiddleware(operations: operations);
 
         var act = () =>
-            middleware.InvokeAsync(
-                CreateContext(idempotencyKey: "k1"),
-                ctx => _Run(() => ctx.Response.StatusCode = 201)
+            middleware.InvokeAsync(CreateContext(idempotencyKey: "k1"), ctx =>
+                _Run(() => ctx.Response.StatusCode = 201)
             );
 
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("store down");
@@ -498,9 +596,8 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         );
 
         var act = () =>
-            middleware.InvokeAsync(
-                CreateContext(idempotencyKey: "k1"),
-                ctx => _Run(() => ctx.Response.StatusCode = 201)
+            middleware.InvokeAsync(CreateContext(idempotencyKey: "k1"), ctx =>
+                _Run(() => ctx.Response.StatusCode = 201)
             );
 
         await act.Should().NotThrowAsync();
@@ -526,22 +623,20 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
     public async Task should_replay_stored_response_without_calling_next()
     {
         var operations = Substitute.For<IIdempotentOperations>();
-        AdmitReturns(
-            operations,
-            key =>
-                Replay(
-                    key,
-                    new IdempotencyResponseSnapshot
+        AdmitReturns(operations, key =>
+            Replay(
+                key,
+                new IdempotencyResponseSnapshot
+                {
+                    StatusCode = 201,
+                    Headers = new(StringComparer.OrdinalIgnoreCase)
                     {
-                        StatusCode = 201,
-                        Headers = new(StringComparer.OrdinalIgnoreCase)
-                        {
-                            ["Content-Type"] = ["application/json"],
-                            ["Set-Cookie"] = ["leaked=1"],
-                        },
-                        Body = new byte[] { 10, 20, 30 },
-                    }
-                )
+                        ["Content-Type"] = ["application/json"],
+                        ["Set-Cookie"] = ["leaked=1"],
+                    },
+                    Body = new byte[] { 10, 20, 30 },
+                }
+            )
         );
         var middleware = CreateMiddleware(operations: operations);
         var context = CreateContext(idempotencyKey: "k1", body: [1, 2, 3]);
@@ -576,7 +671,7 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
 
         nextCalled.Should().BeFalse();
         context.Response.StatusCode.Should().Be(422);
-        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrorCodes.KeyReused);
+        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrors.Codes.IdempotencyKeyReused);
     }
 
     [Fact]
@@ -593,21 +688,19 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         await middleware.InvokeAsync(context, _ => Task.CompletedTask);
 
         context.Response.StatusCode.Should().Be(409);
-        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrorCodes.KeyReused);
+        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrors.Codes.IdempotencyKeyReused);
     }
 
     [Fact]
     public async Task should_report_contract_conflict_as_key_reused_without_running_handler()
     {
         var operations = Substitute.For<IIdempotentOperations>();
-        AdmitReturns(
-            operations,
-            key =>
-                IdempotentAdmission.ContractConflict(
-                    new IdempotencyKey(TestTenant, key),
-                    IdempotencyFingerprint.Compute("x"),
-                    "headless.api.idempotency.response/v0"
-                )
+        AdmitReturns(operations, key =>
+            IdempotentAdmission.ContractConflict(
+                new IdempotencyKey(TestTenant, key),
+                IdempotencyFingerprint.Compute("x"),
+                "headless.api.idempotency.response/v0"
+            )
         );
         var middleware = CreateMiddleware(operations: operations);
         var context = CreateContext(idempotencyKey: "k1");
@@ -636,30 +729,30 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         context.Response.StatusCode.Should().Be(409);
         var body = await ReadResponseAsync(context);
         body.Should()
-            .Contain(HttpIdempotencyErrorCodes.InFlight)
-            .And.NotContain(HttpIdempotencyErrorCodes.InFlightTimeout);
+            .Contain(HttpIdempotencyErrors.Codes.IdempotencyInFlight)
+            .And.NotContain(HttpIdempotencyErrors.Codes.IdempotencyInFlightTimeout);
         AdmittedKeys(operations).Should().ContainSingle("Reject never polls");
     }
 
     [Fact]
     public async Task should_poll_and_replay_when_wait_and_replay_and_running_attempt_completes()
     {
+        var time = new TimerSignalingFakeTimeProvider(TestNow);
         var operations = Substitute.For<IIdempotentOperations>();
-        AdmitReturns(
-            operations,
-            InFlight,
-            InFlight,
-            key => Replay(key, new IdempotencyResponseSnapshot { StatusCode = 201, Body = new byte[] { 7 } })
+        AdmitReturns(operations, InFlight, InFlight, key =>
+            Replay(key, new IdempotencyResponseSnapshot { StatusCode = 201, Body = new byte[] { 7 } })
         );
         var middleware = CreateMiddleware(
             options: Monitor(_WaitAndReplay(TimeSpan.FromSeconds(10))),
             operations: operations,
-            timeProvider: TimeProvider.System
+            timeProvider: time
         );
         var context = CreateContext(idempotencyKey: "k1");
         var nextCalled = false;
 
-        await middleware.InvokeAsync(context, _ => _Run(() => nextCalled = true));
+        var invocation = middleware.InvokeAsync(context, _ => _Run(() => nextCalled = true));
+        await AdvancePollsAsync(time, 2);
+        await invocation.Bounded();
 
         nextCalled.Should().BeFalse();
         context.Response.StatusCode.Should().Be(201);
@@ -670,24 +763,24 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
     [Fact]
     public async Task should_run_handler_as_takeover_when_wait_and_replay_poll_is_admitted()
     {
+        var time = new TimerSignalingFakeTimeProvider(TestNow);
         var operations = CreateAdmittingOperations();
         AdmitReturns(operations, InFlight, key => Admitted(key, IdempotencyFingerprint.Compute("x"), isTakeover: true));
         var middleware = CreateMiddleware(
             options: Monitor(_WaitAndReplay(TimeSpan.FromSeconds(10))),
             operations: operations,
-            timeProvider: TimeProvider.System
+            timeProvider: time
         );
         bool? takeover = null;
 
-        await middleware.InvokeAsync(
-            CreateContext(idempotencyKey: "k1"),
-            ctx =>
-            {
-                takeover = ctx.GetHttpIdempotencyContext()!.IsTakeover;
-                ctx.Response.StatusCode = 201;
-                return Task.CompletedTask;
-            }
-        );
+        var invocation = middleware.InvokeAsync(CreateContext(idempotencyKey: "k1"), ctx =>
+        {
+            takeover = ctx.GetHttpIdempotencyContext()!.IsTakeover;
+            ctx.Response.StatusCode = 201;
+            return Task.CompletedTask;
+        });
+        await AdvancePollsAsync(time, 1);
+        await invocation.Bounded();
 
         takeover.Should().BeTrue();
         CallCount(operations, nameof(IIdempotentOperations.CompleteAsync)).Should().Be(1);
@@ -696,53 +789,59 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
     [Fact]
     public async Task should_return_409_in_flight_timeout_when_wait_and_replay_budget_ends()
     {
+        var time = new TimerSignalingFakeTimeProvider(TestNow);
         var operations = Substitute.For<IIdempotentOperations>();
         AdmitReturns(operations, InFlight);
         var middleware = CreateMiddleware(
             options: Monitor(_WaitAndReplay(TimeSpan.FromMilliseconds(300))),
             operations: operations,
-            timeProvider: TimeProvider.System
+            timeProvider: time
         );
         var context = CreateContext(idempotencyKey: "k1");
 
-        await middleware.InvokeAsync(context, _ => Task.CompletedTask);
+        var invocation = middleware.InvokeAsync(context, _ => Task.CompletedTask);
+        await AdvancePollsAsync(time, 3);
+        await invocation.Bounded();
 
         context.Response.StatusCode.Should().Be(409);
-        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrorCodes.InFlightTimeout);
-        AdmittedKeys(operations).Should().HaveCountGreaterThan(1, "the waiter polls before giving up");
+        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrors.Codes.IdempotencyInFlightTimeout);
+        AdmittedKeys(operations).Should().HaveCount(4, "the waiter admits once, then on each of its three polls");
+        (time.GetUtcNow() - TestNow).Should().Be(TimeSpan.FromMilliseconds(300), "the polls spend exactly the budget");
     }
 
     [Fact]
     public async Task should_peek_each_tick_and_skip_the_admission_while_still_pending()
     {
+        var time = new TimerSignalingFakeTimeProvider(TestNow);
         var operations = Substitute.For<IIdempotentOperations>();
         AdmitReturns(operations, InFlight);
         PeekReturns(operations, IdempotencyPeekStatus.Pending);
         var middleware = CreateMiddleware(
             options: Monitor(_WaitAndReplay(TimeSpan.FromMilliseconds(300))),
             operations: operations,
-            timeProvider: TimeProvider.System
+            timeProvider: time
         );
         var context = CreateContext(idempotencyKey: "k1");
 
-        await middleware.InvokeAsync(context, _ => Task.CompletedTask);
+        var invocation = middleware.InvokeAsync(context, _ => Task.CompletedTask);
+        await AdvancePollsAsync(time, 3);
+        await invocation.Bounded();
 
         context.Response.StatusCode.Should().Be(409);
-        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrorCodes.InFlightTimeout);
+        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrors.Codes.IdempotencyInFlightTimeout);
         AdmittedKeys(operations).Should().ContainSingle("every poll tick found the peek still pending");
         CallCount(operations, nameof(IIdempotentOperations.PeekAsync))
             .Should()
-            .BeGreaterThan(1, "the waiter peeks before giving up");
+            .Be(3, "the waiter peeks on every poll before giving up");
     }
 
     [Fact]
     public async Task should_admit_again_only_once_the_peek_reports_the_key_settled()
     {
+        var time = new TimerSignalingFakeTimeProvider(TestNow);
         var operations = Substitute.For<IIdempotentOperations>();
-        AdmitReturns(
-            operations,
-            InFlight,
-            key => Replay(key, new IdempotencyResponseSnapshot { StatusCode = 201, Body = new byte[] { 7 } })
+        AdmitReturns(operations, InFlight, key =>
+            Replay(key, new IdempotencyResponseSnapshot { StatusCode = 201, Body = new byte[] { 7 } })
         );
         PeekReturns(
             operations,
@@ -753,11 +852,13 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         var middleware = CreateMiddleware(
             options: Monitor(_WaitAndReplay(TimeSpan.FromSeconds(10))),
             operations: operations,
-            timeProvider: TimeProvider.System
+            timeProvider: time
         );
         var context = CreateContext(idempotencyKey: "k1");
 
-        await middleware.InvokeAsync(context, _ => Task.CompletedTask);
+        var invocation = middleware.InvokeAsync(context, _ => Task.CompletedTask);
+        await AdvancePollsAsync(time, 3);
+        await invocation.Bounded();
 
         context.Response.StatusCode.Should().Be(201);
         AdmittedKeys(operations)
@@ -769,29 +870,27 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
     [Fact]
     public async Task should_take_the_key_once_the_peek_reports_it_released_before_the_holders_lease_ends()
     {
+        var time = new TimerSignalingFakeTimeProvider(TestNow);
         var operations = CreateAdmittingOperations();
-        AdmitReturns(
-            operations,
-            InFlight,
-            key => Admitted(key, IdempotencyFingerprint.Compute("x"), isTakeover: false)
+        AdmitReturns(operations, InFlight, key =>
+            Admitted(key, IdempotencyFingerprint.Compute("x"), isTakeover: false)
         );
         PeekReturns(operations, IdempotencyPeekStatus.Pending, IdempotencyPeekStatus.Released);
         var middleware = CreateMiddleware(
             options: Monitor(_WaitAndReplay(TimeSpan.FromSeconds(10))),
             operations: operations,
-            timeProvider: TimeProvider.System
+            timeProvider: time
         );
         var handlerRan = false;
 
-        await middleware.InvokeAsync(
-            CreateContext(idempotencyKey: "k1"),
-            ctx =>
-            {
-                handlerRan = true;
-                ctx.Response.StatusCode = 201;
-                return Task.CompletedTask;
-            }
-        );
+        var invocation = middleware.InvokeAsync(CreateContext(idempotencyKey: "k1"), ctx =>
+        {
+            handlerRan = true;
+            ctx.Response.StatusCode = 201;
+            return Task.CompletedTask;
+        });
+        await AdvancePollsAsync(time, 2);
+        await invocation.Bounded();
 
         handlerRan.Should().BeTrue("a released key is free, so the waiter runs the request instead of timing out");
         AdmittedKeys(operations).Should().HaveCount(2, "the released peek triggers the one re-admission");
@@ -801,37 +900,41 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
     [Fact]
     public async Task should_admit_directly_without_peeking_once_the_holders_lease_may_have_expired()
     {
+        var time = new TimerSignalingFakeTimeProvider(TestNow);
         var operations = Substitute.For<IIdempotentOperations>();
-        var expiredHolder = IdempotentAdmission.InFlight(
+        var expiringHolder = IdempotentAdmission.InFlight(
             new IdempotencyKey(TestTenant, "k1"),
             IdempotencyFingerprint.Compute("any"),
             5,
-            DateTimeOffset.UtcNow.AddMilliseconds(-1)
+            TestNow.AddMilliseconds(1)
         );
         AdmitReturns(
             operations,
-            _ => expiredHolder,
+            _ => expiringHolder,
             key => Replay(key, new IdempotencyResponseSnapshot { StatusCode = 201, Body = "\t"u8.ToArray() })
         );
         var middleware = CreateMiddleware(
             options: Monitor(_WaitAndReplay(TimeSpan.FromSeconds(10))),
             operations: operations,
-            timeProvider: TimeProvider.System
+            timeProvider: time
         );
         var context = CreateContext(idempotencyKey: "k1");
 
-        await middleware.InvokeAsync(context, _ => Task.CompletedTask);
+        var invocation = middleware.InvokeAsync(context, _ => Task.CompletedTask);
+        await AdvancePollsAsync(time, 1);
+        await invocation.Bounded();
 
         context.Response.StatusCode.Should().Be(201);
         CallCount(operations, nameof(IIdempotentOperations.PeekAsync))
             .Should()
-            .Be(0, "an already-expired holder lease re-admits directly instead of peeking");
+            .Be(0, "a holder lease that ended during the wait re-admits directly instead of peeking");
         AdmittedKeys(operations).Should().HaveCount(2);
     }
 
     [Fact]
     public async Task should_propagate_peek_failure_when_on_store_error_is_throw()
     {
+        var time = new TimerSignalingFakeTimeProvider(TestNow);
         var operations = Substitute.For<IIdempotentOperations>();
         AdmitReturns(operations, InFlight);
         operations
@@ -840,11 +943,12 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         var middleware = CreateMiddleware(
             options: Monitor(_WaitAndReplay(TimeSpan.FromSeconds(10))),
             operations: operations,
-            timeProvider: TimeProvider.System
+            timeProvider: time
         );
 
-        var act = async () =>
-            await middleware.InvokeAsync(CreateContext(idempotencyKey: "k1"), _ => Task.CompletedTask);
+        var invocation = middleware.InvokeAsync(CreateContext(idempotencyKey: "k1"), _ => Task.CompletedTask);
+        await AdvancePollsAsync(time, 1);
+        var act = () => invocation.Bounded();
 
         await act.Should().ThrowAsync<InvalidOperationException>();
     }
@@ -852,23 +956,22 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
     [Fact]
     public async Task should_return_409_in_flight_timeout_without_running_handler_when_poll_fails_and_fail_open()
     {
+        var time = new TimerSignalingFakeTimeProvider(TestNow);
         var operations = Substitute.For<IIdempotentOperations>();
         AdmitReturns(operations, InFlight, _ => throw new InvalidOperationException("store down"));
         var options = _WaitAndReplay(TimeSpan.FromSeconds(10));
         options.OnStoreError = OnStoreErrorBehavior.FailOpen;
-        var middleware = CreateMiddleware(
-            options: Monitor(options),
-            operations: operations,
-            timeProvider: TimeProvider.System
-        );
+        var middleware = CreateMiddleware(options: Monitor(options), operations: operations, timeProvider: time);
         var context = CreateContext(idempotencyKey: "k1");
         var nextCalled = false;
 
-        await middleware.InvokeAsync(context, _ => _Run(() => nextCalled = true));
+        var invocation = middleware.InvokeAsync(context, _ => _Run(() => nextCalled = true));
+        await AdvancePollsAsync(time, 1);
+        await invocation.Bounded();
 
         nextCalled.Should().BeFalse("another attempt holds the key, so running here could execute twice");
         context.Response.StatusCode.Should().Be(409);
-        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrorCodes.InFlightTimeout);
+        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrors.Codes.IdempotencyInFlightTimeout);
     }
 
     // ── store failure before the handler ─────────────────────────────────────
@@ -945,7 +1048,7 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
     [Fact]
     public async Task should_renew_lease_every_third_of_in_flight_lease_while_handler_runs()
     {
-        var time = new ArmedTimerTimeProvider(DateTimeOffset.UtcNow);
+        var time = new TimerSignalingFakeTimeProvider(TestNow);
         var operations = CreateAdmittingOperations();
         var lease = TimeSpan.FromSeconds(30);
         var middleware = CreateMiddleware(
@@ -955,23 +1058,20 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         );
 
         await middleware
-            .InvokeAsync(
-                CreateContext(idempotencyKey: "k1"),
-                async ctx =>
+            .InvokeAsync(CreateContext(idempotencyKey: "k1"), async ctx =>
+            {
+                // Each renewal is followed by the loop arming its next delay, so the third timer proves the second
+                // renewal already ran.
+                for (var renewal = 0; renewal < 2; renewal++)
                 {
-                    // Each renewal is followed by the loop arming its next delay, so the third timer proves the second
-                    // renewal already ran.
-                    for (var renewal = 0; renewal < 2; renewal++)
-                    {
-                        (await time.WaitForTimerAsync()).Should().Be(lease / 3);
-                        time.Advance(lease / 3);
-                    }
-
-                    (await time.WaitForTimerAsync()).Should().Be(lease / 3);
-                    CallCount(operations, "RenewAsync").Should().Be(2);
-                    ctx.Response.StatusCode = 201;
+                    (await time.WaitForTimerAsync(AbortToken)).Should().Be(lease / 3);
+                    time.Advance(lease / 3);
                 }
-            )
+
+                (await time.WaitForTimerAsync(AbortToken)).Should().Be(lease / 3);
+                CallCount(operations, "RenewAsync").Should().Be(2);
+                ctx.Response.StatusCode = 201;
+            })
             .Bounded();
 
         await operations
@@ -991,7 +1091,7 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
     [InlineData(IdempotentLeaseStatus.Released)]
     public async Task should_stop_renewing_when_lease_is_lost(IdempotentLeaseStatus status)
     {
-        var time = new ArmedTimerTimeProvider(DateTimeOffset.UtcNow);
+        var time = new TimerSignalingFakeTimeProvider(TestNow);
         var operations = CreateAdmittingOperations();
         var renewed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         operations
@@ -1008,23 +1108,21 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
             timeProvider: time
         );
 
-        await middleware.InvokeAsync(
-            CreateContext(idempotencyKey: "k1"),
-            async ctx =>
+        await middleware.InvokeAsync(CreateContext(idempotencyKey: "k1"), async ctx =>
+        {
+            await time.WaitForTimerAsync(AbortToken);
+            time.Advance(lease / 3);
+            await renewed.Task.Bounded();
+
+            for (var i = 0; i < 5; i++)
             {
-                await time.WaitForTimerAsync();
                 time.Advance(lease / 3);
-                await renewed.Task.Bounded();
-
-                for (var i = 0; i < 5; i++)
-                {
-                    time.Advance(lease / 3);
-                    await Task.Delay(20, AbortToken);
-                }
-
-                ctx.Response.StatusCode = 201;
+                // real-wait: a stopped loop creates no timer to await; each step gives a stray one time to renew
+                await Task.Delay(20, AbortToken);
             }
-        );
+
+            ctx.Response.StatusCode = 201;
+        });
 
         CallCount(operations, "RenewAsync").Should().Be(1);
     }
@@ -1034,7 +1132,7 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
     {
         // A handler holding its fenced transaction blocks the renewal on the record row. The loop must give that call
         // up at the timeout, cancel it, and renew again on the next tick.
-        var time = new ArmedTimerTimeProvider(DateTimeOffset.UtcNow);
+        var time = new TimerSignalingFakeTimeProvider(TestNow);
         var operations = CreateAdmittingOperations();
         var firstCallCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var secondCall = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1061,7 +1159,7 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
                 secondCall.TrySetResult();
 
                 return new ValueTask<IdempotentLeaseRenewal>(
-                    new IdempotentLeaseRenewal(IdempotentLeaseStatus.Current, DateTimeOffset.UtcNow.AddMinutes(1))
+                    new IdempotentLeaseRenewal(IdempotentLeaseStatus.Current, TestNow.AddMinutes(1))
                 );
             });
         var lease = TimeSpan.FromSeconds(30);
@@ -1071,22 +1169,19 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
             timeProvider: time
         );
 
-        await middleware.InvokeAsync(
-            CreateContext(idempotencyKey: "k1"),
-            async ctx =>
+        await middleware.InvokeAsync(CreateContext(idempotencyKey: "k1"), async ctx =>
+        {
+            // Tick one releases the first renewal, which blocks and arms its timeout timer; the timeout cancels it and
+            // the loop arms the delay before the second renewal.
+            for (var tick = 0; tick < 3; tick++)
             {
-                // Tick one releases the first renewal, which blocks and arms its timeout timer; the timeout cancels it and
-                // the loop arms the delay before the second renewal.
-                for (var tick = 0; tick < 3; tick++)
-                {
-                    await time.WaitForTimerAsync();
-                    time.Advance(lease / 3);
-                }
-
-                await secondCall.Task.Bounded();
-                ctx.Response.StatusCode = 201;
+                await time.WaitForTimerAsync(AbortToken);
+                time.Advance(lease / 3);
             }
-        );
+
+            await secondCall.Task.Bounded();
+            ctx.Response.StatusCode = 201;
+        });
 
         Volatile.Read(ref calls).Should().BeGreaterThanOrEqualTo(2);
         await firstCallCancelled.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
@@ -1098,7 +1193,7 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         // A store (or a decorator over it) that throws synchronously from RenewAsync must not fault the renewal loop:
         // the loop is awaited after the handler, and a faulted loop would fail a request whose work already committed
         // and leave the lease pending until it expires.
-        var time = new ArmedTimerTimeProvider(DateTimeOffset.UtcNow);
+        var time = new TimerSignalingFakeTimeProvider(TestNow);
         var operations = CreateAdmittingOperations();
         var calls = 0;
         var secondCall = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1121,20 +1216,17 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         );
         var context = CreateContext(idempotencyKey: "k1");
 
-        await middleware.InvokeAsync(
-            context,
-            async ctx =>
+        await middleware.InvokeAsync(context, async ctx =>
+        {
+            for (var tick = 0; tick < 2; tick++)
             {
-                for (var tick = 0; tick < 2; tick++)
-                {
-                    await time.WaitForTimerAsync();
-                    time.Advance(lease / 3);
-                }
-
-                await secondCall.Task.Bounded();
-                ctx.Response.StatusCode = 201;
+                await time.WaitForTimerAsync(AbortToken);
+                time.Advance(lease / 3);
             }
-        );
+
+            await secondCall.Task.Bounded();
+            ctx.Response.StatusCode = 201;
+        });
 
         Volatile.Read(ref calls).Should().BeGreaterThanOrEqualTo(2, "a failed renewal is retried on the next tick");
         context.Response.StatusCode.Should().Be(201);
@@ -1158,7 +1250,7 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
             .Received(1)
             .BadRequest(
                 Arg.Any<string?>(),
-                Arg.Is<ErrorDescriptor>(e => e.Code == HttpIdempotencyErrorCodes.KeyMalformed)
+                Arg.Is<ErrorDescriptor>(e => e.Code == HttpIdempotencyErrors.Codes.IdempotencyKeyMalformed)
             );
         operations.ReceivedCalls().Should().BeEmpty();
     }
@@ -1176,7 +1268,7 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
             .Received(1)
             .BadRequest(
                 Arg.Any<string?>(),
-                Arg.Is<ErrorDescriptor>(e => e.Code == HttpIdempotencyErrorCodes.KeyMalformed)
+                Arg.Is<ErrorDescriptor>(e => e.Code == HttpIdempotencyErrors.Codes.IdempotencyKeyMalformed)
             );
         operations.ReceivedCalls().Should().BeEmpty();
     }
@@ -1196,7 +1288,7 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
             .Received(1)
             .BadRequest(
                 Arg.Any<string?>(),
-                Arg.Is<ErrorDescriptor>(e => e.Code == HttpIdempotencyErrorCodes.KeyMalformed)
+                Arg.Is<ErrorDescriptor>(e => e.Code == HttpIdempotencyErrors.Codes.IdempotencyKeyMalformed)
             );
         operations.ReceivedCalls().Should().BeEmpty();
     }
@@ -1237,9 +1329,8 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         );
         var nextCalled = false;
 
-        await middleware.InvokeAsync(
-            CreateContext(idempotencyKey: "k1", body: new byte[16]),
-            _ => _Run(() => nextCalled = true)
+        await middleware.InvokeAsync(CreateContext(idempotencyKey: "k1", body: new byte[16]), _ =>
+            _Run(() => nextCalled = true)
         );
 
         nextCalled.Should().BeTrue();
@@ -1259,15 +1350,12 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         byte[] body = [1, 2, 3, 4, 5, 6, 7, 8];
         byte[]? seenBody = null;
 
-        await middleware.InvokeAsync(
-            CreateContext(idempotencyKey: "k1", body: body),
-            async ctx =>
-            {
-                await using var buffer = new MemoryStream();
-                await ctx.Request.Body.CopyToAsync(buffer, AbortToken);
-                seenBody = buffer.ToArray();
-            }
-        );
+        await middleware.InvokeAsync(CreateContext(idempotencyKey: "k1", body: body), async ctx =>
+        {
+            await using var buffer = new MemoryStream();
+            await ctx.Request.Body.CopyToAsync(buffer, AbortToken);
+            seenBody = buffer.ToArray();
+        });
 
         seenBody.Should().Equal(body);
         await operations
@@ -1319,25 +1407,6 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
                 Arg.Any<CancellationToken>()
             )
             .Returns<ValueTask>(_ => throw exception);
-    }
-
-    /// <summary>
-    /// Reports the due time of every timer the code under test arms, so a test advances the clock only after the delay
-    /// it means to release exists: an advance made before the timer is armed is lost.
-    /// </summary>
-    private sealed class ArmedTimerTimeProvider(DateTimeOffset start) : FakeTimeProvider(start)
-    {
-        private readonly Channel<TimeSpan> _armed = Channel.CreateUnbounded<TimeSpan>();
-
-        public Task<TimeSpan> WaitForTimerAsync() => _armed.Reader.ReadAsync(AbortToken).Bounded();
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            var timer = base.CreateTimer(callback, state, dueTime, period);
-            _armed.Writer.TryWrite(dueTime);
-
-            return timer;
-        }
     }
 
     private sealed class StartedResponseFeature : HttpResponseFeature

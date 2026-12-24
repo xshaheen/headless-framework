@@ -25,4 +25,50 @@ public sealed class AzureServiceBusBrokerFailureTests : TestBase
     {
         AzureServiceBusFailures.IsUnreachable(new ServiceBusException("refused", reason)).Should().BeFalse();
     }
+
+    [Fact]
+    public void should_end_a_message_over_the_size_limit_for_good()
+    {
+        var result = AzureServiceBusFailures.SendFailed(
+            new ServiceBusException("too large", ServiceBusFailureReason.MessageSizeExceeded)
+        );
+
+        result.IsPermanent.Should().BeTrue();
+        result.IsBrokerUnreachable.Should().BeFalse();
+        result.Exception!.Message.Should().Contain("ClaimCheck(");
+    }
+
+    [Fact]
+    public void should_end_a_send_the_credentials_may_not_perform_for_good()
+    {
+        var result = AzureServiceBusFailures.SendFailed(new UnauthorizedAccessException("Unauthorized"));
+
+        result.IsPermanent.Should().BeTrue();
+        result.IsBrokerUnreachable.Should().BeFalse();
+        result.Exception!.InnerException.Should().BeOfType<UnauthorizedAccessException>();
+    }
+
+    [Theory]
+    [InlineData(ServiceBusFailureReason.MessagingEntityNotFound)]
+    [InlineData(ServiceBusFailureReason.QuotaExceeded)]
+    [InlineData(ServiceBusFailureReason.ServiceBusy)]
+    public void should_keep_retrying_a_missing_entity_or_a_busy_service(ServiceBusFailureReason reason)
+    {
+        var result = AzureServiceBusFailures.SendFailed(new ServiceBusException("refused", reason));
+
+        result.Succeeded.Should().BeFalse();
+        result.IsPermanent.Should().BeFalse();
+        result.IsBrokerUnreachable.Should().BeFalse();
+    }
+
+    [Fact]
+    public void should_report_a_namespace_it_could_not_reach_as_unreachable()
+    {
+        var result = AzureServiceBusFailures.SendFailed(
+            new ServiceBusException("down", ServiceBusFailureReason.ServiceCommunicationProblem)
+        );
+
+        result.IsBrokerUnreachable.Should().BeTrue();
+        result.IsPermanent.Should().BeFalse();
+    }
 }

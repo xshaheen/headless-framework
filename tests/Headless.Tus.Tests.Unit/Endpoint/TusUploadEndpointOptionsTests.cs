@@ -63,14 +63,11 @@ public sealed class TusUploadEndpointOptionsTests : TestBase
                         options.MaxSize = 100;
                         options.Expiration = expiration;
                     }),
-                    ("action", true) => tus.AddUploadEndpoint(
-                        "videos",
-                        options =>
-                        {
-                            options.MaxSize = 100;
-                            options.Expiration = expiration;
-                        }
-                    ),
+                    ("action", true) => tus.AddUploadEndpoint("videos", options =>
+                    {
+                        options.MaxSize = 100;
+                        options.Expiration = expiration;
+                    }),
                     (_, false) => tus.AddUploadEndpoint(
                         (options, provider) =>
                         {
@@ -78,14 +75,11 @@ public sealed class TusUploadEndpointOptionsTests : TestBase
                             options.Expiration = expiration;
                         }
                     ),
-                    (_, true) => tus.AddUploadEndpoint(
-                        "videos",
-                        (options, provider) =>
-                        {
-                            options.MaxSize = provider.GetRequiredService<UploadLimit>().Bytes;
-                            options.Expiration = expiration;
-                        }
-                    ),
+                    (_, true) => tus.AddUploadEndpoint("videos", (options, provider) =>
+                    {
+                        options.MaxSize = provider.GetRequiredService<UploadLimit>().Bytes;
+                        options.Expiration = expiration;
+                    }),
                 };
             },
             ConfigureServices = static services => services.AddSingleton(new UploadLimit(100)),
@@ -140,6 +134,36 @@ public sealed class TusUploadEndpointOptionsTests : TestBase
         var failure = (await act.Should().ThrowAsync<OptionsValidationException>()).Which;
         failure.OptionsType.Should().Be<TusUploadEndpointOptions>();
         failure.Failures.Should().ContainSingle().Which.Should().Contain(nameof(TusUploadEndpointOptions.MaxSize));
+    }
+
+    [Theory]
+    [InlineData("api")]
+    [InlineData("//example.com")]
+    [InlineData("/a/../b")]
+    [InlineData("/a?query")]
+    [InlineData("/a#fragment")]
+    [InlineData("/a\\b")]
+    [InlineData("/a\r\n")]
+    [InlineData("/a/%2e%2e")]
+    public async Task should_reject_unsafe_public_prefixes(string prefix)
+    {
+        var setup = new TusEndpointTestHostSetup
+        {
+            ConfigureTus = (tus, store) =>
+                tus.UseStore(store)
+                    .AddUploadEndpoint(options =>
+                    {
+                        options.MaxSize = 10;
+                        options.PublicPathPrefix = prefix;
+                    }),
+        };
+        var act = () => TusEndpointTestHost.StartAsync(setup, AbortToken);
+        var failure = (await act.Should().ThrowAsync<OptionsValidationException>()).Which;
+        failure
+            .Failures.Should()
+            .ContainSingle()
+            .Which.Should()
+            .Contain(nameof(TusUploadEndpointOptions.PublicPathPrefix));
     }
 
     [Fact]

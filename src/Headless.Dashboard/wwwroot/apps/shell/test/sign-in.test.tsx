@@ -41,8 +41,17 @@ function renderSignIn(mode: AuthMode, search: string, answers: Answers = {}) {
 }
 
 describe('sign-in page', () => {
-  it('offers Sign in with the host in Host mode with a challenge scheme, returning to the page asked for', async () => {
+  it('goes on to the host sign-in by itself on a first visit with no host user, returning to the page asked for', async () => {
     const { assign } = renderSignIn('host', '?returnUrl=%2Fheadless%2Fdiag%2Fruns')
+
+    await vi.waitFor(() =>
+      expect(assign).toHaveBeenCalledWith('/headless/auth/sign-in?returnUrl=%2Fheadless%2Fdiag%2Fruns'),
+    )
+    expect(assign).toHaveBeenCalledTimes(1)
+  })
+
+  it('offers Sign in with the host after a sign-out, returning to the page asked for', async () => {
+    const { assign } = renderSignIn('host', '?state=signed-out&returnUrl=%2Fheadless%2Fdiag%2Fruns')
 
     const link = await screen.findByRole('link', { name: /^Sign in with / })
     expect(link.getAttribute('href')).toBe('/headless/auth/sign-in?returnUrl=%2Fheadless%2Fdiag%2Fruns')
@@ -158,6 +167,22 @@ describe('sign-in page', () => {
     renderSignIn('basic', '?state=session-ended')
 
     expect(screen.getByRole('status').textContent).toBe('Your session ended. Sign in again to continue.')
+  })
+
+  it('goes back through the host sign-in by itself when the session ended and the host offers one', async () => {
+    const { calls, assign } = renderSignIn('host', '?state=session-ended&returnUrl=%2Fheadless%2Fdiag%2Fruns')
+
+    await vi.waitFor(() =>
+      expect(assign).toHaveBeenCalledWith('/headless/auth/sign-in?returnUrl=%2Fheadless%2Fdiag%2Fruns'),
+    )
+    expect(calls.some((call) => call.url.endsWith('/auth/session'))).toBe(false)
+  })
+
+  it('waits for Sign in when the session ended and the host offers no sign-in', async () => {
+    const { assign } = renderSignIn('host', '?state=session-ended', { signInAvailable: false })
+
+    expect(await screen.findByText(/Your session comes from the application/)).toBeTruthy()
+    expect(assign).not.toHaveBeenCalled()
   })
 
   it("shows the server's 403 reason when no view policy allows the host user", async () => {

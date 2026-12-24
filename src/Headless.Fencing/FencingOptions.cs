@@ -1,13 +1,20 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Fencing;
 
 /// <summary>The bounds every grant and renewal duration must fall within, and when a takeover is worth a warning.</summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class FencingOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for fencing options (<c>Headless:Fencing</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Fencing";
+
     /// <summary>
     /// Gets or sets the shortest duration a grant or renewal accepts. A lease shorter than a database round trip
     /// expires before its holder can use it. Default: 1 second.

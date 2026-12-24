@@ -4,6 +4,7 @@ using System.Reflection;
 using Azure;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
+using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.AzureServiceBus;
 using Headless.Messaging.Transport;
@@ -93,21 +94,6 @@ public sealed class AzureServiceBusEveryInstanceTests : TestBase
         name.Should().Be(AzureServiceBusConsumerClientFactory.BusSubscriptionName(mine with { }));
         name.Should().NotBe(AzureServiceBusConsumerClientFactory.BusSubscriptionName(theirs));
         name.Should().NotBe(AzureServiceBusConsumerClientFactory.BusSubscriptionName(_Identity));
-    }
-
-    [Fact]
-    public async Task should_refuse_an_every_instance_client_without_auto_provision()
-    {
-        // given
-        await using var factory = _CreateFactory(autoProvision: false);
-
-        // when
-        var act = async () => await factory.CreateAsync(_Request(_instanceId), AbortToken);
-
-        // then
-        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage($"*'{_Identity}'*AutoProvision*");
-        _pool.DidNotReceive().GetClient();
-        _pool.DidNotReceive().GetAdministrationClient();
     }
 
     [Fact]
@@ -403,21 +389,69 @@ public sealed class AzureServiceBusEveryInstanceTests : TestBase
         await _admin.DidNotReceiveWithAnyArgs().SubscriptionExistsAsync(default!, default!, AbortToken);
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task should_declare_every_instance_support_only_with_auto_provision(bool autoProvision)
+    [Fact]
+    public async Task should_fail_naming_resources_provision_when_the_shared_topic_is_missing()
+    {
+        // given: the deployment has not created the shared topic, so Azure refuses the subscription under it
+        _admin
+            .CreateSubscriptionAsync(
+                Arg.Any<CreateSubscriptionOptions>(),
+                Arg.Any<CreateRuleOptions>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                Task.FromException<Response<SubscriptionProperties>>(
+                    new ServiceBusException(
+                        "The messaging entity could not be found.",
+                        ServiceBusFailureReason.MessagingEntityNotFound
+                    )
+                )
+            );
+        await using var factory = _CreateFactory();
+        await using var client = await factory.CreateAsync(_Request(_instanceId), AbortToken);
+
+        // when
+        var subscribe = async () => await client.SubscribeAsync(["PriceChanged"], AbortToken);
+
+        // then: the error names the deploy step, so the core holds readiness and rebuilds the subscription later
+        (await subscribe.Should().ThrowAsync<ResourceProvisioningException>())
+            .Which.Message.Should()
+            .Match($"*topic '{_TopicPath}' does not exist*resources provision*");
+    }
+
+    [Fact]
+    public async Task should_pass_a_failure_other_than_a_missing_topic_through_unchanged()
+    {
+        // given: the namespace refuses the subscription for a reason no deploy step fixes
+        var busy = new ServiceBusException("The service is busy.", ServiceBusFailureReason.ServiceBusy);
+        _admin
+            .CreateSubscriptionAsync(
+                Arg.Any<CreateSubscriptionOptions>(),
+                Arg.Any<CreateRuleOptions>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(Task.FromException<Response<SubscriptionProperties>>(busy));
+        await using var factory = _CreateFactory();
+        await using var client = await factory.CreateAsync(_Request(_instanceId), AbortToken);
+
+        // when
+        var subscribe = async () => await client.SubscribeAsync(["PriceChanged"], AbortToken);
+
+        // then: only a missing topic names resources provision; anything else keeps its own error
+        (await subscribe.Should().ThrowAsync<ServiceBusException>()).Which.Should().BeSameAs(busy);
+    }
+
+    [Fact]
+    public async Task should_declare_every_instance_support()
     {
         // given
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddHeadlessMessaging(setup =>
             setup.UseAzureServiceBus(options =>
-            {
                 options.ConnectionString =
-                    "Endpoint=sb://mynamespace.servicebus.windows.net/;SharedAccessKeyName=myPolicy;SharedAccessKey=myKey";
-                options.AutoProvision = autoProvision;
-            })
+                    "Endpoint=sb://mynamespace.servicebus.windows.net/;SharedAccessKeyName=myPolicy;SharedAccessKey=myKey"
+            )
         );
         await using var provider = services.BuildServiceProvider();
 
@@ -425,42 +459,7 @@ public sealed class AzureServiceBusEveryInstanceTests : TestBase
         var capabilities = provider.GetRequiredService<MessagingProviderCapabilities>();
 
         // then
-        capabilities.SupportsEveryInstance.Should().Be(autoProvision);
-    }
-
-    [Fact]
-    public async Task should_fail_startup_before_any_client_exists_when_auto_provision_is_off()
-    {
-        // given
-        var clientsCreated = 0;
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.AddModule<PriceCacheModule>());
-        services.AddHeadlessMessaging(setup =>
-        {
-            setup.UseAzureServiceBus(options =>
-            {
-                options.ConnectionString =
-                    "Endpoint=sb://mynamespace.servicebus.windows.net/;SharedAccessKeyName=myPolicy;SharedAccessKey=myKey";
-                options.AutoProvision = false;
-            });
-            setup.UseInMemoryStorage();
-        });
-        services.AddSingleton<IAzureServiceBusClientPool>(_ =>
-        {
-            clientsCreated++;
-            return Substitute.For<IAzureServiceBusClientPool>();
-        });
-        await using var provider = services.BuildServiceProvider();
-
-        // when
-        var act = () => provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
-
-        // then
-        await act.Should()
-            .ThrowAsync<MessagingConfigurationException>()
-            .WithMessage($"*'{PriceCacheModule.Identity}'*'Azure Service Bus'*");
-        clientsCreated.Should().Be(0);
+        capabilities.SupportsEveryInstance.Should().BeTrue();
     }
 
     private string _SubscriptionName => AzureServiceBusConsumerClientFactory.BusSubscriptionName(_Request(_instanceId));
@@ -468,10 +467,7 @@ public sealed class AzureServiceBusEveryInstanceTests : TestBase
     private static ConsumerClientRequest _Request(Guid instanceId) =>
         new(_Identity, 1, MessageLane.Bus, ConsumerSubscriptionKind.EveryInstance, instanceId);
 
-    private AzureServiceBusConsumerClientFactory _CreateFactory(
-        bool autoProvision = true,
-        TimeProvider? timeProvider = null
-    ) =>
+    private AzureServiceBusConsumerClientFactory _CreateFactory(TimeProvider? timeProvider = null) =>
         new(
             NullLoggerFactory.Instance,
             Options.Create(
@@ -480,7 +476,6 @@ public sealed class AzureServiceBusEveryInstanceTests : TestBase
                     ConnectionString =
                         "Endpoint=sb://mynamespace.servicebus.windows.net/;SharedAccessKeyName=myPolicy;SharedAccessKey=myKey",
                     TopicPath = _TopicPath,
-                    AutoProvision = autoProvision,
                 }
             ),
             _Services(timeProvider),

@@ -90,9 +90,8 @@ public sealed class EnumNumberGuardTests : TestBase
     public async Task should_bind_an_enum_header_value_by_name_and_reject_its_number()
     {
         static void map(RouteGroupBuilder group) =>
-            group.MapGet(
-                "/header",
-                ([FromHeader(Name = "X-Status")] MemberStatus? status) => status?.ToString() ?? "none"
+            group.MapGet("/header", ([FromHeader(Name = "X-Status")] MemberStatus? status) =>
+                status?.ToString() ?? "none"
             );
 
         var named = await _InvokeAsync(map, request => request.Headers["X-Status"] = "Inactive");
@@ -177,9 +176,8 @@ public sealed class EnumNumberGuardTests : TestBase
         static void map(RouteGroupBuilder group) =>
             group.MapGet("/filter", ([AsParameters] StatusFilter filter) => $"{filter.Status}:{filter.Page}");
 
-        var valid = await _InvokeAsync(
-            map,
-            request => request.QueryString = new QueryString("?status=Inactive&page=3")
+        var valid = await _InvokeAsync(map, request =>
+            request.QueryString = new QueryString("?status=Inactive&page=3")
         );
         var invalid = await _InvokeAsync(map, request => request.QueryString = new QueryString("?status=3"));
 
@@ -217,9 +215,7 @@ public sealed class EnumNumberGuardTests : TestBase
         await MinimalApiTestHost.SingleEndpoint(endpoints).RequestDelegate!(context);
 
         // ASP.NET Core binds a number; the convention is what refuses it.
-        (await _ReadTextAsync(context))
-            .Should()
-            .Be("Active");
+        (await _ReadTextAsync(context)).Should().Be("Active");
     }
 
     [Theory]
@@ -240,19 +236,15 @@ public sealed class EnumNumberGuardTests : TestBase
     public void should_add_no_allocation_to_route_and_header_values_spelled_as_the_body_writes_them()
     {
         static void map(IEndpointRouteBuilder builder) =>
-            builder.MapGet(
-                "/r/{status}",
-                (MemberStatus status, [FromHeader(Name = "X-Access")] Access access) => Results.Ok()
+            builder.MapGet("/r/{status}", (MemberStatus status, [FromHeader(Name = "X-Access")] Access access) =>
+                Results.Ok()
             );
 
-        var extra = _ExtraBytesPerRequest(
-            map,
-            request =>
-            {
-                request.RouteValues["status"] = "Inactive";
-                request.Headers["X-Access"] = "Read, Write";
-            }
-        );
+        var extra = _ExtraBytesPerRequest(map, request =>
+        {
+            request.RouteValues["status"] = "Inactive";
+            request.Headers["X-Access"] = "Read, Write";
+        });
 
         extra.Should().Be(0);
     }

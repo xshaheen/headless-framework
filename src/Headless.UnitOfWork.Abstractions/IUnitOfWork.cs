@@ -136,8 +136,30 @@ public interface IUnitOfWork : IDisposable, IAsyncDisposable
     /// <remarks>Mark before attempting a write whose effects are not retained by the owner's change tracker. The marker never resets.</remarks>
     void PreventRetry();
 
-    /// <summary>Whether <see cref="PreventRetry" /> was called on this unit.</summary>
+    /// <summary>
+    /// Marks this unit as not safely replayable, as <see cref="PreventRetry()" /> does, and records why, so the
+    /// warning logged when a replayable fault is then surfaced instead of replayed names the cause.
+    /// </summary>
+    /// <param name="reason">
+    /// Why a replay is unsafe, phrased for the developer who reads the log, with the remedy when one exists.
+    /// </param>
+    /// <remarks>
+    /// The first reason recorded on a unit wins. The default implementation drops the reason and calls
+    /// <see cref="PreventRetry()" />, so an implementation that predates this member keeps working.
+    /// </remarks>
+    void PreventRetry(string reason)
+    {
+        PreventRetry();
+    }
+
+    /// <summary>Whether <see cref="PreventRetry()" /> was called on this unit.</summary>
     bool IsRetryPrevented { get; }
+
+    /// <summary>
+    /// The first reason passed to <see cref="PreventRetry(string)" />, or <see langword="null" /> when replay was
+    /// prevented without one or not at all.
+    /// </summary>
+    string? RetryPreventedReason => null;
 
     /// <summary>
     /// Completes the unit: owned mode commits the resource's transaction, then drains

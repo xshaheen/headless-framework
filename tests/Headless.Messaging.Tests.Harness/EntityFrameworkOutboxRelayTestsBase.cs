@@ -98,9 +98,7 @@ public abstract class EntityFrameworkOutboxRelayTestsBase : TestBase
         }
 
         // then
-        (await collector.WaitForCountAsync(1, _DeliveryTimeout, AbortToken))
-            .Should()
-            .BeTrue();
+        (await collector.WaitForCountAsync(1, _DeliveryTimeout, AbortToken)).Should().BeTrue();
         (await collector.WaitForCountAsync(2, _NoDuplicateWindow, AbortToken)).Should().BeFalse();
         collector.ReceivedMessages.Should().ContainSingle().Which.Marker.Should().Be(committed);
     }
@@ -119,7 +117,7 @@ public abstract class EntityFrameworkOutboxRelayTestsBase : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<RelayedOrderPlaced>("orders.placed");
+            messaging.Message<RelayedOrderPlaced>("orders.placed", MessageLanes.Bus);
             messaging.AddModule<EntityFrameworkOutboxRelayModule>();
         });
         services.AddSingleton<MessageCollector<RelayedOrderPlaced>>();

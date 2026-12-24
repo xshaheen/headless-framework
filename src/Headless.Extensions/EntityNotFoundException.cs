@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Generator.Primitives;
 
 namespace Headless;
 
@@ -49,6 +50,13 @@ public class EntityNotFoundException : Exception
         (Entity, Key) = (entity, key.ToString(CultureInfo.InvariantCulture));
     }
 
+    /// <summary>Initializes the exception for an entity identified by a strongly-typed key.</summary>
+    /// <param name="entity">The name of the entity that was not found.</param>
+    /// <param name="key">The key value that was searched for.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
+    public EntityNotFoundException(string entity, IPrimitive key)
+        : this(entity, _FormatKey(key)) { }
+
     /// <summary>Initializes a derived exception with its own message.</summary>
     /// <param name="message">The exception message, for logs; it never reaches the response.</param>
     /// <param name="entity">The name of the entity that was not found.</param>
@@ -69,8 +77,21 @@ public class EntityNotFoundException : Exception
     /// <summary>The key value that was searched for.</summary>
     public string Key { get; }
 
+    private static string _FormatKey(IPrimitive key)
+    {
+        Argument.IsNotNull(key);
+
+        // Primitives over numbers implement IConvertible but not IFormattable, and their ToString() uses the current culture.
+        return key switch
+        {
+            IFormattable formattable => formattable.ToString(format: null, CultureInfo.InvariantCulture),
+            IConvertible convertible => convertible.ToString(CultureInfo.InvariantCulture),
+            _ => key.ToString() ?? string.Empty,
+        };
+    }
+
     private static string _BuildMessage(string entity, string key)
     {
-        return $"No entity founded - [{entity}:{key}]";
+        return $"Entity not found - [{entity}:{key}]";
     }
 }

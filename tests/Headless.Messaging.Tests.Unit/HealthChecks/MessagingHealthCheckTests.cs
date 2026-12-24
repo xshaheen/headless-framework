@@ -96,9 +96,8 @@ public sealed class MessagingHealthCheckTests : TestBase
         using var host = _BuildHost(
             _ => { },
             services =>
-                services.ConfigureHeadlessHealthCheck(
-                    _BrokerCheck,
-                    options => options.FailureStatus = HealthStatus.Degraded
+                services.ConfigureHeadlessHealthCheck(_BrokerCheck, options =>
+                    options.FailureStatus = HealthStatus.Degraded
                 )
         );
         var beforeStart = await _CheckMessagingAsync(host.Services);
@@ -183,7 +182,9 @@ public sealed class MessagingHealthCheckTests : TestBase
             services =>
             {
                 services.AddSingleton<TimeProvider>(time);
-                services.ConfigureMessaging(messaging => messaging.Message<PaymentReceived>("tests.payment-received"));
+                services.ConfigureMessaging(messaging =>
+                    messaging.Message<PaymentReceived>("tests.payment-received", MessageLanes.Bus)
+                );
                 services.AddSingleton<PaymentsConsumer>();
             }
         );
@@ -192,9 +193,7 @@ public sealed class MessagingHealthCheckTests : TestBase
         var closed = await _CheckAsync(provider, _ConsumersCheck);
 
         // when
-        (await monitor.ForceOpenAsync(MessageLane.Bus, PaymentsConsumer.Identity, AbortToken))
-            .Should()
-            .BeTrue();
+        (await monitor.ForceOpenAsync(MessageLane.Bus, PaymentsConsumer.Identity, AbortToken)).Should().BeTrue();
         var open = await _CheckAsync(provider, _ConsumersCheck);
         var messagingWhileOpen = await _CheckAsync(provider, _MessagingCheck);
         time.Advance(TimeSpan.FromSeconds(31));
@@ -338,9 +337,8 @@ public sealed class MessagingHealthCheckTests : TestBase
         await using var provider = _BuildProvider(
             _ => { },
             before: services =>
-                services.ConfigureHeadlessHealthCheck(
-                    _ConsumersCheck,
-                    options => options.FailureStatus = HealthStatus.Unhealthy
+                services.ConfigureHeadlessHealthCheck(_ConsumersCheck, options =>
+                    options.FailureStatus = HealthStatus.Unhealthy
                 )
         );
 
@@ -396,6 +394,7 @@ public sealed class MessagingHealthCheckTests : TestBase
     )
     {
         return new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 // Keeps the test from installing the process-wide Ctrl+C / ProcessExit handlers ConsoleLifetime adds.

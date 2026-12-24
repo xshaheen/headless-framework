@@ -51,7 +51,7 @@ public sealed class DropSignalRelayRecoveryTests : TestBase
             storage,
             dispatcher,
             new JsonUtf8Serializer(Options.Create(new MessagingOptions())),
-            TimeProvider.System
+            time
         );
 
         // Stores the durable row in-transaction and buffers the accelerator dispatch on the unit of work.
@@ -62,7 +62,7 @@ public sealed class DropSignalRelayRecoveryTests : TestBase
             requireCoordination: false,
             delay: null,
             DeliveryCoordination.Compatible(unitOfWork, transaction),
-            TimeProvider.System.GetUtcNow()
+            time.GetUtcNow()
         );
         await writer.WriteAsync(request, decision, AbortToken);
 
@@ -120,12 +120,12 @@ public sealed class DropSignalRelayRecoveryTests : TestBase
             return innerPublish(messageOptions, cancellationToken);
         }
 
-        public bool HasMiddleware<T>(
+        public ValueTask<bool> HasBatchUnsafeMiddlewareAsync<T>(
             T? content,
             MessageLane lane,
             MessageOptions? options,
             DeliveryDecision decision
-        ) => false;
+        ) => ValueTask.FromResult(false);
     }
 
     private sealed class TestDbTransaction : DbTransaction

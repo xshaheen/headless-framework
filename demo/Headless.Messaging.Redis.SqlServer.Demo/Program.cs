@@ -12,7 +12,7 @@ builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
-builder.Services.ConfigureMessaging(messaging => messaging.Message<Person>("test-message"));
+builder.Services.ConfigureMessaging(messaging => messaging.Message<Person>("test-message", MessageLanes.Queue));
 
 builder.Services.AddHeadlessMessaging(setup =>
 {

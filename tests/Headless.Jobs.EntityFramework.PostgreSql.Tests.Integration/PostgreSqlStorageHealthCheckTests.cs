@@ -10,14 +10,6 @@ namespace Tests;
 public sealed class PostgreSqlStorageHealthCheckTests(PostgreSqlJobsCoordinationFixture fixture)
     : JobsStorageHealthCheckConformanceTests<PostgreSqlJobsCoordinationFixture>(fixture)
 {
-    [Fact]
-    public override Task storage_check_reports_healthy_when_the_store_can_connect() =>
-        base.storage_check_reports_healthy_when_the_store_can_connect();
-
-    [Fact]
-    public override Task storage_check_reports_unhealthy_when_the_database_cannot_be_opened() =>
-        base.storage_check_reports_unhealthy_when_the_database_cannot_be_opened();
-
     // Runs against a PostgreSQL of its own, because the test stops it: the collection container serves every other
     // test in the project. Npgsql hands an idle pooled connection back without contacting the server, so this proves
     // the probe reaches the server rather than only opening a connection.
