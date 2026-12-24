@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Diagnostics;
 using Headless.Messaging;
 using Headless.Messaging.Redis;
 using Headless.Messaging.Transport;
@@ -32,14 +31,19 @@ public sealed class RedisStreamWakeTests(RedisMessagingFixture fixture) : TestBa
         var message = _Message(destination, MessageLane.Queue);
 
         // when
-        var elapsed = Stopwatch.StartNew();
-        (await session.PublishAsync(message, AbortToken)).Succeeded.Should().BeTrue();
-        var delivery = await session.ReceiveAsync(_WakeReadTimeout, AbortToken);
+        var delivery = await Task.Run(publishAndReceiveAsync, AbortToken).WaitAsync(_WakeReadTimeout, AbortToken);
 
         // then
-        elapsed.Elapsed.Should().BeLessThan(_WakeReadTimeout);
         delivery.Message.Id.Should().Be(message.Id);
         await session.Consumer.CommitAsync(delivery.SettlementValue, AbortToken);
+
+        return;
+
+        async Task<TransportConformanceDelivery> publishAndReceiveAsync()
+        {
+            (await session.PublishAsync(message, AbortToken)).Succeeded.Should().BeTrue();
+            return await session.ReceiveAsync(_WakeReadTimeout, AbortToken);
+        }
     }
 
     [Fact]
