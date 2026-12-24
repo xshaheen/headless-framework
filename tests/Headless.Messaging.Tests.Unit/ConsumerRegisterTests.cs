@@ -623,6 +623,32 @@ public sealed class ConsumerRegisterTests : TestBase
     }
 
     [Fact]
+    public async Task resume_does_not_hand_the_callers_ambient_state_to_the_client()
+    {
+        // given: a client whose resume starts deliveries, as RabbitMQ and Azure Service Bus do, so whatever it sees
+        // here every later delivery would run under
+        var ambient = new AsyncLocal<string?>();
+        var seenByClient = "not resumed";
+        var client = Substitute.For<IConsumerClient>();
+        client
+            .ResumeAsync(AbortToken)
+            .ReturnsForAnyArgs(_ =>
+            {
+                seenByClient = ambient.Value;
+                return ValueTask.CompletedTask;
+            });
+        var (register, handle) = await _CreateGateFixtureAsync(client);
+
+        // when
+        ambient.Value = "tenant-a";
+        await ConsumerRegisterReflection.ResumeAsync(register, handle, 1);
+
+        // then
+        seenByClient.Should().BeNull();
+        ambient.Value.Should().Be("tenant-a");
+    }
+
+    [Fact]
     public async Task newer_pause_waits_for_in_flight_resume_before_pausing_clients()
     {
         var client = Substitute.For<IConsumerClient>();

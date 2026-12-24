@@ -30,13 +30,13 @@ public sealed class TenantPropagationConsumeMiddlewareTests : TestBase
     }
 
     [Fact]
-    public async Task should_leave_ambient_tenant_unchanged_when_context_has_no_tenant()
+    public async Task should_run_next_with_no_tenant_when_context_has_no_tenant()
     {
         // given
         var currentTenant = new TestCurrentTenant { Id = "ambient" };
         var middleware = new TenantPropagationConsumeMiddleware(currentTenant);
         var context = _CreateContext(tenantId: null);
-        string? observedDuringNext = null;
+        string? observedDuringNext = "not run";
 
         // when
         await middleware.InvokeAsync(context, () =>
@@ -46,7 +46,7 @@ public sealed class TenantPropagationConsumeMiddlewareTests : TestBase
         });
 
         // then
-        observedDuringNext.Should().Be("ambient");
+        observedDuringNext.Should().BeNull();
         currentTenant.Id.Should().Be("ambient");
     }
 

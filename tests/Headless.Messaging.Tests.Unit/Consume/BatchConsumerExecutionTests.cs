@@ -317,6 +317,33 @@ public sealed class BatchConsumerExecutionTests : TestBase
     }
 
     [Fact]
+    public async Task should_run_a_tenantless_batch_with_no_tenant_when_the_batcher_runs_under_one()
+    {
+        // given
+        await using var host = await _StartAsync(maxSize: 2, configureServices: static services =>
+            new MessagingBuilder(services).AddTenantPropagationServices()
+        );
+        var descriptor = _Descriptor(host);
+        List<MediumMessage> rows = [await _AdmitAsync(host, descriptor, "m-1", new BatchExecutionOrder("m-1"))];
+        var currentTenant = host.GetRequiredService<ICurrentTenant>();
+
+        // when
+        using (currentTenant.Change("ambient"))
+        {
+            await _Executor(host)
+                .ExecuteAsync(
+                    new ClosedConsumeBatch(descriptor, rows, TenantId: null, ConsumeBatchCompletion.Size),
+                    AbortToken
+                );
+        }
+
+        // then
+        var call = _probe.Calls.Should().ContainSingle().Subject;
+        call.BatchTenant.Should().BeNull();
+        call.AmbientTenant.Should().BeNull();
+    }
+
+    [Fact]
     public async Task should_cancel_the_handler_and_settle_nothing_when_a_row_lease_is_lost()
     {
         // given: leases the store loses three seconds after granting them, renewed every five
