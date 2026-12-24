@@ -32,14 +32,16 @@ public sealed class MessagingMetricsEventListenerTests : TestBase
     [Fact]
     public void should_measure_nothing_when_it_does_not_subscribe()
     {
-        // given
+        // given: another listener enables the source, which then sends its counters to every listener in the process
         using var source = new EventSource(MessageDiagnosticListenerNames.MetricListenerName);
+        using var subscribed = new MessagingMetricsEventListener();
         using var listener = new MessagingMetricsEventListener(subscribe: false);
 
         // when
         _WritePublishedCounter(source);
 
         // then
+        subscribed.PublishedPerSec.ToArray().Should().Contain(_Published);
         listener.PublishedPerSec.ToArray().Should().OnlyContain(value => value == null);
     }
 

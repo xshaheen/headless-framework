@@ -30,8 +30,9 @@ public sealed class MessagingOptions
 {
     /// <summary>
     /// The DI key of the <see cref="TimeProvider"/> that messaging's failure waits run on: the in-process retries of a
-    /// failed inbox admission, the in-memory transport's redelivery delay, the timeout around each lease renewal, and
-    /// the transport publish timeout (<see cref="TransportPublishTimeout"/>).
+    /// failed inbox admission, the in-memory transport's redelivery delay, the timeout around each lease renewal, the
+    /// wait of a committed publish for room in a full publish channel, and the transport publish timeout
+    /// (<see cref="TransportPublishTimeout"/>).
     /// </summary>
     /// <remarks>
     /// <para>

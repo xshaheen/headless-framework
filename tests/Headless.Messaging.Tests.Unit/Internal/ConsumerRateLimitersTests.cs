@@ -43,7 +43,7 @@ public sealed class ConsumerRateLimitersTests : TestBase
         first.IsCompletedSuccessfully.Should().BeTrue();
         second.IsCompletedSuccessfully.Should().BeTrue();
         third.IsCompleted.Should().BeFalse("the window has not renewed yet");
-        limiter.TryReplenish().Should().BeTrue();
+        limiter.Renew();
         await Task.WhenAll(first, second);
         await third.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
     }
@@ -175,7 +175,7 @@ public sealed class ConsumerRateLimitersTests : TestBase
         // then
         sut.IsWaiting(first).Should().BeFalse("a delivery that got its permit at once never waited");
         sut.IsWaiting(second).Should().BeTrue("the window has not renewed yet");
-        limiter.TryReplenish().Should().BeTrue();
+        limiter.Renew();
         await waiting.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
         sut.IsWaiting(second).Should().BeFalse();
     }
@@ -226,14 +226,13 @@ public sealed class ConsumerRateLimitersTests : TestBase
         sut.TryAcquire(consumer).Should().BeFalse();
         var laterDelivery = sut.WaitAsync(consumer, AbortToken).AsTask();
 
-        // when: two windows renew, one permit each, oldest first
-        limiter.TryReplenish().Should().BeTrue();
-        laterDelivery.IsCompleted.Should().BeFalse("the first window's permit went to the refused caller");
-        limiter.TryReplenish().Should().BeTrue();
-        await laterDelivery.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+        // when: the first window renews its one permit
+        limiter.Renew();
 
-        // then: the first permit went to the queued acquisition, and the next call takes it
-        sut.TryAcquire(consumer).Should().BeTrue();
+        // then: it went to the queued acquisition, so the next call takes it and the delivery waits for another window
+        sut.TryAcquire(consumer).Should().BeTrue("the refused caller is ahead of the later delivery");
+        limiter.Renew();
+        await laterDelivery.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
     }
 
     [Fact]
@@ -272,20 +271,9 @@ public sealed class ConsumerRateLimitersTests : TestBase
         sut.TryAcquire(late).Should().BeFalse();
     }
 
-    // The real limiter with its own timer off, so the window renews only when the test calls TryReplenish. That call
-    // still checks that the window has passed, so the limiter's own window is one tick.
-    private static ConsumerRateLimit _HandRenewed(int permitLimit, out FixedWindowRateLimiter limiter)
+    private static ConsumerRateLimit _HandRenewed(int permitLimit, out HandRenewedLimiter limiter)
     {
-        var handRenewed = new FixedWindowRateLimiter(
-            new FixedWindowRateLimiterOptions
-            {
-                PermitLimit = permitLimit,
-                Window = TimeSpan.FromTicks(1),
-                QueueLimit = int.MaxValue,
-                QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
-                AutoReplenishment = false,
-            }
-        );
+        var handRenewed = new HandRenewedLimiter(permitLimit);
         limiter = handRenewed;
 
         return ConsumerRateLimit.FixedWindowUsing(permitLimit, _Hour, () => handRenewed);
@@ -306,4 +294,89 @@ public sealed class ConsumerRateLimitersTests : TestBase
             Lane = lane,
             RateLimit = rateLimit,
         };
+
+    /// <summary>
+    /// A fixed window that renews only when the test says so. The BCL limiter cannot stand in for it: even with its timer
+    /// off, it measures the window in real time and ignores a renewal that comes too early.
+    /// </summary>
+    private sealed class HandRenewedLimiter(int permitLimit) : RateLimiter
+    {
+        private readonly Lock _sync = new();
+        private readonly Queue<TaskCompletionSource<RateLimitLease>> _waiting = [];
+        private readonly int _permitLimit = permitLimit;
+        private int _available = permitLimit;
+
+        public override TimeSpan? IdleDuration => null;
+
+        public void Renew()
+        {
+            lock (_sync)
+            {
+                _available = _permitLimit;
+
+                while (_available > 0 && _waiting.TryDequeue(out var oldest))
+                {
+                    _available--;
+                    oldest.SetResult(new Lease(isAcquired: true));
+                }
+            }
+        }
+
+        public override RateLimiterStatistics? GetStatistics() => null;
+
+        protected override RateLimitLease AttemptAcquireCore(int permitCount)
+        {
+            lock (_sync)
+            {
+                return new Lease(_TryTake());
+            }
+        }
+
+        protected override ValueTask<RateLimitLease> AcquireAsyncCore(
+            int permitCount,
+            CancellationToken cancellationToken
+        )
+        {
+            lock (_sync)
+            {
+                if (_TryTake())
+                {
+                    return ValueTask.FromResult<RateLimitLease>(new Lease(isAcquired: true));
+                }
+
+                var waiting = new TaskCompletionSource<RateLimitLease>(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                _waiting.Enqueue(waiting);
+
+                return new ValueTask<RateLimitLease>(waiting.Task);
+            }
+        }
+
+        private bool _TryTake()
+        {
+            if (_available == 0)
+            {
+                return false;
+            }
+
+            _available--;
+
+            return true;
+        }
+
+        private sealed class Lease(bool isAcquired) : RateLimitLease
+        {
+            public override bool IsAcquired => isAcquired;
+
+            public override IEnumerable<string> MetadataNames => [];
+
+            public override bool TryGetMetadata(string metadataName, out object? metadata)
+            {
+                metadata = null;
+
+                return false;
+            }
+        }
+    }
 }
