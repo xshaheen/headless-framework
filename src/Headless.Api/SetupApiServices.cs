@@ -99,7 +99,7 @@ public static class SetupApiServices
         /// <item><description><c>Microsoft.EntityFrameworkCore.DbUpdateException</c> (matched by name) caused by a PostgreSQL, SQL Server, or SQLite unique-constraint violation → 409 with <c>g:unique_violation</c></description></item>
         /// <item><description><see cref="Headless.ServiceUnavailableException"/> and derived types → 503 with <c>Cache-Control: no-store</c> and the exception's descriptor, and <c>Retry-After</c> only when the exception sets it</description></item>
         /// <item><description><see cref="TimeoutException"/> → 503 without <c>Retry-After</c> (a server-side wait ran out, not a slow client)</description></item>
-        /// <item><description><see cref="Headless.ErrorException"/> → the response its error gets when a handler returns it: 422, 412, or for a <see cref="CustomError"/> its mapped status, else 409</description></item>
+        /// <item><description><see cref="Headless.ErrorException"/> → the response its error gets when a handler returns it: 422, 412, or for a <see cref="Headless.Primitives.CustomError"/> its mapped status, else 409</description></item>
         /// <item><description><see cref="NotImplementedException"/> → 501</description></item>
         /// <item><description><see cref="Microsoft.AspNetCore.Http.BadHttpRequestException"/> → its <c>StatusCode</c> (400 for an unbindable body, 413 for an oversized one), or 413 when it wraps a form over its <see cref="FormOptions"/> limits</description></item>
         /// <item><description><see cref="InvalidDataException"/> thrown by ASP.NET Core's form reader for a form over its <see cref="FormOptions"/> limits → 413 (one the application throws is left to the next handler)</description></item>
