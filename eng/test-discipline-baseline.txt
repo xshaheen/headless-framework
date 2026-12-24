@@ -242,7 +242,6 @@ wall-clock 1 tests/Headless.Settings.Tests.Unit/Values/SettingsSnapshotChangeCon
 create-timer 1 tests/Headless.Settings.Tests.Unit/Values/SettingsSnapshotHostedServiceTests.cs
 wall-clock 2 tests/Headless.Sql.Sqlite.Tests.Integration/SqliteDialectTests.cs
 wall-clock 2 tests/Headless.Sql.Tests.Harness/SqlDialectConformanceTests.cs
-wall-clock 1 tests/Headless.Testing.Testcontainers.Tests.Integration/RabbitMqVirtualHostOwnershipTests.cs
 wall-clock 4 tests/Headless.Tus.Azure.Tests.Integration/Concurrency/ConcurrentWriteFencingTests.cs
 wall-clock 2 tests/Headless.Tus.Azure.Tests.Integration/Concurrency/RequestMemoFencingTests.cs
 wall-clock 1 tests/Headless.Tus.Azure.Tests.Integration/TusAzureStoreTests.cs
