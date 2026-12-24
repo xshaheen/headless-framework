@@ -181,9 +181,9 @@ public sealed class SchemaRunnerTests : TestBase
         var caller = Environment.CurrentManagedThreadId;
         var original = SynchronizationContext.Current;
         Task run;
+        bool ranOnCaller;
 
-        // The caller always loses the race: everything the runner yields has finished before the caller looks at it.
-        SynchronizationContext.SetSynchronizationContext(new FinishBeforeReturningContext());
+        SynchronizationContext.SetSynchronizationContext(new CallingThreadContext());
 
         try
         {
@@ -194,6 +194,9 @@ public sealed class SchemaRunnerTests : TestBase
                 "clear" => runner.PurgeAsync(AbortToken),
                 _ => runner.DeleteAsync(AbortToken),
             };
+
+            // Read before the await below, which frees this thread for the pool to run the rest on.
+            ranOnCaller = database.StatementThreads.Contains(caller);
         }
         finally
         {
@@ -202,18 +205,14 @@ public sealed class SchemaRunnerTests : TestBase
 
         await run;
 
-        database.StatementThreads.Should().NotBeEmpty().And.NotContain(caller);
+        ranOnCaller.Should().BeFalse();
+        database.StatementThreads.Should().NotBeEmpty();
     }
 
-    /// <summary>Runs each posted continuation to its end on another thread before the post returns.</summary>
-    private sealed class FinishBeforeReturningContext : SynchronizationContext
+    /// <summary>Keeps every posted continuation on the thread that posts it, as a single-threaded caller does.</summary>
+    private sealed class CallingThreadContext : SynchronizationContext
     {
-        public override void Post(SendOrPostCallback d, object? state)
-        {
-            var thread = new Thread(() => d(state));
-            thread.Start();
-            thread.Join();
-        }
+        public override void Post(SendOrPostCallback d, object? state) => d(state);
     }
 
     private static SchemaContribution _Contribution(

@@ -104,8 +104,9 @@ public sealed partial class SchemaRunner(
         // Microsoft.Data.Sqlite completes every call synchronously, waiting out another writer's lock on the calling
         // thread; yielding first hands the caller a pending task instead of blocking it through that wait. The yield
         // belongs in the method that waits: when a helper yields and finishes before its task is awaited, the rest
-        // of this method still runs on the calling thread.
-        await Task.Yield();
+        // of this method still runs on the calling thread. Task.Yield would return to the caller's synchronization
+        // context, which on a single-threaded one is the thread this must leave.
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
 
         var applied = new List<SchemaAppliedStep>();
         var mismatches = new List<SchemaMismatch>();
@@ -203,7 +204,7 @@ public sealed partial class SchemaRunner(
     )
     {
         // Yields here for the reason _ApplyAsync gives.
-        await Task.Yield();
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
 
         var mismatches = new List<SchemaMismatch>();
 
@@ -795,7 +796,7 @@ public sealed partial class SchemaRunner(
     )
     {
         // Yields here for the reason _ApplyAsync gives.
-        await Task.Yield();
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
 
         var lockResource = $"headless_schema_runner:{group.Identity}";
 
