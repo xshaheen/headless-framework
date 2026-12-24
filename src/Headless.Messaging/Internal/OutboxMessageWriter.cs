@@ -183,7 +183,7 @@ internal sealed class OutboxMessageWriter(
             {
                 // Not linked to the caller's token: the row is stored, so cancelling now must not fail the publish.
                 await committed
-                    .EnqueueCommittedMessageAsync(immediateMessage, Stopwatch.GetTimestamp())
+                    .EnqueueCommittedMessageAsync(immediateMessage, committed.StartCommittedCapacityWait())
                     .ConfigureAwait(false);
             }
 

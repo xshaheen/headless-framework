@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Threading.RateLimiting;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Testing.Tests;
@@ -10,12 +11,6 @@ public sealed class ConsumerRateLimitersTests : TestBase
 {
     // A window this long never ends during a test, so a delivery over the limit can only wait or be cancelled.
     private static readonly TimeSpan _Hour = TimeSpan.FromHours(1);
-
-    // The tests that watch a window renew use a short one (200ms). The limiter renews on the real clock, so a check
-    // that the limit still holds only means something while the first window lasts: a runner that stalls past it has
-    // renewed the window, and the check is skipped rather than failed.
-    private static readonly TimeSpan _Window = TimeSpan.FromMilliseconds(200);
-    private static readonly TimeSpan _WindowMargin = TimeSpan.FromMilliseconds(50);
 
     [Fact]
     public async Task should_return_at_once_for_a_consumer_without_a_rate_limit()
@@ -37,8 +32,7 @@ public sealed class ConsumerRateLimitersTests : TestBase
     {
         // given
         using var sut = new ConsumerRateLimiters();
-        var consumer = _Consumer("orders.audit", "orders.placed", ConsumerRateLimit.FixedWindow(2, _Window));
-        var startedAt = TimeProvider.System.GetTimestamp();
+        var consumer = _Consumer("orders.audit", "orders.placed", _HandRenewed(2, out var limiter));
 
         // when
         var first = sut.WaitAsync(consumer, AbortToken).AsTask();
@@ -48,14 +42,26 @@ public sealed class ConsumerRateLimitersTests : TestBase
         // then
         first.IsCompletedSuccessfully.Should().BeTrue();
         second.IsCompletedSuccessfully.Should().BeTrue();
-        var thirdHeld = !third.IsCompleted;
-        if (_InFirstWindow(startedAt))
-        {
-            thirdHeld.Should().BeTrue("the window has not renewed yet");
-        }
-
+        third.IsCompleted.Should().BeFalse("the window has not renewed yet");
+        limiter.TryReplenish().Should().BeTrue();
         await Task.WhenAll(first, second);
         await third.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+    }
+
+    [Fact]
+    public async Task should_renew_a_fixed_window_on_its_own_by_default()
+    {
+        // given
+        using var sut = new ConsumerRateLimiters();
+        var rateLimit = ConsumerRateLimit.FixedWindow(1, TimeSpan.FromMilliseconds(50));
+        var consumer = _Consumer("orders.audit", "orders.placed", rateLimit);
+        await sut.WaitAsync(consumer, AbortToken);
+
+        // when
+        var next = sut.WaitAsync(consumer, AbortToken).AsTask();
+
+        // then: nothing but the limiter's own timer can release it
+        await next.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
     }
 
     [Fact]
@@ -158,10 +164,9 @@ public sealed class ConsumerRateLimitersTests : TestBase
     {
         // given
         using var sut = new ConsumerRateLimiters();
-        var consumer = _Consumer("orders.audit", "orders.placed", ConsumerRateLimit.FixedWindow(1, _Window));
+        var consumer = _Consumer("orders.audit", "orders.placed", _HandRenewed(1, out var limiter));
         var first = Guid.NewGuid();
         var second = Guid.NewGuid();
-        var startedAt = TimeProvider.System.GetTimestamp();
 
         // when
         await sut.WaitAsync(consumer, first, AbortToken);
@@ -169,12 +174,8 @@ public sealed class ConsumerRateLimitersTests : TestBase
 
         // then
         sut.IsWaiting(first).Should().BeFalse("a delivery that got its permit at once never waited");
-        var secondWaiting = sut.IsWaiting(second);
-        if (_InFirstWindow(startedAt))
-        {
-            secondWaiting.Should().BeTrue("the window has not renewed yet");
-        }
-
+        sut.IsWaiting(second).Should().BeTrue("the window has not renewed yet");
+        limiter.TryReplenish().Should().BeTrue();
         await waiting.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
         sut.IsWaiting(second).Should().BeFalse();
     }
@@ -220,18 +221,15 @@ public sealed class ConsumerRateLimitersTests : TestBase
     {
         // given: the permit is spent, and a refused non-waiting call queues ahead of a later waiting delivery
         using var sut = new ConsumerRateLimiters();
-        var consumer = _Consumer("orders.audit", "orders.placed", ConsumerRateLimit.FixedWindow(1, _Window));
-        var startedAt = TimeProvider.System.GetTimestamp();
+        var consumer = _Consumer("orders.audit", "orders.placed", _HandRenewed(1, out var limiter));
         await sut.WaitAsync(consumer, AbortToken);
-        var refused = !sut.TryAcquire(consumer);
-        Assert.SkipUnless(
-            _InFirstWindow(startedAt),
-            "The runner stalled past the first window, which renewed before the refusal this test needs."
-        );
-        refused.Should().BeTrue();
+        sut.TryAcquire(consumer).Should().BeFalse();
         var laterDelivery = sut.WaitAsync(consumer, AbortToken).AsTask();
 
         // when: two windows renew, one permit each, oldest first
+        limiter.TryReplenish().Should().BeTrue();
+        laterDelivery.IsCompleted.Should().BeFalse("the first window's permit went to the refused caller");
+        limiter.TryReplenish().Should().BeTrue();
         await laterDelivery.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
 
         // then: the first permit went to the queued acquisition, and the next call takes it
@@ -274,11 +272,24 @@ public sealed class ConsumerRateLimitersTests : TestBase
         sut.TryAcquire(late).Should().BeFalse();
     }
 
-    // Read after the value it guards, so a true result proves that value was observed inside the first window, which
-    // opens no earlier than this test's start mark. The limiter renews on a coarser timer clock than this stopwatch
-    // reading, so the margin keeps a renewal a few milliseconds early from counting as inside the window.
-    private static bool _InFirstWindow(long startedAt) =>
-        TimeProvider.System.GetElapsedTime(startedAt) < _Window - _WindowMargin;
+    // The real limiter with its own timer off, so the window renews only when the test calls TryReplenish. That call
+    // still checks that the window has passed, so the limiter's own window is one tick.
+    private static ConsumerRateLimit _HandRenewed(int permitLimit, out FixedWindowRateLimiter limiter)
+    {
+        var handRenewed = new FixedWindowRateLimiter(
+            new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = permitLimit,
+                Window = TimeSpan.FromTicks(1),
+                QueueLimit = int.MaxValue,
+                QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+                AutoReplenishment = false,
+            }
+        );
+        limiter = handRenewed;
+
+        return ConsumerRateLimit.FixedWindowUsing(permitLimit, _Hour, () => handRenewed);
+    }
 
     private static ConsumerExecutorDescriptor _Consumer(
         string identity,

@@ -1,5 +1,4 @@
 using System.Data.Common;
-using System.Diagnostics;
 using System.Reflection;
 using Headless.Fencing;
 using Headless.Messaging;
@@ -23,6 +22,8 @@ namespace Tests;
 
 public sealed class DispatcherTests : TestBase
 {
+    private static readonly DateTimeOffset _FixedNow = new(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
+
     private readonly ILogger<Dispatcher> _logger = Substitute.For<ILogger<Dispatcher>>();
     private readonly ISubscribeExecutor _executor = Substitute.For<ISubscribeExecutor>();
     private readonly IDataStorage _storage = Substitute.For<IDataStorage>();
@@ -545,10 +546,11 @@ public sealed class DispatcherTests : TestBase
     [Fact]
     public async Task should_keep_scheduler_overflow_durable_as_delayed()
     {
-        await using var dispatcher = _CreateDispatcher(configure: o => o.SchedulerBatchSize = 1);
+        var clock = _FixedClock();
+        await using var dispatcher = _CreateDispatcher(timeProvider: clock, configure: o => o.SchedulerBatchSize = 1);
         var first = _CreateTestMessage(1);
         var second = _CreateTestMessage(2);
-        var publishTime = DateTimeOffset.UtcNow.AddSeconds(30);
+        var publishTime = clock.GetUtcNow().AddSeconds(30);
 
         await dispatcher.EnqueueToScheduler(first, publishTime, cancellationToken: AbortToken);
         await dispatcher.EnqueueToScheduler(second, publishTime, cancellationToken: AbortToken);
@@ -568,10 +570,11 @@ public sealed class DispatcherTests : TestBase
     [Fact]
     public async Task should_not_mark_an_identical_scheduled_entry_as_delayed()
     {
-        await using var dispatcher = _CreateDispatcher(configure: o => o.SchedulerBatchSize = 1);
+        var clock = _FixedClock();
+        await using var dispatcher = _CreateDispatcher(timeProvider: clock, configure: o => o.SchedulerBatchSize = 1);
         var message = _CreateTestMessage(1);
         var duplicate = _CreateTestMessage(1);
-        var publishTime = DateTimeOffset.UtcNow.AddSeconds(30);
+        var publishTime = clock.GetUtcNow().AddSeconds(30);
 
         await dispatcher.EnqueueToScheduler(message, publishTime, cancellationToken: AbortToken);
         await dispatcher.EnqueueToScheduler(duplicate, publishTime, cancellationToken: AbortToken);
@@ -594,7 +597,8 @@ public sealed class DispatcherTests : TestBase
     public async Task should_send_messages_in_correct_order_when_enqueue_to_scheduler(bool parallelSend)
     {
         var sender = new TestThreadSafeMessageSender();
-        await using var dispatcher = await _CreateStartedDispatcherAsync(sender: sender, configure: o =>
+        var clock = _FixedClock();
+        await using var dispatcher = _CreateDispatcher(sender, timeProvider: clock, configure: o =>
         {
             o.EnableSubscriberParallelExecute = true;
             o.EnablePublishParallelSend = parallelSend;
@@ -602,11 +606,14 @@ public sealed class DispatcherTests : TestBase
             o.SubscriberParallelExecuteBufferFactor = 2;
         });
         var messages = Enumerable.Range(1, 3).Select(_CreateTestMessage).ToArray();
-        var dateTime = DateTimeOffset.UtcNow;
+        var dateTime = clock.GetUtcNow();
 
         await dispatcher.EnqueueToScheduler(messages[0], dateTime.AddMilliseconds(400), cancellationToken: AbortToken);
         await dispatcher.EnqueueToScheduler(messages[1], dateTime.AddMilliseconds(200), cancellationToken: AbortToken);
         await dispatcher.EnqueueToScheduler(messages[2], dateTime.AddMilliseconds(100), cancellationToken: AbortToken);
+        // All three are due before the scheduler first looks, so only their due times can decide the order.
+        clock.Advance(TimeSpan.FromMilliseconds(400));
+        await dispatcher.StartAsync(AbortToken);
         await sender.WaitForCountAsync(3, AbortToken).Bounded();
 
         sender
@@ -624,12 +631,15 @@ public sealed class DispatcherTests : TestBase
         _storage
             .ChangePublishStateAsync(default!, default, cancellationToken: AbortToken)
             .ReturnsForAnyArgs(call => new ValueTask<bool>(!ReferenceEquals(call.Arg<MediumMessage>(), rejected)));
-        await using var dispatcher = await _CreateStartedDispatcherAsync(sender: sender);
+        var clock = _FixedClock();
+        await using var dispatcher = _CreateDispatcher(sender, timeProvider: clock);
 
         // Sentinel is due after the rejected message, so a leaked rejected message would arrive first.
-        var due = DateTimeOffset.UtcNow;
+        var due = clock.GetUtcNow();
         await dispatcher.EnqueueToScheduler(rejected, due.AddMilliseconds(50), cancellationToken: AbortToken);
         await dispatcher.EnqueueToScheduler(sentinel, due.AddMilliseconds(100), cancellationToken: AbortToken);
+        clock.Advance(TimeSpan.FromMilliseconds(100));
+        await dispatcher.StartAsync(AbortToken);
         await sender.WaitForCountAsync(1, AbortToken).Bounded();
 
         sender.ReceivedMessages.Should().ContainSingle().Which.Should().BeSameAs(sentinel);
@@ -638,13 +648,14 @@ public sealed class DispatcherTests : TestBase
     [Fact]
     public async Task should_pass_scheduler_cancellation_token_to_non_terminal_storage_write()
     {
+        var clock = _FixedClock();
         using var operationCts = new CancellationTokenSource();
         var operationToken = operationCts.Token;
-        await using var dispatcher = await _CreateStartedDispatcherAsync();
+        await using var dispatcher = await _CreateStartedDispatcherAsync(timeProvider: clock);
 
         await dispatcher.EnqueueToScheduler(
             _CreateTestMessage(),
-            DateTimeOffset.UtcNow.AddMinutes(2),
+            clock.GetUtcNow().AddMinutes(2),
             cancellationToken: operationToken
         );
 
@@ -663,6 +674,7 @@ public sealed class DispatcherTests : TestBase
     [Fact]
     public async Task should_cancel_blocked_non_terminal_scheduler_storage_write()
     {
+        var clock = _FixedClock();
         var writeStarted = _Tcs();
         _storage
             .ChangePublishStateAsync(default!, default, cancellationToken: AbortToken)
@@ -672,11 +684,11 @@ public sealed class DispatcherTests : TestBase
                 return new ValueTask<bool>(waitForCancellationAsync(callInfo.Arg<CancellationToken>()));
             });
         using var operationCts = new CancellationTokenSource();
-        await using var dispatcher = await _CreateStartedDispatcherAsync();
+        await using var dispatcher = await _CreateStartedDispatcherAsync(timeProvider: clock);
 
         var enqueue = dispatcher.EnqueueToScheduler(
             _CreateTestMessage(),
-            DateTimeOffset.UtcNow.AddMinutes(2),
+            clock.GetUtcNow().AddMinutes(2),
             cancellationToken: operationCts.Token
         );
         await writeStarted.Task.Bounded();
@@ -695,6 +707,7 @@ public sealed class DispatcherTests : TestBase
     [Fact]
     public async Task should_queue_only_after_non_terminal_scheduler_storage_write_succeeds()
     {
+        var clock = _FixedClock();
         var writeStarted = _Tcs();
         var commitWrite = _Tcs<bool>();
         _storage
@@ -709,11 +722,11 @@ public sealed class DispatcherTests : TestBase
                 writeStarted.TrySetResult();
                 return new ValueTask<bool>(commitWrite.Task);
             });
-        await using var dispatcher = await _CreateStartedDispatcherAsync();
+        await using var dispatcher = await _CreateStartedDispatcherAsync(timeProvider: clock);
 
         var enqueue = dispatcher.EnqueueToScheduler(
             _CreateTestMessage(_StorageGuid(1)),
-            DateTimeOffset.UtcNow.AddSeconds(50),
+            clock.GetUtcNow().AddSeconds(50),
             cancellationToken: AbortToken
         );
         await writeStarted.Task.Bounded();
@@ -836,10 +849,8 @@ public sealed class DispatcherTests : TestBase
         await using var dispatcher = await _CreateStartedDispatcherAsync(sender: sender);
         var message = _CreateTestMessage(_StorageGuid(1));
 
-        var enqueue = ((ICommittedMessageDispatcher)dispatcher).EnqueueCommittedMessageAsync(
-            message,
-            Stopwatch.GetTimestamp()
-        );
+        var committed = (ICommittedMessageDispatcher)dispatcher;
+        var enqueue = committed.EnqueueCommittedMessageAsync(message, committed.StartCommittedCapacityWait());
 
         enqueue.IsCompletedSuccessfully.Should().BeTrue("a channel with room takes the signal without waiting");
         await enqueue;
@@ -855,11 +866,9 @@ public sealed class DispatcherTests : TestBase
         await using var dispatcher = await _CreateStartedDispatcherAsync(sender: sender);
         await dispatcher.DisposeAsync();
 
+        var committed = (ICommittedMessageDispatcher)dispatcher;
         var act = async () =>
-            await ((ICommittedMessageDispatcher)dispatcher).EnqueueCommittedMessageAsync(
-                _CreateTestMessage(),
-                Stopwatch.GetTimestamp()
-            );
+            await committed.EnqueueCommittedMessageAsync(_CreateTestMessage(), committed.StartCommittedCapacityWait());
 
         await act.Should().NotThrowAsync("the committed row remains recoverable by the relay after shutdown");
         sender.Count.Should().Be(0);
@@ -868,6 +877,7 @@ public sealed class DispatcherTests : TestBase
     [Fact]
     public async Task should_drop_standalone_delayed_acceleration_while_disposal_is_in_progress()
     {
+        var clock = _FixedClock();
         var flushStarted = _Tcs();
         var releaseFlush = _Tcs();
         _storage
@@ -877,16 +887,16 @@ public sealed class DispatcherTests : TestBase
                 flushStarted.TrySetResult();
                 return new ValueTask(releaseFlush.Task);
             });
-        await using var dispatcher = await _CreateStartedDispatcherAsync();
+        await using var dispatcher = await _CreateStartedDispatcherAsync(timeProvider: clock);
         await dispatcher.EnqueueToScheduler(
             _CreateTestMessage(_StorageGuid(1)),
-            DateTimeOffset.UtcNow.AddSeconds(30),
+            clock.GetUtcNow().AddSeconds(30),
             cancellationToken: AbortToken
         );
         var disposeTask = dispatcher.DisposeAsync(TimeSpan.FromSeconds(10), AbortToken).AsTask();
         await flushStarted.Task.Bounded();
         var delayed = _CreateTestMessage(_StorageGuid(2));
-        delayed.ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(1);
+        delayed.ExpiresAt = clock.GetUtcNow().AddMinutes(1);
 
         var act = () => ((ICommittedDelayedMessageDispatcher)dispatcher).EnqueueCommittedDelayedMessage(delayed);
 
@@ -898,12 +908,15 @@ public sealed class DispatcherTests : TestBase
     [Fact]
     public async Task should_report_a_committed_delayed_message_the_scheduler_refuses()
     {
-        await using var dispatcher = await _CreateStartedDispatcherAsync(configure: o => o.SchedulerBatchSize = 1);
+        var clock = _FixedClock();
+        await using var dispatcher = await _CreateStartedDispatcherAsync(timeProvider: clock, configure: o =>
+            o.SchedulerBatchSize = 1
+        );
         var committed = (ICommittedDelayedMessageDispatcher)dispatcher;
         var first = _CreateTestMessage(_StorageGuid(1));
-        first.ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(10);
+        first.ExpiresAt = clock.GetUtcNow().AddMinutes(10);
         var second = _CreateTestMessage(_StorageGuid(2));
-        second.ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(10);
+        second.ExpiresAt = clock.GetUtcNow().AddMinutes(10);
 
         var firstAccepted = committed.EnqueueCommittedDelayedMessage(first);
         var full = committed.IsSchedulerFull;
@@ -968,12 +981,15 @@ public sealed class DispatcherTests : TestBase
     [Fact]
     public async Task should_hand_off_a_committed_delayed_row_only_when_it_is_due_within_the_claim_lookahead()
     {
-        await using var dispatcher = await _CreateStartedDispatcherAsync(configure: o => o.SchedulerBatchSize = 1);
+        var clock = _FixedClock();
+        await using var dispatcher = await _CreateStartedDispatcherAsync(timeProvider: clock, configure: o =>
+            o.SchedulerBatchSize = 1
+        );
         var committed = (ICommittedDelayedMessageDispatcher)dispatcher;
         var later = _CreateTestMessage(_StorageGuid(1));
-        later.ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(10);
+        later.ExpiresAt = clock.GetUtcNow().AddMinutes(10);
         var soon = _CreateTestMessage(_StorageGuid(2));
-        soon.ExpiresAt = DateTimeOffset.UtcNow.AddSeconds(90);
+        soon.ExpiresAt = clock.GetUtcNow().AddSeconds(90);
 
         var laterAccepted = committed.HandOffCommittedDelayedMessage(later);
         var fullAfterLater = committed.IsSchedulerFull;
@@ -988,12 +1004,13 @@ public sealed class DispatcherTests : TestBase
     [Fact]
     public async Task should_drop_coordinated_delayed_acceleration_after_disposal()
     {
-        await using var dispatcher = _CreateDispatcher();
+        var clock = _FixedClock();
+        await using var dispatcher = _CreateDispatcher(timeProvider: clock);
         await dispatcher.DisposeAsync();
         await using var unitOfWork = new FakeUnitOfWork();
         var buffer = new MessageOutboxBuffer(dispatcher);
         var delayed = _CreateTestMessage(_StorageGuid(1));
-        delayed.ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(1);
+        delayed.ExpiresAt = clock.GetUtcNow().AddMinutes(1);
         buffer.Add(unitOfWork, delayed);
 
         var act = async () => await unitOfWork.CompleteAsync(AbortToken);
@@ -1010,7 +1027,10 @@ public sealed class DispatcherTests : TestBase
         var committed = (ICommittedMessageDispatcher)dispatcher;
 
         await Parallel.ForAsync(0, messageCount, AbortToken, async (index, _) =>
-            await committed.EnqueueCommittedMessageAsync(_CreateTestMessage(index + 1), Stopwatch.GetTimestamp())
+            await committed.EnqueueCommittedMessageAsync(
+                _CreateTestMessage(index + 1),
+                committed.StartCommittedCapacityWait()
+            )
         );
 
         await sender.WaitForCountAsync(messageCount, TimeSpan.FromSeconds(10), AbortToken);
@@ -1024,6 +1044,7 @@ public sealed class DispatcherTests : TestBase
     {
         using var sender = new SynchronouslyBlockingMessageSender();
         await using var dispatcher = await _CreateStartedDispatcherAsync(sender: sender);
+        var committed = (ICommittedMessageDispatcher)dispatcher;
         await using var unitOfWork = new FakeUnitOfWork();
         if (viaOutboxBuffer)
         {
@@ -1035,9 +1056,9 @@ public sealed class DispatcherTests : TestBase
             ? Task.Run(async () => await unitOfWork.CompleteAsync(AbortToken), AbortToken)
             : Task.Run(
                 async () =>
-                    await ((ICommittedMessageDispatcher)dispatcher).EnqueueCommittedMessageAsync(
+                    await committed.EnqueueCommittedMessageAsync(
                         _CreateTestMessage(),
-                        Stopwatch.GetTimestamp()
+                        committed.StartCommittedCapacityWait()
                     ),
                 AbortToken
             );
@@ -1074,19 +1095,19 @@ public sealed class DispatcherTests : TestBase
     public async Task should_drop_committed_message_without_throwing_when_the_channel_stays_full_past_the_budget()
     {
         var sender = new GatedMessageSender();
-        await using var dispatcher = await _CreateStartedDispatcherAsync(sender: sender);
+        // The app clock never moves and no back-off clock is registered, so only real time can end the wait.
+        await using var dispatcher = await _CreateStartedDispatcherAsync(sender: sender, timeProvider: _FixedClock());
         var (accepted, waitingMessage, waiting) = await _FillPublishChannelAsync(dispatcher, sender);
 
-        var act = async () => await waiting.WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
+        var failure = await Record.ExceptionAsync(() => waiting.WaitAsync(TimeSpan.FromSeconds(10), AbortToken));
 
-        await act.Should().NotThrowAsync("the row is committed, so a dropped signal is not a publish failure");
+        // Released before the assertion, because disposing the dispatcher waits for the held send.
         sender.Release();
+        failure.Should().BeNull("the row is committed, so a dropped signal is not a publish failure");
         await sender.Sent.WaitForCountAsync(accepted, TimeSpan.FromSeconds(30), AbortToken);
         var sentinel = _CreateTestMessage();
-        await ((ICommittedMessageDispatcher)dispatcher).EnqueueCommittedMessageAsync(
-            sentinel,
-            Stopwatch.GetTimestamp()
-        );
+        var committed = (ICommittedMessageDispatcher)dispatcher;
+        await committed.EnqueueCommittedMessageAsync(sentinel, committed.StartCommittedCapacityWait());
         await sender.Sent.WaitForCountAsync(accepted + 1, TimeSpan.FromSeconds(30), AbortToken);
         // The sender drains in order, so a signal that had entered the channel would arrive before the sentinel.
         sender.Sent.ReceivedMessages.Should().HaveCount(accepted + 1).And.EndWith(sentinel);
@@ -1099,18 +1120,46 @@ public sealed class DispatcherTests : TestBase
     public async Task should_not_wait_again_when_the_shared_budget_is_already_spent()
     {
         var sender = new GatedMessageSender();
-        await using var dispatcher = await _CreateStartedDispatcherAsync(sender: sender);
+        var backoffClock = new TimerSignalingFakeTimeProvider();
+        await using var services = _BackoffClockServices(backoffClock);
+        await using var dispatcher = await _CreateStartedDispatcherAsync(sender: sender, serviceProvider: services);
+        var committed = (ICommittedMessageDispatcher)dispatcher;
         var (_, _, waiting) = await _FillPublishChannelAsync(dispatcher, sender);
-        var spentBudgetStartedAt = Stopwatch.GetTimestamp() - Stopwatch.Frequency;
+        var waitStartedAt = committed.StartCommittedCapacityWait();
+        backoffClock.Advance(dispatcher.CommittedCapacityWait);
 
-        var enqueue = ((ICommittedMessageDispatcher)dispatcher).EnqueueCommittedMessageAsync(
-            _CreateTestMessage(),
-            spentBudgetStartedAt
-        );
+        var enqueue = committed.EnqueueCommittedMessageAsync(_CreateTestMessage(), waitStartedAt);
 
         enqueue.IsCompletedSuccessfully.Should().BeTrue("a later message of the same operation must not wait again");
         await enqueue;
         await waiting.WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
+        sender.Release();
+    }
+
+    [Fact]
+    public async Task should_wait_only_for_what_is_left_of_the_shared_budget()
+    {
+        var sender = new GatedMessageSender();
+        var backoffClock = new TimerSignalingFakeTimeProvider();
+        await using var services = _BackoffClockServices(backoffClock);
+        await using var dispatcher = await _CreateStartedDispatcherAsync(
+            sender: sender,
+            committedCapacityWait: TimeSpan.FromMilliseconds(100),
+            serviceProvider: services
+        );
+        var committed = (ICommittedMessageDispatcher)dispatcher;
+        _ = await _FillPublishChannelAsync(dispatcher, sender);
+        var waitStartedAt = committed.StartCommittedCapacityWait();
+        backoffClock.Advance(TimeSpan.FromMilliseconds(60));
+
+        // The enqueue arms its budget timer before it first yields, so the advances below cannot miss it.
+        var enqueue = committed.EnqueueCommittedMessageAsync(_CreateTestMessage(), waitStartedAt).AsTask();
+        backoffClock.Advance(TimeSpan.FromMilliseconds(39));
+        var waitingBeforeTheEnd = !enqueue.IsCompleted;
+        backoffClock.Advance(TimeSpan.FromMilliseconds(1));
+
+        waitingBeforeTheEnd.Should().BeTrue("40 ms of the 100 ms budget were left");
+        await enqueue.Bounded();
         sender.Release();
     }
 
@@ -1137,6 +1186,8 @@ public sealed class DispatcherTests : TestBase
     public async Task should_share_one_capacity_wait_budget_across_every_message_of_a_flush()
     {
         var dispatcher = Substitute.For<IDispatcher, ICommittedMessageDispatcher>();
+        // A new timestamp per call: a budget started once per message would hand each message a different one.
+        ((ICommittedMessageDispatcher)dispatcher).StartCommittedCapacityWait().Returns(1, 2, 3);
         await using var unitOfWork = new FakeUnitOfWork();
         var buffer = new MessageOutboxBuffer(dispatcher);
         buffer.Add(unitOfWork, _CreateTestMessage(1));
@@ -1163,14 +1214,11 @@ public sealed class DispatcherTests : TestBase
     [Fact]
     public async Task should_flush_queued_scheduler_ids_back_to_delayed_when_dispose()
     {
+        var clock = _FixedClock();
         var sender = new TestThreadSafeMessageSender();
-        await using var dispatcher = await _CreateStartedDispatcherAsync(sender: sender);
+        await using var dispatcher = await _CreateStartedDispatcherAsync(timeProvider: clock, sender: sender);
         var message = _CreateTestMessage(_StorageGuid(1));
-        await dispatcher.EnqueueToScheduler(
-            message,
-            DateTimeOffset.UtcNow.AddSeconds(50),
-            cancellationToken: AbortToken
-        );
+        await dispatcher.EnqueueToScheduler(message, clock.GetUtcNow().AddSeconds(50), cancellationToken: AbortToken);
 
         await dispatcher.DisposeAsync();
 
@@ -1188,13 +1236,14 @@ public sealed class DispatcherTests : TestBase
     [Fact]
     public async Task should_complete_when_dispose_scheduler_flush_fails()
     {
+        var clock = _FixedClock();
         _storage
             .ChangePublishStateToDelayedAsync(default!, AbortToken)
             .ReturnsForAnyArgs(_ => throw new InvalidOperationException("storage down"));
-        await using var dispatcher = await _CreateStartedDispatcherAsync();
+        await using var dispatcher = await _CreateStartedDispatcherAsync(timeProvider: clock);
         await dispatcher.EnqueueToScheduler(
             _CreateTestMessage(_StorageGuid(1)),
-            DateTimeOffset.UtcNow.AddSeconds(50),
+            clock.GetUtcNow().AddSeconds(50),
             cancellationToken: AbortToken
         );
 
@@ -1363,6 +1412,13 @@ public sealed class DispatcherTests : TestBase
         return (storage, (IGracefulLeaseReleaseStorage)storage);
     }
 
+    private static FakeTimeProvider _FixedClock() => new(_FixedNow);
+
+    private static ServiceProvider _BackoffClockServices(TimeProvider backoffClock) =>
+        new ServiceCollection()
+            .AddKeyedSingleton(MessagingOptions.BackoffClockServiceKey, backoffClock)
+            .BuildServiceProvider();
+
     private Dispatcher _CreateDispatcher(
         IMessageSender? sender = null,
         Action<MessagingOptions>? configure = null,
@@ -1515,7 +1571,7 @@ public sealed class DispatcherTests : TestBase
     )
     {
         var committed = (ICommittedMessageDispatcher)dispatcher;
-        var fillStartedAt = Stopwatch.GetTimestamp();
+        var fillStartedAt = committed.StartCommittedCapacityWait();
         await committed.EnqueueCommittedMessageAsync(_CreateTestMessage(), fillStartedAt).ConfigureAwait(false);
         await sender.Entered.Task.WaitAsync(TimeSpan.FromSeconds(30), AbortToken).ConfigureAwait(false);
 
@@ -1547,7 +1603,7 @@ public sealed class DispatcherTests : TestBase
         }
 
         var message = _CreateTestMessage();
-        var waiting = committed.EnqueueCommittedMessageAsync(message, Stopwatch.GetTimestamp()).AsTask();
+        var waiting = committed.EnqueueCommittedMessageAsync(message, committed.StartCommittedCapacityWait()).AsTask();
         return (accepted + 1, message, waiting);
     }
 
@@ -1577,7 +1633,7 @@ public sealed class DispatcherTests : TestBase
         message.Lease = new RowLeaseSnapshot(
             1,
             RowLeaseState.Active,
-            leaseExpiresAt ?? DateTimeOffset.UtcNow.AddMinutes(5),
+            leaseExpiresAt ?? _FixedNow.AddMinutes(5),
             owner,
             0
         );

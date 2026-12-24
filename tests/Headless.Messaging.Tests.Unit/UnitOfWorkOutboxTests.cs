@@ -343,6 +343,8 @@ public sealed class UnitOfWorkOutboxTests : TestBase
     {
         public List<MediumMessage> CommittedMessages { get; } = [];
 
+        public long StartCommittedCapacityWait() => 0;
+
         public ValueTask EnqueueCommittedMessageAsync(MediumMessage message, long waitStartedAt)
         {
             CommittedMessages.Add(message);

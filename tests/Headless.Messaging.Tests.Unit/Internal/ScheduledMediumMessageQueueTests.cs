@@ -18,7 +18,8 @@ public sealed class ScheduledMediumMessageQueueTests : TestBase
         var queue = new ScheduledMediumMessageQueue(TimeProvider.System);
         queue.Dispose();
 
-        var act = () => queue.TryEnqueue(_CreateMediumMessage(1), DateTimeOffset.UtcNow.Ticks);
+        var act = () =>
+            queue.TryEnqueue(_CreateMediumMessage(1), new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero).Ticks);
 
         act.Should().NotThrow().Which.Should().BeFalse();
     }

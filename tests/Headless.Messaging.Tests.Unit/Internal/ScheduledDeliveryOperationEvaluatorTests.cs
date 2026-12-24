@@ -8,7 +8,7 @@ namespace Tests;
 
 public sealed class ScheduledDeliveryOperationEvaluatorTests : TestBase
 {
-    private static readonly DateTimeOffset _Now = DateTimeOffset.UtcNow;
+    private static readonly DateTimeOffset _Now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private const string _Version = "v1";
 
     [Theory]

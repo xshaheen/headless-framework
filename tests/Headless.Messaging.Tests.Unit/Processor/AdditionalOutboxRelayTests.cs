@@ -414,7 +414,7 @@ public sealed class AdditionalOutboxRelayTests : TestBase
             Origin = new Message(),
             Content = "{}",
             Lane = MessageLane.Bus,
-            ExpiresAt = DateTimeOffset.UtcNow.AddSeconds(30),
+            ExpiresAt = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero).AddSeconds(30),
         };
     }
 }

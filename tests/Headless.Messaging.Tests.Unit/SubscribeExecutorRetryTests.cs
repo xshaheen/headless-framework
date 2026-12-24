@@ -333,13 +333,12 @@ public sealed class SubscribeExecutorRetryTests : TestBase
             throwException: new TimeoutException("boom")
         );
         var message = _CreateMediumMessage();
-        var stopwatch = Stopwatch.StartNew();
 
-        await harness.ExecuteAsync(message, _Policy(immediate: 2, delayed: 1));
+        // Shorter than the 5 s delay, so an immediate retry that waited it out fails here.
+        await Task.Run(() => harness.ExecuteAsync(message, _Policy(immediate: 2, delayed: 1)), AbortToken)
+            .WaitAsync(TimeSpan.FromSeconds(4), AbortToken);
 
-        stopwatch.Stop();
         harness.Invocations.Should().Be(3);
-        stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(4));
         harness.Writes.Should().HaveCount(3);
         harness
             .Writes.Take(2)
@@ -1241,7 +1240,7 @@ public sealed class SubscribeExecutorRetryTests : TestBase
             ),
             Content = "{}",
             Lane = MessageLane.Bus,
-            Added = DateTimeOffset.UtcNow,
+            Added = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
         };
 
     private static MediumMessage _CreateTransactionalInboxMessage(string contractVersion = "v1")

@@ -77,7 +77,11 @@ public sealed class RetryProcessorLaneIsolationTests : TestBase
         sut.MarkQuadrantDueForTest(MessageType.Publish, MessageLane.Bus);
         sut.SetQuadrantActiveTaskForTest(MessageType.Publish, MessageLane.Bus, active.Task);
 
-        var delay = sut.GetQuadrantDelayForTest(MessageType.Publish, MessageLane.Bus, DateTimeOffset.UtcNow);
+        var delay = sut.GetQuadrantDelayForTest(
+            MessageType.Publish,
+            MessageLane.Bus,
+            new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)
+        );
 
         delay.Should().Be(TimeSpan.FromSeconds(1));
         active.SetResult();

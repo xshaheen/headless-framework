@@ -105,13 +105,12 @@ public sealed class RecordingInfrastructureTests : TestBase
     [Fact]
     public async Task recording_bus_transport_sets_timestamp_to_utc_now()
     {
-        var (store, _, transport) = _CreateTransport();
-        var before = DateTimeOffset.UtcNow;
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var (store, _, transport) = _CreateTransport(store: new MessageObservationStore(clock));
 
         await transport.SendAsync(_TransportMessage(), AbortToken);
-        var after = DateTimeOffset.UtcNow;
 
-        store.Published.Single().Timestamp.Should().BeOnOrAfter(before).And.BeOnOrBefore(after);
+        store.Published.Single().Timestamp.Should().Be(clock.GetUtcNow());
     }
 
     [Fact]
@@ -432,7 +431,7 @@ public sealed class RecordingInfrastructureTests : TestBase
             StorageId = Guid.NewGuid(),
             Content = "{}",
             Lane = MessageLane.Bus,
-            Added = DateTimeOffset.UtcNow,
+            Added = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
             Origin = new Message(_BaseHeaders(id, name, correlationId), value: null),
         };
 

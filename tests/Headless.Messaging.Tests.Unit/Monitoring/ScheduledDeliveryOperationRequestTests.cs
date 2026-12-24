@@ -8,6 +8,8 @@ namespace Tests;
 
 public sealed class ScheduledDeliveryOperationRequestTests : TestBase
 {
+    private static readonly DateTimeOffset _Now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
     private static OperatorAuthorizationContext _CreateValidAuth(string actor = "test-operator") =>
         new(new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, actor)], "test")));
 
@@ -17,7 +19,7 @@ public sealed class ScheduledDeliveryOperationRequestTests : TestBase
         var request = new ScheduledDeliveryOperationRequest(
             Guid.NewGuid(),
             Guid.NewGuid(),
-            DateTimeOffset.UtcNow,
+            _Now,
             "valid reason",
             _CreateValidAuth()
         );
@@ -33,7 +35,7 @@ public sealed class ScheduledDeliveryOperationRequestTests : TestBase
         var request = new ScheduledDeliveryOperationRequest(
             Guid.NewGuid(),
             Guid.NewGuid(),
-            DateTimeOffset.UtcNow,
+            _Now,
             "valid reason",
             null!
         );
@@ -49,7 +51,7 @@ public sealed class ScheduledDeliveryOperationRequestTests : TestBase
         var request = new ScheduledDeliveryOperationRequest(
             Guid.NewGuid(),
             Guid.NewGuid(),
-            DateTimeOffset.UtcNow,
+            _Now,
             "valid reason",
             unauth
         );
@@ -64,7 +66,7 @@ public sealed class ScheduledDeliveryOperationRequestTests : TestBase
         var request = new ScheduledDeliveryOperationRequest(
             Guid.Empty,
             Guid.NewGuid(),
-            DateTimeOffset.UtcNow,
+            _Now,
             "valid reason",
             _CreateValidAuth()
         );
@@ -79,7 +81,7 @@ public sealed class ScheduledDeliveryOperationRequestTests : TestBase
         var request = new ScheduledDeliveryOperationRequest(
             Guid.NewGuid(),
             Guid.Empty,
-            DateTimeOffset.UtcNow,
+            _Now,
             "valid reason",
             _CreateValidAuth()
         );
@@ -97,7 +99,7 @@ public sealed class ScheduledDeliveryOperationRequestTests : TestBase
         var request = new ScheduledDeliveryOperationRequest(
             Guid.NewGuid(),
             Guid.NewGuid(),
-            DateTimeOffset.UtcNow,
+            _Now,
             reason,
             _CreateValidAuth()
         );
@@ -114,7 +116,7 @@ public sealed class ScheduledDeliveryOperationRequestTests : TestBase
         var request = new ScheduledDeliveryOperationRequest(
             Guid.NewGuid(),
             Guid.NewGuid(),
-            DateTimeOffset.UtcNow,
+            _Now,
             longReason,
             _CreateValidAuth()
         );
