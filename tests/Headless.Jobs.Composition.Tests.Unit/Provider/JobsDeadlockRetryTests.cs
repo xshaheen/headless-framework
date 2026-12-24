@@ -228,6 +228,18 @@ public sealed class JobsDeadlockRetryTests : TestBase
         var jobId = Guid.NewGuid();
         await harness.SeedRunningTimeJobAsync(jobId, owner, AbortToken);
 
+        var renew = () =>
+            harness.Store.RenewTimeJobLeaseAsync(
+                JobsLeaseTables.TimeJob(jobId, 1),
+                owner,
+                slideDescendants: false,
+                AbortToken
+            );
+
+        // The first renewal of a store also compiles its query. On a busy machine that alone can outlast the interval,
+        // which would leave no time for the retry this test cuts off.
+        (await renew()).Should().Be(JobLeaseRenewalResult.Active);
+
         var attempts = 0;
         var firstDeadlock = new _FakeDeadlockException();
         harness.OnConnectionOpeningAsync = async ct =>
@@ -249,15 +261,7 @@ public sealed class JobsDeadlockRetryTests : TestBase
             }
         };
 
-        var act = () =>
-            harness.Store.RenewTimeJobLeaseAsync(
-                JobsLeaseTables.TimeJob(jobId, 1),
-                owner,
-                slideDescendants: false,
-                AbortToken
-            );
-
-        var thrown = (await act.Should().ThrowAsync<_FakeDeadlockException>()).Which;
+        var thrown = (await renew.Should().ThrowAsync<_FakeDeadlockException>()).Which;
         thrown.Should().BeSameAs(firstDeadlock);
         attempts.Should().Be(2, "attempt 0 deadlocked immediately and attempt 1 was cut off by the renewal deadline");
     }

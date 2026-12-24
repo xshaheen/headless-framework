@@ -1385,15 +1385,16 @@ public sealed class InMemoryConsumerClientTests : TestBase
         // given
         await using var client = new InMemoryConsumerClient(_queue, "unsettled-group", concurrency);
         await client.SubscribeAsync(["unsettled-messageName"], AbortToken);
-        var countsSeenBySentinel = new TaskCompletionSource<InMemoryDeliveryCounts>(
+        var outstandingSeenBySentinel = new TaskCompletionSource<long>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         client.OnMessageCallback = (message, _) =>
         {
-            // One delivery at a time, so the sentinel starts only after the first callback has ended.
+            // One delivery at a time, so the sentinel starts only after the first callback has ended. The handed-over
+            // count is no use here: a send counts its delivery after writing it, so the callback can run first.
             if (string.Equals(message.Id, "sentinel", StringComparison.Ordinal))
             {
-                countsSeenBySentinel.SetResult(_queue.ReadDeliveryCounts());
+                outstandingSeenBySentinel.SetResult(_queue.ReadDeliveryCounts().Outstanding);
             }
 
             return Task.CompletedTask;
@@ -1407,8 +1408,8 @@ public sealed class InMemoryConsumerClientTests : TestBase
         _queue.SendBus(_CreateTestMessage("sentinel", "unsettled-messageName"));
 
         // then: only the sentinel itself is still outstanding
-        var counts = await countsSeenBySentinel.Task.Bounded();
-        counts.Should().Be(new InMemoryDeliveryCounts(HandedOver: 2, Outstanding: 1));
+        (await outstandingSeenBySentinel.Task.Bounded()).Should().Be(1);
+        _queue.ReadDeliveryCounts().HandedOver.Should().Be(2);
         await cts.CancelAsync();
     }
 
