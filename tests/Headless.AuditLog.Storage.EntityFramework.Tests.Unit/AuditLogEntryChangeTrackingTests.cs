@@ -8,6 +8,8 @@ namespace Tests;
 
 public sealed class AuditLogEntryChangeTrackingTests : TestBase
 {
+    private static readonly DateTime _CreatedAt = new(2026, 6, 1, 0, 0, 0, DateTimeKind.Utc);
+
     [Fact]
     public async Task should_save_in_place_mutations_of_the_json_columns()
     {
@@ -19,7 +21,7 @@ public sealed class AuditLogEntryChangeTrackingTests : TestBase
             var entry = new AuditLogEntry
             {
                 Action = "entity.updated",
-                CreatedAt = DateTime.UtcNow,
+                CreatedAt = _CreatedAt,
                 OldValues = new(StringComparer.Ordinal) { ["name"] = "before" },
                 NewValues = new(StringComparer.Ordinal) { ["name"] = "after" },
                 ChangedFields = ["name"],
@@ -57,7 +59,7 @@ public sealed class AuditLogEntryChangeTrackingTests : TestBase
             var entry = new AuditLogEntry
             {
                 Action = "entity.created",
-                CreatedAt = DateTime.UtcNow,
+                CreatedAt = _CreatedAt,
                 NewValues = new(StringComparer.Ordinal) { ["count"] = 3 },
                 ChangedFields = ["count"],
             };

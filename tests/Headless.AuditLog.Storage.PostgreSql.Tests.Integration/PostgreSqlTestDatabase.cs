@@ -48,6 +48,15 @@ internal static class PostgreSqlTestDatabase
         return (T)(await command.ExecuteScalarAsync(cancellationToken))!;
     }
 
+    /// <summary>Reads the server's clock, which the owner's purge check and the partitions a migration creates follow.</summary>
+    public static async Task<DateTimeOffset> ServerNowAsync(
+        string connectionString,
+        CancellationToken cancellationToken
+    )
+    {
+        return new(await ScalarAsync<DateTime>(connectionString, "SELECT now();", cancellationToken));
+    }
+
     public static async Task<List<string>> ListAsync(
         string connectionString,
         string sql,
