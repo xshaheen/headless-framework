@@ -15,6 +15,16 @@ public sealed class CultureHelperTests
     [InlineData("en-AE")]
     [InlineData("en-001")]
     [InlineData("fr-FR")]
+    // The short forms .NET lists only under a script: zh-Hans-CN, zh-Hant-TW, pa-Guru-IN, sr-Cyrl-RS.
+    [InlineData("zh-CN")]
+    [InlineData("zh-HK")]
+    [InlineData("zh-SG")]
+    [InlineData("zh-TW")]
+    [InlineData("pa-IN")]
+    [InlineData("ur-IN")]
+    [InlineData("ur-PK")]
+    [InlineData("sr-RS")]
+    [InlineData("uz-UZ")]
     public void should_accept_known_cultures_when_is_valid_culture_code(string code)
     {
         // when / then
@@ -61,6 +71,28 @@ public sealed class CultureHelperTests
         found.Should().BeTrue();
         culture.Should().NotBeNull();
         culture!.Name.Should().Be("ar-EG");
+    }
+
+    [Fact]
+    public void should_resolve_every_script_specific_runtime_culture_by_its_short_form()
+    {
+        // given
+        var shortForms = CultureInfo
+            .GetCultures(CultureTypes.SpecificCultures)
+            .Select(static culture => culture.Name.Split('-'))
+            .Where(static parts => parts is [_, { Length: 4 }, _])
+            .Select(static parts => $"{parts[0]}-{parts[2]}")
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        // when
+        var resolvedNames = shortForms.Select(static code =>
+            CultureHelper.TryGetCultureInfo(code, out var culture) ? culture.Name : null
+        );
+
+        // then - the short name is kept, so a stored or sent tag reads back unchanged.
+        shortForms.Should().Contain(["zh-CN", "zh-TW", "pa-IN"]);
+        resolvedNames.Should().Equal(shortForms);
     }
 
     [Fact]
@@ -173,6 +205,21 @@ public sealed class CultureHelperTests
             .BeFalse();
         badUi.Should().Be("und");
         isUi2.Should().BeTrue();
+    }
+
+    [Fact]
+    public void should_capture_only_ambient_cultures_that_resolve_again_in_try_resolve_tags()
+    {
+        // A calendar extension formats on this thread, but no receiver can validate the tag it would be sent as.
+        using (CultureHelper.Use("ar-SA-u-ca-gregory", "zh-CN"))
+        {
+            CultureHelper
+                .TryResolveTags(null, null, captureAmbient: true, 128, out var culture, out var uiCulture, out _, out _)
+                .Should()
+                .BeTrue();
+            culture.Should().BeNull();
+            uiCulture.Should().Be("zh-CN");
+        }
     }
 
     [Fact]

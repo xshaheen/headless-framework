@@ -98,7 +98,10 @@ public static class CultureHelper
     /// </summary>
     /// <param name="explicitCulture">Optional caller-supplied formatting culture tag.</param>
     /// <param name="explicitUICulture">Optional caller-supplied UI culture tag.</param>
-    /// <param name="captureAmbient">When <see langword="true"/>, captures non-invariant ambient thread cultures for unspecified slots.</param>
+    /// <param name="captureAmbient">
+    /// When <see langword="true"/>, captures ambient thread cultures for unspecified slots. An ambient culture that
+    /// <see cref="TryGetCultureInfo"/> would refuse, such as the invariant culture, is left out rather than reported.
+    /// </param>
     /// <param name="maxLength">Maximum accepted length of a resolved or captured culture tag.</param>
     /// <param name="resolvedCulture">Normalized formatting culture tag, or <see langword="null"/> when none applies.</param>
     /// <param name="resolvedUICulture">Normalized UI culture tag, or <see langword="null"/> when none applies.</param>
@@ -196,8 +199,9 @@ public static class CultureHelper
 
     private static string? _TryCaptureAmbientName(CultureInfo culture, int maxLength)
     {
+        // A name the lookup refuses, such as one with a calendar extension, could not be restored where it is read.
         var name = culture.Name;
-        return name.Length > 0 && name.Length <= maxLength ? name : null;
+        return name.Length <= maxLength && IsValidCultureCode(name) ? name : null;
     }
 
     // Precomputed bounded lookup of supported non-invariant runtime cultures so untrusted inputs (such as wire
@@ -228,6 +232,23 @@ public static class CultureHelper
             return cultures.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
         }
 
+        // The runtime lists a script-specific culture only under its full name (zh-Hans-CN), while browsers, callers,
+        // and stored tags use the short form (zh-CN). The short form keeps its own name, so a tag reads back unchanged.
+        foreach (var name in cultures.Keys.ToArray())
+        {
+            if (name.Split('-') is not [var language, { Length: 4 }, var region])
+            {
+                continue;
+            }
+
+            var shortForm = $"{language}-{region}";
+
+            if (!cultures.ContainsKey(shortForm) && _GetCultureOrDefault(shortForm) is { } culture)
+            {
+                cultures.Add(shortForm, culture);
+            }
+        }
+
         // Known legacy .NET / BCP-47 aliases and pseudo-locales that CultureInfo.GetCultures(AllCultures) does not
         // always enumerate under the alias name.
         ReadOnlySpan<string> knownAliases =
@@ -254,32 +275,36 @@ public static class CultureHelper
                 continue;
             }
 
-            try
-            {
-                var resolved = CultureInfo.GetCultureInfo(alias);
-                if (string.IsNullOrEmpty(resolved.Name))
-                {
-                    continue;
-                }
-
-                if (
+            if (
+                _GetCultureOrDefault(alias) is { } resolved
+                && (
                     cultures.ContainsKey(resolved.Name)
                     || (
                         alias.StartsWith("qps-", StringComparison.OrdinalIgnoreCase)
                         && !resolved.CultureTypes.HasFlag(CultureTypes.UserCustomCulture)
                     )
                 )
-                {
-                    cultures[alias] = resolved;
-                }
-            }
-            catch (CultureNotFoundException)
+            )
             {
-                // Alias unsupported on this platform/ICU build; skip.
+                cultures[alias] = resolved;
             }
         }
 
         return cultures.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static CultureInfo? _GetCultureOrDefault(string name)
+    {
+        try
+        {
+            var culture = CultureInfo.GetCultureInfo(name);
+            return string.IsNullOrEmpty(culture.Name) ? null : culture;
+        }
+        catch (CultureNotFoundException)
+        {
+            // Unsupported on this platform or ICU build.
+            return null;
+        }
     }
 
     /// <summary>Determines whether <paramref name="cultureCode"/> names a culture supported by the runtime.</summary>
@@ -294,7 +319,8 @@ public static class CultureHelper
 
     /// <summary>
     /// Resolves <paramref name="cultureCode"/> to a read-only <see cref="CultureInfo"/> supported by the runtime
-    /// using a bounded lookup of enumerated runtime cultures, legacy aliases, and pseudo-locales. Rejects blank values,
+    /// using a bounded lookup of enumerated runtime cultures, their short forms without a script (such as
+    /// <c>"zh-CN"</c>), legacy aliases, and pseudo-locales. Rejects blank values,
     /// surrounding white space, invariant aliases (such as <c>"und"</c>), and unknown tags without populating the
     /// runtime's global culture cache.
     /// </summary>

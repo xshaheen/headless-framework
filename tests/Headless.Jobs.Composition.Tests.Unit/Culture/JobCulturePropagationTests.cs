@@ -625,6 +625,31 @@ public sealed class JobCulturePropagationTests : TestBase
         occurrenceAfter.Status.Should().Be(JobStatus.Idle);
     }
 
+    [Theory]
+    [InlineData("zh-CN", "zh-CN")]
+    [InlineData("ar-SA-u-ca-gregory", null)]
+    public async Task scheduling_never_fails_because_of_the_ambient_culture(string ambient, string? expected)
+    {
+        var now = new DateTimeOffset(2026, 7, 26, 12, 0, 0, TimeSpan.Zero);
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(new FakeTimeProvider(now));
+        services.AddHeadlessJobs(options => options.AddModule<WiredCultureJobsModule>());
+        await using var sp = services.BuildServiceProvider();
+        var scheduler = sp.GetRequiredService<IJobScheduler>();
+        var store = sp.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+
+        Guid jobId;
+        using (CultureHelper.Use(ambient))
+        {
+            jobId = await scheduler.ScheduleAsync<WiredCultureJob>(now.AddHours(1), AbortToken);
+        }
+
+        var persisted = (await store.GetTimeJobByIdAsync(jobId, AbortToken))!;
+        persisted.Culture.Should().Be(expected);
+        persisted.UICulture.Should().Be(expected);
+    }
+
     [Fact]
     public async Task add_headless_jobs_wires_schedule_and_execute_culture_middlewares_and_in_memory_round_trip()
     {
