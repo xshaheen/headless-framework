@@ -550,12 +550,18 @@ public void should_bind_every_endpoint_as_declared()
 | A settable member of an `[AsParameters]` type with a default: `int Size { get; init; } = 10` | 400 when the value is missing, or `null` for a nullable member. The default never applies | A nullable member without a default, or a positional record parameter: `record Page(int Size = 10)` |
 | `IEnumerable<T>` without a source attribute | An empty sequence, resolved from the services | `T[]` |
 | An array of simple values without a source attribute on POST, PUT, or PATCH | The JSON body, and never the query string | `[FromQuery] T[]`, or `[FromBody]` when the body is the array |
-| A `required` nullable member of a form type | 400 when the field is missing | The nullable member without `required` |
-| A nullable or defaulted constructor parameter of a form type: `record Profile(string Name, string? Nickname)` | 400 when the field is missing | A nullable property: `record Profile(string Name) { public string? Nickname { get; init; } }` |
+| A `required` nullable member of a form type | 400 when the field is missing and another one of its object is sent | The nullable member without `required` |
+| A nullable or defaulted constructor parameter of a form type: `record Profile(string Name, string? Nickname)` | 400 when the field is missing and another one of its object is sent | A nullable property: `record Profile(string Name) { public string? Nickname { get; init; } }` |
 | A nullable struct of several values in a form type: `Point? Location` | Always `null`, even when every field is sent | A class, or a non-nullable `Point` |
 | A form type, or the type of one of its members, that is an interface, is abstract, or has several public constructors | The whole form is `null`, without an error | A class with exactly one public constructor |
 
 A member of a form type is read from one field only when its type implements `IParsable<T>`. A type with nothing but a static `TryParse` is filled member by member there, so the rows above apply to its members too.
+
+ASP.NET Core creates an object of a form type once any of its fields is sent, so three shapes pass the assertion:
+
+- An object with a single field, such as `record Tag(string? Value)`. Without that field the object itself is `null`.
+- `IFormFileCollection` and `IReadOnlyList<IFormFile>`, which a form without files binds empty. `IFormFile` and `IFormFile[]` follow the table.
+- A member declared as a type parameter, such as `T Value`, which counts as non-nullable even in `Box<string?>`. `T? Value` counts as nullable.
 
 A member of an `[AsParameters]` type of type `List<T>`, `IReadOnlyList<T>`, or `IReadOnlyCollection<T>` makes ASP.NET Core refuse to build its endpoints, so the assertion fails with ASP.NET Core's own exception, one member at a time. An `[AsParameters]` type whose constructor throws is reported as unchecked.
 

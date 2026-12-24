@@ -42,12 +42,13 @@ namespace Headless.Testing.AspNetCore;
 ///     body and ignores the query string;
 ///   </description></item>
 ///   <item><description>
-///     a <see langword="required"/> nullable member of a form type, which answers 400 when the field is not sent;
+///     a <see langword="required"/> nullable member of a form type, which answers 400 when the field is not sent but
+///     another one of its object is;
 ///   </description></item>
 ///   <item><description>
 ///     a constructor parameter of a form type that is nullable or has a default, such as the members of
-///     <c>record Profile(string Name, string? Nickname)</c>. ASP.NET Core requires every constructor parameter of a form
-///     type, so a form without the field answers 400;
+///     <c>record Profile(string Name, string? Nickname)</c>. ASP.NET Core requires every constructor parameter of an
+///     object it creates, so a form with the name alone answers 400;
 ///   </description></item>
 ///   <item><description>
 ///     a nullable struct of several values in a form, such as <c>Point? Location</c>, which ASP.NET Core never fills, so it
@@ -59,6 +60,12 @@ namespace Headless.Testing.AspNetCore;
 ///     error.
 ///   </description></item>
 /// </list>
+/// <para>
+/// ASP.NET Core creates an object of a form type once any of its members is sent. An object with a single member is
+/// therefore absent, not refused, when that member is, and is not reported. <see cref="IFormFileCollection"/> and
+/// <c>IReadOnlyList&lt;IFormFile&gt;</c> are never missing, because a form without files binds them empty. A member of a
+/// form type declared as a type parameter, such as <c>T Value</c>, counts as non-nullable even for <c>Box&lt;string?&gt;</c>.
+/// </para>
 /// <para>
 /// MVC actions bind by other rules and are skipped. ASP.NET Core itself refuses to build an endpoint with a
 /// <c>List&lt;T&gt;</c>, <c>IReadOnlyList&lt;T&gt;</c>, or <c>IReadOnlyCollection&lt;T&gt;</c> query value, so such an
@@ -303,11 +310,19 @@ public static class EndpointBindingAssertions
             yield break;
         }
 
-        var parameters = constructors is [var constructor] ? constructor.GetParameters() : [];
+        var (parameters, properties) = _FormMembers(type);
+
+        // Binding creates the object once any member was found, and only then refuses a missing one. Without its only
+        // member the object itself is absent, however that member is declared.
+        var canMissOne = parameters.Length + properties.Length > 1;
 
         foreach (var parameter in parameters)
         {
-            if (parameter.HasDefaultValue || _IsNullable(parameter))
+            if (
+                canMissOne
+                && (parameter.HasDefaultValue || _IsDeclaredNullable(parameter))
+                && !_IsAlwaysFound(parameter.ParameterType, [])
+            )
             {
                 yield return $"'{_NameOf(type)}.{parameter.Name}' is an optional constructor parameter of a form type, which "
                     + "ASP.NET Core requires, so a form without the field answers 400. Declare it as a nullable property "
@@ -322,21 +337,14 @@ public static class EndpointBindingAssertions
             }
         }
 
-        foreach (var property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        foreach (var property in properties)
         {
-            // Binding treats a property that a constructor parameter initializes as that parameter.
             if (
-                !AsParametersMembers.IsSettable(property)
-                || property.IsDefined(typeof(IgnoreDataMemberAttribute), inherit: true)
-                || Array.Exists(parameters, x =>
-                    string.Equals(x.Name, property.Name, StringComparison.OrdinalIgnoreCase)
-                )
+                canMissOne
+                && property.IsDefined(typeof(RequiredMemberAttribute), inherit: true)
+                && _IsDeclaredNullable(property)
+                && !_IsAlwaysFound(property.PropertyType, [])
             )
-            {
-                continue;
-            }
-
-            if (property.IsDefined(typeof(RequiredMemberAttribute), inherit: true) && _IsNullable(property))
             {
                 yield return $"'{_NameOf(type)}.{property.Name}' is required and nullable, so a form without the field answers "
                     + "400 instead of binding null. Remove 'required'.";
@@ -349,6 +357,48 @@ public static class EndpointBindingAssertions
                 yield return finding;
             }
         }
+    }
+
+    private static (ParameterInfo[] Parameters, PropertyInfo[] Properties) _FormMembers(Type type)
+    {
+        var parameters = type.GetConstructors() is [var constructor] ? constructor.GetParameters() : [];
+
+        // Binding treats a property that a constructor parameter initializes as that parameter.
+        var properties = type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            .Where(property =>
+                AsParametersMembers.IsSettable(property)
+                && !property.IsDefined(typeof(IgnoreDataMemberAttribute), inherit: true)
+                && !Array.Exists(parameters, x =>
+                    string.Equals(x.Name, property.Name, StringComparison.OrdinalIgnoreCase)
+                )
+            )
+            .ToArray();
+
+        return (parameters, properties);
+    }
+
+    // Binding finds a list of files in every form, empty when the form holds none, and so finds the object around it.
+    private static bool _IsAlwaysFound(Type type, HashSet<Type> visited)
+    {
+        if (type == typeof(IFormFileCollection) || type == typeof(IReadOnlyList<IFormFile>))
+        {
+            return true;
+        }
+
+        if (
+            _IsFormValue(type)
+            || Nullable.GetUnderlyingType(type) is not null
+            || typeof(IEnumerable).IsAssignableFrom(type)
+            || !visited.Add(type)
+        )
+        {
+            return false;
+        }
+
+        var (parameters, properties) = _FormMembers(type);
+
+        return parameters.Any(x => _IsAlwaysFound(x.ParameterType, visited))
+            || properties.Any(x => _IsAlwaysFound(x.PropertyType, visited));
     }
 
     // What a collection or a dictionary holds, found through the interface as binding does, so a subclass of one counts.
@@ -388,6 +438,65 @@ public static class EndpointBindingAssertions
         return parameter.ParameterType.IsValueType
             ? Nullable.GetUnderlyingType(parameter.ParameterType) is not null
             : new NullabilityInfoContext().Create(parameter).WriteState is NullabilityState.Nullable;
+    }
+
+    // NullabilityInfoContext calls a member declared as an unconstrained T nullable, whatever its argument is, because T
+    // could be. The declaration means it only when it says T?.
+    private static bool _IsDeclaredNullable(PropertyInfo property)
+    {
+        if (property.PropertyType.IsValueType || property.DeclaringType is not { IsConstructedGenericType: true } owner)
+        {
+            return _IsNullable(property);
+        }
+
+        var definition = (PropertyInfo)owner.GetGenericTypeDefinition().GetMemberWithSameMetadataDefinitionAs(property);
+
+        return definition.PropertyType.IsGenericParameter
+            ? _IsAnnotated(definition, definition.DeclaringType)
+            : _IsNullable(property);
+    }
+
+    private static bool _IsDeclaredNullable(ParameterInfo parameter)
+    {
+        if (
+            parameter.ParameterType.IsValueType
+            || parameter.Member.DeclaringType is not { IsConstructedGenericType: true } owner
+        )
+        {
+            return _IsNullable(parameter);
+        }
+
+        var constructor = (ConstructorInfo)
+            owner.GetGenericTypeDefinition().GetMemberWithSameMetadataDefinitionAs(parameter.Member);
+        var definition = constructor.GetParameters()[parameter.Position];
+
+        return definition.ParameterType.IsGenericParameter
+            ? _IsAnnotated(definition, constructor)
+            : _IsNullable(parameter);
+    }
+
+    // The compiler writes the annotation on the member, or once on the nearest scope whose members mostly share it.
+    private static bool _IsAnnotated(ICustomAttributeProvider member, MemberInfo? scope)
+    {
+        const byte annotated = 2;
+
+        if (
+            member.GetCustomAttributes(typeof(NullableAttribute), inherit: false)
+            is [NullableAttribute { NullableFlags: [var flag, ..] }]
+        )
+        {
+            return flag == annotated;
+        }
+
+        for (; scope is not null; scope = scope.DeclaringType)
+        {
+            if (scope.GetCustomAttribute<NullableContextAttribute>(inherit: false) is { } context)
+            {
+                return context.Flag == annotated;
+            }
+        }
+
+        return false;
     }
 
     private static bool _IsFromServices(PropertyInfo property, Type type, IServiceProviderIsService? isService)

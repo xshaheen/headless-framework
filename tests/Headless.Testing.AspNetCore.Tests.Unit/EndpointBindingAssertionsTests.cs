@@ -3,6 +3,7 @@
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Runtime.InteropServices;
 using System.Runtime.Serialization;
 using Headless.Testing.AspNetCore;
@@ -158,6 +159,62 @@ public sealed class EndpointBindingAssertionsTests : TestBase
             .And.Contain("'VisitGuide.phone' is an optional constructor parameter of a form type")
             .And.Contain("Declare it as a nullable property")
             .And.Contain("Used by POST /visit.");
+    }
+
+    [Theory]
+    [InlineData("optional parameter", "Name=a", "NickForm.Nick", true)]
+    [InlineData("defaulted parameter", "Name=a", "PagedForm.Page", true)]
+    [InlineData("optional parameters of a nested object", "Name=a&Tag.Value=b", "Tag.Color", true)]
+    [InlineData("only parameter of a nested object", "Name=a", "Label.Text", false)]
+    [InlineData("only parameter of a list item", "Name=a", "Label.Text", false)]
+    [InlineData("only parameter of a nullable form", "Other=a", "Label.Text", false)]
+    [InlineData("one file", "Name=a", "PhotoForm.Photo", true)]
+    [InlineData("array of files", "Name=a", "PhotoArrayForm.Photos", true)]
+    [InlineData("list of files", "Name=a", "PhotoListForm.Photos", false)]
+    [InlineData("collection of files", "Name=a", "PhotoCollectionForm.Photos", false)]
+    [InlineData("object that holds files", "Name=a", "AlbumForm.Album", false)]
+    [InlineData("optional parameter beside files", "Name=a", "CaptionedFiles.Caption", true)]
+    [InlineData("required member", "Name=a", "RequiredNickForm.Nick", true)]
+    [InlineData("only required member of a nested object", "Name=a", "RequiredLabel.Text", false)]
+    [InlineData("required collection of files", "Name=a", "RequiredPhotosForm.Photos", false)]
+    public async Task should_report_a_form_member_exactly_when_a_form_without_it_is_refused(
+        string shape,
+        string formWithoutIt,
+        string member,
+        bool refused
+    )
+    {
+        await using var app = await _StartAsync(app => app.MapPost("/form", _FormShapes[shape]).DisableAntiforgery());
+        using var form = new StringContent(
+            formWithoutIt,
+            new MediaTypeHeaderValue("application/x-www-form-urlencoded")
+        );
+
+        using var response = await app.GetTestClient().PostAsync("/form", form, AbortToken);
+        var findings = _FindingsOf(app);
+
+        response.StatusCode.Should().Be(refused ? HttpStatusCode.BadRequest : HttpStatusCode.OK);
+        findings.Contains($"'{member}' is ", StringComparison.Ordinal).Should().Be(refused, findings);
+    }
+
+    [Fact]
+    public async Task should_read_the_nullability_of_a_form_member_declared_as_a_type_parameter()
+    {
+        await using var app = await _StartAsync(static app =>
+        {
+            app.MapPost("/box", ([FromForm] Box<string> box) => box.Value);
+            app.MapPost("/slot", ([FromForm] Slot<string> slot) => slot.Value);
+            app.MapPost("/box-of-nullable", ([FromForm] Box<int?> box) => box.Value);
+            app.MapPost("/optional-box", ([FromForm] OptionalBox<string> box) => box.Value);
+            app.MapPost("/optional-slot", ([FromForm] OptionalSlot<string> slot) => slot.Value);
+        });
+
+        _Failure(app)
+            .Should()
+            .Contain("3 declaration(s)")
+            .And.Contain("'Box<Int32?>.Value' is an optional constructor parameter of a form type")
+            .And.Contain("'OptionalBox<String>.Value' is an optional constructor parameter of a form type")
+            .And.Contain("'OptionalSlot<String>.Value' is required and nullable");
     }
 
     [Fact]
@@ -360,6 +417,20 @@ public sealed class EndpointBindingAssertionsTests : TestBase
     private static FormUrlEncodedContent _Form(params (string Name, string Value)[] fields) =>
         new(fields.Select(static x => KeyValuePair.Create(x.Name, x.Value)));
 
+    private static string _FindingsOf(WebApplication app)
+    {
+        try
+        {
+            EndpointBindingAssertions.ShouldBindAsDeclared(app.Services);
+        }
+        catch (Exception exception) when (exception.Message.Contains("declaration(s)", StringComparison.Ordinal))
+        {
+            return exception.Message;
+        }
+
+        return "";
+    }
+
     private static string _Failure(WebApplication app)
     {
         var act = () => EndpointBindingAssertions.ShouldBindAsDeclared(app.Services);
@@ -444,11 +515,15 @@ public sealed class EndpointBindingAssertionsTests : TestBase
 
     private sealed class ProfileBadge
     {
+        public string? Icon { get; init; }
+
         public required string? Label { get; init; }
     }
 
     private sealed class ProfileContact
     {
+        public string? Kind { get; init; }
+
         public required string? Phone { get; init; }
     }
 
@@ -465,9 +540,133 @@ public sealed class EndpointBindingAssertionsTests : TestBase
 
     private sealed record VisitStop(string City, string? Note);
 
-    private sealed class VisitGuide(string? phone)
+    private sealed class VisitGuide(string name, string? phone)
     {
-        public string? Contact => phone;
+        public string Contact => $"{name} {phone}";
+    }
+
+    private static readonly Dictionary<string, Delegate> _FormShapes = new(StringComparer.Ordinal)
+    {
+        ["optional parameter"] = ([FromForm] NickForm form) => form.Name,
+        ["defaulted parameter"] = ([FromForm] PagedForm form) => form.Name,
+        ["optional parameters of a nested object"] = ([FromForm] TaggedForm form) => form.Name,
+        ["only parameter of a nested object"] = ([FromForm] LabeledForm form) => form.Name,
+        ["only parameter of a list item"] = ([FromForm] LabelsForm form) => form.Name,
+        ["only parameter of a nullable form"] = ([FromForm] Label? form) => form?.Text ?? "null",
+        ["one file"] = ([FromForm] PhotoForm form) => form.Name,
+        ["array of files"] = ([FromForm] PhotoArrayForm form) => form.Name,
+        ["list of files"] = ([FromForm] PhotoListForm form) => form.Name,
+        ["collection of files"] = ([FromForm] PhotoCollectionForm form) => form.Name,
+        ["object that holds files"] = ([FromForm] AlbumForm form) => form.Name,
+        ["optional parameter beside files"] = ([FromForm] CaptionedForm form) => form.Name,
+        ["required member"] = ([FromForm] RequiredNickForm form) => form.Name,
+        ["only required member of a nested object"] = ([FromForm] RequiredLabelForm form) => form.Name,
+        ["required collection of files"] = ([FromForm] RequiredPhotosForm form) => form.Name,
+    };
+
+    private sealed record NickForm(string Name, string? Nick);
+
+    private sealed record PagedForm(string Name, int Page = 1);
+
+    private sealed record Tag(string? Value, string? Color);
+
+    private sealed record Label(string? Text);
+
+    private sealed record PhotoForm(string Name, IFormFile? Photo);
+
+    private sealed record PhotoArrayForm(string Name, IFormFile[]? Photos);
+
+    private sealed record PhotoListForm(string Name, IReadOnlyList<IFormFile>? Photos);
+
+    private sealed record PhotoCollectionForm(string Name, IFormFileCollection? Photos);
+
+    private sealed record AlbumForm(string Name, Album? Album);
+
+    private sealed record CaptionedFiles(string? Caption, IFormFileCollection Files);
+
+    private sealed record Box<T>(T Value)
+    {
+        public string? Other { get; init; }
+    }
+
+    private sealed record OptionalBox<T>(T? Value)
+    {
+        public string? Other { get; init; }
+    }
+
+    private sealed class Slot<T>
+    {
+        public required T Value { get; init; }
+
+        public string? Other { get; init; }
+    }
+
+    private sealed class OptionalSlot<T>
+    {
+        public required T? Value { get; init; }
+
+        public string? Other { get; init; }
+    }
+
+    private sealed class TaggedForm
+    {
+        public string? Name { get; init; }
+
+        public Tag? Tag { get; init; }
+    }
+
+    private sealed class LabeledForm
+    {
+        public string? Name { get; init; }
+
+        public Label? Label { get; init; }
+    }
+
+    private sealed class LabelsForm
+    {
+        public string? Name { get; init; }
+
+        public List<Label>? Labels { get; init; }
+    }
+
+    private sealed class Album
+    {
+        public string? Title { get; init; }
+
+        public IReadOnlyList<IFormFile>? Pictures { get; init; }
+    }
+
+    private sealed class CaptionedForm
+    {
+        public string? Name { get; init; }
+
+        public CaptionedFiles? Files { get; init; }
+    }
+
+    private sealed class RequiredNickForm
+    {
+        public string? Name { get; init; }
+
+        public required string? Nick { get; init; }
+    }
+
+    private sealed class RequiredLabel
+    {
+        public required string? Text { get; init; }
+    }
+
+    private sealed class RequiredLabelForm
+    {
+        public string? Name { get; init; }
+
+        public RequiredLabel? Label { get; init; }
+    }
+
+    private sealed class RequiredPhotosForm
+    {
+        public string? Name { get; init; }
+
+        public required IFormFileCollection? Photos { get; init; }
     }
 
     private sealed class PlaceForm
