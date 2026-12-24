@@ -68,8 +68,12 @@ public sealed class PermissionManagerCustomProviderTests : TestBase
     [InlineData("Orders.Write", "")]
     [InlineData("Orders.Write", "ws_1:u1 ")]
     [InlineData("Orders.Write ", "ws_1:u1")]
-    public async Task should_refuse_an_invalid_unset_before_it_reaches_the_provider(string name, string providerKey)
+    [InlineData("", "ws_1:u1")]
+    [InlineData(null, "ws_1:u1")]
+    public async Task should_refuse_an_invalid_unset_before_it_reaches_the_provider(string? value, string providerKey)
     {
+        var name = value!;
+
         // given a record under the raw key, which the provider would remove
         _provider.Records.Add((providerKey, name));
 
@@ -111,6 +115,17 @@ public sealed class PermissionManagerCustomProviderTests : TestBase
     }
 
     [Fact]
+    public async Task should_not_ask_the_provider_to_delete_an_empty_batch()
+    {
+        // when
+        await _sut.DeleteAsync(_ProviderName, [], AbortToken);
+
+        // then
+        _provider.BatchDeletes.Should().Be(0);
+        _published.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task should_delete_by_prefix_through_the_provider()
     {
         // when
@@ -138,6 +153,8 @@ public sealed class PermissionManagerCustomProviderTests : TestBase
     private sealed class VaultProvider : IPermissionGrantProvider
     {
         public HashSet<(string Key, string Name)> Records { get; } = [];
+
+        public int BatchDeletes { get; private set; }
 
         public string Name => _ProviderName;
 
@@ -193,6 +210,7 @@ public sealed class PermissionManagerCustomProviderTests : TestBase
             CancellationToken cancellationToken
         )
         {
+            BatchDeletes++;
             var deleted = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
 
             foreach (var key in providerKeys.Distinct(StringComparer.Ordinal))

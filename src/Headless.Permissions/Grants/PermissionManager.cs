@@ -273,6 +273,11 @@ public sealed class PermissionManager(
             Argument.IsPortableKey(providerKey, paramName: nameof(providerKeys));
         }
 
+        if (providerKeys.Count == 0)
+        {
+            return;
+        }
+
         var provider = _FindProviderOrDefault(providerName);
 
         var removedByKey = provider is null
@@ -539,6 +544,7 @@ public sealed class PermissionManager(
 
         foreach (var permissionName in permissionNames)
         {
+            Argument.IsNotNullOrEmpty(permissionName, paramName: nameof(permissionNames));
             Argument.IsPortableKey(permissionName, paramName: nameof(permissionNames));
         }
 

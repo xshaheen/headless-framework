@@ -69,7 +69,7 @@ public interface IEnlistablePermissionGrantProvider : IPermissionGrantProvider
     /// <paramref name="unitOfWork" />'s transaction.
     /// </summary>
     /// <param name="unitOfWork">The unit whose transaction holds the delete.</param>
-    /// <param name="providerKeys">The provider targets.</param>
+    /// <param name="providerKeys">The provider targets. An empty collection deletes nothing.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>The deleted names per provider key; a key that stored nothing is absent.</returns>
     /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>

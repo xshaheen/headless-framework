@@ -177,6 +177,30 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
     }
 
     [Fact]
+    public async Task should_refuse_an_invalid_enlisted_removal_before_it_reaches_the_provider()
+    {
+        // given
+        Func<Task>[] removals =
+        [
+            () => _sut.UnsetAsync(_unit, "", _ProviderName, _ProviderKey, AbortToken),
+            () => _sut.UnsetAsync(_unit, [], _ProviderName, _ProviderKey, AbortToken),
+            () => _sut.UnsetAsync(_unit, "Users.Create", _ProviderName, "", AbortToken),
+            () => _sut.DeleteAsync(_unit, _ProviderName, (string)null!, AbortToken),
+            () => _sut.DeleteAsync(_unit, _ProviderName, "admin ", AbortToken),
+            () => _sut.DeleteAsync(_unit, null!, _ProviderKey, AbortToken),
+        ];
+
+        // when & then
+        foreach (var removal in removals)
+        {
+            await removal.Should().ThrowAsync<ArgumentException>();
+        }
+
+        _provider.ReceivedCalls().Should().BeEmpty();
+        _afterCommit.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task should_register_no_announcement_when_an_enlisted_delete_removed_nothing()
     {
         // given
