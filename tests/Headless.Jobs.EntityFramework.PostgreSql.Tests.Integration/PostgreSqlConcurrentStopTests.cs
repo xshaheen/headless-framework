@@ -19,9 +19,9 @@ public sealed class PostgreSqlConcurrentStopTests(PostgreSqlJobsCoordinationFixt
 {
     private static readonly TimeSpan _WaitBudget = TimeSpan.FromSeconds(60);
 
-    // How long the job keeps running after the stop begins: several of the peer's 500 ms beats, so a node that left
-    // at the start of the stop is observed gone well before the job is released.
-    private static readonly TimeSpan _DrainWindow = TimeSpan.FromSeconds(3);
+    // Membership checks made while the stop drains, 100 ms apart: together they span several of the peer's 500 ms beats,
+    // so a node that left at the start of the stop is observed gone well before the job is released.
+    private const int _DrainChecks = 30;
 
     [Fact]
     public async Task concurrent_stop_keeps_the_node_a_member_until_a_running_job_persists_its_outcome()
@@ -51,8 +51,7 @@ public sealed class PostgreSqlConcurrentStopTests(PostgreSqlJobsCoordinationFixt
 
             // when: the host stops while the job is still running
             var stop = node.StopAsync(ct);
-            var drainUntil = TimeProvider.System.GetTimestamp();
-            while (TimeProvider.System.GetElapsedTime(drainUntil) < _DrainWindow)
+            for (var check = 0; check < _DrainChecks; check++)
             {
                 (await _IsAliveAsync(peer, nodeIdentity, ct))
                     .Should()
@@ -179,7 +178,7 @@ public sealed class PostgreSqlConcurrentStopTests(PostgreSqlJobsCoordinationFixt
                 {
                     Id = id,
                     Function = function,
-                    ExecutionTime = DateTime.UtcNow,
+                    ExecutionTime = FixedInstants.LongPastUtc,
                     Retries = 0,
                     OnNodeDeath = NodeDeathPolicy.Retry,
                 },

@@ -18,6 +18,10 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<JobsTaskScheduler> _logger;
     private readonly Func<int, CancellationToken, Task>? _workerStartGate;
+
+    // A retry back-off rides out a fault, so it waits real time rather than the registered clock. Only a test passes
+    // another one.
+    private readonly TimeProvider _faultBackoffClock;
     private readonly SemaphoreSlim _longRunningSlots;
 
     // Worker-fault restart backoff: start at 100ms, double per consecutive fault up to a 30s ceiling, and stop
@@ -93,7 +97,8 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
         TimeSpan? idleWorkerTimeout = null,
         SoftSchedulerNotifyDebounce? notifyDebounce = null,
         ILogger<JobsTaskScheduler>? logger = null,
-        Func<int, CancellationToken, Task>? workerStartGate = null
+        Func<int, CancellationToken, Task>? workerStartGate = null,
+        TimeProvider? faultBackoffClock = null
     )
     {
         _maxConcurrency = Argument.IsPositive(maxConcurrency);
@@ -103,6 +108,7 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
         _timeProvider = Argument.IsNotNull(timeProvider);
         _logger = logger ?? NullLogger<JobsTaskScheduler>.Instance;
         _workerStartGate = workerStartGate;
+        _faultBackoffClock = faultBackoffClock ?? TimeProvider.System;
         var longRunningSlotCount = Argument.IsPositive(maxLongRunningConcurrency ?? Math.Min(maxConcurrency, 4));
         _longRunningSlots = new SemaphoreSlim(longRunningSlotCount);
         _maxPendingLongRunningAdmissions = longRunningSlotCount * 2;
@@ -509,10 +515,9 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
             {
                 try
                 {
-                    // A retry back-off rides out a fault, so it waits real time rather than the registered clock.
                     await Task.Delay(
                             _GetWorkerFaultRestartDelay(consecutiveFaults),
-                            TimeProvider.System,
+                            _faultBackoffClock,
                             _shutdownCts.Token
                         )
                         .ConfigureAwait(false);

@@ -211,7 +211,7 @@ public abstract class JobsIdempotentEnqueueConformanceTests<TFixture>(TFixture f
         var reservation = await db.Set<JobIdempotencyReservationEntity>()
             .SingleAsync(row => row.IdempotencyKey == idempotencyKey && row.Function == function, ct);
 
-        reservation.ExpiresAt = DateTime.UtcNow - TimeSpan.FromMinutes(1);
+        reservation.ExpiresAt = FixedInstants.LongPastUtc;
         await db.SaveChangesAsync(ct);
     }
 }

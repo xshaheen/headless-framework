@@ -31,13 +31,13 @@ public sealed class PostgreSqlClaimStrategyTests(PostgreSqlJobsCoordinationFixtu
             {
                 Id = Guid.NewGuid(),
                 Function = "locked",
-                ExecutionTime = DateTime.UtcNow.AddMinutes(-2),
+                ExecutionTime = FixedInstants.LongPastUtc,
             };
             var available = new TimeJobEntity
             {
                 Id = Guid.NewGuid(),
                 Function = "available",
-                ExecutionTime = DateTime.UtcNow.AddMinutes(-1),
+                ExecutionTime = FixedInstants.LongPastUtc.AddMinutes(1),
             };
             await persistence.AddTimeJobsAsync([locked, available], ct);
 
@@ -81,7 +81,7 @@ public sealed class PostgreSqlClaimStrategyTests(PostgreSqlJobsCoordinationFixtu
             {
                 Id = Guid.NewGuid(),
                 Function = "mapped",
-                ExecutionTime = DateTime.UtcNow.AddMinutes(-1),
+                ExecutionTime = FixedInstants.LongPastUtc,
             };
             await persistence.AddTimeJobsAsync([job], ct);
 
@@ -115,7 +115,7 @@ public sealed class PostgreSqlClaimStrategyTests(PostgreSqlJobsCoordinationFixtu
                             Function = "previous-mapped-cron",
                             ContractVersion = "mapped-v1",
                             Request = [7, 8],
-                            ExecutionTime = DateTime.UtcNow.AddMinutes(-2),
+                            ExecutionTime = FixedInstants.LongPastUtc,
                         }
                     );
                 await db.SaveChangesAsync(ct);
@@ -127,7 +127,7 @@ public sealed class PostgreSqlClaimStrategyTests(PostgreSqlJobsCoordinationFixtu
                 Expression = "* * * * *",
             };
             var direct = await persistence
-                .QueueCronJobOccurrencesAsync((DateTime.UtcNow.AddMinutes(1), [directContext]), ct)
+                .QueueCronJobOccurrencesAsync((FixedInstants.FarFutureUtc, [directContext]), ct)
                 .ToArrayAsync(ct);
             direct.Should().ContainSingle();
             direct[0].Function.Should().Be("mapped-cron");
@@ -175,7 +175,7 @@ public sealed class PostgreSqlClaimStrategyTests(PostgreSqlJobsCoordinationFixtu
             {
                 Id = Guid.NewGuid(),
                 Function = "rollback-root",
-                ExecutionTime = DateTime.UtcNow.AddMinutes(-1),
+                ExecutionTime = FixedInstants.LongPastUtc,
                 Children = [child],
             };
             await persistence.AddTimeJobsAsync([root], ct);

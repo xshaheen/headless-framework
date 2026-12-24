@@ -13,6 +13,8 @@ namespace Tests;
 
 public sealed class UnregisteredFunctionReleaseTests : TestBase
 {
+    private static readonly DateTime _ScheduledAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
     [Fact]
     public async Task releases_the_row_when_the_function_is_not_registered_on_this_node()
     {
@@ -50,7 +52,7 @@ public sealed class UnregisteredFunctionReleaseTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = "not-on-this-node",
             Type = JobType.TimeJob,
-            ExecutionTime = DateTime.UtcNow,
+            ExecutionTime = _ScheduledAt,
             RetryIntervals = [0],
             Status = JobStatus.Queued,
             RunCondition = RunCondition.OnSuccess,
@@ -108,7 +110,7 @@ public sealed class UnregisteredFunctionReleaseTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = "registered-parent",
             Type = JobType.TimeJob,
-            ExecutionTime = DateTime.UtcNow,
+            ExecutionTime = _ScheduledAt,
             RetryIntervals = [0],
             Status = JobStatus.Queued,
             CachedDelegate = (_, _, _) => Task.CompletedTask,
@@ -119,7 +121,7 @@ public sealed class UnregisteredFunctionReleaseTests : TestBase
             ParentId = parent.JobId,
             FunctionName = "not-on-this-node",
             Type = JobType.TimeJob,
-            ExecutionTime = DateTime.UtcNow,
+            ExecutionTime = _ScheduledAt,
             RetryIntervals = [0],
             Status = JobStatus.Idle,
             RunCondition = runCondition,

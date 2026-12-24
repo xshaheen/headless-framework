@@ -349,7 +349,7 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
 
     private async Task _ExpireLeasesAsync(string ownerId, CancellationToken cancellationToken)
     {
-        var past = DateTimeOffset.UtcNow.AddMinutes(-5);
+        var past = FixedInstants.LongPast;
         string[] tables = [fixture.QualifiedTimeJobsTable, fixture.QualifiedCronJobOccurrencesTable];
         foreach (var table in tables)
         {
@@ -456,7 +456,8 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
     }
 
     // Wide margins, so database-clock drift between seed and sweep cannot flip a row between lapsed and live.
-    private static DateTime _LeaseExpiry(bool lapsed) => DateTime.UtcNow.AddMinutes(lapsed ? -5 : 10);
+    private static DateTime _LeaseExpiry(bool lapsed) =>
+        lapsed ? FixedInstants.LongPastUtc : FixedInstants.FarFutureUtc;
 
     private Task _SeedRunningTimeJobAsync(
         Guid id,
@@ -492,7 +493,7 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
             owner,
             policy,
             _LeaseExpiry(lapsed),
-            DateTime.UtcNow.AddMinutes(-1),
+            FixedInstants.LongPastUtc,
             cancellationToken
         );
 

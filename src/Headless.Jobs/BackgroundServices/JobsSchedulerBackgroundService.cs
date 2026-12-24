@@ -3,6 +3,7 @@
 using Headless.Checks;
 using Headless.Jobs.Internal;
 using Headless.Jobs.JobsThreadPool;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -22,6 +23,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
     private readonly JobsExecutionTaskHandler _taskHandler;
     private readonly IJobFunctionConcurrencyGate _concurrencyGate;
     private readonly TimeProvider _timeProvider;
+    private readonly TimeProvider _stopClock;
     private readonly IJobsOwnerIdentity _ownerIdentity;
     private readonly SchedulerOptionsBuilder _schedulerOptions;
     private readonly JobsActivationBarrier _activationBarrier;
@@ -36,7 +38,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
     // scheduler is waited on again.
     private TaskCompletionSource? _drained;
 
-    // The part of the stop budget kept, on the real clock, for jobs the stop cancels to write their release: the
+    // The part of the stop budget kept, on the stop clock, for jobs the stop cancels to write their release: the
     // coordination heartbeat's leave budget, capped at half the stop budget so a short budget still lets jobs finish.
     private static readonly TimeSpan _ReleaseWindow = TimeSpan.FromSeconds(5);
 
@@ -74,7 +76,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
     // RestartIfNeeded on arbitrary caller threads, so it moves through Interlocked/Volatile rather than a plain field.
     private long _storeClockOffsetTicks;
 
-    // Real-clock timestamp of the host's stop start, or zero until ApplicationStopping fires. The host stops hosted
+    // Stop-clock timestamp of the host's stop start, or zero until ApplicationStopping fires. The host stops hosted
     // services one after another, so services registered after Jobs stop first and spend part of the host's shutdown
     // timeout before StopAsync runs here; counting the budget from the host's stop keeps the release window inside the
     // host's deadline.
@@ -104,7 +106,8 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
         JobsActivationBarrier activationBarrier,
         ILogger<JobsSchedulerBackgroundService> logger,
         IHostApplicationLifetime? hostLifetime = null,
-        JobsFallbackWake? fallbackWake = null
+        JobsFallbackWake? fallbackWake = null,
+        [FromKeyedServices(JobsKeys.StopClock)] TimeProvider? stopClock = null
     )
     {
         _executionContext = Argument.IsNotNull(executionContext);
@@ -114,6 +117,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
         _internalJobsManager = Argument.IsNotNull(internalJobsManager);
         _concurrencyGate = Argument.IsNotNull(concurrencyGate);
         _timeProvider = Argument.IsNotNull(timeProvider);
+        _stopClock = stopClock ?? TimeProvider.System;
         _ownerIdentity = Argument.IsNotNull(ownerIdentity);
         _schedulerOptions = Argument.IsNotNull(schedulerOptions);
         _activationBarrier = Argument.IsNotNull(activationBarrier);
@@ -128,11 +132,10 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
         // the host started, still measures from the host's stop.
         _hostStoppingRegistration = hostLifetime?.ApplicationStopping.Register(
             static state =>
-                Interlocked.CompareExchange(
-                    ref ((JobsSchedulerBackgroundService)state!)._hostStopStartedAt,
-                    TimeProvider.System.GetTimestamp(),
-                    0
-                ),
+            {
+                var service = (JobsSchedulerBackgroundService)state!;
+                Interlocked.CompareExchange(ref service._hostStopStartedAt, service._stopClock.GetTimestamp(), 0);
+            },
             this
         )
             ?? default;
@@ -643,10 +646,10 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
     private async Task _StopCoreAsync(CancellationToken cancellationToken)
     {
         // The stop budget is real elapsed time, whatever clock the app schedules on, so it lines up with the host's own
-        // shutdown deadline. It counts from the host's stop start; a stop outside one (a manual stop, or a host without
-        // a lifetime) counts from here.
+        // shutdown deadline (JobsKeys.StopClock). It counts from the host's stop start; a stop outside one (a manual
+        // stop, or a host without a lifetime) counts from here.
         var hostStopStartedAt = Interlocked.Read(ref _hostStopStartedAt);
-        var stopStarted = hostStopStartedAt != 0 ? hostStopStartedAt : TimeProvider.System.GetTimestamp();
+        var stopStarted = hostStopStartedAt != 0 ? hostStopStartedAt : _stopClock.GetTimestamp();
 
         // Draining first: an item still queued in the pool hands its row back instead of starting a job, so the waits
         // below cover only jobs that were already running.
@@ -659,7 +662,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
 
         // In-flight jobs get the budget, less the release window, to finish and write their own outcome, so a routine
         // deploy is not node death.
-        var finishWindow = budget - releaseWindow - TimeProvider.System.GetElapsedTime(stopStarted);
+        var finishWindow = budget - releaseWindow - _stopClock.GetElapsedTime(stopStarted);
         await _WaitForRunningTasksAsync(finishWindow, cancellationToken).ConfigureAwait(false);
 
         // Immediate and fallback dispatch do not flow through this service's ExecuteAsync, so they cannot use its
@@ -671,7 +674,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
         // Every cancelled job now settles its row by its node-death policy, without charging a retry. Returning
         // before those writes land would let the host dispose the store under them, so spend the rest of the budget
         // waiting for them; a job that ignores cancellation past it falls to reclaim like a crash.
-        var remaining = budget - TimeProvider.System.GetElapsedTime(stopStarted);
+        var remaining = budget - _stopClock.GetElapsedTime(stopStarted);
         await _WaitForRunningTasksAsync(remaining, cancellationToken).ConfigureAwait(false);
     }
 
@@ -686,7 +689,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
         {
             await _taskScheduler
                 .WaitForRunningTasksAsync()
-                .WaitAsync(timeout, TimeProvider.System, cancellationToken)
+                .WaitAsync(timeout, _stopClock, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (TimeoutException)

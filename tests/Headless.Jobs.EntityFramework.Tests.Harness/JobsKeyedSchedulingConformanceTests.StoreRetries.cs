@@ -24,7 +24,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
 
         if (cron)
         {
-            var paused = await store.PauseCronJobAsync(definition.Id, DateTimeOffset.UtcNow, AbortToken);
+            var paused = await store.PauseCronJobAsync(definition.Id, FixedInstants.LongPast, AbortToken);
             paused.Should().NotBeNull();
             paused!.IsPaused.Should().BeTrue();
             paused.ScheduleRevision.Should().Be(definition.ScheduleRevision + 1);

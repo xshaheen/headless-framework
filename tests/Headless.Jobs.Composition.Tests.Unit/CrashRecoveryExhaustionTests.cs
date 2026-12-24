@@ -16,6 +16,8 @@ namespace Tests;
 /// </summary>
 public sealed class CrashRecoveryExhaustionTests : TestBase
 {
+    private static readonly DateTime _ScheduledAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
     [Fact]
     public async Task terminalizes_without_invoking_the_handler_when_recovery_exhausted_the_budget()
     {
@@ -140,7 +142,7 @@ public sealed class CrashRecoveryExhaustionTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = "fn",
             Type = JobType.TimeJob,
-            ExecutionTime = DateTime.UtcNow,
+            ExecutionTime = _ScheduledAt,
             Retries = retries,
             RetryCount = retryCount,
             RetryIntervals = [0],

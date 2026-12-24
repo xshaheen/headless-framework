@@ -1129,7 +1129,7 @@ describe('jobs runs list reads', () => {
         ...running,
         progressPercent: 62.5,
         progressMessage: 'step 25 of 40',
-        progressUpdatedAt: new Date().toISOString(),
+        progressUpdatedAt: vi.getMockedSystemTime()!.toISOString(),
         version: '2',
       }),
     )
