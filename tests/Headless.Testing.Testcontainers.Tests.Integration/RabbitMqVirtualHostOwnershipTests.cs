@@ -42,15 +42,15 @@ public sealed class RabbitMqVirtualHostOwnershipTests(RabbitMqOwnershipFixture f
     {
         var stalled = StalledExecContainer.Create(fixture.Container, "delete_vhost");
         // The bound also covers the real rabbitmqctl commands CreateAsync runs first (add_vhost, set_permissions),
-        // which take over 2 s while other container suites load the machine. 10 s keeps the setup clear of it and
-        // still ends the stalled delete well inside the 30 s ceiling below.
+        // which take over 2 s while other container suites load the machine. Each attempt gets an equal share of the
+        // bound, so 20 s keeps the setup clear of it and still ends the stalled delete inside the 30 s ceiling below.
         var other = await RabbitMqVirtualHostOwnership.CreateAsync(
             stalled,
             (ushort)fixture.Port,
             fixture.UserName,
             fixture.Password,
             AbortToken,
-            commandTimeout: TimeSpan.FromSeconds(10)
+            commandTimeout: TimeSpan.FromSeconds(20)
         );
 
         var dispose = other.DisposeAsync().AsTask();
