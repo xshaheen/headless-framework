@@ -8,7 +8,12 @@ public sealed record SesComplaintEvent
 {
     /// <summary>The recipients that may have submitted the complaint.</summary>
     [JsonPropertyName("complainedRecipients")]
-    public ComplainedRecipient[] ComplainedRecipients { get; init; } = [];
+    public ComplainedRecipient[] ComplainedRecipients
+    {
+        get;
+        // Source-generated deserialization assigns null to an init property the JSON omits.
+        init => field = value ?? [];
+    } = [];
 
     /// <summary>A unique ID for the complaint.</summary>
     [JsonPropertyName("feedbackId")]
