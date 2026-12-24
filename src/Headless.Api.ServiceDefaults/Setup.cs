@@ -51,6 +51,9 @@ public static class SetupApi
 {
     private const string _HeadlessWildcardSourceName = "Headless.*";
 
+    // Published by every MemoryCache that tracks statistics, the credential and user-agent caches included.
+    private const string _MemoryCacheMeterName = "Microsoft.Extensions.Caching.Memory.MemoryCache";
+
     // ASP.NET Core has no HeaderNames or IHeaderDictionary member for this header.
     private const string _ReferrerPolicyHeader = "Referrer-Policy";
 
@@ -355,7 +358,8 @@ public static class SetupApi
                         .AddHttpClientInstrumentation()
                         .AddRuntimeInstrumentation()
                         .AddMeter(builder.Environment.ApplicationName, builder.Environment.ApplicationName + ".*")
-                        .AddMeter(_HeadlessWildcardSourceName);
+                        .AddMeter(_HeadlessWildcardSourceName)
+                        .AddMeter(_MemoryCacheMeterName);
 
                     options.OpenTelemetry.ConfigureMetrics?.Invoke(metrics);
                 })
