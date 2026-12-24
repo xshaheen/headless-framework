@@ -210,7 +210,7 @@ var marketing = provider.GetRequiredService<IEmailSenderProvider>().GetSender("m
 
 ## Headless.Emails.Aws
 
-The AWS SES v2 provider (`AWSSDK.SimpleEmailV2`), plus typed contracts for SES event notifications.
+The AWS SES v2 provider (`AWSSDK.SimpleEmailV2`), plus typed contracts for SES event notifications and a verifier for events that Amazon SNS posts to an HTTPS endpoint.
 
 ### Setup
 
@@ -218,7 +218,7 @@ The AWS SES v2 provider (`AWSSDK.SimpleEmailV2`), plus typed contracts for SES e
 dotnet add package Headless.Emails.Aws
 ```
 
-`UseAwsSes(AWSOptions?)` takes the AWS SDK options. Pass `null` to use the `AWSOptions` already registered in DI, or the AWS SDK defaults.
+`UseAwsSes(AWSOptions?, string? configurationSetName = null)` takes the AWS SDK options. Pass `null` to use the `AWSOptions` already registered in DI, or the AWS SDK defaults. Name a configuration set when you need bounce and complaint events: see [Email event tracking](#email-event-tracking).
 
 ```csharp
 using Amazon;
@@ -236,6 +236,9 @@ builder.Services.AddHeadlessEmails(setup => setup.UseAwsSes(awsOptions));
 
 // Or as a named sender, keyed "ses":
 // setup.AddNamed("ses", i => i.UseAwsSes(awsOptions));
+
+// Or with a configuration set, on either builder:
+// setup.UseAwsSes(awsOptions, "transactional");
 ```
 
 ```json
@@ -251,6 +254,7 @@ builder.Services.AddHeadlessEmails(setup => setup.UseAwsSes(awsOptions));
 ### Design and runtime behavior
 
 - **Failures.** Every SES rejection, such as a rejected message, an unverified `MAIL FROM` domain, a suspended account, or throttling, returns a failed response carrying the SES error message. On success, `ProviderMessageId` is the SES message id.
+- **Configuration set.** Each sender sends its own `configurationSetName` with every message. Without one, SES uses the sending identity's default configuration set, or none. A blank name throws `ArgumentException` at registration. A name SES does not know returns a failed response at send time.
 - **BCC.** BCC recipients go in the SES envelope. On the raw MIME path the `Bcc` header is removed, so recipients never see each other.
 - **Display names.** Sender and recipient display names are sent as RFC 5322 mailboxes: a name with `,`, `"`, `<`, or `;` is quoted, and a non-ASCII name is RFC 2047 encoded.
 - **Logging.** A failure logs the SES error code, HTTP status, and request id. It never logs addresses or the exception message, which can contain a rejected address.
@@ -258,7 +262,9 @@ builder.Services.AddHeadlessEmails(setup => setup.UseAwsSes(awsOptions));
 
 ### Email event tracking
 
-SES can publish sending events (delivery, bounce, complaint, open, click, and others) for a configuration set to a destination such as an Amazon SNS topic. The `Headless.Emails.Aws.Tracking` namespace has typed contracts for those JSON payloads. You own the transport (an SNS HTTPS subscription, an SQS poller, a Lambda) and the handling.
+SES publishes sending events (delivery, bounce, complaint, open, click, and others) only for messages sent with a configuration set, to that set's event destinations, such as an Amazon SNS topic. Name the set in `UseAwsSes(awsOptions, "transactional")`, or give the sending identity a default one.
+
+The `Headless.Emails.Aws.Tracking` namespace has typed contracts for the event JSON. When SNS posts the events to your HTTPS endpoint, use `SesWebhookVerifier`, described in the next section. When you read them from SQS or a Lambda, you own the transport: deserialize the event record yourself.
 
 Every property has an explicit `[JsonPropertyName]`, so deserialization works with any `JsonSerializerOptions`. Unknown fields are kept, not rejected.
 
@@ -297,6 +303,111 @@ switch (notification?.EventType)
 ```
 
 Correlate an event with a send through `notification.Mail.MessageId`, which equals the send's `ProviderMessageId`.
+
+### Receive SES events over an SNS HTTPS subscription
+
+An SNS endpoint is public, and any AWS account can have SNS sign a message for its own topic. `SesWebhookVerifier` accepts a message only when its signed topic is one you configured and its signature is valid. Never deserialize the posted body into `EmailTrackingNotification` directly: the body is an SNS envelope, so `EventType` is null, and nothing has checked who sent it.
+
+1. In AWS, create a **standard** SNS topic and set its `SignatureVersion` attribute to `2`. New topics use version 1 (SHA-1), which the verifier refuses. Set `AllowSignatureVersion1` only while you cannot change the topic.
+2. Add the topic as an event destination of the configuration set your sender names.
+3. Register the verifier. The host does not need `UseAwsSes`.
+
+   ```csharp
+   builder.Services.AddHeadlessSesWebhooks(); // binds Headless:Emails:AwsSesWebhook
+   ```
+
+   ```json
+   {
+     "Headless": {
+       "Emails": {
+         "AwsSesWebhook": {
+           "TopicArns": ["arn:aws:sns:us-east-1:123456789012:ses-events"]
+         }
+       }
+     }
+   }
+   ```
+
+4. Map the endpoint and deploy it.
+
+   ```csharp
+   using Headless.Emails.Aws.Tracking;
+
+   app.MapPost(
+           "/webhooks/ses",
+           async (HttpRequest request, SesWebhookVerifier verifier, CancellationToken cancellationToken) =>
+           {
+               // SNS posts text/plain, so read the raw body. Do not bind it as JSON.
+               using var reader = new StreamReader(request.Body);
+               var body = await reader.ReadToEndAsync(cancellationToken);
+               var result = await verifier.VerifyAsync(body, cancellationToken);
+
+               if (!result.IsVerified)
+               {
+                   // SNS retries a 5xx. It drops a message answered with 4xx.
+                   return result.Status is SesWebhookStatus.CertificateUnavailable
+                       ? Results.StatusCode(StatusCodes.Status503ServiceUnavailable)
+                       : Results.StatusCode(StatusCodes.Status403Forbidden);
+               }
+
+               if (result.Message.Type is SesWebhookMessageType.SubscriptionConfirmation)
+               {
+                   return await verifier.ConfirmSubscriptionAsync(result.Message, cancellationToken)
+                       ? Results.Ok()
+                       : Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+               }
+
+               if (result.Message.Notification is { } notification)
+               {
+                   // Skip result.Message.MessageId if you already handled it, then switch on notification.EventType.
+               }
+
+               return Results.Ok();
+           }
+       )
+       .AllowAnonymous();
+   ```
+
+5. Subscribe the endpoint's HTTPS URL to the topic. Leave **raw message delivery** off, because a raw body carries no signature.
+6. Attach a dead-letter queue to the subscription. By default SNS retries a failed HTTPS delivery only 3 times, 20 seconds apart, and then discards the event. To cover a longer outage without a queue, raise the retries in the subscription's delivery policy.
+
+**Verify:** the subscription changes from "Pending confirmation" to "Confirmed" in the SNS console. Then send an email to `bounce@simulator.amazonses.com` and assert that the endpoint receives a `Bounce` event whose `Mail.MessageId` equals the send's `ProviderMessageId`. A missing or malformed topic ARN, a subscription ARN, or a FIFO topic ARN fails the start with `OptionsValidationException`.
+
+| Outcome | Meaning | Answer |
+| --- | --- | --- |
+| `Verified` | Authentic, from a configured topic. `Message` is set. | 2xx after you handled it |
+| `Refused` | Not authentic, or not accepted. `RefusalReason` says why: `MalformedMessage`, `UnknownTopic`, `UnsupportedSignatureVersion`, `UntrustedCertificateUrl`, `UntrustedSubscribeUrl`, or `InvalidSignature`. | 4xx |
+| `CertificateUnavailable` | The SNS signing certificate could not be read, so authenticity is unknown. | 5xx, so SNS retries |
+
+- **Deduplicate by `Message.MessageId`.** SNS delivers at least once, and a retry keeps the id and the original `PublishedAt`. The verifier has no replay window, because a delivery policy or a dead-letter queue redrive can deliver an event long after it was published.
+- **Handle a null `Notification` with 2xx.** SES publishes a plain-text test message when you add the topic as a destination, and a retry cannot change a body that is not an event record. `Message.Body` has the signed text. The verifier logs a warning with the message id. Identity feedback notifications (`notificationType` instead of `eventType`) are not event records and arrive this way too: use a configuration set event destination instead.
+- **Never log `Message.Body`.** It contains recipient addresses. The verifier never logs or exposes the confirmation token or subscribe URL.
+- **Network use.** The verifier reads the certificate over HTTPS from the SNS host of the topic's region, follows no redirect, and caches it in the process. Allow outbound HTTPS to `sns.<region>.amazonaws.com` (`sns.<region>.amazonaws.com.cn` in China). Each request times out after 10 seconds, because SNS waits 15 seconds for your answer.
+- **`UnsubscribeConfirmation`** is verified and reported in `Message.Type`. It cannot be confirmed: `ConfirmSubscriptionAsync` throws `ArgumentException` for every type but `SubscriptionConfirmation`.
+
+`AddHeadlessSesWebhooks` also has `IConfiguration`, `Action<SesWebhookOptions>`, and `Action<SesWebhookOptions, IServiceProvider>` overloads. `Headless.Emails.Aws` ships a generated `ConfigurationSchema.json` for the section; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
+
+To test the endpoint without AWS, sign messages with `SesWebhookTestSigner` and make its handler the primary handler of the verifier's client. Every verification rule still runs.
+
+```csharp
+using Headless.Emails.Aws.Testing;
+using Headless.Emails.Aws.Tracking;
+
+using var signer = new SesWebhookTestSigner("arn:aws:sns:us-east-1:123456789012:ses-events");
+
+// In the test host's service configuration, after the application's own registrations:
+services
+    .AddHttpClient(SesWebhookVerifier.HttpClientName)
+    .ConfigurePrimaryHttpMessageHandler(signer.CreateHttpMessageHandler);
+
+// Post these bodies to the endpoint. To test a refusal, change the text inside Message.
+var bounce = signer.SignNotification("""{ "eventType": "Bounce", "mail": { "messageId": "ses-1" } }""");
+var confirmation = signer.SignSubscriptionConfirmation(); // then assert signer.ConfirmationCount == 1
+```
+
+The signer's topic ARN must be one of the application's `TopicArns`. When the test host uses a fake `TimeProvider`, pass it to the signer too, because the certificate's validity period is checked against it.
+
+### Event types
 
 Types: `EmailTrackingNotification`, `MailDetails` (`EmailHeader`, `EmailCommonHeaders`), `SesSendEvent`, `SesDeliveryEvent`, `SesDeliveryDelayEvent` (`DelayedRecipient`), `SesOpenEvent`, `SesClickEvent`, `SesBounceEvent` (`BouncedRecipient`), `SesComplaintEvent` (`ComplainedRecipient`), `SesRejectEvent`, and `SesRenderingFailureEvent`. Constants: `EmailEventTypes`, `BounceTypes`, `BounceSubTypes`, `DelayTypes`, and `ComplaintFeedbackTypes`.
 

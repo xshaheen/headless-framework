@@ -21,6 +21,7 @@ namespace Tests;
 /// </summary>
 public sealed class JobRunOwnershipTests : TestBase
 {
+    private static readonly DateTime _ScheduledAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
     private const string _Function = "ownership.job";
     private const string _ChildFunction = "ownership.job.child";
 
@@ -455,7 +456,7 @@ public sealed class JobRunOwnershipTests : TestBase
             {
                 Id = Guid.NewGuid(),
                 Function = _Function,
-                ExecutionTime = DateTime.UtcNow,
+                ExecutionTime = _ScheduledAt,
                 Retries = retries,
                 RetryCount = retryCount,
                 RetryIntervals = [0],
@@ -508,7 +509,7 @@ public sealed class JobRunOwnershipTests : TestBase
                         FunctionName = _child.Function,
                         ContractVersion = _child.ContractVersion,
                         Type = JobType.TimeJob,
-                        ExecutionTime = DateTime.UtcNow,
+                        ExecutionTime = _ScheduledAt,
                         Status = _child.Status,
                         RunCondition = RunCondition.InProgress,
                         RetryCount = _child.RetryCount,

@@ -41,4 +41,7 @@ public enum JobWorkflowEventKind
 
     /// <summary>The workflow deadline elapsed while forward work was still draining.</summary>
     DeadlineExceeded = 9,
+
+    /// <summary>An operator retried eligible unhandled forward failures and returned the workflow to <see cref="JobWorkflowStatus.Running"/>.</summary>
+    WorkflowRetried = 10,
 }

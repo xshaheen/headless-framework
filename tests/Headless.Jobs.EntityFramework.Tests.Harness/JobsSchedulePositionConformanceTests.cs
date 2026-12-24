@@ -34,7 +34,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
     where TFixture : class, IJobsCoordinationFixture
 {
     private static readonly TimeSpan _Tolerance = TimeSpan.FromMicroseconds(1);
-    private static readonly TimeProvider _FarBehindClock = new SkewedTimeProvider(TimeSpan.FromDays(-4000));
+    private static readonly TimeProvider _FarBehindClock = new FrozenNodeClock(FixedInstants.LongPast);
 
     [Fact]
     public virtual Task advance_from_the_observed_watermark_persists_the_new_position() =>
@@ -58,7 +58,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
 
             // The returned instant is the store's, so it must sit near real time — this is what recovery later compares
             // the watermark against.
-            advanced.StoreUtcNow.Should().BeCloseTo(DateTime.UtcNow, TimeSpan.FromMinutes(1));
+            advanced.StoreUtcNow.Should().BeCloseTo(await fixture.ReadStoreUtcNowAsync(ct), TimeSpan.FromMinutes(1));
         });
 
     [Fact]
@@ -247,7 +247,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         await using var host = await fixture.StartHostAsync(
             "advance-skew",
             start: false,
-            timeProvider: new SkewedTimeProvider(skew),
+            timeProvider: await fixture.CreateSkewedNodeClockAsync(skew, ct),
             cancellationToken: ct
         );
         var persistence = host.Persistence;
@@ -291,7 +291,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         accepted!
             .StoreUtcNow.Should()
             .BeCloseTo(
-                DateTime.UtcNow,
+                await fixture.ReadStoreUtcNowAsync(ct),
                 TimeSpan.FromMinutes(5),
                 "the returned instant must be the store's; the node's own clock is {0} fast",
                 skew
@@ -299,7 +299,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         accepted
             .StoreUtcNow.Should()
             .BeBefore(
-                DateTime.UtcNow.Add(skew).AddMinutes(-30),
+                (await fixture.ReadStoreUtcNowAsync(ct)).Add(skew).AddMinutes(-30),
                 "the returned instant must not carry this node's skew"
             );
     }
@@ -368,6 +368,40 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
             .Should()
             .NotBeNull("the restarted node must own the later claim");
         lease.ExpiresAt.Should().NotBeNull("the later claim owns the lease stamp");
+    }
+
+    /// <summary>
+    /// Resuming a definition or editing its schedule stores the next occurrence ahead of its instant. The scheduler
+    /// must sleep toward that row: a claim made on sight would run the job early.
+    /// </summary>
+    [Fact]
+    public virtual async Task a_stored_occurrence_due_later_is_not_claimed_by_the_scheduler_poll()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("stored-future", ct);
+        var (cronId, seeded) = await _SeedAndReadCronAsync(
+            JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
+            nextDueOffsetSeconds: 600,
+            cancellationToken: ct
+        );
+        var occurrenceId = Guid.NewGuid();
+        await fixture.SeedCronOccurrenceAsync(
+            occurrenceId,
+            cronId,
+            (int)JobStatus.Idle,
+            ownerId: null,
+            NodeDeathPolicy.Retry,
+            lockedUntil: null,
+            seeded.NextDueUtc,
+            ct
+        );
+
+        var (wake, functions) = await host.Services.GetRequiredService<IInternalJobManager>().GetNextJobs(ct);
+
+        functions.Should().BeEmpty();
+        wake.WakeAtStoreUtc.Should().NotBeNull();
+        wake.Remaining.Should().BeGreaterThan(TimeSpan.FromMinutes(9));
+        (await fixture.ReadCronOccurrenceAsync(occurrenceId, ct)).Should().Be(((int)JobStatus.Idle, (string?)null));
     }
 
     [Fact]
@@ -589,7 +623,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         // Whole seconds: PostgreSQL materializes DateTime at microsecond granularity, so a tick-precision instant
         // would miss the guard's equality predicate and the scenario would report "materialized" for a reason
         // that has nothing to do with the terminal row.
-        var now = DateTime.UtcNow;
+        var now = await fixture.ReadStoreUtcNowAsync(ct);
         var executionTime = new DateTime(
             now.Year,
             now.Month,
@@ -689,7 +723,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
             start: false,
             cancellationToken: ct
         );
-        var now = DateTime.UtcNow;
+        var now = await fixture.ReadStoreUtcNowAsync(ct);
         var deferred = new CronJobEntity
         {
             Id = Guid.NewGuid(),
@@ -734,7 +768,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
             cancellationToken: ct
         );
         var persistence = host.Persistence;
-        var now = DateTime.UtcNow;
+        var now = await fixture.ReadStoreUtcNowAsync(ct);
         const int pageSize = 8;
 
         // Every excluded definition sorts strictly before the healthy one, so nothing but a resumed read reaches it.
@@ -1154,12 +1188,6 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
             expected.ReconciledThroughUtc,
             expected.NextDueUtc
         );
-
-    /// <summary>A TimeProvider deliberately offset from real time. Only <c>GetUtcNow</c> is exercised.</summary>
-    private sealed class SkewedTimeProvider(TimeSpan offset) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UtcNow.Add(offset);
-    }
 }
 
 internal sealed class FailAfterCronPositionUpdateInterceptor : DbCommandInterceptor

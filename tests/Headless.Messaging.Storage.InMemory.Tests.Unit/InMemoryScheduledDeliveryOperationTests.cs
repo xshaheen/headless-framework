@@ -9,7 +9,8 @@ namespace Tests;
 
 public sealed class InMemoryScheduledDeliveryOperationTests : ScheduledDeliveryOperationConformanceTests
 {
-    protected override TimeProvider CreateHistoryClock() => new FakeTimeProvider(DateTimeOffset.UtcNow);
+    protected override TimeProvider CreateHistoryClock() =>
+        new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
 
     protected override Task AgeHistoryAsync(ServiceProvider provider, TimeSpan age)
     {

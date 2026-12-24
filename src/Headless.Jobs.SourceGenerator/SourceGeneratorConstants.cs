@@ -52,4 +52,7 @@ internal static class SourceGeneratorConstants
 
     /// <summary><c>JobContract.InitialVersion</c>, the contract version of a job that declares none.</summary>
     public const string InitialContractVersion = "1";
+
+    /// <summary><c>JobContract.MaxExecutionTimeoutSeconds</c> (30 days), the upper bound of <c>TimeoutSeconds</c>.</summary>
+    public const int MaxExecutionTimeoutSeconds = 30 * 24 * 60 * 60;
 }

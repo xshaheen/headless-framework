@@ -447,6 +447,60 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
         persisted.Lease.State.Should().NotBe(RowLeaseState.Active);
     }
 
+    /// <summary>
+    /// Resuming a definition or editing its schedule stores the next occurrence ahead of its instant. Seeing that row
+    /// must only set the wake: a claim made now would dispatch the run early.
+    /// </summary>
+    [Theory]
+    [InlineData(20)]
+    [InlineData(30)]
+    public async Task should_claim_a_stored_occurrence_only_once_the_store_clock_reaches_it(int projectionMinutes)
+    {
+        var storeTime = new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
+        // The node runs an hour ahead, so a decision made on its clock would see the row as due.
+        var nodeTime = new FakeTimeProvider(new DateTimeOffset(_Now.AddHours(1), TimeSpan.Zero));
+        var (manager, provider) = _Create(storeTime, nodeTime);
+        var definition = _Definition(nextDue: _Now.AddMinutes(projectionMinutes));
+        // Minute 20 of each hour, so reaching the occurrence leaves no missed tick behind it.
+        definition.Expression = "0 20 * * * *";
+        var occurrence = _Occurrence(definition.Id, _Now.AddMinutes(20));
+        await provider.InsertCronJobsAsync([definition], AbortToken);
+        await provider.InsertCronJobOccurrencesAsync([occurrence], AbortToken);
+
+        var (wake, early) = await manager.GetNextJobs(AbortToken);
+
+        early.Should().BeEmpty("the occurrence is twenty minutes away on the store clock");
+        wake.Remaining.Should().Be(TimeSpan.FromMinutes(20));
+        var untouched = (await provider.GetAllCronJobOccurrencesAsync(x => x.Id == occurrence.Id, AbortToken))
+            .Should()
+            .ContainSingle()
+            .Subject;
+        untouched.Status.Should().Be(JobStatus.Idle);
+        untouched.Lease.State.Should().NotBe(RowLeaseState.Active);
+
+        storeTime.Advance(TimeSpan.FromMinutes(20));
+        var (dueWake, due) = await manager.GetNextJobs(AbortToken);
+
+        dueWake.Remaining.Should().Be(TimeSpan.Zero);
+        due.Should().ContainSingle().Which.JobId.Should().Be(occurrence.Id);
+    }
+
+    [Fact]
+    public async Task should_wake_for_an_earlier_time_job_without_claiming_a_later_stored_occurrence()
+    {
+        var (manager, provider) = _Create();
+        var definition = _Definition(nextDue: _Now.AddMinutes(30));
+        var occurrence = _Occurrence(definition.Id, _Now.AddMinutes(20));
+        await provider.InsertCronJobsAsync([definition], AbortToken);
+        await provider.InsertCronJobOccurrencesAsync([occurrence], AbortToken);
+        await provider.AddTimeJobsAsync([_TimeJob(_Now.AddMinutes(5))], AbortToken);
+
+        var (wake, functions) = await manager.GetNextJobs(AbortToken);
+
+        functions.Should().BeEmpty();
+        wake.Remaining.Should().Be(TimeSpan.FromMinutes(5));
+    }
+
     [Fact]
     public async Task should_refuse_a_known_occurrence_when_the_claim_key_is_a_different_instant()
     {

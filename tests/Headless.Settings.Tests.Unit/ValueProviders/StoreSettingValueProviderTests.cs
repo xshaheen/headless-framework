@@ -2,6 +2,7 @@
 
 using Headless.Settings;
 using Headless.Testing.Tests;
+using Headless.UnitOfWork;
 
 namespace Tests.ValueProviders;
 
@@ -53,6 +54,23 @@ public sealed class StoreSettingValueProviderTests : TestBase
 
         // then
         await _store.Received(1).DeleteAsync("test.setting", "Test", "key-789", AbortToken);
+    }
+
+    [Fact]
+    public async Task should_delete_a_scope_from_value_store()
+    {
+        // given
+        var unit = Substitute.For<IUnitOfWork>();
+        _store.DeleteAsync("Test", "key-1", AbortToken).Returns(["a"]);
+        _store.DeleteEnlistedAsync(unit, "Test", "key-1", AbortToken).Returns(["b"]);
+
+        // when
+        var removed = await _sut.DeleteAllAsync("key-1", AbortToken);
+        var removedInUnit = await _sut.DeleteAllEnlistedAsync(unit, "key-1", AbortToken);
+
+        // then
+        removed.Should().Equal("a");
+        removedInUnit.Should().Equal("b");
     }
 
     [Fact]

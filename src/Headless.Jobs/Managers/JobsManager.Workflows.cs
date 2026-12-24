@@ -167,6 +167,36 @@ internal partial class JobsManager<TTimeJob, TCronJob>
         return true;
     }
 
+    internal async Task<bool> RetryWorkflowAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken
+    )
+    {
+        var result = await persistenceProvider
+            .RetryWorkflowAsync(workflowId, repair, _currentTenant?.Id, _rejectCrossTenant, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (!result.Accepted)
+        {
+            return false;
+        }
+
+        await _TryNotifyWorkflowChangedAsync(workflowId).ConfigureAwait(false);
+
+        if (result.RootFunction is { } rootFunction)
+        {
+            _metrics.WorkflowRetried(_functionTags, rootFunction);
+        }
+
+        if (result.WakeScheduler)
+        {
+            _jobsHostScheduler.Restart();
+        }
+
+        return true;
+    }
+
     internal async Task<bool> CancelWorkflowAsync(Guid workflowId, CancellationToken cancellationToken)
     {
         var result = await persistenceProvider
@@ -449,6 +479,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
             var dueTimes = new RelativeDueTimes();
             _ResolveRootDueTime(root, TimeSpan.Zero, dueTimes);
             _NormalizeDescendantExecutionTimes(root);
+            _FreezeAuthoredExecutionTimes(root);
             _LinkJoinGroups(root, TimeSpan.Zero, dueTimes);
 
             var instance = new JobWorkflowInstanceEntity
@@ -605,6 +636,25 @@ internal partial class JobsManager<TTimeJob, TCronJob>
         while (pending.TryPop(out var node))
         {
             node.WorkflowId = workflowId;
+
+            foreach (var child in node.Children)
+            {
+                pending.Push(child);
+            }
+        }
+    }
+
+    private static void _FreezeAuthoredExecutionTimes(TTimeJob root)
+    {
+        var pending = new Stack<TTimeJob>();
+        pending.Push(root);
+
+        while (pending.TryPop(out var node))
+        {
+            if (node.ExecutionTime is { } authored)
+            {
+                node.AuthoredExecutionTime ??= DateTime.SpecifyKind(authored, DateTimeKind.Utc);
+            }
 
             foreach (var child in node.Children)
             {

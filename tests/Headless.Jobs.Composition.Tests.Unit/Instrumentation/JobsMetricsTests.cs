@@ -751,7 +751,7 @@ public sealed class JobsMetricsTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = function,
             Type = JobType.TimeJob,
-            ExecutionTime = DateTime.UtcNow,
+            ExecutionTime = _Now.UtcDateTime,
             Retries = retries,
             RetryCount = retryCount,
             RetryIntervals = [0],

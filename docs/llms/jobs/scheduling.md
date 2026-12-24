@@ -524,6 +524,7 @@ public static class SagaWorkflowExample
   - `ResumeCompensationAsync`: resets failed undo jobs in place and returns to `Compensating`.
   - `SkipCompensationAsync`: waives one failed undo job; when the last failed undo in the round is waived, rollback continues to prior rounds.
   - `ResolveWorkflowAsync`: accepts outstanding rollback risk (requiring no active rollback leases) and ends the workflow in `Resolved`.
+  - `RetryWorkflowAsync`: reopens an eligible `Failed` workflow (`EndReason == Failure`, no rollback jobs, absent or unexpired deadline) from its unhandled failure frontier.
   - `GetWorkflowEventsAsync`: reads the append-only transition log (`JobWorkflowEvent`) committed in the same transaction as each workflow revision.
 - **Immutability, deletion, and retention.** Undo jobs cannot be cancelled, edited, requeued, duplicated, or deleted individually. Workflows can be deleted only in a final status (`Succeeded`, `Failed`, `Cancelled`, `Compensated`, `Resolved`); deletion cascades to members, undo jobs, attempts, values, descriptors, and events, and detaches signal keys into tombstones. When `SetWorkflowRetention` is configured, `CompletedAt` and `PurgeAfter` are stamped on final statuses and the fallback retention sweep deletes expired final workflows automatically in bounded batches (up to 500 per pass; see [Finished-run retention](operations.md#finished-run-retention)). `Compensating` and `CompensationFailed` workflows are never deleted regardless of age. `IJobPersistenceProvider.PurgeExpiredWorkflowsAsync(maxBatchSize, ct)` also remains available for direct calls.
 
@@ -570,6 +571,51 @@ public static class WorkflowDeadlineExample
   - **Waits and external signals:** `SignalAsync` past `DeadlineAt` cancels the wait, closes its signal key, and returns `JobSignalOutcome.Closed`. A wait timeout firing past `DeadlineAt` settles `Cancelled` without triggering `Catch`.
   - **Compensation and final outcome:** adjudication records `JobWorkflowEndReason.Deadline` (and appends `JobWorkflowEventKind.DeadlineExceeded` when active work is still draining). If any undo is armed, rollback runs (`Compensating` -> `Compensated`); otherwise the workflow ends `Failed` with `EndReason = JobWorkflowEndReason.Deadline` (and emits `headless.jobs.workflow.completions`). A failure handled by `Catch` before the deadline stays handled; once the deadline passes, `Catch` does not suppress the deadline.
   - **Race with completion or cancel:** if all forward steps finished with `ExecutedAt < DeadlineAt`, that outcome stands even if completion runs after `DeadlineAt`. If any forward step finished at or after `DeadlineAt` and no cancellation was recorded first, completion stamps `JobWorkflowEndReason.Deadline`. `CancelWorkflowAsync` past `DeadlineAt` returns `false` and changes nothing.
+
+#### Retrying a failed workflow
+
+Reopen an eligible `Failed` workflow from its unhandled failure frontier with `IJobScheduler.RetryWorkflowAsync(workflowId, repair, ct)`. Like the other workflow repair commands, `RetryWorkflowAsync` checks `JobWorkflowRepair.ExpectedRevision`, non-blank bounded `Actor` and `Reason`, and the caller's tenant scope under the workflow locks before changing any row.
+
+```csharp
+using Headless.Jobs;
+
+public static class WorkflowRetryExample
+{
+    public static async Task<bool> RetryFailedWorkflowAsync(
+        IJobScheduler scheduler,
+        Guid workflowId,
+        string operatorId,
+        CancellationToken ct
+    )
+    {
+        var run = await scheduler.GetWorkflowAsync(workflowId, ct);
+        if (run is null || !run.AvailableActions.HasFlag(JobWorkflowActions.Retry))
+        {
+            return false;
+        }
+
+        var repair = new JobWorkflowRepair
+        {
+            ExpectedRevision = run.Revision,
+            Actor = operatorId,
+            Reason = "Downstream payment gateway recovered.",
+        };
+
+        // Never retry automatically with a newer revision; re-read the workflow and decide again when false.
+        return await scheduler.RetryWorkflowAsync(workflowId, repair, ct);
+    }
+}
+```
+
+- **What a retry does not do.** Retrying a workflow reruns the selected forward steps in the Jobs store, but it cannot tell whether an earlier failed attempt already committed a side effect at another service. A step that already called another service may call it again on retry, so every external effect in a retryable workflow must be idempotent (keyed by a stable business operation ID).
+- **Eligibility.** `RetryWorkflowAsync` accepts only a workflow in `JobWorkflowStatus.Failed` with `EndReason == JobWorkflowEndReason.Failure`, no materialized rollback jobs, and a `DeadlineAt` that is absent or still strictly ahead on the store clock (checked inside the locked transition). It never extends the original deadline and always refuses `Compensated`, `Cancelled`, `Resolved`, `CompensationFailed`, `Compensating`, `Running`, `Succeeded`, and `EndReason == Deadline` workflows.
+- **Selection through the outcome evaluator.** Retry reuses `JobWorkflowOutcomeEvaluator` (`PlanRetry`) so it selects the exact unhandled failures that caused the workflow to fail:
+  - A failure handled by a successful `Catch` chain is excluded.
+  - A join that failed by policy (`JobFailureFingerprints.JoinBranchesNotSucceeded` under `JoinPolicy.AllSucceeded`) expands into its unsuccessful branches, leaving succeeded branches untouched; a join whose own handler failed reruns only the join (keeping all branches as they are, including under `JoinPolicy.AllCompleted`).
+  - Overlapping roots (such as a failed parent with a failed `Catch`) reduce to their earliest causal frontier, and the reset includes all causal descendants across both parent-to-child and branch-to-join edges.
+- **Refusals.** Retry returns `false` without modifying any row, revision, or event when the reset set is empty or would include a step that ended `Succeeded` or `DueDone`, a `Cancelled` step, a `Skipped` step not caused by a run condition (such as `NodeDeathPolicy.Skip` or `TerminateExecutionException`), or a wait whose signal occurrence was already armed, consumed, or closed. Delivered signals are never reopened; only untouched `Reserved` waits (and any held early replies) are reinitialized.
+- **What resets and what stays.** Selected rows and the completion row return to `Idle` in one atomic transaction, clearing cancellation flags, terminal timestamps, elapsed time, progress, exception, fingerprint, skip reason, selected decision path, wait armed time, lease holder/expiry, incompatibility backoff, and `RetryCount`, while keeping lease generations (so late writes from old attempts are refused), attempt history, and checkpoints. Untouched steps keep their results, decisions, attempts, and checkpoints, and rerun steps can still read upstream results and signals. Frontier roots become due now with a fresh `EligibleAt`; other timed boundaries keep their future authored `AuthoredExecutionTime` (or become due now); untimed descendants and untouched waits clear `ExecutionTime` to wait for their parent. The instance clears `EndReason`, `CompletedAt`, and `PurgeAfter`, returns to `Running`, advances `Revision` and the root change token, appends `JobWorkflowEventKind.WorkflowRetried`, and wakes the scheduler after commit. When a retried workflow ends again, it stamps a fresh `PurgeAfter` and records another `headless.jobs.workflow.completions` transition. An undo declared or registered on a rerun step arms normally so a later failure rolls back.
+- **`AvailableActions`.** `GetWorkflowAsync` offers `JobWorkflowActions.Retry` only when a retry would currently be accepted. The paged list read (`GetWorkflowsAsync`) omits `AvailableActions` to avoid loading per-workflow graphs across list pages.
 
 #### Fan out and join
 

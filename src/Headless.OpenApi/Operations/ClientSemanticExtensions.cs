@@ -20,9 +20,6 @@ internal static class ClientSemanticExtensions
     /// <summary>Operation: the <c>operationId</c> of the read that returns the entity tag an <c>If-Match</c> write needs.</summary>
     public const string EntityTagSource = "x-headless-entity-tag-source";
 
-    /// <summary>Document: <c>[{ "name": string, "purpose": string }]</c>, the request headers the client sets on every call.</summary>
-    public const string ManagedHeaders = "x-headless-managed-headers";
-
     /// <summary>
     /// Document: <c>[{ "code": string, "constants": [{ "package", "type", "name" }] }]</c>,
     /// every error code the application can answer, ordered by code, one entry per <see cref="Headless.Api.WireErrorCode"/>.

@@ -26,7 +26,7 @@ public abstract partial class DataStorageTestsBase
     [Fact]
     public virtual async Task should_preserve_schedules_and_revocation_across_restart_and_clock_steps()
     {
-        var clock = new SchedulingTestClock(DateTimeOffset.UtcNow);
+        var clock = new SchedulingTestClock(await _StorageNowAsync());
         var (storage, options) = CreateSchedulingTestStorage(clock);
         options.SchedulerBatchSize = 2;
         var due = clock.GetUtcNow().AddMinutes(10).AddTicks(7);

@@ -32,4 +32,11 @@ public enum JobWorkflowActions
     /// <see cref="IJobScheduler.ResolveWorkflowAsync"/> may accept the outstanding rollback risk.
     /// </summary>
     Resolve = 1 << 3,
+
+    /// <summary>
+    /// The workflow ended <see cref="JobWorkflowStatus.Failed"/> with <see cref="JobWorkflowEndReason.Failure"/>,
+    /// has no rollback jobs, has no elapsed deadline, and has an eligible reset set, so
+    /// <see cref="IJobScheduler.RetryWorkflowAsync"/> may reopen forward execution.
+    /// </summary>
+    Retry = 1 << 4,
 }

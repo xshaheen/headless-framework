@@ -8,9 +8,9 @@ using Microsoft.Extensions.Options;
 namespace Headless.Permissions;
 
 /// <summary>
-/// Default implementation of <see cref="IPermissionDefinitionSerializer"/>. Serializing refuses a name or display
-/// name longer than the column <see cref="PermissionsStorageOptions"/> configures for it, so an over-long definition
-/// fails here with the offending value instead of at the database.
+/// Default implementation of <see cref="IPermissionDefinitionSerializer"/>. Serializing refuses a name, display
+/// name, or joined provider list longer than the column <see cref="PermissionsStorageOptions"/> configures for it, so
+/// an over-long definition fails here with the offending value instead of at the database.
 /// </summary>
 public sealed class PermissionDefinitionSerializer(
     IGuidGenerator guidGenerator,
@@ -73,6 +73,13 @@ public sealed class PermissionDefinitionSerializer(
             Argument.IsLessThanOrEqualTo(parent.Name.Length, _lengths.PermissionDefinitionsNameMaxLength);
         }
 
+        var providers = _SerializeProviders(permission.Providers);
+
+        if (providers is not null)
+        {
+            Argument.IsLessThanOrEqualTo(providers.Length, _lengths.PermissionDefinitionsProvidersMaxLength);
+        }
+
         using (CultureHelper.Use(CultureInfo.InvariantCulture))
         {
             var permissionRecord = new PermissionDefinitionRecord(
@@ -82,7 +89,7 @@ public sealed class PermissionDefinitionSerializer(
                 permission.Parent?.Name,
                 permission.DisplayName,
                 permission.IsEnabled,
-                _SerializeProviders(permission.Providers),
+                providers,
                 permission.IsSecurityCritical,
                 SerializeDependsOn(permission.DependsOn)
             );

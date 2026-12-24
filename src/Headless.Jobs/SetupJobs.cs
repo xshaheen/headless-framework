@@ -105,6 +105,7 @@ public static class SetupJobs
         var schedulingPolicies = optionInstance.FreezeSchedulingPolicies();
         var runOnly = optionInstance.FreezeRunOnly();
         var defaultFailurePolicy = optionInstance.FreezeDefaultFailurePolicy();
+        var defaultTimeout = optionInstance.FreezeDefaultTimeout();
         services.AddSingleton(provider =>
         {
             var registry = provider.GetRequiredService<JobFunctionRegistry>();
@@ -385,6 +386,8 @@ public static class SetupJobs
         // Only register background services if enabled (default is true)
         if (optionInstance.RegisterBackgroundServices)
         {
+            // Registered under the exact key so an app clock registered for any key cannot take the stop budget over.
+            services.TryAddKeyedSingleton(JobsKeys.StopClock, TimeProvider.System);
             services.AddSingleton<JobsSchedulerBackgroundService>();
             services.AddSingleton<IJobsHostScheduler>(provider =>
                 provider.GetRequiredService<JobsSchedulerBackgroundService>()
@@ -438,7 +441,8 @@ public static class SetupJobs
                 provider.GetServices<JobsTuningContribution>(),
                 runOnly,
                 provider.GetService<IConfiguration>(),
-                defaultFailurePolicy
+                defaultFailurePolicy,
+                defaultTimeout
             )
         );
         services.TryAddSingleton(provider => new JobsFunctionTagBound(
@@ -568,7 +572,8 @@ public static class SetupJobs
         IEnumerable<JobsTuningContribution> tunings,
         IReadOnlyCollection<string> runOnly,
         IConfiguration? configuration,
-        FailurePolicyDefinition? defaultFailurePolicy
+        FailurePolicyDefinition? defaultFailurePolicy,
+        TimeSpan? defaultExecutionTimeout
     )
     {
         var catalog = new JobsCatalogBuilder();
@@ -585,7 +590,13 @@ public static class SetupJobs
         _AddTenancyMiddleware(catalog);
         _AddCultureMiddleware(catalog);
 
-        return catalog.Build(tunings.Select(x => x.Tuning), runOnly, configuration, defaultFailurePolicy);
+        return catalog.Build(
+            tunings.Select(x => x.Tuning),
+            runOnly,
+            configuration,
+            defaultFailurePolicy,
+            defaultExecutionTimeout
+        );
     }
 
     // Every host's catalog carries the framework tenancy middleware pair exactly once.

@@ -250,7 +250,7 @@ public sealed class JsonUtf8SerializerTests : TestBase
         var complexPayload = new ComplexPayload
         {
             Id = Guid.NewGuid(),
-            Created = DateTime.UtcNow,
+            Created = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
             Nested = new NestedPayload { Items = ["a", "b", "c"] },
         };
         var message = new Message(headers, complexPayload);

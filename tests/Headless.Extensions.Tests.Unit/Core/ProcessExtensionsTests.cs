@@ -7,6 +7,14 @@ namespace Tests.Core;
 
 public sealed class ProcessExtensionsTests : TestBase
 {
+    private readonly string _marker = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+
+    protected override async ValueTask DisposeAsyncCore()
+    {
+        File.Delete(_marker);
+        await base.DisposeAsyncCore();
+    }
+
     [Fact]
     public async Task run_and_stream_yields_output_and_error_lines_then_one_exit_code()
     {
@@ -31,9 +39,8 @@ public sealed class ProcessExtensionsTests : TestBase
     [Fact]
     public async Task run_and_stream_kills_the_process_when_the_consumer_stops_early()
     {
-        // given: a process that would outlive the test if the enumerator did not kill it
-        var psi = _Shell("echo ready; sleep 60");
-        var stopwatch = Stopwatch.StartNew();
+        // given
+        var psi = _ShellWithBackgroundChild();
 
         // when
         ProcessStreamedOutput? first = null;
@@ -45,18 +52,17 @@ public sealed class ProcessExtensionsTests : TestBase
             break;
         }
 
-        // then: disposal waits for exit, so returning well before the sleep ends proves the kill
+        // then
         first.Should().Be(new ProcessStreamedOutput(ProcessStreamedOutputType.StandardOutput, "ready"));
-        stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(30));
+        _AssertBackgroundChildWasKilled();
     }
 
     [Fact]
     public async Task run_and_stream_throws_and_kills_the_process_when_canceled()
     {
         // given
-        var psi = _Shell("echo ready; sleep 60");
+        var psi = _ShellWithBackgroundChild();
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        var stopwatch = Stopwatch.StartNew();
 
         // when
         var act = async () =>
@@ -69,10 +75,28 @@ public sealed class ProcessExtensionsTests : TestBase
 
         // then
         await act.Should().ThrowAsync<OperationCanceledException>();
-        stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(30));
+        _AssertBackgroundChildWasKilled();
     }
 
-    private static ProcessStartInfo _Shell(string script)
+    /// <summary>
+    /// A shell whose background child writes the marker file once its long sleep ends. The child inherits the
+    /// redirected output, and the enumeration ends only when every holder of that pipe is gone. So a child that survives
+    /// the kill delays the end of the enumeration until it has written the marker: when the enumeration has ended and
+    /// the marker is absent, the child was killed, not merely still asleep.
+    /// </summary>
+    private ProcessStartInfo _ShellWithBackgroundChild()
+    {
+        // The child prints "ready" only after it has started its sleep, so the whole tree exists when the consumer
+        // stops, and no process is still being started while the tree is killed.
+        return _Shell("(sleep 60 & echo ready; wait; : > \"$1\") & wait", _marker);
+    }
+
+    private void _AssertBackgroundChildWasKilled()
+    {
+        File.Exists(_marker).Should().BeFalse("the whole process tree is killed, not only the shell");
+    }
+
+    private static ProcessStartInfo _Shell(string script, params ReadOnlySpan<string> arguments)
     {
         Assert.SkipWhen(OperatingSystem.IsWindows(), "The scripts use POSIX sh.");
 
@@ -86,6 +110,12 @@ public sealed class ProcessExtensionsTests : TestBase
 
         psi.ArgumentList.Add("-c");
         psi.ArgumentList.Add(script);
+        psi.ArgumentList.Add("sh"); // $0, so the arguments start at $1
+
+        foreach (var argument in arguments)
+        {
+            psi.ArgumentList.Add(argument);
+        }
 
         return psi;
     }

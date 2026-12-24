@@ -725,7 +725,8 @@ internal sealed class JobsModuleApi(
                                     string.Equals(cronJob.Function, function.Name, StringComparison.Ordinal)
                                 )
                                 .Select(static cronJob => cronJob.Id),
-                        ]
+                        ],
+                        function.TimeoutMilliseconds
                     );
                 }),
             ]),

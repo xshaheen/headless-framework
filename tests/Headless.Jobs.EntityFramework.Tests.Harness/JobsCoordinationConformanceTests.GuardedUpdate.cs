@@ -33,14 +33,14 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
             status,
             _GuardedOwner,
             ct,
-            lockedUntil: DateTime.UtcNow.AddMinutes(5)
+            lockedUntil: FixedInstants.FarFutureUtc
         );
         var before = _GuardedSnapshot((await persistence.GetTimeJobByIdAsync(id, ct))!);
 
         // A stale copy that would also rewrite the runtime columns if the store trusted them.
         var staleCopy = (await persistence.GetTimeJobByIdAsync(id, ct))!;
         staleCopy.Description = "edited";
-        staleCopy.ExecutionTime = DateTime.UtcNow.AddHours(1);
+        staleCopy.ExecutionTime = FixedInstants.FarFutureUtc;
         staleCopy.Status = JobStatus.Idle;
         staleCopy.RetryCount = 3;
         staleCopy.Lease = default;
@@ -63,7 +63,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
 
         var copy = (await persistence.GetTimeJobByIdAsync(id, ct))!;
         copy.Description = "edited";
-        copy.ExecutionTime = DateTime.UtcNow.AddHours(1);
+        copy.ExecutionTime = FixedInstants.FarFutureUtc;
         copy.Status = JobStatus.Succeeded;
         copy.RetryCount = 7;
         copy.ExceptionMessage = "forged";
@@ -151,10 +151,10 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
             (int)JobStatus.InProgress,
             _GuardedOwner,
             ct,
-            lockedUntil: DateTime.UtcNow.AddMinutes(5)
+            lockedUntil: FixedInstants.FarFutureUtc
         );
 
-        var nextHour = DateTime.UtcNow.AddHours(1);
+        var nextHour = FixedInstants.FarFutureUtc;
         var editable = (await persistence.GetTimeJobByIdAsync(editableId, ct))!;
         editable.Description = "edited";
         editable.ExecutionTime = nextHour;
@@ -179,7 +179,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         {
             Id = Guid.NewGuid(),
             Function = "root",
-            ExecutionTime = DateTime.UtcNow.AddHours(1),
+            ExecutionTime = FixedInstants.FarFutureUtc,
         };
         await persistence.AddTimeJobsAsync([root], ct);
 
@@ -232,7 +232,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         (await Fixture.ReadTimeJobAsync(child.Id, ct)).Should().Be(((int)JobStatus.Idle, owner));
 
         var copy = (await persistence.GetTimeJobByIdAsync(root.Id, ct))!;
-        copy.ExecutionTime = DateTime.UtcNow.AddHours(1);
+        copy.ExecutionTime = FixedInstants.FarFutureUtc;
         copy.Children.Single().Description = "edited child";
 
         _ShouldSucceed(await manager.UpdateAsync(copy, ct));
@@ -264,7 +264,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         {
             Id = Guid.NewGuid(),
             Function = "root",
-            ExecutionTime = DateTime.UtcNow.AddHours(1),
+            ExecutionTime = FixedInstants.FarFutureUtc,
             Children = [child],
         };
         await persistence.AddTimeJobsAsync([root], ct);
@@ -293,7 +293,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         var ct = AbortToken;
         await using var host = await Fixture.StartHostAsync(
             "node-skew",
-            timeProvider: new SkewedTimeProvider(TimeSpan.FromHours(-1)),
+            timeProvider: await fixture.CreateSkewedNodeClockAsync(TimeSpan.FromHours(-1), ct),
             cancellationToken: ct
         );
         var manager = host.TimeJobs;
@@ -304,11 +304,13 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         var copy = (await persistence.GetTimeJobByIdAsync(id, ct))!;
         copy.Description = "edited";
         // Due now, so the claim below can take it once the edit is in.
-        copy.ExecutionTime = DateTime.UtcNow;
+        copy.ExecutionTime = await fixture.ReadStoreUtcNowAsync(ct);
         _ShouldSucceed(await manager.UpdateAsync(copy, ct));
 
         var (_, updatedAt) = await Fixture.ReadTimeJobClaimTimestampsAsync(id, ct);
-        updatedAt.Should().BeCloseTo(DateTimeOffset.UtcNow, TimeSpan.FromMinutes(5));
+        updatedAt
+            .Should()
+            .BeCloseTo(new DateTimeOffset(await fixture.ReadStoreUtcNowAsync(ct)), TimeSpan.FromMinutes(5));
 
         var reread = (await persistence.GetTimeJobByIdAsync(id, ct))!;
         (await persistence.QueueTimeJobsAsync([reread], ct).ToListAsync(ct)).Should().ContainSingle();
@@ -338,7 +340,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         await Fixture.OverwriteLeaseAsync(
             Fixture.QualifiedTimeJobsTable,
             id,
-            new RowLeaseSnapshot(1, RowLeaseState.Active, DateTimeOffset.UtcNow.AddMinutes(5), ownerId, 0),
+            new RowLeaseSnapshot(1, RowLeaseState.Active, FixedInstants.FarFuture, ownerId, 0),
             ct
         );
     }

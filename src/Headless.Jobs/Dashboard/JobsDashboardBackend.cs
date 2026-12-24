@@ -51,7 +51,10 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
                     descriptor.Priority,
                     descriptor.MaxConcurrency,
                     Registry.RequestTypes.TryGetValue(descriptor.FunctionName, out var request) ? request.Item1 : null,
-                    string.IsNullOrWhiteSpace(descriptor.CronExpression) ? null : descriptor.CronExpression
+                    string.IsNullOrWhiteSpace(descriptor.CronExpression) ? null : descriptor.CronExpression,
+                    Registry.GetExecutionTimeout(descriptor.FunctionName) is { } timeout
+                        ? Math.Max(1L, (long)Math.Ceiling(timeout.TotalMilliseconds))
+                        : null
                 )),
         ];
 
@@ -531,6 +534,36 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
         )
         {
             metrics.WorkflowCompleted(tagBound, rootFunction, finalStatus);
+        }
+
+        return result.Accepted;
+    }
+
+    public async Task<bool> RetryWorkflowAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken
+    )
+    {
+        var result = await Store
+            .RetryWorkflowAsync(workflowId, repair, callerTenantId: null, rejectCrossTenant: false, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (result.Accepted)
+        {
+            if (
+                result.RootFunction is { } rootFunction
+                && _services.GetService<JobsMetrics>() is { } metrics
+                && _services.GetService<JobsFunctionTagBound>() is { } tagBound
+            )
+            {
+                metrics.WorkflowRetried(tagBound, rootFunction);
+            }
+
+            if (result.WakeScheduler)
+            {
+                HostScheduler.Restart();
+            }
         }
 
         return result.Accepted;

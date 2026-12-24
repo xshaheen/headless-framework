@@ -47,7 +47,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         await using var host = await fixture.StartHostAsync("chain-persist", ct);
 
         // charge.Then(receipt); charge.Catch(refund); refund.Then(notify) — both edge kinds, depth 3 on the catch arm.
-        var builder = JobWorkflow.Start(_Payload("charge"), executionTime: DateTimeOffset.UtcNow.AddHours(1));
+        var builder = JobWorkflow.Start(_Payload("charge"), executionTime: FixedInstants.FarFuture);
         builder.Root.Then(_Payload("receipt"));
         var refund = builder.Root.Catch(_Payload("refund"));
         refund.Then(_Payload("notify"));
@@ -87,7 +87,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("chain-delete", ct);
 
-        var n1 = _NewRawNode("n1", DateTime.UtcNow.AddHours(1));
+        var n1 = _NewRawNode("n1", FixedInstants.FarFutureUtc);
         var n2 = _AddRawChild(n1, "n2", RunCondition.OnSuccess);
         var n3 = _AddRawChild(n2, "n3", RunCondition.OnSuccess);
         _AddRawChild(n3, "n4", RunCondition.OnSuccess);
@@ -111,10 +111,10 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync(
             "chain-delete-append",
-            timeProvider: useFakeAppClock ? new FakeTimeProvider(DateTimeOffset.UtcNow) : null,
+            timeProvider: useFakeAppClock ? new FakeTimeProvider(FixedInstants.LongPast) : null,
             cancellationToken: ct
         );
-        var root = _NewRawNode("append-root", DateTime.UtcNow.AddHours(1));
+        var root = _NewRawNode("append-root", FixedInstants.FarFutureUtc);
         var child = _AddRawChild(root, "append-child", RunCondition.OnSuccess);
         var grandchild = _AddRawChild(child, "append-grandchild", RunCondition.OnSuccess);
         _AddRawChild(grandchild, "append-great-grandchild", RunCondition.OnSuccess);
@@ -167,7 +167,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     {
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("chain-append-after-delete", ct);
-        var root = _NewRawNode("stale-root", DateTime.UtcNow.AddHours(1));
+        var root = _NewRawNode("stale-root", FixedInstants.FarFutureUtc);
         var child = _AddRawChild(root, "stale-child", RunCondition.OnSuccess);
         _AddRawChild(child, "stale-grandchild", RunCondition.OnSuccess);
 
@@ -190,13 +190,13 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     {
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("chain-delete-batch-append", ct);
-        var firstRoot = _NewRawNode("batch-first-root", DateTime.UtcNow.AddHours(1));
+        var firstRoot = _NewRawNode("batch-first-root", FixedInstants.FarFutureUtc);
         _AddRawChild(
             _AddRawChild(firstRoot, "batch-first-child", RunCondition.OnSuccess),
             "batch-first-grandchild",
             RunCondition.OnSuccess
         );
-        var secondRoot = _NewRawNode("batch-second-root", DateTime.UtcNow.AddHours(1));
+        var secondRoot = _NewRawNode("batch-second-root", FixedInstants.FarFutureUtc);
         _AddRawChild(
             _AddRawChild(secondRoot, "batch-second-child", RunCondition.OnSuccess),
             "batch-second-grandchild",
@@ -228,7 +228,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     {
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("chain-delete-root-append", ct);
-        var root = _NewRawNode("root-append-root", DateTime.UtcNow.AddHours(1));
+        var root = _NewRawNode("root-append-root", FixedInstants.FarFutureUtc);
         var child = _AddRawChild(root, "root-append-child", RunCondition.OnSuccess);
         _AddRawChild(
             _AddRawChild(child, "root-append-grandchild", RunCondition.OnSuccess),
@@ -260,7 +260,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     {
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("chain-delete-mid-append", ct);
-        var root = _NewRawNode("mid-root", DateTime.UtcNow.AddHours(1));
+        var root = _NewRawNode("mid-root", FixedInstants.FarFutureUtc);
         _AddRawChild(
             _AddRawChild(root, "mid-subtree", RunCondition.OnSuccess),
             "mid-grandchild",
@@ -439,7 +439,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
             _Payload("root"),
             executionTime: new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
         );
-        builder.Root.Then(_Payload("timed"), executionTime: DateTimeOffset.UtcNow.AddMinutes(-2)); // due (past) timed child
+        builder.Root.Then(_Payload("timed"), executionTime: FixedInstants.LongPast); // due (past) timed child
         var rootId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
         var timedId = (await _ChildrenAsync(rootId, ct)).Single().Id;
 
@@ -468,7 +468,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
             stopBackgroundRecovery: true,
             cancellationToken: ct
         );
-        var pastDue = DateTime.UtcNow.AddMinutes(-2);
+        var pastDue = FixedInstants.LongPastUtc;
         var builder = JobWorkflow.Start(
             _Payload("root"),
             executionTime: new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
@@ -483,7 +483,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         var claimedRoot = await _ClaimRootAsync(host, rootId, ct);
         await _MarkTerminalAsync(host.Persistence, rootId, claimedRoot.Lease, JobStatus.Succeeded, ct);
 
-        var beforeReconcile = DateTime.UtcNow;
+        var beforeReconcile = await fixture.ReadStoreUtcNowAsync(ct);
         await host.Persistence.ApplyParentTerminalRunConditionsAsync(rootId, ct);
 
         // Matching (OnSuccess) past-due child: released back to Idle, unowned, re-stamped to ~now, and claimable.
@@ -519,7 +519,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("chain-future", ct);
         // An hour away, so a slow machine cannot reach it before the "still future" check below.
-        var future = DateTime.UtcNow.AddHours(1);
+        var future = FixedInstants.FarFutureUtc;
         var builder = JobWorkflow.Start(
             _Payload("root"),
             executionTime: new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
@@ -566,7 +566,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     {
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("chain-failure", ct);
-        var pastDue = DateTime.UtcNow.AddMinutes(-2);
+        var pastDue = FixedInstants.LongPastUtc;
         var builder = JobWorkflow.Start(
             _Payload("root"),
             executionTime: new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
@@ -613,20 +613,17 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("chain-reclaim", ct);
         // Due well ahead: the reclaim keeps the due time, and the peek drops a row more than a second overdue.
-        var builder = JobWorkflow.Start(_Payload("root"), executionTime: DateTimeOffset.UtcNow.AddMinutes(1));
+        var builder = JobWorkflow.Start(
+            _Payload("root"),
+            executionTime: new DateTimeOffset(await fixture.ReadStoreUtcNowAsync(ct)).AddMinutes(1)
+        );
         builder.Root.Then(_Payload("child")).Then(_Payload("grandchild"));
         var rootId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
         var childId = (await _ChildrenAsync(rootId, ct)).Single().Id;
         var grandchildId = (await _ChildrenAsync(childId, ct)).Single().Id;
 
         // Simulate a dead owner mid-chain: root InProgress with a lapsed lease, children still Idle.
-        await _ForceClaimedAsync(
-            rootId,
-            "dead-node@1",
-            DateTimeOffset.UtcNow.AddMinutes(-5),
-            ct,
-            stampUpdatedAtToExpiry: true
-        );
+        await _ForceClaimedAsync(rootId, "dead-node@1", FixedInstants.LongPast, ct, stampUpdatedAtToExpiry: true);
 
         (await host.Persistence.ReclaimStalledTimeJobsAsync(ct))
             .Total.Should()
@@ -761,8 +758,8 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
             ct
         );
 
-        var healthyGrant = await _ForceClaimedAsync(healthyRoot.Id, owner, DateTimeOffset.UtcNow.AddMinutes(5), ct);
-        var fencedGrant = await _ForceClaimedAsync(fencedRoot.Id, owner, DateTimeOffset.UtcNow.AddMinutes(5), ct);
+        var healthyGrant = await _ForceClaimedAsync(healthyRoot.Id, owner, FixedInstants.FarFuture, ct);
+        var fencedGrant = await _ForceClaimedAsync(fencedRoot.Id, owner, FixedInstants.FarFuture, ct);
 
         var factory = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
         await using var dbContext = await factory.CreateDbContextAsync(ct);
@@ -778,7 +775,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
                 _ = await fixture.ExecuteSqlAsync(
                     $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"LeaseExpiresAt\" = @past WHERE \"Id\" = @id;",
                     ct,
-                    ("@past", DateTimeOffset.UtcNow.AddMinutes(-5)),
+                    ("@past", FixedInstants.LongPast),
                     ("@id", fencedRoot.Id)
                 ),
             cancellationToken: ct
@@ -822,7 +819,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         var persistence = host.Persistence;
 
         const int cap = JobsClaimStrategyDefaults.MaxClaimBatchSize;
-        var pastDue = DateTime.UtcNow.AddMinutes(-5);
+        var pastDue = FixedInstants.LongPastUtc;
 
         // Parent terminalizes as Failed: OnSuccess children mismatch (skip side), OnFailure children match (release side).
         var parent = _NewJob("sweep-parent", executionTime: pastDue);
@@ -871,7 +868,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     {
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("chain-sweep-cascade", start: false, cancellationToken: ct);
-        var pastDue = DateTime.UtcNow.AddMinutes(-5);
+        var pastDue = FixedInstants.LongPastUtc;
 
         var parent = _NewJob("cascade-parent", executionTime: pastDue);
         var mismatchedChild = _NewChild(parent.Id, RunCondition.OnSuccess, pastDue);
@@ -936,7 +933,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
                     _ = await fixture.ExecuteSqlAsync(
                         $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"LeaseExpiresAt\" = @past WHERE \"Id\" = @id;",
                         ct,
-                        ("@past", DateTimeOffset.UtcNow.AddMinutes(-5)),
+                        ("@past", FixedInstants.LongPast),
                         ("@id", root.Id)
                     )
         );
@@ -1042,7 +1039,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         var root = _NewJob("renew-root", new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc));
         var child = _NewChild(root.Id, RunCondition.OnSuccess, executionTime: null);
         var grandchild = _NewChild(child.Id, RunCondition.OnSuccess, executionTime: null);
-        var timedChild = _NewChild(root.Id, RunCondition.OnFailure, DateTime.UtcNow.AddHours(1));
+        var timedChild = _NewChild(root.Id, RunCondition.OnFailure, FixedInstants.FarFutureUtc);
         await persistence.AddTimeJobsAsync([root, child, grandchild, timedChild], ct);
 
         var claimed = await _ClaimRootAsync(host, root.Id, ct);
@@ -1124,7 +1121,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
             stopBackgroundRecovery: true,
             cancellationToken: ct
         );
-        var pastDue = DateTime.UtcNow.AddMinutes(-5);
+        var pastDue = FixedInstants.LongPastUtc;
 
         RunCondition?[] conditions =
         [
@@ -1208,7 +1205,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     {
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("skipped-parent", start: false, cancellationToken: ct);
-        var pastDue = DateTime.UtcNow.AddMinutes(-5);
+        var pastDue = FixedInstants.LongPastUtc;
 
         var skippedParent = _NewJob("skipped-parent", executionTime: null);
         skippedParent.Status = JobStatus.Skipped;
@@ -1843,7 +1840,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
 
     private static JobWorkflow _BuildFourNodeChain()
     {
-        var builder = JobWorkflow.Start(_Payload("root"), executionTime: DateTimeOffset.UtcNow.AddHours(1));
+        var builder = JobWorkflow.Start(_Payload("root"), executionTime: FixedInstants.FarFuture);
         builder.Root.Then(_Payload("child")).Then(_Payload("grandchild"));
         builder.Root.Catch(_Payload("catch"));
         return builder.Build();
@@ -1965,7 +1962,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
 
     private static TimeJobEntity _NewJob(string function, DateTime? executionTime)
     {
-        var now = DateTimeOffset.UtcNow;
+        var now = FixedInstants.LongPast;
         return new TimeJobEntity
         {
             Id = Guid.NewGuid(),
@@ -1991,7 +1988,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
             $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"Status\" = @status, \"UpdatedAt\" = @updatedAt WHERE \"Id\" = @id;",
             ct,
             ("@status", status.ToString()),
-            ("@updatedAt", updatedAt is { } ts ? (object)ts : DateTime.UtcNow),
+            ("@updatedAt", updatedAt is { } ts ? (object)ts : FixedInstants.LongPastUtc),
             ("@id", id)
         );
 

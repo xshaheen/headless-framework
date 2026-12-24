@@ -17,9 +17,6 @@ public static class HttpHeaderNames
     /// <summary>Custom API-key header (<c>X-Api-Key</c>) for key-based authentication.</summary>
     public const string ApiKey = "X-Api-Key";
 
-    /// <summary>Requested API version (<c>Api-Version</c>) used by API versioning.</summary>
-    public const string ApiVersion = "Api-Version";
-
     /// <summary>Standard HTTP user-agent header (<c>User-Agent</c>) identifying the client software.</summary>
     public const string UserAgent = "User-Agent";
 

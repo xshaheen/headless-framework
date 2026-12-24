@@ -37,7 +37,7 @@ public abstract class JobsTraceParentConformanceTests<TFixture>(TFixture fixture
             {
                 Id = Guid.NewGuid(),
                 Function = "trace-parent",
-                ExecutionTime = DateTime.UtcNow,
+                ExecutionTime = FixedInstants.LongPastUtc,
                 TraceParent = _Scheduled,
             };
             await persistence.AddTimeJobsAsync([job], ct);
@@ -82,7 +82,7 @@ public abstract class JobsTraceParentConformanceTests<TFixture>(TFixture fixture
                 Id = Guid.NewGuid(),
                 Function = "trace-parent-requeue",
                 Status = JobStatus.Failed,
-                ExecutionTime = DateTime.UtcNow.AddHours(-1),
+                ExecutionTime = FixedInstants.LongPastUtc,
                 ExceptionMessage = "boom",
                 TraceParent = _Scheduled,
             };
@@ -92,7 +92,7 @@ public abstract class JobsTraceParentConformanceTests<TFixture>(TFixture fixture
             {
                 Id = Guid.NewGuid(),
                 CronJobId = definition.Id,
-                ExecutionTime = DateTime.UtcNow.AddHours(-1),
+                ExecutionTime = FixedInstants.LongPastUtc,
                 TraceParent = _Scheduled,
             };
             await persistence.InsertCronJobOccurrencesAsync([occurrence], ct);
@@ -141,7 +141,7 @@ public abstract class JobsTraceParentConformanceTests<TFixture>(TFixture fixture
             {
                 Id = Guid.NewGuid(),
                 CronJobId = onDemandDefinition.Id,
-                ExecutionTime = DateTime.UtcNow,
+                ExecutionTime = FixedInstants.LongPastUtc,
                 TraceParent = _Scheduled,
             };
             await persistence.InsertCronJobOccurrencesAsync([onDemand], ct);

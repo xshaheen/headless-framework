@@ -37,7 +37,6 @@ internal sealed class RequestLogEnricher(IHttpContextAccessor contextAccessor, H
     [
         (HttpHeaderNames.UserAgent, "UserAgent"),
         (HttpHeaderNames.ClientVersion, "XClientVersion"),
-        (HttpHeaderNames.ApiVersion, "ApiVersion"),
     ];
 
     private static readonly object _CacheKey = new();

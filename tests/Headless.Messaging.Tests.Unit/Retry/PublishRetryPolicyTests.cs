@@ -96,6 +96,8 @@ public sealed class PublishRetryPolicyTests : TestBase
         _Sends(host, BrokerEventKind.PublishRejected).Should().Be(1);
         _Sends(host, BrokerEventKind.Published).Should().Be(1, "only the healthy message reached the broker");
 
+        // The publisher records the outcome after the broker accepts the message, so the handler can finish first.
+        await host.WaitForPublishedRowAsync(static row => row.StatusName == StatusName.Succeeded, AbortToken);
         var rows = await host.PublishedRowsAsync(AbortToken);
         var refused = rows.Should().ContainSingle(row => row.StorageId == terminal.StorageId).Subject;
         refused.StatusName.Should().Be(StatusName.Failed);

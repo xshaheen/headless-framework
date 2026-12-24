@@ -127,7 +127,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests
     private static (IJobScheduler Facade, JobWorkflow Chain) _ChainFacade(Sut sut)
     {
         var registry = _BuildRegistry();
-        var builder = JobWorkflow.Start<RoutingJob>(DateTimeOffset.UtcNow.AddHours(1));
+        var builder = JobWorkflow.Start<RoutingJob>(_NodeNow.AddHours(1));
         builder.Root.Then<RoutingJob>();
         builder.Root.Catch<RoutingJob>();
         var facade = new JobScheduler<TimeJobEntity, CronJobEntity>(

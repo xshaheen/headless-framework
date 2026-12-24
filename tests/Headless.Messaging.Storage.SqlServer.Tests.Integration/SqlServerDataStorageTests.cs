@@ -23,7 +23,7 @@ public sealed class SqlServerDataStorageTests(SqlServerTestFixture fixture) : Te
 
     public override async ValueTask InitializeAsync()
     {
-        _timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        _timeProvider = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
 
         var services = new ServiceCollection();
         services.AddOptions();

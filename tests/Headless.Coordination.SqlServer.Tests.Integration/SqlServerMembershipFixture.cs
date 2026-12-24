@@ -19,6 +19,17 @@ public sealed class SqlServerMembershipFixture
         setup.UseSqlServer(options => options.ConnectionString = ConnectionString);
     }
 
+    public async Task<DateTimeOffset> ReadStoreClockAsync(CancellationToken cancellationToken)
+    {
+        await using var connection = new SqlConnection(ConnectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand("SELECT TODATETIMEOFFSET(SYSUTCDATETIME(), 0)", connection);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+
+        return await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken);
+    }
+
     public async Task ShiftAsync(string clusterName, string nodeId, TimeSpan delta, CancellationToken cancellationToken)
     {
         // The oracle moves time in whole seconds, well inside DATEADD's int range.

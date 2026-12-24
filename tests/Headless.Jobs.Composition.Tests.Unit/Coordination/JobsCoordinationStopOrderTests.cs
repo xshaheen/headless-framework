@@ -17,7 +17,8 @@ namespace Tests.Coordination;
 /// </summary>
 public sealed class JobsCoordinationStopOrderTests : TestBase
 {
-    private static readonly TimeSpan _ShutdownTimeout = TimeSpan.FromSeconds(30);
+    // Far past the bound on the stop below, so a stop that sits this out fails there.
+    private static readonly TimeSpan _ShutdownTimeout = TimeSpan.FromMinutes(10);
 
     [Theory]
     [InlineData(true, false)]
@@ -64,13 +65,12 @@ public sealed class JobsCoordinationStopOrderTests : TestBase
         using var host = builder.Build();
         await host.StartAsync(AbortToken);
         await store.Registered.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
-        var started = TimeProvider.System.GetTimestamp();
 
         // when
-        await host.StopAsync(AbortToken);
+        await host.StopAsync(AbortToken).Bounded();
 
-        // then: drained first, then left once, well inside the stop budget
-        TimeProvider.System.GetElapsedTime(started).Should().BeLessThan(TimeSpan.FromSeconds(10));
+        // then: drained first, then left once, and the drain ended the wait rather than the stop budget
+        draining.DrainWaitCancelled.Should().BeFalse();
         events.Should().Equal("drained", "left");
     }
 
@@ -78,6 +78,7 @@ public sealed class JobsCoordinationStopOrderTests : TestBase
     private sealed class DrainingService(ConcurrentQueue<string> events) : IHostedService, INodeDrainParticipant
     {
         private readonly TaskCompletionSource _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private bool _drainWaitCancelled;
 
         public Task StartAsync(CancellationToken cancellationToken)
         {
@@ -92,9 +93,20 @@ public sealed class JobsCoordinationStopOrderTests : TestBase
             return Task.CompletedTask;
         }
 
-        public Task WaitUntilDrainedAsync(CancellationToken cancellationToken)
+        /// <summary>Whether the heartbeat gave up on the drain, which it does when its stop budget runs out.</summary>
+        public bool DrainWaitCancelled => Volatile.Read(ref _drainWaitCancelled);
+
+        public async Task WaitUntilDrainedAsync(CancellationToken cancellationToken)
         {
-            return _drained.Task.WaitAsync(cancellationToken);
+            try
+            {
+                await _drained.Task.WaitAsync(cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                Volatile.Write(ref _drainWaitCancelled, true);
+                throw;
+            }
         }
     }
 

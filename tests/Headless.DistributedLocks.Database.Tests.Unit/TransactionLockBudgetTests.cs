@@ -1,69 +1,60 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Diagnostics;
 using Headless.DistributedLocks;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
 public sealed class TransactionLockBudgetTests : TestBase
 {
+    private readonly FakeTimeProvider _clock = new();
+
     [Fact]
-    public async Task should_pass_a_one_attempt_budget_through_to_every_resource()
+    public void should_pass_a_one_attempt_budget_through_to_every_resource()
     {
-        var budget = TransactionLockBudget.Start(TimeSpan.Zero);
-        // real-wait: the budget reads Stopwatch, the monotonic system clock, by design (not the TimeProvider), so only real elapsed time can show a one-attempt budget ignoring it
-        await Task.Delay(TimeSpan.FromMilliseconds(20), AbortToken);
+        var budget = TransactionLockBudget.Start(TimeSpan.Zero, _clock);
+        _clock.Advance(TimeSpan.FromMinutes(1));
 
         budget.TryGetRemaining(out var wait).Should().BeTrue();
         wait.Should().Be(TimeSpan.Zero);
     }
 
     [Fact]
-    public async Task should_pass_an_unbounded_budget_through_to_every_resource()
+    public void should_pass_an_unbounded_budget_through_to_every_resource()
     {
-        var budget = TransactionLockBudget.Start(Timeout.InfiniteTimeSpan);
-        // real-wait: the budget reads Stopwatch, the monotonic system clock, by design (not the TimeProvider), so only real elapsed time can show an unbounded budget ignoring it
-        await Task.Delay(TimeSpan.FromMilliseconds(20), AbortToken);
+        var budget = TransactionLockBudget.Start(Timeout.InfiniteTimeSpan, _clock);
+        _clock.Advance(TimeSpan.FromMinutes(1));
 
         budget.TryGetRemaining(out var wait).Should().BeTrue();
         wait.Should().Be(Timeout.InfiniteTimeSpan);
     }
 
     [Fact]
-    public async Task should_give_the_next_resource_only_what_the_earlier_ones_left()
+    public void should_give_the_next_resource_only_what_the_earlier_ones_left()
     {
         // given
-        var total = TimeSpan.FromSeconds(30);
-        var budget = TransactionLockBudget.Start(total);
-
-        // Measured inside the budget's own window, so it can only be shorter than what the budget counts. Task.Delay
-        // can return a fraction of a millisecond before 100 ms have passed on the Stopwatch clock the budget uses.
-        var startedAt = Stopwatch.GetTimestamp();
+        var budget = TransactionLockBudget.Start(TimeSpan.FromSeconds(30), _clock);
 
         // when
-        // real-wait: the budget counts Stopwatch time, the monotonic system clock, which no fake clock can advance
-        await Task.Delay(TimeSpan.FromMilliseconds(100), AbortToken);
-        var spent = Stopwatch.GetElapsedTime(startedAt);
+        _clock.Advance(TimeSpan.FromMilliseconds(100));
 
         // then
         budget.TryGetRemaining(out var wait).Should().BeTrue();
-        wait.Should().BeLessThanOrEqualTo(total - spent);
-        wait.Should().BePositive();
+        wait.Should().Be(TimeSpan.FromMilliseconds(29_900));
     }
 
     [Fact]
-    public async Task should_report_a_bounded_budget_as_spent_once_it_elapses()
+    public void should_report_a_bounded_budget_as_spent_once_it_elapses()
     {
         // given
-        var budget = TransactionLockBudget.Start(TimeSpan.FromMilliseconds(50));
+        var budget = TransactionLockBudget.Start(TimeSpan.FromMilliseconds(50), _clock);
 
         // when
-        // real-wait: the budget counts Stopwatch time, the monotonic system clock, which no fake clock can advance
-        await Task.Delay(TimeSpan.FromMilliseconds(150), AbortToken);
+        _clock.Advance(TimeSpan.FromMilliseconds(50));
 
         // then
         budget.TryGetRemaining(out var wait).Should().BeFalse();
-        wait.Should().BeLessThanOrEqualTo(TimeSpan.Zero);
+        wait.Should().Be(TimeSpan.Zero);
     }
 }

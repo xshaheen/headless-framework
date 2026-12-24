@@ -188,24 +188,26 @@ public sealed class NatsReplyTransportTests(NatsFixture fixture) : TestBase
         await using var caller = services.BuildServiceProvider();
         await caller.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         var timeout = TimeSpan.FromSeconds(60);
-        var stopwatch = Stopwatch.StartNew();
 
         // when
         var act = () =>
-            caller
-                .GetRequiredService<IRequestClient>()
-                .RequestAsync<UncapturedRequest, UncapturedResponse>(
-                    new UncapturedRequest("sku-1"),
-                    new RequestOptions { Timeout = timeout },
+            Task.Run(
+                    () =>
+                        caller
+                            .GetRequiredService<IRequestClient>()
+                            .RequestAsync<UncapturedRequest, UncapturedResponse>(
+                                new UncapturedRequest("sku-1"),
+                                new RequestOptions { Timeout = timeout },
+                                AbortToken
+                            ),
                     AbortToken
-                );
+                )
+                // JetStream answers at once when no stream captures a subject, so waiting out the request timeout fails.
+                .WaitAsync(timeout / 4, AbortToken);
 
         // then — JetStream refused the send, so the request never left: not sent, with the transport's failure inside
         var thrown = await act.Should().ThrowAsync<RequestNotSentException>();
         thrown.Which.InnerException.Should().BeOfType<PublisherSentFailedException>();
-        stopwatch
-            .Elapsed.Should()
-            .BeLessThan(timeout / 4, "JetStream answers at once when no stream captures a subject");
     }
 
     [Fact]

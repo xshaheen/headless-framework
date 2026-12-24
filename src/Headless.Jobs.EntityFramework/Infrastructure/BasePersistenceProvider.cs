@@ -27,7 +27,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     IJobsClaimStrategy<TTimeJob, TCronJob> claimStrategy,
     ILogger logger,
     JobsRunFilter? runFilter = null,
-    JobsClusterConcurrency? clusterConcurrency = null
+    JobsClusterConcurrency? clusterConcurrency = null,
+    TimeProvider? autonomousRetryClock = null
 )
     where TDbContext : DbContext
     where TTimeJob : TimeJobEntity<TTimeJob>, new()
@@ -71,6 +72,11 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     protected IJobsOwnerIdentity OwnerIdentity { get; } = ownerIdentity;
 
     protected TimeProvider TimeProvider { get; } = timeProvider;
+
+    // Measures the retry budget and back-off of _ExecuteAutonomousWithDeadlockRetryAsync. A retry rides out a fault, so
+    // it waits real time: the registered clock may never advance, which would stop the budget and hang the back-off.
+    // Registration never supplies this one. Only a test passes another clock.
+    private readonly TimeProvider _autonomousRetryClock = autonomousRetryClock ?? TimeProvider.System;
 
     protected IGuidGenerator GuidGenerator { get; } = guidGenerator;
 
@@ -413,11 +419,17 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         if (closeAttempt is null)
         {
-            await using var dbContext = await DbContextFactory
-                .CreateDbContextAsync(CancellationToken.None)
+            return await ExecuteTransactionWithDeadlockRetryAsync(
+                    async (attempt, markCommitStarted, ct) =>
+                    {
+                        var result = await write(attempt.DbContext, ct).ConfigureAwait(false);
+                        markCommitStarted();
+                        await attempt.CommitAsync(ct).ConfigureAwait(false);
+                        return result;
+                    },
+                    CancellationToken.None
+                )
                 .ConfigureAwait(false);
-
-            return await write(dbContext, CancellationToken.None).ConfigureAwait(false);
         }
 
         return await _WriteEndingAttemptAsync<TimeJobAttemptEntity, JobStatus?>(
@@ -1882,7 +1894,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         string reason,
         string cascadeReason,
         bool closeSignalKeys,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        SkipIdleGuardKind guardKind = SkipIdleGuardKind.None
     )
     {
         var skippedCollector = new List<Guid>(rootIds.Length);
@@ -1892,7 +1905,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 reason,
                 RowLeaseState.Revoked,
                 excludeLiveLeases: false,
-                SkipIdleGuardKind.None,
+                guardKind,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -2036,12 +2049,17 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         return skipped;
     }
 
-    private enum SkipIdleGuardKind
+    // Test seam: invoked right between the mismatched-child SELECT and _SkipIdleRowsAsync so tests can inject a
+    // concurrent settle + RetryWorkflowAsync and prove the UPDATE's parent-mismatch guard prevents stale skips.
+    internal Func<Task>? OnBeforeReconcileMismatchSkipAsync { get; set; }
+
+    protected enum SkipIdleGuardKind
     {
         None = 0,
         StrandedUntimedUngated = 1,
         SkippedParentDescendant = 2,
         SkippedParentGatedOrUntimedDescendant = 3,
+        ParentTerminalRunConditionMismatched = 4,
     }
 
     // Transitions Idle rows in <paramref name="jobIds"/> to Skipped in bounded chunks and returns only the exact IDs
@@ -2124,6 +2142,9 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     )
                     && jobs.Any(parent => parent.Id == x.ParentId && parent.Status == JobStatus.Skipped)
                 ),
+                SkipIdleGuardKind.ParentTerminalRunConditionMismatched => query
+                    .Where(x => x.ParentId != null)
+                    .WhereParentTerminalRunConditionMismatched(jobs),
                 _ => query,
             };
 
@@ -2151,24 +2172,42 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         return [.. movedIds];
     }
 
-    private static string _BuildSkipIdleGuardSql(TimeJobRelationalMapping mapping, SkipIdleGuardKind guardKind)
+    private static string _BuildSkipIdleGuardSql(
+        TimeJobRelationalMapping mapping,
+        SkipIdleGuardKind guardKind,
+        bool isSqlServer
+    )
     {
         if (guardKind == SkipIdleGuardKind.None)
         {
             return string.Empty;
         }
 
+        // Under SQL Server READ_COMMITTED_SNAPSHOT, the UPDATE target uses locking reads (so after blocking on a
+        // concurrent RetryWorkflowAsync it sees the newly reset Idle child), whereas an unhinted parent subquery
+        // reads the pre-retry statement snapshot (Failed) and would wrongly skip the retried child.
+        var parentTableHint = isSqlServer ? " WITH (READCOMMITTEDLOCK)" : string.Empty;
+
         var outerIdentifiers = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             TimedChildGateSql.UnquoteIdentifier(mapping.ParentId),
+            TimedChildGateSql.UnquoteIdentifier(mapping.RunCondition),
+            TimedChildGateSql.UnquoteIdentifier(mapping.DecisionPath),
         };
         var parentIdAlias = TimedChildGateSql.UniqueAlias("skip_parent_id", outerIdentifiers);
         var parentStatusAlias = TimedChildGateSql.UniqueAlias("skip_parent_status", outerIdentifiers);
+        var parentDecisionAlias = TimedChildGateSql.UniqueAlias("skip_parent_selected_decision_path", outerIdentifiers);
 
         string parentStatusIn(string statuses) =>
-            $"EXISTS (SELECT 1 FROM (SELECT {mapping.Id} AS {parentIdAlias}, {mapping.Status} AS {parentStatusAlias} FROM {mapping.Table}) AS skip_parent WHERE skip_parent.{parentIdAlias} = {mapping.ParentId} AND skip_parent.{parentStatusAlias} IN ({statuses}))";
+            $"EXISTS (SELECT 1 FROM (SELECT {mapping.Id} AS {parentIdAlias}, {mapping.Status} AS {parentStatusAlias} FROM {mapping.Table}{parentTableHint}) AS skip_parent WHERE skip_parent.{parentIdAlias} = {mapping.ParentId} AND skip_parent.{parentStatusAlias} IN ({statuses}))";
 
         const string inProgress = nameof(RunCondition.InProgress);
+        const string onSuccess = nameof(RunCondition.OnSuccess);
+        const string onFailure = nameof(RunCondition.OnFailure);
+        const string onCancelled = nameof(RunCondition.OnCancelled);
+        const string onFailureOrCancelled = nameof(RunCondition.OnFailureOrCancelled);
+        const string onAnyCompleted = nameof(RunCondition.OnAnyCompletedStatus);
+        const string onDecision = nameof(RunCondition.OnDecision);
         const string succeeded = nameof(JobStatus.Succeeded);
         const string dueDone = nameof(JobStatus.DueDone);
         const string failed = nameof(JobStatus.Failed);
@@ -2188,6 +2227,18 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             SkipIdleGuardKind.SkippedParentGatedOrUntimedDescendant => $" AND {mapping.ParentId} IS NOT NULL"
                 + $" AND ({mapping.ExecutionTime} IS NULL OR ({mapping.RunCondition} IS NOT NULL AND {mapping.RunCondition} <> '{inProgress}'))"
                 + $" AND {parentStatusIn($"'{skipped}'")}",
+            SkipIdleGuardKind.ParentTerminalRunConditionMismatched => $" AND {mapping.ParentId} IS NOT NULL"
+                + $" AND EXISTS (SELECT 1 FROM (SELECT {mapping.Id} AS {parentIdAlias}, {mapping.Status} AS {parentStatusAlias}, {mapping.SelectedDecisionPath} AS {parentDecisionAlias} FROM {mapping.Table}{parentTableHint}) AS skip_parent"
+                + $" WHERE skip_parent.{parentIdAlias} = {mapping.ParentId}"
+                + $" AND skip_parent.{parentStatusAlias} IN ('{succeeded}', '{dueDone}', '{failed}', '{cancelled}', '{skipped}')"
+                + $" AND NOT ("
+                + $"({mapping.RunCondition} = '{onSuccess}' AND skip_parent.{parentStatusAlias} IN ('{succeeded}', '{dueDone}'))"
+                + $" OR ({mapping.RunCondition} = '{onFailure}' AND skip_parent.{parentStatusAlias} = '{failed}')"
+                + $" OR ({mapping.RunCondition} = '{onCancelled}' AND skip_parent.{parentStatusAlias} = '{cancelled}')"
+                + $" OR ({mapping.RunCondition} = '{onFailureOrCancelled}' AND skip_parent.{parentStatusAlias} IN ('{failed}', '{cancelled}'))"
+                + $" OR ({mapping.RunCondition} = '{onAnyCompleted}' AND skip_parent.{parentStatusAlias} IN ('{succeeded}', '{dueDone}', '{failed}', '{cancelled}'))"
+                + $" OR ({mapping.RunCondition} = '{onDecision}' AND {mapping.DecisionPath} IS NOT NULL AND skip_parent.{parentDecisionAlias} IS NOT NULL AND skip_parent.{parentStatusAlias} IN ('{succeeded}', '{dueDone}') AND skip_parent.{parentDecisionAlias} = {mapping.DecisionPath})"
+                + "))",
             _ => string.Empty,
         };
     }
@@ -2218,8 +2269,9 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         var isPostgres = string.Equals(provider, JobsSqlDialects.PostgreSql, StringComparison.Ordinal);
         var isSqlite = string.Equals(provider, JobsSqlDialects.Sqlite, StringComparison.Ordinal);
+        var isSqlServer = !isPostgres && !isSqlite;
         var activeState = ((int)RowLeaseState.Active).ToString(CultureInfo.InvariantCulture);
-        var guardSql = _BuildSkipIdleGuardSql(mapping, guardKind);
+        var guardSql = _BuildSkipIdleGuardSql(mapping, guardKind, isSqlServer);
         var connection = JobsLeaseRows.Connection(dbContext);
         var transaction = JobsLeaseRows.Transaction(dbContext);
         var movedIds = new List<Guid>(jobIds.Length);
@@ -2483,7 +2535,9 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 eligibleAt = joinNow;
             }
 
-            await jobs.Where(x => x.Id == futureJoin.Id && x.EligibleAt == null)
+            await jobs.Where(x => x.Id == futureJoin.Id && x.Status == JobStatus.Idle && x.EligibleAt == null)
+                .WhereClaimableUnderParentTerminalGate(jobs)
+                .WhereJoinGroupComplete(jobs)
                 .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.EligibleAt, eligibleAt), cancellationToken)
                 .ConfigureAwait(false);
         }
@@ -2828,7 +2882,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         CancellationToken cancellationToken
     )
     {
-        var startedAt = maxDuration is not null ? TimeProvider.System.GetTimestamp() : 0L;
+        var startedAt = maxDuration is not null ? _autonomousRetryClock.GetTimestamp() : 0L;
         ExceptionDispatchInfo? lastDeadlock = null;
 
         for (var retry = 0; ; retry++)
@@ -2836,20 +2890,22 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             ISqlDialect? dialect = null;
             var inCallerTransaction = System.Transactions.Transaction.Current is not null;
             TimeSpan? pendingDelay = null;
+            CancellationTokenSource? budgetCts = null;
             CancellationTokenSource? attemptCts = null;
 
             if (retry > 0 && maxDuration is { } budget)
             {
-                var remaining = budget - TimeProvider.System.GetElapsedTime(startedAt);
+                var remaining = budget - _autonomousRetryClock.GetElapsedTime(startedAt);
                 if (remaining <= TimeSpan.Zero)
                 {
                     lastDeadlock!.Throw();
                 }
 
-                attemptCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                attemptCts.CancelAfter(remaining);
+                budgetCts = _autonomousRetryClock.CreateCancellationTokenSource(remaining);
+                attemptCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, budgetCts.Token);
             }
 
+            using (budgetCts)
             using (attemptCts)
             {
                 var attemptToken = attemptCts?.Token ?? cancellationToken;
@@ -2888,7 +2944,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
                     if (maxDuration is { } retryBudget)
                     {
-                        var remaining = retryBudget - TimeProvider.System.GetElapsedTime(startedAt);
+                        var remaining = retryBudget - _autonomousRetryClock.GetElapsedTime(startedAt);
                         if (remaining <= TimeSpan.Zero)
                         {
                             throw;
@@ -2909,9 +2965,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
             if (pendingDelay is { } wait && wait > TimeSpan.Zero)
             {
-                // Backoff waits real time (TimeProvider.System, never the fakeable app TimeProvider) so a frozen test
-                // clock cannot hang deadlock recovery.
-                await Task.Delay(wait, TimeProvider.System, cancellationToken).ConfigureAwait(false);
+                await Task.Delay(wait, _autonomousRetryClock, cancellationToken).ConfigureAwait(false);
             }
         }
     }
@@ -2985,6 +3039,11 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             return 0;
         }
 
+        if (OnBeforeReconcileMismatchSkipAsync is { } beforeSkip)
+        {
+            await beforeSkip().ConfigureAwait(false);
+        }
+
         var skippedCollector = new List<Guid>(mismatched.Length);
         var skipped = 0;
 
@@ -3000,7 +3059,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     ChainRunConditionRules.DecisionPathNotSelectedReason,
                     RowLeaseState.Revoked,
                     excludeLiveLeases: false,
-                    SkipIdleGuardKind.None,
+                    SkipIdleGuardKind.ParentTerminalRunConditionMismatched,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -3032,7 +3091,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     ChainRunConditionRules.RunConditionMismatchReason,
                     RowLeaseState.Revoked,
                     excludeLiveLeases: false,
-                    SkipIdleGuardKind.None,
+                    SkipIdleGuardKind.ParentTerminalRunConditionMismatched,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -3116,8 +3175,9 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         // The children whose parent ended in a state their run condition rejects, selected directly rather than as
         // "terminal minus matching". A matching child can be claimed, or claimed and handed back, between two reads,
-        // so a difference of reads would count it as rejected and skip the subtree it is about to run. A rejected
-        // child fails the claim gate, so nothing moves it between this read and the skip below.
+        // and a forward workflow retry can move both parent and child back to Idle after this unlocked read; therefore
+        // both the skip UPDATE (via SkipIdleGuardKind.ParentTerminalRunConditionMismatched) and the release UPDATEs
+        // (via WhereClaimableUnderParentTerminalGate) re-evaluate the parent predicate against the statement snapshot.
         var mismatched = await candidates
             .AsNoTracking()
             .WhereParentTerminalRunConditionMismatched(jobs)
@@ -3146,6 +3206,11 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         List<Guid>? deferredSkipped = null;
         if (mismatched.Length != 0)
         {
+            if (OnBeforeReconcileMismatchSkipAsync is { } beforeSkip)
+            {
+                await beforeSkip().ConfigureAwait(false);
+            }
+
             var skippedCollector = new List<Guid>(mismatched.Length);
 
             var decisionIds = mismatched
@@ -3160,7 +3225,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         ChainRunConditionRules.DecisionPathNotSelectedReason,
                         RowLeaseState.Revoked,
                         excludeLiveLeases: false,
-                        SkipIdleGuardKind.None,
+                        SkipIdleGuardKind.ParentTerminalRunConditionMismatched,
                         cancellationToken
                     )
                     .ConfigureAwait(false);
@@ -3192,7 +3257,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         ChainRunConditionRules.RunConditionMismatchReason,
                         RowLeaseState.Revoked,
                         excludeLiveLeases: false,
-                        SkipIdleGuardKind.None,
+                        SkipIdleGuardKind.ParentTerminalRunConditionMismatched,
                         cancellationToken
                     )
                     .ConfigureAwait(false);
@@ -3242,9 +3307,9 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         // also reconciled on the all-parents pass so a crash between the last branch commit and ReleaseCompletedJoinAsync
         // cannot strand the join with null EligibleAt. Existing EligibleAt values are always preserved so fallback
         // reconciles never reset a workflow member's dispatch-grace clock.
-        var releasable = candidates.Where(x =>
-            ((IEnumerable<Guid>)matchingChildIds).Contains(x.Id) && x.ExecutionTime != null
-        );
+        var releasable = candidates
+            .Where(x => ((IEnumerable<Guid>)matchingChildIds).Contains(x.Id) && x.ExecutionTime != null)
+            .WhereClaimableUnderParentTerminalGate(jobs);
         releasable = parentId is null
             ? releasable.Where(x => x.JoinId == null).WhereJoinGroupComplete(jobs)
             : releasable.WhereJoinGroupComplete(jobs);
@@ -3308,7 +3373,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 eligibleAt = releaseNow;
             }
 
-            await jobs.Where(x => x.Id == futureRow.Id && x.EligibleAt == null)
+            await jobs.Where(x => x.Id == futureRow.Id && x.Status == JobStatus.Idle && x.EligibleAt == null)
+                .WhereClaimableUnderParentTerminalGate(jobs)
                 .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.EligibleAt, eligibleAt), cancellationToken)
                 .ConfigureAwait(false);
         }
@@ -3344,7 +3410,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     eligibleAt = releaseNow;
                 }
 
-                await jobs.Where(x => x.Id == branchRow.Id && x.EligibleAt == null)
+                await jobs.Where(x => x.Id == branchRow.Id && x.Status == JobStatus.Idle && x.EligibleAt == null)
+                    .WhereClaimableUnderParentTerminalGate(jobs)
                     .ExecuteUpdateAsync(
                         setters => setters.SetChangedAt().SetProperty(x => x.EligibleAt, eligibleAt),
                         cancellationToken

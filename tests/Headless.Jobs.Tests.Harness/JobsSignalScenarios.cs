@@ -290,11 +290,12 @@ public static class JobsSignalScenarios
         waitRow.ExecutionTime.Should().NotBeNull();
 
         // Wait until the store's own clock advances past the armed wait deadline so host/container clock skew
-        // cannot make the send land before timeout.
+        // cannot make the send land before timeout. The deadline peek reads the clock the store judges a wait by; the
+        // earliest-job lookup reads GETUTCDATE() on SQL Server, which can run a few milliseconds ahead of it.
         var deadlineUtc = waitRow.ExecutionTime!.Value;
         await Eventually.UntilAsync(
-            probeCt => store.GetEarliestTimeJobsAsync(probeCt),
-            earliest => earliest.StoreUtcNow >= deadlineUtc,
+            probeCt => store.GetNextWorkflowDeadlineAsync(probeCt),
+            peek => peek.StoreUtcNow >= deadlineUtc,
             timeout: TimeSpan.FromSeconds(5),
             interval: TimeSpan.FromMilliseconds(25),
             cancellationToken: ct

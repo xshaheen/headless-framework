@@ -12,7 +12,7 @@ internal static class SqlServerScopeCollation
     private const string _ProviderName = "Microsoft.EntityFrameworkCore.SqlServer";
     private const string _Collation = "Latin1_General_100_BIN2";
 
-    internal static void Configure(PropertyBuilder<string?> property, string? providerName)
+    internal static void Configure(PropertyBuilder property, string? providerName)
     {
         if (providerName is _ProviderName)
         {

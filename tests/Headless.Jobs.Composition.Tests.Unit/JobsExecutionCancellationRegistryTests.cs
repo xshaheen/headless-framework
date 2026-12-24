@@ -6,11 +6,13 @@ using Headless.Jobs.Provider;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
 public sealed class JobsExecutionCancellationRegistryTests : TestBase
 {
+    private static readonly DateTimeOffset _Now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private const string _NodeId = "shared-node";
 
     [Fact]
@@ -54,7 +56,7 @@ public sealed class JobsExecutionCancellationRegistryTests : TestBase
     {
         const string owner = _NodeId;
         var storeServices = new ServiceCollection();
-        storeServices.AddSingleton(TimeProvider.System);
+        storeServices.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
         storeServices.AddHeadlessGuidGenerator();
         storeServices.AddSingleton(new SchedulerOptionsBuilder { NodeId = owner });
         await using var storeServiceProvider = storeServices.BuildServiceProvider();
@@ -74,7 +76,7 @@ public sealed class JobsExecutionCancellationRegistryTests : TestBase
                     Id = jobId,
                     Function = "cross-host-cancellation",
                     Status = JobStatus.InProgress,
-                    Lease = TestLeases.Held(owner, DateTime.UtcNow.AddMinutes(1)),
+                    Lease = TestLeases.Held(owner, _Now.AddMinutes(1)),
                 },
             ],
             AbortToken

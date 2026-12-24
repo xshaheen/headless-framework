@@ -293,4 +293,25 @@ public sealed class PermissionDefinitionSerializerTests : TestBase
         originalRecord.IsSecurityCritical.Should().BeTrue();
         originalRecord.DependsOn.Should().Be("""["Orders.View","Payments.View"]""");
     }
+
+    [Fact]
+    public void should_refuse_a_provider_list_longer_than_its_column()
+    {
+        // given
+        var group = new PermissionGroupDefinition("Orders");
+        var fits = group.AddChild("Orders.View");
+        fits.Providers.Add(new string('a', PermissionDefinitionRecordConstants.ProvidersMaxLength));
+        var tooLong = group.AddChild("Orders.Refund");
+        tooLong.Providers.Add("Role");
+        tooLong.Providers.Add(new string('a', PermissionDefinitionRecordConstants.ProvidersMaxLength - 4));
+
+        // when
+        var act = () => _sut.Serialize(tooLong, group);
+
+        // then — the joined value is what the column holds, separators included
+        _sut.Serialize(fits, group)
+            .Providers.Should()
+            .HaveLength(PermissionDefinitionRecordConstants.ProvidersMaxLength);
+        act.Should().Throw<ArgumentOutOfRangeException>();
+    }
 }

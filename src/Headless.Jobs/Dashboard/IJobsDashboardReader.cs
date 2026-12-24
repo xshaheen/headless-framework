@@ -205,7 +205,8 @@ internal sealed record JobsDashboardFunction(
     JobPriority Priority,
     int MaxConcurrency,
     string? RequestType,
-    string? CronExpression
+    string? CronExpression,
+    long? TimeoutMilliseconds = null
 );
 
 /// <summary>A live node and the functions its run filter claims, or <see langword="null"/> when it published none.</summary>

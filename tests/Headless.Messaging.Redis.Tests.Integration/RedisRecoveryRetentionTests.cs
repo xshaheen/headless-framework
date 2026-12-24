@@ -228,8 +228,10 @@ public sealed class RedisRecoveryRetentionTests(RedisMessagingFixture fixture) :
         // StreamMaxAge, on a Bus stream read either by an every-instance consumer alone or by a consumer group
         var destination = $"signal-{Guid.NewGuid():N}";
         var stream = RedisPhysicalAddress.BusStream("", destination);
-        var database = (await fixture.GetAdminConnectionAsync()).GetDatabase();
-        var tenMinutesAgo = DateTimeOffset.UtcNow.AddMinutes(-10).ToUnixTimeMilliseconds();
+        var admin = await fixture.GetAdminConnectionAsync();
+        var database = admin.GetDatabase();
+        var serverNow = new DateTimeOffset(await admin.GetServer(admin.GetEndPoints()[0]).TimeAsync(), TimeSpan.Zero);
+        var tenMinutesAgo = serverNow.AddMinutes(-10).ToUnixTimeMilliseconds();
         for (var i = 1; i <= 200; i++)
         {
             await database.StreamAddAsync(stream, "old", i, messageId: $"{tenMinutesAgo}-{i}");

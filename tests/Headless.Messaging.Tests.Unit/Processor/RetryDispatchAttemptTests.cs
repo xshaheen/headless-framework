@@ -206,7 +206,13 @@ public sealed class RetryDispatchAttemptTests : TestBase
             Origin = message,
             Content = JsonSerializer.Serialize(message),
             Lane = MessageLane.Bus,
-            Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, DateTimeOffset.UtcNow.AddMinutes(5), "node-a", 0),
+            Lease = new RowLeaseSnapshot(
+                1,
+                RowLeaseState.Active,
+                new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero).AddMinutes(5),
+                "node-a",
+                0
+            ),
             Retries = 1,
         };
     }

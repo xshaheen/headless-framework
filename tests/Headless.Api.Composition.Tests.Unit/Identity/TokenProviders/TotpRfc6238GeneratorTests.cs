@@ -45,7 +45,8 @@ public sealed class TotpRfc6238GeneratorTests
     public void should_throw_when_generate_code_with_null_secret()
     {
         //given
-        var timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var fixedTime = new DateTimeOffset(2024, 6, 1, 12, 0, 0, TimeSpan.Zero);
+        var timeProvider = new FakeTimeProvider(fixedTime);
         var generator = new TotpRfc6238Generator(timeProvider);
 
         //when
@@ -59,7 +60,8 @@ public sealed class TotpRfc6238GeneratorTests
     public void should_throw_when_validate_code_with_null_secret()
     {
         //given
-        var timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var fixedTime = new DateTimeOffset(2024, 6, 1, 12, 0, 0, TimeSpan.Zero);
+        var timeProvider = new FakeTimeProvider(fixedTime);
         var generator = new TotpRfc6238Generator(timeProvider);
 
         //when
@@ -76,7 +78,8 @@ public sealed class TotpRfc6238GeneratorTests
     public void should_succeed_when_generate_and_validate_code_with_different_timestep(int minutes)
     {
         //given
-        var timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var fixedTime = new DateTimeOffset(2024, 6, 1, 12, 0, 0, TimeSpan.Zero);
+        var timeProvider = new FakeTimeProvider(fixedTime);
         var generator = new TotpRfc6238Generator(timeProvider);
         var secret = "secret"u8.ToArray();
         var timestep = TimeSpan.FromMinutes(minutes);
@@ -113,7 +116,8 @@ public sealed class TotpRfc6238GeneratorTests
     public void should_succeed_when_generate_and_validate_code_with_null_modifier()
     {
         //given
-        var timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var fixedTime = new DateTimeOffset(2024, 6, 1, 12, 0, 0, TimeSpan.Zero);
+        var timeProvider = new FakeTimeProvider(fixedTime);
         var generator = new TotpRfc6238Generator(timeProvider);
         var secret = "secret"u8.ToArray();
         var timestep = TimeSpan.FromMinutes(3);
@@ -129,7 +133,8 @@ public sealed class TotpRfc6238GeneratorTests
     public void should_succeed_when_generate_and_validate_code_with_empty_modifier()
     {
         //given
-        var timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var fixedTime = new DateTimeOffset(2024, 6, 1, 12, 0, 0, TimeSpan.Zero);
+        var timeProvider = new FakeTimeProvider(fixedTime);
         var generator = new TotpRfc6238Generator(timeProvider);
         var secret = "secret"u8.ToArray();
         var timestep = TimeSpan.FromMinutes(3);
@@ -145,7 +150,8 @@ public sealed class TotpRfc6238GeneratorTests
     public void should_fail_when_generate_and_validate_code_with_different_modifiers()
     {
         //given
-        var timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var fixedTime = new DateTimeOffset(2024, 6, 1, 12, 0, 0, TimeSpan.Zero);
+        var timeProvider = new FakeTimeProvider(fixedTime);
         var generator = new TotpRfc6238Generator(timeProvider);
         var secret = "secret"u8.ToArray();
         var timestep = TimeSpan.FromMinutes(3);

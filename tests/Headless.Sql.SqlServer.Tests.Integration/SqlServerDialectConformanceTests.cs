@@ -13,6 +13,8 @@ public sealed class SqlServerDialectConformanceTests(SqlServerTestFixture fixtur
 
     protected override string ConnectionString => fixture.ConnectionString;
 
+    protected override string EngineClockSql => "SELECT TODATETIMEOFFSET(SYSUTCDATETIME(), 0)";
+
     protected override string CreateTableSql(string schema, string table)
     {
         return $"""

@@ -2445,6 +2445,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             directClose.AddRange(directCloseJobIds);
         }
 
+        if (
+            (toSkipDecisionPrune.Count > 0 || toSkipCancel.Count > 0 || toSkipParentFailed.Count > 0)
+            && OnBeforeReconcileMismatchSkipAsync is { } beforeSkip
+        )
+        {
+            await beforeSkip().ConfigureAwait(false);
+        }
+
         if (toSkipDecisionPrune.Count > 0)
         {
             var skipped = await SkipIdleSubtreeWithReasonAsync(
@@ -2453,7 +2461,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     ChainRunConditionRules.DecisionPathNotSelectedReason,
                     ChainRunConditionRules.DecisionDescendantSkippedReason,
                     closeSignalKeys: false,
-                    cancellationToken
+                    cancellationToken,
+                    SkipIdleGuardKind.ParentTerminalRunConditionMismatched
                 )
                 .ConfigureAwait(false);
             directClose.AddRange(skipped);
@@ -2467,7 +2476,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     ChainRunConditionRules.ParentCancelledSkipReason,
                     ChainRunConditionRules.ParentCancelledCascadeSkipReason,
                     closeSignalKeys: false,
-                    cancellationToken
+                    cancellationToken,
+                    SkipIdleGuardKind.ParentTerminalRunConditionMismatched
                 )
                 .ConfigureAwait(false);
             directClose.AddRange(skipped);
@@ -2481,7 +2491,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     ChainRunConditionRules.RunConditionMismatchReason,
                     ChainRunConditionRules.AncestorSkippedReason,
                     closeSignalKeys: false,
-                    cancellationToken
+                    cancellationToken,
+                    SkipIdleGuardKind.ParentTerminalRunConditionMismatched
                 )
                 .ConfigureAwait(false);
         }

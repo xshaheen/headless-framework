@@ -15,7 +15,8 @@ namespace Headless.Jobs;
 /// The stamping writes return only a row count, so the marker has to be read back. The job managers notify from
 /// inside their claim and execution paths, so those notifications queue here and one background reader does the reads:
 /// a slow store never holds a claim loop. The queue is bounded and drops its oldest entry when full, because a row it
-/// drops still reaches every stream through the change reader.
+/// drops still reaches every stream through the change reader. While no stream is open on this node a notification
+/// queues nothing, so a node nobody watches reads no row back.
 /// </remarks>
 internal sealed class JobsChangePublisher : IAsyncDisposable
 {
@@ -51,9 +52,17 @@ internal sealed class JobsChangePublisher : IAsyncDisposable
         );
     }
 
-    /// <summary>Queues a row a job manager wrote, to be read back and published by the background reader.</summary>
+    /// <summary>
+    /// Queues a row a job manager wrote, to be read back and published by the background reader; does nothing while no
+    /// stream is open on this node.
+    /// </summary>
     public void Enqueue(JobChangeKind kind, Guid id, bool affectsAttention)
     {
+        if (DashboardEventPublisher.ReachesNoStream(_publisher))
+        {
+            return;
+        }
+
         if (_queue.Writer.TryWrite((kind, id, affectsAttention)))
         {
             _EnsureReader();
@@ -168,7 +177,7 @@ internal sealed class JobsChangePublisher : IAsyncDisposable
         _stopping.Dispose();
     }
 
-    // Started on the first notification, not at host start: a node whose Jobs managers never write starts no reader.
+    // Started on the first queued row, not at host start: a node nobody watches starts no reader.
     private void _EnsureReader()
     {
         if (Volatile.Read(ref _reader) is not null)

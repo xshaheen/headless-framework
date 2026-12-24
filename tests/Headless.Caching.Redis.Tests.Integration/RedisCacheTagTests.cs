@@ -71,7 +71,7 @@ public sealed class RedisCacheTagTests(RedisCacheFixture fixture) : RedisCacheTe
         var tag = Faker.Random.AlphaNumeric(8);
         var markerKey = $"{prefix}{_TagMarkerNamespace}{tag}";
 
-        var t1 = DateTimeOffset.UtcNow;
+        var t1 = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
         var t0 = t1 - TimeSpan.FromSeconds(10);
         var t2 = t1 + TimeSpan.FromSeconds(10);
 

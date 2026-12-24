@@ -442,7 +442,8 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
         var expectedDeadline = superseding.CreatedAt.ToUniversalTime() + TimeSpan.FromMinutes(5);
 
         // Even a host clock skewed far ahead of the store cannot bypass the store-clock cache window.
-        writer.Clock.Advance(TimeSpan.FromHours(24));
+        var storeNow = await writer.Store.GetUtcNowAsync(AbortToken);
+        writer.Clock.AdjustTime(storeNow + TimeSpan.FromHours(24));
 
         var retireTooEarly = () => writer.Manager.RetireAsync(scope, DataKeyKind.Lookup, 1, AbortToken);
         var refused = (await retireTooEarly.Should().ThrowAsync<LookupKeyRetirementTooEarlyException>()).Which;
@@ -453,7 +454,7 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
 
         // Once the superseding key has aged past KeyCacheDuration on the store's clock, retirement succeeds even when
         // the retiring host's own clock is skewed far behind.
-        var storeNow = await writer.Store.GetUtcNowAsync(AbortToken);
+        storeNow = await writer.Store.GetUtcNowAsync(AbortToken);
         await Fixture.BackdateKeyCreatedAtAsync(
             _SharedTable,
             superseding.KeyId,

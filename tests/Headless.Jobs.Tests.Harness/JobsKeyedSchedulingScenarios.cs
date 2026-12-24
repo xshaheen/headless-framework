@@ -363,7 +363,7 @@ public static class JobsKeyedSchedulingScenarios
     private static TimeJobEntity _DueCandidate()
     {
         var candidate = Candidate();
-        candidate.ExecutionTime = DateTime.UtcNow;
+        candidate.ExecutionTime = FixedInstants.LongPastUtc;
         return candidate;
     }
 

@@ -53,6 +53,32 @@ public sealed class AwsSesEmailSenderTests : TestBase
         captured().Content.Simple.Should().BeNull();
     }
 
+    [Theory]
+    [InlineData(false, "transactional")]
+    [InlineData(false, null)]
+    [InlineData(true, "transactional")]
+    [InlineData(true, null)]
+    public async Task should_send_the_configuration_set_name_when_named_and_none_otherwise(
+        bool withAttachment,
+        string? configurationSetName
+    )
+    {
+        var captured = _CaptureRequest(HttpStatusCode.OK);
+        var sender = new AwsSesEmailSender(_ses, NullLogger<AwsSesEmailSender>.Instance, configurationSetName);
+
+        var request = _Request() with
+        {
+            Attachments = withAttachment
+                ? [new EmailRequestAttachment { Name = "a.txt", File = new byte[] { 1, 2, 3 } }]
+                : [],
+        };
+
+        await sender.SendAsync(request, AbortToken);
+
+        (captured().Content.Raw is not null).Should().Be(withAttachment);
+        captured().ConfigurationSetName.Should().Be(configurationSetName);
+    }
+
     [Fact]
     public async Task should_carry_bcc_on_the_envelope_and_hide_it_from_the_mime_when_raw_path()
     {

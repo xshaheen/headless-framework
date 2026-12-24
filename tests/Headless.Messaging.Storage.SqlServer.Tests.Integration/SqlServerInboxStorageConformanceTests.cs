@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Dapper;
 using Headless.Messaging;
+using Microsoft.Data.SqlClient;
 
 namespace Tests;
 
@@ -12,5 +14,13 @@ public sealed class SqlServerInboxStorageConformanceTests(SqlServerTestFixture f
         setup.Options.MinimumInboxGuarantee = InboxGuarantee.Durable;
         setup.ConfigureStorage(storage => storage.Schema = $"inbox_conformance_{Guid.NewGuid():N}");
         setup.UseSqlServer(fixture.ConnectionString);
+    }
+
+    protected override async Task<DateTimeOffset> GetStoreUtcNowAsync(IServiceProvider provider)
+    {
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        var now = await connection.ExecuteScalarAsync<DateTime>("SELECT SYSUTCDATETIME()");
+
+        return new DateTimeOffset(now, TimeSpan.Zero);
     }
 }

@@ -7,6 +7,7 @@ using Headless.Http;
 using Headless.Idempotency;
 using Headless.MultiTenancy;
 using Headless.Primitives;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -25,6 +26,12 @@ namespace Tests;
 public abstract class IdempotencyMiddlewareTestBase : TestBase
 {
     internal const string TestTenant = "t1";
+
+    /// <summary>
+    /// Where every test clock starts. The leases the helpers below return are relative to it, so a test that compares a
+    /// lease with the clock must run the middleware on a fake clock started here.
+    /// </summary>
+    internal static readonly DateTimeOffset TestNow = new(2026, 1, 15, 12, 0, 0, TimeSpan.Zero);
 
     internal IdempotencyMiddleware CreateMiddleware(
         IOptionsMonitor<HttpIdempotencyOptions>? options = null,
@@ -61,7 +68,7 @@ public abstract class IdempotencyMiddlewareTestBase : TestBase
 
         tenancyOptions ??= Options.Create(new HttpTenantResolutionOptions());
         problemDetailsCreator ??= CreateProblemDetailsCreator();
-        timeProvider ??= new FakeTimeProvider(DateTimeOffset.UtcNow);
+        timeProvider ??= new FakeTimeProvider(TestNow);
 
         if (cancellationTokenProvider is null)
         {
@@ -143,7 +150,7 @@ public abstract class IdempotencyMiddlewareTestBase : TestBase
             .RenewAsync(Arg.Any<IdempotentAdmission>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
             .Returns(
                 new ValueTask<IdempotentLeaseRenewal>(
-                    new IdempotentLeaseRenewal(IdempotentLeaseStatus.Current, DateTimeOffset.UtcNow.AddMinutes(1))
+                    new IdempotentLeaseRenewal(IdempotentLeaseStatus.Current, TestNow.AddMinutes(1))
                 )
             );
         return operations;
@@ -185,6 +192,15 @@ public abstract class IdempotencyMiddlewareTestBase : TestBase
             });
     }
 
+    /// <summary>Fires the next <paramref name="count"/> waits of the wait-and-replay loop, each exactly when due.</summary>
+    protected static async Task AdvancePollsAsync(TimerSignalingFakeTimeProvider time, int count)
+    {
+        for (var poll = 0; poll < count; poll++)
+        {
+            time.Advance(await time.WaitForTimerAsync(AbortToken));
+        }
+    }
+
     internal static IdempotencyFingerprint FingerprintOf(byte[] body)
     {
         return IdempotencyFingerprint.Compute(SHA256.HashData(body));
@@ -200,7 +216,7 @@ public abstract class IdempotencyMiddlewareTestBase : TestBase
             new IdempotencyKey(TestTenant, key),
             fingerprint,
             7,
-            DateTimeOffset.UtcNow.AddMinutes(1),
+            TestNow.AddMinutes(1),
             isTakeover,
             TimeSpan.FromHours(24)
         );
@@ -212,7 +228,7 @@ public abstract class IdempotencyMiddlewareTestBase : TestBase
             new IdempotencyKey(TestTenant, key),
             IdempotencyFingerprint.Compute("any"),
             5,
-            DateTimeOffset.UtcNow.AddMinutes(1)
+            TestNow.AddMinutes(1)
         );
     }
 

@@ -503,7 +503,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
             (int)status,
             ownerId,
             NodeDeathPolicy.Retry,
-            activeLease ? DateTime.UtcNow.AddMinutes(5) : null,
+            activeLease ? FixedInstants.FarFutureUtc : null,
             executionTime,
             cancellationToken
         );
@@ -564,8 +564,8 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
             OnMissedRun = MissedRunPolicy.Coalesce,
             MissedRunGraceSeconds = 60,
             Request = [],
-            CreatedAt = DateTimeOffset.UtcNow,
-            UpdatedAt = DateTimeOffset.UtcNow,
+            CreatedAt = FixedInstants.LongPast,
+            UpdatedAt = FixedInstants.LongPast,
         };
 
     private static DateTime _RecoveryInstant(CronSchedulePosition seeded) => seeded.NextDueUtc.AddHours(2);
@@ -593,6 +593,6 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
             MissedInstantsUtc = missedInstants ?? [seeded.NextDueUtc],
             CoalescedOccurrenceId = Guid.NewGuid(),
             OnNodeDeath = NodeDeathPolicy.Retry,
-            OperationTimeUtc = DateTimeOffset.UtcNow,
+            OperationTimeUtc = FixedInstants.LongPast,
         };
 }
