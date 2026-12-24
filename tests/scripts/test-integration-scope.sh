@@ -54,3 +54,14 @@ if grep -qF '/integration.yml' "$repo_root/.github/workflows/ci.yml"; then fail 
 if grep -qE '^[[:space:]]+(pull_request_target|workflow_call|merge_group):' "$workflow"; then fail "the integration workflow has a trigger it must not have"; fi
 if grep -qE '^[[:space:]]+[a-z-]+:[[:space:]]*write[[:space:]]*$' "$workflow"; then fail "the integration workflow must not request a write permission"; fi
 pass "the workflow is read-only and outside CI status"
+
+# A required check that never reports blocks every pull request, so each status job must run whatever its needs did, and
+# must need the suites. The coverage report must not decide the integration status.
+for file in integration.yml messaging-integration.yml; do
+  job=$(awk '/^  status:$/ { found = 1 } found' "$repo_root/.github/workflows/$file")
+  grep -qxF '    if: always()' <<<"$job" || fail "$file: the status job must always report"
+  needs=$(grep -E '^    needs:' <<<"$job") || fail "$file: the status job must name the jobs it needs"
+  [[ "$needs" == '    needs: [scope, integration'[],]* ]] || fail "$file: the status job must need the scope and the suites"
+  [[ "$needs" != *coverage* ]] || fail "$file: the coverage report must not decide the integration status"
+done
+pass "each integration workflow reports one status on every pull request"

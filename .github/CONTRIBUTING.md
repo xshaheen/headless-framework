@@ -38,7 +38,7 @@ You do not need to build the whole solution (~430 projects). Every command below
 
 3. **Before each commit**, run `make lint-affected`. It checks formatting, test rules, lock files, and analyzers on the changed projects, and runs no test. `make format-changed` fixes the formatting.
 
-4. **Before the pull request**, run `make verify-affected`. It builds, analyzes, and unit-tests everything the change affects, and writes a summary. When a test fails, fix it and run `make test-failed`, which runs only the failed modules, then run the gate once more. If the change affects integration tests, also run `make test-affected-integration`. The pull request runs them too, but that run is advisory and does not check coverage.
+4. **Before the pull request**, run `make verify-affected`. It builds, analyzes, and unit-tests everything the change affects, and writes a summary. When a test fails, fix it and run `make test-failed`, which runs only the failed modules, then run the gate once more. The pull request runs the integration suites your change affects and reports their changed-line coverage, so you do not need to run them all first. To reproduce a failure, run `make test-class CLASS='*YourTests'`.
 
 5. **For a bug fix**, run `make prove TEST='*YourTests'`. It shows that the tests fail on `main` and pass on your branch.
 
