@@ -3,6 +3,7 @@
 using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
+using Headless.Jobs.Internal;
 using Headless.Jobs.JobsThreadPool;
 using Headless.Testing;
 using Headless.Testing.Tests;
@@ -28,6 +29,13 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
 
     // Short enough to keep the suite fast: a job that waits for cancellation is cancelled when this runs out.
     private static readonly TimeSpan _ShutdownTimeout = TimeSpan.FromSeconds(2);
+
+    private static readonly DateTime _OverdueAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+    // Far past the bound on every stop awaited with Bounded, so a stop that only the host's deadline ends fails there.
+    private static readonly TimeSpan _HostDeadlineOutOfReach = TimeSpan.FromMinutes(10);
+
+    private static readonly DateTimeOffset _Now = new(2030, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     // The scheduler loop sleeps this long when its poll finds nothing due.
     private static readonly TimeSpan _IdleSchedulerSleep = TimeSpan.FromDays(1);
@@ -131,7 +139,7 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
         NodeDeathPolicy policy
     )
     {
-        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var clock = new TimerSignalingFakeTimeProvider(_Now);
         var probe = new StopProbe(StopProbeMode.BlockIgnoringCancellation);
         using var host = _BuildHost(probe, fallbackInterval: TimeSpan.FromHours(1), timeProvider: clock);
         await host.StartAsync(AbortToken);
@@ -186,30 +194,36 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
     [Fact]
     public async Task should_cancel_at_the_release_window_and_release_before_the_stop_budget_ends()
     {
-        // given: a four-second stop budget keeps a two-second release window (half the budget), and the host would
-        // wait far longer, so only the scheduler's own budget can end this stop on time
+        // given: a four-second stop budget keeps a two-second release window (half the budget)
         var budget = TimeSpan.FromSeconds(4);
         var releaseWindow = TimeSpan.FromSeconds(2);
+        var stopClock = new TimerSignalingFakeTimeProvider();
         var probe = new StopProbe(StopProbeMode.BlockUntilCancelled);
-        using var host = _BuildHost(probe, stopBudget: budget, hostShutdownTimeout: TimeSpan.FromSeconds(15));
+        using var host = _BuildHost(
+            probe,
+            stopBudget: budget,
+            hostShutdownTimeout: _HostDeadlineOutOfReach,
+            stopClock: stopClock
+        );
         await host.StartAsync(AbortToken);
         var id = await _Scheduler(host).EnqueueAsync<StopJob>(o => o.WithRetries(0), AbortToken);
         await probe.Started.WaitAsync(_WaitBudget, AbortToken);
+        var executions = host.Services.GetRequiredService<JobsTaskScheduler>().ExecutionCancellationToken;
 
-        // when
-        var stopStarted = TimeProvider.System.GetTimestamp();
-        await host.StopAsync(AbortToken);
-        var stopElapsed = TimeProvider.System.GetElapsedTime(stopStarted);
+        // when: the stop waits for the running job, and time reaches the last instant before the release window
+        var stop = host.StopAsync(AbortToken);
+        await stopClock.WhenTimerCreated(budget - releaseWindow).Bounded();
+        stopClock.Advance(budget - releaseWindow - TimeSpan.FromMilliseconds(1));
 
-        // then: the job ran until the release window opened, then was cancelled
-        var cancelledAfter = TimeProvider.System.GetElapsedTime(stopStarted, probe.CancelledAt!.Value);
-        cancelledAfter.Should().BeGreaterThan(budget - releaseWindow - TimeSpan.FromMilliseconds(250));
-        // The scheduler bounds only its own stop by the budget; the whole host stop also carries the continuations
-        // that resume after each wait, which a loaded runner delays by a few hundred milliseconds. The host would
-        // otherwise wait out its fifteen-second shutdown timeout, so 1.5 s of slack still proves the budget ended it.
-        stopElapsed
-            .Should()
-            .BeLessThan(budget + TimeSpan.FromSeconds(1.5), "the stop must end inside its own budget");
+        // then: the job still runs. The timer is not due, so nothing can be cancelling it behind this check.
+        executions.IsCancellationRequested.Should().BeFalse();
+        probe.WasCancelled.Should().BeFalse();
+
+        // and the release window cancels it. The clock then stands still, so the stop returns because the release
+        // landed and not because the rest of the budget ran out.
+        stopClock.Advance(TimeSpan.FromMilliseconds(1));
+        await stop.Bounded();
+        probe.WasCancelled.Should().BeTrue();
 
         // and its uncharged release had committed when the stop returned
         var stored = await _Store(host).GetTimeJobByIdAsync(id, AbortToken);
@@ -219,22 +233,61 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
     }
 
     [Fact]
+    public async Task should_end_the_stop_on_the_real_budget_when_the_app_clock_never_moves()
+    {
+        // given: a frozen app clock and a job that ignores cancellation, so only the budget can end this stop
+        var clock = new TimerSignalingFakeTimeProvider(_Now);
+        var probe = new StopProbe(StopProbeMode.BlockIgnoringCancellation);
+        using var host = _BuildHost(
+            probe,
+            stopBudget: TimeSpan.FromMilliseconds(200),
+            hostShutdownTimeout: _HostDeadlineOutOfReach,
+            timeProvider: clock
+        );
+        await host.StartAsync(AbortToken);
+
+        // Only the immediate dispatch can run the job while the clock is frozen, so let the loop go idle first.
+        await clock.WhenTimerCreated(_IdleSchedulerSleep).Bounded();
+
+        try
+        {
+            await _Scheduler(host).EnqueueAsync<StopJob>(AbortToken);
+            await probe.Started.Bounded();
+
+            // when, then: a budget measured on the app clock would never run out
+            await host.StopAsync(AbortToken).Bounded();
+            clock.GetUtcNow().Should().Be(_Now);
+            host.Services.GetRequiredService<JobsTaskScheduler>()
+                .ExecutionCancellationToken.IsCancellationRequested.Should()
+                .BeTrue();
+        }
+        finally
+        {
+            probe.Release();
+        }
+    }
+
+    [Fact]
     public async Task should_count_the_stop_budget_from_the_host_stop_when_a_later_service_stops_first()
     {
         // given: a host stop that began, and spent the scheduler's whole budget, before the scheduler's own stop starts,
         // which is what a service stopping ahead of Jobs under the default sequential stop produces
-        var budget = TimeSpan.FromMilliseconds(200);
+        var budget = TimeSpan.FromSeconds(4);
+        var stopClock = new TimerSignalingFakeTimeProvider();
         var probe = new StopProbe(StopProbeMode.BlockUntilCancelled);
-        using var host = _BuildHost(probe, stopBudget: budget, hostShutdownTimeout: TimeSpan.FromSeconds(15));
+        using var host = _BuildHost(
+            probe,
+            stopBudget: budget,
+            hostShutdownTimeout: _HostDeadlineOutOfReach,
+            stopClock: stopClock
+        );
         await host.StartAsync(AbortToken);
         var id = await _Scheduler(host).EnqueueAsync<StopJob>(o => o.WithRetries(0), AbortToken);
         await probe.Started.WaitAsync(_WaitBudget, AbortToken);
 
-        // when: ApplicationStopping records the budget origin, the budget then elapses on the real clock the scheduler
-        // measures it on (a loaded runner only lengthens this wait), and the scheduler stop begins
+        // when: ApplicationStopping records the budget origin, the budget then elapses, and the scheduler stop begins
         host.Services.GetRequiredService<IHostApplicationLifetime>().StopApplication();
-        // real-wait: the scheduler's stop measures its budget on TimeProvider.System, which no injected clock moves
-        await Task.Delay(budget + TimeSpan.FromMilliseconds(50), AbortToken);
+        stopClock.Advance(budget);
         var stop = host.Services.GetRequiredService<JobsSchedulerBackgroundService>().StopAsync(AbortToken);
 
         // then: the scheduler cancels before its first yield. Counting the budget from its own stop would first wait
@@ -276,7 +329,7 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
                 {
                     Id = id,
                     Function = _Function,
-                    ExecutionTime = DateTime.UtcNow.AddSeconds(-5),
+                    ExecutionTime = _OverdueAt,
                     Retries = 0,
                 },
             ],
@@ -287,12 +340,12 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
         // when: the host stops while the job is still running, and the job finishes inside the stop budget
         var stop = host.StopAsync(AbortToken);
         await Eventually.UntilAsync(() => pool.IsDraining, _WaitBudget, cancellationToken: AbortToken);
-        probe.CancelledAt.Should().BeNull("a running job keeps running until the release window opens");
+        probe.WasCancelled.Should().BeFalse("a running job keeps running until the release window opens");
         probe.Release();
         await stop;
 
         // then
-        probe.CancelledAt.Should().BeNull();
+        probe.WasCancelled.Should().BeFalse();
         var stored = await store.GetTimeJobByIdAsync(id, AbortToken);
         stored!.Status.Should().BeOneOf(JobStatus.Succeeded, JobStatus.DueDone);
         stored.RetryCount.Should().Be(0);
@@ -356,9 +409,18 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
     public async Task should_accept_an_enqueue_while_the_scheduler_drains_and_leave_the_job_idle_for_the_next_owner()
     {
         // given: a running job keeps the drain open
+        var clock = new TimerSignalingFakeTimeProvider(_Now);
         var probe = new StopProbe(StopProbeMode.BlockUntilReleased);
-        using var host = _BuildHost(probe, stopBudget: TimeSpan.FromSeconds(10), hostShutdownTimeout: _WaitBudget);
+        using var host = _BuildHost(
+            probe,
+            stopBudget: TimeSpan.FromSeconds(10),
+            hostShutdownTimeout: _WaitBudget,
+            timeProvider: clock
+        );
         await host.StartAsync(AbortToken);
+
+        // Only the immediate dispatch can run the job while the clock is frozen, so let the loop go idle first.
+        await clock.WhenTimerCreated(_IdleSchedulerSleep).Bounded();
         var scheduler = _Scheduler(host);
         var store = _Store(host);
         await scheduler.EnqueueAsync<StopJob>(o => o.WithRetries(0), AbortToken);
@@ -385,7 +447,7 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
         stored!.Status.Should().Be(JobStatus.Idle);
         stored.RetryCount.Should().Be(0);
         stored.Lease.State.Should().NotBe(RowLeaseState.Active);
-        stored.ExecutionTime.Should().BeOnOrBefore(DateTime.UtcNow, "the next owner claims it as soon as it polls");
+        stored.ExecutionTime.Should().Be(_Now.UtcDateTime, "the next owner claims it as soon as it polls");
     }
 
     private static IHost _BuildHost(
@@ -395,7 +457,8 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
         TimeSpan? stopBudget = null,
         TimeSpan? hostShutdownTimeout = null,
         TimeSpan? fallbackInterval = null,
-        TimeProvider? timeProvider = null
+        TimeProvider? timeProvider = null,
+        TimeProvider? stopClock = null
     )
     {
         return new HostBuilder()
@@ -409,6 +472,11 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
                 if (timeProvider is not null)
                 {
                     services.AddSingleton(timeProvider);
+                }
+
+                if (stopClock is not null)
+                {
+                    services.AddKeyedSingleton(JobsKeys.StopClock, stopClock);
                 }
 
                 services.AddHeadlessJobs(options =>
@@ -470,14 +538,14 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
         private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _invocations;
-        private long _cancelledAt;
+        private bool _wasCancelled;
 
         public Task Started => _started.Task;
 
         public int Invocations => Volatile.Read(ref _invocations);
 
-        // Monotonic timestamp at which a blocking run observed cancellation, or null while it has not.
-        public long? CancelledAt => Interlocked.Read(ref _cancelledAt) is var at and not 0 ? at : null;
+        // Whether a blocking run observed cancellation.
+        public bool WasCancelled => Volatile.Read(ref _wasCancelled);
 
         public void Release() => _released.TrySetResult();
 
@@ -507,7 +575,7 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
                     }
                     catch (OperationCanceledException)
                     {
-                        Interlocked.Exchange(ref _cancelledAt, TimeProvider.System.GetTimestamp());
+                        Volatile.Write(ref _wasCancelled, true);
                         throw;
                     }
 

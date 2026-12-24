@@ -14,6 +14,7 @@ namespace Tests;
 // way, the rows it never queued must go back at once, not wait out a whole lease for the next sweep.
 public sealed class JobsFallbackClaimReleaseTests : TestBase
 {
+    private static readonly DateTime _ScheduledAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
     private static readonly TimeSpan _waitBudget = TimeSpan.FromSeconds(10);
 
     private readonly JobExecutionState[] _batch = [_Job(), _Job(), _Job()];
@@ -126,7 +127,7 @@ public sealed class JobsFallbackClaimReleaseTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = "fn-timed-out",
             Type = JobType.TimeJob,
-            ExecutionTime = DateTime.UtcNow,
+            ExecutionTime = _ScheduledAt,
             RetryIntervals = [0],
             Status = JobStatus.Queued,
             RunCondition = RunCondition.OnSuccess,

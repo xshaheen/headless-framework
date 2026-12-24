@@ -16,6 +16,8 @@ namespace Tests.Managers;
 /// </summary>
 public sealed class InternalJobsManagerContextDepthTests : TestBase
 {
+    private static readonly DateTimeOffset _Now = new(2026, 06, 17, 12, 00, 00, TimeSpan.Zero);
+
     public sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
 
     public sealed class FakeCronJob : CronJobEntity;
@@ -26,7 +28,7 @@ public sealed class InternalJobsManagerContextDepthTests : TestBase
     {
         return new InternalJobsManager<FakeTimeJob, FakeCronJob>(
             provider,
-            new FakeTimeProvider(new DateTimeOffset(2026, 06, 17, 12, 00, 00, TimeSpan.Zero)),
+            new FakeTimeProvider(_Now),
             Substitute.For<IJobsNotificationHubSender>(),
             new CronScheduleCache(TimeZoneInfo.Utc),
             NullLogger<InternalJobsManager<FakeTimeJob, FakeCronJob>>.Instance,
@@ -80,7 +82,7 @@ public sealed class InternalJobsManagerContextDepthTests : TestBase
         {
             Id = Guid.NewGuid(),
             Function = "root",
-            ExecutionTime = DateTime.UtcNow,
+            ExecutionTime = _Now.UtcDateTime,
             Children = [c1],
         };
 

@@ -15,6 +15,8 @@ namespace Tests.MultiTenancy;
 
 public sealed class JobsTenancyChainPropagationTests : TestBase
 {
+    private static readonly DateTime _NotDueAt = new(2100, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
     // Signal workers are never started here, but the service owns a channel and a cancellation source.
     private readonly List<JobsPostCommitSignalService> _workers = [];
 
@@ -130,11 +132,7 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
         // #278: a batch that mixes an unknown-function failure with a mid-loop tenant-validation failure must
         // surface BOTH in the aggregated JobValidatorException, not just the one that threw first.
         var (manager, _) = _CreateManager(ambient: null);
-        var unknownFunction = new TimeJobEntity
-        {
-            Function = "unknown-fn",
-            ExecutionTime = DateTime.UtcNow.AddHours(1),
-        };
+        var unknownFunction = new TimeJobEntity { Function = "unknown-fn", ExecutionTime = _NotDueAt };
         var blankChild = _Job(tenantId: "   ");
         var tenantFailure = _Job(tenantId: "t1", children: [blankChild]);
 
@@ -155,11 +153,7 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
         var (manager, _) = _CreateManager(ambient: null);
         var inheritedChild = _Job(); // unset tenant — inherits the root's "t1" during resolution
         var validRoot = _Job(tenantId: "t1", children: [inheritedChild]);
-        var unknownFunction = new TimeJobEntity
-        {
-            Function = "unknown-fn",
-            ExecutionTime = DateTime.UtcNow.AddHours(1),
-        };
+        var unknownFunction = new TimeJobEntity { Function = "unknown-fn", ExecutionTime = _NotDueAt };
 
         var act = () => manager.AddBatchAsync([validRoot, unknownFunction], AbortToken);
 
@@ -319,7 +313,7 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
         return new TimeJobEntity
         {
             Function = _Function,
-            ExecutionTime = DateTime.UtcNow.AddHours(1),
+            ExecutionTime = _NotDueAt,
             TenantId = tenantId,
             IsSystemJob = isSystemJob,
             Children = children ?? [],
