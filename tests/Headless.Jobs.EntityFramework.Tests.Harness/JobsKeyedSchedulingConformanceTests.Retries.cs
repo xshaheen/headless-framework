@@ -138,6 +138,79 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         }
     }
 
+    [Theory]
+    [InlineData("roots", false)]
+    [InlineData("roots", true)]
+    [InlineData("chain", false)]
+    [InlineData("chain", true)]
+    [InlineData("seeded-roots", false)]
+    [InlineData("seeded-roots", true)]
+    [InlineData("cron", false)]
+    [InlineData("cron", true)]
+    public virtual async Task ordinary_insert_commit_fault_is_not_replayed(string shape, bool afterCommit)
+    {
+        // given
+        var fault = new KeyedCommitFailureInterceptor(afterCommit);
+        await using var host = await _CreateRetryHostAsync(fault);
+        var store = _RetryStore(host);
+        var root = _RetryCandidate();
+        var other = _RetryCandidate();
+        if (shape is "chain")
+        {
+            root.Children.Add(other);
+        }
+
+        fault.Armed = true;
+        Task insertAsync() =>
+            shape switch
+            {
+                "roots" => store.AddTimeJobsAsync([root, other], AbortToken),
+                "chain" => store.AddTimeJobsAsync([root], AbortToken),
+                "seeded-roots" => store.AddTimeJobsAsync(
+                    [root, other],
+                    static (_, storeUtcNow) => storeUtcNow.AddHours(1),
+                    AbortToken
+                ),
+                "cron" => store.InsertCronJobsAsync([_CronCandidate(), _CronCandidate()], AbortToken),
+                _ => throw new ArgumentOutOfRangeException(nameof(shape)),
+            };
+
+        // when: the caller sees the commit's own fault, never a duplicate key raised by a replay of stored rows
+        await FluentActions.Awaiting(insertAsync).Should().ThrowAsync<KeyedTransientFailureException>();
+
+        // then
+        fault.Attempts.Should().Be(1);
+        await using var context = await _CreateRetryContextAsync(host);
+        var stored = shape is "cron"
+            ? await context.Set<CronJobEntity>().CountAsync(AbortToken)
+            : await context.Set<RetryTimeJob>().CountAsync(AbortToken);
+        stored.Should().Be(afterCommit ? 2 : 0);
+    }
+
+    [Fact]
+    public virtual async Task ordinary_chain_insert_replays_a_fault_raised_before_the_commit()
+    {
+        // given
+        var saves = new ArmedSaves();
+        var fault = _FailFirstArmedSave(saves);
+        await using var host = await _CreateRetryHostAsync(fault);
+        var root = _RetryCandidate();
+        var child = _RetryCandidate();
+        root.Children.Add(child);
+        saves.Armed = true;
+
+        // when
+        var inserted = await _RetryStore(host).AddTimeJobsAsync([root], AbortToken);
+
+        // then
+        inserted.Should().Be(2);
+        saves.Contexts.Should().HaveCount(2, "each attempt inserts through its own context");
+        await using var context = await _CreateRetryContextAsync(host);
+        var stored = await context.Set<RetryTimeJob>().ToListAsync(AbortToken);
+        stored.Should().HaveCount(2);
+        stored.Single(row => row.Id == child.Id).ParentId.Should().Be(root.Id);
+    }
+
     private Task<StartedJobsHost> _CreateNativeRetryHostAsync(string nodeId) =>
         _CreateSchemaHostAsync<JobsDbContext>(() =>
             Fixture.BuildCoordinatedEnqueueHost<JobsDbContext>(nodeId, ConfigureRetry)
@@ -210,6 +283,14 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             Request = [1, 2, 3],
             RetryIntervals = [2, 5],
             CustomLabel = "consumer-value",
+        };
+
+    private static CronJobEntity _CronCandidate() =>
+        new()
+        {
+            Id = Guid.NewGuid(),
+            Function = "deadline",
+            Expression = "0 0 * * * *",
         };
 
     private sealed class RetryTimeJob : TimeJobEntity<RetryTimeJob>
