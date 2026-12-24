@@ -5,6 +5,7 @@
     <IsTestProject>false</IsTestProject>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Messaging.RabbitMq.Tests.Integration" />
     <InternalsVisibleTo Include="Headless.Testing.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.Testing.Testcontainers.Tests.Integration" />
   </ItemGroup>

@@ -6,9 +6,9 @@ namespace Headless.Testing.Testcontainers;
 
 /// <summary>Runs a command in a container with a bound on how long the caller waits for it.</summary>
 /// <remarks>
-/// A <c>docker exec</c> on a loaded engine can stop returning output without ending, and a fixture passes the test
-/// run's token, which fires only when the run itself is cancelled. Without a bound such an exec holds a fixture's
-/// start or dispose until the module's hang timeout kills it.
+/// A command can hang in the container without ending its <c>docker exec</c>, and a fixture passes the test run's token,
+/// which fires only when the run itself is cancelled. Without a bound such an exec holds a fixture's start or dispose
+/// until the module's hang timeout kills it.
 /// </remarks>
 internal static class ContainerExec
 {

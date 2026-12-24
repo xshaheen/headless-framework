@@ -30,59 +30,49 @@ public sealed class RabbitMqCtlTests : TestBase
         thrown.Which.Message.Should().Contain("rabbitmqctl delete_queue q");
     }
 
-    [Fact]
-    public async Task should_ask_a_read_only_call_again_after_a_stall_and_return_the_answer()
+    [Theory]
+    [InlineData("list_queues")]
+    [InlineData("delete_vhost")]
+    public async Task should_run_a_stalled_call_again_and_return_the_answer(string command)
     {
-        // given - list_queues stalls on its first two runs and answers on the third
+        // given - the call stalls on its first run and answers on the next one
         var calls = 0;
         var container = Substitute.For<IContainer>();
         container
             .ExecAsync(Arg.Any<IList<string>>(), Arg.Any<CancellationToken>())
             .Returns(async call =>
             {
-                if (Interlocked.Increment(ref calls) < RabbitMqCtl.ReadOnlyAttempts)
+                if (Interlocked.Increment(ref calls) < RabbitMqCtl.Attempts)
                 {
                     await Task.Delay(Timeout.InfiniteTimeSpan, call.Arg<CancellationToken>());
                 }
 
-                return new ExecResult("q 0\n", string.Empty, 0);
+                return new ExecResult("answer", string.Empty, 0);
             });
 
         // when
-        var result = await RabbitMqCtl.ExecAsync(
-            container,
-            ["list_queues", "-q"],
-            AbortToken,
-            TimeSpan.FromMilliseconds(150)
-        );
+        var result = await RabbitMqCtl.ExecAsync(container, [command, "x"], AbortToken, TimeSpan.FromMilliseconds(100));
 
         // then
-        result.Stdout.Should().Be("q 0\n");
-        calls.Should().Be(RabbitMqCtl.ReadOnlyAttempts);
+        result.Stdout.Should().Be("answer");
+        calls.Should().Be(RabbitMqCtl.Attempts);
     }
 
     [Fact]
-    public async Task should_not_run_a_state_changing_call_twice_when_it_stalls()
+    public async Task should_return_a_failed_call_without_running_it_again()
     {
-        // given - delete_queue stalls
-        var calls = 0;
+        // given
         var container = Substitute.For<IContainer>();
         container
             .ExecAsync(Arg.Any<IList<string>>(), Arg.Any<CancellationToken>())
-            .Returns(async call =>
-            {
-                Interlocked.Increment(ref calls);
-                await Task.Delay(Timeout.InfiniteTimeSpan, call.Arg<CancellationToken>());
-                return new ExecResult(string.Empty, string.Empty, 0);
-            });
+            .Returns(new ExecResult(string.Empty, "Virtual host 'x' does not exist", 65));
 
         // when
-        var act = () =>
-            RabbitMqCtl.ExecAsync(container, ["delete_queue", "q"], AbortToken, TimeSpan.FromMilliseconds(50));
+        var result = await RabbitMqCtl.ExecAsync(container, ["delete_vhost", "x"], AbortToken);
 
         // then
-        await act.Should().ThrowAsync<TimeoutException>();
-        calls.Should().Be(1);
+        result.ExitCode.Should().Be(65);
+        await container.Received(1).ExecAsync(Arg.Any<IList<string>>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
