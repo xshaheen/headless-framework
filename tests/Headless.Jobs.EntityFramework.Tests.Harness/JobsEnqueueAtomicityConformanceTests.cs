@@ -74,14 +74,24 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
                     await using var scope = host.Services.CreateAsyncScope();
                     var caller = scope.ServiceProvider.GetRequiredService<ObservableJobsDbContext>();
                     caller.Database.SetDbConnection(connection, contextOwnsConnection: false);
-                    caller.Database.UseTransaction(transaction);
 
-                    observer.Reset();
-                    observer.RegisterCaller(caller.ContextId.InstanceId);
-                    caller.Add(probe);
+                    // The caller uses the store's context type, so it joins the transaction inside its strategy too.
+                    await caller
+                        .Database.CreateExecutionStrategy()
+                        .ExecuteAsync(
+                            async strategyCt =>
+                            {
+                                await caller.Database.UseTransactionAsync(transaction, strategyCt);
 
-                    (await manager.AddAsync(job, innerCt)).Should().NotBeNull();
-                    await caller.SaveChangesAsync(innerCt);
+                                observer.Reset();
+                                observer.RegisterCaller(caller.ContextId.InstanceId);
+                                caller.Add(probe);
+
+                                (await manager.AddAsync(job, strategyCt)).Should().NotBeNull();
+                                await caller.SaveChangesAsync(strategyCt);
+                            },
+                            innerCt
+                        );
                 },
                 ct
             );

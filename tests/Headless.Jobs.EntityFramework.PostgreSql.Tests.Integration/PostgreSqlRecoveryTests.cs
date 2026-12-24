@@ -5,9 +5,4 @@ namespace Tests;
 /// <summary>Runs the misfire-recovery conformance suite against PostgreSQL.</summary>
 [Collection<PostgreSqlJobsClaimsCollection>]
 public sealed class PostgreSqlRecoveryTests(PostgreSqlJobsCoordinationFixture fixture)
-    : PostgreSqlRecoveryTestsBase<PostgreSqlJobsCoordinationFixture>(fixture);
-
-/// <summary>The PostgreSql overrides of the shared suite, run on both the default and the retrying-strategy fixture.</summary>
-public abstract class PostgreSqlRecoveryTestsBase<TFixture>(TFixture fixture)
-    : JobsRecoveryConformanceTests<TFixture>(fixture)
-    where TFixture : PostgreSqlJobsCoordinationFixture;
+    : JobsRecoveryConformanceTests<PostgreSqlJobsCoordinationFixture>(fixture);

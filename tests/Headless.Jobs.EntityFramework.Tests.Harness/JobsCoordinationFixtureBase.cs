@@ -59,6 +59,12 @@ public interface IJobsCoordinationFixture
     /// <summary>Wires the EF Core provider for the Jobs store (e.g. <c>db.UseNpgsql(ConnectionString)</c>).</summary>
     void ConfigureStore(DbContextOptionsBuilder db);
 
+    /// <summary>
+    /// Wires the Jobs store's own context. A fixture adds <see cref="StrategyOwnedTransactions" /> here and not in
+    /// <see cref="ConfigureStore" />, because an application's context may begin a transaction wherever it likes.
+    /// </summary>
+    void ConfigureJobsStore(DbContextOptionsBuilder db) => ConfigureStore(db);
+
     /// <summary>Renders the lease SQL when the fixture selects portable claims.</summary>
     ISqlDialect Dialect { get; }
 
@@ -347,7 +353,7 @@ public static partial class JobsCoordinationFixtureExtensions
             {
                 ef.UseJobsDbContext<TDbContext>(db =>
                 {
-                    fixture.ConfigureStore(db);
+                    fixture.ConfigureJobsStore(db);
                     configureDbOptions?.Invoke(db);
                     if (interceptor is not null)
                     {

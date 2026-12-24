@@ -151,21 +151,31 @@ public sealed class PostgreSqlSignalConformanceTests(PostgreSqlJobsCoordinationF
             .CreateDbContextAsync(ct);
         var uowFactory = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
 
-        await using var unit = await uowFactory.BeginAsync(db, IsolationLevel.RepeatableRead, ct);
+        // The unit begins inside the context's strategy, as an application that configures retries must.
+        await db
+            .Database.CreateExecutionStrategy()
+            .ExecuteAsync(async () =>
+            {
+                await using var unit = await uowFactory.BeginAsync(db, IsolationLevel.RepeatableRead, ct);
 
-        // First query fixes T1's REPEATABLE READ snapshot at 0 unmatched replies.
-        (await db.Set<JobSignalKeyEntity>().CountAsync(ct)).Should().Be(0);
+                // First query fixes T1's REPEATABLE READ snapshot at 0 unmatched replies.
+                (await db.Set<JobSignalKeyEntity>().CountAsync(ct)).Should().Be(0);
 
-        // Competing transaction T2 commits an unmatched reply, filling the cap (1).
-        (await host.Scheduler.SignalAsync(key, $"rr-1-{corr}", receipt, ct)).Should().Be(JobSignalOutcome.Stored);
+                // Competing transaction T2 commits an unmatched reply, filling the cap (1).
+                (await host.Scheduler.SignalAsync(key, $"rr-1-{corr}", receipt, ct))
+                    .Should()
+                    .Be(JobSignalOutcome.Stored);
 
-        // T1 now tries to send a distinct occurrence under its stale REPEATABLE READ snapshot: the shared quota-bucket
-        // write must fence it with a retriable 40001 serialization conflict instead of admitting a 2nd unmatched reply.
-        var staleSend = () => unit.Jobs.SignalAsync(key, $"rr-2-{corr}", receipt, ct);
-        var ex = await staleSend.Should().ThrowAsync<Exception>();
-        var pgEx = _FindPostgresException(ex.Which);
-        pgEx.Should().NotBeNull("stale REPEATABLE READ snapshot must raise PostgreSQL 40001 serialization conflict");
-        pgEx!.SqlState.Should().Be(PostgresErrorCodes.SerializationFailure);
+                // T1 now tries to send a distinct occurrence under its stale REPEATABLE READ snapshot: the shared
+                // quota-bucket write must fence it with a retriable 40001 serialization conflict instead of admitting a
+                // 2nd unmatched reply.
+                var staleSend = () => unit.Jobs.SignalAsync(key, $"rr-2-{corr}", receipt, ct);
+                var ex = await staleSend.Should().ThrowAsync<Exception>();
+                var pgEx = _FindPostgresException(ex.Which);
+                pgEx.Should()
+                    .NotBeNull("stale REPEATABLE READ snapshot must raise PostgreSQL 40001 serialization conflict");
+                pgEx!.SqlState.Should().Be(PostgresErrorCodes.SerializationFailure);
+            });
 
         // Confirm only 1 unmatched reply exists in the store.
         (await host.Persistence.GetUnmatchedSignalRepliesAsync(10, ct)).Should().ContainSingle();
