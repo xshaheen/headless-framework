@@ -651,8 +651,8 @@ def unreported_modules(modules: list[TestModule], stages: list[Stage]) -> tuple[
     summary still read as a short failure list. Each suite stage's own solution filter names the modules it was asked to
     run, so the modules missing from its results are named here instead of silently dropping out of the totals.
 
-    A module that found no test is missing too, unless a filter may have excluded them all: dotnet test judges "no tests
-    ran" once over the whole run, so a suite whose discovery broke passes beside the suites that did run.
+    A module that found no test is missing too, unless a filter may have excluded them all. The test SDK already fails
+    such a module (`--minimum-expected-tests 1`), but it has no failed test for the summary to name.
     """
     missing: dict[str, list[str]] = {}
     for stage in stages:
