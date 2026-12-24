@@ -9,12 +9,18 @@ internal sealed class NonSeekableStream(byte[] bytes) : MemoryStream(bytes)
 }
 
 /// <summary>
-/// Cancels once a read passes the middle of the bytes, and records how far reading got. It is a memory stream, so
+/// Cancels once a read passes the first eighth of the bytes, and records how far reading got. It is a memory stream, so
 /// libvips reads it directly instead of from a copy made before decoding.
 /// </summary>
 internal sealed class CancelOnReadStream(byte[] bytes, CancellationTokenSource cancellation) : MemoryStream(bytes)
 {
     public long FurthestRead { get; private set; }
+
+    /// <summary>
+    /// Whether cancelling returned normally. NetVips turns an exception thrown inside a read into a read error, so a
+    /// cancellation callback that throws would otherwise look like an encode that stopped.
+    /// </summary>
+    public bool Cancelled { get; private set; }
 
     public override int Read(byte[] buffer, int offset, int count) => _Track(base.Read(buffer, offset, count));
 
@@ -24,9 +30,10 @@ internal sealed class CancelOnReadStream(byte[] bytes, CancellationTokenSource c
     {
         FurthestRead = Math.Max(FurthestRead, Position);
 
-        if (FurthestRead >= Length / 2)
+        if (!cancellation.IsCancellationRequested && FurthestRead >= Length / 8)
         {
             cancellation.Cancel();
+            Cancelled = true;
         }
 
         return read;

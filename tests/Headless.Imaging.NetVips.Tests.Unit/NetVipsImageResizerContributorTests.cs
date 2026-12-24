@@ -633,19 +633,20 @@ public sealed class NetVipsImageResizerContributorTests : TestBase
     [Fact]
     public async Task should_stop_a_running_encode_when_cancelled()
     {
-        // given: libvips decodes a PNG while it encodes, so cancelling from a read halfway through the pixels cancels
-        // an encode that is still running
+        // given: libvips decodes a PNG while it encodes, so cancelling from a read of the pixels cancels an encode that
+        // is still running; the image is tall because each libvips thread reads some rows ahead
         using var cancellation = new CancellationTokenSource();
-        await using var input = new CancelOnReadStream(TestImages.Encode(".png", 2000, 2000), cancellation);
+        await using var input = new CancelOnReadStream(TestImages.Encode(".png", 1000, 4000), cancellation);
 
         // when
         var act = async () =>
             await _CreateResizer()
-                .TryResizeAsync(input, new ImageResizeArgs(ImageResizeMode.Max, 1000, 1000), cancellation.Token);
+                .TryResizeAsync(input, new ImageResizeArgs(ImageResizeMode.Max, 500, 2000), cancellation.Token);
 
         // then: an encode that ran to its end would have read the whole input
         await act.Should().ThrowAsync<OperationCanceledException>();
-        input.FurthestRead.Should().BeInRange(input.Length / 2, input.Length - 1);
+        input.Cancelled.Should().BeTrue();
+        input.FurthestRead.Should().BeLessThan(input.Length);
     }
 
     [Fact]
