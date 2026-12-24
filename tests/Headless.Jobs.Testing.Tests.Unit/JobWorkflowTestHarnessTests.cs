@@ -1,7 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Diagnostics.Metrics;
 using Headless.Jobs;
 using Headless.Jobs.Testing;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -1449,44 +1451,6 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
     public async Task retry_workflow_reruns_failed_frontier_preserves_upstream_and_checkpoints_rearms_wait_and_emits_metrics()
     {
         var checkpointKey = new JobCheckpointKey<int>("retry-progress", "v1");
-        var observedRetries = 0;
-        var observedCompletions = new List<string>();
-
-        using var meterListener = new System.Diagnostics.Metrics.MeterListener();
-        meterListener.InstrumentPublished = (instrument, listener) =>
-        {
-            if (
-                string.Equals(instrument.Meter.Name, JobsDiagnostics.SourceName, StringComparison.Ordinal)
-                && (
-                    string.Equals(instrument.Name, JobsMetrics.WorkflowRetriesName, StringComparison.Ordinal)
-                    || string.Equals(instrument.Name, JobsMetrics.WorkflowCompletionsName, StringComparison.Ordinal)
-                )
-            )
-            {
-                listener.EnableMeasurementEvents(instrument);
-            }
-        };
-        meterListener.SetMeasurementEventCallback<long>(
-            (instrument, measurement, tags, _) =>
-            {
-                if (string.Equals(instrument.Name, JobsMetrics.WorkflowRetriesName, StringComparison.Ordinal))
-                {
-                    observedRetries += (int)measurement;
-                }
-                else if (string.Equals(instrument.Name, JobsMetrics.WorkflowCompletionsName, StringComparison.Ordinal))
-                {
-                    foreach (var tag in tags)
-                    {
-                        if (string.Equals(tag.Key, JobsMetrics.TagWorkflowOutcome, StringComparison.Ordinal))
-                        {
-                            observedCompletions.Add(tag.Value?.ToString() ?? string.Empty);
-                        }
-                    }
-                }
-            }
-        );
-        meterListener.Start();
-
         var chargeAttempt = 0;
         ReservationResult? upstreamSeenOnRetry = null;
         int? checkpointSeenOnRetry = null;
@@ -1528,7 +1492,12 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
                 var sig = await ctx.GetSignalAsync(_PaymentSignalKey, ct);
                 sig.TryGetValue(out signalSeenAfterRetry).Should().BeTrue();
             })
+            .ConfigureServices(services => services.AddMetrics())
             .Build();
+        using var recorder = TelemetryRecorder.ForMeterFactory(
+            harness.Services.GetRequiredService<IMeterFactory>(),
+            JobsDiagnostics.SourceName
+        );
 
         var futureShipTime = harness.Clock.GetUtcNow().AddMinutes(20);
         var builder = JobWorkflow
@@ -1621,10 +1590,12 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         signalSeenAfterRetry.Should().Be(expectedSignal);
 
         // Metrics: 2 retries counted, and all 3 observed final transitions (failed, failed, succeeded) counted.
-        observedRetries.Should().Be(2);
-        observedCompletions
+        recorder.Of(JobsMetrics.WorkflowRetriesName).Sum(static x => x.Value).Should().Be(2);
+        recorder
+            .Of(JobsMetrics.WorkflowCompletionsName)
+            .Select(static x => x.Tags[JobsMetrics.TagWorkflowOutcome])
             .Should()
-            .ContainInOrder(JobsMetrics.OutcomeFailed, JobsMetrics.OutcomeFailed, JobsMetrics.OutcomeSucceeded);
+            .Equal(JobsMetrics.OutcomeFailed, JobsMetrics.OutcomeFailed, JobsMetrics.OutcomeSucceeded);
     }
 
     [Fact]
