@@ -25,19 +25,60 @@ internal static class InvariantConvert
             switch (value)
             {
                 case double number when double.IsFinite(number):
-                    return _ParseDecimal(number.ToString(CultureInfo.InvariantCulture));
+                    return _ToDecimal(number);
 
                 case float number when float.IsFinite(number):
-                    return _ParseDecimal(number.ToString(CultureInfo.InvariantCulture));
+                    return _ParseText(number);
             }
         }
 
         return Convert.ChangeType(value, conversionType, CultureInfo.InvariantCulture);
     }
 
-    private static decimal _ParseDecimal(string text)
+    // Each power is an exact double, so dividing by it rounds only once.
+    private static ReadOnlySpan<double> PowersOfTen => [1, 10, 100, 1_000, 10_000, 100_000, 1_000_000];
+
+    private static decimal _ToDecimal(double number)
     {
+        // Text costs over ten times this search, and most numbers have only a few decimal places. No two numbers of up to
+        // 15 digits share a double, so the first scale whose digits divide back to the number gives its shortest text.
+        const double digitsLimit = 1e15;
+        var magnitude = Math.Abs(number);
+
+        for (var scale = 0; scale < PowersOfTen.Length; scale++)
+        {
+            var digits = Math.Round(magnitude * PowersOfTen[scale], MidpointRounding.ToEven);
+
+            if (digits >= digitsLimit)
+            {
+                break;
+            }
+
+            if ((digits / PowersOfTen[scale]).Equals(magnitude))
+            {
+                var bits = (ulong)digits;
+
+                return new decimal(
+                    lo: unchecked((int)bits),
+                    mid: (int)(bits >> 32),
+                    hi: 0,
+                    isNegative: double.IsNegative(number),
+                    scale: (byte)scale
+                );
+            }
+        }
+
+        return _ParseText(number);
+    }
+
+    private static decimal _ParseText<T>(T number)
+        where T : ISpanFormattable
+    {
+        // The longest text of a double is 24 characters.
+        Span<char> text = stackalloc char[32];
+        _ = number.TryFormat(text, out var length, format: default, CultureInfo.InvariantCulture);
+
         // Float allows the exponent a very large or very small number is written with.
-        return decimal.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture);
+        return decimal.Parse(text[..length], NumberStyles.Float, CultureInfo.InvariantCulture);
     }
 }
