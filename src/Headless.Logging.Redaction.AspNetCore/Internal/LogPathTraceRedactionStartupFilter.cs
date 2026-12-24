@@ -9,8 +9,8 @@ using Microsoft.AspNetCore.Http.Features;
 namespace Headless.Logging.Internal;
 
 /// <summary>
-/// Replaces a declared credential path in the request span's tags as the first middleware, so the server span is
-/// redacted whether or not the app's tracer provider runs <c>AddHeadlessLogPathRedaction</c>.
+/// Replaces a declared credential path and every query value in the request span's tags as the first middleware, so
+/// the server span is redacted whether or not the app's tracer provider runs <c>AddHeadlessLogPathRedaction</c>.
 /// </summary>
 internal sealed class LogPathTraceRedactionStartupFilter(IEnumerable<ILogPathRedactor> redactors) : IStartupFilter
 {
@@ -20,17 +20,14 @@ internal sealed class LogPathTraceRedactionStartupFilter(IEnumerable<ILogPathRed
     {
         return app =>
         {
-            if (_redactors.Length > 0)
-            {
-                app.Use(
-                    (context, nextMiddleware) =>
-                    {
-                        _Redact(context);
+            app.Use(
+                (context, nextMiddleware) =>
+                {
+                    _Redact(context);
 
-                        return nextMiddleware(context);
-                    }
-                );
-            }
+                    return nextMiddleware(context);
+                }
+            );
 
             next(app);
         };
@@ -38,32 +35,30 @@ internal sealed class LogPathTraceRedactionStartupFilter(IEnumerable<ILogPathRed
 
     private void _Redact(HttpContext context)
     {
-        var request = context.Request;
-
-        if (
-            request.Path.Value is not { } path
-            || !ILogPathRedactor.TryRedactAny(_redactors, path, out var redactedPath)
-        )
-        {
-            return;
-        }
-
-        // Matches how ASP.NET Core and the OpenTelemetry instrumentation build url.path.
-        var raw = request.PathBase.Add(request.Path).ToString();
-        var redacted = request.PathBase + redactedPath;
-
         var serverActivity = context.Features.Get<IHttpActivityFeature>()?.Activity;
 
         if (serverActivity is not null)
         {
-            LogPathTags.Replace(serverActivity, raw, redacted);
+            _Redact(serverActivity, context.Request);
         }
 
         // The OpenTelemetry instrumentation exports a sibling of the server activity, and sets the tags on it, when
         // the incoming trace context does not match the one ASP.NET Core extracted.
         if (Activity.Current is { } current && !ReferenceEquals(current, serverActivity))
         {
-            LogPathTags.Replace(current, raw, redacted);
+            _Redact(current, context.Request);
+        }
+    }
+
+    private void _Redact(Activity activity, HttpRequest request)
+    {
+        LogPathTags.RedactQuery(activity);
+
+        if (request.Path.Value is { } path && ILogPathRedactor.TryRedactAny(_redactors, path, out var redactedPath))
+        {
+            // Matches how ASP.NET Core and the OpenTelemetry instrumentation build url.path.
+            var raw = request.PathBase.Add(request.Path).ToString();
+            LogPathTags.Replace(activity, raw, request.PathBase + redactedPath);
         }
     }
 }
