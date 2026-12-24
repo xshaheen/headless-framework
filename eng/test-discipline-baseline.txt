@@ -52,8 +52,6 @@ wall-clock 1 tests/Headless.Encryption.Tests.Harness/EncryptionFixture.cs
 wall-clock 1 tests/Headless.EntityFramework.Messaging.Tests.Integration/OutboxBridgeIntegrationTests.CoordinatedRetry.cs
 wall-clock 1 tests/Headless.EntityFramework.Messaging.Tests.Integration/OutboxBridgeIntegrationTests.Jobs.cs
 wall-clock 1 tests/Headless.EntityFramework.Tests.Integration/Fixture/TestDistributedMessage.cs
-wall-clock 2 tests/Headless.Extensions.Tests.Unit/Core/ProcessExtensionsTests.cs
-wall-clock 1 tests/Headless.Extensions.Tests.Unit/Threading/HeadlessTaskExtensionsTests.cs
 create-timer 1 tests/Headless.Extensions.Tests.Unit/Threading/KeyedAsyncLockTests.cs
 wall-clock 1 tests/Headless.Features.Storage.SqlServer.Tests.Integration/SqlServerFeaturesStorageTests.cs
 wall-clock 1 tests/Headless.Fencing.EntityFramework.Tests.Integration/FencedRowEntityFrameworkTests.cs
