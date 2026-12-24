@@ -35,7 +35,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
     public virtual async Task should_register_and_appear_in_live_set()
     {
         var cluster = _Cluster();
-        await using var node = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var node = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
 
         var identity = await node.Membership.RegisterAsync(AbortToken);
         var live = await node.Membership.GetLiveNodesAsync(AbortToken);
@@ -55,7 +55,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         var prefix = _Cluster();
         var cluster = prefix + new string('c', CoordinationOptions.ClusterNameMaxLength - prefix.Length);
         var nodeId = new string('n', NodeId.MaxLength);
-        await using var node = await fixture.CreateNodeAsync(cluster, nodeId, AbortToken);
+        await using var node = await fixture.CreateLongLivedNodeAsync(cluster, nodeId, AbortToken);
 
         var identity = await node.Membership.RegisterAsync(AbortToken);
         var beat = await node.Membership.HeartbeatAsync(AbortToken);
@@ -88,7 +88,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
     {
         // The beat is stamped by the store's clock, not the test's, so it is bracketed by two reads of that same clock.
         var cluster = _Cluster();
-        await using var node = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var node = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var identity = await node.Membership.RegisterAsync(AbortToken);
 
         // real-wait: the store stamps each beat with its own clock (Redis TIME, PostgreSQL clock_timestamp, SQL Server SYSUTCDATETIME, SQLite now); a second beat must land later on it
@@ -98,7 +98,6 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         var after = await fixture.ReadStoreClockAsync(AbortToken);
         var first = await node.Membership.GetLivenessSnapshotAsync(AbortToken);
 
-        // Stay below the suspicion threshold so the second beat is accepted.
         // real-wait: the store stamps each beat with its own clock (Redis TIME, PostgreSQL clock_timestamp, SQL Server SYSUTCDATETIME, SQLite now); a second beat must land later on it
         await TimeProvider.System.Delay(CoordinationFixtureExtensions.HeartbeatInterval, AbortToken);
         var secondAccepted = await node.Membership.HeartbeatAsync(AbortToken);
@@ -132,7 +131,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
     public virtual async Task should_remove_from_live_set_on_graceful_leave()
     {
         var cluster = _Cluster();
-        await using var node = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var node = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var identity = await node.Membership.RegisterAsync(AbortToken);
 
         await node.Membership.LeaveAsync(AbortToken);
@@ -196,7 +195,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
     {
         // A duplicate NodeId racing registration: the first process's incarnation is superseded before its
         // descriptor write lands, and the store must say so instead of silently dropping the write.
-        await using var node = await fixture.CreateNodeAsync(_Cluster(), "node-a", AbortToken);
+        await using var node = await fixture.CreateLongLivedNodeAsync(_Cluster(), "node-a", AbortToken);
         var store = node.Services.GetRequiredService<IMembershipStore>();
         var nodeId = new NodeId("duplicate");
         var superseded = new NodeIdentity(nodeId, await store.AllocateIncarnationAsync(nodeId, AbortToken));
@@ -249,10 +248,10 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
     public virtual async Task should_reject_stale_and_impossible_heartbeats_with_generation_guard()
     {
         var cluster = _Cluster();
-        await using var first = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var first = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var firstIdentity = await first.Membership.RegisterAsync(AbortToken);
 
-        await using var second = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var second = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var secondIdentity = await second.Membership.RegisterAsync(AbortToken);
         var store = second.Services.GetRequiredService<IMembershipStore>();
         var impossibleIdentity = new NodeIdentity(
@@ -338,8 +337,8 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterShortPruneWait, AbortToken);
         (await first.Membership.GetLivenessSnapshotAsync(AbortToken)).Should().BeEmpty();
 
-        // The successor must still be alive when the live set is read, so it keeps the default thresholds.
-        await using var second = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        // The successor must still be alive when the live set is read, so its thresholds are long.
+        await using var second = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var secondIdentity = await second.Membership.RegisterAsync(AbortToken);
         var store = second.Services.GetRequiredService<IMembershipStore>();
 
@@ -359,8 +358,8 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
     {
         var firstCluster = _Cluster();
         var secondCluster = _Cluster();
-        await using var first = await fixture.CreateNodeAsync(firstCluster, "node-a", AbortToken);
-        await using var second = await fixture.CreateNodeAsync(secondCluster, "node-a", AbortToken);
+        await using var first = await fixture.CreateLongLivedNodeAsync(firstCluster, "node-a", AbortToken);
+        await using var second = await fixture.CreateLongLivedNodeAsync(secondCluster, "node-a", AbortToken);
 
         var firstIdentity = await first.Membership.RegisterAsync(AbortToken);
         var secondIdentity = await second.Membership.RegisterAsync(AbortToken);
@@ -402,8 +401,8 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
     public virtual async Task should_return_ordered_live_nodes()
     {
         var cluster = _Cluster();
-        await using var nodeB = await fixture.CreateNodeAsync(cluster, "node-b", AbortToken);
-        await using var nodeA = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var nodeB = await fixture.CreateLongLivedNodeAsync(cluster, "node-b", AbortToken);
+        await using var nodeA = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
 
         var identityB = await nodeB.Membership.RegisterAsync(AbortToken);
         var identityA = await nodeA.Membership.RegisterAsync(AbortToken);
@@ -417,10 +416,10 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
     public virtual async Task should_fail_stop_when_local_incarnation_is_superseded()
     {
         var cluster = _Cluster();
-        await using var first = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var first = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var firstIdentity = await first.Membership.RegisterAsync(AbortToken);
 
-        await using var second = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var second = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var secondIdentity = await second.Membership.RegisterAsync(AbortToken);
 
         var accepted = await first.Membership.HeartbeatAsync(AbortToken);
@@ -440,12 +439,14 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
             cluster,
             "node-a",
             MembershipLostBehavior.Rejoin,
-            cancellationToken: AbortToken
+            schema: null,
+            CoordinationFixtureExtensions.UseLongThresholds,
+            AbortToken
         );
         var lost = await node.Membership.RegisterAsync(AbortToken);
         var lostToken = node.Membership.LocalMembershipLostToken;
 
-        await using var other = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var other = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var otherIdentity = await other.Membership.RegisterAsync(AbortToken);
         var accepted = await node.Membership.HeartbeatAsync(AbortToken);
         await other.Membership.LeaveAsync(AbortToken);
@@ -492,10 +493,10 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
     public virtual async Task should_not_evict_current_incarnation_when_prior_incarnation_leaves()
     {
         var cluster = _Cluster();
-        await using var first = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var first = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var firstIdentity = await first.Membership.RegisterAsync(AbortToken);
 
-        await using var second = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var second = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var secondIdentity = await second.Membership.RegisterAsync(AbortToken);
 
         // Leaving the superseded (prior) incarnation must not remove the current generation from the live set.
@@ -518,7 +519,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         // previously CREATED a member payload for an absent identity, retaining a phantom entry for the whole
         // RedisKnownNodeRetention window and pinning its generation mirror against cleanup.
         var cluster = _Cluster();
-        await using var node = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var node = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var identity = await node.Membership.RegisterAsync(AbortToken);
         var store = node.Services.GetRequiredService<IMembershipStore>();
 
@@ -559,7 +560,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
     public virtual async Task should_read_dead_targeted_state_after_graceful_leave()
     {
         var cluster = _Cluster();
-        await using var node = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var node = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var identity = await node.Membership.RegisterAsync(AbortToken);
         var store = node.Services.GetRequiredService<IMembershipStore>();
 
@@ -572,10 +573,10 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
     public virtual async Task should_read_null_targeted_state_for_superseded_incarnation()
     {
         var cluster = _Cluster();
-        await using var first = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var first = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var firstIdentity = await first.Membership.RegisterAsync(AbortToken);
 
-        await using var second = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var second = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var secondIdentity = await second.Membership.RegisterAsync(AbortToken);
         var store = second.Services.GetRequiredService<IMembershipStore>();
 
@@ -707,6 +708,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
             schema: null,
             configure: options =>
             {
+                CoordinationFixtureExtensions.UseLongThresholds(options);
                 options.Endpoints["headless.dashboard"] = "https://node-endpoints.internal:5001";
                 options.Endpoints["grpc"] = "https://node-endpoints.internal:5002";
             },
@@ -733,7 +735,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
     public virtual async Task should_keep_the_current_duty_ages_when_a_superseded_incarnation_beats()
     {
         // given a node id whose first incarnation published ages before a newer incarnation replaced it
-        await using var node = await fixture.CreateNodeAsync(_Cluster(), "node-a", AbortToken);
+        await using var node = await fixture.CreateLongLivedNodeAsync(_Cluster(), "node-a", AbortToken);
         var store = node.Services.GetRequiredService<IMembershipStore>();
         var nodeId = new NodeId("duty-fenced");
         var superseded = new NodeIdentity(nodeId, await store.AllocateIncarnationAsync(nodeId, AbortToken));
@@ -774,7 +776,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
     {
         // given
         var cluster = _Cluster();
-        await using var node = await fixture.CreateNodeAsync(cluster, "node-duties", AbortToken);
+        await using var node = await fixture.CreateLongLivedNodeAsync(cluster, "node-duties", AbortToken);
         var identity = await node.Membership.RegisterAsync(AbortToken);
         var store = node.Services.GetRequiredService<IMembershipStore>();
 

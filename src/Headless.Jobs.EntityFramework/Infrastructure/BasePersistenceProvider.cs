@@ -413,11 +413,17 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         if (closeAttempt is null)
         {
-            await using var dbContext = await DbContextFactory
-                .CreateDbContextAsync(CancellationToken.None)
+            return await ExecuteTransactionWithDeadlockRetryAsync(
+                    async (attempt, markCommitStarted, ct) =>
+                    {
+                        var result = await write(attempt.DbContext, ct).ConfigureAwait(false);
+                        markCommitStarted();
+                        await attempt.CommitAsync(ct).ConfigureAwait(false);
+                        return result;
+                    },
+                    CancellationToken.None
+                )
                 .ConfigureAwait(false);
-
-            return await write(dbContext, CancellationToken.None).ConfigureAwait(false);
         }
 
         return await _WriteEndingAttemptAsync<TimeJobAttemptEntity, JobStatus?>(

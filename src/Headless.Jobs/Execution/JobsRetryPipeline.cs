@@ -61,7 +61,9 @@ internal sealed class JobsRetryPipeline
 
     /// <summary>
     /// Runs the job's attempts, retrying in process until one succeeds, the budget or a fail rule ends the run, or a
-    /// deferrable run reaches a retry whose delay exceeds <see cref="DeferThreshold"/>.
+    /// deferrable run reaches a retry whose delay exceeds <see cref="DeferThreshold"/> or whose
+    /// <paramref name="forceDefer"/> callback requests deferral (used after an abandoned execution timeout so the next
+    /// attempt claims a new <c>ClaimGeneration</c>).
     /// </summary>
     /// <returns>
     /// <see langword="null"/> when the run ended in process (success, or the failure propagated); otherwise the retry
@@ -73,7 +75,8 @@ internal sealed class JobsRetryPipeline
         Func<int, CancellationToken, ValueTask> attempt,
         Func<int, Exception, TimeSpan, CancellationToken, ValueTask> onRetry,
         CancellationToken cancellationToken,
-        Func<bool>? isFatal = null
+        Func<bool>? isFatal = null,
+        Func<bool>? forceDefer = null
     )
     {
         var resilienceContext = ResilienceContextPool.Shared.Get(cancellationToken);
@@ -84,7 +87,8 @@ internal sealed class JobsRetryPipeline
             canDefer,
             attempt,
             onRetry,
-            isFatal
+            isFatal,
+            forceDefer
         );
         resilienceContext.Properties.Set(_ExecutionKey, execution);
         try
@@ -156,7 +160,7 @@ internal sealed class JobsRetryPipeline
         if (execution.CanDefer)
         {
             var delay = _RetryDelay(execution, retryIndex);
-            if (delay > DeferThreshold)
+            if (delay > DeferThreshold || execution.ForceDefer?.Invoke() == true)
             {
                 execution.Deferral = new JobsRetryDeferral(retryIndex + 1, delay, exception);
                 return ValueTask.FromResult(false);
@@ -226,7 +230,8 @@ internal sealed class JobsRetryPipeline
         bool canDefer,
         Func<int, CancellationToken, ValueTask> attempt,
         Func<int, Exception, TimeSpan, CancellationToken, ValueTask> onRetry,
-        Func<bool>? isFatal
+        Func<bool>? isFatal,
+        Func<bool>? forceDefer
     )
     {
         public JobExecutionState Job { get; } = job;
@@ -242,6 +247,8 @@ internal sealed class JobsRetryPipeline
         public Func<int, Exception, TimeSpan, CancellationToken, ValueTask> OnRetry { get; } = onRetry;
 
         public Func<bool>? IsFatal { get; } = isFatal;
+
+        public Func<bool>? ForceDefer { get; } = forceDefer;
 
         public JobsRetryDeferral? Deferral { get; set; }
     }
