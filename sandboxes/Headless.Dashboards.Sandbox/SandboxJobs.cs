@@ -281,6 +281,7 @@ public static class SandboxJobIds
     public const string WorkflowCapturePayment = "sandbox.workflow-capture-payment";
     public const string WorkflowRefundPayment = "sandbox.workflow-refund-payment";
     public const string WorkflowShipOrderFails = "sandbox.workflow-ship-order-fails";
+    public const string WorkflowRetryOnce = "sandbox.workflow-retry-once";
 }
 
 /// <summary>Input for <see cref="WorkflowReserveStockJob"/>.</summary>
@@ -381,6 +382,34 @@ public sealed class WorkflowPostPaymentStepJob : IJob<WorkflowPostPaymentStepArg
         if (!payment.TryGetValue(out _))
         {
             context.Fail("Expected a captured payment signal before fulfilling the order.");
+        }
+    }
+}
+
+/// <summary>Input for <see cref="WorkflowRetryOnceJob"/>.</summary>
+/// <param name="OrderId">Identifier of the order whose payment step fails on the first run and succeeds on retry.</param>
+public sealed record WorkflowRetryOnceArgs(int OrderId);
+
+/// <summary>
+/// Workflow step that reads the upstream quote result, persists a durable checkpoint and fails on its first execution
+/// so the workflow ends <c>Failed</c> with <c>Retry</c> available, then succeeds once reopened by an operator.
+/// </summary>
+[Job(SandboxJobIds.WorkflowRetryOnce)]
+public sealed class WorkflowRetryOnceJob : IJob<WorkflowRetryOnceArgs>
+{
+    public async ValueTask ExecuteAsync(JobContext<WorkflowRetryOnceArgs> context, CancellationToken cancellationToken)
+    {
+        var quote = await context.GetStepResultAsync(SandboxWorkflowKeys.Quote, cancellationToken);
+        if (!quote.TryGetValue(out _))
+        {
+            context.Fail("Upstream quote result was unavailable.");
+        }
+
+        var checkpoint = await context.GetCheckpointAsync(SandboxWorkflowKeys.ProgressCursor, cancellationToken);
+        if (!checkpoint.IsAvailable)
+        {
+            await context.SaveCheckpointAsync(SandboxWorkflowKeys.ProgressCursor, 1, cancellationToken);
+            context.Fail("Transient downstream outage on first attempt; retry after recovery.");
         }
     }
 }

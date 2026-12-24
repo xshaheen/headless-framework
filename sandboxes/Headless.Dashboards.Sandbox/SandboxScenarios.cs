@@ -73,6 +73,8 @@ public static class SandboxScenarios
             "Two saga workflows whose shipping step fails: one rolls back cleanly into Compensated, and one fails its refund undo into CompensationFailed for operator repair.",
         ["workflow-deadline"] =
             "Three workflows with deadlines: one whose deadline passes while waiting with an armed undo (Compensated, cause Deadline), one whose deadline passes before its delayed root is due (Failed, cause Deadline), and one Running with an upcoming deadline.",
+        ["workflow-retry"] =
+            "Retryable failed workflow whose second step fails after saving a checkpoint and succeeds when an operator retries it from the dashboard.",
         ["cron-no-overlap-failing"] =
             "Cron definition every 10 s under the skip overlap policy whose occurrences run 15 s, then fail: skipped and failed occurrences.",
         ["cron-paused"] = "Cron definition every 5 minutes, paused as soon as it is created.",
@@ -182,6 +184,7 @@ public static class SandboxScenarios
             "workflow-waits" => await _RunWorkflowWaitsAsync(jobs, cancellationToken),
             "workflow-compensation" => await _RunWorkflowCompensationAsync(jobs, cancellationToken),
             "workflow-deadline" => await _RunWorkflowDeadlineAsync(jobs, services.Clock, cancellationToken),
+            "workflow-retry" => [await _RunWorkflowRetryAsync(jobs, cancellationToken)],
             "cron-no-overlap-failing" => [_Id(await _AddNoOverlapFailingCronAsync(cronJobs, cancellationToken))],
             "cron-paused" => [_Id(await _AddPausedCronAsync(jobs, cancellationToken))],
             "cancel-stubborn" => [_Id(await jobs.EnqueueAsync<StubbornJob>(_NoRetries, cancellationToken))],
@@ -448,6 +451,22 @@ public static class SandboxScenarios
         var upcomingId = await jobs.EnqueueAsync(upcoming.Build(), cancellationToken);
 
         return [_Id(compensatedId), _Id(failedId), _Id(upcomingId)];
+    }
+
+    private static async Task<string> _RunWorkflowRetryAsync(IJobScheduler jobs, CancellationToken cancellationToken)
+    {
+        var workflow = JobWorkflow
+            .Named("order-retryable-failure")
+            .Deadline(TimeSpan.FromHours(1))
+            .Start(new WorkflowQuoteStepArgs(OrderId: 9951), _NoRetries);
+        workflow
+            .Root.Named(SandboxWorkflowKeys.Quote)
+            .Then(new WorkflowRetryOnceArgs(OrderId: 9951), _NoRetries)
+            .Named("charge-order")
+            .Then(new ChainStepArgs("fulfil retried order", Fails: false), _NoRetries)
+            .Named("fulfil-order");
+
+        return _Id(await jobs.EnqueueAsync(workflow.Build(), cancellationToken));
     }
 
     // The scheduler's recurring API takes no overlap policy, so the definition goes through the cron job manager, which
