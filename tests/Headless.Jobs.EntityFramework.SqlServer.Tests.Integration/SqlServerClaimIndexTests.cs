@@ -335,8 +335,71 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
             ct
         );
 
-        _AssertSlidePlanSeeksIndex(depth1Plan, parentIndexName, "depth-1");
-        _AssertSlidePlanSeeksIndex(depth2Plan, parentIndexName, "depth-2");
+        _AssertPlanSeeksIndex(depth1Plan, parentIndexName, "depth-1 descendant lease slide");
+        _AssertPlanSeeksIndex(depth2Plan, parentIndexName, "depth-2 descendant lease slide");
+    }
+
+    /// <summary>
+    /// Finding a claimed tree's children seeks at every level width. Past a few hundred parents the optimizer prefers to
+    /// read whole indexes, which waits for rows another transaction holds while the root's lease runs down.
+    /// </summary>
+    [Fact]
+    public async Task descendant_lease_discovery_seeks_the_parent_index()
+    {
+        var ct = AbortToken;
+        await using var host = await Fixture.StartHostAsync("claim-index-discovery", ct);
+
+        // EF Core sends level 2's parents as one parameter each, and as JSON once SQL Server cannot bind that many.
+        foreach (var childCount in (int[])[300, 2200])
+        {
+            var root = new TimeJobEntity
+            {
+                Id = Guid.NewGuid(),
+                Function = "discovery-plan-root",
+                Children =
+                [
+                    .. Enumerable
+                        .Range(0, childCount)
+                        .Select(_ => new TimeJobEntity
+                        {
+                            Id = Guid.NewGuid(),
+                            Function = "discovery-plan-child",
+                            RunCondition = RunCondition.OnSuccess,
+                        }),
+                ],
+            };
+            await host.Persistence.AddTimeJobsAsync([root], ct);
+
+            var acquired = (await host.Persistence.AcquireImmediateTimeJobsAsync([root.Id], ct)).Single();
+            acquired.Children.Should().HaveCount(childCount);
+        }
+
+        await using var db = await host
+            .Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
+            .CreateDbContextAsync(ct);
+        var parentIndexName = db
+            .Model.FindEntityType(typeof(TimeJobEntity))!
+            .GetIndexes()
+            .Single(index =>
+                index.GetFilter() is null
+                && index.Properties.Count == 1
+                && string.Equals(index.Properties[0].Name, nameof(TimeJobEntity.ParentId), StringComparison.Ordinal)
+            )
+            .GetDatabaseName()!;
+
+        // Of the statements an acquire sends, only discovery selects exactly these two columns. Each "_" stands for a delimiter or the table alias.
+        const string discovery = "%SELECT ___._Id_, ___._ParentId_%FROM%";
+        var depth1Plan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(discovery + "JOIN%", ct);
+        var parameterListPlan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(
+            discovery + "IN (@%",
+            excludePattern: "%JOIN%",
+            ct
+        );
+        var jsonListPlan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(discovery + "OPENJSON%", ct);
+
+        _AssertPlanSeeksIndex(depth1Plan, parentIndexName, "depth-1 descendant lease discovery");
+        _AssertPlanSeeksIndex(parameterListPlan, parentIndexName, "depth-2 discovery over a parameter list");
+        _AssertPlanSeeksIndex(jsonListPlan, parentIndexName, "depth-2 discovery over a JSON list");
     }
 
     private static (string Op, string Index)[] _ReadTimeJobsOperators(string plan)
@@ -368,13 +431,10 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
         ];
     }
 
-    private void _AssertSlidePlanSeeksIndex(string? plan, string indexName, string label)
+    private void _AssertPlanSeeksIndex(string? plan, string indexName, string label)
     {
-        plan.Should()
-            .NotBeNullOrWhiteSpace("the {0} descendant lease slide must produce a cached SQL Server plan", label);
-        ScansTable(plan!)
-            .Should()
-            .BeFalse("the {0} descendant lease slide must not scan TimeJobs; plan:\n{1}", label, plan);
+        plan.Should().NotBeNullOrWhiteSpace("the {0} must produce a cached SQL Server plan", label);
+        ScansTable(plan!).Should().BeFalse("the {0} must not scan TimeJobs; plan:\n{1}", label, plan);
 
         var reads = _ReadTimeJobsOperators(plan!);
         reads
@@ -385,17 +445,31 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
             .Should()
             .BeGreaterThanOrEqualTo(
                 1,
-                "the {0} descendant lease slide must seek {1}; ops: [{2}]; plan:\n{3}",
+                "the {0} must seek {1}; ops: [{2}]; plan:\n{3}",
                 label,
                 indexName,
                 string.Join(", ", reads.Select(x => $"{x.Op}({x.Index})")),
+                plan
+            );
+        // A seek on "is not null" is reported as a seek but reads every child in the table. A long parameter list seeks
+        // merged ranges, which are closed at both ends, instead of one equal key at a time.
+        XDocument
+            .Parse(plan!)
+            .Descendants(_ShowPlanNs + "SeekKeys")
+            .Should()
+            .OnlyContain(
+                x =>
+                    x.Elements(_ShowPlanNs + "Prefix").Any(p => (string?)p.Attribute("ScanType") == "EQ")
+                    || (x.Element(_ShowPlanNs + "StartRange") != null && x.Element(_ShowPlanNs + "EndRange") != null),
+                "every seek in the {0} must be bounded by its keys; plan:\n{1}",
+                label,
                 plan
             );
         reads
             .Should()
             .NotContain(
                 x => x.Op == "Index Scan" || x.Op == "Clustered Index Scan" || x.Op == "Table Scan",
-                "the {0} descendant lease slide must not scan any index; ops: [{1}]; plan:\n{2}",
+                "the {0} must not scan any index; ops: [{1}]; plan:\n{2}",
                 label,
                 string.Join(", ", reads.Select(x => $"{x.Op}({x.Index})")),
                 plan
