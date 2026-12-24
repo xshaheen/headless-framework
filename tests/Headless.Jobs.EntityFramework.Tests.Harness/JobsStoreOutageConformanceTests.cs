@@ -188,11 +188,17 @@ public sealed class OutageJobsModule : IJobsModule
         if (run == 1 && _Held.TryGetValue(jobId, out var started))
         {
             started.TrySetResult();
-            await using var registration = cancellationToken.UnsafeRegister(
-                static state => ((TaskCompletionSource)state!).TrySetResult(),
-                _Cancelled[jobId]
-            );
-            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // Not a callback on the token: callbacks run newest first, so the delay above could end this method and
+                // remove the callback before it ran.
+                _Cancelled[jobId].TrySetResult();
+                throw;
+            }
         }
     }
 
