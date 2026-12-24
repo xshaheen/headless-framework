@@ -132,7 +132,7 @@ wall-clock 4 tests/Headless.Jobs.EntityFramework.Tests.Harness/JobsOverlapConfor
 wall-clock 2 tests/Headless.Jobs.EntityFramework.Tests.Harness/JobsPeekConformanceTests.cs
 wall-clock 14 tests/Headless.Jobs.EntityFramework.Tests.Harness/JobsProgressConformanceTests.cs
 wall-clock 4 tests/Headless.Jobs.EntityFramework.Tests.Harness/JobsRecoveryConformanceTests.cs
-wall-clock 11 tests/Headless.Jobs.EntityFramework.Tests.Harness/JobsRequeueConformanceTests.cs
+wall-clock 9 tests/Headless.Jobs.EntityFramework.Tests.Harness/JobsRequeueConformanceTests.cs
 wall-clock 7 tests/Headless.Jobs.EntityFramework.Tests.Harness/JobsRunOnlyConformanceTests.cs
 wall-clock 7 tests/Headless.Jobs.EntityFramework.Tests.Harness/JobsSchedulePositionConformanceTests.cs
 wall-clock 5 tests/Headless.Jobs.EntityFramework.Tests.Harness/JobsSeedReconcileConformanceTests.cs

@@ -517,6 +517,7 @@ public static class JobsSignalScenarios
 
             (await store.RequestTimeJobCancellationAsync(waitStep.Id, ct)).Should().BeTrue();
 
+            var beforeRelease = timeProvider.GetUtcNow().UtcDateTime;
             var timeoutResult = await store.TimeoutWorkflowWaitAsync(waitFenced, ct);
             timeoutResult.Outcome.Should().Be(WorkflowWaitTimeoutOutcome.Cancelled);
 
@@ -531,7 +532,11 @@ public static class JobsSignalScenarios
                 ct
             );
             claimedComp.ExecutionTime.Should().NotBeNull();
-            claimedComp.ExecutionTime!.Value.Should().BeBefore(timeProvider.GetUtcNow().UtcDateTime.AddMinutes(1));
+            // The margins cover a store clock that differs from the node's.
+            claimedComp
+                .ExecutionTime!.Value.Should()
+                .BeAfter(beforeRelease.AddSeconds(-10), "a completion is due when its last step settles")
+                .And.BeBefore(timeProvider.GetUtcNow().UtcDateTime.AddMinutes(1));
 
             await store.CompleteWorkflowAsync(
                 JobsLeaseTables.TimeJob(claimedComp.Id, claimedComp.Lease.Generation),
