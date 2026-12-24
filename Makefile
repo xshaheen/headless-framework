@@ -1915,6 +1915,8 @@ list-projects: ## List all solution projects.
 list-tests: ## List all test projects.
 	@find tests -name '*.csproj' | sort
 
+# cli-exclude: ci:python3 scripts/prune-nuget-cache.py -- it deletes every package version this repository does not reference: right for the cache a CI runner saves, wrong for the one a developer's repositories share
+
 .PHONY: clean
 clean: ## Clean the solution.
 	$(DOTNET) clean "$(SOLUTION)" --configuration "$(CONFIGURATION)" -v:q -nologo
