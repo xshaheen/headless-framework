@@ -320,14 +320,16 @@ jobs:
 
       # Only a full run's primary analyzer shard saves the NuGet cache, after restoring the complete
       # solution and pruning every stale version so the cache never bloats across dependency bumps.
+      # A pull request never saves: no other branch can read its copy, and each one takes ~1 GB of the
+      # repository's 10 GB, which evicts the copy on main that every run restores.
       - name: "Complete and prune NuGet cache"
-        if: steps.scope.outputs.scope == 'full' && matrix.shard == 1 && steps.nuget-cache.outputs.cache-hit != 'true'
+        if: github.event_name != 'pull_request' && steps.scope.outputs.scope == 'full' && matrix.shard == 1 && steps.nuget-cache.outputs.cache-hit != 'true'
         run: |
           dotnet restore headless-framework.slnx -p:Configuration=Release -p:RestoreUseStaticGraphEvaluation=true --locked-mode -v:q -nologo
           python3 scripts/prune-nuget-cache.py
 
       - name: "Save NuGet cache"
-        if: steps.scope.outputs.scope == 'full' && matrix.shard == 1 && steps.nuget-cache.outputs.cache-hit != 'true'
+        if: github.event_name != 'pull_request' && steps.scope.outputs.scope == 'full' && matrix.shard == 1 && steps.nuget-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.nuget/packages

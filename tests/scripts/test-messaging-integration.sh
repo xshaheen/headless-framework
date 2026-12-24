@@ -274,6 +274,99 @@ expect "scope skips an unrelated pull request" 0 "${scope[@]}" select --event pu
 [[ "$(value run_legs)" == "false" && "$(value run_chaos)" == "false" && "$(value legs)" == "[]" ]] || fail "scope: a pull request affecting no messaging suite still runs legs"
 pass "a pull request that affects no messaging suite runs nothing"
 
+# --- A push whose code a pull request run already passed ---
+
+# A scratch repository stands in for the checkout, because the script reads HEAD's tree and parent from its own.
+pushed="$scratch/pushed"
+mkdir -p "$pushed/scripts"
+cp "$repo_root/scripts/messaging-integration-scope.py" "$pushed/scripts/"
+git init -q "$pushed"
+pushed_git() { git -C "$pushed" -c user.name='CI test' -c user.email='ci@example.invalid' -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
+pushed_git add -A
+pushed_git commit -qm 'Parent'
+pushed_git commit -qm 'Merged' --allow-empty
+merged=$(pushed_git rev-parse HEAD)
+parent=$(pushed_git rev-parse HEAD^)
+tree=$(pushed_git rev-parse 'HEAD^{tree}')
+
+# The fake gh serves the five reads the check makes from files, and refuses any other call.
+cat > "$scratch/bin/gh-runs" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$#" -eq 2 && "$1" == "api" ]] || { echo "unexpected gh call: $*" >&2; exit 64; }
+printf '%s\n' "$2" >> "$GH_RUNS/calls"
+case "$2" in
+  "repos/o/r/commits/$GH_MERGED/pulls") cat "$GH_RUNS/pulls.json" ;;
+  repos/o/r/git/commits/feedface) cat "$GH_RUNS/commit.json" ;;
+  "repos/o/r/compare/$GH_PARENT...feedface?per_page=1") cat "$GH_RUNS/compare.json" ;;
+  'repos/o/r/actions/workflows/messaging-integration.yml/runs?event=pull_request&head_sha=feedface&status=success') cat "$GH_RUNS/runs.json" ;;
+  'repos/o/r/actions/runs/7/jobs?per_page=100') cat "$GH_RUNS/jobs.json" ;;
+  *) echo "unexpected gh path: $2" >&2; exit 64 ;;
+esac
+SH
+chmod +x "$scratch/bin/gh-runs"
+export GH_RUNS="$scratch/runs" GH_MERGED="$merged" GH_PARENT="$parent"
+mkdir -p "$GH_RUNS"
+
+# proven_fixtures: the answers for a pull request whose last commit is the pushed code and passed every leg.
+proven_fixtures() {
+  : > "$GH_RUNS/calls"
+  printf '[{"number": 5, "merge_commit_sha": "%s", "base": {"ref": "main"}, "head": {"sha": "feedface"}}]' "$merged" > "$GH_RUNS/pulls.json"
+  printf '{"tree": {"sha": "%s"}}' "$tree" > "$GH_RUNS/commit.json"
+  printf '{"behind_by": 0}' > "$GH_RUNS/compare.json"
+  printf '{"workflow_runs": [{"id": 7, "html_url": "https://github.com/o/r/actions/runs/7"}]}' > "$GH_RUNS/runs.json"
+  "${scope[@]}" select --event workflow_dispatch | sed -n 's/^legs=//p' | python3 -I -c '
+import json, sys
+print(json.dumps({"jobs": [{"name": "Messaging integration · " + leg["name"], "conclusion": "success"} for leg in json.load(sys.stdin)]}))' > "$GH_RUNS/jobs.json"
+}
+printf '{"integration_tests": ["%s"]}\n' "$kafka" > "$scratch/affected.json"
+push_scope() {
+  python3 -I "$pushed/scripts/messaging-integration-scope.py" select --event "${1:-push}" --base "$parent" \
+    --affected-report "$scratch/affected.json" --repository "${2-o/r}" --gh "$scratch/bin/gh-runs"
+}
+# runs_every_leg <label> <reason>: the last fixtures must not prove the push.
+runs_every_leg() {
+  expect "$1" 0 push_scope
+  [[ "$(legs_selected)" == "$leg_count" && "$(value run_legs)" == "true" ]] || fail "$1: legs were skipped"
+  contains "$1" "running every leg: $2"
+}
+
+proven_fixtures
+expect "scope skips a proven push" 0 push_scope
+[[ "$(value mode)" == "proven" && "$(value run_legs)" == "false" && "$(value legs)" == "[]" ]] || fail "scope: a push of proven code still runs legs"
+contains "scope links the run that proved the push" "reason=#5 already passed every leg on this code: https://github.com/o/r/actions/runs/7"
+pass "a push whose exact code passed every leg on its pull request runs none"
+
+: > "$GH_RUNS/calls"
+expect "scope never skips a pull request" 0 push_scope pull_request
+[[ "$(legs_selected)" == "$leg_count" && ! -s "$GH_RUNS/calls" ]] || fail "scope: a pull request consulted earlier runs"
+expect "scope never skips without a repository" 0 push_scope push ''
+[[ "$(legs_selected)" == "$leg_count" && ! -s "$GH_RUNS/calls" ]] || fail "scope: a push without a repository consulted earlier runs"
+pass "only a push that names its repository looks for an earlier run"
+
+proven_fixtures; printf '[]' > "$GH_RUNS/pulls.json"
+runs_every_leg "a direct push" "0 pull requests merged as"
+proven_fixtures; sed -i.bak "s/$merged/0000/" "$GH_RUNS/pulls.json"
+runs_every_leg "a pull request that only contains the commit" "0 pull requests merged as"
+proven_fixtures; printf '{"tree": {"sha": "0000"}}' > "$GH_RUNS/commit.json"
+runs_every_leg "a different tree" "#5 merged code that differs from its head"
+proven_fixtures; printf '{"behind_by": 2}' > "$GH_RUNS/compare.json"
+runs_every_leg "a head behind main" "#5 was behind main when it merged"
+proven_fixtures; printf '{"workflow_runs": []}' > "$GH_RUNS/runs.json"
+runs_every_leg "no successful run" "no run of #5 passed every leg"
+proven_fixtures; printf '{"jobs": [{"name": "Messaging integration · scope", "conclusion": "success"}]}' > "$GH_RUNS/jobs.json"
+runs_every_leg "a run that selected no leg" "no run of #5 passed every leg"
+proven_fixtures; sed -i.bak 's/kafka", "conclusion": "success"/kafka", "conclusion": "skipped"/' "$GH_RUNS/jobs.json"
+grep -q skipped "$GH_RUNS/jobs.json" || fail "the skipped-leg fixture did not change"
+runs_every_leg "a run that skipped one leg" "no run of #5 passed every leg"
+proven_fixtures; rm "$GH_RUNS/runs.json"
+runs_every_leg "a GitHub failure" "gh api repos/o/r/actions/workflows"
+proven_fixtures; printf 'oops' > "$GH_RUNS/commit.json"
+runs_every_leg "an unreadable answer" "gh api repos/o/r/git/commits/feedface returned invalid JSON"
+proven_fixtures; printf '{"message": "x"}' > "$GH_RUNS/compare.json"
+runs_every_leg "an answer of another shape" "'behind_by'"
+pass "a push with any gap in the proof runs every leg"
+
 expect "scope rejects an unknown event" 2 "${scope[@]}" select --event merge_group
 pass "the scope selection rejects an event the workflow does not run on"
 
@@ -302,6 +395,10 @@ grep -A1 -E '^  push:' "$workflow" | grep -qE '^\s+branches: \[main\]$' || fail 
 grep -qE '^\s+schedule:' "$workflow" || fail "the messaging integration workflow must keep its weekly schedule"
 # A new commit supersedes a pull request's run; a run on main is the only real-broker result for its commit.
 grep -qF "cancel-in-progress: \${{ github.event_name == 'pull_request' }}" "$workflow" || fail "the messaging integration workflow must cancel only stale pull-request runs"
+# The proof of a push matches jobs by this name, so a rename in one place alone would run every leg on every push.
+leg_job_prefix=$(sed -n 's/^LEG_JOB_PREFIX = "\(.*\)"$/\1/p' "$repo_root/scripts/messaging-integration-scope.py")
+[[ -n "$leg_job_prefix" ]] || fail "the scope script names no leg job prefix"
+grep -qF "name: \"$leg_job_prefix\${{ matrix.leg.name }}\"" "$workflow" || fail "the leg job's name differs from the scope script's LEG_JOB_PREFIX"
 if grep -qE '^\s+[a-z-]+:\s*write\s*$' "$workflow"; then
   fail "the messaging integration workflow must not request a write permission"
 fi
