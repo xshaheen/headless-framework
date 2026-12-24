@@ -179,6 +179,26 @@ internal static class ValidationExtensions
     }
 
     /// <summary>
+    /// Reads a validator's bound as the decimal its rule spells: <c>GreaterThan(0.1)</c> publishes <c>0.1</c>.
+    /// </summary>
+    public static decimal ToOpenApiNumber(this object value)
+    {
+        // Convert.ToDecimal keeps the exact binary value of a double or a float, 0.1000000000000000055511151231 for 0.1,
+        // so those two go through their shortest round-trip text.
+        return value switch
+        {
+            double number => _ParseBound(number.ToString(CultureInfo.InvariantCulture)),
+            float number => _ParseBound(number.ToString(CultureInfo.InvariantCulture)),
+            _ => Convert.ToDecimal(value, CultureInfo.InvariantCulture),
+        };
+    }
+
+    private static decimal _ParseBound(string text)
+    {
+        return decimal.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
     /// Writes a lower bound. OpenAPI 3.1 follows JSON Schema 2020-12, where <c>exclusiveMinimum</c> is itself the
     /// numeric bound, so an exclusive bound clears <c>minimum</c> rather than pairing with it.
     /// </summary>
