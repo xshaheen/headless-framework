@@ -23,6 +23,15 @@ public sealed class PostgreSqlConcurrentStopTests(PostgreSqlJobsCoordinationFixt
     // so a node that left at the start of the stop is observed gone well before the job is released.
     private const int _DrainChecks = 30;
 
+    // For the job that finishes inside the stop budget. The scheduler cancels a job that is still running when the
+    // budget's release window opens, and the node then rightly leaves. The drain checks run a fixed number of store
+    // reads, so a loaded machine can stretch them past any budget close to their usual length. This one is far past
+    // _WaitBudget, so a stop that sits it out fails there.
+    private static readonly TimeSpan _UnreachedStopBudget = TimeSpan.FromMinutes(10);
+
+    // For the job that outlasts the stop budget, so its release window has to open within the test.
+    private static readonly TimeSpan _ShortStopBudget = TimeSpan.FromSeconds(8);
+
     [Fact]
     public async Task concurrent_stop_keeps_the_node_a_member_until_a_running_job_persists_its_outcome()
     {
@@ -30,7 +39,7 @@ public sealed class PostgreSqlConcurrentStopTests(PostgreSqlJobsCoordinationFixt
         await fixture.ResetDatabaseAsync(ct);
         var id = Guid.NewGuid();
 
-        using var node = _BuildHost("node-a", stopConcurrently: true);
+        using var node = _BuildHost("node-a", _UnreachedStopBudget);
         using var peer = _BuildPeer();
         await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(node, ct);
         await node.StartAsync(ct);
@@ -89,7 +98,7 @@ public sealed class PostgreSqlConcurrentStopTests(PostgreSqlJobsCoordinationFixt
         await fixture.ResetDatabaseAsync(ct);
         var id = Guid.NewGuid();
 
-        using var node = _BuildHost("node-a", stopConcurrently: true);
+        using var node = _BuildHost("node-a", _ShortStopBudget);
         using var peer = _BuildPeer();
         await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(node, ct);
         await node.StartAsync(ct);
@@ -153,7 +162,7 @@ public sealed class PostgreSqlConcurrentStopTests(PostgreSqlJobsCoordinationFixt
 
     // The job is written straight to the store, which wakes no scheduler, so only the fallback sweep finds it. A short
     // sweep period starts the job soon after the write; the stop under test begins only once the job is running.
-    private IHost _BuildHost(string nodeId, bool stopConcurrently) =>
+    private IHost _BuildHost(string nodeId, TimeSpan stopBudget) =>
         fixture.BuildHost(
             nodeId,
             configureJobs: jobs =>
@@ -161,12 +170,21 @@ public sealed class PostgreSqlConcurrentStopTests(PostgreSqlJobsCoordinationFixt
                     .AddModule<GracefulStopJobsModule>()
                     .ConfigureScheduler(scheduler =>
                     {
-                        scheduler.ShutdownTimeout = TimeSpan.FromSeconds(8);
+                        scheduler.ShutdownTimeout = stopBudget;
                         scheduler.FallbackIntervalChecker = TimeSpan.FromSeconds(1);
                     }),
             runBackgroundServices: true,
             configureServices: services =>
-                services.Configure<HostOptions>(options => options.ServicesStopConcurrently = stopConcurrently)
+                services.Configure<HostOptions>(options =>
+                {
+                    options.ServicesStopConcurrently = true;
+
+                    // The host's own deadline cuts the drain short too, so it must not come before the scheduler's.
+                    if (options.ShutdownTimeout < stopBudget)
+                    {
+                        options.ShutdownTimeout = stopBudget;
+                    }
+                })
         );
 
     private static async Task _EnqueueAsync(IHost host, Guid id, string function, CancellationToken ct)
