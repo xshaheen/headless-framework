@@ -8,4 +8,7 @@
     <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
     <ProjectReference Include="..\Headless.Serializer.Abstractions\Headless.Serializer.Abstractions.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\Headless.Primitives\Internal\InvariantConvert.cs" Link="Internal\InvariantConvert.cs" />
+  </ItemGroup>
 </Project>

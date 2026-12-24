@@ -3,6 +3,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Text.Json.Nodes;
+using Headless.Primitives.Internal;
 
 namespace Headless.Serializer;
 
@@ -22,7 +23,7 @@ public static class ToObjectExtensions
     /// <list type="bullet">
     ///   <item><description><see cref="Guid"/> and <see cref="string"/> — via <see cref="System.ComponentModel.TypeDescriptor"/>.</description></item>
     ///   <item><description>Enum types — via <see cref="Enum.Parse(Type, string)"/>.</description></item>
-    ///   <item><description><see cref="IConvertible"/> — via <see cref="Convert.ChangeType(object, Type, IFormatProvider)"/> with <see cref="CultureInfo.InvariantCulture"/>.</description></item>
+    ///   <item><description><see cref="IConvertible"/> — via <see cref="Convert.ChangeType(object, Type, IFormatProvider)"/> with <see cref="CultureInfo.InvariantCulture"/>. A <see cref="double"/> or <see cref="float"/> becomes the <see cref="decimal"/> its shortest text spells, <c>0.1</c> for <c>0.1d</c>.</description></item>
     ///   <item><description><see cref="System.Text.Json.JsonElement"/>, <see cref="System.Text.Json.JsonDocument"/>, <see cref="System.Text.Json.Nodes.JsonNode"/> — via <c>System.Text.Json</c> deserialization using <paramref name="options"/> (or <see cref="JsonConstants.DefaultInternalJsonOptions"/> when <see langword="null"/>).</description></item>
     ///   <item><description>Anything else — direct cast to <typeparamref name="T"/>.</description></item>
     /// </list>
@@ -66,7 +67,7 @@ public static class ToObjectExtensions
 
         return obj switch
         {
-            IConvertible => (T)Convert.ChangeType(obj, underlyingType, CultureInfo.InvariantCulture),
+            IConvertible => (T)InvariantConvert.ChangeType(obj, underlyingType),
             JsonElement element => element.Deserialize<T>(options ?? JsonConstants.DefaultInternalJsonOptions),
             JsonDocument document => document.Deserialize<T>(options ?? JsonConstants.DefaultInternalJsonOptions),
             JsonNode node => node.Deserialize<T>(options ?? JsonConstants.DefaultInternalJsonOptions),

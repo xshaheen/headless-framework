@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using FluentValidation;
 using FluentValidation.Internal;
 using FluentValidation.Validators;
+using Headless.Primitives.Internal;
 using Headless.Text;
 using Microsoft.Extensions.Logging;
 using Microsoft.OpenApi;
@@ -183,19 +184,7 @@ internal static class ValidationExtensions
     /// </summary>
     public static decimal ToOpenApiNumber(this object value)
     {
-        // Convert.ToDecimal keeps the exact binary value of a double or a float, 0.1000000000000000055511151231 for 0.1,
-        // so those two go through their shortest round-trip text.
-        return value switch
-        {
-            double number => _ParseBound(number.ToString(CultureInfo.InvariantCulture)),
-            float number => _ParseBound(number.ToString(CultureInfo.InvariantCulture)),
-            _ => Convert.ToDecimal(value, CultureInfo.InvariantCulture),
-        };
-    }
-
-    private static decimal _ParseBound(string text)
-    {
-        return decimal.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture);
+        return (decimal)InvariantConvert.ChangeType(value, typeof(decimal));
     }
 
     /// <summary>
