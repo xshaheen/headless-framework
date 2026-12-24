@@ -638,6 +638,43 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
     }
 
     /// <inheritdoc cref="direct_claim_finishes_while_another_transaction_holds_every_other_tree"/>
+    /// <remarks>
+    /// The walk runs under the root's granted lease, so a read that waits for another tree's rows spends that lease. The
+    /// immediate acquire cannot show it: it is held only until the root's grant commits, before the walk starts.
+    /// </remarks>
+    [Fact]
+    public virtual async Task descendant_lease_walk_finishes_while_another_transaction_holds_every_other_tree()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("walk-own-rows", ct);
+        var tree = await _SeedTreeAmongOthersAsync(host, ct);
+        var acquired = await host.Persistence.AcquireImmediateTimeJobsAsync([tree.Id], ct);
+        var lease = acquired.Should().ContainSingle().Which.Lease;
+        await using var dbContext = await host
+            .Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
+            .CreateDbContextAsync(ct);
+
+        var claimed = await _WhileOtherTreesAreHeldAsync(
+            tree,
+            () =>
+                JobsSubtreeLeaseWalk.LeaseNonTimedDescendantsAsync<TimeJobEntity>(
+                    dbContext,
+                    [new JobsGrantedRow(tree.Id, lease.Generation, lease.ExpiresAt!.Value, lease.TakeoverCount)],
+                    lease.Holder!,
+                    TimeSpan.FromMinutes(5),
+                    SchedulerOptionsBuilder.DefaultMaxChainDepth,
+                    cancellationToken: ct
+                ),
+            committedLease: null,
+            ct
+        );
+
+        var child = tree.Children.Single();
+        claimed[tree.Id].Keys.Should().BeEquivalentTo([tree.Id, child.Id, child.Children.Single().Id]);
+        await _AssertDescendantsShareLeaseAsync(tree, ct);
+    }
+
+    /// <inheritdoc cref="direct_claim_finishes_while_another_transaction_holds_every_other_tree"/>
     [Fact]
     public virtual async Task lease_renewal_finishes_while_another_transaction_holds_every_other_tree()
     {

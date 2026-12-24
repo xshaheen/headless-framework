@@ -47,9 +47,11 @@ internal static class JobsSubtreeLeaseWalk
     )
         where TTimeJob : TimeJobEntity<TTimeJob>, new()
     {
-        var jobs = context.Set<TTimeJob>();
         var table = JobsLeaseRows.TimeJobs<TTimeJob>(context);
         var columns = JobsLeaseGrant.Columns<TTimeJob>(context);
+        var indexes = JobsRowSet.For<TTimeJob>(context);
+        var jobsByParent = _Seeking<TTimeJob>(context, columns.Table, indexes.Index(nameof(TimeJobEntity.ParentId)));
+        var jobsById = _Seeking<TTimeJob>(context, columns.Table, indexes.KeyIndex);
         var claimedByRoot = new Dictionary<Guid, Dictionary<Guid, long>>(roots.Count);
         var rootGenerations = new Dictionary<Guid, long>(roots.Count);
 
@@ -73,20 +75,24 @@ internal static class JobsSubtreeLeaseWalk
                 .ToDictionary(g => g.Key, g => g.Select(x => x.NodeId).Distinct().ToArray());
             var parentIds = rootsByParent.Select(g => g.Key).ToArray();
 
-            var childrenQuery = jobs.AsNoTracking()
-                .Where(x =>
-                    x.ParentId != null
-                    && ((IEnumerable<Guid>)parentIds).Contains(x.ParentId.Value)
-                    && x.Status == JobStatus.Idle
-                    && x.ExecutionTime == null
-                    && x.Function != JobContract.WorkflowWaitFunction
-                );
+            // No separate "ParentId is not null" test: SQL Server satisfies the forced seek with that test alone, and then
+            // reads every child in the table instead of these parents' children.
+            var childrenQuery = jobsByParent.Where(x =>
+                ((IEnumerable<Guid>)parentIds).Contains(x.ParentId!.Value)
+                && x.Status == JobStatus.Idle
+                && x.ExecutionTime == null
+                && x.Function != JobContract.WorkflowWaitFunction
+            );
 
             // Claiming a due workflow wait root runs only the timeout handler; never pre-lease its Catch or
             // OnSuccess descendants under the timeout worker's lease.
             if (depth == 1)
             {
-                childrenQuery = childrenQuery.Where(x => x.Parent!.Function != JobContract.WorkflowWaitFunction);
+                // Joined by hand because a navigation reads its table without the seek hint.
+                childrenQuery = childrenQuery
+                    .Join(jobsById, x => x.ParentId, x => x.Id, (child, parent) => new { child, parent })
+                    .Where(x => x.parent.Function != JobContract.WorkflowWaitFunction)
+                    .Select(x => x.child);
             }
 
             var children = await childrenQuery
@@ -181,6 +187,25 @@ internal static class JobsSubtreeLeaseWalk
         }
 
         return claimedByRoot;
+    }
+
+    /// <summary>
+    /// The jobs table, pinned on SQL Server to a seek on <paramref name="index"/>. Discovery runs after the roots' leases
+    /// are granted, so a read that waits for rows of another tree spends those leases while it waits.
+    /// </summary>
+    private static IQueryable<TTimeJob> _Seeking<TTimeJob>(DbContext context, string table, string? index)
+        where TTimeJob : TimeJobEntity<TTimeJob>, new()
+    {
+        var jobs = context.Set<TTimeJob>();
+
+        if (index is null || JobsSqlDialects.UsesReturning(context))
+        {
+            return jobs.AsNoTracking();
+        }
+
+        var sql = $"SELECT * FROM {table} {JobsSqlDialects.SqlServerSeekHint(index)}";
+
+        return jobs.FromSqlRaw(sql).AsNoTracking();
     }
 
     /// <summary>
