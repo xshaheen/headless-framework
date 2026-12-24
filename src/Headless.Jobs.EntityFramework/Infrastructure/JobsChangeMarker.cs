@@ -58,8 +58,7 @@ internal static class JobsChangeMarker
     /// </remarks>
     internal static async Task<int> SaveChangesAndStampAsync<TTimeJob, TCronJob>(
         this DbContext dbContext,
-        CancellationToken cancellationToken,
-        bool acceptAllChangesOnSuccess = true
+        CancellationToken cancellationToken
     )
         where TTimeJob : TimeJobEntity<TTimeJob>, new()
         where TCronJob : CronJobEntity, new()
@@ -93,13 +92,9 @@ internal static class JobsChangeMarker
             }
         }
 
-        // The single-argument overload when the caller accepts changes, so an application context that overrides only
-        // that overload still runs its save pipeline.
-        var affected = acceptAllChangesOnSuccess
-            ? await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false)
-            : await dbContext
-                .SaveChangesAsync(acceptAllChangesOnSuccess: false, cancellationToken)
-                .ConfigureAwait(false);
+        // The single-argument overload, so an application context that overrides only that overload still runs its save
+        // pipeline.
+        var affected = await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
         if (timeJobs is not null)
         {

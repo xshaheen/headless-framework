@@ -84,25 +84,19 @@ internal sealed partial class RelationalDataStorage
         var pageSize = Math.Clamp(query.PageSize, 1, 200);
         var (where, bind) = _ScheduledFilter(query);
 
-        await using var connection = _CreateConnection();
-        var total = Convert.ToInt64(
-            await RelationalCommand
-                .ExecuteScalarAsync(
-                    connection,
-                    transaction: null,
-                    $"SELECT COUNT(*) FROM {_publishedTable} WHERE {where};",
-                    CommandTimeoutSeconds,
-                    bind,
-                    cancellationToken
-                )
-                .ConfigureAwait(false),
-            CultureInfo.InvariantCulture
-        );
+        var total = await _storage
+            .CountAsync(
+                "messaging.count_scheduled",
+                $"SELECT COUNT(*) FROM {_publishedTable} WHERE {where};",
+                CommandTimeoutSeconds,
+                bind,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
 
-        var items = await RelationalCommand
-            .ExecuteReaderAsync(
-                connection,
-                transaction: null,
+        var items = await _storage
+            .ReadAsync(
+                "messaging.list_scheduled",
                 _dialect.Render(
                     new SqlClockedStatement(
                         $"""
@@ -163,11 +157,10 @@ internal sealed partial class RelationalDataStorage
         Argument.IsPositive(cap);
 
         var (where, bind) = _ScheduledFilter(query);
-        await using var connection = _CreateConnection();
         var matched = await RelationalMonitoringApi
             .CountCappedAsync(
-                _dialect,
-                connection,
+                _storage,
+                "messaging.count_scheduled",
                 _publishedTable,
                 where,
                 bind,

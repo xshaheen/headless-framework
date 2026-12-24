@@ -440,29 +440,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             _RejectCallerWorkflowMetadata(job);
         }
 
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
+        var hasParentReferences = jobs.Any(job =>
+            job.ParentId is not null || job.Parent is not null || job.Children is { Count: > 0 }
+        );
 
-        await dbContext.Set<TTimeJob>().AddRangeAsync(jobs, cancellationToken).ConfigureAwait(false);
-        var hasParentReferences = dbContext
-            .ChangeTracker.Entries<TTimeJob>()
-            .Any(entry => entry.Entity.ParentId is not null);
-
-        if (seeder is null && !hasParentReferences)
-        {
-            return new TimeJobDueTimeSeedResult
-            {
-                AffectedRows = await dbContext
-                    .SaveChangesAndStampAsync<TTimeJob, TCronJob>(cancellationToken)
-                    .ConfigureAwait(false),
-            };
-        }
-
-        var result = await dbContext
-            .Database.CreateExecutionStrategy()
-            .ExecuteAsync(
-                async ct =>
+        return await _InsertAsync(
+                async (dbContext, ct) =>
                 {
                     // The clock is read inside the retried operation so a retry re-anchors the due times at the
                     // attempt that actually writes them, rather than at a failed earlier one.
@@ -470,40 +453,68 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         ? (DateTime?)null
                         : await _ResolveDueTimesAsync(dbContext, jobs, seeder, ct).ConfigureAwait(false);
 
-                    if (!hasParentReferences)
+                    await dbContext.Set<TTimeJob>().AddRangeAsync(jobs, ct).ConfigureAwait(false);
+                    if (hasParentReferences)
                     {
-                        return new TimeJobDueTimeSeedResult
-                        {
-                            StoreUtcNow = storeUtcNow,
-                            // A failed save must leave the graph Added so the configured strategy can retry it.
-                            AffectedRows = await dbContext
-                                .SaveChangesAndStampAsync<TTimeJob, TCronJob>(ct, acceptAllChangesOnSuccess: false)
-                                .ConfigureAwait(false),
-                        };
+                        await _GuardTimeJobParentReferencesAsync(
+                                dbContext,
+                                dbContext.ChangeTracker.Entries<TTimeJob>().Select(entry => entry.Entity.Id),
+                                ct
+                            )
+                            .ConfigureAwait(false);
                     }
 
-                    await using var transaction = await dbContext
-                        .Database.BeginTransactionAsync(ct)
-                        .ConfigureAwait(false);
-                    await _GuardTimeJobParentReferencesAsync(
-                            dbContext,
-                            dbContext.ChangeTracker.Entries<TTimeJob>().Select(entry => entry.Entity.Id),
-                            ct
-                        )
-                        .ConfigureAwait(false);
-                    // A failed commit must leave the graph Added so the configured strategy can retry after rollback.
                     var affected = await dbContext
-                        .SaveChangesAndStampAsync<TTimeJob, TCronJob>(ct, acceptAllChangesOnSuccess: false)
+                        .SaveChangesAndStampAsync<TTimeJob, TCronJob>(ct)
                         .ConfigureAwait(false);
-                    await transaction.CommitAsync(ct).ConfigureAwait(false);
+
                     return new TimeJobDueTimeSeedResult { StoreUtcNow = storeUtcNow, AffectedRows = affected };
+                },
+                // The parent guard and the insert must see the same rows.
+                needsTransaction: hasParentReferences,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="insert" /> so that no retry follows a commit that may already have stored the rows: a
+    /// second insert of the same ids would fail on the primary key and report a failure for work that will run.
+    /// </summary>
+    /// <remarks>
+    /// EF's own retry of a save starts again after a lost commit reply, so a retrying strategy always gets the explicit
+    /// transaction. Without one the save runs once and needs no extra round trips to begin and commit.
+    /// </remarks>
+    private async Task<TResult> _InsertAsync<TResult>(
+        Func<TDbContext, CancellationToken, Task<TResult>> insert,
+        bool needsTransaction,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!needsTransaction)
+        {
+            await using var dbContext = await DbContextFactory
+                .CreateDbContextAsync(cancellationToken)
+                .ConfigureAwait(false);
+            if (!dbContext.Database.CreateExecutionStrategy().RetriesOnFailure)
+            {
+                return await insert(dbContext, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        return await JobsStoreTransaction
+            .ExecuteAsync(
+                DbContextFactory,
+                async (attempt, ct) =>
+                {
+                    var result = await insert(attempt.DbContext, ct).ConfigureAwait(false);
+                    await attempt.CommitAsync(ct).ConfigureAwait(false);
+
+                    return result;
                 },
                 cancellationToken
             )
             .ConfigureAwait(false);
-
-        dbContext.ChangeTracker.AcceptAllChanges();
-        return result;
     }
 
     private async Task<DateTime> _ResolveDueTimesAsync(
@@ -2022,14 +2033,16 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     public async Task<int> InsertCronJobsAsync(TCronJob[] jobs, CancellationToken cancellationToken = default)
     {
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
+        var result = await _InsertAsync(
+                async (dbContext, ct) =>
+                {
+                    await dbContext.Set<TCronJob>().AddRangeAsync(jobs, ct).ConfigureAwait(false);
 
-        await dbContext.Set<TCronJob>().AddRangeAsync(jobs, cancellationToken).ConfigureAwait(false);
-
-        var result = await dbContext
-            .SaveChangesAndStampAsync<TTimeJob, TCronJob>(cancellationToken)
+                    return await dbContext.SaveChangesAndStampAsync<TTimeJob, TCronJob>(ct).ConfigureAwait(false);
+                },
+                needsTransaction: false,
+                cancellationToken
+            )
             .ConfigureAwait(false);
 
         // Direct (non-coordinated) cron enqueue owns its cache invalidation here, post-SaveChanges. The coordinated

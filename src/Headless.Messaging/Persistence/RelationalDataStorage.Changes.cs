@@ -21,11 +21,9 @@ internal sealed partial class RelationalDataStorage
             latest += $" UNION ALL SELECT MAX({_t.ChangedAt}) FROM {_dialect.ReadWithoutWaiting(_receivedTable)}";
         }
 
-        await using var connection = _CreateConnection();
-        return await RelationalCommand
-            .ExecuteReaderAsync(
-                connection,
-                transaction: null,
+        return await _storage
+            .ReadAsync(
+                "messaging.read_change_marker",
                 $"SELECT MAX(x.m) FROM ({latest}) AS x;",
                 CommandTimeoutSeconds,
                 bind: null,
@@ -75,11 +73,9 @@ internal sealed partial class RelationalDataStorage
             {_dialect.Limit("MaxCount")};
             """;
 
-        await using var connection = _CreateConnection();
-        return await RelationalCommand
-            .ExecuteReaderAsync(
-                connection,
-                transaction: null,
+        return await _storage
+            .ReadAsync(
+                "messaging.read_changes",
                 sql,
                 CommandTimeoutSeconds,
                 command =>

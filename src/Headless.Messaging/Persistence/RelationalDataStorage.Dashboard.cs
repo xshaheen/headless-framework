@@ -28,11 +28,10 @@ internal sealed partial class RelationalDataStorage
         }
 
         var (where, bind) = _InboxGenerationFilter(query);
-        await using var connection = _CreateConnection();
         var matched = await RelationalMonitoringApi
             .CountCappedAsync(
-                _dialect,
-                connection,
+                _storage,
+                "messaging.count_inbox_generations",
                 _receivedTable,
                 where,
                 bind,
@@ -98,9 +97,17 @@ internal sealed partial class RelationalDataStorage
         CancellationToken cancellationToken
     )
     {
-        await using var connection = _CreateConnection();
         var matched = await RelationalMonitoringApi
-            .CountCappedAsync(_dialect, connection, table, where, bind, cap, CommandTimeoutSeconds, cancellationToken)
+            .CountCappedAsync(
+                _storage,
+                "messaging.count_operation_scope",
+                table,
+                where,
+                bind,
+                cap,
+                CommandTimeoutSeconds,
+                cancellationToken
+            )
             .ConfigureAwait(false);
 
         return MessageCount.Of(matched, cap);
@@ -135,11 +142,9 @@ internal sealed partial class RelationalDataStorage
             {_dialect.Limit("Limit")};
             """;
 
-        await using var connection = _CreateConnection();
-        var targets = await RelationalCommand
-            .ExecuteReaderAsync(
-                connection,
-                transaction: null,
+        var targets = await _storage
+            .ReadAsync(
+                "messaging.read_operation_scope",
                 sql,
                 CommandTimeoutSeconds,
                 command =>
@@ -266,11 +271,9 @@ internal sealed partial class RelationalDataStorage
             {_dialect.Limit("Limit")};
             """;
 
-        await using var connection = _CreateConnection();
-        var rows = await RelationalCommand
-            .ExecuteReaderAsync(
-                connection,
-                transaction: null,
+        var rows = await _storage
+            .ReadAsync(
+                "messaging.list_receipts",
                 sql,
                 CommandTimeoutSeconds,
                 command =>

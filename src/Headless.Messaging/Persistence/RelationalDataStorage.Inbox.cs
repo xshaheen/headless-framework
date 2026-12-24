@@ -261,12 +261,9 @@ internal sealed partial class RelationalDataStorage
               AND {_t.IsInboxRecord} = {_t.True};
             """;
 
-        await using var connection = _CreateConnection();
-
-        return await RelationalCommand
-            .ExecuteReaderAsync(
-                connection,
-                transaction: null,
+        return await _storage
+            .ReadAsync(
+                "messaging.read_inbox_admission",
                 sql,
                 CommandTimeoutSeconds,
                 command =>
