@@ -90,7 +90,7 @@ public abstract class JobsDashboardDeletesConformanceTests<TFixture>(TFixture fi
         {
             // The root finished, so its step was claimed and is running.
             root.Status = JobStatus.Succeeded;
-            root.ExecutedAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+            root.ExecutedAt = FixedInstants.LongPast;
         }
         else
         {
@@ -177,7 +177,7 @@ public abstract class JobsDashboardDeletesConformanceTests<TFixture>(TFixture fi
 
     private static TimeJobEntity _Job()
     {
-        var now = DateTimeOffset.UtcNow;
+        var now = FixedInstants.LongPast;
         return new()
         {
             Id = Guid.NewGuid(),
@@ -215,7 +215,7 @@ public abstract class JobsDashboardDeletesConformanceTests<TFixture>(TFixture fi
     {
         // Whole hours, each one earlier than the last, so no two rows share an execution time and both providers keep
         // the instant.
-        var now = DateTimeOffset.UtcNow;
+        var now = FixedInstants.LongPast;
         var hour = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Utc);
         var occurrences = Enumerable
             .Range(0, count)

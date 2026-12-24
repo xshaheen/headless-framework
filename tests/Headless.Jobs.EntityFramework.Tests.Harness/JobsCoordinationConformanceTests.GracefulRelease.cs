@@ -30,7 +30,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
             _StopOwner,
             ct,
             NodeDeathPolicy.MarkFailed,
-            lockedUntil: DateTime.UtcNow.AddMinutes(5)
+            lockedUntil: FixedInstants.FarFutureUtc
         );
         var before = await persistence.GetTimeJobByIdAsync(id, ct);
 
@@ -58,7 +58,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         await using var host = await Fixture.StartHostAsync(
             "node-a",
             start: false,
-            timeProvider: new SkewedTimeProvider(TimeSpan.FromMinutes(-2)),
+            timeProvider: await fixture.CreateSkewedNodeClockAsync(TimeSpan.FromMinutes(-2), ct),
             cancellationToken: ct
         );
         var persistence = host.Persistence;
@@ -72,7 +72,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
             _StopOwner,
             ct,
             nodeDeathPolicy,
-            lockedUntil: DateTime.UtcNow.AddMinutes(5)
+            lockedUntil: (await fixture.ReadStoreUtcNowAsync(ct)).AddMinutes(5)
         );
         var before = await persistence.GetTimeJobByIdAsync(id, ct);
         var remaining = TimeSpan.FromSeconds(20);
@@ -127,7 +127,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
 
         var reclaimed = Guid.NewGuid();
         var notStarted = Guid.NewGuid();
-        var lockedUntil = DateTime.UtcNow.AddMinutes(5);
+        var lockedUntil = FixedInstants.FarFutureUtc;
         await _SeedPeerTakenOverTimeJobAsync(reclaimed, "GracefulFence", lockedUntil, ct);
         await Fixture.SeedTimeJobAsync(
             notStarted,
@@ -164,14 +164,14 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         await using var host = await Fixture.StartHostAsync(
             "node-a",
             start: false,
-            timeProvider: new SkewedTimeProvider(TimeSpan.FromMinutes(-2)),
+            timeProvider: await fixture.CreateSkewedNodeClockAsync(TimeSpan.FromMinutes(-2), ct),
             cancellationToken: ct
         );
         var persistence = host.Persistence;
 
         var id = Guid.NewGuid();
         var peerId = Guid.NewGuid();
-        var lockedUntil = DateTime.UtcNow.AddMinutes(5);
+        var lockedUntil = (await fixture.ReadStoreUtcNowAsync(ct)).AddMinutes(5);
         await Fixture.SeedTimeJobAsync(
             id,
             "RetryReschedule",
@@ -223,8 +223,8 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         var cronId = Guid.NewGuid();
         var occurrenceId = Guid.NewGuid();
         var peerOccurrenceId = Guid.NewGuid();
-        var executionTime = DateTime.UtcNow.AddMinutes(-1);
-        var lockedUntil = DateTime.UtcNow.AddMinutes(5);
+        var executionTime = FixedInstants.LongPastUtc;
+        var lockedUntil = FixedInstants.FarFutureUtc;
         await Fixture.SeedCronJobAsync(cronId, "GracefulCron", "* * * * *", nodeDeathPolicy, ct);
         await Fixture.SeedCronOccurrenceAsync(
             occurrenceId,
@@ -316,8 +316,8 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
             (int)JobStatus.InProgress,
             _StopOwner,
             NodeDeathPolicy.Skip,
-            DateTime.UtcNow.AddMinutes(5),
-            DateTime.UtcNow.AddMinutes(-1),
+            FixedInstants.FarFutureUtc,
+            FixedInstants.LongPastUtc,
             ct
         );
 
@@ -347,7 +347,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
                     {
                         Id = id,
                         Function = GracefulStopJobsModule.FunctionName,
-                        ExecutionTime = DateTime.UtcNow,
+                        ExecutionTime = FixedInstants.LongPastUtc,
                         Retries = 0,
                         OnNodeDeath = NodeDeathPolicy.Retry,
                     },

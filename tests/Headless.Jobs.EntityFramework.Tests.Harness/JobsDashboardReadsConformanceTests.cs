@@ -192,7 +192,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
         _RunAsync("reads-groups", async (store, _, ct) =>
         {
             var at = _Minute(-60);
-            var recentSince = DateTimeOffset.UtcNow.AddHours(-1);
+            var recentSince = FixedInstants.LongPast.AddHours(-1);
             var cron = await _SeedCronAsync(ct);
             await _AddOccurrenceAsync(store, cron, JobStatus.Succeeded, at.AddMinutes(-10), ct);
             await _AddOccurrenceAsync(store, cron, JobStatus.Failed, at, ct, fingerprint: "v1:occurrence");
@@ -203,7 +203,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
                 at,
                 ct,
                 fingerprint: "v1:time",
-                executedAt: DateTimeOffset.UtcNow.AddHours(-3)
+                executedAt: FixedInstants.LongPast.AddHours(-3)
             );
 
             var before = await store.GetJobFailureGroupsAsync(recentSince, null, ct);
@@ -917,7 +917,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
             Kind = kind,
             Query = new JobRunQuery(),
             HighWaterMark = highWater,
-            ConfirmedAt = DateTimeOffset.UtcNow.AddMinutes(1),
+            ConfirmedAt = FixedInstants.LongPast.AddMinutes(1),
         };
 
     private static async Task _StartAsync(
@@ -980,11 +980,11 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
             Function = function,
             Status = status,
             ExecutionTime = executionTime,
-            ExecutedAt = finished ? executedAt ?? DateTimeOffset.UtcNow.AddMinutes(-30) : null,
+            ExecutedAt = finished ? executedAt ?? FixedInstants.LongPast.AddMinutes(-30) : null,
             ExceptionMessage = status == JobStatus.Failed ? "boom" : null,
             FailureFingerprint = status == JobStatus.Failed ? fingerprint ?? "v1:default" : null,
-            CreatedAt = DateTimeOffset.UtcNow.AddHours(-2),
-            UpdatedAt = DateTimeOffset.UtcNow.AddHours(-2),
+            CreatedAt = FixedInstants.LongPast.AddHours(-2),
+            UpdatedAt = FixedInstants.LongPast.AddHours(-2),
         };
     }
 
@@ -1030,11 +1030,11 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
             CronJobId = cronJobId,
             Status = status,
             ExecutionTime = executionTime,
-            ExecutedAt = finished ? executedAt ?? DateTimeOffset.UtcNow.AddMinutes(-30) : null,
+            ExecutedAt = finished ? executedAt ?? FixedInstants.LongPast.AddMinutes(-30) : null,
             ExceptionMessage = status == JobStatus.Failed ? "boom" : null,
             FailureFingerprint = status == JobStatus.Failed ? fingerprint ?? "v1:default" : null,
-            CreatedAt = DateTimeOffset.UtcNow.AddHours(-2),
-            UpdatedAt = DateTimeOffset.UtcNow.AddHours(-2),
+            CreatedAt = FixedInstants.LongPast.AddHours(-2),
+            UpdatedAt = FixedInstants.LongPast.AddHours(-2),
         };
         (await store.InsertCronJobOccurrencesAsync([occurrence], cancellationToken)).Should().Be(1);
 
@@ -1047,7 +1047,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
             Id = Guid.NewGuid(),
             Function = "reads-keyed",
             ContractVersion = "1",
-            ExecutionTime = DateTime.UtcNow.AddHours(1),
+            ExecutionTime = FixedInstants.FarFutureUtc,
             Request = [1, 2, 3],
         };
 
@@ -1093,15 +1093,8 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
             .Should()
             .Be(1);
 
-    // Whole minutes, so an instant survives both providers' timestamp precision.
-    private static DateTime _Minute(int minutesFromNow)
-    {
-        var now = DateTime.UtcNow;
-
-        return new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, DateTimeKind.Utc).AddMinutes(
-            minutesFromNow
-        );
-    }
+    // Whole minutes around one fixed instant, so a value survives both providers' timestamp precision.
+    private static DateTime _Minute(int minutesFromAnchor) => FixedInstants.LongPastUtc.AddMinutes(minutesFromAnchor);
 
     private static DateTimeOffset _Ago(DateTime now, int hours) => new(now.AddHours(-hours));
 

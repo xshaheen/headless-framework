@@ -3,7 +3,6 @@
 using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Testing.Tests;
-using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
@@ -50,7 +49,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
     public virtual async Task time_job_requeue_stamps_the_database_clock_not_the_node_clock()
     {
         var ct = AbortToken;
-        var skewed = new FakeTimeProvider(DateTimeOffset.UtcNow.AddHours(2));
+        var skewed = await fixture.CreateSkewedNodeClockAsync(TimeSpan.FromHours(2), ct);
         await using var host = await fixture.StartHostAsync(
             "requeue-skew",
             start: false,
@@ -209,7 +208,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
         var cancelledOccurrence = await _SeedOccurrenceAsync(cronId, JobStatus.Cancelled, _Instant(-3), ct);
         var skippedOccurrence = await _SeedOccurrenceAsync(cronId, JobStatus.Skipped, _Instant(-2), ct);
 
-        (await persistence.GetJobFailureGroupsAsync(DateTimeOffset.UtcNow.AddHours(-1), cancellationToken: ct))
+        (await persistence.GetJobFailureGroupsAsync(FixedInstants.LongPast.AddHours(-1), cancellationToken: ct))
             .Should()
             .BeEmpty("a cancelled or skipped run asks nothing of an operator");
 
@@ -393,12 +392,12 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
             Lease = new RowLeaseSnapshot(
                 1,
                 RowLeaseState.Settled,
-                DateTimeOffset.UtcNow.AddMinutes(-30),
+                FixedInstants.LongPast.AddMinutes(-30),
                 "node-b@1",
                 0
             ),
-            ExecutionTime = DateTime.UtcNow.AddHours(-1),
-            ExecutedAt = DateTimeOffset.UtcNow.AddMinutes(-59),
+            ExecutionTime = FixedInstants.LongPastUtc.AddHours(-1),
+            ExecutedAt = FixedInstants.LongPast.AddMinutes(-59),
             ElapsedTime = 3000,
             ExceptionMessage = "boom",
             Retries = 3,
@@ -412,7 +411,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
             Id = Guid.NewGuid(),
             Function = "requeue-keyed",
             ContractVersion = "1",
-            ExecutionTime = DateTime.UtcNow.AddHours(1),
+            ExecutionTime = FixedInstants.FarFutureUtc,
             Request = [1, 2, 3],
         };
 
@@ -464,7 +463,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
             (int)status,
             claimed ? "node-b@1" : null,
             NodeDeathPolicy.Retry,
-            claimed ? DateTime.UtcNow.AddMinutes(5) : null,
+            claimed ? FixedInstants.FarFutureUtc : null,
             instant,
             cancellationToken
         );
@@ -482,7 +481,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
             await fixture.OverwriteLeaseAsync(
                 fixture.QualifiedCronJobOccurrencesTable,
                 id,
-                new RowLeaseSnapshot(1, RowLeaseState.Settled, DateTimeOffset.UtcNow.AddMinutes(-30), "node-b@1", 0),
+                new RowLeaseSnapshot(1, RowLeaseState.Settled, FixedInstants.LongPast.AddMinutes(-30), "node-b@1", 0),
                 cancellationToken
             );
         }
@@ -490,10 +489,6 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
         return id;
     }
 
-    // Whole seconds, so the instant survives the round trip through both providers' timestamp precision.
-    private static DateTime _Instant(int hoursFromNow)
-    {
-        var now = DateTime.UtcNow;
-        return new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Utc).AddHours(hoursFromNow);
-    }
+    // Whole hours around one fixed instant, so a value survives both providers' timestamp precision.
+    private static DateTime _Instant(int hoursFromAnchor) => FixedInstants.LongPastUtc.AddHours(hoursFromAnchor);
 }

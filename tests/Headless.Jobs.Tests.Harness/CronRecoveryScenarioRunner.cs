@@ -173,7 +173,7 @@ public static class CronRecoveryScenarioRunner
             MissedInstantsUtc = Array.ConvertAll(scenario.MissedInstantIndexes, index => _Instant(world, index)),
             CoalescedOccurrenceId = reservedRunId,
             OnNodeDeath = NodeDeathPolicy.Retry,
-            OperationTimeUtc = DateTimeOffset.UtcNow,
+            OperationTimeUtc = FixedInstants.LongPast,
         };
     }
 

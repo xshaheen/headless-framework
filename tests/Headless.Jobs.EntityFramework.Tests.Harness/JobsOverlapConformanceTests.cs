@@ -154,7 +154,7 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
         created.OnOverlap = CronOverlapPolicy.Allow;
         var updated = await host.Persistence.UpdateCronJobsAtomicallyAsync(
             [new CronJobAtomicUpdate<CronJobEntity>(created, created.ScheduleRevision, NextOccurrenceFactory: null)],
-            DateTimeOffset.UtcNow,
+            FixedInstants.LongPast,
             ct
         );
         updated.Should().NotBeNull();
@@ -180,7 +180,7 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
         var definition = (await host.Persistence.GetCronJobsAsync(x => x.Id == cronId, ct)).Single();
         definition.Expression = "0 30 * * * *";
         var nextAt = seeded.NextDueUtc.AddHours(1);
-        var now = DateTimeOffset.UtcNow;
+        var now = FixedInstants.LongPast;
 
         var updated = await host.Persistence.UpdateCronJobsAtomicallyAsync(
             [
@@ -287,7 +287,7 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
             (int)status,
             owned ? "node-b@1" : null,
             NodeDeathPolicy.Retry,
-            owned ? DateTime.UtcNow.AddMinutes(5) : null,
+            owned ? FixedInstants.FarFutureUtc : null,
             seeded.ReconciledThroughUtc,
             ct
         );
@@ -329,6 +329,6 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
             MissedInstantsUtc = [seeded.NextDueUtc],
             CoalescedOccurrenceId = Guid.NewGuid(),
             OnNodeDeath = NodeDeathPolicy.Retry,
-            OperationTimeUtc = DateTimeOffset.UtcNow,
+            OperationTimeUtc = FixedInstants.LongPast,
         };
 }

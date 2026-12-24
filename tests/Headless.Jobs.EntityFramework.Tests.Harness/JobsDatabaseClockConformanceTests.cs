@@ -44,7 +44,7 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
 {
     private static readonly TimeSpan _LeaseDuration = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan _Tolerance = TimeSpan.FromSeconds(2);
-    private static readonly TimeProvider _NodeAhead = new SkewedTimeProvider(TimeSpan.FromMinutes(10));
+    private static readonly TimeSpan _NodeAhead = TimeSpan.FromMinutes(10);
 
     /// <summary>
     /// The claims and acquires run as fenced raw commands on the context's connection, which an EF interceptor never
@@ -72,7 +72,7 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync(
             "clock-renew",
-            timeProvider: _NodeAhead,
+            timeProvider: await fixture.CreateSkewedNodeClockAsync(_NodeAhead, ct),
             leaseDuration: _LeaseDuration,
             cancellationToken: ct
         );
@@ -95,7 +95,7 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
             ownerId: null,
             NodeDeathPolicy.Retry,
             lockedUntil: null,
-            DateTime.UtcNow,
+            FixedInstants.LongPastUtc,
             ct
         );
         var acquiredOccurrence = (await persistence.AcquireImmediateCronOccurrencesAsync([occurrenceId], ct))
@@ -104,7 +104,7 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
             .Subject;
 
         // Still live, but a minute from the end, so only a renewal that really wrote can reach the window below.
-        var shortened = DateTimeOffset.UtcNow.AddMinutes(1);
+        var shortened = new DateTimeOffset(await fixture.ReadStoreUtcNowAsync(ct)).AddMinutes(1);
         await fixture.OverwriteLeaseAsync(
             fixture.QualifiedTimeJobsTable,
             timeJob.Id,
@@ -164,7 +164,7 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
         var path = useNativeClaims ? "native" : "generic";
         await using var host = await fixture.StartHostAsync(
             $"clock-claim-{path}",
-            timeProvider: _NodeAhead,
+            timeProvider: await fixture.CreateSkewedNodeClockAsync(_NodeAhead, ct),
             leaseDuration: _LeaseDuration,
             useNativeClaims: useNativeClaims,
             cancellationToken: ct
@@ -176,7 +176,7 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
         {
             Id = Guid.NewGuid(),
             Function = "clock-not-due",
-            ExecutionTime = DateTime.UtcNow.AddMinutes(5),
+            ExecutionTime = (await fixture.ReadStoreUtcNowAsync(ct)).AddMinutes(5),
         };
         await persistence.AddTimeJobsAsync([notDue], ct);
         var storedNotDue = (await persistence.GetTimeJobByIdAsync(notDue.Id, ct))!;
@@ -188,13 +188,13 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
         {
             Id = Guid.NewGuid(),
             Function = "clock-scheduled",
-            ExecutionTime = DateTime.UtcNow,
+            ExecutionTime = await fixture.ReadStoreUtcNowAsync(ct),
         };
         var timedOut = new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "clock-timed-out",
-            ExecutionTime = DateTime.UtcNow.AddMinutes(-5),
+            ExecutionTime = (await fixture.ReadStoreUtcNowAsync(ct)).AddMinutes(-5),
         };
         var immediate = new TimeJobEntity { Id = Guid.NewGuid(), Function = "clock-immediate" };
         var cronId = Guid.NewGuid();
@@ -224,7 +224,7 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
             await persistence
                 .QueueCronJobOccurrencesAsync(
                     (
-                        DateTime.UtcNow.AddMinutes(1),
+                        (await fixture.ReadStoreUtcNowAsync(ct)).AddMinutes(1),
                         [
                             new JobManagerDispatchContext(cronId)
                             {
@@ -289,11 +289,6 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
                 "the {0} deadline comes from the store's clock",
                 what
             );
-    }
-
-    private sealed class SkewedTimeProvider(TimeSpan offset) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UtcNow.Add(offset);
     }
 
     /// <summary>

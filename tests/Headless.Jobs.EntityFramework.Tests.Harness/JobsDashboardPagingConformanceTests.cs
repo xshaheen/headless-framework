@@ -112,8 +112,8 @@ public abstract class JobsDashboardPagingConformanceTests<TFixture>(TFixture fix
                 Function = functions[index % functions.Length],
                 Status = statuses[index % statuses.Length],
                 ExecutionTime = at.AddMinutes(index),
-                CreatedAt = DateTimeOffset.UtcNow,
-                UpdatedAt = DateTimeOffset.UtcNow,
+                CreatedAt = FixedInstants.LongPast,
+                UpdatedAt = FixedInstants.LongPast,
             })
             .ToArray();
         await store.AddTimeJobsAsync(jobs, ct);
@@ -125,8 +125,8 @@ public abstract class JobsDashboardPagingConformanceTests<TFixture>(TFixture fix
                 CronJobId = cronJobId,
                 Status = statuses[index % 2],
                 ExecutionTime = at.AddHours(index + 1),
-                CreatedAt = DateTimeOffset.UtcNow,
-                UpdatedAt = DateTimeOffset.UtcNow,
+                CreatedAt = FixedInstants.LongPast,
+                UpdatedAt = FixedInstants.LongPast,
             })
             .ToArray();
         await store.InsertCronJobOccurrencesAsync(occurrences, ct);

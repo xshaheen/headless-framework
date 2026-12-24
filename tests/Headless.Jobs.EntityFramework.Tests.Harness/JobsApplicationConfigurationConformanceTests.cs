@@ -85,7 +85,7 @@ public abstract class JobsApplicationConfigurationConformanceTests<TFixture>(TFi
                 .ServiceProvider.GetRequiredService<IJobScheduler>()
                 .ScheduleAsync(
                     new CoordinatedFacadeRequest(Guid.NewGuid(), "retrying"),
-                    DateTimeOffset.UtcNow,
+                    FixedInstants.LongPast,
                     AbortToken
                 );
         }
