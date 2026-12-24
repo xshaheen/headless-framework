@@ -76,6 +76,35 @@ public sealed class SignedUrlRedactionHostTests : TestBase
         httpLogs.Should().NotContain(message => message.Contains(token, StringComparison.Ordinal));
     }
 
+    // ASP.NET Core sets the query tag itself and hides only a few well-known names, which api_key is not one of.
+    [Fact]
+    public async Task should_trace_the_query_without_its_values_when_the_host_records_the_built_in_request_span()
+    {
+        // given
+        using var traces = new TraceCapture();
+        await using var app = await SignedUrlTestApp.StartAsync(AbortToken, configureBuilder: builder =>
+            builder
+                .Services.AddOpenTelemetry()
+                .WithTracing(tracing => tracing.AddSource("Microsoft.AspNetCore").AddProcessor(traces))
+        );
+        var traceId = ActivityTraceId.CreateRandom();
+        var completed = traces.Expect(traceId);
+        using var client = app.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/reports?api_key=sk_live_1&page=2");
+        request.Headers.Add(
+            "traceparent",
+            $"00-{traceId.ToHexString()}-{ActivitySpanId.CreateRandom().ToHexString()}-01"
+        );
+
+        // when
+        using var response = await client.SendAsync(request, AbortToken);
+        var activity = await completed.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+
+        // then
+        activity.GetTagItem("url.path").Should().Be("/reports");
+        activity.GetTagItem("url.query").Should().Be("api_key=Redacted&page=Redacted");
+    }
+
     [Fact]
     public async Task should_keep_the_token_out_of_the_hosting_request_scope_and_request_lines()
     {

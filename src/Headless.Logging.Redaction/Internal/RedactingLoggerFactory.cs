@@ -5,7 +5,6 @@ using System.Collections.Frozen;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.CompilerServices;
-using System.Text;
 using Microsoft.Extensions.Compliance.Redaction;
 using Microsoft.Extensions.Logging;
 
@@ -93,7 +92,6 @@ internal sealed class RedactingLoggerFactory(
         private const string _ScopePathKey = "RequestPath";
         private const string _LinePathKey = "Path";
         private const string _LineQueryKey = "QueryString";
-        private const string _RedactedQueryValue = "Redacted";
 
         // Logging's own key for a message's template; its formatted states carry it after the hole values.
         private const string _OriginalFormatKey = "{OriginalFormat}";
@@ -606,7 +604,7 @@ internal sealed class RedactingLoggerFactory(
                     query
                     && raw[0] == '?'
                     && string.Equals(key, _LineQueryKey, StringComparison.Ordinal)
-                    && _RedactQuery(raw) is var redactedQuery
+                    && QueryValues.Redact(raw) is var redactedQuery
                     && !ReferenceEquals(redactedQuery, raw)
                 )
                 {
@@ -624,46 +622,6 @@ internal sealed class RedactingLoggerFactory(
             redacted = new RequestRedactedState(values, changes, state.ToString());
 
             return true;
-        }
-
-        // Keeps each parameter's name, which says what the request did, and replaces its value: "?a=1&b=" becomes
-        // "?a=Redacted&b=". A parameter with no '=' is replaced whole, because a token can be passed bare
-        // ("?sk_live_abc"): "?a=1&flag" becomes "?a=Redacted&Redacted". Returns the same instance when nothing changed.
-        private static string _RedactQuery(string query)
-        {
-            var builder = new StringBuilder(query.Length).Append('?');
-            var first = true;
-            var changed = false;
-
-            foreach (var range in query.AsSpan(1).Split('&'))
-            {
-                var parameter = query.AsSpan(1)[range];
-
-                if (!first)
-                {
-                    builder.Append('&');
-                }
-
-                first = false;
-                var equals = parameter.IndexOf('=');
-
-                if (parameter.IsEmpty || equals == parameter.Length - 1)
-                {
-                    builder.Append(parameter);
-                }
-                else if (equals < 0)
-                {
-                    builder.Append(_RedactedQueryValue);
-                    changed = true;
-                }
-                else
-                {
-                    builder.Append(parameter[..(equals + 1)]).Append(_RedactedQueryValue);
-                    changed = true;
-                }
-            }
-
-            return changed ? builder.ToString() : query;
         }
     }
 

@@ -5,7 +5,10 @@ using System.Diagnostics.CodeAnalysis;
 
 namespace Headless.Logging.Internal;
 
-/// <summary>Rewrites the span tags that can carry a request path, for every declared credential path.</summary>
+/// <summary>
+/// Rewrites the span tags that can carry a request path, for every declared credential path, and the one that carries
+/// the request query, for every request.
+/// </summary>
 internal static class LogPathTags
 {
     // url.path is what ASP.NET Core and the OpenTelemetry instrumentation set today; http.target (older semantic
@@ -32,6 +35,22 @@ internal static class LogPathTags
             {
                 activity.SetTag(tag, value.Replace(raw, redacted, StringComparison.Ordinal));
             }
+        }
+    }
+
+    /// <summary>
+    /// Replaces every value in the query tag, as the request lines do. ASP.NET Core sets the tag on the request span and
+    /// hides the values of only a few well-known names, so an API key or personal data would reach the exporter.
+    /// </summary>
+    public static void RedactQuery(Activity activity)
+    {
+        if (
+            activity.GetTagItem("url.query") is string value
+            && QueryValues.Redact(value) is var redacted
+            && !ReferenceEquals(redacted, value)
+        )
+        {
+            activity.SetTag("url.query", redacted);
         }
     }
 
