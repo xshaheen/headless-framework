@@ -3,6 +3,7 @@
 using Headless.Context;
 using Headless.Permissions;
 using Headless.Testing.Tests;
+using Headless.UnitOfWork;
 
 namespace Tests.Providers;
 
@@ -91,6 +92,35 @@ public sealed class StorePermissionGrantProviderTests : TestBase
     }
 
     /// <summary>Test implementation to verify base class behavior.</summary>
+    [Fact]
+    public async Task should_unset_and_delete_via_store_under_the_provider_name()
+    {
+        // given
+        var unit = Substitute.For<IUnitOfWork>();
+        string[] names = ["Users.Create"];
+        string[] keys = ["a", "b"];
+
+        // when
+        await _sut.UnsetAsync(names, "a", AbortToken);
+        await _sut.DeleteAllAsync("a", AbortToken);
+        await _sut.DeleteAllAsync(keys, AbortToken);
+        await _sut.DeleteByProviderKeyPrefixAsync("a:", AbortToken);
+        await _sut.UnsetEnlistedAsync(unit, names, "a", AbortToken);
+        await _sut.DeleteAllEnlistedAsync(unit, "a", AbortToken);
+        await _sut.DeleteAllEnlistedAsync(unit, keys, AbortToken);
+        await _sut.DeleteByProviderKeyPrefixEnlistedAsync(unit, "a:", AbortToken);
+
+        // then
+        await _grantStore.Received(1).UnsetAsync(names, "TestProvider", "a", AbortToken);
+        await _grantStore.Received(1).DeleteAsync("TestProvider", "a", AbortToken);
+        await _grantStore.Received(1).DeleteAsync("TestProvider", keys, AbortToken);
+        await _grantStore.Received(1).DeleteByProviderKeyPrefixAsync("TestProvider", "a:", AbortToken);
+        await _grantStore.Received(1).UnsetEnlistedAsync(unit, names, "TestProvider", "a", AbortToken);
+        await _grantStore.Received(1).DeleteEnlistedAsync(unit, "TestProvider", "a", AbortToken);
+        await _grantStore.Received(1).DeleteEnlistedAsync(unit, "TestProvider", keys, AbortToken);
+        await _grantStore.Received(1).DeleteByProviderKeyPrefixEnlistedAsync(unit, "TestProvider", "a:", AbortToken);
+    }
+
     private sealed class TestStorePermissionGrantProvider(IPermissionGrantStore grantStore)
         : StorePermissionGrantProvider(grantStore)
     {
