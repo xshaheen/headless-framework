@@ -1044,6 +1044,16 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
         // then only the recovery itself is reported, not every later empty poll
         reports.Should().Equal(MqLogType.BrokerUnreachable, MqLogType.BrokerUnreachable, MqLogType.BrokerReachable);
     }
+
+    [Fact]
+    public async Task should_not_report_an_incomplete_close_when_the_client_never_connected()
+    {
+        await using var client = _CreateClientWithSqs(attachSqs: false);
+
+        await client.ShutdownAsync(TimeSpan.Zero, AbortToken);
+
+        _logs.Entries.Should().BeEmpty();
+    }
 }
 
 file sealed class SignalingLogger<T>(ILogger<T> inner, Action<LogLevel, EventId> onLog) : ILogger<T>

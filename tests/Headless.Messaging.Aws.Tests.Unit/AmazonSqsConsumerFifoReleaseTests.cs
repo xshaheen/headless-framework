@@ -78,12 +78,14 @@ public sealed class AmazonSqsConsumerFifoReleaseTests : TestBase
         // after 5 s; then the 7 s budget runs out on the handler that never finishes
         var groupReleaseArmed = _time.WatchForTimer(TimeSpan.FromSeconds(5));
         var drainArmed = _time.WatchForTimer(TimeSpan.FromSeconds(7));
+        var clientClosed = _ClientClosed();
         var shutdown = client.ShutdownAsync(TimeSpan.FromSeconds(7), AbortToken).AsTask();
         await groupReleaseArmed.Bounded();
         await drainArmed.Bounded();
         _time.Advance(TimeSpan.FromSeconds(7));
         finishBeat.TrySetResult(new ChangeMessageVisibilityBatchResponse());
         await shutdown.Bounded();
+        await clientClosed.Bounded();
 
         // then: after the beat's extension, the waiting group goes back at once, as nothing of it was in flight; the
         // message in flight goes back at once too, and its group's rest stays hidden as long as that message may still
@@ -117,10 +119,12 @@ public sealed class AmazonSqsConsumerFifoReleaseTests : TestBase
 
         // when: the shutdown budget runs out on the handler
         var drainArmed = _time.WatchForTimer(TimeSpan.FromSeconds(5));
+        var clientClosed = _ClientClosed();
         var shutdown = client.ShutdownAsync(TimeSpan.FromSeconds(5), AbortToken).AsTask();
         await drainArmed.Bounded();
         _time.Advance(TimeSpan.FromSeconds(5));
         await shutdown.Bounded();
+        await clientClosed.Bounded();
 
         // then: the stuck message goes back at once, and the rest of its group cannot come back ahead of it
         _ReleasedFor("A1").Should().Equal(0);
@@ -354,5 +358,13 @@ public sealed class AmazonSqsConsumerFifoReleaseTests : TestBase
         typeof(AmazonSqsConsumerClient)
             .GetField(name, BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly)!
             .SetValue(client, value);
+    }
+
+    // Once the drain has spent the shutdown's timeout, the client gives its messages back and closes in the background.
+    private Task _ClientClosed()
+    {
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _sqs.When(sqs => sqs.Dispose()).Do(_ => closed.TrySetResult());
+        return closed.Task;
     }
 }

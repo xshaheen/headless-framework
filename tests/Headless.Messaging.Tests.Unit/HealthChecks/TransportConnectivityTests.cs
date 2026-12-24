@@ -186,6 +186,37 @@ public sealed class TransportConnectivityTests : TestBase
         await register.DisposeAsync();
     }
 
+    [Theory]
+    [InlineData(MqLogType.BrokerUnreachable)]
+    [InlineData(MqLogType.ConsumerShutdown)]
+    [InlineData(MqLogType.ServerConnError)]
+    [InlineData(MqLogType.ConnectError)]
+    public async Task should_stay_reachable_when_a_retired_client_reports_failures_from_its_late_close(
+        MqLogType logType
+    )
+    {
+        // given a client a restart replaced, whose transport is still closing it in the background
+        var factory = new ControlledClientFactory();
+        await using var provider = _CreateProvider(factory);
+        var register = provider.GetRequiredService<IConsumerRegister>();
+        var connectivity = provider.GetRequiredService<TransportConnectivity>();
+        await register.StartAsync(AbortToken);
+        var retired = factory.LatestListeningClient;
+        await register.ReStartAsync(force: true, AbortToken);
+        factory.LatestListeningClient.Should().NotBeSameAs(retired);
+
+        // when
+        for (var i = 0; i < TransportConnectivity.FailureThreshold; i++)
+        {
+            retired.Report(logType);
+        }
+
+        // then
+        connectivity.IsReachable.Should().BeTrue("the replacement still reaches the broker");
+
+        await register.DisposeAsync();
+    }
+
     [Fact]
     public async Task should_stay_unreachable_across_restarts_while_the_broker_is_down()
     {

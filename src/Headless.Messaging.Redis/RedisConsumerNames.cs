@@ -109,6 +109,9 @@ internal sealed class RedisConsumerNameLease : IAsyncDisposable
     /// <summary>Cancelled once the name may belong to another client; never cancelled for an unleased name.</summary>
     public CancellationToken Lost { get; }
 
+    /// <summary>Gets whether Redis holds a lease on the name, which disposal gives back with a call to the server.</summary>
+    public bool IsLeased => _redis is not null;
+
     /// <summary>
     /// A name held without a Redis lease, for a client built outside a factory, which nothing else in the process
     /// competes with.
