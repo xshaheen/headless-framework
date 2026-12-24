@@ -477,6 +477,103 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
         (await store.GetTimeJobByIdAsync(waitOnlyChildId, ct))!.Status.Should().Be(JobStatus.Idle);
     }
 
+    protected static async Task _SeedFailedRootWithIdleOnSuccessChildAsync(
+        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        Guid wfId,
+        Guid childId,
+        Guid compId,
+        string name,
+        DateTimeOffset now,
+        CancellationToken ct
+    )
+    {
+        await store.AddWorkflowAsync(
+            new JobWorkflowInstanceEntity
+            {
+                Id = wfId,
+                Name = name,
+                RootFunction = WorkflowRetryTestModule.StepFunction,
+                Status = JobWorkflowStatus.Running,
+                Revision = 1,
+                CreatedAt = now,
+                ChangedAt = now.UtcDateTime,
+            },
+            new TimeJobEntity
+            {
+                Id = wfId,
+                WorkflowId = wfId,
+                Function = WorkflowRetryTestModule.StepFunction,
+                Status = JobStatus.Failed,
+                ExecutionTime = now.UtcDateTime,
+                AuthoredExecutionTime = now.UtcDateTime,
+                CreatedAt = now,
+                UpdatedAt = now,
+                ExecutedAt = now,
+                Children =
+                [
+                    new TimeJobEntity
+                    {
+                        Id = childId,
+                        ParentId = wfId,
+                        WorkflowId = wfId,
+                        Function = WorkflowRetryTestModule.StepFunction,
+                        RunCondition = RunCondition.OnSuccess,
+                        ExecutionTime = now.UtcDateTime.AddHours(1),
+                        AuthoredExecutionTime = now.UtcDateTime.AddHours(1),
+                        Status = JobStatus.Idle,
+                        CreatedAt = now,
+                        UpdatedAt = now,
+                    },
+                ],
+            },
+            new TimeJobEntity
+            {
+                Id = compId,
+                WorkflowId = wfId,
+                Function = JobContract.WorkflowCompletionFunction,
+                Status = JobStatus.Succeeded,
+                ExecutionTime = now.UtcDateTime,
+                OnNodeDeath = NodeDeathPolicy.Retry,
+                CreatedAt = now,
+                UpdatedAt = now,
+                ExecutedAt = now,
+            },
+            [],
+            null,
+            null,
+            ct
+        );
+    }
+
+    protected static async Task _SettleFailedWorkflowWithSkippedChildAsync(
+        IDbContextFactory<JobsDbContext> dbFactory,
+        Guid wfId,
+        Guid childId,
+        DateTimeOffset now,
+        CancellationToken ct
+    )
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        await db.Set<TimeJobEntity>()
+            .Where(x => x.Id == childId)
+            .ExecuteUpdateAsync(
+                s =>
+                    s.SetProperty(x => x.Status, JobStatus.Skipped)
+                        .SetProperty(x => x.SkippedReason, ChainRunConditionRules.RunConditionMismatchReason)
+                        .SetProperty(x => x.ExecutedAt, now),
+                ct
+            );
+        await db.Set<JobWorkflowInstanceEntity>()
+            .Where(x => x.Id == wfId)
+            .ExecuteUpdateAsync(
+                s =>
+                    s.SetProperty(x => x.Status, JobWorkflowStatus.Failed)
+                        .SetProperty(x => x.EndReason, JobWorkflowEndReason.Failure)
+                        .SetProperty(x => x.CompletedAt, now),
+                ct
+            );
+    }
+
     protected static async Task _SetWorkflowDeadlineAtAsync(
         IServiceProvider services,
         Guid workflowId,

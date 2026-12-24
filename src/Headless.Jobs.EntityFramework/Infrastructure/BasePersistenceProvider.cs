@@ -2160,12 +2160,21 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         return [.. movedIds];
     }
 
-    private static string _BuildSkipIdleGuardSql(TimeJobRelationalMapping mapping, SkipIdleGuardKind guardKind)
+    private static string _BuildSkipIdleGuardSql(
+        TimeJobRelationalMapping mapping,
+        SkipIdleGuardKind guardKind,
+        bool isSqlServer
+    )
     {
         if (guardKind == SkipIdleGuardKind.None)
         {
             return string.Empty;
         }
+
+        // Under SQL Server READ_COMMITTED_SNAPSHOT, the UPDATE target uses locking reads (so after blocking on a
+        // concurrent RetryWorkflowAsync it sees the newly reset Idle child), whereas an unhinted parent subquery
+        // reads the pre-retry statement snapshot (Failed) and would wrongly skip the retried child.
+        var parentTableHint = isSqlServer ? " WITH (READCOMMITTEDLOCK)" : string.Empty;
 
         var outerIdentifiers = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -2178,7 +2187,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         var parentDecisionAlias = TimedChildGateSql.UniqueAlias("skip_parent_selected_decision_path", outerIdentifiers);
 
         string parentStatusIn(string statuses) =>
-            $"EXISTS (SELECT 1 FROM (SELECT {mapping.Id} AS {parentIdAlias}, {mapping.Status} AS {parentStatusAlias} FROM {mapping.Table}) AS skip_parent WHERE skip_parent.{parentIdAlias} = {mapping.ParentId} AND skip_parent.{parentStatusAlias} IN ({statuses}))";
+            $"EXISTS (SELECT 1 FROM (SELECT {mapping.Id} AS {parentIdAlias}, {mapping.Status} AS {parentStatusAlias} FROM {mapping.Table}{parentTableHint}) AS skip_parent WHERE skip_parent.{parentIdAlias} = {mapping.ParentId} AND skip_parent.{parentStatusAlias} IN ({statuses}))";
 
         const string inProgress = nameof(RunCondition.InProgress);
         const string onSuccess = nameof(RunCondition.OnSuccess);
@@ -2207,7 +2216,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 + $" AND ({mapping.ExecutionTime} IS NULL OR ({mapping.RunCondition} IS NOT NULL AND {mapping.RunCondition} <> '{inProgress}'))"
                 + $" AND {parentStatusIn($"'{skipped}'")}",
             SkipIdleGuardKind.ParentTerminalRunConditionMismatched => $" AND {mapping.ParentId} IS NOT NULL"
-                + $" AND EXISTS (SELECT 1 FROM (SELECT {mapping.Id} AS {parentIdAlias}, {mapping.Status} AS {parentStatusAlias}, {mapping.SelectedDecisionPath} AS {parentDecisionAlias} FROM {mapping.Table}) AS skip_parent"
+                + $" AND EXISTS (SELECT 1 FROM (SELECT {mapping.Id} AS {parentIdAlias}, {mapping.Status} AS {parentStatusAlias}, {mapping.SelectedDecisionPath} AS {parentDecisionAlias} FROM {mapping.Table}{parentTableHint}) AS skip_parent"
                 + $" WHERE skip_parent.{parentIdAlias} = {mapping.ParentId}"
                 + $" AND skip_parent.{parentStatusAlias} IN ('{succeeded}', '{dueDone}', '{failed}', '{cancelled}', '{skipped}')"
                 + $" AND NOT ("
@@ -2248,8 +2257,9 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         var isPostgres = string.Equals(provider, JobsSqlDialects.PostgreSql, StringComparison.Ordinal);
         var isSqlite = string.Equals(provider, JobsSqlDialects.Sqlite, StringComparison.Ordinal);
+        var isSqlServer = !isPostgres && !isSqlite;
         var activeState = ((int)RowLeaseState.Active).ToString(CultureInfo.InvariantCulture);
-        var guardSql = _BuildSkipIdleGuardSql(mapping, guardKind);
+        var guardSql = _BuildSkipIdleGuardSql(mapping, guardKind, isSqlServer);
         var connection = JobsLeaseRows.Connection(dbContext);
         var transaction = JobsLeaseRows.Transaction(dbContext);
         var movedIds = new List<Guid>(jobIds.Length);
