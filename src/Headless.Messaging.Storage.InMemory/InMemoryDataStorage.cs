@@ -1092,6 +1092,13 @@ internal sealed partial class InMemoryDataStorage(
                     return ValueTask.FromResult(false);
                 }
 
+                if (_HasLiveLease(existing, timeProvider.GetUtcNow()))
+                {
+                    // An attempt is running this message. Revoking its lease would drop the outcome it records later
+                    // and leave a handled message failed.
+                    return ValueTask.FromResult(false);
+                }
+
                 existing.StatusName = StatusName.Failed;
                 existing.Retries = retries;
                 existing.ExpiresAt = expiresAt;

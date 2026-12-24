@@ -3536,6 +3536,40 @@ public abstract partial class DataStorageTestsBase : TestBase
         second.Should().BeFalse();
     }
 
+    /// <summary>
+    /// A redelivery that fails before dispatch must not take the row from a handler that is still running it: the
+    /// handler could no longer record its success, and the row would stay failed.
+    /// </summary>
+    [Fact]
+    public virtual async Task should_keep_the_running_attempt_when_a_redelivery_fails_before_dispatch()
+    {
+        // given: a handler runs the first delivery under a live lease
+        var storage = GetStorage();
+        var message = CreateMessage();
+        var running = await storage.StoreReceivedMessageAsync("failing-redelivery", "test-group", message, AbortToken);
+        (await storage.LeaseReceiveAsync(running, TimeSpan.FromMinutes(5), AbortToken)).Should().BeTrue();
+
+        // when: the broker delivers the message again and that delivery fails before it reaches a handler
+        var stored = await storage.StoreReceivedExceptionMessageAsync(
+            "failing-redelivery",
+            "test-group",
+            GetSerializer().Serialize(message),
+            "redelivery failure",
+            AbortToken
+        );
+
+        // then: the failure is not stored, and the running attempt still records its success
+        stored.Should().BeFalse("a live lease holds the row");
+        (await _WriteSucceededAsync(storage, published: false, running)).Should().BeTrue();
+
+        if (Capabilities.SupportsMonitoringApi)
+        {
+            var row = await storage.GetMonitoringApi().GetReceivedMessageAsync(running.StorageId, AbortToken);
+            row!.StatusName.Should().Be(StatusName.Succeeded);
+            row.ExceptionInfo.Should().BeNull();
+        }
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
