@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
 using System.Data.Common;
 using System.Diagnostics;
 using Headless.Hosting.Schema;
@@ -50,6 +51,9 @@ internal sealed class SqliteSchemaDatabase : IDisposable
     /// <summary>How many connections the runner has opened; the database's own keep-alive connection is not counted.</summary>
     public int ConnectionsOpened => Volatile.Read(ref _opened);
 
+    /// <summary>The threads the runner read the history or asked for the lock on.</summary>
+    public ConcurrentBag<int> StatementThreads { get; } = [];
+
     /// <summary>Makes the next <paramref name="count" /> <c>SELECT race_once()</c> statements fail as a lost race.</summary>
     public void RaceNext(int count) => _racesLeft = count;
 
@@ -86,6 +90,8 @@ internal sealed class SqliteSchemaDatabase : IDisposable
 
     private bool _TryLock()
     {
+        StatementThreads.Add(Environment.CurrentManagedThreadId);
+
         if (LockUnavailable)
         {
             return false;
@@ -136,6 +142,8 @@ internal sealed class SqliteSchemaDatabase : IDisposable
 
         public string ReadHistorySql(string schema)
         {
+            database.StatementThreads.Add(Environment.CurrentManagedThreadId);
+
             // A table no runner creates, so the read fails with "no such table" although the history exists.
             var table = database.StaleHistoryReads-- > 0 ? $"{schema}_history_not_yet_visible" : $"{schema}_history";
 

@@ -101,6 +101,12 @@ public sealed partial class SchemaRunner(
         CancellationToken cancellationToken
     )
     {
+        // Microsoft.Data.Sqlite completes every call synchronously, waiting out another writer's lock on the calling
+        // thread; yielding first hands the caller a pending task instead of blocking it through that wait. The yield
+        // belongs in the method that waits: when a helper yields and finishes before its task is awaited, the rest
+        // of this method still runs on the calling thread.
+        await Task.Yield();
+
         var applied = new List<SchemaAppliedStep>();
         var mismatches = new List<SchemaMismatch>();
         var races = 0;
@@ -196,6 +202,9 @@ public sealed partial class SchemaRunner(
         CancellationToken cancellationToken
     )
     {
+        // Yields here for the reason _ApplyAsync gives.
+        await Task.Yield();
+
         var mismatches = new List<SchemaMismatch>();
 
         foreach (var group in await _GroupByDatabaseAsync().ConfigureAwait(false))
@@ -697,9 +706,6 @@ public sealed partial class SchemaRunner(
 
     private static async Task<DbConnection> _OpenAsync(DatabaseGroup group, CancellationToken cancellationToken)
     {
-        // Microsoft.Data.Sqlite completes every call synchronously, waiting out another writer's lock on the calling
-        // thread; yielding first hands the caller a pending task instead of blocking it through that wait.
-        await Task.Yield();
         var connection = group.Contributions[0].CreateConnection();
 
         try
@@ -788,6 +794,9 @@ public sealed partial class SchemaRunner(
         CancellationToken cancellationToken
     )
     {
+        // Yields here for the reason _ApplyAsync gives.
+        await Task.Yield();
+
         var lockResource = $"headless_schema_runner:{group.Identity}";
 
         await using var connection = await _OpenAsync(group, cancellationToken).ConfigureAwait(false);

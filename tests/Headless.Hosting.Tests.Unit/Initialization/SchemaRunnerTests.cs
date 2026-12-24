@@ -163,6 +163,59 @@ public sealed class SchemaRunnerTests : TestBase
         (await runner.RunAsync(SchemaRunnerMode.Verify, AbortToken)).Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData("apply")]
+    [InlineData("verify")]
+    [InlineData("clear")]
+    [InlineData("teardown")]
+    public async Task should_never_wait_for_the_database_on_the_calling_thread(string operation)
+    {
+        using var database = new SqliteSchemaDatabase();
+        var runner = new SchemaRunner(
+            [database.Contribution("Alpha", "s1", new SchemaStep("1", "a", "CREATE TABLE widgets (id INTEGER)"))],
+            timeProvider: database.Clock
+        );
+        await runner.ApplyAsync(AbortToken);
+        database.StatementThreads.Clear();
+
+        var caller = Environment.CurrentManagedThreadId;
+        var original = SynchronizationContext.Current;
+        Task run;
+
+        // The caller always loses the race: everything the runner yields has finished before the caller looks at it.
+        SynchronizationContext.SetSynchronizationContext(new FinishBeforeReturningContext());
+
+        try
+        {
+            run = operation switch
+            {
+                "apply" => runner.ApplyAsync(AbortToken),
+                "verify" => runner.VerifyAsync(AbortToken),
+                "clear" => runner.PurgeAsync(AbortToken),
+                _ => runner.DeleteAsync(AbortToken),
+            };
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(original);
+        }
+
+        await run;
+
+        database.StatementThreads.Should().NotBeEmpty().And.NotContain(caller);
+    }
+
+    /// <summary>Runs each posted continuation to its end on another thread before the post returns.</summary>
+    private sealed class FinishBeforeReturningContext : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback d, object? state)
+        {
+            var thread = new Thread(() => d(state));
+            thread.Start();
+            thread.Join();
+        }
+    }
+
     private static SchemaContribution _Contribution(
         string feature,
         string schema,
