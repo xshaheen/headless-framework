@@ -8,11 +8,11 @@
   </PropertyGroup>
   <ItemGroup Label="Package Versions">
     <PackageVersion Include="AwesomeAssertions" Version="9.6.0" />
-    <PackageVersion Include="AWSSDK.Extensions.NETCore.Setup" Version="4.1.0.7" />
-    <PackageVersion Include="AWSSDK.S3" Version="4.1.4.3" />
-    <PackageVersion Include="AWSSDK.SimpleEmailV2" Version="4.1.2.1" />
-    <PackageVersion Include="AWSSDK.SimpleNotificationService" Version="4.1.0.6" />
-    <PackageVersion Include="AWSSDK.SQS" Version="4.1.0.6" />
+    <PackageVersion Include="AWSSDK.Extensions.NETCore.Setup" Version="4.1.100" />
+    <PackageVersion Include="AWSSDK.S3" Version="4.1.100.1" />
+    <PackageVersion Include="AWSSDK.SimpleEmailV2" Version="4.1.101" />
+    <PackageVersion Include="AWSSDK.SimpleNotificationService" Version="4.1.100" />
+    <PackageVersion Include="AWSSDK.SQS" Version="4.1.100" />
     <PackageVersion Include="Azure.Communication.Email" Version="1.1.0" />
     <PackageVersion Include="Azure.Messaging.ServiceBus" Version="7.21.0" />
     <PackageVersion Include="Azure.Security.KeyVault.Keys" Version="4.11.0" />
@@ -23,7 +23,7 @@
     <PackageVersion Include="Consul" Version="1.8.0" />
     <PackageVersion Include="CouchbaseNetClient" Version="3.10.2" />
     <PackageVersion Include="CsvHelper" Version="34.1.0" />
-    <PackageVersion Include="DeviceDetector.NET" Version="6.5.2" />
+    <PackageVersion Include="DeviceDetector.NET" Version="6.5.2.1" />
     <PackageVersion Include="DocumentFormat.OpenXml" Version="3.5.1" />
     <PackageVersion Include="FileSignatures" Version="7.3.0" />
     <PackageVersion Include="FirebaseAdmin" Version="3.7.1" />
@@ -38,12 +38,12 @@
     <PackageVersion Include="KubernetesClient" Version="21.0.41" />
     <PackageVersion Include="libphonenumber-csharp" Version="9.0.45" />
     <PackageVersion Include="Linq2Couchbase" Version="2.2.0" />
-    <PackageVersion Include="MailKit" Version="5.1.0" />
+    <PackageVersion Include="MailKit" Version="5.1.1" />
     <PackageVersion Include="MaxMind.GeoIP2" Version="6.2.0" />
-    <PackageVersion Include="MimeKit.Core" Version="5.1.0" />
+    <PackageVersion Include="MimeKit.Core" Version="5.1.1" />
     <PackageVersion Include="Mediator.Abstractions" Version="3.0.2" />
     <PackageVersion Include="MessagePack" Version="3.1.12" />
-    <PackageVersion Include="Meziantou.Extensions.Logging.Xunit.v3" Version="3.0.12" />
+    <PackageVersion Include="Meziantou.Extensions.Logging.Xunit.v3" Version="3.0.14" />
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="11.0.1" />
     <PackageVersion Include="Microsoft.AspNetCore.Authorization" Version="11.0.1" />
     <PackageVersion Include="Microsoft.AspNetCore.Components" Version="11.0.1" />
@@ -140,12 +140,12 @@
     <!-- Transitive-only pin: never referenced directly; keeps Microsoft.Extensions.Resilience on the same Polly 8 line as Polly.Core. -->
     <PackageVersion Include="Polly.Extensions" Version="8.9.1" />
     <PackageVersion Include="Polly.RateLimiting" Version="8.9.1" />
-    <PackageVersion Include="RabbitMQ.Client" Version="7.3.0" />
-    <PackageVersion Include="Scalar.AspNetCore" Version="3.5.0" />
+    <PackageVersion Include="RabbitMQ.Client" Version="7.3.1" />
+    <PackageVersion Include="Scalar.AspNetCore" Version="3.5.2" />
     <!-- Transitive via WireMock.Net.Minimal; pinned to the patched release for GHSA-24c8-4792-22hx (NU1903) -->
     <PackageVersion Include="Scriban.Signed" Version="7.6.1" />
     <PackageVersion Include="SSH.NET" Version="2026.0.1" />
-    <PackageVersion Include="StackExchange.Redis" Version="3.5.0" />
+    <PackageVersion Include="StackExchange.Redis" Version="3.5.15" />
     <PackageVersion Include="Sylvan.Data.Excel" Version="0.5.8" />
     <PackageVersion Include="System.Buffers" Version="4.6.1" />
     <!-- Transitive-only pin: keeps the IdentityModel family on one version; see Microsoft.IdentityModel.Protocols above. -->
@@ -168,7 +168,7 @@
     <PackageVersion Include="Testcontainers.XunitV3" Version="4.17.0" />
     <PackageVersion Include="TimeZoneConverter" Version="8.0.1" />
     <PackageVersion Include="tusdotnet" Version="2.13.0" />
-    <PackageVersion Include="Twilio" Version="8.3.0" />
+    <PackageVersion Include="Twilio" Version="8.3.1" />
     <PackageVersion Include="xunit.v3.extensibility.core" Version="4.0.4" />
     <!-- Transitive-only pin: KubernetesClient and DeviceDetector.NET bring 18.1.0, which carries GHSA-r5w3-c3gf-w53h (NU1903,
          stack exhaustion). 18.1.2 is the first patched release. Drop this pin once both request 18.1.2 or later. -->
@@ -217,7 +217,7 @@
     <!-- Benchmark-only: the community S3 tus store the Headless store is measured against. -->
     <PackageVersion Include="tusdotnet.Stores.S3" Version="2.2.0" />
     <PackageVersion Include="Verify.SourceGenerators" Version="2.5.0" />
-    <PackageVersion Include="Verify.XunitV3" Version="33.9.0" />
+    <PackageVersion Include="Verify.XunitV3" Version="33.9.4" />
     <PackageVersion Include="WireMock.Net.Minimal" Version="2.36.0" />
     <PackageVersion Include="xunit.v3.assert" Version="4.0.4" />
     <PackageVersion Include="xunit.v3.mtp-v2" Version="4.0.4" />

@@ -80,9 +80,9 @@
       },
       "Twilio": {
         "type": "Direct",
-        "requested": "[8.3.0, )",
-        "resolved": "8.3.0",
-        "contentHash": "qgtJLEwietn8zudNXh7amJtxLQsDCl0ZniVG/5rMweBTPQ4/6HdsfP9n6+lsQ/bNKj+1XOnAoO59IYTsDiJPDw==",
+        "requested": "[8.3.1, )",
+        "resolved": "8.3.1",
+        "contentHash": "lBSZ+/WAOEfA+y0ifhaQuXkPi2nc9I1ifL9YOhUabcwInGfnDY+Zx3oXueK0QcYWW2kpZBQlXYVwBLOo3JFLgQ==",
         "dependencies": {
           "Microsoft.IdentityModel.Tokens": "8.3.1",
           "Newtonsoft.Json": "13.0.1",

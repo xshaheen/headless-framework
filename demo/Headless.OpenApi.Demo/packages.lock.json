@@ -263,7 +263,7 @@
       "headless.openapi.scalar": {
         "type": "Project",
         "dependencies": {
-          "Scalar.AspNetCore": "[3.5.0, )"
+          "Scalar.AspNetCore": "[3.5.2, )"
         }
       },
       "headless.primitives": {
@@ -393,9 +393,9 @@
       },
       "Scalar.AspNetCore": {
         "type": "CentralTransitive",
-        "requested": "[3.5.0, )",
-        "resolved": "3.5.0",
-        "contentHash": "TXn70YMPW6eQ4W6Nai2BI9Al8RVkiP5BFg1+OF80HUyTNG03dn+cQnrvNCKvbmBhu7mLDtie0U2aktiCLLwjXw=="
+        "requested": "[3.5.2, )",
+        "resolved": "3.5.2",
+        "contentHash": "EPK5a4I4qgITd/G1SOYFIXywVzad7ghnniWKzGwfDNWKHLD8uURYnFW2drl+3Fbi182OTSGAHtaMhQPqpdu27g=="
       },
       "System.IdentityModel.Tokens.Jwt": {
         "type": "CentralTransitive",

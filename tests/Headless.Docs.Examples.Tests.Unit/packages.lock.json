@@ -233,17 +233,17 @@
       },
       "AWSSDK.Core": {
         "type": "Transitive",
-        "resolved": "4.1.3.1",
-        "contentHash": "gF3nG2BIMzR/5SHHEyRVjfJ5Gann5X9W69MqAxeJhpNioaLuhl9q54PjJviWcBMullaoYA8pfBAFy6CJfzUFSw==",
+        "resolved": "4.1.100",
+        "contentHash": "wxD2Nvym47/wPcUzMRljyO/N27sJmNU7zJnxRMdFbNLboP8yxbFscFS2J97gabsQNSSHT1Hp8TAT1dCZfF1Syw==",
         "dependencies": {
-          "AWSSDK.Extensions.Numerics": "[4.1.0, 5.0.0)",
+          "AWSSDK.Extensions.Numerics": "[4.1.100, 5.0.0)",
           "System.IO.Hashing": "11.0.0"
         }
       },
       "AWSSDK.Extensions.Numerics": {
         "type": "Transitive",
-        "resolved": "4.1.0",
-        "contentHash": "hhoiXT1aUyVgIiQbQoqG3L1EEneqXDh2GKyH5izUlO6Rzi9GAAi8S6mlLiVwow23+EGg77zHjdmUi+ia3RSUTg=="
+        "resolved": "4.1.100",
+        "contentHash": "NrBfkUSdDNYI3HmFqPiK0RDVbEnTaXiu29JIPUCqftLhLxaFAy1DaZCzSMQeMSYPI22u+C6mUW6GVOSp7L+lRA=="
       },
       "Azure.Core": {
         "type": "Transitive",
@@ -528,8 +528,8 @@
       },
       "RESPite": {
         "type": "Transitive",
-        "resolved": "3.5.0",
-        "contentHash": "HQmC+mk4ZAPUSyHMDQzdS4unUFrTc4QyR8DV7j7AaXlJIWFgSvv9UErzuvKOtchWTRV1eWfrSMLanUk8SyNUaQ=="
+        "resolved": "3.5.15",
+        "contentHash": "1Yn5NF4s+UH3VAqIHCarCxgKFmyFxFMlgKHCFCH+5ekpnQ97Von1RVG2PNeznmefD+mTMwG9keIc+bwl/XeEEw=="
       },
       "System.ClientModel": {
         "type": "Transitive",
@@ -854,7 +854,7 @@
           "Headless.Checks": "[1.0.0, )",
           "Headless.Emails.Abstractions": "[1.0.0, )",
           "Headless.Extensions": "[1.0.0, )",
-          "MimeKit.Core": "[5.1.0, )"
+          "MimeKit.Core": "[5.1.1, )"
         }
       },
       "headless.emails.abstractions": {
@@ -1203,8 +1203,8 @@
       "headless.messaging.aws": {
         "type": "Project",
         "dependencies": {
-          "AWSSDK.SQS": "[4.1.0.6, )",
-          "AWSSDK.SimpleNotificationService": "[4.1.0.6, )",
+          "AWSSDK.SQS": "[4.1.100, )",
+          "AWSSDK.SimpleNotificationService": "[4.1.100, )",
           "Headless.Messaging": "[1.0.0, )",
           "Headless.Messaging.Bus.Abstractions": "[1.0.0, )",
           "Headless.Messaging.Queue.Abstractions": "[1.0.0, )"
@@ -1279,7 +1279,7 @@
           "Headless.Messaging": "[1.0.0, )",
           "Headless.Messaging.Bus.Abstractions": "[1.0.0, )",
           "Headless.Messaging.Queue.Abstractions": "[1.0.0, )",
-          "RabbitMQ.Client": "[7.3.0, )"
+          "RabbitMQ.Client": "[7.3.1, )"
         }
       },
       "headless.messaging.redis": {
@@ -1288,7 +1288,7 @@
           "Headless.Messaging": "[1.0.0, )",
           "Headless.Messaging.Bus.Abstractions": "[1.0.0, )",
           "Headless.Messaging.Queue.Abstractions": "[1.0.0, )",
-          "StackExchange.Redis": "[3.5.0, )"
+          "StackExchange.Redis": "[3.5.15, )"
         }
       },
       "headless.messaging.sourcegenerator": {
@@ -1463,7 +1463,7 @@
         "type": "Project",
         "dependencies": {
           "Headless.Extensions": "[1.0.0, )",
-          "StackExchange.Redis": "[3.5.0, )"
+          "StackExchange.Redis": "[3.5.15, )"
         }
       },
       "headless.reliability.abstractions": {
@@ -1599,7 +1599,7 @@
           "Headless.Extensions": "[1.0.0, )",
           "Headless.Hashing.Abstractions": "[1.0.0, )",
           "Headless.MultiTenancy.Abstractions": "[1.0.0, )",
-          "Meziantou.Extensions.Logging.Xunit.v3": "[3.0.12, )",
+          "Meziantou.Extensions.Logging.Xunit.v3": "[3.0.14, )",
           "Microsoft.Extensions.TimeProvider.Testing": "[11.1.0, )",
           "xunit.v3.extensibility.core": "[4.0.4, )"
         }
@@ -1629,20 +1629,20 @@
       },
       "AWSSDK.SimpleNotificationService": {
         "type": "CentralTransitive",
-        "requested": "[4.1.0.6, )",
-        "resolved": "4.1.0.6",
-        "contentHash": "naeLHGnWF9i08JEjItrQK0Lbz/82LAj27vz+XIt7b1pVtzjY2rcZLlYk4cuMWS0mEVIw7qbJX2CDlALvkBfwyA==",
+        "requested": "[4.1.100, )",
+        "resolved": "4.1.100",
+        "contentHash": "u4njseqTSgwAi4lBquX8UooVLUDO1/xhjeFufd2OTCRduigPiBjbTClz5j4YpiApRu+egcmYSIZRD/5v8vSdWQ==",
         "dependencies": {
-          "AWSSDK.Core": "[4.1.3.1, 5.0.0)"
+          "AWSSDK.Core": "[4.1.100, 5.0.0)"
         }
       },
       "AWSSDK.SQS": {
         "type": "CentralTransitive",
-        "requested": "[4.1.0.6, )",
-        "resolved": "4.1.0.6",
-        "contentHash": "uMTVMXYqHCVqQOPLhXYlASMbKrPDyonQOfLycn31U/Lv3sRRhI/XY7BTofrCCzEAZpo3UUISR4JujwcMUxP95A==",
+        "requested": "[4.1.100, )",
+        "resolved": "4.1.100",
+        "contentHash": "10DGalnJ3P3Bs9UQNIllviGYe9AAWNfcGRDCR1lzv2u3FRCHXtXOuayk76cqslFTVunRTqH545HTxk6AVL9Ijw==",
         "dependencies": {
-          "AWSSDK.Core": "[4.1.3.1, 5.0.0)"
+          "AWSSDK.Core": "[4.1.100, 5.0.0)"
         }
       },
       "Azure.Messaging.ServiceBus": {
@@ -1692,11 +1692,11 @@
       },
       "Meziantou.Extensions.Logging.Xunit.v3": {
         "type": "CentralTransitive",
-        "requested": "[3.0.12, )",
-        "resolved": "3.0.12",
-        "contentHash": "tZlH1+mlRR3bBqC7tcpPzCvvacwJ3bixPPwFz4SRr0n33h3ueYyVNa4N2Lk8V/LWQboTKnwdcY+QXJizlrWp8A==",
+        "requested": "[3.0.14, )",
+        "resolved": "3.0.14",
+        "contentHash": "OMdLupE5mudjp9lgNIcNbThna74I+t42QLwoxRjI0w0G47iQpsK0PbXP6NokNsXAS/t88j/IG29MjeW5qnEjeQ==",
         "dependencies": {
-          "xunit.v3.extensibility.core": "4.0.2"
+          "xunit.v3.extensibility.core": "4.0.4"
         }
       },
       "Microsoft.AspNetCore.MiddlewareAnalysis": {
@@ -1846,9 +1846,9 @@
       },
       "MimeKit.Core": {
         "type": "CentralTransitive",
-        "requested": "[5.1.0, )",
-        "resolved": "5.1.0",
-        "contentHash": "iL8Sf6xj6+0Zs0HiBHWhmmjufTKuthcn3HLj9PNLBOT7GjO7HKPAPuPk30EzakNYi0g1sCLSU36l2AT79V7hQg=="
+        "requested": "[5.1.1, )",
+        "resolved": "5.1.1",
+        "contentHash": "qxMi1kECCCG07Z/Yogvc1TXRNTJvpDhV2j4blHmpm4Ddjsacj6iKqb6WopMBf14zOCpCjPWDi0GciAp8MCj9tw=="
       },
       "NATS.Client.Core": {
         "type": "CentralTransitive",
@@ -1948,18 +1948,18 @@
       },
       "RabbitMQ.Client": {
         "type": "CentralTransitive",
-        "requested": "[7.3.0, )",
-        "resolved": "7.3.0",
-        "contentHash": "6bAg8jxUdOw6exxmaOIpE9QiNr8+rUAaJZrAezxf3RaRJ+YnHgOh7pqqsMaTNHPL7wj8FSNAOtzGoWxSHuqsqw=="
+        "requested": "[7.3.1, )",
+        "resolved": "7.3.1",
+        "contentHash": "7T1rw7ufRTmQlnGMDDo94P9FkHuGID3h8M5s/slOgRQPc0XMnh5fSxl/epAwT31fFJ2G5wFCD+1P8KkhWQO2FA=="
       },
       "StackExchange.Redis": {
         "type": "CentralTransitive",
-        "requested": "[3.5.0, )",
-        "resolved": "3.5.0",
-        "contentHash": "PGforovh/NLV4ibZfnNzZpQJc/0il3zgnZGqjhdutpHEobFUvJm5ZnpX8NMyLxFHrNSPIhVmw3qudPdY90fUvQ==",
+        "requested": "[3.5.15, )",
+        "resolved": "3.5.15",
+        "contentHash": "dRvdRzZdmojYFh8rz/A565W+M1UPlLXnmqTW9rmS9ud/Fh3lqzZpydnFZS3Gnod8Af6sOTRhcPyfrN3jxDsN8w==",
         "dependencies": {
-          "RESPite": "3.5.0",
-          "System.IO.Hashing": "10.0.13"
+          "RESPite": "3.5.15",
+          "System.IO.Hashing": "10.0.16"
         }
       },
       "System.IdentityModel.Tokens.Jwt": {

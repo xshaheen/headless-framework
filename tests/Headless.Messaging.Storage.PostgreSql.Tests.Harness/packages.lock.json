@@ -415,7 +415,7 @@
           "Microsoft.Data.SqlClient": "[8.0.0, )",
           "Microsoft.Extensions.TimeProvider.Testing": "[11.1.0, )",
           "Npgsql": "[11.0.0, )",
-          "RabbitMQ.Client": "[7.3.0, )",
+          "RabbitMQ.Client": "[7.3.1, )",
           "Testcontainers": "[4.17.0, )",
           "Testcontainers.Azurite": "[4.17.0, )",
           "Testcontainers.Kafka": "[4.17.0, )",
@@ -491,9 +491,9 @@
       },
       "RabbitMQ.Client": {
         "type": "CentralTransitive",
-        "requested": "[7.3.0, )",
-        "resolved": "7.3.0",
-        "contentHash": "6bAg8jxUdOw6exxmaOIpE9QiNr8+rUAaJZrAezxf3RaRJ+YnHgOh7pqqsMaTNHPL7wj8FSNAOtzGoWxSHuqsqw==",
+        "requested": "[7.3.1, )",
+        "resolved": "7.3.1",
+        "contentHash": "7T1rw7ufRTmQlnGMDDo94P9FkHuGID3h8M5s/slOgRQPc0XMnh5fSxl/epAwT31fFJ2G5wFCD+1P8KkhWQO2FA==",
         "dependencies": {
           "System.Threading.RateLimiting": "8.0.0"
         }

@@ -180,17 +180,17 @@
       },
       "AWSSDK.Core": {
         "type": "Transitive",
-        "resolved": "4.1.3.1",
-        "contentHash": "gF3nG2BIMzR/5SHHEyRVjfJ5Gann5X9W69MqAxeJhpNioaLuhl9q54PjJviWcBMullaoYA8pfBAFy6CJfzUFSw==",
+        "resolved": "4.1.100",
+        "contentHash": "wxD2Nvym47/wPcUzMRljyO/N27sJmNU7zJnxRMdFbNLboP8yxbFscFS2J97gabsQNSSHT1Hp8TAT1dCZfF1Syw==",
         "dependencies": {
-          "AWSSDK.Extensions.Numerics": "[4.1.0, 5.0.0)",
+          "AWSSDK.Extensions.Numerics": "[4.1.100, 5.0.0)",
           "System.IO.Hashing": "11.0.0"
         }
       },
       "AWSSDK.Extensions.Numerics": {
         "type": "Transitive",
-        "resolved": "4.1.0",
-        "contentHash": "hhoiXT1aUyVgIiQbQoqG3L1EEneqXDh2GKyH5izUlO6Rzi9GAAi8S6mlLiVwow23+EGg77zHjdmUi+ia3RSUTg=="
+        "resolved": "4.1.100",
+        "contentHash": "NrBfkUSdDNYI3HmFqPiK0RDVbEnTaXiu29JIPUCqftLhLxaFAy1DaZCzSMQeMSYPI22u+C6mUW6GVOSp7L+lRA=="
       },
       "Castle.Core": {
         "type": "Transitive",
@@ -1210,8 +1210,8 @@
       "headless.sms.aws": {
         "type": "Project",
         "dependencies": {
-          "AWSSDK.Extensions.NETCore.Setup": "[4.1.0.7, )",
-          "AWSSDK.SimpleNotificationService": "[4.1.0.6, )",
+          "AWSSDK.Extensions.NETCore.Setup": "[4.1.100, )",
+          "AWSSDK.SimpleNotificationService": "[4.1.100, )",
           "Headless.Hosting": "[1.0.0, )",
           "Headless.Sms": "[1.0.0, )"
         }
@@ -1281,7 +1281,7 @@
           "Headless.Http.Resilience": "[1.0.0, )",
           "Headless.Sms": "[1.0.0, )",
           "Microsoft.Extensions.Http.Resilience": "[11.1.0, )",
-          "Twilio": "[8.3.0, )"
+          "Twilio": "[8.3.1, )"
         }
       },
       "headless.sms.victorylink": {
@@ -1311,7 +1311,7 @@
           "Headless.Extensions": "[1.0.0, )",
           "Headless.Hashing.Abstractions": "[1.0.0, )",
           "Headless.MultiTenancy.Abstractions": "[1.0.0, )",
-          "Meziantou.Extensions.Logging.Xunit.v3": "[3.0.12, )",
+          "Meziantou.Extensions.Logging.Xunit.v3": "[3.0.14, )",
           "Microsoft.Extensions.Logging": "[11.0.1, )",
           "Microsoft.Extensions.TimeProvider.Testing": "[11.1.0, )",
           "xunit.v3.extensibility.core": "[4.0.4, )"
@@ -1319,20 +1319,20 @@
       },
       "AWSSDK.Extensions.NETCore.Setup": {
         "type": "CentralTransitive",
-        "requested": "[4.1.0.7, )",
-        "resolved": "4.1.0.7",
-        "contentHash": "IIJCybMelruwg6VL/giPvtKV/1oftuKHS1zSMKrA1kSN0N52zUoCb+ZCszZcJ6IHF1NQKDzMyv7EjZcPnQUJQg==",
+        "requested": "[4.1.100, )",
+        "resolved": "4.1.100",
+        "contentHash": "do2SuuHrwIvbwBJOktHOjqKIV+Vze9uuWDsP0Q69l2d5FTEg3jWeAyERJfsNLDUK6L8XnYLMm+r6HNS6SxAVGg==",
         "dependencies": {
-          "AWSSDK.Core": "4.1.3.1"
+          "AWSSDK.Core": "4.1.100"
         }
       },
       "AWSSDK.SimpleNotificationService": {
         "type": "CentralTransitive",
-        "requested": "[4.1.0.6, )",
-        "resolved": "4.1.0.6",
-        "contentHash": "naeLHGnWF9i08JEjItrQK0Lbz/82LAj27vz+XIt7b1pVtzjY2rcZLlYk4cuMWS0mEVIw7qbJX2CDlALvkBfwyA==",
+        "requested": "[4.1.100, )",
+        "resolved": "4.1.100",
+        "contentHash": "u4njseqTSgwAi4lBquX8UooVLUDO1/xhjeFufd2OTCRduigPiBjbTClz5j4YpiApRu+egcmYSIZRD/5v8vSdWQ==",
         "dependencies": {
-          "AWSSDK.Core": "[4.1.3.1, 5.0.0)"
+          "AWSSDK.Core": "[4.1.100, 5.0.0)"
         }
       },
       "FluentValidation": {
@@ -1429,11 +1429,11 @@
       },
       "Meziantou.Extensions.Logging.Xunit.v3": {
         "type": "CentralTransitive",
-        "requested": "[3.0.12, )",
-        "resolved": "3.0.12",
-        "contentHash": "tZlH1+mlRR3bBqC7tcpPzCvvacwJ3bixPPwFz4SRr0n33h3ueYyVNa4N2Lk8V/LWQboTKnwdcY+QXJizlrWp8A==",
+        "requested": "[3.0.14, )",
+        "resolved": "3.0.14",
+        "contentHash": "OMdLupE5mudjp9lgNIcNbThna74I+t42QLwoxRjI0w0G47iQpsK0PbXP6NokNsXAS/t88j/IG29MjeW5qnEjeQ==",
         "dependencies": {
-          "xunit.v3.extensibility.core": "4.0.2"
+          "xunit.v3.extensibility.core": "4.0.4"
         }
       },
       "Microsoft.Bcl.Cryptography": {
@@ -1701,9 +1701,9 @@
       },
       "Twilio": {
         "type": "CentralTransitive",
-        "requested": "[8.3.0, )",
-        "resolved": "8.3.0",
-        "contentHash": "qgtJLEwietn8zudNXh7amJtxLQsDCl0ZniVG/5rMweBTPQ4/6HdsfP9n6+lsQ/bNKj+1XOnAoO59IYTsDiJPDw==",
+        "requested": "[8.3.1, )",
+        "resolved": "8.3.1",
+        "contentHash": "lBSZ+/WAOEfA+y0ifhaQuXkPi2nc9I1ifL9YOhUabcwInGfnDY+Zx3oXueK0QcYWW2kpZBQlXYVwBLOo3JFLgQ==",
         "dependencies": {
           "Microsoft.IdentityModel.Tokens": "8.3.1",
           "Newtonsoft.Json": "13.0.1",

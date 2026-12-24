@@ -175,17 +175,17 @@
       },
       "AWSSDK.Core": {
         "type": "Transitive",
-        "resolved": "4.1.3.1",
-        "contentHash": "gF3nG2BIMzR/5SHHEyRVjfJ5Gann5X9W69MqAxeJhpNioaLuhl9q54PjJviWcBMullaoYA8pfBAFy6CJfzUFSw==",
+        "resolved": "4.1.100",
+        "contentHash": "wxD2Nvym47/wPcUzMRljyO/N27sJmNU7zJnxRMdFbNLboP8yxbFscFS2J97gabsQNSSHT1Hp8TAT1dCZfF1Syw==",
         "dependencies": {
-          "AWSSDK.Extensions.Numerics": "[4.1.0, 5.0.0)",
+          "AWSSDK.Extensions.Numerics": "[4.1.100, 5.0.0)",
           "System.IO.Hashing": "11.0.0"
         }
       },
       "AWSSDK.Extensions.Numerics": {
         "type": "Transitive",
-        "resolved": "4.1.0",
-        "contentHash": "hhoiXT1aUyVgIiQbQoqG3L1EEneqXDh2GKyH5izUlO6Rzi9GAAi8S6mlLiVwow23+EGg77zHjdmUi+ia3RSUTg=="
+        "resolved": "4.1.100",
+        "contentHash": "NrBfkUSdDNYI3HmFqPiK0RDVbEnTaXiu29JIPUCqftLhLxaFAy1DaZCzSMQeMSYPI22u+C6mUW6GVOSp7L+lRA=="
       },
       "Azure.Core": {
         "type": "Transitive",
@@ -485,7 +485,7 @@
           "Headless.Checks": "[1.0.0, )",
           "Headless.Emails.Abstractions": "[1.0.0, )",
           "Headless.Extensions": "[1.0.0, )",
-          "MimeKit.Core": "[5.1.0, )"
+          "MimeKit.Core": "[5.1.1, )"
         }
       },
       "headless.emails.abstractions": {
@@ -497,8 +497,8 @@
       "headless.emails.aws": {
         "type": "Project",
         "dependencies": {
-          "AWSSDK.Extensions.NETCore.Setup": "[4.1.0.7, )",
-          "AWSSDK.SimpleEmailV2": "[4.1.2.1, )",
+          "AWSSDK.Extensions.NETCore.Setup": "[4.1.100, )",
+          "AWSSDK.SimpleEmailV2": "[4.1.101, )",
           "Headless.Emails": "[1.0.0, )",
           "Headless.Extensions": "[1.0.0, )",
           "Headless.Hosting": "[1.0.0, )",
@@ -528,7 +528,7 @@
         "dependencies": {
           "Headless.Emails": "[1.0.0, )",
           "Headless.Hosting": "[1.0.0, )",
-          "MailKit": "[5.1.0, )",
+          "MailKit": "[5.1.1, )",
           "Microsoft.Extensions.ObjectPool": "[11.0.1, )"
         }
       },
@@ -609,7 +609,7 @@
           "Headless.Extensions": "[1.0.0, )",
           "Headless.Hashing.Abstractions": "[1.0.0, )",
           "Headless.MultiTenancy.Abstractions": "[1.0.0, )",
-          "Meziantou.Extensions.Logging.Xunit.v3": "[3.0.12, )",
+          "Meziantou.Extensions.Logging.Xunit.v3": "[3.0.14, )",
           "Microsoft.Extensions.Logging": "[11.0.1, )",
           "Microsoft.Extensions.TimeProvider.Testing": "[11.1.0, )",
           "xunit.v3.extensibility.core": "[4.0.4, )"
@@ -617,20 +617,20 @@
       },
       "AWSSDK.Extensions.NETCore.Setup": {
         "type": "CentralTransitive",
-        "requested": "[4.1.0.7, )",
-        "resolved": "4.1.0.7",
-        "contentHash": "IIJCybMelruwg6VL/giPvtKV/1oftuKHS1zSMKrA1kSN0N52zUoCb+ZCszZcJ6IHF1NQKDzMyv7EjZcPnQUJQg==",
+        "requested": "[4.1.100, )",
+        "resolved": "4.1.100",
+        "contentHash": "do2SuuHrwIvbwBJOktHOjqKIV+Vze9uuWDsP0Q69l2d5FTEg3jWeAyERJfsNLDUK6L8XnYLMm+r6HNS6SxAVGg==",
         "dependencies": {
-          "AWSSDK.Core": "4.1.3.1"
+          "AWSSDK.Core": "4.1.100"
         }
       },
       "AWSSDK.SimpleEmailV2": {
         "type": "CentralTransitive",
-        "requested": "[4.1.2.1, )",
-        "resolved": "4.1.2.1",
-        "contentHash": "zwMnu9CmNl20CH5zNW9KcFKUecy3U36zU8QpJyWtSJj/A5DyD8/rmsNeiFgSg4AK8gLqSM2rJdh5ucYoLnIJ8Q==",
+        "requested": "[4.1.101, )",
+        "resolved": "4.1.101",
+        "contentHash": "m3omBlzEWjRymNho3I7S4fEn1EiszvEBXuqjwTBQ3alR5yHzcbS6KSue4XBqUgMO5jFHF2BGWh/MFyCs47IrOw==",
         "dependencies": {
-          "AWSSDK.Core": "[4.1.3.1, 5.0.0)"
+          "AWSSDK.Core": "[4.1.100, 5.0.0)"
         }
       },
       "Azure.Communication.Email": {
@@ -650,20 +650,20 @@
       },
       "MailKit": {
         "type": "CentralTransitive",
-        "requested": "[5.1.0, )",
-        "resolved": "5.1.0",
-        "contentHash": "EVNa5o5IB4LPKwmPnLHxyxpjtNHth4vgFrVhS5O9CWLvgB7+ueDToN71isgapOfqQO8GOBYiaHzjcPLO6S6eTw==",
+        "requested": "[5.1.1, )",
+        "resolved": "5.1.1",
+        "contentHash": "vcOmgTo5AFVOWpUt356YU+eUcg7s+3xecSgMDegLJaXeQ8L68QWxQFAS+kPNvDZddMjoGhWuWSPxlGDCDLsNrg==",
         "dependencies": {
-          "MimeKit.Core": "5.1.0"
+          "MimeKit.Core": "5.1.1"
         }
       },
       "Meziantou.Extensions.Logging.Xunit.v3": {
         "type": "CentralTransitive",
-        "requested": "[3.0.12, )",
-        "resolved": "3.0.12",
-        "contentHash": "tZlH1+mlRR3bBqC7tcpPzCvvacwJ3bixPPwFz4SRr0n33h3ueYyVNa4N2Lk8V/LWQboTKnwdcY+QXJizlrWp8A==",
+        "requested": "[3.0.14, )",
+        "resolved": "3.0.14",
+        "contentHash": "OMdLupE5mudjp9lgNIcNbThna74I+t42QLwoxRjI0w0G47iQpsK0PbXP6NokNsXAS/t88j/IG29MjeW5qnEjeQ==",
         "dependencies": {
-          "xunit.v3.extensibility.core": "4.0.2"
+          "xunit.v3.extensibility.core": "4.0.4"
         }
       },
       "Microsoft.Extensions.Compliance.Abstractions": {
@@ -792,9 +792,9 @@
       },
       "MimeKit.Core": {
         "type": "CentralTransitive",
-        "requested": "[5.1.0, )",
-        "resolved": "5.1.0",
-        "contentHash": "iL8Sf6xj6+0Zs0HiBHWhmmjufTKuthcn3HLj9PNLBOT7GjO7HKPAPuPk30EzakNYi0g1sCLSU36l2AT79V7hQg=="
+        "requested": "[5.1.1, )",
+        "resolved": "5.1.1",
+        "contentHash": "qxMi1kECCCG07Z/Yogvc1TXRNTJvpDhV2j4blHmpm4Ddjsacj6iKqb6WopMBf14zOCpCjPWDi0GciAp8MCj9tw=="
       },
       "Newtonsoft.Json": {
         "type": "CentralTransitive",

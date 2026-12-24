@@ -10,9 +10,9 @@
       },
       "DeviceDetector.NET": {
         "type": "Direct",
-        "requested": "[6.5.2, )",
-        "resolved": "6.5.2",
-        "contentHash": "Cx9W/MqUW7j7t26Fipac82DuBU7712XijgxXCLvMXEgI0R/elZiuMgIfvBtoWbTmSsajJuV/YHctGvRVsh0PdA==",
+        "requested": "[6.5.2.1, )",
+        "resolved": "6.5.2.1",
+        "contentHash": "u1t4a2YxKJVBFxNN7T51yWsQvMs9ZZwDL6m+S9SFcTSW2t4qW7bwYL0dOb4kJZS2n51HvfmEW8CXIRJzmM1XpQ==",
         "dependencies": {
           "LiteDB": "5.0.21",
           "YamlDotNet": "18.1.0"

@@ -1297,7 +1297,7 @@
       "headless.api.useragent": {
         "type": "Project",
         "dependencies": {
-          "DeviceDetector.NET": "[6.5.2, )",
+          "DeviceDetector.NET": "[6.5.2.1, )",
           "Headless.Api.Abstractions": "[1.0.0, )",
           "Headless.Hosting": "[1.0.0, )"
         }
@@ -1582,7 +1582,7 @@
           "Headless.Extensions": "[1.0.0, )",
           "Headless.Hashing.Abstractions": "[1.0.0, )",
           "Headless.MultiTenancy.Abstractions": "[1.0.0, )",
-          "Meziantou.Extensions.Logging.Xunit.v3": "[3.0.12, )",
+          "Meziantou.Extensions.Logging.Xunit.v3": "[3.0.14, )",
           "Microsoft.Extensions.Logging": "[11.0.1, )",
           "Microsoft.Extensions.TimeProvider.Testing": "[11.1.0, )",
           "xunit.v3.extensibility.core": "[4.0.4, )"
@@ -1602,9 +1602,9 @@
       },
       "DeviceDetector.NET": {
         "type": "CentralTransitive",
-        "requested": "[6.5.2, )",
-        "resolved": "6.5.2",
-        "contentHash": "Cx9W/MqUW7j7t26Fipac82DuBU7712XijgxXCLvMXEgI0R/elZiuMgIfvBtoWbTmSsajJuV/YHctGvRVsh0PdA==",
+        "requested": "[6.5.2.1, )",
+        "resolved": "6.5.2.1",
+        "contentHash": "u1t4a2YxKJVBFxNN7T51yWsQvMs9ZZwDL6m+S9SFcTSW2t4qW7bwYL0dOb4kJZS2n51HvfmEW8CXIRJzmM1XpQ==",
         "dependencies": {
           "LiteDB": "5.0.21",
           "YamlDotNet": "18.1.0"
@@ -1692,11 +1692,11 @@
       },
       "Meziantou.Extensions.Logging.Xunit.v3": {
         "type": "CentralTransitive",
-        "requested": "[3.0.12, )",
-        "resolved": "3.0.12",
-        "contentHash": "tZlH1+mlRR3bBqC7tcpPzCvvacwJ3bixPPwFz4SRr0n33h3ueYyVNa4N2Lk8V/LWQboTKnwdcY+QXJizlrWp8A==",
+        "requested": "[3.0.14, )",
+        "resolved": "3.0.14",
+        "contentHash": "OMdLupE5mudjp9lgNIcNbThna74I+t42QLwoxRjI0w0G47iQpsK0PbXP6NokNsXAS/t88j/IG29MjeW5qnEjeQ==",
         "dependencies": {
-          "xunit.v3.extensibility.core": "4.0.2"
+          "xunit.v3.extensibility.core": "4.0.4"
         }
       },
       "Microsoft.AspNetCore.Diagnostics.Middleware": {
