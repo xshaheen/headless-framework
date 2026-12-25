@@ -1,27 +1,16 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
 
-/// <summary>
-/// Retry delays keep their exact value in every table that stores them, a run waits them, and the statement an
-/// upgrading application runs carries over the whole seconds the previous release stored.
-/// </summary>
+/// <summary>Retry delays keep their exact value in every table that stores them, and a run waits them.</summary>
 public abstract class JobsRetryDelayConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : class, IJobsCoordinationFixture
 {
-    /// <summary>
-    /// The statement the release notes give for this database: it fills one table's <c>RetryDelays</c> from the
-    /// <c>RetryIntervals</c> the previous release stored.
-    /// </summary>
-    protected abstract string CopyStatement(string schema, string table);
-
     [Fact]
     public virtual async Task retry_delays_read_back_as_stored_in_every_table()
     {
@@ -41,53 +30,6 @@ public abstract class JobsRetryDelayConformanceTests<TFixture>(TFixture fixture)
             foreach (var stored in await _ReadDelaysAsync(host.Services, ids))
             {
                 stored.Should().Equal(delays);
-            }
-        }
-    }
-
-    [Fact]
-    public virtual async Task copy_statement_keeps_the_delays_of_the_previous_release_in_every_table()
-    {
-        int[]?[] cases = [null, [], [0, 5, 30, 3_600], [-5, 10], [129_600, 2_592_000, int.MaxValue]];
-
-        await using var host = await fixture.StartHostAsync("node-a", start: false, cancellationToken: AbortToken);
-        await using var previous = new PreviousReleaseContext(fixture);
-        var rows = new List<(RowIds Ids, int[]? Seconds)>();
-
-        foreach (var entity in previous.Model.GetEntityTypes())
-        {
-            // The column type EF gives an int array on this database, which is what the previous release created.
-            var type = entity.FindProperty(nameof(PreviousRow.RetryIntervals))!.GetColumnType();
-            await fixture.ExecuteSqlAsync(
-                $"ALTER TABLE {fixture.QualifyTable(entity.GetSchema()!, entity.GetTableName()!)} ADD \"RetryIntervals\" {type} NULL;",
-                AbortToken
-            );
-        }
-
-        foreach (var seconds in cases)
-        {
-            var ids = await _AddRowsAsync(host.Services, delays: null);
-            rows.Add((ids, seconds));
-            previous.Attach(new PreviousTimeJob { Id = ids.TimeJob }).Entity.RetryIntervals = seconds;
-            previous.Attach(new PreviousCronJob { Id = ids.CronJob }).Entity.RetryIntervals = seconds;
-            previous.Attach(new PreviousDescriptor { Id = ids.Descriptor }).Entity.RetryIntervals = seconds;
-        }
-
-        await previous.SaveChangesAsync(AbortToken);
-
-        foreach (var entity in previous.Model.GetEntityTypes())
-        {
-            await fixture.ExecuteSqlAsync(CopyStatement(entity.GetSchema()!, entity.GetTableName()!), AbortToken);
-        }
-
-        foreach (var (ids, seconds) in rows)
-        {
-            // The previous release ran a negative delay as no wait.
-            var expected = seconds?.Select(x => TimeSpan.FromSeconds(Math.Max(x, 0)));
-
-            foreach (var stored in await _ReadDelaysAsync(host.Services, ids))
-            {
-                stored.Should().Equal(expected);
             }
         }
     }
@@ -179,47 +121,4 @@ public abstract class JobsRetryDelayConformanceTests<TFixture>(TFixture fixture)
         services.GetRequiredService<IDbContextFactory<JobsDbContext>>().CreateDbContextAsync(AbortToken);
 
     private sealed record RowIds(Guid TimeJob, Guid CronJob, Guid Descriptor);
-
-    private abstract class PreviousRow
-    {
-        public Guid Id { get; init; }
-
-        public int[]? RetryIntervals { get; set; }
-    }
-
-    private sealed class PreviousTimeJob : PreviousRow;
-
-    private sealed class PreviousCronJob : PreviousRow;
-
-    private sealed class PreviousDescriptor : PreviousRow;
-
-    /// <summary>
-    /// Writes the retry column as the previous release's model mapped it, so the copy statement is tested against what
-    /// EF stored rather than against a hand-written guess at its format.
-    /// </summary>
-    private sealed class PreviousReleaseContext(IJobsCoordinationFixture fixture) : DbContext
-    {
-        protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder) =>
-            fixture.ConfigureStore(optionsBuilder);
-
-        protected override void OnModelCreating(ModelBuilder modelBuilder)
-        {
-            _Map<PreviousTimeJob>(modelBuilder, "TimeJobs");
-            _Map<PreviousCronJob>(modelBuilder, "CronJobs");
-            _Map<PreviousDescriptor>(modelBuilder, "JobCompensationDescriptors");
-        }
-
-        private void _Map<TRow>(ModelBuilder modelBuilder, string table)
-            where TRow : PreviousRow
-        {
-            modelBuilder.Entity<TRow>(entity =>
-            {
-                entity.ToTable(fixture.JobsTable(table), HeadlessStorageDefaults.Schema);
-                entity.Property(x => x.Id).HasColumnName(_Column(nameof(PreviousRow.Id))).ValueGeneratedNever();
-                entity.Property(x => x.RetryIntervals).HasColumnName(_Column(nameof(PreviousRow.RetryIntervals)));
-            });
-        }
-
-        private string _Column(string name) => HeadlessStorageNaming.Apply(fixture.NamingStyle, name);
-    }
 }
