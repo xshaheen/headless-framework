@@ -4,11 +4,4 @@
   <PropertyGroup>
     <NoWarn>$(NoWarn);BDN1605</NoWarn>
   </PropertyGroup>
-  <!--
-    BenchmarkDotNet generates its runner under .bdn/ with analyzers and warnings-as-errors off. In an agent's build the SDK
-    turns both back on, and the generated call to an async benchmark, which is never awaited, then fails the run.
-  -->
-  <PropertyGroup Condition="$(MSBuildProjectDirectory.Contains('.bdn'))">
-    <HeadlessIsLlmContext>false</HeadlessIsLlmContext>
-  </PropertyGroup>
 </Project>

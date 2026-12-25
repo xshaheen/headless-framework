@@ -2302,9 +2302,10 @@ internal sealed class JobsExecutionTaskHandler
                             .ConfigureAwait(false);
                     }
 
-                    // Every Failed transition this execution owns is reported once, whether the budget ran out, a fail
-                    // rule matched, or cancellation the executor does not own ended the run, so a consumer alerting on
-                    // OnExhausted never misses a terminal failure.
+                    // Every Failed transition this execution owns is reported here, whether the budget ran out, a fail
+                    // rule matched, the stored argument could not be read, or cancellation the executor does not own
+                    // ended the run. The write above already committed and nothing replays this call, so a process that
+                    // dies in between loses it: the stored Failed run is the record.
                     using (_EnterTenantScope(context))
                     using (_EnterCultureScope(context))
                     {
