@@ -28,7 +28,7 @@ public sealed class JobWorkflowRetryTests : TestBase
         {
             Id = Guid.NewGuid(),
             Function = "orders.charge",
-            AuthoredScheduledAt = new DateTime(2026, 12, 24, 10, 0, 0, DateTimeKind.Utc),
+            AuthoredScheduledAt = new DateTimeOffset(2026, 12, 24, 10, 0, 0, TimeSpan.Zero),
         };
 
         TimeJobEditGuard.HasCallerSuppliedWorkflowMetadata(job).Should().BeTrue();
@@ -163,7 +163,7 @@ public sealed class JobWorkflowRetryTests : TestBase
 
         // SQLite CURRENT_TIMESTAMP has 1-second resolution; backdate root ChangedAt deterministically so the
         // assertion proves RetryWorkflowAsync explicitly restamps an unselected root without sleeping for a second tick.
-        var backdatedChangedAt = clock.GetUtcNow().UtcDateTime.AddMinutes(-5);
+        var backdatedChangedAt = clock.GetUtcNow().AddMinutes(-5);
         await using (var db = await dbFactory.CreateDbContextAsync(AbortToken))
         {
             await db.Set<TimeJobEntity>()
@@ -210,7 +210,7 @@ public sealed class JobWorkflowRetryTests : TestBase
         // Frontier s2 was reset with lease holder cleared and generation preserved.
         var s2AfterRetry = (await store.GetTimeJobByIdAsync(s2Id, AbortToken))!;
         s2AfterRetry.Status.Should().Be(JobStatus.Idle);
-        s2AfterRetry.ScheduledAt.Should().Be(retryNow.UtcDateTime);
+        s2AfterRetry.ScheduledAt.Should().Be(retryNow);
         s2AfterRetry.EligibleAt.Should().Be(retryNow);
         s2AfterRetry.ExceptionMessage.Should().BeNull();
         s2AfterRetry.FailureFingerprint.Should().BeNull();
@@ -222,8 +222,8 @@ public sealed class JobWorkflowRetryTests : TestBase
         // Non-frontier future-authored s3 kept its future AuthoredScheduledAt.
         var s3AfterRetry = (await store.GetTimeJobByIdAsync(s3Id, AbortToken))!;
         s3AfterRetry.Status.Should().Be(JobStatus.Idle);
-        s3AfterRetry.ScheduledAt.Should().Be(futureAuthored.UtcDateTime);
-        s3AfterRetry.AuthoredScheduledAt.Should().Be(futureAuthored.UtcDateTime);
+        s3AfterRetry.ScheduledAt.Should().Be(futureAuthored);
+        s3AfterRetry.AuthoredScheduledAt.Should().Be(futureAuthored);
         s3AfterRetry.EligibleAt.Should().BeNull();
         s3AfterRetry.SkippedReason.Should().BeNull();
 
@@ -390,7 +390,7 @@ public sealed class JobWorkflowRetryTests : TestBase
                 Status = JobWorkflowStatus.Running,
                 Revision = 1,
                 CreatedAt = now,
-                ChangedAt = now.UtcDateTime,
+                ChangedAt = now,
             },
             new TimeJobEntity
             {
@@ -398,8 +398,8 @@ public sealed class JobWorkflowRetryTests : TestBase
                 WorkflowId = wfId,
                 Function = WorkflowRetryTestModule.StepFunction,
                 Status = JobStatus.Failed,
-                ScheduledAt = now.UtcDateTime,
-                AuthoredScheduledAt = now.UtcDateTime,
+                ScheduledAt = now,
+                AuthoredScheduledAt = now,
                 CreatedAt = now,
                 UpdatedAt = now,
                 ExecutedAt = now,
@@ -412,8 +412,8 @@ public sealed class JobWorkflowRetryTests : TestBase
                         WorkflowId = wfId,
                         Function = WorkflowRetryTestModule.StepFunction,
                         RunCondition = RunCondition.OnSuccess,
-                        ScheduledAt = now.UtcDateTime.AddHours(1),
-                        AuthoredScheduledAt = now.UtcDateTime.AddHours(1),
+                        ScheduledAt = now.AddHours(1),
+                        AuthoredScheduledAt = now.AddHours(1),
                         Status = JobStatus.Idle,
                         CreatedAt = now,
                         UpdatedAt = now,
@@ -426,7 +426,7 @@ public sealed class JobWorkflowRetryTests : TestBase
                 WorkflowId = wfId,
                 Function = JobContract.WorkflowCompletionFunction,
                 Status = JobStatus.Succeeded,
-                ScheduledAt = now.UtcDateTime,
+                ScheduledAt = now,
                 OnNodeDeath = NodeDeathPolicy.Retry,
                 CreatedAt = now,
                 UpdatedAt = now,

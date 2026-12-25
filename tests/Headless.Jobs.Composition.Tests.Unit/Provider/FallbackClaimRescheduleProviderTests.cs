@@ -22,7 +22,7 @@ public sealed class FallbackClaimRescheduleProviderTests : TestBase
 
     private sealed class FakeCronJob : CronJobEntity;
 
-    private static readonly DateTime _Now = new(2026, 06, 17, 12, 00, 00, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _Now = new(2026, 06, 17, 12, 00, 00, TimeSpan.Zero);
 
     [Theory]
     [InlineData(true)]
@@ -115,7 +115,7 @@ public sealed class FallbackClaimRescheduleProviderTests : TestBase
     private static JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> _CreateProvider()
     {
         // The clock is never advanced, so an unchanged stamp collides with the read one exactly.
-        var time = new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
+        var time = new FakeTimeProvider(_Now);
         var services = new ServiceCollection();
         services.AddSingleton<TimeProvider>(time);
         services.AddSingleton<IGuidGenerator>(new SequentialGuidGenerator(SequentialGuidType.Version7));
@@ -125,7 +125,7 @@ public sealed class FallbackClaimRescheduleProviderTests : TestBase
         return new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(services.BuildServiceProvider());
     }
 
-    private static FakeTimeJob _DueRoot(DateTime scheduledAt)
+    private static FakeTimeJob _DueRoot(DateTimeOffset scheduledAt)
     {
         return new FakeTimeJob
         {
@@ -135,7 +135,7 @@ public sealed class FallbackClaimRescheduleProviderTests : TestBase
             OnNodeDeath = NodeDeathPolicy.Retry,
             ScheduledAt = scheduledAt,
             // Seeded straight into the provider, so nothing stamps it; the stamp-moved-back case needs a real value.
-            UpdatedAt = new DateTimeOffset(_Now, TimeSpan.Zero),
+            UpdatedAt = _Now,
         };
     }
 }

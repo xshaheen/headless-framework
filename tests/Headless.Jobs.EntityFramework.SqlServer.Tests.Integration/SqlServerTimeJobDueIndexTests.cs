@@ -92,7 +92,7 @@ public sealed class SqlServerTimeJobDueIndexTests(SqlServerJobsCoordinationFixtu
         isRcsiOn.Should().BeFalse("this guard exercises READ_COMMITTED_SNAPSHOT OFF locking");
 
         var jobId = Guid.NewGuid();
-        var scheduledAt = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        var scheduledAt = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
         await fixture.SeedTimeJobAsync(
             jobId,
             "due-index-guard",
@@ -124,7 +124,7 @@ public sealed class SqlServerTimeJobDueIndexTests(SqlServerJobsCoordinationFixtu
             FROM {fixture.QualifiedTimeJobsTable} WITH (INDEX([{_IndexName}]))
             WHERE [ScheduledAt] = @scheduledAt;
             """;
-        select.Parameters.Add(new SqlParameter("@scheduledAt", SqlDbType.DateTime2) { Value = scheduledAt });
+        select.Parameters.Add(new SqlParameter("@scheduledAt", SqlDbType.DateTimeOffset) { Value = scheduledAt });
 
         var seen = await select.ExecuteScalarAsync(ct);
         seen.Should().Be(jobId);

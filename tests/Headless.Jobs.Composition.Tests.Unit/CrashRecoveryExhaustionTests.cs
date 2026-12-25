@@ -16,7 +16,7 @@ namespace Tests;
 /// </summary>
 public sealed class CrashRecoveryExhaustionTests : TestBase
 {
-    private static readonly DateTime _ScheduledAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _ScheduledAt = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     [Fact]
     public async Task terminalizes_without_invoking_the_handler_when_recovery_exhausted_the_budget()

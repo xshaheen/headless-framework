@@ -257,8 +257,8 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         var other = _RetryCandidate();
         var cron = _CronCandidate();
         cron.Request = [1, 2, 3];
-        var dueTimesSeen = new List<DateTime?>();
-        var positionsSeen = new List<DateTime>();
+        var dueTimesSeen = new List<DateTimeOffset?>();
+        var positionsSeen = new List<DateTimeOffset>();
         if (shape is "chain")
         {
             root.Children.Add(other);
@@ -437,7 +437,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             Id = Guid.NewGuid(),
             Function = "deadline",
             ContractVersion = "1",
-            ScheduledAt = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddTicks(7),
+            ScheduledAt = new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero).AddTicks(7),
             Request = [1, 2, 3],
             RetryDelays = [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5)],
             CustomLabel = "consumer-value",
@@ -451,7 +451,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             Expression = "0 0 * * * *",
         };
 
-    private static CronSchedulePositionSeed _PositionSeed(DateTime storeNow) =>
+    private static CronSchedulePositionSeed _PositionSeed(DateTimeOffset storeNow) =>
         new() { ReconciledThrough = storeNow, NextDueAt = storeNow.AddHours(1) };
 
     private static Task<TimeJobDueTimeSeedResult> _AddWorkflowAsync(

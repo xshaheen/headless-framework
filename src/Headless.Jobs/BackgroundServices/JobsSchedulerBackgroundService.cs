@@ -88,9 +88,9 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
     /// This node's best estimate of the store's clock: the node clock shifted by the offset observed on the last poll.
     /// Both clocks advance at the same rate between polls, so the estimate stays as good as that observation.
     /// </summary>
-    private DateTime _StoreUtcNow()
+    private DateTimeOffset _StoreUtcNow()
     {
-        return _timeProvider.GetUtcNow().UtcDateTime.AddTicks(Interlocked.Read(ref _storeClockOffsetTicks));
+        return _timeProvider.GetUtcNow().AddTicks(Interlocked.Read(ref _storeClockOffsetTicks));
     }
 
     public JobsSchedulerBackgroundService(
@@ -406,7 +406,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
 
             // Read before the poll, so a slow poll makes the store clock estimate run ahead instead of behind. Ahead
             // costs a spare poll or fallback pass; behind would make due work look like future work.
-            var pollStartedAt = _timeProvider.GetUtcNow().UtcDateTime;
+            var pollStartedAt = _timeProvider.GetUtcNow();
             var (wake, functions) = await _internalJobsManager.GetNextJobs(cancellationToken).ConfigureAwait(false);
 
             _executionContext.SetFunctions(functions, _functionRegistry);
@@ -522,7 +522,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
 
     // The scheduling clock's timestamp at which the store clock reads dueAt. A day either way is as far as the loop
     // ever sleeps or needs to know, and the clamp keeps a far due time from overflowing the timestamp.
-    private long _ToTimestamp(DateTime dueAt)
+    private long _ToTimestamp(DateTimeOffset dueAt)
     {
         var untilDue = Math.Clamp((dueAt - _StoreUtcNow()).TotalSeconds, -86_400, 86_400);
 
@@ -561,7 +561,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
         }
     }
 
-    public void RestartIfNeeded(DateTime? dueAtStore)
+    public void RestartIfNeeded(DateTimeOffset? dueAtStore)
     {
         if (!dueAtStore.HasValue)
         {

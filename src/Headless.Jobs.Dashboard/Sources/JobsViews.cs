@@ -70,7 +70,7 @@ internal static class JobsViews
         new()
         {
             Target = Ref(moduleId, RunKind, run.Id.ToString()),
-            Version = run.ChangedAt.Ticks.ToString(CultureInfo.InvariantCulture),
+            Version = run.ChangedAt.UtcTicks.ToString(CultureInfo.InvariantCulture),
             Projection = JsonSerializer.SerializeToElement(
                 JobsRunView.From(run),
                 JobsDashboardJsonContext.Default.JobsRunView
@@ -82,7 +82,7 @@ internal static class JobsViews
         new()
         {
             Target = Ref(moduleId, CronJobKind, cronJob.Id.ToString()),
-            Version = cronJob.ChangedAt.Ticks.ToString(CultureInfo.InvariantCulture),
+            Version = cronJob.ChangedAt.UtcTicks.ToString(CultureInfo.InvariantCulture),
             Projection = JsonSerializer.SerializeToElement(
                 // No last run: a change of the definition says nothing about its occurrences, and leaving the field
                 // out keeps the one a view already holds.
@@ -133,12 +133,7 @@ internal static class JobsViews
                 return null;
             }
 
-            var preview = reader.Preview(
-                cronJob.Expression,
-                cronJob.TimeZoneId,
-                timeProvider.GetUtcNow().UtcDateTime,
-                count: 1
-            );
+            var preview = reader.Preview(cronJob.Expression, cronJob.TimeZoneId, timeProvider.GetUtcNow(), count: 1);
 
             return Change(moduleId, cronJob, preview);
         }
@@ -249,7 +244,7 @@ internal sealed record JobsRunView(
     string Function,
     string? ContractVersion,
     JobStatus Status,
-    DateTime? ScheduledAt,
+    DateTimeOffset? ScheduledAt,
     DateTimeOffset CreatedAt,
     DateTimeOffset? ExecutedAt,
     long ElapsedMilliseconds,
@@ -295,12 +290,11 @@ internal sealed record JobsRunView(
     public static JobsRunView From(JobRunSummary run)
     {
         var (type, message, stack) = JobsViews.ReadException(run.ExceptionMessage);
-        var waitDue = JobContract.AuthoritativeWaitDeadline(
+        var waitDueAt = JobContract.AuthoritativeWaitDeadline(
             run.WaitArmedAt,
             run.WaitTimeoutTicks,
             fallbackScheduledAt: null
         );
-        DateTimeOffset? waitDueAt = waitDue is { } due ? new DateTimeOffset(due, TimeSpan.Zero) : null;
 
         return new(
             run.Id,
@@ -348,7 +342,7 @@ internal sealed record JobsRunView(
             run.CompensationRound,
             run.BusinessKey,
             run.CancelRequested,
-            run.ChangedAt.Ticks.ToString(CultureInfo.InvariantCulture)
+            run.ChangedAt.UtcTicks.ToString(CultureInfo.InvariantCulture)
         );
     }
 
@@ -397,8 +391,8 @@ internal sealed record JobsRunList(IReadOnlyList<JobsRunView> Items, int? Count,
 internal sealed record JobsAttemptView(
     int Number,
     string? Node,
-    DateTime? StartedAt,
-    DateTime? EndedAt,
+    DateTimeOffset? StartedAt,
+    DateTimeOffset? EndedAt,
     JobAttemptOutcome? Outcome,
     string? ExceptionType,
     string? ExceptionMessage,
@@ -447,9 +441,9 @@ internal sealed record JobsCronJobView(
     bool DefinedInCode,
     CronOverlapPolicy OnOverlap,
     int Retries,
-    DateTime NextDueAt,
+    DateTimeOffset NextDueAt,
     string? ValidationMessage,
-    IReadOnlyList<DateTime> NextFires,
+    IReadOnlyList<DateTimeOffset> NextFires,
     JobsCronLastRunView? LastRun,
     string Version
 )
@@ -457,7 +451,7 @@ internal sealed record JobsCronJobView(
     public static JobsCronJobView From(
         CronJobEntity cronJob,
         CronSchedulePreview? preview,
-        IReadOnlyList<DateTime> nextFires,
+        IReadOnlyList<DateTimeOffset> nextFires,
         CronJobLastRun? lastRun
     ) =>
         new(
@@ -477,7 +471,7 @@ internal sealed record JobsCronJobView(
             preview?.ValidationMessage,
             nextFires,
             lastRun is null ? null : new JobsCronLastRunView(lastRun.OccurrenceId, lastRun.Status, lastRun.ExecutedAt),
-            cronJob.ChangedAt.Ticks.ToString(CultureInfo.InvariantCulture)
+            cronJob.ChangedAt.UtcTicks.ToString(CultureInfo.InvariantCulture)
         );
 }
 
@@ -492,7 +486,7 @@ internal sealed record JobsCronJobList(IReadOnlyList<JobsCronJobView> Items);
 internal sealed record JobsSchedulePreview(
     string TimeZoneId,
     string? Reading,
-    IReadOnlyList<DateTime> NextFires,
+    IReadOnlyList<DateTimeOffset> NextFires,
     string? ValidationMessage
 );
 
@@ -575,8 +569,8 @@ internal sealed record JobsDailySeries(
 /// <param name="Counts">Every status with its count, zero included; <see langword="null"/> is written, never left out.</param>
 internal sealed record JobsDailyBucket(
     DateOnly Date,
-    DateTime Start,
-    DateTime End,
+    DateTimeOffset Start,
+    DateTimeOffset End,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] IReadOnlyDictionary<string, int>? Counts
 );
 

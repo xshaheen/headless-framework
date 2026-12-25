@@ -116,7 +116,7 @@ public abstract class JobsRetentionConformanceTests<TFixture>(TFixture fixture) 
                         CreatedAt = now.AddHours(-3),
                         CompletedAt = now.AddHours(-3),
                         PurgeAfter = now.AddHours(-2),
-                        ChangedAt = now.UtcDateTime,
+                        ChangedAt = now,
                     },
                     new JobWorkflowInstanceEntity
                     {
@@ -128,7 +128,7 @@ public abstract class JobsRetentionConformanceTests<TFixture>(TFixture fixture) 
                         CreatedAt = now.AddHours(-2),
                         CompletedAt = now.AddHours(-2),
                         PurgeAfter = now.AddHours(-1),
-                        ChangedAt = now.UtcDateTime,
+                        ChangedAt = now,
                     }
                 );
             await db.SaveChangesAsync(AbortToken);
@@ -316,7 +316,7 @@ public abstract class JobsRetentionConformanceTests<TFixture>(TFixture fixture) 
             CronJobId = cronJobId,
             Function = "report.build",
             Status = JobStatus.Failed,
-            ScheduledAt = dueAt.UtcDateTime,
+            ScheduledAt = dueAt,
             ExecutedAt = dueAt,
             CreatedAt = dueAt,
             UpdatedAt = dueAt,
@@ -368,7 +368,7 @@ public abstract class JobsRetentionConformanceTests<TFixture>(TFixture fixture) 
             Id = Guid.NewGuid(),
             Function = "billing.charge",
             Status = status,
-            ScheduledAt = finishedAt.UtcDateTime,
+            ScheduledAt = finishedAt,
             ExecutedAt = finishedAt,
             CreatedAt = finishedAt,
             UpdatedAt = finishedAt,

@@ -478,7 +478,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
 
             var dueTimes = new RelativeDueTimes();
             _ResolveRootDueTime(root, TimeSpan.Zero, dueTimes);
-            _NormalizeDescendantScheduledTimes(root);
+            _StoreScheduledTimesInUtc(root);
             _FreezeAuthoredScheduledTimes(root);
             _LinkJoinGroups(root, TimeSpan.Zero, dueTimes);
 
@@ -653,7 +653,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
         {
             if (node.ScheduledAt is { } authored)
             {
-                node.AuthoredScheduledAt ??= DateTime.SpecifyKind(authored, DateTimeKind.Utc);
+                node.AuthoredScheduledAt ??= authored;
             }
 
             foreach (var child in node.Children)

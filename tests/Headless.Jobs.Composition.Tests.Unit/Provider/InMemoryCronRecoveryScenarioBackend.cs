@@ -42,7 +42,7 @@ public sealed class InMemoryCronRecoveryScenarioBackend : ICronRecoveryScenarioB
         var provider = new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(services.BuildServiceProvider());
 
         // The definition's projection IS instant 0 of the grid, and its watermark sits an hour before it.
-        var firstInstant = _Now.UtcDateTime.AddHours(-8);
+        var firstInstant = _Now.AddHours(-8);
         var definition = new FakeCronJob
         {
             Id = Guid.NewGuid(),
@@ -69,20 +69,20 @@ public sealed class InMemoryCronRecoveryScenarioBackend : ICronRecoveryScenarioB
     private sealed class World(
         JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
         FakeCronJob definition,
-        DateTime firstInstant
+        DateTimeOffset firstInstant
     ) : ICronRecoveryScenarioWorld
     {
         public Guid CronJobId => definition.Id;
 
-        public DateTime ObservedReconciledThrough => definition.ReconciledThrough;
+        public DateTimeOffset ObservedReconciledThrough => definition.ReconciledThrough;
 
         public long ScheduleRevision => definition.ScheduleRevision;
 
-        public DateTime FirstInstant => firstInstant;
+        public DateTimeOffset FirstInstant => firstInstant;
 
         public async Task<Guid> SeedOccurrenceAsync(
             CronRecoverySeedRow row,
-            DateTime scheduledAt,
+            DateTimeOffset scheduledAt,
             CancellationToken cancellationToken
         )
         {

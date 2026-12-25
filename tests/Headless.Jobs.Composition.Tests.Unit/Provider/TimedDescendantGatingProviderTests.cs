@@ -23,12 +23,12 @@ public sealed class TimedDescendantGatingProviderTests : TestBase
     private sealed class FakeCronJob : CronJobEntity;
 
     private const string _NodeA = "node-a";
-    private static readonly DateTime _Now = new(2026, 06, 17, 12, 00, 00, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _Now = new(2026, 06, 17, 12, 00, 00, TimeSpan.Zero);
     private static readonly TimeSpan _Lease = TimeSpan.FromMinutes(5);
 
     private static (JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider, FakeTimeProvider Time) _Create()
     {
-        var time = new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
+        var time = new FakeTimeProvider(_Now);
         var services = new ServiceCollection();
         services.AddSingleton<TimeProvider>(time);
         services.AddHeadlessGuidGenerator();
@@ -49,7 +49,7 @@ public sealed class TimedDescendantGatingProviderTests : TestBase
     private static FakeTimeJob _TimedChild(
         Guid parentId,
         RunCondition condition,
-        DateTime scheduledAt,
+        DateTimeOffset scheduledAt,
         Guid? id = null
     ) =>
         new()

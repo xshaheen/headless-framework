@@ -395,7 +395,7 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
             Description = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
             Request = [],
             // Far-future so the deferred immediate-dispatch branch never runs — keeps the assertion on row presence.
-            ScheduledAt = FixedInstants.FarFutureUtc,
+            ScheduledAt = FixedInstants.FarFuture,
         };
 
     private static CronJobEntity _CronJob() =>

@@ -30,14 +30,14 @@ public sealed record CronRecoveryPlan
 public sealed record CronRecoveryWindow
 {
     /// <summary>Exclusive lower bound — the watermark the caller observed.</summary>
-    public required DateTime StartExclusive { get; init; }
+    public required DateTimeOffset StartExclusive { get; init; }
 
     /// <summary>
     /// Inclusive upper bound. Shorter than the recovery instant when a saturated coalesce evaluation examined only a
     /// prefix of the elapsed instants: nothing beyond that prefix has been considered, so nothing beyond it may be
     /// read into the decision.
     /// </summary>
-    public required DateTime EndInclusive { get; init; }
+    public required DateTimeOffset EndInclusive { get; init; }
 }
 
 /// <summary>Whether the provider creates the coalesced run or repurposes a row that already stands at the instant.</summary>
@@ -66,7 +66,7 @@ public enum CronRecoveryRunStepKind
 public sealed record CronRecoveryRunStep
 {
     /// <summary>The missed instant this step stands at, and the durable recovery stamp the run carries.</summary>
-    public required DateTime ScheduledAt { get; init; }
+    public required DateTimeOffset ScheduledAt { get; init; }
 
     /// <summary>Identity of the run: the request's reserved id when creating, the existing row's id when repurposing.</summary>
     public required Guid OccurrenceId { get; init; }
@@ -90,18 +90,18 @@ public sealed record CronRecoveryRunStep
 public sealed record CronRecoveryResolution
 {
     /// <summary>Exclusive lower bound of the rows this pass retires.</summary>
-    public required DateTime RetireFromExclusive { get; init; }
+    public required DateTimeOffset RetireFromExclusive { get; init; }
 
     /// <summary>
     /// Inclusive upper bound of the rows this pass retires. Stops at the examined prefix when a saturated coalesce
     /// evaluation found no run: an unexamined row beyond it is the next pass's only coalesce candidate, and retiring
     /// it would drop the run the backlog is still owed.
     /// </summary>
-    public required DateTime RetireThroughInclusive { get; init; }
+    public required DateTimeOffset RetireThroughInclusive { get; init; }
 
     /// <summary>The watermark to persist.</summary>
-    public required DateTime ReconciledThrough { get; init; }
+    public required DateTimeOffset ReconciledThrough { get; init; }
 
     /// <summary>The projection to persist.</summary>
-    public required DateTime NextDueAt { get; init; }
+    public required DateTimeOffset NextDueAt { get; init; }
 }

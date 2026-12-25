@@ -16,7 +16,7 @@ namespace Tests;
 /// </summary>
 public sealed class JobsShutdownWriteOutcomeTests : TestBase
 {
-    private static readonly DateTime _ScheduledAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _ScheduledAt = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     // The event the handler logs when a stop-time hand-back throws.
     private const int _ShutdownWriteFailedEventId = 3127;

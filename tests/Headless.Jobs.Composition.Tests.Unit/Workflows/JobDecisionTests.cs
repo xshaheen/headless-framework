@@ -423,7 +423,7 @@ public sealed class JobDecisionTests : TestBase
                 new TimeJobEntity
                 {
                     Function = "unit.decision.step",
-                    ScheduledAt = host.Services.GetRequiredService<TimeProvider>().GetUtcNow().UtcDateTime.AddHours(1),
+                    ScheduledAt = host.Services.GetRequiredService<TimeProvider>().GetUtcNow().AddHours(1),
                 },
                 AbortToken
             );
@@ -450,10 +450,7 @@ public sealed class JobDecisionTests : TestBase
                     {
                         Function = "unit.decision.step",
                         RunCondition = RunCondition.OnDecision,
-                        ScheduledAt = host
-                            .Services.GetRequiredService<TimeProvider>()
-                            .GetUtcNow()
-                            .UtcDateTime.AddHours(1),
+                        ScheduledAt = host.Services.GetRequiredService<TimeProvider>().GetUtcNow().AddHours(1),
                     },
                     AbortToken
                 );
@@ -531,7 +528,7 @@ public sealed class JobDecisionTests : TestBase
             WorkflowId = wfId,
             Function = "unit.decision.decide",
             Status = JobStatus.Idle,
-            ScheduledAt = now.UtcDateTime.AddSeconds(-1),
+            ScheduledAt = now.AddSeconds(-1),
             DeclaredDecisionPaths = ["approve"],
         };
         await provider.AddWorkflowAsync(
@@ -607,7 +604,7 @@ public sealed class JobDecisionTests : TestBase
                     Id = activeParentId,
                     Function = "unit.decision.decide",
                     Status = JobStatus.Idle,
-                    ScheduledAt = now.UtcDateTime.AddHours(1),
+                    ScheduledAt = now.AddHours(1),
                 },
             ],
             AbortToken

@@ -11,7 +11,7 @@ namespace Tests.MultiTenancy;
 
 public sealed class JobsExecutionTaskHandlerTenancyTests : TestBase
 {
-    private static readonly DateTime _ScheduledAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _ScheduledAt = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     [Fact]
     public async Task descriptor_missing_compatibility_delegate_observes_job_tenant_and_restores_ambient()

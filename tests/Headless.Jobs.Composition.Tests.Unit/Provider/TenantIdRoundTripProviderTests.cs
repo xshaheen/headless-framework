@@ -29,12 +29,12 @@ public sealed class TenantIdRoundTripProviderTests : TestBase
     private const string _ChildTenant = "tenant-child";
     private const string _GrandChildTenant = "tenant-gchild";
 
-    private static readonly DateTime _Now = new(2026, 06, 17, 12, 00, 00, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _Now = new(2026, 06, 17, 12, 00, 00, TimeSpan.Zero);
     private static readonly TimeSpan _Lease = TimeSpan.FromMinutes(5);
 
     private static JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> _Create()
     {
-        var time = new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
+        var time = new FakeTimeProvider(_Now);
         var services = new ServiceCollection();
         services.AddSingleton<TimeProvider>(time);
         services.AddSingleton<IGuidGenerator>(new SequentialGuidGenerator(SequentialGuidType.Version7));
@@ -44,7 +44,7 @@ public sealed class TenantIdRoundTripProviderTests : TestBase
     }
 
     // A root that the timed-out fallback sweep will claim: Idle + unowned, ScheduledAt well past the 1s window.
-    private static FakeTimeJob _RootTimeJob(DateTime scheduledAt)
+    private static FakeTimeJob _RootTimeJob(DateTimeOffset scheduledAt)
     {
         return new FakeTimeJob
         {

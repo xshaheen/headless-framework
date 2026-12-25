@@ -19,7 +19,7 @@ namespace Tests;
 
 public sealed class JobExecutionTaskHandlerTests : TestBase
 {
-    private static readonly DateTime _BaseTime = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _BaseTime = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     [Theory]
     [InlineData(0, false)]
@@ -126,7 +126,7 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
         job.ContractVersion = storedVersion;
         job.Retries = 0;
         // Due now, so the immediate acquire below takes it; the shared candidate is scheduled years ahead.
-        job.ScheduledAt = time.GetUtcNow().UtcDateTime;
+        job.ScheduledAt = time.GetUtcNow();
         (await store.AddTimeJobsAsync([job], AbortToken)).Should().Be(1);
         var invocations = 0;
         var exhausted = false;

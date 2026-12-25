@@ -19,12 +19,12 @@ public sealed class JoinGroupProviderTests : TestBase
 
     private sealed class FakeCronJob : CronJobEntity;
 
-    private static readonly DateTime _Now = new(2026, 06, 17, 12, 00, 00, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _Now = new(2026, 06, 17, 12, 00, 00, TimeSpan.Zero);
 
     private static JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> _Create()
     {
         var services = new ServiceCollection();
-        services.AddSingleton<TimeProvider>(new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero)));
+        services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
         services.AddHeadlessGuidGenerator();
         services.AddSingleton(
             new SchedulerOptionsBuilder { NodeId = "node-a", LeaseDuration = TimeSpan.FromMinutes(5) }

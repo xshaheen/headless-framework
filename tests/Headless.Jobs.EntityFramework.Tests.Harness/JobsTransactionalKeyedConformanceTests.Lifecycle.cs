@@ -166,7 +166,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
             {
                 JobScheduleResult? future = null;
                 JobScheduleResult? eligible = null;
-                var before = new DateTimeOffset(await fixture.ReadStoreUtcNowAsync(AbortToken));
+                var before = await fixture.ReadStoreUtcNowAsync(AbortToken);
                 ((FastNodeClock)host.Services.GetRequiredService<TimeProvider>()).UtcNow = before.AddHours(1);
                 await fixture.RunCoordinatedTransactionAsync(
                     host.Services,
@@ -191,12 +191,12 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
                 );
                 var store = host.Persistence;
                 var stored = await store.GetTimeJobByIdAsync(future!.RunId!.Value, AbortToken);
-                var beforeClaim = new DateTimeOffset(await fixture.ReadStoreUtcNowAsync(AbortToken));
+                var beforeClaim = await fixture.ReadStoreUtcNowAsync(AbortToken);
                 // SQL Server's EF-translated GETUTCDATE rounds to milliseconds; allow precision, not node/store skew.
                 var precision = TimeSpan.FromMilliseconds(10);
                 stored!.CreatedAt.Should().BeOnOrAfter(before - precision).And.BeOnOrBefore(beforeClaim + precision);
                 var claimed = await store.QueueTimedOutTimeJobsAsync(AbortToken).ToArrayAsync(AbortToken);
-                var afterClaim = new DateTimeOffset(await fixture.ReadStoreUtcNowAsync(AbortToken));
+                var afterClaim = await fixture.ReadStoreUtcNowAsync(AbortToken);
                 var due = claimed.Should().ContainSingle().Which;
                 due.Id.Should().Be(eligible!.RunId!.Value);
                 // Pickup projections contain execution inputs; the persisted row owns claim and key metadata.
@@ -213,7 +213,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
         );
 
     private static TimeJobEntity _NewTimeJob() =>
-        new() { Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName, ScheduledAt = _Due.UtcDateTime };
+        new() { Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName, ScheduledAt = _Due };
 
     // Builds an ENTIRELY SEPARATE DI container (with OverrideJobsDbContext), enlists the caller's outer
     // connection/transaction in observed mode through ITS factory, runs the body, and asserts the caller's handle
@@ -315,7 +315,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
 
         public Task StopAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 
-        public void RestartIfNeeded(DateTime? dueAtStore) { }
+        public void RestartIfNeeded(DateTimeOffset? dueAtStore) { }
 
         public void Restart()
         {

@@ -47,7 +47,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
             result.Should().NotBeNull();
             var advanced = result!;
 
-            // Bounded rather than exact: PostgreSQL materializes at microsecond granularity while SQL Server datetime2(7)
+            // Bounded rather than exact: PostgreSQL materializes at microsecond granularity while SQL Server datetimeoffset(7)
             // keeps ticks, so a round-tripped instant is only ever equal to within the column's precision.
             _AssertPositionCloseTo(advanced, seeded.NextDueAt, newProjection);
             _AssertPositionCloseTo(
@@ -617,18 +617,18 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         var cronId = Guid.NewGuid();
         await fixture.SeedCronJobAsync(cronId, "occupied-instant", "* * * * *", NodeDeathPolicy.Retry, ct);
 
-        // Whole seconds: PostgreSQL materializes DateTime at microsecond granularity, so a tick-precision instant
+        // Whole seconds: PostgreSQL materializes DateTimeOffset at microsecond granularity, so a tick-precision instant
         // would miss the guard's equality predicate and the scenario would report "materialized" for a reason
         // that has nothing to do with the terminal row.
         var now = await fixture.ReadStoreUtcNowAsync(ct);
-        var scheduledAt = new DateTime(
+        var scheduledAt = new DateTimeOffset(
             now.Year,
             now.Month,
             now.Day,
             now.Hour,
             now.Minute,
             now.Second,
-            DateTimeKind.Utc
+            TimeSpan.Zero
         ).AddMinutes(-1);
         var occurrenceId = Guid.NewGuid();
         await fixture.SeedCronOccurrenceAsync(
@@ -946,8 +946,8 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
             cancellationToken: ct
         );
         var definition = _Definition("0 0 * * * *");
-        DateTime transactionStart = default;
-        DateTime beforeInsert = default;
+        DateTimeOffset transactionStart = default;
+        DateTimeOffset beforeInsert = default;
 
         await fixture.RunCoordinatedTransactionAsync(
             host.Services,
@@ -1001,7 +1001,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
     {
         var ct = AbortToken;
         Guid definitionId;
-        DateTime seededNextDueAt;
+        DateTimeOffset seededNextDueAt;
 
         // The creating process. It never polls; it writes the definition and disappears.
         await using (var creator = await fixture.StartHostAsync("ae3-creator", start: false, cancellationToken: ct))
@@ -1134,7 +1134,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         };
 
     /// <summary>The clock an EF-translated <c>DateTime.UtcNow</c> resolves to inside the supplied transaction.</summary>
-    private async Task<DateTime> _ReadEnlistedClockAsync(
+    private async Task<DateTimeOffset> _ReadEnlistedClockAsync(
         DbConnection connection,
         DbTransaction transaction,
         CancellationToken cancellationToken
@@ -1145,7 +1145,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         command.CommandText = $"SELECT {fixture.EfTranslatedDatabaseClockSql}";
 
         var instant = (DateTime)(await command.ExecuteScalarAsync(cancellationToken))!;
-        return instant.Kind == DateTimeKind.Utc ? instant : DateTime.SpecifyKind(instant, DateTimeKind.Utc);
+        return new DateTimeOffset(DateTime.SpecifyKind(instant, DateTimeKind.Utc), TimeSpan.Zero);
     }
 
     private static CronScheduleMaterialization _Materialization(Guid cronJobId, CronSchedulePosition position) =>
@@ -1153,8 +1153,8 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
 
     private static void _AssertPositionCloseTo(
         CronSchedulePosition actual,
-        DateTime expectedReconciledThrough,
-        DateTime expectedNextDueAt
+        DateTimeOffset expectedReconciledThrough,
+        DateTimeOffset expectedNextDueAt
     )
     {
         actual.ReconciledThrough.Should().BeCloseTo(expectedReconciledThrough, _Tolerance);
@@ -1163,8 +1163,8 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
 
     private static void _AssertPositionCloseTo(
         CronScheduleAdvanceResult actual,
-        DateTime expectedReconciledThrough,
-        DateTime expectedNextDueAt
+        DateTimeOffset expectedReconciledThrough,
+        DateTimeOffset expectedNextDueAt
     )
     {
         actual.ReconciledThrough.Should().BeCloseTo(expectedReconciledThrough, _Tolerance);

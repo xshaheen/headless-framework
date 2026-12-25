@@ -75,21 +75,21 @@ public sealed class RelationalCronRecoveryScenarioBackend(IJobsCoordinationFixtu
         IJobsCoordinationFixture fixture,
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence,
         Guid cronJobId,
-        DateTime observedReconciledThrough,
-        DateTime firstInstant
+        DateTimeOffset observedReconciledThrough,
+        DateTimeOffset firstInstant
     ) : ICronRecoveryScenarioWorld
     {
         public Guid CronJobId => cronJobId;
 
-        public DateTime ObservedReconciledThrough => observedReconciledThrough;
+        public DateTimeOffset ObservedReconciledThrough => observedReconciledThrough;
 
         public long ScheduleRevision => 0L;
 
-        public DateTime FirstInstant => firstInstant;
+        public DateTimeOffset FirstInstant => firstInstant;
 
         public async Task<Guid> SeedOccurrenceAsync(
             CronRecoverySeedRow row,
-            DateTime scheduledAt,
+            DateTimeOffset scheduledAt,
             CancellationToken cancellationToken
         )
         {
@@ -105,7 +105,7 @@ public sealed class RelationalCronRecoveryScenarioBackend(IJobsCoordinationFixtu
                 (int)row.Status,
                 row.OwnerId,
                 NodeDeathPolicy.Retry,
-                row.OwnerId is null ? null : FixedInstants.FarFutureUtc,
+                row.OwnerId is null ? null : FixedInstants.FarFuture,
                 scheduledAt,
                 cancellationToken,
                 row.SkippedReason,
@@ -174,11 +174,11 @@ public sealed class RelationalCronRecoveryScenarioBackend(IJobsCoordinationFixtu
                 rows.Add(
                     new CronOccurrenceRowSnapshot(
                         reader.GetGuid(0),
-                        _Utc(reader.GetDateTime(1)),
+                        reader.GetFieldValue<DateTimeOffset>(1),
                         reader.GetString(2),
                         reader.GetString(3),
                         JobsCoordinationFixtureExtensions.ActiveHolder(lease),
-                        hasRecoveryStamp ? _Utc(reader.GetDateTime(4)) : null
+                        hasRecoveryStamp ? reader.GetFieldValue<DateTimeOffset>(4) : null
                     )
                 );
             }
@@ -189,11 +189,6 @@ public sealed class RelationalCronRecoveryScenarioBackend(IJobsCoordinationFixtu
         public async Task<CronSchedulePosition> ReadSchedulePositionAsync(CancellationToken cancellationToken)
         {
             return await fixture.ReadCronSchedulePositionAsync(cronJobId, cancellationToken);
-        }
-
-        private static DateTime _Utc(DateTime value)
-        {
-            return DateTime.SpecifyKind(value, DateTimeKind.Utc);
         }
     }
 }

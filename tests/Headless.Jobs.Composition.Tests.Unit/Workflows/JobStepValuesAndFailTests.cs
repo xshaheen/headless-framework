@@ -314,7 +314,7 @@ public sealed class JobStepValuesAndFailTests : TestBase
                 Function = StepValuesTestModule.StepFunction,
                 ContractVersion = JobContract.InitialVersion,
                 Request = Encoding.UTF8.GetBytes("{\"v\":1}"),
-                ScheduledAt = clock.GetUtcNow().UtcDateTime,
+                ScheduledAt = clock.GetUtcNow(),
             };
             var created = await store.ScheduleKeyedTimeJobAsync(key, gen1Job, expectedGeneration: null, AbortToken);
             created.Disposition.Should().Be(JobScheduleDisposition.Created);
@@ -354,7 +354,7 @@ public sealed class JobStepValuesAndFailTests : TestBase
                 Function = StepValuesTestModule.StepFunction,
                 ContractVersion = JobContract.InitialVersion,
                 Request = Encoding.UTF8.GetBytes("{\"v\":2}"),
-                ScheduledAt = clock.GetUtcNow().UtcDateTime.AddHours(2),
+                ScheduledAt = clock.GetUtcNow().AddHours(2),
             };
             var replaced = await store.ScheduleKeyedTimeJobAsync(
                 key,
@@ -564,7 +564,7 @@ public sealed class JobStepValuesAndFailTests : TestBase
                         Function = StepValuesTestModule.StepFunction,
                         ContractVersion = JobContract.InitialVersion,
                         Request = Encoding.UTF8.GetBytes("{\"v\":1}"),
-                        ScheduledAt = now.UtcDateTime,
+                        ScheduledAt = now,
                     },
                     new TimeJobEntity
                     {
@@ -572,7 +572,7 @@ public sealed class JobStepValuesAndFailTests : TestBase
                         Function = StepValuesTestModule.StepFunction,
                         ContractVersion = JobContract.InitialVersion,
                         Request = Encoding.UTF8.GetBytes("{\"v\":1}"),
-                        ScheduledAt = now.UtcDateTime,
+                        ScheduledAt = now,
                     },
                 ],
                 AbortToken
@@ -629,7 +629,7 @@ public sealed class JobStepValuesAndFailTests : TestBase
                 Id = fanOutRootId,
                 Function = StepValuesTestModule.StepFunction,
                 ContractVersion = JobContract.InitialVersion,
-                ScheduledAt = now.UtcDateTime.AddHours(1),
+                ScheduledAt = now.AddHours(1),
             };
             var fanOutBranch = new TimeJobEntity
             {
@@ -638,7 +638,7 @@ public sealed class JobStepValuesAndFailTests : TestBase
                 ContractVersion = JobContract.InitialVersion,
                 RunCondition = RunCondition.OnSuccess,
                 JoinId = fanOutJoinId,
-                ScheduledAt = now.UtcDateTime.AddHours(2),
+                ScheduledAt = now.AddHours(2),
             };
             var fanOutJoin = new TimeJobEntity
             {
@@ -647,7 +647,7 @@ public sealed class JobStepValuesAndFailTests : TestBase
                 ContractVersion = JobContract.InitialVersion,
                 RunCondition = RunCondition.OnSuccess,
                 JoinPolicy = JoinPolicy.AllSucceeded,
-                ScheduledAt = now.UtcDateTime.AddHours(3),
+                ScheduledAt = now.AddHours(3),
             };
             fanOutRoot.Children.Add(fanOutBranch);
             fanOutRoot.Children.Add(fanOutJoin);

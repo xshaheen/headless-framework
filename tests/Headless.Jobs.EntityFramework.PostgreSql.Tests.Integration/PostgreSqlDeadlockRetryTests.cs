@@ -28,7 +28,7 @@ public sealed class PostgreSqlDeadlockRetryTests(PostgreSqlJobsCoordinationFixtu
         var childA = Guid.NewGuid();
         var childB = Guid.NewGuid();
         // wall-clock: the real store judges lease expiry against PostgreSQL's clock_timestamp().
-        var initialExpiry = DateTime.UtcNow.AddMinutes(1);
+        var initialExpiry = DateTimeOffset.UtcNow.AddMinutes(1);
 
         await fixture.SeedTimeJobAsync(
             parentId,
@@ -119,7 +119,7 @@ public sealed class PostgreSqlDeadlockRetryTests(PostgreSqlJobsCoordinationFixtu
         var (_, firstLease, _, _) = await fixture.ReadTimeJobDetailAsync(firstChild, ct);
         var (_, secondLease, _, _) = await fixture.ReadTimeJobDetailAsync(secondChild, ct);
 
-        parentLease.ExpiresAt.Should().BeAfter(new DateTimeOffset(initialExpiry, TimeSpan.Zero));
+        parentLease.ExpiresAt.Should().BeAfter(initialExpiry);
         firstLease.ExpiresAt.Should().Be(parentLease.ExpiresAt);
         secondLease.ExpiresAt.Should().Be(parentLease.ExpiresAt);
     }
@@ -138,7 +138,7 @@ public sealed class PostgreSqlDeadlockRetryTests(PostgreSqlJobsCoordinationFixtu
             ownerId: null,
             NodeDeathPolicy.Retry,
             lockedUntil: null,
-            FixedInstants.LongPastUtc,
+            FixedInstants.LongPast,
             ct
         );
         var deadlocksBefore = await _ReadDeadlockCountAsync(ct);

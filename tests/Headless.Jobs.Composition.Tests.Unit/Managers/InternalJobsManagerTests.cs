@@ -21,13 +21,13 @@ public sealed class InternalJobsManagerTests : TestBase
     // The lease generation the claim drew; the manager must hand it to every fenced write it issues for the row.
     private const long _ClaimGeneration = 1;
 
-    private static readonly DateTime _StoreNow = new(2026, 8, 15, 12, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _StoreNow = new(2026, 8, 15, 12, 0, 0, TimeSpan.Zero);
 
     [Fact]
     public async Task should_notify_and_use_strict_next_utc_occurrence_when_cron_control_is_accepted()
     {
         var now = new DateTimeOffset(2026, 7, 17, 10, 30, 0, TimeSpan.Zero);
-        var scheduleAnchor = now.UtcDateTime.AddHours(2);
+        var scheduleAnchor = now.AddHours(2);
         var occurrenceId = Guid.Parse("01981a13-d9c0-7000-8000-000000000001");
         var guidGenerator = Substitute.For<IGuidGenerator>();
         guidGenerator.Create().Returns(occurrenceId);
@@ -45,13 +45,15 @@ public sealed class InternalJobsManagerTests : TestBase
         sut.Provider.ResumeCronJobAsync(
                 definition.Id,
                 definition.ScheduleRevision,
-                Arg.Any<Func<DateTime, CronJobOccurrenceEntity<FakeCronJob>?>>(),
+                Arg.Any<Func<DateTimeOffset, CronJobOccurrenceEntity<FakeCronJob>?>>(),
                 now,
                 AbortToken
             )
             .Returns(call =>
             {
-                var occurrence = call.Arg<Func<DateTime, CronJobOccurrenceEntity<FakeCronJob>?>>()(scheduleAnchor)!;
+                var occurrence = call.Arg<Func<DateTimeOffset, CronJobOccurrenceEntity<FakeCronJob>?>>()(
+                    scheduleAnchor
+                )!;
                 occurrence.Id.Should().Be(occurrenceId);
                 occurrence.ScheduledAt.Should().Be(scheduleAnchor.AddMinutes(1));
                 occurrence.Status.Should().Be(JobStatus.Idle);
@@ -106,14 +108,14 @@ public sealed class InternalJobsManagerTests : TestBase
         string expectedOccurrenceText
     )
     {
-        var transition = DateTimeOffset.Parse(transitionText, CultureInfo.InvariantCulture).UtcDateTime;
+        var transition = DateTimeOffset.Parse(transitionText, CultureInfo.InvariantCulture);
         var zone = TimeZoneInfo.FindSystemTimeZoneById(timeZoneId);
         var because = $"the host's tzdata must place {timeZoneId}'s transition at {transitionText}";
         zone.GetUtcOffset(transition.AddSeconds(-1)).Should().Be(TimeSpan.FromHours(offsetBeforeHours), because);
         zone.GetUtcOffset(transition).Should().Be(TimeSpan.FromHours(offsetAfterHours), because);
 
         var resumeTime = DateTimeOffset.Parse(resumeTimeText, CultureInfo.InvariantCulture);
-        var expectedOccurrence = DateTimeOffset.Parse(expectedOccurrenceText, CultureInfo.InvariantCulture).UtcDateTime;
+        var expectedOccurrence = DateTimeOffset.Parse(expectedOccurrenceText, CultureInfo.InvariantCulture);
         var sut = _CreateSut(timeProvider: new FakeTimeProvider(resumeTime));
         var definition = new FakeCronJob
         {
@@ -128,17 +130,15 @@ public sealed class InternalJobsManagerTests : TestBase
         sut.Provider.ResumeCronJobAsync(
                 definition.Id,
                 definition.ScheduleRevision,
-                Arg.Any<Func<DateTime, CronJobOccurrenceEntity<FakeCronJob>?>>(),
+                Arg.Any<Func<DateTimeOffset, CronJobOccurrenceEntity<FakeCronJob>?>>(),
                 resumeTime,
                 AbortToken
             )
             .Returns(call =>
             {
-                var occurrence = call.Arg<Func<DateTime, CronJobOccurrenceEntity<FakeCronJob>?>>()(
-                    resumeTime.UtcDateTime
-                )!;
+                var occurrence = call.Arg<Func<DateTimeOffset, CronJobOccurrenceEntity<FakeCronJob>?>>()(resumeTime)!;
                 occurrence.ScheduledAt.Should().Be(expectedOccurrence);
-                occurrence.ScheduledAt.Kind.Should().Be(DateTimeKind.Utc);
+                occurrence.ScheduledAt.Offset.Should().Be(TimeSpan.Zero);
                 return definition;
             });
 
@@ -263,7 +263,7 @@ public sealed class InternalJobsManagerTests : TestBase
             CronJobId = cron.Id,
             CronJob = cron,
             Function = cron.Function,
-            ScheduledAt = new DateTime(2026, 8, 8, 5, 0, 0, DateTimeKind.Utc),
+            ScheduledAt = new DateTimeOffset(2026, 8, 8, 5, 0, 0, TimeSpan.Zero),
             RetryCount = 1,
         };
         var laterOccurrence = new CronJobOccurrenceEntity<FakeCronJob>
@@ -487,7 +487,7 @@ public sealed class InternalJobsManagerTests : TestBase
         sut.Provider.ReleaseDeadNodeOccurrenceResourcesAsync(default!, AbortToken)
             .ReturnsForAnyArgs(Task.FromResult(default(JobReclaimCounts)));
         sut.Provider.ApplyParentTerminalRunConditionsAsync(parentId: null, AbortToken)
-            .ReturnsForAnyArgs(Task.FromResult<DateTime?>(null));
+            .ReturnsForAnyArgs(Task.FromResult<DateTimeOffset?>(null));
 
         string[] owners = ["node-a@1", "node-b@1", "node-c@1"];
         await sut.Manager.ReleaseDeadNodeResources(owners, AbortToken);
@@ -515,7 +515,7 @@ public sealed class InternalJobsManagerTests : TestBase
         sut.Provider.ReleaseDeadNodeOccurrenceResourcesAsync(default!, AbortToken)
             .ReturnsForAnyArgs(Task.FromResult(new JobReclaimCounts { Skipped = 1 }));
         sut.Provider.ApplyParentTerminalRunConditionsAsync(parentId: null, AbortToken)
-            .ReturnsForAnyArgs(Task.FromResult<DateTime?>(null));
+            .ReturnsForAnyArgs(Task.FromResult<DateTimeOffset?>(null));
 
         var act = () => sut.Manager.ReleaseDeadNodeResources(["node-a@1", "node-b@1", "node-c@1"], AbortToken);
 
@@ -538,7 +538,9 @@ public sealed class InternalJobsManagerTests : TestBase
             sut.Provider.ReclaimStalledCronJobOccurrencesAsync(AbortToken)
                 .ReturnsForAnyArgs(Task.FromResult(new JobReclaimCounts { Released = 1 }));
             sut.Provider.ApplyParentTerminalRunConditionsAsync(parentId: null, AbortToken)
-                .ReturnsForAnyArgs(Task.FromException<DateTime?>(new InvalidOperationException("reconcile failed")));
+                .ReturnsForAnyArgs(
+                    Task.FromException<DateTimeOffset?>(new InvalidOperationException("reconcile failed"))
+                );
         }
         else
         {
@@ -547,7 +549,7 @@ public sealed class InternalJobsManagerTests : TestBase
             sut.Provider.ReclaimStalledCronJobOccurrencesAsync(AbortToken)
                 .ReturnsForAnyArgs(Task.FromResult(new JobReclaimCounts { Released = 1, MarkedFailed = 2 }));
             sut.Provider.ApplyParentTerminalRunConditionsAsync(parentId: null, AbortToken)
-                .ReturnsForAnyArgs(Task.FromResult<DateTime?>(null));
+                .ReturnsForAnyArgs(Task.FromResult<DateTimeOffset?>(null));
         }
 
         var act = () => sut.Manager.ReclaimStalledResources(AbortToken);
@@ -754,7 +756,7 @@ public sealed class InternalJobsManagerTests : TestBase
     public async Task run_timed_out_tickers_preserves_the_cron_recovery_stamp()
     {
         var sut = _CreateSut();
-        var earliestMissed = new DateTime(2026, 7, 26, 15, 0, 0, DateTimeKind.Utc);
+        var earliestMissed = new DateTimeOffset(2026, 7, 26, 15, 0, 0, TimeSpan.Zero);
         var occurrence = new CronJobOccurrenceEntity<FakeCronJob>
         {
             Id = Guid.NewGuid(),
@@ -781,7 +783,7 @@ public sealed class InternalJobsManagerTests : TestBase
         var scheduler = Substitute.For<IJobsHostScheduler>();
         sut.Services.GetService(typeof(IJobsHostScheduler)).Returns(scheduler);
         sut.Provider.ApplyParentTerminalRunConditionsAsync(parentId: null, AbortToken)
-            .ReturnsForAnyArgs(Task.FromResult<DateTime?>(_StoreNow));
+            .ReturnsForAnyArgs(Task.FromResult<DateTimeOffset?>(_StoreNow));
 
         await sut.Manager.ReclaimStalledResources(AbortToken);
         clock.Advance(TimeSpan.FromMilliseconds(100));
@@ -803,7 +805,10 @@ public sealed class InternalJobsManagerTests : TestBase
         sut.Services.GetService(typeof(IJobsHostScheduler)).Returns(scheduler);
         var futureChild = _StoreNow.AddHours(1);
         sut.Provider.ApplyParentTerminalRunConditionsAsync(parentId: null, AbortToken)
-            .ReturnsForAnyArgs(Task.FromResult<DateTime?>(futureChild), Task.FromResult<DateTime?>(_StoreNow));
+            .ReturnsForAnyArgs(
+                Task.FromResult<DateTimeOffset?>(futureChild),
+                Task.FromResult<DateTimeOffset?>(_StoreNow)
+            );
 
         await sut.Manager.ReclaimStalledResources(AbortToken);
         await sut.Manager.ReclaimStalledResources(AbortToken);
@@ -899,7 +904,7 @@ public sealed class InternalJobsManagerTests : TestBase
 
     private static TimeJobEntity _TimeJob(
         string function,
-        DateTime? scheduledAt = null,
+        DateTimeOffset? scheduledAt = null,
         string? tenantId = null,
         RunCondition? runCondition = null,
         TimeJobEntity[]? children = null

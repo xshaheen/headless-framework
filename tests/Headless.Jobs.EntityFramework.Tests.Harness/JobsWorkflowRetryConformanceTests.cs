@@ -84,9 +84,7 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
         var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
         var provider = (JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity>)store;
         var dbFactory = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
-        var now = new DateTimeOffset(
-            DateTime.SpecifyKind((await store.GetNextWorkflowDeadlineAsync(ct)).StoreNow!.Value, DateTimeKind.Utc)
-        );
+        var now = (await store.GetNextWorkflowDeadlineAsync(ct)).StoreNow!.Value;
         var wfId = Guid.NewGuid();
         var childId = Guid.NewGuid();
         var compId = Guid.NewGuid();
@@ -100,7 +98,7 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
                 Status = JobWorkflowStatus.Running,
                 Revision = 1,
                 CreatedAt = now,
-                ChangedAt = now.UtcDateTime,
+                ChangedAt = now,
             },
             new TimeJobEntity
             {
@@ -108,8 +106,8 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
                 WorkflowId = wfId,
                 Function = WorkflowRetryTestModule.StepFunction,
                 Status = JobStatus.Failed,
-                ScheduledAt = now.UtcDateTime,
-                AuthoredScheduledAt = now.UtcDateTime,
+                ScheduledAt = now,
+                AuthoredScheduledAt = now,
                 CreatedAt = now,
                 UpdatedAt = now,
                 ExecutedAt = now,
@@ -122,8 +120,8 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
                         WorkflowId = wfId,
                         Function = WorkflowRetryTestModule.StepFunction,
                         RunCondition = RunCondition.OnSuccess,
-                        ScheduledAt = now.UtcDateTime.AddHours(1),
-                        AuthoredScheduledAt = now.UtcDateTime.AddHours(1),
+                        ScheduledAt = now.AddHours(1),
+                        AuthoredScheduledAt = now.AddHours(1),
                         Status = JobStatus.Idle,
                         CreatedAt = now,
                         UpdatedAt = now,
@@ -136,7 +134,7 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
                 WorkflowId = wfId,
                 Function = JobContract.WorkflowCompletionFunction,
                 Status = JobStatus.Succeeded,
-                ScheduledAt = now.UtcDateTime,
+                ScheduledAt = now,
                 OnNodeDeath = NodeDeathPolicy.Retry,
                 CreatedAt = now,
                 UpdatedAt = now,
@@ -217,7 +215,7 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
                 Status = JobWorkflowStatus.Running,
                 Revision = 1,
                 CreatedAt = now,
-                ChangedAt = now.UtcDateTime,
+                ChangedAt = now,
             },
             new TimeJobEntity
             {
@@ -226,8 +224,8 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
                 Function = WorkflowRetryTestModule.StepFunction,
                 DeclaredDecisionPaths = ["alpha"],
                 Status = JobStatus.Failed,
-                ScheduledAt = now.UtcDateTime,
-                AuthoredScheduledAt = now.UtcDateTime,
+                ScheduledAt = now,
+                AuthoredScheduledAt = now,
                 CreatedAt = now,
                 UpdatedAt = now,
                 ExecutedAt = now,
@@ -241,8 +239,8 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
                         Function = WorkflowRetryTestModule.StepFunction,
                         RunCondition = RunCondition.OnDecision,
                         DecisionPath = "alpha",
-                        ScheduledAt = now.UtcDateTime.AddHours(1),
-                        AuthoredScheduledAt = now.UtcDateTime.AddHours(1),
+                        ScheduledAt = now.AddHours(1),
+                        AuthoredScheduledAt = now.AddHours(1),
                         Status = JobStatus.Idle,
                         CreatedAt = now,
                         UpdatedAt = now,
@@ -270,7 +268,7 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
                 WorkflowId = decWfId,
                 Function = JobContract.WorkflowCompletionFunction,
                 Status = JobStatus.Succeeded,
-                ScheduledAt = now.UtcDateTime,
+                ScheduledAt = now,
                 OnNodeDeath = NodeDeathPolicy.Retry,
                 CreatedAt = now,
                 UpdatedAt = now,
@@ -366,7 +364,7 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
                 Status = JobWorkflowStatus.Running,
                 Revision = 1,
                 CreatedAt = now,
-                ChangedAt = now.UtcDateTime,
+                ChangedAt = now,
             },
             new TimeJobEntity
             {
@@ -374,8 +372,8 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
                 WorkflowId = waitOnlyWfId,
                 Function = WorkflowRetryTestModule.StepFunction,
                 Status = JobStatus.Failed,
-                ScheduledAt = now.UtcDateTime,
-                AuthoredScheduledAt = now.UtcDateTime,
+                ScheduledAt = now,
+                AuthoredScheduledAt = now,
                 CreatedAt = now,
                 UpdatedAt = now,
                 ExecutedAt = now,
@@ -404,7 +402,7 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
                 WorkflowId = waitOnlyWfId,
                 Function = JobContract.WorkflowCompletionFunction,
                 Status = JobStatus.Succeeded,
-                ScheduledAt = now.UtcDateTime,
+                ScheduledAt = now,
                 OnNodeDeath = NodeDeathPolicy.Retry,
                 CreatedAt = now,
                 UpdatedAt = now,
@@ -496,7 +494,7 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
                 Status = JobWorkflowStatus.Running,
                 Revision = 1,
                 CreatedAt = now,
-                ChangedAt = now.UtcDateTime,
+                ChangedAt = now,
             },
             new TimeJobEntity
             {
@@ -504,8 +502,8 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
                 WorkflowId = wfId,
                 Function = WorkflowRetryTestModule.StepFunction,
                 Status = JobStatus.Failed,
-                ScheduledAt = now.UtcDateTime,
-                AuthoredScheduledAt = now.UtcDateTime,
+                ScheduledAt = now,
+                AuthoredScheduledAt = now,
                 CreatedAt = now,
                 UpdatedAt = now,
                 ExecutedAt = now,
@@ -518,8 +516,8 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
                         WorkflowId = wfId,
                         Function = WorkflowRetryTestModule.StepFunction,
                         RunCondition = RunCondition.OnSuccess,
-                        ScheduledAt = now.UtcDateTime.AddHours(1),
-                        AuthoredScheduledAt = now.UtcDateTime.AddHours(1),
+                        ScheduledAt = now.AddHours(1),
+                        AuthoredScheduledAt = now.AddHours(1),
                         Status = JobStatus.Idle,
                         CreatedAt = now,
                         UpdatedAt = now,
@@ -532,7 +530,7 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
                 WorkflowId = wfId,
                 Function = JobContract.WorkflowCompletionFunction,
                 Status = JobStatus.Succeeded,
-                ScheduledAt = now.UtcDateTime,
+                ScheduledAt = now,
                 OnNodeDeath = NodeDeathPolicy.Retry,
                 CreatedAt = now,
                 UpdatedAt = now,
@@ -587,7 +585,7 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
             .Where(x => x.Id == workflowId)
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.DeadlineAt, deadlineAt), ct);
         updated.Should().Be(1);
-        services.GetService<IJobsHostScheduler>()?.RestartIfNeeded(deadlineAt.UtcDateTime);
+        services.GetService<IJobsHostScheduler>()?.RestartIfNeeded(deadlineAt);
     }
 
     protected static async Task _SetWorkflowPurgeAfterAsync(
@@ -623,13 +621,13 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
     protected static async Task _SetStepScheduledAtAsync(
         IServiceProvider services,
         Guid stepId,
-        DateTime scheduledAt,
+        DateTimeOffset scheduledAt,
         CancellationToken ct
     )
     {
         var dbFactory = services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
         await using var db = await dbFactory.CreateDbContextAsync(ct);
-        var utc = DateTime.SpecifyKind(scheduledAt, DateTimeKind.Utc);
+        var utc = scheduledAt;
         var step = await db.Set<TimeJobEntity>()
             .AsNoTracking()
             .Where(x => x.Id == stepId)
@@ -639,7 +637,7 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
         int updated;
         if (step.WaitArmedAt is not null && step.WaitTimeoutTicks is { } timeoutTicks)
         {
-            var shiftedArmedAt = new DateTimeOffset(utc, TimeSpan.Zero) - TimeSpan.FromTicks(timeoutTicks);
+            var shiftedArmedAt = utc - TimeSpan.FromTicks(timeoutTicks);
             updated = await db.Set<TimeJobEntity>()
                 .Where(x => x.Id == stepId)
                 .ExecuteUpdateAsync(

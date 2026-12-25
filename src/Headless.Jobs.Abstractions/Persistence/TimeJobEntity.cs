@@ -78,7 +78,7 @@ public class TimeJobEntity<TTicker> : BaseJobEntity
     /// the store sets it to its own instant when it writes the row, so the enqueuing node's clock skew does not move
     /// it.
     /// </summary>
-    public virtual DateTime? ScheduledAt { get; set; }
+    public virtual DateTimeOffset? ScheduledAt { get; set; }
 
     /// <summary>
     /// Frozen UTC scheduled instant explicitly authored on a workflow step via a timed builder overload, or
@@ -87,7 +87,7 @@ public class TimeJobEntity<TTicker> : BaseJobEntity
     /// descendants even after releases, backoffs, or deferred retries rewrite <see cref="ScheduledAt"/>.
     /// </summary>
     /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
-    public virtual DateTime? AuthoredScheduledAt { get; set; }
+    public virtual DateTimeOffset? AuthoredScheduledAt { get; set; }
 
     /// <summary>UTC timestamp when execution completed, or <see langword="null"/> if not yet completed.</summary>
     public virtual DateTimeOffset? ExecutedAt { get; internal set; }

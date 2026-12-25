@@ -253,7 +253,7 @@ public sealed class JobsInMemoryDashboardDeletesTests : TestBase
             Id = Guid.NewGuid(),
             Function = _Function,
             Status = JobStatus.Idle,
-            ScheduledAt = _Now.UtcDateTime.AddMinutes(-1),
+            ScheduledAt = _Now.AddMinutes(-1),
             CreatedAt = _Now.AddMinutes(-2),
             UpdatedAt = _Now.AddMinutes(-2),
         };
@@ -294,8 +294,8 @@ public sealed class JobsInMemoryDashboardDeletesTests : TestBase
             Id = Guid.NewGuid(),
             Function = "report.build",
             Expression = "0 0 * * * *",
-            ReconciledThrough = _Now.UtcDateTime.AddHours(-1),
-            NextDueAt = _Now.UtcDateTime.AddHours(1),
+            ReconciledThrough = _Now.AddHours(-1),
+            NextDueAt = _Now.AddHours(1),
             CreatedAt = _Now.AddDays(-1),
             UpdatedAt = _Now.AddDays(-1),
         };
@@ -318,7 +318,7 @@ public sealed class JobsInMemoryDashboardDeletesTests : TestBase
                 Id = Guid.NewGuid(),
                 CronJobId = cronJobId,
                 Status = status,
-                ScheduledAt = _Now.UtcDateTime.AddHours(-index - 1),
+                ScheduledAt = _Now.AddHours(-index - 1),
                 CreatedAt = _Now.AddDays(-1),
                 UpdatedAt = _Now.AddDays(-1),
             })

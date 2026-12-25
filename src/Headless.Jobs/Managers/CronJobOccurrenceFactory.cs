@@ -13,7 +13,7 @@ internal static class CronJobOccurrenceFactory
     /// <see langword="null" /> when the expression has no occurrence after the anchor, which the provider treats as
     /// "no replacement".
     /// </summary>
-    public static Func<DateTime, CronJobOccurrenceEntity<TCronJob>?> CreateStoreAnchored<TCronJob>(
+    public static Func<DateTimeOffset, CronJobOccurrenceEntity<TCronJob>?> CreateStoreAnchored<TCronJob>(
         TCronJob definition,
         CronScheduleCache cronScheduleCache,
         DateTimeOffset now,
@@ -39,7 +39,7 @@ internal static class CronJobOccurrenceFactory
 
     public static CronJobOccurrenceEntity<TCronJob> Create<TCronJob>(
         TCronJob definition,
-        DateTime scheduledAt,
+        DateTimeOffset scheduledAt,
         DateTimeOffset now,
         IGuidGenerator guidGenerator
     )

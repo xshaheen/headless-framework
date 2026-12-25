@@ -30,7 +30,7 @@ public sealed class JobsInMemoryFailureFingerprintTests : TestBase
     public async Task should_store_the_carried_fingerprint_on_a_failure_write_and_clear_it_on_requeue()
     {
         var store = _Create();
-        var job = _TimeJob(lockedUntil: _Now.UtcDateTime.AddMinutes(5), NodeDeathPolicy.Retry);
+        var job = _TimeJob(lockedUntil: _Now.AddMinutes(5), NodeDeathPolicy.Retry);
         await store.AddTimeJobsAsync([job], AbortToken);
 
         var failure = _State(job.Id)
@@ -50,9 +50,9 @@ public sealed class JobsInMemoryFailureFingerprintTests : TestBase
     public async Task should_store_the_lease_lapsed_fingerprint_when_the_stalled_sweep_fails_a_run()
     {
         var store = _Create();
-        var job = _TimeJob(lockedUntil: _Now.UtcDateTime.AddMinutes(-1), NodeDeathPolicy.MarkFailed);
+        var job = _TimeJob(lockedUntil: _Now.AddMinutes(-1), NodeDeathPolicy.MarkFailed);
         await store.AddTimeJobsAsync([job], AbortToken);
-        var occurrence = await _AddOccurrenceAsync(store, lockedUntil: _Now.UtcDateTime.AddMinutes(-1));
+        var occurrence = await _AddOccurrenceAsync(store, lockedUntil: _Now.AddMinutes(-1));
 
         (await store.ReclaimStalledTimeJobsAsync(AbortToken)).Total.Should().Be(1);
         (await store.ReclaimStalledCronJobOccurrencesAsync(AbortToken)).Total.Should().Be(1);
@@ -69,9 +69,9 @@ public sealed class JobsInMemoryFailureFingerprintTests : TestBase
     public async Task should_store_the_node_not_alive_fingerprint_when_the_dead_node_sweep_fails_a_run()
     {
         var store = _Create();
-        var job = _TimeJob(lockedUntil: _Now.UtcDateTime.AddMinutes(-1), NodeDeathPolicy.MarkFailed);
+        var job = _TimeJob(lockedUntil: _Now.AddMinutes(-1), NodeDeathPolicy.MarkFailed);
         await store.AddTimeJobsAsync([job], AbortToken);
-        var occurrence = await _AddOccurrenceAsync(store, lockedUntil: _Now.UtcDateTime.AddMinutes(-1));
+        var occurrence = await _AddOccurrenceAsync(store, lockedUntil: _Now.AddMinutes(-1));
 
         (await store.ReleaseDeadNodeTimeJobResourcesAsync(_Owner, AbortToken)).Total.Should().Be(1);
         (await store.ReleaseDeadNodeOccurrenceResourcesAsync(_Owner, AbortToken)).Total.Should().Be(1);
@@ -84,9 +84,9 @@ public sealed class JobsInMemoryFailureFingerprintTests : TestBase
     public async Task should_store_the_shutdown_fingerprint_when_a_stopping_node_settles_a_run_as_failed()
     {
         var store = _Create();
-        var job = _TimeJob(lockedUntil: _Now.UtcDateTime.AddMinutes(5), NodeDeathPolicy.MarkFailed);
+        var job = _TimeJob(lockedUntil: _Now.AddMinutes(5), NodeDeathPolicy.MarkFailed);
         await store.AddTimeJobsAsync([job], AbortToken);
-        var occurrence = await _AddOccurrenceAsync(store, lockedUntil: _Now.UtcDateTime.AddMinutes(5));
+        var occurrence = await _AddOccurrenceAsync(store, lockedUntil: _Now.AddMinutes(5));
 
         (
             await store.SettleInterruptedTimeJobAsync(
@@ -122,7 +122,7 @@ public sealed class JobsInMemoryFailureFingerprintTests : TestBase
     )
     {
         var store = _Create();
-        var job = _TimeJob(lockedUntil: _Now.UtcDateTime.AddMinutes(5), NodeDeathPolicy.MarkFailed);
+        var job = _TimeJob(lockedUntil: _Now.AddMinutes(5), NodeDeathPolicy.MarkFailed);
         await store.AddTimeJobsAsync([job], AbortToken);
         var failure = _State(job.Id)
             .SetProperty(x => x.Status, JobStatus.Failed)
@@ -162,7 +162,7 @@ public sealed class JobsInMemoryFailureFingerprintTests : TestBase
         return new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(services.BuildServiceProvider());
     }
 
-    private static FakeTimeJob _TimeJob(DateTime lockedUntil, NodeDeathPolicy policy)
+    private static FakeTimeJob _TimeJob(DateTimeOffset lockedUntil, NodeDeathPolicy policy)
     {
         return new FakeTimeJob
         {
@@ -171,7 +171,7 @@ public sealed class JobsInMemoryFailureFingerprintTests : TestBase
             Status = JobStatus.InProgress,
             Lease = TestLeases.Held(_Owner, lockedUntil),
             OnNodeDeath = policy,
-            ScheduledAt = _Now.UtcDateTime.AddMinutes(-2),
+            ScheduledAt = _Now.AddMinutes(-2),
         };
     }
 
@@ -188,7 +188,7 @@ public sealed class JobsInMemoryFailureFingerprintTests : TestBase
 
     private async Task<CronJobOccurrenceEntity<FakeCronJob>> _AddOccurrenceAsync(
         JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> store,
-        DateTime lockedUntil
+        DateTimeOffset lockedUntil
     )
     {
         var cronJob = new FakeCronJob
@@ -203,7 +203,7 @@ public sealed class JobsInMemoryFailureFingerprintTests : TestBase
             Status = JobStatus.InProgress,
             Lease = TestLeases.Held(_Owner, lockedUntil),
             OnNodeDeath = NodeDeathPolicy.MarkFailed,
-            ScheduledAt = _Now.UtcDateTime.AddMinutes(-1),
+            ScheduledAt = _Now.AddMinutes(-1),
             CronJobId = cronJob.Id,
             CronJob = cronJob,
         };

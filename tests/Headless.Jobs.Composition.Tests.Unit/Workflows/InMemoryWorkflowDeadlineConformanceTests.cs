@@ -62,7 +62,7 @@ public sealed class InMemoryWorkflowDeadlineConformanceTests : TestBase
         store.SetWorkflowDeadlineAtForTest(workflowId, deadlineAt);
         if (wake)
         {
-            services.GetService<IJobsHostScheduler>()?.RestartIfNeeded(deadlineAt.UtcDateTime);
+            services.GetService<IJobsHostScheduler>()?.RestartIfNeeded(deadlineAt);
         }
 
         return Task.CompletedTask;
@@ -94,7 +94,7 @@ public sealed class InMemoryWorkflowDeadlineConformanceTests : TestBase
             var scheduler = host.Services.GetRequiredService<IJobScheduler>();
             var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
             var peek = await store.GetNextWorkflowDeadlineAsync(AbortToken);
-            var storeNow = new DateTimeOffset(DateTime.SpecifyKind(peek.StoreNow!.Value, DateTimeKind.Utc));
+            var storeNow = peek.StoreNow!.Value;
 
             var wf = JobWorkflow
                 .Named("inmem-wake-nearer-deadline")

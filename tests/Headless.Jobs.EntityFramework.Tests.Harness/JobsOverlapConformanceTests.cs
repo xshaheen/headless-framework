@@ -283,7 +283,7 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
             (int)status,
             owned ? "node-b@1" : null,
             NodeDeathPolicy.Retry,
-            owned ? FixedInstants.FarFutureUtc : null,
+            owned ? FixedInstants.FarFuture : null,
             seeded.ReconciledThrough,
             ct
         );

@@ -543,7 +543,7 @@ public static class JobsWorkflowRetryScenarios
 
     public static async Task TimingAndWaitScenariosAsync(
         IServiceProvider services,
-        Func<Guid, DateTime, CancellationToken, Task> setStepScheduledAtAsync,
+        Func<Guid, DateTimeOffset, CancellationToken, Task> setStepScheduledAtAsync,
         CancellationToken ct
     )
     {
@@ -622,12 +622,12 @@ public static class JobsWorkflowRetryScenarios
             );
             released.Should().BeTrue();
             s2Released!.AuthoredScheduledAt.Should().NotBeNull();
-            s2Released.ScheduledAt.Should().BeAfter(storeNow.UtcDateTime.AddHours(3));
+            s2Released.ScheduledAt.Should().BeAfter(storeNow.AddHours(3));
             ctrl.Count("s2-future").Should().Be(0, "future authored child must wait until its authored time");
 
             // Move s2's stored ScheduledAt into the past and wake the scheduler -> completes Succeeded.
             var nowAgain = await _GetStoreUtcNowAsync(store, ct);
-            await setStepScheduledAtAsync(s2Released.Id, nowAgain.UtcDateTime.AddSeconds(-5), ct);
+            await setStepScheduledAtAsync(s2Released.Id, nowAgain.AddSeconds(-5), ct);
 
             await _WaitForStatusAsync(scheduler, wfId, JobWorkflowStatus.Succeeded, ct);
             ctrl.Count("s2-future").Should().Be(1);
@@ -746,7 +746,7 @@ public static class JobsWorkflowRetryScenarios
             armed.Should().BeTrue();
 
             var now = await _GetStoreUtcNowAsync(store, ct);
-            await setStepScheduledAtAsync(armedWait!.Id, now.UtcDateTime.AddSeconds(-5), ct);
+            await setStepScheduledAtAsync(armedWait!.Id, now.AddSeconds(-5), ct);
 
             var failed = await _WaitForStatusAsync(scheduler, wfId, JobWorkflowStatus.Failed, ct);
             failed.EndReason.Should().Be(JobWorkflowEndReason.Failure);
@@ -1591,8 +1591,8 @@ public static class JobsWorkflowRetryScenarios
             WorkflowId = wfId,
             Function = WorkflowRetryTestModule.StepFunction,
             Status = JobStatus.Failed,
-            ScheduledAt = now.UtcDateTime,
-            AuthoredScheduledAt = now.UtcDateTime,
+            ScheduledAt = now,
+            AuthoredScheduledAt = now,
             CreatedAt = now,
             UpdatedAt = now,
             ExecutedAt = now,
@@ -1604,7 +1604,7 @@ public static class JobsWorkflowRetryScenarios
             WorkflowId = wfId,
             Function = JobContract.WorkflowCompletionFunction,
             Status = JobStatus.Succeeded,
-            ScheduledAt = now.UtcDateTime,
+            ScheduledAt = now,
             OnNodeDeath = NodeDeathPolicy.Retry,
             CreatedAt = now,
             UpdatedAt = now,
@@ -1620,7 +1620,7 @@ public static class JobsWorkflowRetryScenarios
             Revision = 2,
             CreatedAt = now,
             CompletedAt = now,
-            ChangedAt = now.UtcDateTime,
+            ChangedAt = now,
         };
 
         await store.AddWorkflowAsync(instance, root, completion, descriptors, null, null, ct);
@@ -1703,8 +1703,8 @@ public static class JobsWorkflowRetryScenarios
             TenantId = tenantId,
             Function = WorkflowRetryTestModule.StepFunction,
             Status = rootStatus,
-            ScheduledAt = now.UtcDateTime,
-            AuthoredScheduledAt = now.UtcDateTime,
+            ScheduledAt = now,
+            AuthoredScheduledAt = now,
             ExceptionMessage = rootStatus == JobStatus.Failed ? "seeded-fail" : null,
             FailureFingerprint = rootStatus == JobStatus.Failed ? "app:SeededFail" : null,
             Lease = new RowLeaseSnapshot(
@@ -1727,7 +1727,7 @@ public static class JobsWorkflowRetryScenarios
             TenantId = tenantId,
             Function = JobContract.WorkflowCompletionFunction,
             Status = status == JobWorkflowStatus.Running ? JobStatus.Idle : JobStatus.Succeeded,
-            ScheduledAt = now.UtcDateTime,
+            ScheduledAt = now,
             OnNodeDeath = NodeDeathPolicy.Retry,
             CreatedAt = now,
             UpdatedAt = now,
@@ -1753,7 +1753,7 @@ public static class JobsWorkflowRetryScenarios
                     or JobWorkflowStatus.CompensationFailed
                 ? null
                 : now,
-            ChangedAt = now.UtcDateTime,
+            ChangedAt = now,
         };
 
         await store.AddWorkflowAsync(instance, root, completion, [], deadlineDuration: null, seeder: null, ct);
@@ -1772,7 +1772,7 @@ public static class JobsWorkflowRetryScenarios
     {
         var peek = await store.GetNextWorkflowDeadlineAsync(ct);
         peek.StoreNow.Should().NotBeNull();
-        return new DateTimeOffset(DateTime.SpecifyKind(peek.StoreNow!.Value, DateTimeKind.Utc));
+        return peek.StoreNow!.Value;
     }
 
     private static async Task<JobWorkflowRun> _WaitForStatusAsync(

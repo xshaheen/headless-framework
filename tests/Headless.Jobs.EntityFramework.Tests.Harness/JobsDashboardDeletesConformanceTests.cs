@@ -183,7 +183,7 @@ public abstract class JobsDashboardDeletesConformanceTests<TFixture>(TFixture fi
             Id = Guid.NewGuid(),
             Function = _Function,
             Status = JobStatus.Idle,
-            ScheduledAt = now.UtcDateTime.AddMinutes(-1),
+            ScheduledAt = now.AddMinutes(-1),
             CreatedAt = now.AddMinutes(-2),
             UpdatedAt = now.AddMinutes(-2),
         };
@@ -216,7 +216,7 @@ public abstract class JobsDashboardDeletesConformanceTests<TFixture>(TFixture fi
         // Whole hours, each one earlier than the last, so no two rows share a scheduled time and both providers keep
         // the instant.
         var now = FixedInstants.LongPast;
-        var hour = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Utc);
+        var hour = new DateTimeOffset(now.Year, now.Month, now.Day, now.Hour, 0, 0, TimeSpan.Zero);
         var occurrences = Enumerable
             .Range(0, count)
             .Select(_ => new CronJobOccurrenceEntity<CronJobEntity>

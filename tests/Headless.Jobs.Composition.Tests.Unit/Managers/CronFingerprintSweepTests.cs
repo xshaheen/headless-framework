@@ -34,7 +34,7 @@ public sealed class CronFingerprintSweepTests : TestBase
 
     private const string _NodeA = "node-a";
     private const string _LocalDigest = "digest-local";
-    private static readonly DateTime _Now = new(2026, 07, 26, 12, 00, 00, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _Now = new(2026, 07, 26, 12, 00, 00, TimeSpan.Zero);
 
     [Theory]
     [InlineData("stale-from-an-older-tzdata")]
@@ -124,7 +124,7 @@ public sealed class CronFingerprintSweepTests : TestBase
         var result = await _SweepAsync(manager);
 
         result.Rebased.Should().Be(1);
-        (await _GetAsync(provider, definition.Id)).NextDueAt.Should().Be(DateTime.MaxValue);
+        (await _GetAsync(provider, definition.Id)).NextDueAt.Should().Be(DateTimeOffset.MaxValue);
     }
 
     [Fact]
@@ -132,9 +132,9 @@ public sealed class CronFingerprintSweepTests : TestBase
     {
         var (manager, provider, _) = _Create();
         var definition = _Definition(
-            nextDue: DateTime.MinValue,
+            nextDue: DateTimeOffset.MinValue,
             fingerprint: "another-nodes-rules",
-            reconciledThrough: DateTime.MinValue
+            reconciledThrough: DateTimeOffset.MinValue
         );
         await provider.InsertCronJobsAsync([definition], AbortToken);
 
@@ -182,7 +182,7 @@ public sealed class CronFingerprintSweepTests : TestBase
         await provider.InsertCronJobsAsync([definition], AbortToken);
 
         // A pause commits between the sweep's read and its write: the revision moves, so the rebase must lose.
-        await provider.PauseCronJobAsync(definition.Id, new DateTimeOffset(_Now, TimeSpan.Zero), AbortToken);
+        await provider.PauseCronJobAsync(definition.Id, _Now, AbortToken);
 
         var result = await _SweepAsync(manager);
 
@@ -401,7 +401,7 @@ public sealed class CronFingerprintSweepTests : TestBase
 
         for (var index = 0; index < expectedHours.Length; index++)
         {
-            var before = time.GetUtcNow().UtcDateTime;
+            var before = time.GetUtcNow();
             var accepted = await provider.DeferStaleFingerprintDefinitionAsync(_DeferRequest(definition), AbortToken);
 
             accepted.Should().BeTrue();
@@ -555,7 +555,7 @@ public sealed class CronFingerprintSweepTests : TestBase
         var second = _Definition(nextDue: _Now.AddDays(1), id: _Id(2));
         var provider = _MockProvider([first, second], _Page([first], second.Id, hasMore: true));
         var membership = new SwitchableMembership();
-        var time = new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
+        var time = new FakeTimeProvider(_Now);
         var manager = _CreateManager(provider, time, _BuildServices(time, configure: _Gated(membership)));
 
         var firstPage = await _SweepAsync(manager, limit: 1);
@@ -722,7 +722,7 @@ public sealed class CronFingerprintSweepTests : TestBase
         FakeTimeProvider Time
     ) _Create(IJobsHostScheduler? scheduler = null, Action<IServiceCollection>? configure = null)
     {
-        var time = new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
+        var time = new FakeTimeProvider(_Now);
         var sp = _BuildServices(time, scheduler, configure);
         var provider = new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(sp);
 
@@ -735,7 +735,7 @@ public sealed class CronFingerprintSweepTests : TestBase
         IServiceProvider? sp = null
     )
     {
-        time ??= new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
+        time ??= new FakeTimeProvider(_Now);
         sp ??= _BuildServices(time);
 
         return new InternalJobsManager<FakeTimeJob, FakeCronJob>(
@@ -770,12 +770,12 @@ public sealed class CronFingerprintSweepTests : TestBase
         };
 
     private static FakeCronJob _Definition(
-        DateTime? nextDue = null,
+        DateTimeOffset? nextDue = null,
         string? fingerprint = "stale",
         Guid? id = null,
         string? timeZoneId = null,
         string expression = "0 * * * * *",
-        DateTime? reconciledThrough = null
+        DateTimeOffset? reconciledThrough = null
     ) =>
         new()
         {
@@ -787,7 +787,7 @@ public sealed class CronFingerprintSweepTests : TestBase
             ReconciledThrough = reconciledThrough ?? _Now.AddMinutes(-1),
             NextDueAt = nextDue ?? _Now.AddDays(20),
             EvaluationFingerprint = fingerprint,
-            CreatedAt = new DateTimeOffset(_Now.AddHours(-1), TimeSpan.Zero),
-            UpdatedAt = new DateTimeOffset(_Now.AddMinutes(-1), TimeSpan.Zero),
+            CreatedAt = _Now.AddHours(-1),
+            UpdatedAt = _Now.AddMinutes(-1),
         };
 }

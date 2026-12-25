@@ -26,7 +26,7 @@ internal static class JobsAttemptLedger
         DbContext dbContext,
         Guid runId,
         string ownerId,
-        DateTime startedAt,
+        DateTimeOffset startedAt,
         CancellationToken cancellationToken
     )
         where TAttempt : JobAttemptEntity, new()
@@ -97,7 +97,7 @@ internal static class JobsAttemptLedger
                     .ExecuteUpdateAsync(
                         setter =>
                             setter
-                                .SetProperty(attempt => attempt.EndedAt, (DateTime?)end.EndedAt)
+                                .SetProperty(attempt => attempt.EndedAt, (DateTimeOffset?)end.EndedAt)
                                 .SetProperty(attempt => attempt.Outcome, (JobAttemptOutcome?)end.Outcome)
                                 .SetProperty(attempt => attempt.ExceptionMessage, end.ExceptionMessage)
                                 .SetProperty(attempt => attempt.FailureFingerprint, end.FailureFingerprint),

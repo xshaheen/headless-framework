@@ -17,10 +17,10 @@ namespace Tests.Scheduling;
 /// </param>
 public sealed record CronFire(
     string Function,
-    DateTime ScheduledFor,
+    DateTimeOffset ScheduledFor,
     string Node,
-    DateTime? RecoveredFrom = null,
-    DateTime? FiredAtStore = null
+    DateTimeOffset? RecoveredFrom = null,
+    DateTimeOffset? FiredAtStore = null
 )
 {
     public bool IsRecoveryRun => RecoveredFrom is not null;
@@ -30,7 +30,7 @@ public sealed record CronFire(
 /// Reads the shared store's clock. A scenario whose oracle bounds a recovery run's backlog registers one, because the
 /// node clocks are skewed and the job context does not say when a run fired.
 /// </summary>
-public sealed record StoreClock(Func<CancellationToken, Task<DateTime>> UtcNowAsync);
+public sealed record StoreClock(Func<CancellationToken, Task<DateTimeOffset>> UtcNowAsync);
 
 /// <summary>The name a chaos host reports its runs under.</summary>
 public sealed record ChaosNodeName(string Value);
@@ -77,7 +77,7 @@ public sealed class SchedulingChaosJobsModule : IJobsModule
                 Delegate = static async (services, context, cancellationToken) =>
                 {
                     var storeClock = services.GetService<StoreClock>();
-                    DateTime? firedAt = storeClock is null
+                    DateTimeOffset? firedAt = storeClock is null
                         ? null
                         : await storeClock.UtcNowAsync(cancellationToken).ConfigureAwait(false);
 
@@ -86,9 +86,9 @@ public sealed class SchedulingChaosJobsModule : IJobsModule
                         .Record(
                             new CronFire(
                                 context.FunctionName,
-                                DateTime.SpecifyKind(context.ScheduledFor, DateTimeKind.Utc),
+                                context.ScheduledFor,
                                 services.GetService<ChaosNodeName>()?.Value ?? "local",
-                                context.RecoveredFrom is { } from ? DateTime.SpecifyKind(from, DateTimeKind.Utc) : null,
+                                context.RecoveredFrom is { } from ? from : null,
                                 firedAt
                             )
                         );

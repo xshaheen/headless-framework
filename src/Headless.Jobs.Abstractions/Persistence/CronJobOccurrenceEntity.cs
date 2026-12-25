@@ -80,7 +80,7 @@ public class CronJobOccurrenceEntity<TCronJob>
     public virtual RowLeaseSnapshot Lease { get; internal set; }
 
     /// <summary>UTC timestamp when this occurrence was scheduled to run.</summary>
-    public virtual DateTime ScheduledAt { get; set; }
+    public virtual DateTimeOffset ScheduledAt { get; set; }
 
     /// <summary>Foreign key to the parent <typeparamref name="TCronJob"/> definition row.</summary>
     public virtual Guid CronJobId { get; set; }
@@ -156,7 +156,7 @@ public class CronJobOccurrenceEntity<TCronJob>
     /// The missed count and the latest missed instant are emitted as telemetry at recovery time and deliberately
     /// not persisted.
     /// </remarks>
-    public virtual DateTime? RecoveredFrom { get; internal set; }
+    public virtual DateTimeOffset? RecoveredFrom { get; internal set; }
 
     /// <summary>
     /// Whether this occurrence was materialized by misfire recovery rather than normal dispatch. Derived from
@@ -174,5 +174,5 @@ public class CronJobOccurrenceEntity<TCronJob>
     /// The occurrence's change marker, stamped by the store on every write and only ever moving forward. It has the
     /// same meaning as <see cref="BaseJobEntity.ChangedAt"/>.
     /// </summary>
-    public virtual DateTime ChangedAt { get; set; }
+    public virtual DateTimeOffset ChangedAt { get; set; }
 }

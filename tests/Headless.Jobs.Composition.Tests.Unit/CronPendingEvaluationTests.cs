@@ -21,7 +21,7 @@ public sealed class CronPendingEvaluationTests : TestBase
     private const string _Hourly = "0 0 * * * *";
     private const int _Grace = 60;
 
-    private static readonly DateTime _Now = new(2026, 07, 26, 12, 00, 00, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _Now = new(2026, 07, 26, 12, 00, 00, TimeSpan.Zero);
 
     private static CronScheduleCache _Cache() => new(TimeZoneInfo.Utc);
 
@@ -181,10 +181,10 @@ public sealed class CronPendingEvaluationTests : TestBase
     }
 
     // Cairo falls back at 21:00Z on 29 October 2026: 24:00 (+03:00) becomes 23:00 (+02:00), so 23:00–23:59 repeats.
-    private static readonly DateTime _CairoFallBack = new(2026, 10, 29, 21, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _CairoFallBack = new(2026, 10, 29, 21, 0, 0, TimeSpan.Zero);
 
     /// <summary>Every 15 minutes is a cadence that continues through the repeated hour, so both passes fire.</summary>
-    private static readonly DateTime[] _CairoQuarterHours =
+    private static readonly DateTimeOffset[] _CairoQuarterHours =
     [
         .. Enumerable.Range(0, 17).Select(i => _CairoFallBack.AddHours(-2).AddMinutes(15 * i)),
     ];
@@ -197,7 +197,7 @@ public sealed class CronPendingEvaluationTests : TestBase
     [InlineData("2026-10-29T21:50:00Z")]
     public void should_owe_the_same_instants_across_an_overlap_as_the_next_occurrence_walk(string watermarkText)
     {
-        var watermark = DateTime.Parse(watermarkText, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal);
+        var watermark = DateTimeOffset.Parse(watermarkText, CultureInfo.InvariantCulture);
         var storeNow = _CairoFallBack.AddHours(2);
 
         var result = new CronScheduleCache(CronTestZones.Cairo()).EvaluatePending(
@@ -248,7 +248,7 @@ public sealed class CronPendingEvaluationTests : TestBase
         result.IsRecovery.Should().BeTrue("the first pass is 40 minutes late, past the 60s grace threshold");
 
         // The second pass at 23:30 (+02:00), 21:30Z, is not a fallback: the next run is 30 October's.
-        var nextDay = new DateTime(2026, 10, 30, 21, 30, 0, DateTimeKind.Utc);
+        var nextDay = new DateTimeOffset(2026, 10, 30, 21, 30, 0, TimeSpan.Zero);
         result.NextAfterPendingAt.Should().Be(nextDay);
 
         var coalesce = CronRecoveryPlanner.CreatePlan(
@@ -283,7 +283,7 @@ public sealed class CronPendingEvaluationTests : TestBase
                 "0 30 23 * * *",
                 timeZoneId: null,
                 watermark,
-                new DateTime(2026, 10, 30, 21, 29, 59, DateTimeKind.Utc),
+                new DateTimeOffset(2026, 10, 30, 21, 29, 59, TimeSpan.Zero),
                 _Grace
             )
             .Should()
@@ -295,8 +295,8 @@ public sealed class CronPendingEvaluationTests : TestBase
     private static CronRecoveryRequest _Recovery(
         CronScheduleCache cache,
         CronPendingEvaluation pending,
-        DateTime watermark,
-        DateTime storeNow,
+        DateTimeOffset watermark,
+        DateTimeOffset storeNow,
         MissedRunPolicy policy
     )
     {
@@ -318,7 +318,7 @@ public sealed class CronPendingEvaluationTests : TestBase
             EarliestMissedAt = pending.EarliestPendingAt!.Value,
             MissedInstants = pending.PendingInstants,
             CoalescedOccurrenceId = Guid.NewGuid(),
-            AuditAt = new DateTimeOffset(storeNow, TimeSpan.Zero),
+            AuditAt = storeNow,
         };
     }
 }

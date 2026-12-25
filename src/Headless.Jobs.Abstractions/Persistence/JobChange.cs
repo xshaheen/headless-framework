@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Globalization;
+using System.Runtime.InteropServices;
 using Headless.Checks;
 
 namespace Headless.Jobs;
@@ -17,13 +18,13 @@ public sealed record JobChange
     public required Guid Id { get; init; }
 
     /// <summary>Gets the row's change marker, <see cref="BaseJobEntity.ChangedAt"/>, as the read saw it.</summary>
-    public required DateTime ChangedAt { get; init; }
+    public required DateTimeOffset ChangedAt { get; init; }
 
     /// <summary>
     /// Gets the row's version: its change marker in ticks. Every write to the row raises it, so a reader that already
     /// handled a version of a row can drop a repeat.
     /// </summary>
-    public long Version => ChangedAt.Ticks;
+    public long Version => ChangedAt.UtcTicks;
 }
 
 /// <summary>The Jobs table a changed row lives in.</summary>
@@ -53,7 +54,8 @@ public enum JobChangeKind
 /// <param name="ChangedAt">The row's change marker.</param>
 /// <param name="Id">The row's identifier.</param>
 [PublicAPI]
-public readonly record struct JobChangePosition(DateTime ChangedAt, Guid Id);
+[StructLayout(LayoutKind.Auto)]
+public readonly record struct JobChangePosition(DateTimeOffset ChangedAt, Guid Id);
 
 /// <summary>One bounded change read: the changed rows and the cursor to read from next.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
@@ -92,10 +94,10 @@ public sealed record JobChangeCursor
     private const string _NoPosition = "-";
 
     /// <summary>Gets the exclusive lower bound of the current pass.</summary>
-    public required DateTime PassAfter { get; init; }
+    public required DateTimeOffset PassAfter { get; init; }
 
     /// <summary>Gets the inclusive upper bound of the current pass: the store's latest marker when it started.</summary>
-    public required DateTime PassThrough { get; init; }
+    public required DateTimeOffset PassThrough { get; init; }
 
     /// <summary>Gets the last time job the current pass returned, or <see langword="null"/> before the first.</summary>
     public JobChangePosition? TimeJobs { get; init; }
@@ -118,9 +120,9 @@ public sealed record JobChangeCursor
     /// the rows its overlap window reads again.
     /// </summary>
     /// <param name="latestChangedAt">The store's latest change marker, or <see langword="null"/> for an empty store.</param>
-    public static JobChangeCursor StartAt(DateTime? latestChangedAt)
+    public static JobChangeCursor StartAt(DateTimeOffset? latestChangedAt)
     {
-        var start = _Utc(latestChangedAt ?? DateTime.MinValue);
+        var start = latestChangedAt ?? DateTimeOffset.MinValue;
 
         return new JobChangeCursor { PassAfter = start, PassThrough = start };
     }
@@ -160,21 +162,14 @@ public sealed record JobChangeCursor
     /// <param name="latestChangedAt">The store's latest change marker now, or <see langword="null"/> for an empty store.</param>
     /// <param name="overlapWindow">How far back the next pass reads again.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="overlapWindow"/> is negative.</exception>
-    public JobChangeCursor NextPass(DateTime? latestChangedAt, TimeSpan overlapWindow)
+    public JobChangeCursor NextPass(DateTimeOffset? latestChangedAt, TimeSpan overlapWindow)
     {
         Argument.IsPositiveOrZero(overlapWindow);
 
-        var after =
-            PassThrough.Ticks - DateTime.MinValue.Ticks < overlapWindow.Ticks
-                ? DateTime.MinValue
-                : PassThrough - overlapWindow;
-        var latest = latestChangedAt is { } value ? _Utc(value) : PassThrough;
+        var after = PassThrough.UtcTicks < overlapWindow.Ticks ? DateTimeOffset.MinValue : PassThrough - overlapWindow;
+        var latest = latestChangedAt ?? PassThrough;
 
-        return new JobChangeCursor
-        {
-            PassAfter = _Utc(after),
-            PassThrough = latest > PassThrough ? latest : PassThrough,
-        };
+        return new JobChangeCursor { PassAfter = after, PassThrough = latest > PassThrough ? latest : PassThrough };
     }
 
     /// <summary>Formats the cursor as a string <see cref="TryParse"/> reads back.</summary>
@@ -183,8 +178,8 @@ public sealed record JobChangeCursor
         return string.Join(
             _Separator,
             _FormatVersion,
-            PassAfter.Ticks.ToString(CultureInfo.InvariantCulture),
-            PassThrough.Ticks.ToString(CultureInfo.InvariantCulture),
+            PassAfter.UtcTicks.ToString(CultureInfo.InvariantCulture),
+            PassThrough.UtcTicks.ToString(CultureInfo.InvariantCulture),
             _Format(TimeJobs),
             _Format(CronJobs),
             _Format(CronJobOccurrences),
@@ -236,7 +231,7 @@ public sealed record JobChangeCursor
     private static string _Format(JobChangePosition? position)
     {
         return position is { } value
-            ? value.ChangedAt.Ticks.ToString(CultureInfo.InvariantCulture) + "_" + value.Id.ToString("N")
+            ? value.ChangedAt.UtcTicks.ToString(CultureInfo.InvariantCulture) + "_" + value.Id.ToString("N")
             : _NoPosition;
     }
 
@@ -265,25 +260,20 @@ public sealed record JobChangeCursor
         return true;
     }
 
-    private static bool _TryParseTicks(string value, out DateTime instant)
+    private static bool _TryParseTicks(string value, out DateTimeOffset instant)
     {
         instant = default;
 
         if (
             !long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var ticks)
-            || ticks > DateTime.MaxValue.Ticks
+            || ticks > DateTimeOffset.MaxValue.UtcTicks
         )
         {
             return false;
         }
 
-        instant = new DateTime(ticks, DateTimeKind.Utc);
+        instant = new DateTimeOffset(ticks, TimeSpan.Zero);
 
         return true;
-    }
-
-    private static DateTime _Utc(DateTime value)
-    {
-        return DateTime.SpecifyKind(value, DateTimeKind.Utc);
     }
 }

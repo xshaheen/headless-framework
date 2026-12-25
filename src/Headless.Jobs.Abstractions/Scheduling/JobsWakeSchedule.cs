@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Runtime.InteropServices;
+
 namespace Headless.Jobs;
 
 /// <summary>
@@ -26,7 +28,8 @@ namespace Headless.Jobs;
 /// which case the scheduler keeps its previous offset rather than assuming the clocks agree.
 /// </param>
 /// <param name="WakeAtStore">The store instant to wake at, or <see langword="null"/> when nothing is scheduled.</param>
-internal readonly record struct JobsWakeSchedule(DateTime? StoreNow, DateTime? WakeAtStore)
+[StructLayout(LayoutKind.Auto)]
+internal readonly record struct JobsWakeSchedule(DateTimeOffset? StoreNow, DateTimeOffset? WakeAtStore)
 {
     /// <summary>Nothing pending and no store instant observed.</summary>
     public static readonly JobsWakeSchedule Idle = new(StoreNow: null, WakeAtStore: null);

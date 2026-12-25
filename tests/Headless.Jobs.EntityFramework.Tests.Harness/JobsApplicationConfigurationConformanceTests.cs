@@ -350,7 +350,7 @@ public abstract class JobsApplicationConfigurationConformanceTests<TFixture>(TFi
         if (commit)
         {
             var job = await readContext.Set<TimeJobEntity>().SingleAsync(x => x.Id == scheduledId, AbortToken);
-            job.ScheduledAt.Should().BeCloseTo(dueAt.UtcDateTime, TimeSpan.FromMicroseconds(1));
+            job.ScheduledAt.Should().BeCloseTo(dueAt, TimeSpan.FromMicroseconds(1));
         }
     }
 

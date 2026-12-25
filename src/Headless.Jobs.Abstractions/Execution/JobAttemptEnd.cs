@@ -18,10 +18,10 @@ public sealed record JobAttemptEnd
     /// When the executor invoked the handler for this attempt (UTC), or <see langword="null"/> when the run ended
     /// before the handler ran. A provider uses it only when it inserts a closed attempt because the open one is missing.
     /// </summary>
-    public DateTime? StartedAt { get; init; }
+    public DateTimeOffset? StartedAt { get; init; }
 
     /// <summary>When the attempt ended (UTC).</summary>
-    public required DateTime EndedAt { get; init; }
+    public required DateTimeOffset EndedAt { get; init; }
 
     /// <summary>The attempt's exception text, or the reason it ended; <see langword="null"/> when there is none.</summary>
     public string? ExceptionMessage { get; init; }

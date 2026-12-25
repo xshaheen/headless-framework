@@ -80,8 +80,8 @@ public sealed class JobProgressProviderTests : TestBase
     {
         using var fixture = new Fixture();
         var definition = await fixture.AddCronJobAsync();
-        var owned = fixture.Occurrence(definition, JobStatus.InProgress, _NodeA, _Now.UtcDateTime);
-        var foreign = fixture.Occurrence(definition, JobStatus.InProgress, _NodeB, _Now.UtcDateTime.AddMinutes(1));
+        var owned = fixture.Occurrence(definition, JobStatus.InProgress, _NodeA, _Now);
+        var foreign = fixture.Occurrence(definition, JobStatus.InProgress, _NodeB, _Now.AddMinutes(1));
         await fixture.Provider.InsertCronJobOccurrencesAsync([owned, foreign], AbortToken);
 
         (await fixture.Provider.UpdateCronJobOccurrenceProgressAsync(_Claimed(owned), new(75, "nearly"), AbortToken))
@@ -266,7 +266,7 @@ public sealed class JobProgressProviderTests : TestBase
             Function = "fn",
             Status = status,
             Lease = TestLeases.Held(owner, owner is null ? null : _Now.AddMinutes(1), _GenerationHeldBy(owner)),
-            ScheduledAt = _Now.UtcDateTime.AddMinutes(-2),
+            ScheduledAt = _Now.AddMinutes(-2),
         };
     }
 
@@ -330,7 +330,7 @@ public sealed class JobProgressProviderTests : TestBase
         public async Task<CronJobOccurrenceEntity<CronJobEntity>> AddOccurrenceAsync(JobStatus status, string ownerId)
         {
             var definition = await AddCronJobAsync();
-            var occurrence = Occurrence(definition, status, ownerId, _Now.UtcDateTime);
+            var occurrence = Occurrence(definition, status, ownerId, _Now);
             await Provider.InsertCronJobOccurrencesAsync([occurrence], AbortToken);
             return occurrence;
         }
@@ -339,7 +339,7 @@ public sealed class JobProgressProviderTests : TestBase
             CronJobEntity cron,
             JobStatus status,
             string ownerId,
-            DateTime scheduledAt
+            DateTimeOffset scheduledAt
         ) =>
             new()
             {

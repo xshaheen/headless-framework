@@ -266,7 +266,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
     }
 
     public async IAsyncEnumerable<CronJobOccurrenceEntity<TCronJob>> ClaimCronJobOccurrencesAsync(
-        (DateTime Key, JobManagerDispatchContext[] Items) cronJobOccurrences,
+        (DateTimeOffset Key, JobManagerDispatchContext[] Items) cronJobOccurrences,
         [EnumeratorCancellation] CancellationToken cancellationToken
     )
     {
@@ -577,7 +577,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
         CronOccurrenceRelationalMapping mapping,
         JobManagerDispatchContext item,
         TCronJob definition,
-        DateTime scheduledAt,
+        DateTimeOffset scheduledAt,
         bool lease,
         CancellationToken cancellationToken
     )
@@ -667,7 +667,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
             new NpgsqlParameter("unaccountedDisposition", CronOccurrenceRelationalMapping.UnaccountedDispositionValue)
         );
         command.Parameters.Add(new NpgsqlParameter("disposition", nameof(CronOccurrenceDisposition.Accounted)));
-        command.Parameters.Add(new NpgsqlParameter("scheduledAt", scheduledAt));
+        command.Parameters.Add(new NpgsqlParameter("scheduledAt", scheduledAt.ToUniversalTime()));
         command.Parameters.Add(new NpgsqlParameter("cronJobId", item.Id));
 
         command.Parameters.Add(new NpgsqlParameter("onNodeDeath", item.OnNodeDeath.ToString()));
@@ -682,7 +682,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
         IDbContextTransaction transaction,
         CronOccurrenceRelationalMapping mapping,
         JobManagerDispatchContext item,
-        DateTime scheduledAt,
+        DateTimeOffset scheduledAt,
         string owner,
         CancellationToken cancellationToken
     )
@@ -713,7 +713,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
         );
 #pragma warning restore CA2100
         command.Parameters.Add(new NpgsqlParameter("id", occurrence.Id));
-        command.Parameters.Add(new NpgsqlParameter("scheduledAt", scheduledAt));
+        command.Parameters.Add(new NpgsqlParameter("scheduledAt", scheduledAt.ToUniversalTime()));
         command.Parameters.Add(new NpgsqlParameter("idle", nameof(JobStatus.Idle)));
         command.Parameters.Add(new NpgsqlParameter("queued", nameof(JobStatus.Queued)));
         command.Parameters.Add(new NpgsqlParameter("owner", owner));

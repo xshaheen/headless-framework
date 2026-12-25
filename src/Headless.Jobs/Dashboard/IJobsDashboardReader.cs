@@ -136,7 +136,7 @@ internal interface IJobsDashboardReader
         CancellationToken cancellationToken
     );
 
-    Task<JobOverviewFigures> GetOverviewFiguresAsync(DateTime now, CancellationToken cancellationToken);
+    Task<JobOverviewFigures> GetOverviewFiguresAsync(DateTimeOffset now, CancellationToken cancellationToken);
 
     Task<IReadOnlyList<JobFunctionStats>> GetFunctionStatsAsync(
         DateTimeOffset since,
@@ -159,7 +159,7 @@ internal interface IJobsDashboardReader
     Task<IReadOnlyDictionary<Guid, CronJobLastRun>> GetCronJobLastRunsAsync(CancellationToken cancellationToken);
 
     /// <summary>Previews a stored or draft schedule in the zone the scheduler would use for it.</summary>
-    CronSchedulePreview Preview(string expression, string? timeZoneId, DateTime fromUtc, int count);
+    CronSchedulePreview Preview(string expression, string? timeZoneId, DateTimeOffset fromUtc, int count);
 
     /// <summary>
     /// Returns the live nodes and the functions each one's run filter claims. Without node membership this host is
@@ -167,7 +167,7 @@ internal interface IJobsDashboardReader
     /// </summary>
     Task<IReadOnlyList<JobsDashboardNode>> GetNodesAsync(CancellationToken cancellationToken);
 
-    Task<DateTime?> GetLatestChangeMarkerAsync(CancellationToken cancellationToken);
+    Task<DateTimeOffset?> GetLatestChangeMarkerAsync(CancellationToken cancellationToken);
 
     Task<JobChangeCursor> GetChangeStartCursorAsync(CancellationToken cancellationToken);
 
@@ -190,7 +190,7 @@ internal interface IJobsDashboardReader
     /// <summary>Counts per status the runs <paramref name="query"/> matches in each bucket, by scheduled time.</summary>
     Task<IReadOnlyList<JobRunBucket>> CountRunsByBucketAsync(
         JobRunQuery query,
-        IReadOnlyList<DateTime> boundaries,
+        IReadOnlyList<DateTimeOffset> boundaries,
         CancellationToken cancellationToken
     );
 

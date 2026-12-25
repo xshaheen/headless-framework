@@ -264,7 +264,7 @@ public static class JobsWorkflowRetentionScenarios
             RunCondition = RunCondition.OnSuccess,
             Function = _ChildFunction,
             Status = JobStatus.Idle,
-            ScheduledAt = backend.SupportsSignals ? null : backend.Now.UtcDateTime,
+            ScheduledAt = backend.SupportsSignals ? null : backend.Now,
             StepName = "charge",
             CreatedAt = backend.Now,
             UpdatedAt = backend.Now,
@@ -303,7 +303,7 @@ public static class JobsWorkflowRetentionScenarios
             WorkflowId = workflowId,
             Function = _RootFunction,
             Status = JobStatus.Idle,
-            ScheduledAt = backend.Now.UtcDateTime,
+            ScheduledAt = backend.Now,
             HasDirectWaitChild = backend.SupportsSignals,
             HasStaticCompensation = true,
             StepName = "start",
@@ -332,7 +332,7 @@ public static class JobsWorkflowRetentionScenarios
         await backend.Store.OpenTimeJobAttemptAsync(
             JobsLeaseTables.TimeJob(claimedRoot.Id, claimedRoot.Lease.Generation),
             claimedRoot.Lease.Holder!,
-            backend.Now.UtcDateTime,
+            backend.Now,
             cancellationToken
         );
         (
@@ -374,7 +374,7 @@ public static class JobsWorkflowRetentionScenarios
                 Version = "v1",
                 Payload = Encoding.UTF8.GetBytes("{\"step\":1}"),
             },
-            AttemptEnd = new JobAttemptEnd { Outcome = JobAttemptOutcome.Succeeded, EndedAt = backend.Now.UtcDateTime },
+            AttemptEnd = new JobAttemptEnd { Outcome = JobAttemptOutcome.Succeeded, EndedAt = backend.Now },
         }.SetProperty(x => x.Status, JobStatus.Succeeded);
         (await backend.Store.UpdateTimeJobAsync(rootDone, cancellationToken)).Should().Be(1);
 
@@ -403,7 +403,7 @@ public static class JobsWorkflowRetentionScenarios
         await backend.Store.OpenTimeJobAttemptAsync(
             JobsLeaseTables.TimeJob(claimedChild.Id, claimedChild.Lease.Generation),
             claimedChild.Lease.Holder!,
-            backend.Now.UtcDateTime,
+            backend.Now,
             cancellationToken
         );
         (
@@ -427,7 +427,7 @@ public static class JobsWorkflowRetentionScenarios
             ClaimOwner = claimedChild.Lease.Holder!,
             ClaimGeneration = claimedChild.Lease.Generation,
             Type = JobType.TimeJob,
-            AttemptEnd = new JobAttemptEnd { Outcome = JobAttemptOutcome.Failed, EndedAt = backend.Now.UtcDateTime },
+            AttemptEnd = new JobAttemptEnd { Outcome = JobAttemptOutcome.Failed, EndedAt = backend.Now },
         }.SetProperty(x => x.Status, JobStatus.Failed);
         (await backend.Store.UpdateTimeJobAsync(childFailed, cancellationToken)).Should().Be(1);
 
@@ -453,7 +453,7 @@ public static class JobsWorkflowRetentionScenarios
         await backend.Store.OpenTimeJobAttemptAsync(
             JobsLeaseTables.TimeJob(claimedUndo.Id, claimedUndo.Lease.Generation),
             claimedUndo.Lease.Holder!,
-            backend.Now.UtcDateTime,
+            backend.Now,
             cancellationToken
         );
         var undoDone = new JobExecutionState
@@ -463,7 +463,7 @@ public static class JobsWorkflowRetentionScenarios
             ClaimOwner = claimedUndo.Lease.Holder!,
             ClaimGeneration = claimedUndo.Lease.Generation,
             Type = JobType.TimeJob,
-            AttemptEnd = new JobAttemptEnd { Outcome = JobAttemptOutcome.Succeeded, EndedAt = backend.Now.UtcDateTime },
+            AttemptEnd = new JobAttemptEnd { Outcome = JobAttemptOutcome.Succeeded, EndedAt = backend.Now },
         }.SetProperty(x => x.Status, JobStatus.Succeeded);
         (await backend.Store.UpdateTimeJobAsync(undoDone, cancellationToken)).Should().Be(1);
 
@@ -828,7 +828,7 @@ public static class JobsWorkflowRetentionScenarios
             WorkflowId = workflowId,
             Function = _RootFunction,
             Status = JobStatus.Idle,
-            ScheduledAt = backend.Now.UtcDateTime,
+            ScheduledAt = backend.Now,
             HasDirectWaitChild = true,
             Children = [wait],
             CreatedAt = backend.Now,
@@ -904,7 +904,7 @@ public static class JobsWorkflowRetentionScenarios
             WorkflowId = workflowId,
             Function = _RootFunction,
             Status = JobStatus.Idle,
-            ScheduledAt = backend.Now.UtcDateTime,
+            ScheduledAt = backend.Now,
             HasStaticCompensation = withStaticComp,
             CreatedAt = backend.Now,
             UpdatedAt = backend.Now,
@@ -1127,7 +1127,7 @@ public static class JobsWorkflowRetentionScenarios
             WorkflowId = workflowId,
             Function = JobContract.WorkflowCompletionFunction,
             Status = JobStatus.Idle,
-            ScheduledAt = now.UtcDateTime,
+            ScheduledAt = now,
             CreatedAt = now,
             UpdatedAt = now,
         };

@@ -154,14 +154,14 @@ public sealed class JobsRunOnlyTests : TestBase
         var runnableDefinition = _CronDefinition(TestJobs.OrdersShip);
         var filteredDefinition = _CronDefinition(TestJobs.BillingCloseDay);
         await store.InsertCronJobsAsync([runnableDefinition, filteredDefinition], AbortToken);
-        var overdue = clock.GetUtcNow().UtcDateTime.AddMinutes(-2);
+        var overdue = clock.GetUtcNow().AddMinutes(-2);
         var runnableOccurrence = _Occurrence(runnableDefinition.Id, overdue);
         var filteredOccurrence = _Occurrence(filteredDefinition.Id, overdue);
         await store.InsertCronJobOccurrencesAsync([runnableOccurrence, filteredOccurrence], AbortToken);
 
         // when
         var swept = await store.QueueTimedOutCronJobOccurrencesAsync(AbortToken).ToArrayAsync(AbortToken);
-        var instant = clock.GetUtcNow().UtcDateTime.AddMinutes(30);
+        var instant = clock.GetUtcNow().AddMinutes(30);
         var claimed = await store
             .QueueCronJobOccurrencesAsync(
                 (instant, [_Dispatch(runnableDefinition), _Dispatch(filteredDefinition)]),
@@ -192,7 +192,7 @@ public sealed class JobsRunOnlyTests : TestBase
         var runnableDefinition = _CronDefinition(TestJobs.OrdersShip);
         var filteredDefinition = _CronDefinition(TestJobs.BillingCloseDay);
         await store.InsertCronJobsAsync([runnableDefinition, filteredDefinition], AbortToken);
-        var upcoming = clock.GetUtcNow().UtcDateTime.AddSeconds(30);
+        var upcoming = clock.GetUtcNow().AddSeconds(30);
         var runnableOccurrence = _Occurrence(runnableDefinition.Id, upcoming);
         var filteredOccurrence = _Occurrence(filteredDefinition.Id, upcoming);
         await store.InsertCronJobOccurrencesAsync([runnableOccurrence, filteredOccurrence], AbortToken);
@@ -227,7 +227,7 @@ public sealed class JobsRunOnlyTests : TestBase
         var ordersDefinition = _CronDefinition(TestJobs.OrdersShip);
         var billingDefinition = _CronDefinition(TestJobs.BillingCloseDay);
         await store.InsertCronJobsAsync([ordersDefinition, billingDefinition], AbortToken);
-        var overdue = clock.GetUtcNow().UtcDateTime.AddMinutes(-2);
+        var overdue = clock.GetUtcNow().AddMinutes(-2);
         var ordersOccurrence = _Occurrence(ordersDefinition.Id, overdue);
         var billingOccurrence = _Occurrence(billingDefinition.Id, overdue);
         await store.InsertCronJobOccurrencesAsync([ordersOccurrence, billingOccurrence], AbortToken);
@@ -247,7 +247,7 @@ public sealed class JobsRunOnlyTests : TestBase
             Expression = "0 0 * * * *",
         };
 
-    private static CronJobOccurrenceEntity<CronJobEntity> _Occurrence(Guid cronJobId, DateTime scheduledAt) =>
+    private static CronJobOccurrenceEntity<CronJobEntity> _Occurrence(Guid cronJobId, DateTimeOffset scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),

@@ -106,7 +106,7 @@ public sealed class GracefulStopReleaseProviderTests : TestBase
         stored.Status.Should().Be(JobStatus.Idle);
         stored.Lease.State.Should().NotBe(RowLeaseState.Active);
         stored.RetryCount.Should().Be(1, "a graceful stop is not an attempt the job used up");
-        stored.ScheduledAt.Should().Be(new DateTime(2026, 06, 17, 12, 03, remainingSeconds, DateTimeKind.Utc));
+        stored.ScheduledAt.Should().Be(new DateTimeOffset(2026, 06, 17, 12, 03, remainingSeconds, TimeSpan.Zero));
     }
 
     [Theory]
@@ -138,7 +138,7 @@ public sealed class GracefulStopReleaseProviderTests : TestBase
         stored.Status.Should().Be(JobStatus.Idle);
         stored.Lease.State.Should().NotBe(RowLeaseState.Active);
         stored.RetryCount.Should().Be(2);
-        stored.ScheduledAt.Should().Be(new DateTime(2026, 06, 17, 12, 04, 00, DateTimeKind.Utc));
+        stored.ScheduledAt.Should().Be(new DateTimeOffset(2026, 06, 17, 12, 04, 00, TimeSpan.Zero));
     }
 
     [Theory]
@@ -320,7 +320,7 @@ public sealed class GracefulStopReleaseProviderTests : TestBase
             Lease = TestLeases.Held(owner, owner is null ? null : _Now.AddMinutes(5), _GenerationHeldBy(owner)),
             OnNodeDeath = policy,
             RetryCount = retryCount,
-            ScheduledAt = _Now.UtcDateTime.AddMinutes(-2),
+            ScheduledAt = _Now.AddMinutes(-2),
         };
     }
 
@@ -346,7 +346,7 @@ public sealed class GracefulStopReleaseProviderTests : TestBase
             RetryCount = 1,
             // Not the default, so a Skip settlement visibly marks the instant accounted for.
             Disposition = CronOccurrenceDisposition.ReplacementOwed,
-            ScheduledAt = _Now.UtcDateTime.AddMinutes(-1),
+            ScheduledAt = _Now.AddMinutes(-1),
             CronJobId = cronJob.Id,
             CronJob = cronJob,
         };

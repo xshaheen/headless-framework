@@ -162,7 +162,7 @@ public abstract class JobsFailureFingerprintConformanceTests<TFixture>(TFixture 
             owner,
             cancellationToken,
             policy,
-            lapsed ? FixedInstants.LongPastUtc : FixedInstants.FarFutureUtc
+            lapsed ? FixedInstants.LongPast : FixedInstants.FarFuture
         );
 
         return id;
@@ -184,8 +184,8 @@ public abstract class JobsFailureFingerprintConformanceTests<TFixture>(TFixture 
             (int)JobStatus.InProgress,
             owner,
             policy,
-            lapsed ? FixedInstants.LongPastUtc : FixedInstants.FarFutureUtc,
-            FixedInstants.LongPastUtc,
+            lapsed ? FixedInstants.LongPast : FixedInstants.FarFuture,
+            FixedInstants.LongPast,
             cancellationToken
         );
 

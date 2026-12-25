@@ -88,7 +88,7 @@ public sealed class TimeJobEditRuntimePropertiesTests : TestBase
             Id = Guid.NewGuid(),
             Function = "fn",
             Status = JobStatus.Idle,
-            ScheduledAt = _Now.UtcDateTime.AddMinutes(10),
+            ScheduledAt = _Now.AddMinutes(10),
             UpdatedAt = _Now,
         };
         await provider.AddTimeJobsAsync([job], AbortToken);
@@ -136,7 +136,7 @@ public sealed class TimeJobEditRuntimePropertiesTests : TestBase
             _ when target == typeof(long) => 7L,
             _ when target == typeof(double) => 42.5,
             _ when target == typeof(bool) => current is not true,
-            _ when target == typeof(DateTime) => new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            _ when target == typeof(DateTimeOffset) => new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero),
             _ when target == typeof(DateTimeOffset) => new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero),
             _ when target == typeof(RowLeaseSnapshot) => new RowLeaseSnapshot(
                 Generation: 7,

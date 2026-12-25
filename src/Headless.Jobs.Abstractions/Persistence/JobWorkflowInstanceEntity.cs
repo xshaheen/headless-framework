@@ -79,5 +79,5 @@ public class JobWorkflowInstanceEntity
     public virtual DateTimeOffset? CompletedAt { get; set; }
 
     /// <summary>Store-owned monotonic UTC change marker, matching <see cref="BaseJobEntity.ChangedAt"/>.</summary>
-    public virtual DateTime ChangedAt { get; set; }
+    public virtual DateTimeOffset ChangedAt { get; set; }
 }

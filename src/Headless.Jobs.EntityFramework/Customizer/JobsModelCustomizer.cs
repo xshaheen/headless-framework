@@ -48,5 +48,6 @@ internal sealed class JobsModelCustomizer<TTimeJob, TCronJob>(ModelCustomizerDep
             typeof(CronJobOccurrenceEntity<TCronJob>),
             context
         );
+        JobsInstantModelConfiguration.Configure(builder, context);
     }
 }

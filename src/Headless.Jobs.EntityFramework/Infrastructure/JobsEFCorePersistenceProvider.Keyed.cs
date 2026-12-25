@@ -98,10 +98,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         await JobsKeyLock
             .AcquireRunsAsync(context, current is null ? [job.Id] : [job.Id, current.Id], cancellationToken)
             .ConfigureAwait(false);
-        var now = new DateTimeOffset(
-            await JobsStoreClock.GetStatementUtcNowAsync(context, cancellationToken).ConfigureAwait(false),
-            TimeSpan.Zero
-        );
+        var now = await JobsStoreClock.GetStatementUtcNowAsync(context, cancellationToken).ConfigureAwait(false);
         if (current is not null)
         {
             var affected = await context
@@ -208,10 +205,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return JobIntentFingerprint.Result(current, JobScheduleDisposition.StaleGeneration);
         }
 
-        var now = new DateTimeOffset(
-            await JobsStoreClock.GetStatementUtcNowAsync(context, cancellationToken).ConfigureAwait(false),
-            TimeSpan.Zero
-        );
+        var now = await JobsStoreClock.GetStatementUtcNowAsync(context, cancellationToken).ConfigureAwait(false);
         var pending = await _CurrentKey(context, scope, key)
             .Where(row =>
                 row.Generation == expectedGeneration

@@ -27,20 +27,13 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         var persistence = host.Persistence;
 
         var id = Guid.NewGuid();
-        await Fixture.SeedTimeJobAsync(
-            id,
-            "Guarded",
-            status,
-            _GuardedOwner,
-            ct,
-            lockedUntil: FixedInstants.FarFutureUtc
-        );
+        await Fixture.SeedTimeJobAsync(id, "Guarded", status, _GuardedOwner, ct, lockedUntil: FixedInstants.FarFuture);
         var before = _GuardedSnapshot((await persistence.GetTimeJobByIdAsync(id, ct))!);
 
         // A stale copy that would also rewrite the runtime columns if the store trusted them.
         var staleCopy = (await persistence.GetTimeJobByIdAsync(id, ct))!;
         staleCopy.Description = "edited";
-        staleCopy.ScheduledAt = FixedInstants.FarFutureUtc;
+        staleCopy.ScheduledAt = FixedInstants.FarFuture;
         staleCopy.Status = JobStatus.Idle;
         staleCopy.RetryCount = 3;
         staleCopy.Lease = default;
@@ -63,7 +56,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
 
         var copy = (await persistence.GetTimeJobByIdAsync(id, ct))!;
         copy.Description = "edited";
-        copy.ScheduledAt = FixedInstants.FarFutureUtc;
+        copy.ScheduledAt = FixedInstants.FarFuture;
         copy.Status = JobStatus.Succeeded;
         copy.RetryCount = 7;
         copy.ExceptionMessage = "forged";
@@ -94,7 +87,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
             Id = Guid.NewGuid(),
             Function = "Guarded",
             // Inserted in the future so the peek never races the 1-second cutoff, then moved past due before claiming.
-            ScheduledAt = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            ScheduledAt = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero),
         };
         await persistence.AddTimeJobsAsync([job], ct);
         var due = (await persistence.GetEarliestTimeJobsAsync(ct)).Jobs;
@@ -107,7 +100,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         (await Fixture.ReadTimeJobAsync(job.Id, ct)).Should().Be(((int)JobStatus.Queued, owner));
 
         var copy = (await persistence.GetTimeJobByIdAsync(job.Id, ct))!;
-        var newTime = new DateTime(2035, 1, 1, 10, 0, 0, DateTimeKind.Utc);
+        var newTime = new DateTimeOffset(2035, 1, 1, 10, 0, 0, TimeSpan.Zero);
         copy.ScheduledAt = newTime;
 
         _ShouldSucceed(await manager.UpdateAsync(copy, ct));
@@ -151,10 +144,10 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
             (int)JobStatus.InProgress,
             _GuardedOwner,
             ct,
-            lockedUntil: FixedInstants.FarFutureUtc
+            lockedUntil: FixedInstants.FarFuture
         );
 
-        var nextHour = FixedInstants.FarFutureUtc;
+        var nextHour = FixedInstants.FarFuture;
         var editable = (await persistence.GetTimeJobByIdAsync(editableId, ct))!;
         editable.Description = "edited";
         editable.ScheduledAt = nextHour;
@@ -179,7 +172,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         {
             Id = Guid.NewGuid(),
             Function = "root",
-            ScheduledAt = FixedInstants.FarFutureUtc,
+            ScheduledAt = FixedInstants.FarFuture,
         };
         await persistence.AddTimeJobsAsync([root], ct);
 
@@ -218,7 +211,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
             Id = Guid.NewGuid(),
             Function = "root",
             // Inserted in the future so the peek never races the 1-second cutoff, then moved past due before claiming.
-            ScheduledAt = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            ScheduledAt = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero),
             Children = [child],
         };
         await persistence.AddTimeJobsAsync([root], ct);
@@ -232,7 +225,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         (await Fixture.ReadTimeJobAsync(child.Id, ct)).Should().Be(((int)JobStatus.Idle, owner));
 
         var copy = (await persistence.GetTimeJobByIdAsync(root.Id, ct))!;
-        copy.ScheduledAt = FixedInstants.FarFutureUtc;
+        copy.ScheduledAt = FixedInstants.FarFuture;
         copy.Children.Single().Description = "edited child";
 
         _ShouldSucceed(await manager.UpdateAsync(copy, ct));
@@ -264,7 +257,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         {
             Id = Guid.NewGuid(),
             Function = "root",
-            ScheduledAt = FixedInstants.FarFutureUtc,
+            ScheduledAt = FixedInstants.FarFuture,
             Children = [child],
         };
         await persistence.AddTimeJobsAsync([root], ct);
@@ -308,9 +301,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         _ShouldSucceed(await manager.UpdateAsync(copy, ct));
 
         var (_, updatedAt) = await Fixture.ReadTimeJobClaimTimestampsAsync(id, ct);
-        updatedAt
-            .Should()
-            .BeCloseTo(new DateTimeOffset(await fixture.ReadStoreUtcNowAsync(ct)), TimeSpan.FromMinutes(5));
+        updatedAt.Should().BeCloseTo(await fixture.ReadStoreUtcNowAsync(ct), TimeSpan.FromMinutes(5));
 
         var reread = (await persistence.GetTimeJobByIdAsync(id, ct))!;
         (await persistence.QueueTimeJobsAsync([reread], ct).ToListAsync(ct)).Should().ContainSingle();
@@ -350,7 +341,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         RowLeaseSnapshot Lease,
         int RetryCount,
         string? Description,
-        DateTime? ScheduledAt,
+        DateTimeOffset? ScheduledAt,
         DateTimeOffset UpdatedAt
     ) _GuardedSnapshot(TimeJobEntity job) =>
         (job.Status, job.Lease, job.RetryCount, job.Description, job.ScheduledAt, job.UpdatedAt);

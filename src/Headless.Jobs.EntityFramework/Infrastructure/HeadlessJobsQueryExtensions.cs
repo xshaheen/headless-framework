@@ -4,6 +4,7 @@ using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Jobs.Infrastructure;
 
+#pragma warning disable MA0133 // EF must keep DateTime.UtcNow in expression trees so providers translate the database clock before the DateTimeOffset comparison.
 namespace Microsoft.EntityFrameworkCore;
 
 public static class HeadlessJobsQueryExtensions
@@ -216,8 +217,8 @@ public static class HeadlessJobsQueryExtensions
     internal static IQueryable<TCronJob> WhereScheduleAdvanceFenceHolds<TCronJob>(
         this IQueryable<TCronJob> q,
         Guid cronJobId,
-        DateTime observedReconciledThrough,
-        DateTime observedNextDueAt,
+        DateTimeOffset observedReconciledThrough,
+        DateTimeOffset observedNextDueAt,
         long expectedScheduleRevision
     )
         where TCronJob : CronJobEntity

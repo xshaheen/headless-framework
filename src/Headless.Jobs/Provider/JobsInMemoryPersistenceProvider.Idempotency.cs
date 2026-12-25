@@ -14,7 +14,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     // Composite reservation identity; tuple equality is ordinal and keeps tenant scopes distinct from system scope.
     private readonly Dictionary<
         (string ScopeKey, string Function, string ContractVersion, string IdempotencyKey),
-        (Guid JobId, DateTime ExpiresAt)
+        (Guid JobId, DateTimeOffset ExpiresAt)
     > _idempotencyReservations = [];
 
     public Task<JobIdempotencyEnqueueResult> AddIdempotentTimeJobAsync(
@@ -40,7 +40,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 job.ContractVersion,
                 idempotencyKey
             );
-            var utcNow = _timeProvider.GetUtcNow().UtcDateTime;
+            var utcNow = _timeProvider.GetUtcNow();
             if (_idempotencyReservations.TryGetValue(identity, out var reservation) && reservation.ExpiresAt > utcNow)
             {
                 // Dedup hit: the payload is not identity; return the first caller's job without inserting.
@@ -79,7 +79,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         lock (_keyedOperations)
         {
             // Same expiry test as the enqueue's dedup check, inverted: a reservation the enqueue would replace is gone.
-            var utcNow = _timeProvider.GetUtcNow().UtcDateTime;
+            var utcNow = _timeProvider.GetUtcNow();
             var deleted = 0;
 
             foreach (var (identity, reservation) in _idempotencyReservations)

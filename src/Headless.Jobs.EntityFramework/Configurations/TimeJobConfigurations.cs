@@ -63,11 +63,9 @@ public sealed class TimeJobConfigurations<TTimeJob>(
         // fences every write on the generation the claim was granted.
         builder.HasRowLease(x => x.Lease, JobsStorageNaming.LeaseColumns(style));
 
-        // SQL Server materializes datetime2 with DateTimeKind.Unspecified, which the manager reads as scheduler-local
-        // time; a read-then-update would then shift the instant by the scheduler zone's offset.
-        var nullableUtcDateTimeConverter = new NullableNormalizeDateTimeValueConverter();
-        builder.Property(x => x.ScheduledAt).IsRequired(false).HasConversion(nullableUtcDateTimeConverter);
-        builder.Property(x => x.AuthoredScheduledAt).IsRequired(false).HasConversion(nullableUtcDateTimeConverter);
+        var instantConverter = new JobsInstantConverter();
+        builder.Property(x => x.ScheduledAt).IsRequired(false).HasConversion(instantConverter);
+        builder.Property(x => x.AuthoredScheduledAt).IsRequired(false).HasConversion(instantConverter);
 
         builder.Property(x => x.TenantId).IsRequired(false).HasMaxLength(JobsTenancyOptions.TenantIdMaxLength);
         builder.Property(x => x.Culture).IsRequired(false).HasMaxLength(JobContract.CultureMaxLength);

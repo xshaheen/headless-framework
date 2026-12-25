@@ -799,14 +799,14 @@ public static partial class JobsCoordinationFixtureExtensions
         );
 
     /// <summary>Reads the store's current UTC instant on a fresh connection.</summary>
-    public static async Task<DateTime> ReadStoreUtcNowAsync(
+    public static async Task<DateTimeOffset> ReadStoreUtcNowAsync(
         this IJobsCoordinationFixture fixture,
         CancellationToken cancellationToken
     ) =>
         await _ExecuteScalarRawAsync(fixture, $"SELECT {fixture.UtcNowSqlExpression};", cancellationToken) switch
         {
-            DateTimeOffset instant => instant.UtcDateTime,
-            DateTime instant => DateTime.SpecifyKind(instant, DateTimeKind.Utc),
+            DateTime instant => new DateTimeOffset(DateTime.SpecifyKind(instant, DateTimeKind.Utc), TimeSpan.Zero),
+            DateTimeOffset instant => instant,
             _ => throw new InvalidOperationException("The fixture's server UTC expression did not return an instant."),
         };
 
@@ -1100,8 +1100,8 @@ public static partial class JobsCoordinationFixtureExtensions
         string? ownerId,
         CancellationToken cancellationToken,
         NodeDeathPolicy onNodeDeath = NodeDeathPolicy.Retry,
-        DateTime? lockedUntil = null,
-        DateTime? scheduledAt = null
+        DateTimeOffset? lockedUntil = null,
+        DateTimeOffset? scheduledAt = null
     )
     {
         // Status and OnNodeDeath persist as enum names (HasConversion<string>), so seed the names, not ordinals.
@@ -1195,8 +1195,8 @@ public static partial class JobsCoordinationFixtureExtensions
             static (reader, _) =>
                 Task.FromResult(
                     new CronSchedulePosition(
-                        DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
-                        DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc)
+                        reader.GetFieldValue<DateTimeOffset>(0),
+                        reader.GetFieldValue<DateTimeOffset>(1)
                     )
                 ),
             "the seeded cron definition must exist",
@@ -1236,8 +1236,8 @@ public static partial class JobsCoordinationFixtureExtensions
         int status,
         string? ownerId,
         NodeDeathPolicy onNodeDeath,
-        DateTime? lockedUntil,
-        DateTime scheduledAt,
+        DateTimeOffset? lockedUntil,
+        DateTimeOffset scheduledAt,
         CancellationToken cancellationToken,
         string? skippedReason = null,
         CronOccurrenceDisposition disposition = CronOccurrenceDisposition.Accounted,
@@ -1277,7 +1277,7 @@ public static partial class JobsCoordinationFixtureExtensions
         this IJobsCoordinationFixture fixture,
         Guid cronJobId,
         NodeDeathPolicy onNodeDeath,
-        IReadOnlyList<(Guid Id, DateTime ScheduledAt)> occurrences,
+        IReadOnlyList<(Guid Id, DateTimeOffset ScheduledAt)> occurrences,
         CancellationToken cancellationToken
     )
     {
@@ -1319,7 +1319,7 @@ public static partial class JobsCoordinationFixtureExtensions
         this IJobsCoordinationFixture fixture,
         StartedJobsHost host,
         Guid sourceId,
-        IEnumerable<DateTime> scheduledTimes,
+        IEnumerable<DateTimeOffset> scheduledTimes,
         CancellationToken cancellationToken
     )
         where TEntity : class
@@ -1377,8 +1377,8 @@ public static partial class JobsCoordinationFixtureExtensions
         int status,
         string? ownerId,
         NodeDeathPolicy onNodeDeath,
-        DateTime? lockedUntil,
-        DateTime scheduledAt,
+        DateTimeOffset? lockedUntil,
+        DateTimeOffset scheduledAt,
         string? skippedReason,
         CronOccurrenceDisposition disposition,
         string? rawStatus,
@@ -1561,18 +1561,18 @@ public static partial class JobsCoordinationFixtureExtensions
     /// far in the past, so the sweeps and claims still see a held-but-dead lease, and a terminal row is seeded
     /// Settled, keeping its holder as the record. No owner seeds a never-granted lease.
     /// </summary>
-    public static RowLeaseSnapshot SeedLease(JobStatus status, string? ownerId, DateTime? lockedUntil)
+    public static RowLeaseSnapshot SeedLease(JobStatus status, string? ownerId, DateTimeOffset? lockedUntil)
     {
         if (ownerId is null)
         {
             return lockedUntil is { } deadline
-                ? new RowLeaseSnapshot(0, RowLeaseState.Idle, _AsUtcOffset(deadline), null, 0)
+                ? new RowLeaseSnapshot(0, RowLeaseState.Idle, deadline, null, 0)
                 : default;
         }
 
         if (lockedUntil is { } until)
         {
-            return new RowLeaseSnapshot(1, RowLeaseState.Active, _AsUtcOffset(until), ownerId, 0);
+            return new RowLeaseSnapshot(1, RowLeaseState.Active, until, ownerId, 0);
         }
 
         return status is JobStatus.Idle or JobStatus.Queued or JobStatus.InProgress
@@ -1581,8 +1581,6 @@ public static partial class JobsCoordinationFixtureExtensions
     }
 
     private static readonly DateTimeOffset _LapsedLeaseExpiry = new(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
-
-    private static DateTimeOffset _AsUtcOffset(DateTime value) => new(DateTime.SpecifyKind(value, DateTimeKind.Utc));
 
     private static Task<(int Status, RowLeaseSnapshot Lease)> _ReadRowAsync(
         this IJobsCoordinationFixture fixture,
@@ -1702,16 +1700,7 @@ public static partial class JobsCoordinationFixtureExtensions
     {
         var parameter = command.CreateParameter();
         parameter.ParameterName = name;
-        if (value is DateTime dateTime)
-        {
-            parameter.DbType = DbType.DateTime2;
-            parameter.Value = DateTime.SpecifyKind(dateTime, DateTimeKind.Unspecified);
-        }
-        else
-        {
-            parameter.Value = value ?? DBNull.Value;
-        }
-
+        parameter.Value = value ?? DBNull.Value;
         command.Parameters.Add(parameter);
     }
 }
@@ -2015,7 +2004,7 @@ internal sealed class JobsSideEffectsProbe : IJobsHostScheduler, IJobsNotificati
 
     Task IJobsHostScheduler.StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
-    void IJobsHostScheduler.RestartIfNeeded(DateTime? dateTime)
+    void IJobsHostScheduler.RestartIfNeeded(DateTimeOffset? dateTime)
     {
         if (dateTime is not null)
         {

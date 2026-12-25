@@ -86,7 +86,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         {
             Id = Guid.NewGuid(),
             CronJobId = definitionId,
-            ScheduledAt = FixedInstants.FarFutureUtc,
+            ScheduledAt = FixedInstants.FarFuture,
         };
         await restartedProvider.InsertCronJobOccurrencesAsync([occurrence], ct);
         var storedOccurrence = (
@@ -181,7 +181,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
             {
                 Id = Guid.NewGuid(),
                 CronJobId = definition.Id,
-                ScheduledAt = FixedInstants.FarFutureUtc.AddHours(atomic ? 2 : 1),
+                ScheduledAt = FixedInstants.FarFuture.AddHours(atomic ? 2 : 1),
             };
             await provider.InsertCronJobOccurrencesAsync([occurrence], ct);
             var storedOccurrence = (
@@ -213,7 +213,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
             Function = "stale.caller",
             ContractVersion = "obsolete",
             Request = [9],
-            ScheduledAt = FixedInstants.FarFutureUtc,
+            ScheduledAt = FixedInstants.FarFuture,
         };
         await using (var host = await fixture.StartHostAsync("tuple-before-restart", ct))
         {
@@ -277,7 +277,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
                     setters =>
                         setters
                             .SetProperty(x => x.Lease.ExpiresAt, FixedInstants.LongPast)
-                            .SetProperty(x => x.ScheduledAt, FixedInstants.LongPastUtc)
+                            .SetProperty(x => x.ScheduledAt, FixedInstants.LongPast)
                             .SetProperty(x => x.RetryCount, 2),
                     ct
                 );
@@ -434,7 +434,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
                 .Be(1);
             var context = new JobManagerDispatchContext(cronId) { FunctionName = "snapshot", Expression = "* * * * *" };
             var occurrences = await host
-                .Persistence.QueueCronJobOccurrencesAsync((FixedInstants.FarFutureUtc, [context]), ct)
+                .Persistence.QueueCronJobOccurrencesAsync((FixedInstants.FarFuture, [context]), ct)
                 .ToArrayAsync(ct);
             occurrenceId = occurrences.Should().ContainSingle().Subject.Id;
             (await host.Persistence.GetCronJobOccurrenceRequestAsync(occurrenceId, ct)).Should().Equal(originalRequest);
@@ -469,7 +469,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         // Inserted far in the future so both concurrent peeks always see all 101 roots without racing the 1-second
         // peek window, then made due in the past without touching UpdatedAt so both workers' direct claims accept them
         // regardless of machine speed.
-        var scheduledAt = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var scheduledAt = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
         var roots = Enumerable.Range(0, 101).Select(_ => _CreateJobTree(scheduledAt)).ToArray();
         await first.AddTimeJobsAsync(roots, ct);
 
@@ -538,7 +538,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
 
         var cronId = Guid.NewGuid();
         await fixture.SeedCronJobAsync(cronId, "immediate-batch", "* * * * *", NodeDeathPolicy.Retry, ct);
-        var occurrenceIds = await _SeedIdleCronOccurrencesAsync(cronId, batchSize, FixedInstants.LongPastUtc, ct);
+        var occurrenceIds = await _SeedIdleCronOccurrencesAsync(cronId, batchSize, FixedInstants.LongPast, ct);
 
         var acquiredOccurrences = await persistence.AcquireImmediateCronOccurrencesAsync(occurrenceIds, ct);
         acquiredOccurrences.Select(x => x.Id).Order().Should().Equal(occurrenceIds.Order());
@@ -709,7 +709,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         await using var secondHost = await fixture.StartPeerHostAsync("cron-b", ct);
         var cronId = Guid.NewGuid();
         await fixture.SeedCronJobAsync(cronId, "fallback", "* * * * *", NodeDeathPolicy.Retry, ct);
-        await _SeedIdleCronOccurrencesAsync(cronId, 101, FixedInstants.LongPastUtc, ct);
+        await _SeedIdleCronOccurrencesAsync(cronId, 101, FixedInstants.LongPast, ct);
 
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var firstClaim = _AfterGateAsync(gate.Task, () =>
@@ -734,7 +734,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("policy-a", ct);
         var scheduledAt = (await fixture.ReadStoreUtcNowAsync(ct)).AddMinutes(1);
-        var expired = FixedInstants.LongPastUtc;
+        var expired = FixedInstants.LongPast;
         var results = new Dictionary<NodeDeathPolicy, int>();
         foreach (var policy in Enum.GetValues<NodeDeathPolicy>())
         {
@@ -773,10 +773,10 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         await using var host = await fixture.StartHostAsync("direct-matrix-a", ct);
         var persistence = host.Persistence;
 
-        var now = new DateTimeOffset(await fixture.ReadStoreUtcNowAsync(ct));
-        var scheduledAt = now.UtcDateTime.AddMinutes(1);
-        var expired = now.UtcDateTime.AddMinutes(-1);
-        var live = now.UtcDateTime.AddMinutes(5);
+        var now = await fixture.ReadStoreUtcNowAsync(ct);
+        var scheduledAt = now.AddMinutes(1);
+        var expired = now.AddMinutes(-1);
+        var live = now.AddMinutes(5);
         var ownerProbeCronId = Guid.NewGuid();
         await fixture.SeedCronJobAsync(ownerProbeCronId, "owner_probe", "* * * * *", NodeDeathPolicy.Retry, ct);
         var ownerProbe = await persistence
@@ -1058,8 +1058,8 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
             useNativeClaims: useNativeClaims,
             cancellationToken: ct
         );
-        var expired = FixedInstants.LongPastUtc.AddMinutes(-1);
-        var scheduledAt = FixedInstants.LongPastUtc.AddMinutes(-2);
+        var expired = FixedInstants.LongPast.AddMinutes(-1);
+        var scheduledAt = FixedInstants.LongPast.AddMinutes(-2);
         var policies = Enum.GetValues<NodeDeathPolicy>();
         foreach (var policy in policies)
         {
@@ -1117,7 +1117,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
             useNativeClaims: useNativeClaims,
             cancellationToken: ct
         );
-        var scheduledAt = FixedInstants.LongPastUtc;
+        var scheduledAt = FixedInstants.LongPast;
         var (pausedId, activeId) = (Guid.NewGuid(), Guid.NewGuid());
         await fixture.SeedCronJobAsync(pausedId, "paused", "* * * * *", NodeDeathPolicy.Retry, ct, isPaused: true);
         await fixture.SeedCronJobAsync(activeId, "active", "* * * * *", NodeDeathPolicy.Retry, ct);
@@ -1138,7 +1138,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
             (int)JobStatus.Queued,
             "old@1",
             NodeDeathPolicy.Retry,
-            FixedInstants.LongPastUtc.AddMinutes(-1),
+            FixedInstants.LongPast.AddMinutes(-1),
             scheduledAt.AddSeconds(1),
             ct
         );
@@ -1174,7 +1174,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         await using var host = await fixture.StartHostAsync("fallback-contention-a", ct);
         var cronId = Guid.NewGuid();
         await fixture.SeedCronJobAsync(cronId, "fallback-contention", "* * * * *", NodeDeathPolicy.Retry, ct);
-        await _SeedIdleCronOccurrencesAsync(cronId, 100, FixedInstants.LongPastUtc, ct);
+        await _SeedIdleCronOccurrencesAsync(cronId, 100, FixedInstants.LongPast, ct);
 
         var persistence = host.Persistence;
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1205,13 +1205,13 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         {
             Id = Guid.NewGuid(),
             Function = "visible",
-            ScheduledAt = FixedInstants.LongPastUtc.AddMinutes(-2),
+            ScheduledAt = FixedInstants.LongPast.AddMinutes(-2),
         };
         var hidden = new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = FilteredJobsDbContext.HiddenFunction,
-            ScheduledAt = FixedInstants.LongPastUtc.AddMinutes(-1),
+            ScheduledAt = FixedInstants.LongPast.AddMinutes(-1),
         };
         await host.Persistence.AddTimeJobsAsync([visible, hidden], ct);
 
@@ -1232,7 +1232,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
             ct
         );
         var persistence = host.Persistence;
-        var scheduledAt = FixedInstants.LongPastUtc;
+        var scheduledAt = FixedInstants.LongPast;
         var visibleRoots = Enumerable
             .Range(0, 101)
             .Select(index => _CreateJobTree(scheduledAt.AddMilliseconds(index)))
@@ -1305,7 +1305,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
             cancellationToken: ct
         );
         var cronId = Guid.NewGuid();
-        var today = FixedInstants.LongPastUtc;
+        var today = FixedInstants.LongPast;
         await fixture.SeedCronJobAsync(cronId, "dashboard", "* * * * *", NodeDeathPolicy.Retry, ct);
         await fixture.SeedCronOccurrenceAsync(
             Guid.NewGuid(),
@@ -1339,7 +1339,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         );
         capture.Clear();
 
-        var projection = await host.Persistence.GetCronOccurrenceGraphStatusCountsAsync(cronId, today, ct);
+        var projection = await host.Persistence.GetCronOccurrenceGraphStatusCountsAsync(cronId, today.UtcDateTime, ct);
 
         projection.Where(x => !x.IsRangeBoundary).Sum(x => x.Count).Should().Be(3);
         // The host's background services may issue unrelated Jobs maintenance queries after Clear(); scope the
@@ -1372,10 +1372,11 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
             cancellationToken: ct
         );
         var (cronA, cronB) = (Guid.NewGuid(), Guid.NewGuid());
-        var today = FixedInstants.LongPastUtc;
+        var today = FixedInstants.LongPast;
+        var firstDay = today.UtcDateTime;
         await fixture.SeedCronJobAsync(cronA, "daily-a", "* * * * *", NodeDeathPolicy.Retry, ct);
         await fixture.SeedCronJobAsync(cronB, "daily-b", "* * * * *", NodeDeathPolicy.Retry, ct);
-        (Guid CronId, JobStatus Status, DateTime At)[] seeded =
+        (Guid CronId, JobStatus Status, DateTimeOffset At)[] seeded =
         [
             (cronA, JobStatus.Succeeded, today.AddHours(1)),
             (cronA, JobStatus.Succeeded, today.AddHours(2)),
@@ -1401,11 +1402,11 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         capture.Clear();
         var forDefinition = await host.Persistence.GetCronOccurrenceDailyStatusCountsAsync(
             cronA,
-            today,
-            today.AddDays(1),
+            firstDay,
+            firstDay.AddDays(1),
             ct
         );
-        var forAll = await host.Persistence.GetCronOccurrenceDailyStatusCountsAsync(today, today.AddDays(1), ct);
+        var forAll = await host.Persistence.GetCronOccurrenceDailyStatusCountsAsync(firstDay, firstDay.AddDays(1), ct);
 
         // The running host may materialize unleased occurrences of these definitions; it never settles them, so
         // only the seeded terminal statuses are compared.
@@ -1415,14 +1416,14 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         forDefinition
             .Where(seededStatus)
             .Should()
-            .BeEquivalentTo([(today, JobStatus.Succeeded, 2), (today.AddDays(1), JobStatus.Failed, 1)]);
+            .BeEquivalentTo([(firstDay, JobStatus.Succeeded, 2), (firstDay.AddDays(1), JobStatus.Failed, 1)]);
         forAll
             .Where(seededStatus)
             .Should()
             .BeEquivalentTo([
-                (today, JobStatus.Succeeded, 2),
-                (today, JobStatus.Failed, 1),
-                (today.AddDays(1), JobStatus.Failed, 1),
+                (firstDay, JobStatus.Succeeded, 2),
+                (firstDay, JobStatus.Failed, 1),
+                (firstDay.AddDays(1), JobStatus.Failed, 1),
             ]);
 
         // Scope the assertion to the CronJobOccurrences aggregates.
@@ -1445,7 +1446,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         await using var secondHost = await fixture.StartPeerHostAsync("create-b", ct);
         var cronId = Guid.NewGuid();
         await fixture.SeedCronJobAsync(cronId, "create", "* * * * *", NodeDeathPolicy.Retry, ct);
-        var scheduledAt = FixedInstants.FarFutureUtc;
+        var scheduledAt = FixedInstants.FarFuture;
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         Task<CronJobOccurrenceEntity<CronJobEntity>[]> createAsync(
@@ -1485,7 +1486,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         // deepest level first.
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("chain-delete", ct);
-        var root = _CreateJobTree(FixedInstants.FarFutureUtc);
+        var root = _CreateJobTree(FixedInstants.FarFuture);
         await host.Persistence.AddTimeJobsAsync([root], ct);
         var totalNodes = await fixture.CountTimeJobsAsync(ct);
         totalNodes.Should().BeGreaterThan(1, "the seeded tree must actually have descendants");
@@ -1642,16 +1643,16 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         );
         var persistence = host.Persistence;
 
-        // Whole seconds: PostgreSQL stores DateTime at microsecond granularity.
+        // Whole seconds: PostgreSQL stores DateTimeOffset at microsecond granularity.
         var now = await fixture.ReadStoreUtcNowAsync(ct);
-        var baseInstant = new DateTime(
+        var baseInstant = new DateTimeOffset(
             now.Year,
             now.Month,
             now.Day,
             now.Hour,
             now.Minute,
             now.Second,
-            DateTimeKind.Utc
+            TimeSpan.Zero
         );
         var targetInstant = baseInstant.AddMinutes(1);
 
@@ -1739,7 +1740,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
             cancellationToken: ct
         );
         var cronId = Guid.NewGuid();
-        var scheduledAt = transactionStartedAt.UtcDateTime.AddMinutes(1);
+        var scheduledAt = transactionStartedAt.AddMinutes(1);
         await fixture.SeedCronJobAsync(cronId, "long-claim", "* * * * *", NodeDeathPolicy.Retry, ct);
         var context = new JobManagerDispatchContext(cronId)
         {
@@ -1815,7 +1816,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("peek-page-a", ct);
         var now = (await fixture.ReadStoreUtcNowAsync(ct)).AddSeconds(30);
-        var second = new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerSecond), DateTimeKind.Utc);
+        var second = now.TruncateToSeconds();
         var jobs = Enumerable
             .Range(0, JobsClaimStrategyDefaults.MaxCandidatePageSize + 1)
             .Select(i => new TimeJobEntity
@@ -1895,9 +1896,9 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         JobStatus Status,
         string? OwnerId,
         NodeDeathPolicy Policy,
-        DateTime? LockedUntil,
+        DateTimeOffset? LockedUntil,
         bool ShouldClaim,
-        DateTime? ScheduledAt = null
+        DateTimeOffset? ScheduledAt = null
     );
 
     private sealed class FilteredJobsDbContext(DbContextOptions<FilteredJobsDbContext> options)
@@ -1912,7 +1913,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         }
     }
 
-    private static TimeJobEntity _CreateJobTree(DateTime scheduledAt)
+    private static TimeJobEntity _CreateJobTree(DateTimeOffset scheduledAt)
     {
         var grandchild = new TimeJobEntity
         {
@@ -1950,7 +1951,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
     )
     {
         // wall-clock: the store compares due times with its own clock, and these lie minutes away from it.
-        var now = DateTime.UtcNow;
+        var now = DateTimeOffset.UtcNow;
         var tree = _CreateJobTree(now.AddMinutes(-1));
         if (childIsDue)
         {
@@ -2020,12 +2021,12 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
     private async Task<Guid[]> _SeedIdleCronOccurrencesAsync(
         Guid cronId,
         int count,
-        DateTime scheduledAt,
+        DateTimeOffset scheduledAt,
         CancellationToken ct
     )
     {
         var ids = new Guid[count];
-        var occurrences = new (Guid Id, DateTime ScheduledAt)[count];
+        var occurrences = new (Guid Id, DateTimeOffset ScheduledAt)[count];
         for (var index = 0; index < count; index++)
         {
             ids[index] = Guid.NewGuid();

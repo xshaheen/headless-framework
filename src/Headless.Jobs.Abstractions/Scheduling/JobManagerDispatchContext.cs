@@ -62,5 +62,5 @@ public sealed class NextCronOccurrence(Guid id, DateTimeOffset createdAt)
     /// row. Without it the stamp survives the store but is dropped on the way to execution, which silently demotes a
     /// coalesced run to an ordinary one — the same shape as a dropped retry counter.
     /// </remarks>
-    public DateTime? RecoveredFrom { get; set; }
+    public DateTimeOffset? RecoveredFrom { get; set; }
 }

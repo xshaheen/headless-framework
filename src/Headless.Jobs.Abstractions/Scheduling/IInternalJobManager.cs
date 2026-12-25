@@ -35,7 +35,7 @@ internal interface IInternalJobManager
     /// </summary>
     Task<bool> OpenAttemptAsync(
         JobExecutionState context,
-        DateTime startedAt,
+        DateTimeOffset startedAt,
         CancellationToken cancellationToken = default
     );
 

@@ -136,13 +136,13 @@ public sealed class CronOccurrenceInstantView
     public Guid CronJobId { get; init; }
 
     /// <summary>The instant this row stands at.</summary>
-    public DateTime ScheduledAt { get; init; }
+    public DateTimeOffset ScheduledAt { get; init; }
 
     /// <summary>Creation timestamp, used as the stable tiebreak when several rows share an instant.</summary>
     public DateTimeOffset CreatedAt { get; init; }
 
     /// <summary>The recovery stamp carried by the row, or <see langword="null" /> for an ordinary dispatch.</summary>
-    public DateTime? RecoveredFrom { get; init; }
+    public DateTimeOffset? RecoveredFrom { get; init; }
 
     /// <summary>Whether the row is still in the live lifecycle (<c>Idle</c>, <c>Queued</c>, or <c>InProgress</c>).</summary>
     public bool IsLive { get; init; }

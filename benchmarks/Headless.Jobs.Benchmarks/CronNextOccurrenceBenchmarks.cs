@@ -12,7 +12,7 @@ namespace Headless.Jobs.Benchmarks;
 public class CronNextOccurrenceBenchmarks
 {
     private CronScheduleCache _cache = null!;
-    private DateTime _cursorUtc;
+    private DateTimeOffset _cursorUtc;
 
     [Params("0 */15 * * * *", "0 30 2 * * *", "* * * * * *")]
     public string Expression { get; set; } = null!;
@@ -30,8 +30,8 @@ public class CronNextOccurrenceBenchmarks
         _cursorUtc = Scenario switch
         {
             // Cairo falls back at 21:00Z on 29 October 2026; 20:50Z sits ten minutes before it.
-            CronZoneScenario.DstAcrossTransition => new DateTime(2026, 10, 29, 20, 50, 0, DateTimeKind.Utc),
-            _ => new DateTime(2026, 7, 15, 10, 7, 0, DateTimeKind.Utc),
+            CronZoneScenario.DstAcrossTransition => new DateTimeOffset(2026, 10, 29, 20, 50, 0, TimeSpan.Zero),
+            _ => new DateTimeOffset(2026, 7, 15, 10, 7, 0, TimeSpan.Zero),
         };
 
         // Parse outside the measurement: the expression cache is warm on every real dispatch.
@@ -39,7 +39,7 @@ public class CronNextOccurrenceBenchmarks
     }
 
     [Benchmark]
-    public DateTime? NextOccurrence()
+    public DateTimeOffset? NextOccurrence()
     {
         return _cache.GetNextOccurrenceOrDefault(Expression, _cursorUtc);
     }

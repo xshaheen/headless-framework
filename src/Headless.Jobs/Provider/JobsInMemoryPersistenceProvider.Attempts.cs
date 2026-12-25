@@ -19,7 +19,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     public Task<bool> OpenTimeJobAttemptAsync(
         FencedRow<Guid> row,
         string claimOwner,
-        DateTime startedAt,
+        DateTimeOffset startedAt,
         CancellationToken cancellationToken = default
     )
     {
@@ -50,7 +50,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     public Task<bool> OpenCronJobOccurrenceAttemptAsync(
         FencedRow<Guid> row,
         string claimOwner,
-        DateTime startedAt,
+        DateTimeOffset startedAt,
         CancellationToken cancellationToken = default
     )
     {
@@ -109,7 +109,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         new()
         {
             Outcome = outcome,
-            EndedAt = now.UtcDateTime,
+            EndedAt = now,
             ExceptionMessage = reason,
             FailureFingerprint = failureFingerprint,
         };
@@ -155,7 +155,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         Dictionary<Guid, List<TAttempt>> store,
         Guid runId,
         string claimOwner,
-        DateTime startedAt
+        DateTimeOffset startedAt
     )
         where TAttempt : JobAttemptEntity, new()
     {

@@ -83,8 +83,8 @@ public sealed class CronSchedulePreviewTests : TestBase
         CronExpressionReading.Describe(expression).Should().Be(reading);
     }
 
-    private static DateTime _Utc(int year, int month, int day, int hour, int minute)
+    private static DateTimeOffset _Utc(int year, int month, int day, int hour, int minute)
     {
-        return new DateTime(year, month, day, hour, minute, 0, DateTimeKind.Utc);
+        return new DateTimeOffset(year, month, day, hour, minute, 0, TimeSpan.Zero);
     }
 }

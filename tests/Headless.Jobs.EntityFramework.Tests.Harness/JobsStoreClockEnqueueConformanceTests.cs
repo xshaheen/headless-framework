@@ -26,9 +26,9 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
     private static readonly TimeSpan _Tolerance = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan _Delay = TimeSpan.FromMinutes(10);
 
-    // Lands past DateTime.MaxValue from any instant this century, so only the store-side addition can reject it.
+    // Lands past DateTimeOffset.MaxValue from any instant this century, so only the store-side addition can reject it.
     private static readonly TimeSpan _OverflowingDelay =
-        DateTime.MaxValue - new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        DateTimeOffset.MaxValue - new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     // Well inside the 30-second fallback sweep, so a job found Succeeded by then went through the immediate path.
     private static readonly TimeSpan _ImmediateDispatchBound = TimeSpan.FromSeconds(10);
@@ -78,9 +78,9 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         );
         var job = _RunNowJob();
         TimeJobEntity? returned = null;
-        DateTime transactionStart = default;
-        DateTime beforeWrite = default;
-        DateTime afterWrite = default;
+        DateTimeOffset transactionStart = default;
+        DateTimeOffset beforeWrite = default;
+        DateTimeOffset afterWrite = default;
 
         await fixture.RunCoordinatedTransactionAsync(
             host.Services,
@@ -128,7 +128,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         child.RunCondition = RunCondition.OnSuccess;
         runNow[5].Children = [child];
         var later = _RunNowJob();
-        later.ScheduledAt = FixedInstants.FarFutureUtc;
+        later.ScheduledAt = FixedInstants.FarFuture;
 
         await fixture.RunCoordinatedTransactionAsync(
             host.Services,
@@ -164,7 +164,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         );
         TimeJobEntity[] runNow = [_RunNowJob(), _RunNowJob(), _RunNowJob()];
         // Whole seconds, so neither backend's timestamp precision can round the stored value.
-        var absoluteTime = new DateTime(2031, 3, 4, 5, 6, 7, DateTimeKind.Utc);
+        var absoluteTime = new DateTimeOffset(2031, 3, 4, 5, 6, 7, TimeSpan.Zero);
         var absolute = _RunNowJob();
         absolute.ScheduledAt = absoluteTime;
 
@@ -172,7 +172,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         var returned = await host.TimeJobs.AddBatchAsync([.. runNow, absolute], ct);
         var after = await fixture.ReadStoreUtcNowAsync(ct);
 
-        var stamps = new List<DateTime>(runNow.Length);
+        var stamps = new List<DateTimeOffset>(runNow.Length);
         foreach (var job in runNow)
         {
             stamps.Add(await _ReadTimeJobScheduledAtAsync(job.Id, ct));
@@ -233,10 +233,10 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
             configureServices: fixture.ConfigureUnitOfWork,
             cancellationToken: ct
         );
-        (Guid Id, DateTime? ScheduledAt) created = default;
-        DateTime transactionStart = default;
-        DateTime beforeWrite = default;
-        DateTime afterWrite = default;
+        (Guid Id, DateTimeOffset? ScheduledAt) created = default;
+        DateTimeOffset transactionStart = default;
+        DateTimeOffset beforeWrite = default;
+        DateTimeOffset afterWrite = default;
 
         await fixture.RunCoordinatedTransactionAsync(
             host.Services,
@@ -272,7 +272,10 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         repeatId.Should().Be(created.Id);
         (await fixture.CountTimeJobsAsync(ct)).Should().Be(1);
 
-        async Task<(Guid Id, DateTime? ScheduledAt)> enqueueAsync(IUnitOfWork unitOfWork, CancellationToken innerCt)
+        async Task<(Guid Id, DateTimeOffset? ScheduledAt)> enqueueAsync(
+            IUnitOfWork unitOfWork,
+            CancellationToken innerCt
+        )
         {
             if (delayed)
             {
@@ -300,7 +303,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
             cancellationToken: ct
         );
         var job = _RunNowJob();
-        job.ScheduledAt = FixedInstants.FarFutureUtc;
+        job.ScheduledAt = FixedInstants.FarFuture;
 
         capture.Clear();
         await host.TimeJobs.AddAsync(job, ct);
@@ -493,10 +496,10 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         status.Should().Be(JobStatus.Succeeded, "a run-now job is taken by the immediate path");
     }
 
-    private Task<DateTime> _ReadTimeJobScheduledAtAsync(Guid id, CancellationToken cancellationToken) =>
+    private Task<DateTimeOffset> _ReadTimeJobScheduledAtAsync(Guid id, CancellationToken cancellationToken) =>
         _ReadScheduledAtAsync(fixture.QualifiedTimeJobsTable, id, cancellationToken);
 
-    private Task<DateTime> _ReadScheduledAtAsync(string table, Guid id, CancellationToken cancellationToken) =>
+    private Task<DateTimeOffset> _ReadScheduledAtAsync(string table, Guid id, CancellationToken cancellationToken) =>
         fixture.QuerySingleRowAsync(
             $"SELECT \"ScheduledAt\" FROM {table} WHERE \"Id\" = @id;",
             static (reader, _) => Task.FromResult(_AsUtc(reader.GetValue(0))),
@@ -506,7 +509,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         );
 
     /// <summary>The clock an EF-translated <c>DateTime.UtcNow</c> resolves to inside the supplied transaction.</summary>
-    private async Task<DateTime> _ReadEnlistedClockAsync(
+    private async Task<DateTimeOffset> _ReadEnlistedClockAsync(
         DbConnection connection,
         DbTransaction transaction,
         CancellationToken cancellationToken
@@ -519,11 +522,11 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         return _AsUtc(await command.ExecuteScalarAsync(cancellationToken));
     }
 
-    private static DateTime _AsUtc(object? value) =>
+    private static DateTimeOffset _AsUtc(object? value) =>
         value switch
         {
-            DateTimeOffset instant => instant.UtcDateTime,
-            DateTime instant => DateTime.SpecifyKind(instant, DateTimeKind.Utc),
+            DateTime instant => new DateTimeOffset(DateTime.SpecifyKind(instant, DateTimeKind.Utc), TimeSpan.Zero),
+            DateTimeOffset instant => instant,
             _ => throw new InvalidOperationException("The store did not return an instant."),
         };
 }

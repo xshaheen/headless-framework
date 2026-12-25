@@ -11,28 +11,28 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     where TCronJob : CronJobEntity, new()
 {
     private readonly Lock _changeMarkerLock = new();
-    private DateTime _lastChangeMarker = DateTime.MinValue;
+    private DateTimeOffset _lastChangeMarker = DateTimeOffset.MinValue;
 
     /// <summary>
     /// The next change marker: the store clock, or one tick past the previous marker when the clock has not moved
     /// past it, so two writes in one clock tick, or after the clock stepped back, still get increasing markers.
     /// </summary>
-    private DateTime _NextChangeMarker()
+    private DateTimeOffset _NextChangeMarker()
     {
         lock (_changeMarkerLock)
         {
-            var now = _timeProvider.GetUtcNow().UtcDateTime;
+            var now = _timeProvider.GetUtcNow();
             _lastChangeMarker = now > _lastChangeMarker ? now : _lastChangeMarker.AddTicks(1);
 
             return _lastChangeMarker;
         }
     }
 
-    public Task<DateTime?> GetLatestChangeMarkerAsync(CancellationToken cancellationToken = default)
+    public Task<DateTimeOffset?> GetLatestChangeMarkerAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        DateTime? latest = null;
+        DateTimeOffset? latest = null;
 
         foreach (var marker in _AllChangeMarkers())
         {
@@ -47,8 +47,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     public Task<IReadOnlyList<JobChange>> ReadChangedRowsAsync(
         JobChangeKind kind,
-        DateTime after,
-        DateTime through,
+        DateTimeOffset after,
+        DateTimeOffset through,
         JobChangePosition? resumeAfter,
         int maxCount,
         CancellationToken cancellationToken = default
@@ -57,7 +57,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         Argument.IsPositive(maxCount);
         cancellationToken.ThrowIfCancellationRequested();
 
-        IEnumerable<(Guid Id, DateTime ChangedAt)> rows = kind switch
+        IEnumerable<(Guid Id, DateTimeOffset ChangedAt)> rows = kind switch
         {
             JobChangeKind.TimeJob => _timeJobs
                 .Values.Where(static x => !JobContract.IsWorkflowCompletionFunction(x.Function))
@@ -93,7 +93,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return Task.FromResult(page);
     }
 
-    private IEnumerable<DateTime> _AllChangeMarkers()
+    private IEnumerable<DateTimeOffset> _AllChangeMarkers()
     {
         foreach (var job in _timeJobs.Values)
         {

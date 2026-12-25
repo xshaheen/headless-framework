@@ -137,7 +137,7 @@ public sealed class InMemoryCronOccurrenceLifecycleTests : TestBase
             storedCron.CorrelationId.Should().Be("root");
             storedCron.CausationId.Should().Be("parent");
             var occurrence = fixture.Occurrence(storedCron, JobStatus.Idle);
-            occurrence.ScheduledAt = _Now.AddMinutes(atomic ? 2 : 1).UtcDateTime;
+            occurrence.ScheduledAt = _Now.AddMinutes(atomic ? 2 : 1);
             await provider.InsertCronJobOccurrencesAsync([occurrence], AbortToken);
             occurrence.CorrelationId.Should().Be("root");
             occurrence.CausationId.Should().Be("parent");
@@ -214,7 +214,7 @@ public sealed class InMemoryCronOccurrenceLifecycleTests : TestBase
             active,
             JobStatus.Queued,
             ownerId: _NodeB,
-            lockedUntil: _Now.AddMinutes(1).UtcDateTime
+            lockedUntil: _Now.AddMinutes(1)
         );
         var terminal = fixture.Occurrence(active, JobStatus.Succeeded);
         await fixture.Provider.InsertCronJobOccurrencesAsync(
@@ -251,7 +251,7 @@ public sealed class InMemoryCronOccurrenceLifecycleTests : TestBase
         var cron = fixture.CronJob(isPaused: false);
         await fixture.Provider.InsertCronJobsAsync([cron], AbortToken);
 
-        var lapsed = _Now.AddSeconds(-1).UtcDateTime;
+        var lapsed = _Now.AddSeconds(-1);
         var queued = fixture.Occurrence(cron, JobStatus.Queued, ownerId: _NodeA, retryCount: 2);
         var retry = fixture.Occurrence(
             cron,
@@ -263,13 +263,7 @@ public sealed class InMemoryCronOccurrenceLifecycleTests : TestBase
         );
         var markFailed = fixture.Occurrence(cron, JobStatus.InProgress, NodeDeathPolicy.MarkFailed, _NodeA, lapsed);
         var skip = fixture.Occurrence(cron, JobStatus.InProgress, NodeDeathPolicy.Skip, _NodeA, lapsed);
-        var healthy = fixture.Occurrence(
-            cron,
-            JobStatus.InProgress,
-            NodeDeathPolicy.Retry,
-            _NodeA,
-            _Now.AddMinutes(1).UtcDateTime
-        );
+        var healthy = fixture.Occurrence(cron, JobStatus.InProgress, NodeDeathPolicy.Retry, _NodeA, _Now.AddMinutes(1));
         var otherOwner = fixture.Occurrence(cron, JobStatus.Idle, ownerId: _NodeB);
         await fixture.Provider.InsertCronJobOccurrencesAsync(
             [queued, retry, markFailed, skip, healthy, otherOwner],
@@ -356,7 +350,7 @@ public sealed class InMemoryCronOccurrenceLifecycleTests : TestBase
             JobStatus status,
             NodeDeathPolicy policy = NodeDeathPolicy.Retry,
             string? ownerId = null,
-            DateTime? lockedUntil = null,
+            DateTimeOffset? lockedUntil = null,
             int retryCount = 0
         ) =>
             new()
@@ -364,7 +358,7 @@ public sealed class InMemoryCronOccurrenceLifecycleTests : TestBase
                 Id = Guid.NewGuid(),
                 CronJobId = cron.Id,
                 CronJob = cron,
-                ScheduledAt = _Now.UtcDateTime,
+                ScheduledAt = _Now,
                 Status = status,
                 OnNodeDeath = policy,
                 Lease = TestLeases.Held(ownerId, lockedUntil),

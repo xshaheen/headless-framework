@@ -60,7 +60,7 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
                 {
                     Id = Guid.NewGuid(),
                     Function = "desc-plan-root",
-                    ScheduledAt = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+                    ScheduledAt = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero),
                     Children = [child],
                 };
             })
@@ -503,7 +503,7 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
         await host.Services.GetRequiredService<IJobScheduler>().EnqueueAsync(workflow.Build(), ct);
 
         var peek = await host.Persistence.GetNextWorkflowDeadlineAsync(ct);
-        peek.NextWakeAt.Should().Be(deadline.UtcDateTime);
+        peek.NextWakeAt.Should().Be(deadline);
 
         var plan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(
             "%SELECT TOP (1) @readyDue = %@backedOffDue%",

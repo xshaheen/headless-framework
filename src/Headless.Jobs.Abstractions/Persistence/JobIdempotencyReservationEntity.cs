@@ -37,11 +37,11 @@ public class JobIdempotencyReservationEntity
     public virtual Guid JobId { get; set; }
 
     /// <summary>UTC instant after which the reservation may be atomically replaced by a new enqueue.</summary>
-    public virtual DateTime ExpiresAt { get; set; }
+    public virtual DateTimeOffset ExpiresAt { get; set; }
 
     /// <summary>UTC instant the reservation was first created.</summary>
-    public virtual DateTime CreatedAt { get; set; }
+    public virtual DateTimeOffset CreatedAt { get; set; }
 
     /// <summary>UTC instant the reservation was last written (creation or post-expiry replacement).</summary>
-    public virtual DateTime UpdatedAt { get; set; }
+    public virtual DateTimeOffset UpdatedAt { get; set; }
 }

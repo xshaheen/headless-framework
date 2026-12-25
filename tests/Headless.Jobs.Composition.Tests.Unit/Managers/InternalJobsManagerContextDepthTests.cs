@@ -82,7 +82,7 @@ public sealed class InternalJobsManagerContextDepthTests : TestBase
         {
             Id = Guid.NewGuid(),
             Function = "root",
-            ScheduledAt = _Now.UtcDateTime,
+            ScheduledAt = _Now,
             Children = [c1],
         };
 

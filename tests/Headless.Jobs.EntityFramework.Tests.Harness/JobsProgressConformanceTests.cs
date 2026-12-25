@@ -61,9 +61,7 @@ public abstract class JobsProgressConformanceTests<TFixture>(TFixture fixture) :
         var ownedRow = page.Items.Single(x => x.Id == owned);
         ownedRow.ProgressPercent.Should().Be(42.5);
         ownedRow.ProgressMessage.Should().Be("halfway");
-        ownedRow
-            .ProgressUpdatedAt.Should()
-            .BeCloseTo(new DateTimeOffset(await fixture.ReadStoreUtcNowAsync(ct)), _ClockTolerance);
+        ownedRow.ProgressUpdatedAt.Should().BeCloseTo(await fixture.ReadStoreUtcNowAsync(ct), _ClockTolerance);
         page.Items.Single(x => x.Id == foreign).ProgressPercent.Should().BeNull();
         page.Items.Single(x => x.Id == queued).ProgressPercent.Should().BeNull();
 
@@ -89,7 +87,7 @@ public abstract class JobsProgressConformanceTests<TFixture>(TFixture fixture) :
         var owned = Guid.NewGuid();
         var foreign = Guid.NewGuid();
         // Distinct instants: (CronJobId, ScheduledAt) is unique.
-        var instant = FixedInstants.LongPastUtc;
+        var instant = FixedInstants.LongPast;
         await _SeedOccurrenceAsync(cronId, owned, writer.OwnerTag, instant, ct);
         await _SeedOccurrenceAsync(cronId, foreign, _ForeignOwner, instant.AddMinutes(1), ct);
         await _HandToForeignOwnerAsync(fixture.QualifiedCronJobOccurrencesTable, foreign, ct);
@@ -112,9 +110,7 @@ public abstract class JobsProgressConformanceTests<TFixture>(TFixture fixture) :
         var ownedRow = rows.Single(x => x.Id == owned);
         ownedRow.ProgressPercent.Should().Be(75);
         ownedRow.ProgressMessage.Should().Be("nearly");
-        ownedRow
-            .ProgressUpdatedAt.Should()
-            .BeCloseTo(new DateTimeOffset(await fixture.ReadStoreUtcNowAsync(ct)), _ClockTolerance);
+        ownedRow.ProgressUpdatedAt.Should().BeCloseTo(await fixture.ReadStoreUtcNowAsync(ct), _ClockTolerance);
         rows.Single(x => x.Id == foreign).ProgressPercent.Should().BeNull();
     }
 
@@ -138,7 +134,7 @@ public abstract class JobsProgressConformanceTests<TFixture>(TFixture fixture) :
 
         (await store.GetTimeJobByIdAsync(id, ct))!
             .ProgressUpdatedAt.Should()
-            .BeCloseTo(new DateTimeOffset(await fixture.ReadStoreUtcNowAsync(ct)), _ClockTolerance);
+            .BeCloseTo(await fixture.ReadStoreUtcNowAsync(ct), _ClockTolerance);
     }
 
     [Fact]
@@ -173,7 +169,7 @@ public abstract class JobsProgressConformanceTests<TFixture>(TFixture fixture) :
         var cronId = Guid.NewGuid();
         await fixture.SeedCronJobAsync(cronId, _Function, "* * * * *", NodeDeathPolicy.Retry, ct);
         var occurrence = Guid.NewGuid();
-        await _SeedOccurrenceAsync(cronId, occurrence, owner, FixedInstants.LongPastUtc, ct);
+        await _SeedOccurrenceAsync(cronId, occurrence, owner, FixedInstants.LongPast, ct);
         var store = host.Persistence;
         await store.UpdateTimeJobProgressAsync(JobsLeaseTables.TimeJob(timeJob, 1), new(60, "last written"), ct);
 
@@ -198,9 +194,7 @@ public abstract class JobsProgressConformanceTests<TFixture>(TFixture fixture) :
         storedJob.Status.Should().Be(JobStatus.Succeeded);
         storedJob.ProgressPercent.Should().Be(100);
         storedJob.ProgressMessage.Should().Be("done");
-        storedJob
-            .ProgressUpdatedAt.Should()
-            .BeCloseTo(new DateTimeOffset(await fixture.ReadStoreUtcNowAsync(ct)), _ClockTolerance);
+        storedJob.ProgressUpdatedAt.Should().BeCloseTo(await fixture.ReadStoreUtcNowAsync(ct), _ClockTolerance);
         var storedOccurrence = (await store.GetAllCronJobOccurrencesAsync(x => x.Id == occurrence, ct)).Single();
         storedOccurrence.Status.Should().Be(JobStatus.Failed);
         storedOccurrence.ProgressPercent.Should().Be(30);
@@ -269,7 +263,7 @@ public abstract class JobsProgressConformanceTests<TFixture>(TFixture fixture) :
                 {
                     Id = id,
                     Function = JobsCoordinationFixtureExtensions.CoordinatedProgressFunctionName,
-                    ScheduledAt = FixedInstants.LongPastUtc,
+                    ScheduledAt = FixedInstants.LongPast,
                 },
             ],
             ct
@@ -298,7 +292,7 @@ public abstract class JobsProgressConformanceTests<TFixture>(TFixture fixture) :
         var cronId = Guid.NewGuid();
         await fixture.SeedCronJobAsync(cronId, _Function, "* * * * *", NodeDeathPolicy.Retry, ct);
         var occurrence = Guid.NewGuid();
-        await _SeedOccurrenceAsync(cronId, occurrence, owner, FixedInstants.LongPastUtc, ct);
+        await _SeedOccurrenceAsync(cronId, occurrence, owner, FixedInstants.LongPast, ct);
         var store = host.Persistence;
         await store.UpdateCronJobOccurrenceProgressAsync(
             JobsLeaseTables.CronOccurrence(occurrence, 1),
@@ -332,14 +326,14 @@ public abstract class JobsProgressConformanceTests<TFixture>(TFixture fixture) :
             (int)status,
             owner,
             cancellationToken,
-            lockedUntil: FixedInstants.FarFutureUtc
+            lockedUntil: FixedInstants.FarFuture
         );
 
     private Task _SeedOccurrenceAsync(
         Guid cronId,
         Guid id,
         string owner,
-        DateTime instant,
+        DateTimeOffset instant,
         CancellationToken cancellationToken
     ) =>
         fixture.SeedCronOccurrenceAsync(
@@ -348,7 +342,7 @@ public abstract class JobsProgressConformanceTests<TFixture>(TFixture fixture) :
             (int)JobStatus.InProgress,
             owner,
             NodeDeathPolicy.Retry,
-            FixedInstants.FarFutureUtc,
+            FixedInstants.FarFuture,
             instant,
             cancellationToken
         );

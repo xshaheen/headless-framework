@@ -591,7 +591,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
     Task<JobRequeueOutcome> RequeueTimeJobIfUnchangedAsync(
         Guid jobId,
-        DateTime expectedChangedAt,
+        DateTimeOffset expectedChangedAt,
         string? traceParent,
         CancellationToken cancellationToken = default
     )
@@ -613,7 +613,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
     Task<JobRequeueOutcome> RequeueCronJobOccurrenceIfUnchangedAsync(
         Guid occurrenceId,
-        DateTime expectedChangedAt,
+        DateTimeOffset expectedChangedAt,
         string? traceParent,
         CancellationToken cancellationToken = default
     )
@@ -635,7 +635,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
     Task<bool> RemoveTimeJobIfUnchangedAsync(
         Guid jobId,
-        DateTime expectedChangedAt,
+        DateTimeOffset expectedChangedAt,
         CancellationToken cancellationToken = default
     )
     {
@@ -655,7 +655,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
     Task<bool> RemoveCronJobOccurrenceIfUnchangedAsync(
         Guid occurrenceId,
-        DateTime expectedChangedAt,
+        DateTimeOffset expectedChangedAt,
         CancellationToken cancellationToken = default
     )
     {
@@ -725,8 +725,8 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
     Task<JobRunWindowFigures> CountJobRunWindowAsync(
         JobRunKind kind,
-        DateTime from,
-        DateTime to,
+        DateTimeOffset from,
+        DateTimeOffset to,
         TimeSpan lateAfter,
         CancellationToken cancellationToken = default
     )
@@ -747,16 +747,15 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <exception cref="NotSupportedException">The provider does not support dashboard reads.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
     async Task<JobOverviewFigures> GetJobOverviewFiguresAsync(
-        DateTime now,
+        DateTimeOffset now,
         TimeSpan lateAfter,
         CancellationToken cancellationToken = default
     )
     {
         Argument.IsPositiveOrZero(lateAfter);
 
-        var end = DateTime.SpecifyKind(now, DateTimeKind.Utc);
-        var start = end - JobOverviewFigures.Window;
-        var current = await _CountWindowAsync(start, end, lateAfter, cancellationToken).ConfigureAwait(false);
+        var start = now - JobOverviewFigures.Window;
+        var current = await _CountWindowAsync(start, now, lateAfter, cancellationToken).ConfigureAwait(false);
         var previous = await _CountWindowAsync(start - JobOverviewFigures.Window, start, lateAfter, cancellationToken)
             .ConfigureAwait(false);
 
@@ -865,8 +864,8 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     }
 
     private async Task<JobRunWindowFigures> _CountWindowAsync(
-        DateTime from,
-        DateTime to,
+        DateTimeOffset from,
+        DateTimeOffset to,
         TimeSpan lateAfter,
         CancellationToken cancellationToken
     )
@@ -922,7 +921,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     Task<IReadOnlyList<JobRunBucket>> CountJobRunBucketRowsAsync(
         JobRunKind kind,
         JobRunQuery query,
-        IReadOnlyList<DateTime> boundaries,
+        IReadOnlyList<DateTimeOffset> boundaries,
         CancellationToken cancellationToken = default
     )
     {
@@ -948,7 +947,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
     async Task<IReadOnlyList<JobRunBucket>> CountJobRunsByBucketAsync(
         JobRunQuery query,
-        IReadOnlyList<DateTime> boundaries,
+        IReadOnlyList<DateTimeOffset> boundaries,
         CancellationToken cancellationToken = default
     )
     {

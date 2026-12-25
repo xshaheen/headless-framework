@@ -623,11 +623,11 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
             await _AddTimeJobAsync(store, JobStatus.Succeeded, at, ct, executedAt: _Ago(now, hours: 1));
             await _AddTimeJobAsync(store, JobStatus.Failed, at, ct, executedAt: _Ago(now, hours: 2));
             await _AddTimeJobAsync(store, JobStatus.Idle, now.AddHours(2), ct);
-            var latest = new DateTimeOffset(now.AddMinutes(-5));
+            var latest = now.AddMinutes(-5);
             await _AddOccurrenceAsync(store, cron, JobStatus.Succeeded, at, ct, executedAt: latest);
             await _AddTimeJobAsync(store, JobStatus.Succeeded, at, ct, executedAt: _Ago(now, hours: 72));
 
-            var stats = await store.GetJobFunctionStatsAsync(new DateTimeOffset(now.AddDays(-1)), ct);
+            var stats = await store.GetJobFunctionStatsAsync(now.AddDays(-1), ct);
 
             var charge = stats.Should().ContainSingle().Subject;
             charge.Function.Should().Be(_Function);
@@ -657,8 +657,8 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
         _RunAsync("reads-last-run-latest", async (store, _, ct) =>
         {
             var at = _Minute(-60);
-            var endedLast = new DateTimeOffset(_Minute(-1));
-            var endedFirst = new DateTimeOffset(_Minute(-50));
+            var endedLast = _Minute(-1);
+            var endedFirst = _Minute(-50);
             var cron = await _SeedCronAsync(ct);
             // The earliest occurrence ended last, as a requeued one does: the scheduled time decides, not the end.
             await _AddOccurrenceAsync(store, cron, JobStatus.Succeeded, at, ct, executedAt: endedLast);
@@ -794,8 +794,8 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
         {
             // Thirty daily buckets, twenty in the past and ten ahead, so the store's CASE has far more arms than
             // a nested expression could hold.
-            var start = _Minute(0).Date.AddDays(-20);
-            DateTime[] edges = [.. Enumerable.Range(0, 31).Select(day => start.AddDays(day))];
+            var start = new DateTimeOffset(_Minute(0).UtcDateTime.Date, TimeSpan.Zero).AddDays(-20);
+            DateTimeOffset[] edges = [.. Enumerable.Range(0, 31).Select(day => start.AddDays(day))];
             var cron = await _SeedCronAsync(ct);
             await _AddTimeJobAsync(store, JobStatus.Succeeded, start.AddHours(1), ct);
             await _AddTimeJobAsync(store, JobStatus.Succeeded, start.AddHours(23), ct);
@@ -882,7 +882,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
     )> _SeedCaseVariantCorrelationRunsAsync(
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
         JobStatus status,
-        DateTime at,
+        DateTimeOffset at,
         CancellationToken cancellationToken
     )
     {
@@ -917,7 +917,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
         return ids;
     }
 
-    private static JobOperationScope _Scope(JobOperationKind kind, DateTime highWater) =>
+    private static JobOperationScope _Scope(JobOperationKind kind, DateTimeOffset highWater) =>
         new()
         {
             Kind = kind,
@@ -928,8 +928,8 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
 
     private static async Task _StartAsync(
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-        DateTime due,
-        DateTime started,
+        DateTimeOffset due,
+        DateTimeOffset started,
         CancellationToken cancellationToken
     )
     {
@@ -953,7 +953,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
     private static async Task<Guid> _AddTimeJobAsync(
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
         JobStatus status,
-        DateTime? scheduledAt,
+        DateTimeOffset? scheduledAt,
         CancellationToken cancellationToken,
         string function = _Function,
         string? fingerprint = null,
@@ -972,7 +972,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
 
     private static TimeJobEntity _TimeJob(
         JobStatus status,
-        DateTime? scheduledAt,
+        DateTimeOffset? scheduledAt,
         string function = _Function,
         string? fingerprint = null,
         DateTimeOffset? executedAt = null
@@ -1023,7 +1023,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
         Guid cronJobId,
         JobStatus status,
-        DateTime scheduledAt,
+        DateTimeOffset scheduledAt,
         CancellationToken cancellationToken,
         string? fingerprint = null,
         DateTimeOffset? executedAt = null
@@ -1053,7 +1053,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
             Id = Guid.NewGuid(),
             Function = "reads-keyed",
             ContractVersion = "1",
-            ScheduledAt = FixedInstants.FarFutureUtc,
+            ScheduledAt = FixedInstants.FarFuture,
             Request = [1, 2, 3],
         };
 
@@ -1100,9 +1100,10 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
             .Be(1);
 
     // Whole minutes around one fixed instant, so a value survives both providers' timestamp precision.
-    private static DateTime _Minute(int minutesFromAnchor) => FixedInstants.LongPastUtc.AddMinutes(minutesFromAnchor);
+    private static DateTimeOffset _Minute(int minutesFromAnchor) =>
+        FixedInstants.LongPast.AddMinutes(minutesFromAnchor);
 
-    private static DateTimeOffset _Ago(DateTime now, int hours) => new(now.AddHours(-hours));
+    private static DateTimeOffset _Ago(DateTimeOffset now, int hours) => now.AddHours(-hours);
 
     #endregion
 }

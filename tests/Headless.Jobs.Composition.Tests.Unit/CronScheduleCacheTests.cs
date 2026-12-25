@@ -6,7 +6,7 @@ namespace Tests;
 
 public sealed class CronScheduleCacheTests
 {
-    private static readonly DateTime _From = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _From = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private readonly CronScheduleCache _cache = new(TimeZoneInfo.Utc);
 
     [Fact]
@@ -34,7 +34,7 @@ public sealed class CronScheduleCacheTests
     [Fact]
     public void get_next_occurrence_or_default_normalizes_whitespace_and_caches()
     {
-        var now = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var now = new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
         const string expr1 = "*/5 * * * * *";
         const string expr2 = "*/5    *   *   *   *   *";
@@ -54,87 +54,89 @@ public sealed class CronScheduleCacheTests
     public void get_next_occurrence_or_default_shifts_an_invalid_spring_occurrence_forward_by_the_dst_gap()
     {
         var cache = new CronScheduleCache(_CreateTestTimeZone());
-        var beforeGap = new DateTime(2026, 3, 28, 23, 0, 0, DateTimeKind.Utc);
+        var beforeGap = new DateTimeOffset(2026, 3, 28, 23, 0, 0, TimeSpan.Zero);
 
         var next = cache.GetNextOccurrenceOrDefault("0 30 2 * * *", beforeGap);
 
-        next.Should().Be(new DateTime(2026, 3, 29, 0, 30, 0, DateTimeKind.Utc));
+        next.Should().Be(new DateTimeOffset(2026, 3, 29, 0, 30, 0, TimeSpan.Zero));
     }
 
     [Fact]
     public void get_next_occurrence_or_default_uses_the_first_pass_for_an_ambiguous_fall_occurrence()
     {
         var cache = new CronScheduleCache(_CreateTestTimeZone());
-        var beforeOverlap = new DateTime(2026, 10, 24, 22, 0, 0, DateTimeKind.Utc);
+        var beforeOverlap = new DateTimeOffset(2026, 10, 24, 22, 0, 0, TimeSpan.Zero);
 
         var next = cache.GetNextOccurrenceOrDefault("0 30 2 * * *", beforeOverlap);
 
         // 02:30 (+03:00), the first time the clock shows 02:30.
-        next.Should().Be(new DateTime(2026, 10, 24, 23, 30, 0, DateTimeKind.Utc));
+        next.Should().Be(new DateTimeOffset(2026, 10, 24, 23, 30, 0, TimeSpan.Zero));
     }
 
     [Fact]
     public void get_next_occurrence_or_default_does_not_run_the_second_pass_of_a_fixed_time_after_restart()
     {
         var cache = new CronScheduleCache(_CreateTestTimeZone());
-        var betweenOverlapInstants = new DateTime(2026, 10, 24, 23, 45, 0, DateTimeKind.Utc);
+        var betweenOverlapInstants = new DateTimeOffset(2026, 10, 24, 23, 45, 0, TimeSpan.Zero);
 
         var next = cache.GetNextOccurrenceOrDefault("0 30 2 * * *", betweenOverlapInstants);
 
         // The first pass already fired at 23:30Z; a fixed time has no second pass, so the next run is the next day's.
-        next.Should().Be(new DateTime(2026, 10, 26, 0, 30, 0, DateTimeKind.Utc));
+        next.Should().Be(new DateTimeOffset(2026, 10, 26, 0, 30, 0, TimeSpan.Zero));
     }
 
     [Fact]
     public void should_shift_occurrence_through_gap_when_explicit_iana_time_is_invalid()
     {
-        var beforeGap = new DateTime(2026, 3, 8, 5, 0, 0, DateTimeKind.Utc);
+        var beforeGap = new DateTimeOffset(2026, 3, 8, 5, 0, 0, TimeSpan.Zero);
 
         var next = _cache.GetNextOccurrenceOrDefault("0 30 2 * * *", beforeGap, "America/New_York");
 
-        next.Should().Be(new DateTime(2026, 3, 8, 7, 30, 0, DateTimeKind.Utc));
-        next!.Value.Kind.Should().Be(DateTimeKind.Utc);
+        next.Should().Be(new DateTimeOffset(2026, 3, 8, 7, 30, 0, TimeSpan.Zero));
+        next!.Value.Offset.Should().Be(TimeSpan.Zero);
     }
 
     [Fact]
     public void should_use_first_pass_when_explicit_iana_time_is_ambiguous()
     {
-        var beforeOverlap = new DateTime(2026, 11, 1, 4, 0, 0, DateTimeKind.Utc);
+        var beforeOverlap = new DateTimeOffset(2026, 11, 1, 4, 0, 0, TimeSpan.Zero);
 
         var next = _cache.GetNextOccurrenceOrDefault("0 30 1 * * *", beforeOverlap, "America/New_York");
 
-        next.Should().Be(new DateTime(2026, 11, 1, 5, 30, 0, DateTimeKind.Utc));
+        next.Should().Be(new DateTimeOffset(2026, 11, 1, 5, 30, 0, TimeSpan.Zero));
     }
 
     [Fact]
     public void should_skip_second_pass_when_origin_is_inside_explicit_iana_overlap()
     {
-        var betweenOverlapInstants = new DateTime(2026, 11, 1, 5, 45, 0, DateTimeKind.Utc);
+        var betweenOverlapInstants = new DateTimeOffset(2026, 11, 1, 5, 45, 0, TimeSpan.Zero);
 
         var next = _cache.GetNextOccurrenceOrDefault("0 30 1 * * *", betweenOverlapInstants, "America/New_York");
 
-        next.Should().Be(new DateTime(2026, 11, 2, 6, 30, 0, DateTimeKind.Utc));
+        next.Should().Be(new DateTimeOffset(2026, 11, 2, 6, 30, 0, TimeSpan.Zero));
     }
 
     [Fact]
     public void should_use_configured_global_timezone_when_definition_timezone_is_null()
     {
         var cache = new CronScheduleCache(TimeZoneInfo.FindSystemTimeZoneById("America/Los_Angeles"));
-        var origin = new DateTime(2026, 1, 1, 16, 30, 0, DateTimeKind.Utc);
+        var origin = new DateTimeOffset(2026, 1, 1, 16, 30, 0, TimeSpan.Zero);
 
         var next = cache.GetNextOccurrenceOrDefault("0 0 9 * * *", origin, timeZoneId: null);
 
-        next.Should().Be(new DateTime(2026, 1, 1, 17, 0, 0, DateTimeKind.Utc));
+        next.Should().Be(new DateTimeOffset(2026, 1, 1, 17, 0, 0, TimeSpan.Zero));
     }
 
     [Fact]
-    public void should_reject_a_local_kind_cursor_instead_of_reading_it_as_utc()
+    public void should_read_a_cursor_as_an_instant_whatever_its_offset()
     {
-        var localCursor = new DateTime(2026, 10, 29, 20, 0, 0, DateTimeKind.Local);
+        // 20:05 at +05:30 is 14:35Z; the schedule's own zone is UTC here, so the answer is the next UTC quarter hour.
+        var cursor = new DateTimeOffset(2026, 10, 29, 20, 5, 0, new TimeSpan(5, 30, 0));
 
-        var act = () => _cache.GetNextOccurrenceOrDefault("0 */15 * * * *", localCursor);
+        var next = _cache.GetNextOccurrenceOrDefault("0 */15 * * * *", cursor);
 
-        act.Should().Throw<ArgumentException>().WithParameterName("dateTime");
+        next.Should().Be(new DateTimeOffset(2026, 10, 29, 14, 45, 0, TimeSpan.Zero));
+        next!.Value.Offset.Should().Be(TimeSpan.Zero);
     }
 
     [Theory]
@@ -142,7 +144,7 @@ public sealed class CronScheduleCacheTests
     [InlineData("Headless/Unknown")]
     public void should_reject_timezone_when_identifier_is_not_iana(string timeZoneId)
     {
-        var act = () => _cache.GetNextOccurrenceOrDefault("0 0 * * * *", DateTime.UnixEpoch, timeZoneId);
+        var act = () => _cache.GetNextOccurrenceOrDefault("0 0 * * * *", DateTimeOffset.UnixEpoch, timeZoneId);
 
         act.Should().Throw<ArgumentException>().WithMessage($"*{timeZoneId}*");
     }

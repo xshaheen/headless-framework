@@ -367,7 +367,7 @@ public sealed class JobCulturePropagationTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = "failing-culture-fn",
             Type = JobType.TimeJob,
-            ScheduledAt = new DateTime(2026, 7, 26, 12, 0, 0, DateTimeKind.Utc),
+            ScheduledAt = new DateTimeOffset(2026, 7, 26, 12, 0, 0, TimeSpan.Zero),
             Retries = 0,
             RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,
@@ -419,7 +419,7 @@ public sealed class JobCulturePropagationTests : TestBase
         var invalidRoot = new TimeJobEntity
         {
             Function = "unknown-fn",
-            ScheduledAt = new DateTime(2026, 7, 26, 13, 0, 0, DateTimeKind.Utc),
+            ScheduledAt = new DateTimeOffset(2026, 7, 26, 13, 0, 0, TimeSpan.Zero),
         };
 
         var act = () => manager.AddBatchAsync([validRoot, invalidRoot], AbortToken);
@@ -579,8 +579,8 @@ public sealed class JobCulturePropagationTests : TestBase
         stored.UICulture.Should().Be("ar-EG");
 
         // Advance schedule position and attach a pending occurrence; a culture-only seed edit must keep both intact.
-        var reconciledAt = new DateTime(2026, 7, 26, 12, 0, 0, DateTimeKind.Utc);
-        var nextDue = new DateTime(2026, 7, 26, 12, 5, 0, DateTimeKind.Utc);
+        var reconciledAt = new DateTimeOffset(2026, 7, 26, 12, 0, 0, TimeSpan.Zero);
+        var nextDue = new DateTimeOffset(2026, 7, 26, 12, 5, 0, TimeSpan.Zero);
         stored.ReconciledThrough = reconciledAt;
         stored.NextDueAt = nextDue;
         await provider.UpdateCronJobsAsync([stored], AbortToken);
@@ -707,7 +707,7 @@ public sealed class JobCulturePropagationTests : TestBase
             JobId = claimed.Id,
             FunctionName = claimed.Function,
             Type = JobType.TimeJob,
-            ScheduledAt = claimed.ScheduledAt ?? now.UtcDateTime,
+            ScheduledAt = claimed.ScheduledAt ?? now,
             Status = claimed.Status,
             ClaimOwner = claimed.Lease.Holder,
             ClaimGeneration = claimed.Lease.Generation,
@@ -763,7 +763,7 @@ public sealed class JobCulturePropagationTests : TestBase
         var entity = new TimeJobEntity
         {
             Function = "culture.wired",
-            ScheduledAt = fakeTime.GetUtcNow().AddMinutes(10).UtcDateTime,
+            ScheduledAt = fakeTime.GetUtcNow().AddMinutes(10),
             Culture = "fr-FR",
             UICulture = "ar-EG",
         };
@@ -814,11 +814,7 @@ public sealed class JobCulturePropagationTests : TestBase
 
         var addTime = () =>
             manager.AddAsync(
-                new TimeJobEntity
-                {
-                    Function = "culture.wired",
-                    ScheduledAt = fakeTime.GetUtcNow().AddMinutes(10).UtcDateTime,
-                },
+                new TimeJobEntity { Function = "culture.wired", ScheduledAt = fakeTime.GetUtcNow().AddMinutes(10) },
                 AbortToken
             );
         await addTime.Should().ThrowAsync<JobValidationException>();
@@ -995,7 +991,7 @@ public sealed class JobCulturePropagationTests : TestBase
         return new TimeJobEntity
         {
             Function = _Function,
-            ScheduledAt = new DateTime(2026, 7, 26, 13, 0, 0, DateTimeKind.Utc),
+            ScheduledAt = new DateTimeOffset(2026, 7, 26, 13, 0, 0, TimeSpan.Zero),
             Culture = culture,
             UICulture = uiCulture,
             Children = children ?? [],

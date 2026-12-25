@@ -9,7 +9,7 @@ namespace Headless.Jobs;
 /// <param name="Reading">A plain-English reading of the expression, or <see langword="null"/> when it does not parse.</param>
 /// <param name="ValidationMessage">Why the expression and zone cannot be scheduled, or <see langword="null"/> when they can.</param>
 internal sealed record CronSchedulePreview(
-    IReadOnlyList<DateTime> NextFires,
+    IReadOnlyList<DateTimeOffset> NextFires,
     string? Reading,
     string? ValidationMessage
 )

@@ -29,7 +29,7 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
         var owner = host.OwnerTag;
         var id = Guid.NewGuid();
         // wall-clock: the real store judges lease expiry against SQL Server's SYSUTCDATETIME().
-        var initialExpiry = DateTime.UtcNow.AddMinutes(1);
+        var initialExpiry = DateTimeOffset.UtcNow.AddMinutes(1);
         await fixture.SeedTimeJobAsync(
             id,
             "deadlock-time-renew",
@@ -87,7 +87,7 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
         deadlocksAfter.Should().BeGreaterThan(deadlocksBefore, "SQL Server must resolve a real 1205 deadlock");
 
         var (_, lease, _, _) = await fixture.ReadTimeJobDetailAsync(id, ct);
-        lease.ExpiresAt.Should().BeAfter(new DateTimeOffset(initialExpiry, TimeSpan.Zero));
+        lease.ExpiresAt.Should().BeAfter(initialExpiry);
     }
 
     [Fact]
@@ -98,7 +98,7 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
         var owner = host.OwnerTag;
         var id = Guid.NewGuid();
         // wall-clock: the real store judges lease expiry against SQL Server's SYSUTCDATETIME().
-        var initialExpiry = DateTime.UtcNow.AddMinutes(5);
+        var initialExpiry = DateTimeOffset.UtcNow.AddMinutes(5);
         await fixture.SeedTimeJobAsync(
             id,
             "deadlock-time-complete",
@@ -164,7 +164,7 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
         var cronId = Guid.NewGuid();
         var occurrenceId = Guid.NewGuid();
         // wall-clock: the real store judges lease expiry against SQL Server's SYSUTCDATETIME().
-        var initialExpiry = DateTime.UtcNow.AddMinutes(1);
+        var initialExpiry = DateTimeOffset.UtcNow.AddMinutes(1);
         await fixture.SeedCronJobAsync(cronId, "deadlock-cron-renew", "* * * * *", NodeDeathPolicy.Retry, ct);
         await fixture.SeedCronOccurrenceAsync(
             occurrenceId,
@@ -220,7 +220,7 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
         deadlocksAfter.Should().BeGreaterThan(deadlocksBefore, "SQL Server must resolve a real 1205 deadlock");
 
         var lease = await fixture.ReadCronOccurrenceClaimAsync(occurrenceId, ct);
-        lease.ExpiresAt.Should().BeAfter(new DateTimeOffset(initialExpiry, TimeSpan.Zero));
+        lease.ExpiresAt.Should().BeAfter(initialExpiry);
     }
 
     [Fact]
@@ -285,7 +285,7 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
             {
                 Id = Guid.NewGuid(),
                 Function = "deadlock-keyed-cancel",
-                ScheduledAt = FixedInstants.FarFutureUtc,
+                ScheduledAt = FixedInstants.FarFuture,
             },
             cancellationToken: ct
         );
@@ -353,7 +353,7 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
             (int)JobStatus.InProgress,
             host.OwnerTag,
             ct,
-            lockedUntil: FixedInstants.LongPastUtc
+            lockedUntil: FixedInstants.LongPast
         );
 
         // The pass reads its candidates without this index and maintains it when it moves the row, so it blocks here
@@ -385,7 +385,7 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
         var childA = Guid.NewGuid();
         var childB = Guid.NewGuid();
         // wall-clock: the real store judges lease expiry against SQL Server's SYSUTCDATETIME().
-        var initialExpiry = DateTime.UtcNow.AddMinutes(1);
+        var initialExpiry = DateTimeOffset.UtcNow.AddMinutes(1);
 
         await fixture.SeedTimeJobAsync(
             parentId,
@@ -451,7 +451,7 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
         var (_, firstLease, _, _) = await fixture.ReadTimeJobDetailAsync(firstChild, ct);
         var (_, secondLease, _, _) = await fixture.ReadTimeJobDetailAsync(secondChild, ct);
 
-        parentLease.ExpiresAt.Should().BeAfter(new DateTimeOffset(initialExpiry, TimeSpan.Zero));
+        parentLease.ExpiresAt.Should().BeAfter(initialExpiry);
         firstLease.ExpiresAt.Should().Be(parentLease.ExpiresAt);
         secondLease.ExpiresAt.Should().Be(parentLease.ExpiresAt);
     }
@@ -464,8 +464,8 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
         var owner = host.OwnerTag;
         var id = Guid.NewGuid();
         // wall-clock: the real store judges lease expiry against SQL Server's SYSUTCDATETIME().
-        var initialExpiry = DateTime.UtcNow.AddMinutes(1);
-        var reclaimedExpiry = new DateTimeOffset(initialExpiry.AddMinutes(10), TimeSpan.Zero);
+        var initialExpiry = DateTimeOffset.UtcNow.AddMinutes(1);
+        var reclaimedExpiry = initialExpiry.AddMinutes(10);
 
         await fixture.SeedTimeJobAsync(
             id,
@@ -666,7 +666,7 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
             ownerId: null,
             NodeDeathPolicy.Retry,
             lockedUntil: null,
-            FixedInstants.LongPastUtc,
+            FixedInstants.LongPast,
             ct
         );
         return (cronId, occurrenceId);
@@ -740,7 +740,7 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
         Guid childId,
         Guid parentId,
         string owner,
-        DateTime lockedUntil,
+        DateTimeOffset lockedUntil,
         CancellationToken ct
     )
     {

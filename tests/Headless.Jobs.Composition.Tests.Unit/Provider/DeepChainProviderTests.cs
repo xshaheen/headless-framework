@@ -24,7 +24,7 @@ public sealed class DeepChainProviderTests : TestBase
     private sealed class FakeCronJob : CronJobEntity;
 
     private const string _NodeA = "node-a";
-    private static readonly DateTime _Now = new(2026, 06, 17, 12, 00, 00, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _Now = new(2026, 06, 17, 12, 00, 00, TimeSpan.Zero);
     private static readonly TimeSpan _Lease = TimeSpan.FromMinutes(5);
 
     private static JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> _Create(
@@ -32,7 +32,7 @@ public sealed class DeepChainProviderTests : TestBase
     )
     {
         var services = new ServiceCollection();
-        services.AddSingleton<TimeProvider>(new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero)));
+        services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
         services.AddHeadlessGuidGenerator();
         services.AddSingleton(
             new SchedulerOptionsBuilder
@@ -112,7 +112,7 @@ public sealed class DeepChainProviderTests : TestBase
         {
             var stored = (await provider.GetTimeJobByIdAsync(seeded.Id, AbortToken))!;
             stored.Lease.Holder.Should().Be(_NodeA);
-            stored.Lease.ExpiresAt.Should().Be(new DateTimeOffset(_Now.Add(_Lease)));
+            stored.Lease.ExpiresAt.Should().Be(_Now.Add(_Lease));
         }
     }
 

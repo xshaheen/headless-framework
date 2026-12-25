@@ -51,6 +51,7 @@ public class JobsDbContext<TTimeJob, TCronJob> : DbContext
             typeof(CronJobOccurrenceEntity<TCronJob>),
             this
         );
+        JobsInstantModelConfiguration.Configure(modelBuilder, this);
     }
 }
 
