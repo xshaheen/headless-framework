@@ -31,7 +31,6 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
 {
     private static readonly TimeSpan _ReconcileInterval = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan _PositiveTimeout = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan _NegativeSettle = TimeSpan.FromMilliseconds(750);
     private static long _messageCounter;
 
     private readonly List<IHostedService> _startedBridges = [];
@@ -113,7 +112,9 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
         await _StartBridgeAsync(_providers[0]);
         // A Suspected node also emits a NodeSuspected event — neither path may reclaim it.
         Membership.Emit(new NodeSuspected(owner));
-        await Task.Delay(_NegativeSettle, AbortToken);
+        await Membership.WaitForHandledEventsAsync(1, AbortToken);
+        // The loop reads the snapshot once per pass, so the second read from here ends a pass that began after this point.
+        await Membership.WaitForSnapshotReadsAsync(Membership.SnapshotReads + 2, AbortToken);
 
         await _AssertRetriableAsync(storage, rows, expected: false, "a suspected owner's row stays leased");
     }

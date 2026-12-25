@@ -3,7 +3,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
 using System.Runtime.CompilerServices;
-using System.Threading.Channels;
 using Headless.Testing;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
@@ -204,40 +203,17 @@ internal sealed class LevelCapturingLogger<T> : ILogger<T>
     }
 }
 
-/// <summary>
-/// A <see cref="FakeTimeProvider"/> that records when cadence timers are created and provides
-/// synchronized advancement so fake time does not outrun background monitoring loops.
-/// </summary>
-internal sealed class CadenceTimeProvider(TimeSpan? expectedCadence = null) : FakeTimeProvider
+/// <summary>Steps a monitoring loop by its cadence, so fake time does not outrun the loop.</summary>
+internal static class CadenceExtensions
 {
-    private readonly TimeSpan _expectedCadence = expectedCadence ?? TimeSpan.FromSeconds(1);
-
-    public Channel<bool> CadenceTicks { get; } = Channel.CreateUnbounded<bool>();
-
-    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    /// <summary>Waits until the loop has armed its wait of <paramref name="cadence"/>, then fires it.</summary>
+    public static async Task AdvanceCadenceAsync(
+        this TimerSignalingFakeTimeProvider clock,
+        TimeSpan cadence,
+        CancellationToken cancellationToken
+    )
     {
-        var timer = base.CreateTimer(callback, state, dueTime, period);
-
-        // In-memory probes complete synchronously; matching timer registration indicates monitor cadence setup.
-        if (dueTime == _expectedCadence)
-        {
-            CadenceTicks.Writer.TryWrite(true);
-        }
-
-        return timer;
-    }
-
-    public async Task WaitForCadenceTickAsync(CancellationToken cancellationToken = default)
-    {
-        await CadenceTicks
-            .Reader.ReadAsync(cancellationToken)
-            .AsTask()
-            .WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
-    }
-
-    public async Task AdvanceCadenceAsync(TimeSpan? advanceBy = null, CancellationToken cancellationToken = default)
-    {
-        await WaitForCadenceTickAsync(cancellationToken);
-        Advance(advanceBy ?? _expectedCadence);
+        await clock.WaitForTimerAsync(cadence, cancellationToken);
+        clock.Advance(cadence);
     }
 }

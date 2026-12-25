@@ -5,7 +5,6 @@ using Headless.Messaging.Transport;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Time.Testing;
 
 namespace Tests.Transport;
 
@@ -19,7 +18,7 @@ public sealed class ReplyListenerSupervisorTests : TestBase
     private static readonly TimeSpan _Wait = TimeSpan.FromSeconds(10);
 
     private readonly FakeReplyListener _listener = new();
-    private readonly TimerRecordingTimeProvider _clock = new();
+    private readonly TimerSignalingFakeTimeProvider _clock = new();
     private readonly RecordingLoggerProvider _logs = new();
     private readonly ScriptedPasses _passes = new();
     private readonly ReplyListenerSupervisor _supervisor;
@@ -106,7 +105,7 @@ public sealed class ReplyListenerSupervisorTests : TestBase
         first.Outcome.SetResult("the subscription ended");
 
         // then — the next pass waits exactly the backoff
-        var delay = await _clock.NextTimerAsync();
+        var delay = await _clock.WaitForTimerAsync(AbortToken);
         delay.Should().Be(TimeSpan.FromSeconds(1));
         _supervisor.WaitForAddressAsync(AbortToken).IsCompleted.Should().BeFalse();
 
@@ -148,7 +147,7 @@ public sealed class ReplyListenerSupervisorTests : TestBase
                 pass.Outcome.SetException(new InvalidOperationException("broker unreachable"));
             }
 
-            var delay = await _clock.NextTimerAsync();
+            var delay = await _clock.WaitForTimerAsync(AbortToken);
             delays.Add(delay);
             _clock.Advance(delay);
         }
@@ -206,7 +205,7 @@ public sealed class ReplyListenerSupervisorTests : TestBase
         _supervisor.Start();
         var pass = await _passes.NextAsync();
         pass.Outcome.SetException(new InvalidOperationException("broker unreachable"));
-        await _clock.NextTimerAsync();
+        await _clock.WaitForTimerAsync(AbortToken);
 
         // when
         await _supervisor.DisposeAsync().AsTask().WaitAsync(_Wait, AbortToken);
@@ -299,42 +298,6 @@ public sealed class ReplyListenerSupervisorTests : TestBase
         public TaskCompletionSource Released { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public TaskCompletionSource? HoldRelease { get; set; }
-    }
-
-    /// <summary>A fake clock that reports the due time of every timer the backoff starts.</summary>
-    private sealed class TimerRecordingTimeProvider : TimeProvider
-    {
-        private readonly FakeTimeProvider _inner = new();
-        private readonly Channel<TimeSpan> _timers = Channel.CreateUnbounded<TimeSpan>();
-
-        public override long TimestampFrequency => _inner.TimestampFrequency;
-
-        public override DateTimeOffset GetUtcNow()
-        {
-            return _inner.GetUtcNow();
-        }
-
-        public override long GetTimestamp()
-        {
-            return _inner.GetTimestamp();
-        }
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            var timer = _inner.CreateTimer(callback, state, dueTime, period);
-            _timers.Writer.TryWrite(dueTime);
-            return timer;
-        }
-
-        public void Advance(TimeSpan delta)
-        {
-            _inner.Advance(delta);
-        }
-
-        public async Task<TimeSpan> NextTimerAsync()
-        {
-            return await _timers.Reader.ReadAsync(AbortToken).AsTask().WaitAsync(_Wait, AbortToken);
-        }
     }
 
     private sealed class MinimumRandom : Random

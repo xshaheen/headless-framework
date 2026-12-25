@@ -12,7 +12,7 @@ namespace Tests.Values;
 
 public sealed class SettingsSnapshotHostedServiceTests : TestBase
 {
-    private readonly TimerCountingTimeProvider _timeProvider = new();
+    private readonly TimerSignalingFakeTimeProvider _timeProvider = new();
 
     [Fact]
     public async Task should_start_without_waiting_for_the_first_load()
@@ -33,7 +33,7 @@ public sealed class SettingsSnapshotHostedServiceTests : TestBase
         await entry.WaitForLoadsAsync(1);
         entry.IsLoaded.Should().BeFalse();
         gate.SetResult();
-        await TimerCountingTimeProvider.WaitUntilAsync(() => entry.IsLoaded, AbortToken);
+        await Eventually.UntilAsync(() => entry.IsLoaded, cancellationToken: AbortToken);
         await sut.StopAsync(AbortToken);
     }
 
@@ -51,7 +51,7 @@ public sealed class SettingsSnapshotHostedServiceTests : TestBase
 
         // when
         await sut.StartAsync(AbortToken);
-        await TimerCountingTimeProvider.WaitUntilAsync(() => first.IsLoaded && second.IsLoaded, AbortToken);
+        await Eventually.UntilAsync(() => first.IsLoaded && second.IsLoaded, cancellationToken: AbortToken);
         await sut.StopAsync(AbortToken);
 
         // then
@@ -71,14 +71,14 @@ public sealed class SettingsSnapshotHostedServiceTests : TestBase
         );
         await sut.StartAsync(AbortToken);
         await entry.WaitForLoadsAsync(1);
-        await _timeProvider.WaitForTimersAsync(1, AbortToken);
+        await _timeProvider.WhenTimersCreated(1).Bounded();
 
         // when - the first retry waits the initial delay, the second twice that, each jittered by ±10%
         _timeProvider.Advance(SettingsSnapshotHostedService.InitialRetryDelay * 0.85);
         var beforeFirstRetry = entry.Loads;
         _timeProvider.Advance(SettingsSnapshotHostedService.InitialRetryDelay * 0.3);
         await entry.WaitForLoadsAsync(2);
-        await _timeProvider.WaitForTimersAsync(2, AbortToken);
+        await _timeProvider.WhenTimersCreated(2).Bounded();
         _timeProvider.Advance(SettingsSnapshotHostedService.InitialRetryDelay * 1.75);
         var beforeDoubledDelay = entry.Loads;
         _timeProvider.Advance(SettingsSnapshotHostedService.InitialRetryDelay * 0.5);
@@ -87,7 +87,7 @@ public sealed class SettingsSnapshotHostedServiceTests : TestBase
         // then
         beforeFirstRetry.Should().Be(1);
         beforeDoubledDelay.Should().Be(2);
-        await TimerCountingTimeProvider.WaitUntilAsync(() => entry.IsLoaded, AbortToken);
+        await Eventually.UntilAsync(() => entry.IsLoaded, cancellationToken: AbortToken);
         entry.Backstops.Should().Be(0);
         await sut.StopAsync(AbortToken);
     }
@@ -103,7 +103,7 @@ public sealed class SettingsSnapshotHostedServiceTests : TestBase
             NullLogger<SettingsSnapshotHostedService>.Instance
         );
         await sut.StartAsync(AbortToken);
-        await _timeProvider.WaitForTimersAsync(1, AbortToken); // ExecuteAsync runs on a background thread
+        await _timeProvider.WhenTimersCreated(1).Bounded(); // ExecuteAsync runs on a background thread
 
         // when - short of the interval minus its maximum jitter, then past the interval plus it
         _timeProvider.Advance(TimeSpan.FromSeconds(50));
@@ -126,30 +126,25 @@ public sealed class SettingsSnapshotHostedServiceTests : TestBase
     {
         // given
         var entry = new FakeEntry(TimeSpan.FromMinutes(1));
+        var shiftingClock = new WallClockShiftingTimeProvider(_timeProvider);
         using var sut = new SettingsSnapshotHostedService(
             [entry],
-            _timeProvider,
+            shiftingClock,
             NullLogger<SettingsSnapshotHostedService>.Instance
         );
         _timeProvider.SetUtcNow(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         await sut.StartAsync(AbortToken);
-        await _timeProvider.WaitForTimersAsync(1, AbortToken);
-        _timeProvider.ShiftWallClock(TimeSpan.FromDays(shiftInDays));
+        await _timeProvider.WhenTimersCreated(1).Bounded();
+        shiftingClock.ShiftWallClock(TimeSpan.FromDays(shiftInDays));
 
         // when - the first interval ends after the change, then one more interval passes
         _timeProvider.Advance(TimeSpan.FromSeconds(50));
         var beforeInterval = entry.Backstops;
         _timeProvider.Advance(TimeSpan.FromSeconds(20));
-        await TimerCountingTimeProvider.WaitUntilAsync(
-            () => _timeProvider.TimersCreated >= 2 || sut.ExecuteTask!.IsCompleted,
-            AbortToken
-        );
+        await Task.WhenAny(_timeProvider.WhenTimersCreated(2), sut.ExecuteTask!).Bounded();
         var afterFirstInterval = entry.Backstops;
         _timeProvider.Advance(TimeSpan.FromSeconds(70));
-        await TimerCountingTimeProvider.WaitUntilAsync(
-            () => _timeProvider.TimersCreated >= 3 || sut.ExecuteTask!.IsCompleted,
-            AbortToken
-        );
+        await Task.WhenAny(_timeProvider.WhenTimersCreated(3), sut.ExecuteTask!).Bounded();
 
         // then
         sut.ExecuteTask!.IsCompleted.Should().BeFalse();
@@ -236,14 +231,14 @@ public sealed class SettingsSnapshotHostedServiceTests : TestBase
             NullLogger<SettingsSnapshotHostedService>.Instance
         );
         await sut.StartAsync(AbortToken);
-        await _timeProvider.WaitForTimersAsync(1, AbortToken); // ExecuteAsync runs on a background thread
+        await _timeProvider.WhenTimersCreated(1).Bounded(); // ExecuteAsync runs on a background thread
 
         // when - five steps, each past the fast interval plus its jitter
         for (var i = 1; i <= 5; i++)
         {
             _timeProvider.Advance(TimeSpan.FromSeconds(70));
             await fast.WaitForBackstopsAsync(i);
-            await _timeProvider.WaitForTimersAsync(i + 1, AbortToken); // the loop waits again before the next step
+            await _timeProvider.WhenTimersCreated(i + 1).Bounded(); // the loop waits again before the next step
         }
 
         // then
@@ -263,12 +258,12 @@ public sealed class SettingsSnapshotHostedServiceTests : TestBase
             NullLogger<SettingsSnapshotHostedService>.Instance
         );
         await sut.StartAsync(AbortToken);
-        await _timeProvider.WaitForTimersAsync(1, AbortToken); // ExecuteAsync runs on a background thread
+        await _timeProvider.WhenTimersCreated(1).Bounded(); // ExecuteAsync runs on a background thread
 
         // when
         _timeProvider.Advance(TimeSpan.FromSeconds(70));
         await entry.WaitForBackstopsAsync(1);
-        await _timeProvider.WaitForTimersAsync(2, AbortToken);
+        await _timeProvider.WhenTimersCreated(2).Bounded();
         _timeProvider.Advance(TimeSpan.FromSeconds(70));
         await entry.WaitForBackstopsAsync(2);
 
@@ -288,7 +283,7 @@ public sealed class SettingsSnapshotHostedServiceTests : TestBase
             NullLogger<SettingsSnapshotHostedService>.Instance
         );
         await sut.StartAsync(AbortToken);
-        await _timeProvider.WaitForTimersAsync(1, AbortToken); // ExecuteAsync runs on a background thread
+        await _timeProvider.WhenTimersCreated(1).Bounded(); // ExecuteAsync runs on a background thread
 
         // when
         var act = () => sut.StopAsync(AbortToken);
@@ -297,6 +292,7 @@ public sealed class SettingsSnapshotHostedServiceTests : TestBase
         await act.Should().NotThrowAsync();
     }
 
+    // create-timer: fires the first timer early and bounds clock reads
     private sealed class EarlyWakeTimeProvider(TimeSpan firstWake) : FakeTimeProvider
     {
         private readonly Channel<TimeSpan> _timers = Channel.CreateUnbounded<TimeSpan>();
@@ -377,7 +373,7 @@ public sealed class SettingsSnapshotHostedServiceTests : TestBase
         }
 
         public Task WaitForLoadsAsync(int count) =>
-            TimerCountingTimeProvider.WaitUntilAsync(() => Loads >= count, AbortToken);
+            Eventually.UntilAsync(() => Loads >= count, cancellationToken: AbortToken);
 
         public Task ReloadAsync(
             SettingsSnapshotReloadReason reason,
@@ -411,6 +407,6 @@ public sealed class SettingsSnapshotHostedServiceTests : TestBase
         }
 
         public Task WaitForBackstopsAsync(int count) =>
-            TimerCountingTimeProvider.WaitUntilAsync(() => Backstops >= count, AbortToken);
+            Eventually.UntilAsync(() => Backstops >= count, cancellationToken: AbortToken);
     }
 }

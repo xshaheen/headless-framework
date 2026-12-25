@@ -112,7 +112,7 @@ public sealed class FcmTelemetryTests : TestBase
 
         // when
         var send = service.SendAsync("fid-1", _Message, AbortToken).AsTask();
-        _rig.Time.Advance(await _rig.Time.WaitForTimerAsync(1, AbortToken));
+        _rig.Time.Advance(await _rig.Time.WaitForTimerAsync(AbortToken));
         await send.WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
 
         // then
@@ -170,7 +170,7 @@ public sealed class FcmTelemetryTests : TestBase
 
         // when
         var send = service.SendMulticastAsync(["fid-ok", "fid-internal", "fid-invalid"], _Message, AbortToken).AsTask();
-        _rig.Time.Advance(await _rig.Time.WaitForTimerAsync(1, AbortToken));
+        _rig.Time.Advance(await _rig.Time.WaitForTimerAsync(AbortToken));
         await send.WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
 
         // then

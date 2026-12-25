@@ -602,6 +602,7 @@ public sealed class JobsDurableRetryTests : TestBase
     // The system clock, except that every timer of one second or more fires late by a fixed amount: a scheduler sleep
     // that ends past its planned wake, as a starved thread pool or a GC pause makes it on a loaded node. Shorter timers
     // (the restart debounce, an in-process retry) stay on time.
+    // create-timer: fires long timers late on the real clock
     private sealed class LateTimerTimeProvider(TimeSpan lateness) : TimeProvider
     {
         private static readonly TimeSpan _LateFrom = TimeSpan.FromSeconds(1);

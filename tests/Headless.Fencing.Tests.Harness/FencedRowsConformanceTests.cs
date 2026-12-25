@@ -1499,6 +1499,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
 
         await using var writer = await OpenAsync();
         await using var writerTransaction = await BeginWaitingTransactionAsync(writer);
+        // wall-clock: the database driver enforces the command timeout in real time
         var started = Stopwatch.GetTimestamp();
 
         // The provider default is 30 seconds; well under it proves the table's bound reached the statement.

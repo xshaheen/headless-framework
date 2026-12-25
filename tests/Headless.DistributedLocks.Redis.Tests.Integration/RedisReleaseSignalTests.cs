@@ -5,7 +5,6 @@ using Headless.DistributedLocks.Redis;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Time.Testing;
 using StackExchange.Redis;
 
 namespace Tests;
@@ -27,7 +26,7 @@ public sealed class RedisReleaseSignalTests(RedisTestFixture fixture) : TestBase
             fixture.ConnectionMultiplexer.Configuration
         );
         await using var holder = _StartReplica(fixture.ConnectionMultiplexer, keyPrefix, TimeProvider.System);
-        var waiterClock = new BackoffSignalingFakeTimeProvider();
+        var waiterClock = new TimerSignalingFakeTimeProvider();
         await using var waiter = _StartReplica(otherConnection, keyPrefix, waiterClock);
         var holderLock = holder.GetRequiredService<IDistributedLock>();
         var waiterLock = waiter.GetRequiredService<IDistributedLock>();
@@ -46,8 +45,11 @@ public sealed class RedisReleaseSignalTests(RedisTestFixture fixture) : TestBase
         );
 
         // The waiter arms its backoff wait on the frozen clock only after its first attempt failed, so it is now parked
-        // on the release signal.
-        await waiterClock.BackoffArmed.Bounded();
+        // on the release signal. The acquire timeout (minutes) is armed before that attempt, and only the backoff is shorter.
+        await waiterClock.WaitForTimerAsync(
+            dueTime => dueTime > TimeSpan.Zero && dueTime < TimeSpan.FromMinutes(1),
+            AbortToken
+        );
         waiting.IsCompleted.Should().BeFalse();
 
         // when
@@ -114,27 +116,6 @@ public sealed class RedisReleaseSignalTests(RedisTestFixture fixture) : TestBase
 
         // then
         decoded.Should().BeFalse();
-    }
-
-    private sealed class BackoffSignalingFakeTimeProvider : FakeTimeProvider
-    {
-        private readonly TaskCompletionSource _backoffArmed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        /// <summary>Completes once the lock has armed the short wait that separates two acquire attempts.</summary>
-        public Task BackoffArmed => _backoffArmed.Task;
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            var timer = base.CreateTimer(callback, state, dueTime, period);
-
-            // The acquire timeout (minutes) is armed before the first attempt; only the backoff between attempts is shorter.
-            if (dueTime > TimeSpan.Zero && dueTime < TimeSpan.FromMinutes(1))
-            {
-                _backoffArmed.TrySetResult();
-            }
-
-            return timer;
-        }
     }
 
     private static ServiceProvider _StartReplica(

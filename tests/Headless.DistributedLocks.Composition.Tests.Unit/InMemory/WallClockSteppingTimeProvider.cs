@@ -10,6 +10,7 @@ namespace Tests.InMemory;
 /// <see cref="FakeTimeProvider"/> alone cannot do this because it derives its timestamp from its UTC clock
 /// and refuses to move backwards.
 /// </summary>
+// create-timer: moves the wall clock apart from the timestamp, which FakeTimeProvider derives from it
 internal sealed class WallClockSteppingTimeProvider(FakeTimeProvider inner) : TimeProvider
 {
     public TimeSpan WallClockOffset { get; set; }

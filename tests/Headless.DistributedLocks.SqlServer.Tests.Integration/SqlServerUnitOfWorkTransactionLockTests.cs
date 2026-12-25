@@ -306,6 +306,7 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
         );
 
         // when
+        // wall-clock: the database server times the lock wait, so only real time shows that it waited
         var stopwatch = Stopwatch.StartNew();
         var handles = await contender.TransactionLocks.TryAcquireAllAsync(
             [first, second],

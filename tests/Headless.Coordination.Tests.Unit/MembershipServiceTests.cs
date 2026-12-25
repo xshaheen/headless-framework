@@ -769,6 +769,7 @@ public sealed class MembershipServiceTests : TestBase
         );
     }
 
+    // create-timer: its timers never fire, so time passes a deadline whose timer is still late
     private sealed class LateTimerTimeProvider : FakeTimeProvider
     {
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)

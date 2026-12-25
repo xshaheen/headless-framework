@@ -931,6 +931,7 @@ public abstract class ChaosScenariosBase(ChaosStackFixture stack) : MultiHostGua
         CancellationToken cancellationToken
     )
     {
+        // wall-clock: the scenario runs against live brokers in real time
         var started = TimeProvider.System.GetTimestamp();
         var restarts = 0;
 

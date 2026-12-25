@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging.Processor;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -14,7 +15,7 @@ public sealed class InfiniteRetryProcessorTests : TestBase
         // given
         await using var provider = new ServiceCollection().BuildServiceProvider();
         using var cancellation = new CancellationTokenSource();
-        var timeProvider = new ControlledTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         await using var context = new ProcessingContext(provider, timeProvider, cancellation.Token);
         var inner = new SequenceProcessor(
             _ => Task.FromException(new InvalidOperationException("first failure")),
@@ -29,15 +30,11 @@ public sealed class InfiniteRetryProcessorTests : TestBase
         // when
         var run = sut.ProcessAsync(context);
 
-        await timeProvider.WaitForDelaysAsync(1);
-        var firstDelay = timeProvider.DelayAt(0);
+        var firstDelay = await timeProvider.WaitForTimerAsync(AbortToken);
+        timeProvider.Advance(firstDelay);
 
-        await timeProvider.FireNextTimerAsync();
-
-        await timeProvider.WaitForDelaysAsync(2);
-        var secondDelay = timeProvider.DelayAt(1);
-
-        await timeProvider.FireNextTimerAsync();
+        var secondDelay = await timeProvider.WaitForTimerAsync(AbortToken);
+        timeProvider.Advance(secondDelay);
         await run.Bounded();
 
         // then: each wait is the doubled base delay plus 0-25% jitter
@@ -54,7 +51,7 @@ public sealed class InfiniteRetryProcessorTests : TestBase
         // given
         await using var provider = new ServiceCollection().BuildServiceProvider();
         using var cancellation = new CancellationTokenSource();
-        var timeProvider = new ControlledTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         await using var context = new ProcessingContext(provider, timeProvider, cancellation.Token);
         var inner = new SequenceProcessor(
             _ => Task.FromException(new InvalidOperationException("first failure")),
@@ -70,13 +67,10 @@ public sealed class InfiniteRetryProcessorTests : TestBase
         // when
         var run = sut.ProcessAsync(context);
 
-        await timeProvider.WaitForDelaysAsync(1);
-        await timeProvider.FireNextTimerAsync();
+        timeProvider.Advance(await timeProvider.WaitForTimerAsync(AbortToken));
 
-        await timeProvider.WaitForDelaysAsync(2);
-        var secondFailureDelay = timeProvider.DelayAt(1);
-
-        await timeProvider.FireNextTimerAsync();
+        var secondFailureDelay = await timeProvider.WaitForTimerAsync(AbortToken);
+        timeProvider.Advance(secondFailureDelay);
         await run.Bounded();
 
         // then: the post-recovery wait restarts from the initial 1s (plus 0-25% jitter)
@@ -91,7 +85,7 @@ public sealed class InfiniteRetryProcessorTests : TestBase
         // given
         await using var provider = new ServiceCollection().BuildServiceProvider();
         using var cancellation = new CancellationTokenSource();
-        var timeProvider = new ControlledTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         await using var context = new ProcessingContext(provider, timeProvider, cancellation.Token);
         var inner = new SequenceProcessor(async _ =>
         {
@@ -105,7 +99,7 @@ public sealed class InfiniteRetryProcessorTests : TestBase
 
         // then
         inner.Calls.Should().Be(1);
-        timeProvider.DelayCount.Should().Be(0);
+        timeProvider.TimersCreated.Should().Be(0);
     }
 
     [Fact]
@@ -114,7 +108,7 @@ public sealed class InfiniteRetryProcessorTests : TestBase
         // given — a timeout inside the processor (not the host stopping) surfaces as OperationCanceledException.
         await using var provider = new ServiceCollection().BuildServiceProvider();
         using var cancellation = new CancellationTokenSource();
-        var timeProvider = new ControlledTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         await using var context = new ProcessingContext(provider, timeProvider, cancellation.Token);
         var inner = new SequenceProcessor(
             _ => Task.FromException(new OperationCanceledException("command timeout")),
@@ -127,14 +121,17 @@ public sealed class InfiniteRetryProcessorTests : TestBase
 
         // when
         var run = sut.ProcessAsync(context);
-        _ = await Task.WhenAny(timeProvider.WaitForDelaysAsync(1), run);
+        _ = await Task.WhenAny(timeProvider.WhenTimersCreated(1), run).Bounded();
 
         // then — it waits like any other failure instead of re-entering the processor at once.
-        timeProvider.DelayCount.Should().Be(1, "a cancellation while the context runs is a failure to back off from");
-        timeProvider.DelayAt(0).Should().BeGreaterThanOrEqualTo(TimeSpan.FromSeconds(1));
+        timeProvider
+            .TimersCreated.Should()
+            .Be(1, "a cancellation while the context runs is a failure to back off from");
+        var delay = await timeProvider.WaitForTimerAsync(AbortToken);
+        delay.Should().BeGreaterThanOrEqualTo(TimeSpan.FromSeconds(1));
         inner.Calls.Should().Be(1);
 
-        await timeProvider.FireNextTimerAsync();
+        timeProvider.Advance(delay);
         await run.Bounded();
         inner.Calls.Should().Be(2);
     }
@@ -159,117 +156,6 @@ public sealed class InfiniteRetryProcessorTests : TestBase
         public override string ToString()
         {
             return nameof(SequenceProcessor);
-        }
-    }
-
-    private sealed class ControlledTimeProvider : TimeProvider
-    {
-        private readonly Lock _gate = new();
-        private readonly List<TimeSpan> _delays = [];
-        private readonly Queue<ControlledTimer> _timers = [];
-        private readonly List<(int Count, TaskCompletionSource Signal)> _waiters = [];
-
-        public int DelayCount
-        {
-            get
-            {
-                lock (_gate)
-                {
-                    return _delays.Count;
-                }
-            }
-        }
-
-        /// <summary>Completes once the processor has armed <paramref name="count"/> waits in total.</summary>
-        public Task WaitForDelaysAsync(int count)
-        {
-            lock (_gate)
-            {
-                if (_delays.Count >= count)
-                {
-                    return Task.CompletedTask;
-                }
-
-                var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                _waiters.Add((count, signal));
-                return signal.Task.Bounded();
-            }
-        }
-
-        public TimeSpan DelayAt(int index)
-        {
-            lock (_gate)
-            {
-                return _delays[index];
-            }
-        }
-
-        public async ValueTask FireNextTimerAsync()
-        {
-            ControlledTimer timer;
-
-            lock (_gate)
-            {
-                if (!_timers.TryDequeue(out timer!))
-                {
-                    throw new InvalidOperationException("No pending timer is available to fire.");
-                }
-            }
-
-            timer.Fire();
-            await timer.DisposeAsync();
-        }
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            var timer = new ControlledTimer(callback, state);
-
-            List<TaskCompletionSource>? ready = null;
-
-            lock (_gate)
-            {
-                _delays.Add(dueTime);
-                _timers.Enqueue(timer);
-                foreach (var (count, signal) in _waiters.Where(waiter => waiter.Count <= _delays.Count).ToList())
-                {
-                    (ready ??= []).Add(signal);
-                    _waiters.Remove((count, signal));
-                }
-            }
-
-            ready?.ForEach(signal => signal.TrySetResult());
-
-            return timer;
-        }
-    }
-
-    private sealed class ControlledTimer(TimerCallback callback, object? state) : ITimer
-    {
-        private bool _disposed;
-
-        public bool Change(TimeSpan dueTime, TimeSpan period)
-        {
-            return true;
-        }
-
-        public void Dispose()
-        {
-            _disposed = true;
-        }
-
-        public ValueTask DisposeAsync()
-        {
-            Dispose();
-
-            return ValueTask.CompletedTask;
-        }
-
-        public void Fire()
-        {
-            if (!_disposed)
-            {
-                callback(state);
-            }
         }
     }
 }
