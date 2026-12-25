@@ -195,7 +195,7 @@ Messaging stores each message as you publish it, so a body that carries a name, 
 
 | Where (PostgreSQL / SQL Server) | Holds | Kept until |
 | --- | --- | --- |
-| `content` / `Content` in the published and received tables | The whole serialized envelope: headers and body | `SucceedMessageExpiredAfter` (1 day) after success, `FailedMessageExpiredAfter` (15 days) after a terminal failure, and `InboxRetention` (30 days) for a terminal inbox generation |
+| `content` / `Content` in the published and received tables | The whole serialized envelope: headers and body | `SucceededMessageRetention` (1 day) after success, `FailedMessageRetention` (15 days) after a terminal failure, and `InboxRetention` (30 days) for a terminal inbox generation |
 | `exception_info` / `ExceptionInfo` in the same tables | The failure text, which can quote a value from the body | The row's own retention |
 | The broker | Its own copy of each message | The broker's retention and acknowledgement rules, which Messaging does not control |
 
@@ -203,7 +203,7 @@ Protect the stored copy in this order:
 
 1. **Keep personal data out of the payload.** Publish an id and let the consumer read the details it needs, so the stored envelope holds no personal fields. This also covers the broker copy, which nothing else on this list reaches.
 2. **Encrypt the database at rest.** Use Transparent Data Encryption on SQL Server, and the managed service's storage encryption or an encrypted volume on PostgreSQL. This protects disks and backups, not a user who can query the tables.
-3. **Shorten retention** to the shortest window your operators need: `SucceedMessageExpiredAfter` and `FailedMessageExpiredAfter` in [Host options](../messaging.md#host-options), and `InboxRetention` in [Host controls](consumers.md#host-controls). A shorter inbox retention also shortens duplicate suppression.
+3. **Shorten retention** to the shortest window your operators need: `SucceededMessageRetention` and `FailedMessageRetention` in [Host options](../messaging.md#host-options), and `InboxRetention` in [Host controls](consumers.md#host-controls). A shorter inbox retention also shortens duplicate suppression.
 4. **Mask failure text.** Call `AddHeadlessRedaction()` so `ExceptionInfo` is stored masked; see [Failure text and fingerprint](#failure-text-and-fingerprint). Without a redactor the text is stored as thrown, and the dashboard shows it to every user who may view the module.
 5. **Limit who reads payloads in the dashboard.** Set `MessagingDashboardOptions.PayloadPolicy` to a host policy narrower than the view policy. A user who passes only the view policy sees each message without its headers and body and cannot search content; see [Payload permission](dashboard.md#payload-permission).
 

@@ -1048,7 +1048,7 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
         {
             Version = "v1",
             RetryPolicy = { MaxPersistedRetries = 4 },
-            FailedMessageExpiredAfter = 3600,
+            FailedMessageRetention = TimeSpan.FromHours(1),
         };
         if (retryBatchSize is { } batchSize)
         {

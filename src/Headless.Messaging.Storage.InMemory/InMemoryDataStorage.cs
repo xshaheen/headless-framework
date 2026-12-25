@@ -1045,7 +1045,7 @@ internal sealed partial class InMemoryDataStorage(
         var messageId = message.Origin.Id;
         var version = messagingOptions.Value.Version;
         var now = timeProvider.GetUtcNow();
-        var expiresAt = now.AddSeconds(messagingOptions.Value.FailedMessageExpiredAfter);
+        var expiresAt = now.Add(messagingOptions.Value.FailedMessageRetention);
         // A poisoned row is terminal through NextRetryAt = null, not through its retry count; no consume attempt ran.
         const int retries = 0;
         var indexKey = (version, messageId, consumerIdentity, message.Lane);

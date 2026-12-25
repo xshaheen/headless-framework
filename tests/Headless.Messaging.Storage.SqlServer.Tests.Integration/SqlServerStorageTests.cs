@@ -307,7 +307,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
         {
             x.Version = "v1";
             x.RetryPolicy.MaxPersistedRetries = 4;
-            x.FailedMessageExpiredAfter = 3600;
+            x.FailedMessageRetention = TimeSpan.FromHours(1);
             x.UseStorageLock = true;
         });
         services.AddSingleton<IMessageSerializer, JsonUtf8Serializer>();
@@ -1285,7 +1285,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
     {
         _EnsureInitialized();
         messagingOptions.RetryPolicy.MaxPersistedRetries = 4;
-        messagingOptions.FailedMessageExpiredAfter = 3600;
+        messagingOptions.FailedMessageRetention = TimeSpan.FromHours(1);
 
         return _CreateStorage(
             TimeProvider.System,

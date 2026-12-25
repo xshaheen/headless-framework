@@ -28,6 +28,22 @@ internal static class RabbitMqQueueTopology
         return exchange;
     }
 
+    // An int whenever the value fits: the client encodes int and long as different AMQP types, and a queue that already
+    // exists was declared with an int. Two returns, because a conditional would widen the int back to a long.
+#pragma warning disable CA1859 // False positive: returning long would send every lifetime as a 64-bit argument.
+    private static object _ToMessageTtl(TimeSpan lifetime)
+#pragma warning restore CA1859
+    {
+        var milliseconds = lifetime.Ticks / TimeSpan.TicksPerMillisecond;
+
+        if (milliseconds <= int.MaxValue)
+        {
+            return (int)milliseconds;
+        }
+
+        return milliseconds;
+    }
+
     /// <summary>The <c>x-arguments</c> of a shared queue.</summary>
     /// <param name="options">The transport options that carry the queue arguments.</param>
     /// <param name="laneExchange">The lane exchange the queue is bound to.</param>
@@ -47,7 +63,7 @@ internal static class RabbitMqQueueTopology
         var queueArguments = options.QueueArguments;
         var arguments = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
-            { "x-message-ttl", queueArguments.MessageTTL },
+            { "x-message-ttl", _ToMessageTtl(queueArguments.MessageLifetime) },
         };
 
         if (!string.IsNullOrEmpty(queueArguments.QueueMode))

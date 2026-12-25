@@ -47,13 +47,14 @@
             },
             "EnableDeadLettering": {
               "type": "boolean",
-              "description": "When true, every shared queue dead-letters to a direct exchange named {lane exchange}.dlx, and the transport declares a headless_dlq.{queue} queue that keeps what it receives. For long names the suffix is a stable hash of the live queue name. A malformed envelope the consumer rejects without requeue, a message the messaging core poisons on arrival, a message whose MessageTTL expires, and a message past DeliveryLimit then land there instead of being dropped. Defaults to false. Nothing in the framework consumes a dead-letter queue.",
+              "description": "When true, every shared queue dead-letters to a direct exchange named {lane exchange}.dlx, and the transport declares a headless_dlq.{queue} queue that keeps what it receives. For long names the suffix is a stable hash of the live queue name. A malformed envelope the consumer rejects without requeue, a message the messaging core poisons on arrival, a message whose MessageLifetime expires, and a message past DeliveryLimit then land there instead of being dropped. Defaults to false. Nothing in the framework consumes a dead-letter queue.",
               "default": false
             },
-            "MessageTTL": {
-              "type": "integer",
-              "description": "Sets the x-message-ttl declaration argument — the time in milliseconds before a message is discarded. Defaults to 864,000,000 ms (10 days). Every-instance queues do not use it: they hold per-process state and always discard a message after 60 seconds.",
-              "default": 864000000
+            "MessageLifetime": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Sets the x-message-ttl declaration argument: how long a queue keeps a message before it discards it. Defaults to 10 days. Every-instance queues do not use it: they hold per-process state and always discard a message after 60 seconds.",
+              "default": "10.00:00:00"
             },
             "QueueMode": {
               "type": [
@@ -139,13 +140,14 @@
                     },
                     "EnableDeadLettering": {
                       "type": "boolean",
-                      "description": "When true, every shared queue dead-letters to a direct exchange named {lane exchange}.dlx, and the transport declares a headless_dlq.{queue} queue that keeps what it receives. For long names the suffix is a stable hash of the live queue name. A malformed envelope the consumer rejects without requeue, a message the messaging core poisons on arrival, a message whose MessageTTL expires, and a message past DeliveryLimit then land there instead of being dropped. Defaults to false. Nothing in the framework consumes a dead-letter queue.",
+                      "description": "When true, every shared queue dead-letters to a direct exchange named {lane exchange}.dlx, and the transport declares a headless_dlq.{queue} queue that keeps what it receives. For long names the suffix is a stable hash of the live queue name. A malformed envelope the consumer rejects without requeue, a message the messaging core poisons on arrival, a message whose MessageLifetime expires, and a message past DeliveryLimit then land there instead of being dropped. Defaults to false. Nothing in the framework consumes a dead-letter queue.",
                       "default": false
                     },
-                    "MessageTTL": {
-                      "type": "integer",
-                      "description": "Sets the x-message-ttl declaration argument — the time in milliseconds before a message is discarded. Defaults to 864,000,000 ms (10 days). Every-instance queues do not use it: they hold per-process state and always discard a message after 60 seconds.",
-                      "default": 864000000
+                    "MessageLifetime": {
+                      "type": "string",
+                      "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "description": "Sets the x-message-ttl declaration argument: how long a queue keeps a message before it discards it. Defaults to 10 days. Every-instance queues do not use it: they hold per-process state and always discard a message after 60 seconds.",
+                      "default": "10.00:00:00"
                     },
                     "QueueMode": {
                       "type": [

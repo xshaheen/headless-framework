@@ -910,12 +910,12 @@ public sealed class MessageSenderTests : TestBase
         // ReSharper disable once NotResolvedInText
         h.OnSend(OperateResult.Failed(new ArgumentNullException("param")));
         var message = _CreateMediumMessage();
-        message.Added = clock.GetUtcNow().AddSeconds(-2L * h.Options.FailedMessageExpiredAfter);
+        message.Added = clock.GetUtcNow().Add(-2 * h.Options.FailedMessageRetention);
 
         var result = await h.SendAsync(message);
 
         result.Succeeded.Should().BeFalse();
-        message.ExpiresAt.Should().Be(clock.GetUtcNow().AddSeconds(h.Options.FailedMessageExpiredAfter));
+        message.ExpiresAt.Should().Be(clock.GetUtcNow().AddDays(15));
     }
 
     // -------------------------------------------------------------------------

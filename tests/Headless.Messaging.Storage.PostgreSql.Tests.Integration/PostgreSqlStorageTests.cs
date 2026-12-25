@@ -271,7 +271,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         _EnsureInitialized();
         var messagingOptions = new MessagingOptions { Version = "v1", RetryBatchSize = retryBatchSize };
         messagingOptions.RetryPolicy.MaxPersistedRetries = 4;
-        messagingOptions.FailedMessageExpiredAfter = 3600;
+        messagingOptions.FailedMessageRetention = TimeSpan.FromHours(1);
 
         return _CreateStorage(TimeProvider.System, messagingOptions: Options.Create(messagingOptions));
     }
@@ -332,7 +332,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         {
             x.Version = "v1";
             x.RetryPolicy.MaxPersistedRetries = 4;
-            x.FailedMessageExpiredAfter = 3600;
+            x.FailedMessageRetention = TimeSpan.FromHours(1);
             x.UseStorageLock = true;
         });
         services.AddSingleton<IMessageSerializer, JsonUtf8Serializer>();
