@@ -125,6 +125,13 @@ public sealed class SqlServerDialect : ISqlDialect
         return $"{table} WITH (READPAST, READCOMMITTEDLOCK)";
     }
 
+    public string ReadWithoutHoldingLock(string table)
+    {
+        // Not READCOMMITTEDLOCK: a database that runs read committed snapshot isolation then reads a row version and does
+        // not wait for a writer.
+        return $"{table} WITH (READCOMMITTED)";
+    }
+
     public void AddDuration(DbCommand command, string parameter, TimeSpan duration)
     {
         var days = checked((int)(duration.Ticks / TimeSpan.TicksPerDay));
