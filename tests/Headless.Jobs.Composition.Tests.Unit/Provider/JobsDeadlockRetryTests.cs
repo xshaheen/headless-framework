@@ -708,7 +708,7 @@ public sealed class JobsDeadlockRetryTests : TestBase
                 """
                 INSERT INTO TimeJobs (
                     Id, Function, Description, Status, CreatedAt, UpdatedAt, ChangedAt,
-                    Retries, RetryCount, ElapsedTime, OnNodeDeath,
+                    Retries, RetryCount, ElapsedMilliseconds, OnNodeDeath,
                     LeaseGeneration, LeaseState, LeaseExpiresAt, LeaseHolder, LeaseTakeoverCount,
                     ContractVersion, CancelRequested
                 ) VALUES (
@@ -747,7 +747,7 @@ public sealed class JobsDeadlockRetryTests : TestBase
                 );
                 INSERT INTO CronJobOccurrences (
                     Id, CronJobId, Function, ScheduledAt, Status, CreatedAt, UpdatedAt, ChangedAt,
-                    RetryCount, ElapsedTime, OnNodeDeath,
+                    RetryCount, ElapsedMilliseconds, OnNodeDeath,
                     LeaseGeneration, LeaseState, LeaseExpiresAt, LeaseHolder, LeaseTakeoverCount,
                     ContractVersion, Disposition
                 ) VALUES (

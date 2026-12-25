@@ -511,7 +511,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             .SetProperty(x => x.CancelRequested, valueExpression: false)
             .SetProperty(x => x.CancelRequestedAt, (DateTimeOffset?)null)
             .SetProperty(x => x.ExecutedAt, (DateTimeOffset?)null)
-            .SetProperty(x => x.ElapsedTime, 0L)
+            .SetProperty(x => x.ElapsedMilliseconds, 0L)
             .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
             .SetProperty(x => x.ProgressPercent, (double?)null)
             .SetProperty(x => x.ProgressMessage, (string?)null)

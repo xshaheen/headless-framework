@@ -94,7 +94,7 @@ public sealed class JobRequeueTests : TestBase
         requeued.ExceptionMessage.Should().BeNull();
         requeued.Lease.State.Should().NotBe(RowLeaseState.Active);
         requeued.ExecutedAt.Should().BeNull();
-        requeued.ElapsedTime.Should().Be(0);
+        requeued.ElapsedMilliseconds.Should().Be(0);
         requeued.CancelRequested.Should().BeFalse();
         requeued.ScheduledAt.Should().Be(_Now.UtcDateTime, "the store's current instant, not the original due time");
         requeued.UpdatedAt.Should().Be(_Now);
@@ -252,7 +252,7 @@ public sealed class JobRequeueTests : TestBase
         requeued.ExceptionMessage.Should().BeNull();
         requeued.Lease.State.Should().NotBe(RowLeaseState.Active);
         requeued.ExecutedAt.Should().BeNull();
-        requeued.ElapsedTime.Should().Be(0);
+        requeued.ElapsedMilliseconds.Should().Be(0);
         requeued.ScheduledAt.Should().Be(_FailedAt, "the instant identifies the occurrence");
         requeued.UpdatedAt.Should().Be(_Now);
 
@@ -457,7 +457,7 @@ public sealed class JobRequeueTests : TestBase
             Lease = TestLeases.Held("node-b@1", _FailedAt.AddMinutes(5)),
             ScheduledAt = _FailedAt,
             ExecutedAt = _Now.AddHours(-1).AddSeconds(3),
-            ElapsedTime = 3000,
+            ElapsedMilliseconds = 3000,
             ExceptionMessage = "boom",
             Retries = 3,
             RetryCount = 3,
@@ -524,7 +524,7 @@ public sealed class JobRequeueTests : TestBase
             ExecutedAt = status is JobStatus.Failed or JobStatus.Succeeded
                 ? new DateTimeOffset(scheduledAt.AddSeconds(3), TimeSpan.Zero)
                 : null,
-            ElapsedTime = status is JobStatus.Failed ? 3000 : 0,
+            ElapsedMilliseconds = status is JobStatus.Failed ? 3000 : 0,
             ExceptionMessage = status is JobStatus.Failed ? "boom" : null,
             RetryCount = status is JobStatus.Failed ? 2 : 0,
             CreatedAt = _Now.AddHours(-2),

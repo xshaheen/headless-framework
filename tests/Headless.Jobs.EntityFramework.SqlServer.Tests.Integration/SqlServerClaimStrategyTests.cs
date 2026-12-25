@@ -951,7 +951,7 @@ internal sealed class SqlServerMappedJobsDbContext(DbContextOptions<SqlServerMap
             entity.Property(x => x.CronJobId).HasColumnName("cron_key");
             entity.ComplexProperty(x => x.Lease).Property(x => x.ExpiresAt).HasColumnName("occurrence_lease");
             entity.Property(x => x.OnNodeDeath).HasColumnName("occurrence_policy");
-            entity.Property(x => x.ElapsedTime).HasColumnName("elapsed_ms");
+            entity.Property(x => x.ElapsedMilliseconds).HasColumnName("elapsed_ms");
             entity.Property(x => x.RetryCount).HasColumnName("retry_count");
             entity.Property(x => x.CreatedAt).HasColumnName("created_on");
             entity.Property(x => x.UpdatedAt).HasColumnName("updated_on");

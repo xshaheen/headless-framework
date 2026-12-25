@@ -1653,7 +1653,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         row.CancelRequested = false;
         row.CancelRequestedAt = null;
         row.ExecutedAt = null;
-        row.ElapsedTime = 0;
+        row.ElapsedMilliseconds = 0;
         row.AttemptStartedAt = null;
         row.ProgressPercent = null;
         row.ProgressMessage = null;

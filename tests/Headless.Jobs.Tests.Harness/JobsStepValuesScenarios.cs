@@ -447,7 +447,7 @@ public static class JobsStepValuesScenarios
         firstSettlement
             .SetProperty(x => x.Status, JobStatus.Succeeded)
             .SetProperty(x => x.ExecutedAt, now)
-            .SetProperty(x => x.ElapsedTime, 5L)
+            .SetProperty(x => x.ElapsedMilliseconds, 5L)
             .SetProperty(
                 x => x.AttemptEnd,
                 new JobAttemptEnd { Outcome = JobAttemptOutcome.Succeeded, EndedAt = now.UtcDateTime }
@@ -493,7 +493,7 @@ public static class JobsStepValuesScenarios
         replayedSettlement
             .SetProperty(x => x.Status, JobStatus.Succeeded)
             .SetProperty(x => x.ExecutedAt, now.AddSeconds(5))
-            .SetProperty(x => x.ElapsedTime, 9L)
+            .SetProperty(x => x.ElapsedMilliseconds, 9L)
             .SetProperty(
                 x => x.AttemptEnd,
                 new JobAttemptEnd { Outcome = JobAttemptOutcome.Succeeded, EndedAt = now.AddSeconds(5).UtcDateTime }
@@ -745,7 +745,7 @@ public static class JobsStepValuesScenarios
         staleSettle
             .SetProperty(x => x.Status, JobStatus.Succeeded)
             .SetProperty(x => x.ExecutedAt, now)
-            .SetProperty(x => x.ElapsedTime, 1L)
+            .SetProperty(x => x.ElapsedMilliseconds, 1L)
             .SetProperty(
                 x => x.PendingStepResult,
                 new JobPendingStepResult
@@ -806,7 +806,7 @@ public static class JobsStepValuesScenarios
         settleB
             .SetProperty(x => x.Status, JobStatus.Succeeded)
             .SetProperty(x => x.ExecutedAt, now)
-            .SetProperty(x => x.ElapsedTime, 2L)
+            .SetProperty(x => x.ElapsedMilliseconds, 2L)
             .SetProperty(
                 x => x.PendingStepResult,
                 new JobPendingStepResult

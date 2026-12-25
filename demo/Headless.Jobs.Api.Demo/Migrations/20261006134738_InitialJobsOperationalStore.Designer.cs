@@ -215,9 +215,9 @@ partial class InitialJobsOperationalStore
                     .HasColumnType("character varying(32)")
                     .HasColumnName("disposition");
 
-                b.Property<long>("ElapsedTime")
+                b.Property<long>("ElapsedMilliseconds")
                     .HasColumnType("bigint")
-                    .HasColumnName("elapsed_time");
+                    .HasColumnName("elapsed_milliseconds");
 
                 b.Property<string>("ExceptionMessage")
                     .HasColumnType("text")
@@ -429,9 +429,9 @@ partial class InitialJobsOperationalStore
                     .HasColumnType("text")
                     .HasColumnName("description");
 
-                b.Property<long>("ElapsedTime")
+                b.Property<long>("ElapsedMilliseconds")
                     .HasColumnType("bigint")
-                    .HasColumnName("elapsed_time");
+                    .HasColumnName("elapsed_milliseconds");
 
                 b.Property<string>("ExceptionMessage")
                     .HasColumnType("text")

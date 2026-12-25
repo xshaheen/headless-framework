@@ -659,7 +659,7 @@ public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : T
             state
                 .SetProperty(static x => x.Status, JobStatus.Succeeded)
                 .SetProperty(static x => x.ExecutedAt, dbBefore.Add(workerSkew))
-                .SetProperty(static x => x.ElapsedTime, 1L);
+                .SetProperty(static x => x.ElapsedMilliseconds, 1L);
 
             (await host.Persistence.UpdateTimeJobAsync(state, ct)).Should().Be(1);
 

@@ -159,7 +159,7 @@ public abstract class JobsStepValuesConformanceTests<TFixture>(TFixture fixture)
         settlement
             .SetProperty(x => x.Status, JobStatus.Succeeded)
             .SetProperty(x => x.ExecutedAt, now)
-            .SetProperty(x => x.ElapsedTime, 3L)
+            .SetProperty(x => x.ElapsedMilliseconds, 3L)
             .SetProperty(
                 x => x.PendingStepResult,
                 new JobPendingStepResult

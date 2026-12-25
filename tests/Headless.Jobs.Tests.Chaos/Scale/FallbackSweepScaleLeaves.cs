@@ -24,7 +24,7 @@ public sealed class PostgreSqlFallbackSweepScaleTests(StoreChaosPostgreSqlFixtur
 
     // One row in ten failed, the rest succeeded: a finished history the claimable and owner indexes must step past.
     protected override string SeedTimeJobHistorySql => """
-        INSERT INTO headless.time_jobs ("id", "function", "status", "created_at", "updated_at", "elapsed_time",
+        INSERT INTO headless.time_jobs ("id", "function", "status", "created_at", "updated_at", "elapsed_milliseconds",
             "retries", "retry_count", "on_node_death", "lease_generation", "lease_state", "lease_expires_at",
             "lease_holder", "lease_takeover_count", "contract_version", "scheduled_at", "executed_at")
         SELECT gen_random_uuid(), 'chaos.history', CASE WHEN g % 10 = 0 THEN 'Failed' ELSE 'Succeeded' END,
@@ -36,7 +36,7 @@ public sealed class PostgreSqlFallbackSweepScaleTests(StoreChaosPostgreSqlFixtur
 
     protected override string SeedOccurrenceHistorySql => """
         INSERT INTO headless.cron_job_occurrences ("id", "cron_job_id", "status", "scheduled_at", "created_at",
-            "updated_at", "elapsed_time", "retry_count", "on_node_death", "lease_generation", "lease_state",
+            "updated_at", "elapsed_milliseconds", "retry_count", "on_node_death", "lease_generation", "lease_state",
             "lease_expires_at", "lease_holder", "lease_takeover_count", "disposition", "function",
             "contract_version", "request")
         SELECT gen_random_uuid(), c."id", CASE WHEN g % 10 = 0 THEN 'Skipped' ELSE 'Succeeded' END,
@@ -140,7 +140,7 @@ public sealed class SqlServerFallbackSweepScaleTests(StoreChaosSqlServerFixture 
     protected override string SeedTimeJobHistorySql =>
         _Numbers
         + """
-            INSERT INTO [headless].[TimeJobs] ([Id], [Function], [Status], [CreatedAt], [UpdatedAt], [ElapsedTime],
+            INSERT INTO [headless].[TimeJobs] ([Id], [Function], [Status], [CreatedAt], [UpdatedAt], [ElapsedMilliseconds],
                 [Retries], [RetryCount], [OnNodeDeath], [LeaseGeneration], [LeaseState], [LeaseExpiresAt],
                 [LeaseHolder], [LeaseTakeoverCount], [ContractVersion], [ScheduledAt], [ExecutedAt])
             SELECT NEWID(), 'chaos.history', CASE WHEN g % 10 = 0 THEN 'Failed' ELSE 'Succeeded' END,
@@ -154,7 +154,7 @@ public sealed class SqlServerFallbackSweepScaleTests(StoreChaosSqlServerFixture 
         _Numbers
         + """
             INSERT INTO [headless].[CronJobOccurrences] ([Id], [CronJobId], [Status], [ScheduledAt], [CreatedAt],
-                [UpdatedAt], [ElapsedTime], [RetryCount], [OnNodeDeath], [LeaseGeneration], [LeaseState],
+                [UpdatedAt], [ElapsedMilliseconds], [RetryCount], [OnNodeDeath], [LeaseGeneration], [LeaseState],
                 [LeaseExpiresAt], [LeaseHolder], [LeaseTakeoverCount], [Disposition], [Function],
                 [ContractVersion], [Request])
             SELECT NEWID(), c.[Id], CASE WHEN g % 10 = 0 THEN 'Skipped' ELSE 'Succeeded' END,

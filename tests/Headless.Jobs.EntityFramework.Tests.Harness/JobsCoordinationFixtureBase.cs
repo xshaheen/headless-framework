@@ -1645,7 +1645,7 @@ public static partial class JobsCoordinationFixtureExtensions
 
     private const string _InsertColumns =
         "\"Id\", \"Function\", \"Description\", \"Status\", "
-        + "\"CreatedAt\", \"UpdatedAt\", \"ElapsedTime\", \"Retries\", \"RetryCount\", \"OnNodeDeath\", "
+        + "\"CreatedAt\", \"UpdatedAt\", \"ElapsedMilliseconds\", \"Retries\", \"RetryCount\", \"OnNodeDeath\", "
         + LeaseColumnList;
 
     private const string _CronInsertColumns =
@@ -1655,7 +1655,7 @@ public static partial class JobsCoordinationFixtureExtensions
 
     private const string _CronOccurrenceInsertColumns =
         "\"Id\", \"CronJobId\", \"Status\", \"ScheduledAt\", "
-        + "\"CreatedAt\", \"UpdatedAt\", \"ElapsedTime\", \"RetryCount\", \"OnNodeDeath\", "
+        + "\"CreatedAt\", \"UpdatedAt\", \"ElapsedMilliseconds\", \"RetryCount\", \"OnNodeDeath\", "
         + LeaseColumnList;
 
     // Both Npgsql and SqlClient accept the "@name" parameter form. Internal so the chain-conformance tests reuse it.

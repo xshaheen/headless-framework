@@ -633,13 +633,13 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                 $"""
                 INSERT INTO {mapping.Table}
                     ({mapping.Id}, {mapping.Status}, {mapping.ScheduledAt}, {mapping.CronJobId},
-                     {mapping.OnNodeDeath}, {mapping.ElapsedTime}, {mapping.RetryCount},
+                     {mapping.OnNodeDeath}, {mapping.ElapsedMilliseconds}, {mapping.RetryCount},
                      {mapping.CreatedAt}, {mapping.UpdatedAt}, {mapping.Disposition},
                      {mapping.Function}, {mapping.ContractVersion}, {mapping.Request}, {mapping.CorrelationId}, {mapping.CausationId}, {mapping.Culture}, {mapping.UICulture})
                 OUTPUT inserted.{mapping.Id}
                 SELECT
                     @id, @status, @scheduledAt, @cronJobId,
-                    @onNodeDeath, @elapsedTime, @retryCount,
+                    @onNodeDeath, @elapsedMilliseconds, @retryCount,
                     {SqlDialectTokens.Now}, {SqlDialectTokens.Now}, @disposition,
                     @function, @contractVersion, @request, @correlationId, @causationId, @culture, @uiCulture
                 WHERE NOT EXISTS (
@@ -700,7 +700,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
         command.Parameters.Add(_DateTimeParameter("scheduledAt", scheduledAt));
         command.Parameters.Add(new SqlParameter("cronJobId", item.Id));
         command.Parameters.Add(new SqlParameter("onNodeDeath", item.OnNodeDeath.ToString()));
-        command.Parameters.Add(new SqlParameter("elapsedTime", SqlDbType.BigInt) { Value = 0L });
+        command.Parameters.Add(new SqlParameter("elapsedMilliseconds", SqlDbType.BigInt) { Value = 0L });
         command.Parameters.Add(new SqlParameter("retryCount", SqlDbType.Int) { Value = 0 });
 
         object? inserted;

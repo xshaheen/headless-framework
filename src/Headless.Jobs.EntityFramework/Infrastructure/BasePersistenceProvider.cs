@@ -1414,7 +1414,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                 .SetProperty(x => x.SelectedDecisionPath, _ => null)
                                 .EndLease(RowLeaseState.Revoked)
                                 .SetProperty(x => x.ExecutedAt, _ => null)
-                                .SetProperty(x => x.ElapsedTime, 0L)
+                                .SetProperty(x => x.ElapsedMilliseconds, 0L)
                                 // A requeue is a new run, so the old run's progress would misreport it.
                                 .SetProperty(x => x.ProgressPercent, _ => null)
                                 .SetProperty(x => x.ProgressMessage, _ => null)

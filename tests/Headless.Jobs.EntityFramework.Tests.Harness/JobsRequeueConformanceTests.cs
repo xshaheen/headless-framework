@@ -37,7 +37,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
         // The failed run's ended lease cannot write, and the requeue never hands it a live one.
         requeued.Lease.State.Should().NotBe(RowLeaseState.Active);
         requeued.ExecutedAt.Should().BeNull();
-        requeued.ElapsedTime.Should().Be(0);
+        requeued.ElapsedMilliseconds.Should().Be(0);
         requeued.Retries.Should().Be(3, "the stored retry budget is kept");
         requeued
             .RetryDelays.Should()
@@ -400,7 +400,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
             ),
             ScheduledAt = FixedInstants.LongPastUtc.AddHours(-1),
             ExecutedAt = FixedInstants.LongPast.AddMinutes(-59),
-            ElapsedTime = 3000,
+            ElapsedMilliseconds = 3000,
             ExceptionMessage = "boom",
             Retries = 3,
             RetryCount = 3,
@@ -474,7 +474,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
         {
             await fixture.ExecuteSqlAsync(
                 $"UPDATE {fixture.QualifiedCronJobOccurrencesTable} SET \"ExceptionMessage\" = 'boom', "
-                    + "\"RetryCount\" = 2, \"ElapsedTime\" = 3000 WHERE \"Id\" = @id;",
+                    + "\"RetryCount\" = 2, \"ElapsedMilliseconds\" = 3000 WHERE \"Id\" = @id;",
                 cancellationToken,
                 ("@id", id)
             );

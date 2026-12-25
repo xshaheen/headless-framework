@@ -528,7 +528,7 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
                 conn,
                 tx,
                 $"INSERT INTO {fixture.QualifiedTimeJobsTable} "
-                    + "([Id], [Function], [Description], [Status], [CreatedAt], [UpdatedAt], [ChangedAt], [Retries], [RetryCount], [ElapsedTime], [OnNodeDeath], [LeaseGeneration], [LeaseState], [LeaseTakeoverCount], [ContractVersion]) "
+                    + "([Id], [Function], [Description], [Status], [CreatedAt], [UpdatedAt], [ChangedAt], [Retries], [RetryCount], [ElapsedMilliseconds], [OnNodeDeath], [LeaseGeneration], [LeaseState], [LeaseTakeoverCount], [ContractVersion]) "
                     + "VALUES (@id, 'filler', @desc, 'Succeeded', SYSUTCDATETIME(), SYSUTCDATETIME(), SYSUTCDATETIME(), 0, 0, 0, 'Retry', 0, 0, 0, '1');",
                 ct,
                 ("@id", Guid.NewGuid()),

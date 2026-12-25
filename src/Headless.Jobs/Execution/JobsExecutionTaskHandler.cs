@@ -920,7 +920,7 @@ internal sealed class JobsExecutionTaskHandler
                     context
                         .SetProperty(x => x.Status, JobStatus.Cancelled)
                         .SetProperty(x => x.ExecutedAt, joinCancelledAt)
-                        .SetProperty(x => x.ElapsedTime, 0L)
+                        .SetProperty(x => x.ElapsedMilliseconds, 0L)
                         .SetProperty(x => x.ExceptionDetails, joinCancelledReason)
                         .SetProperty(
                             x => x.AttemptEnd,
@@ -1008,7 +1008,7 @@ internal sealed class JobsExecutionTaskHandler
                     context
                         .SetProperty(x => x.Status, JobStatus.Failed)
                         .SetProperty(x => x.ExecutedAt, joinFailedAt)
-                        .SetProperty(x => x.ElapsedTime, 0L)
+                        .SetProperty(x => x.ElapsedMilliseconds, 0L)
                         .SetProperty(x => x.ExceptionDetails, joinFailedDetails)
                         .SetProperty(x => x.FailureFingerprint, JobFailureFingerprints.JoinBranchesNotSucceeded)
                         .SetProperty(
@@ -1085,7 +1085,7 @@ internal sealed class JobsExecutionTaskHandler
                 context
                     .SetProperty(x => x.Status, JobStatus.Failed)
                     .SetProperty(x => x.ExecutedAt, exhaustedAt)
-                    .SetProperty(x => x.ElapsedTime, 0L)
+                    .SetProperty(x => x.ElapsedMilliseconds, 0L)
                     .SetProperty(x => x.ExceptionDetails, exhaustedDetails)
                     // The exception above is built here and never thrown, so it has no frames to fingerprint: the
                     // cause gets its fixed fingerprint instead.
@@ -1948,7 +1948,7 @@ internal sealed class JobsExecutionTaskHandler
                     context
                         .SetProperty(x => x.Status, JobStatus.Cancelled)
                         .SetProperty(x => x.ExecutedAt, cancelledAt)
-                        .SetProperty(x => x.ElapsedTime, stopWatch.ElapsedMilliseconds)
+                        .SetProperty(x => x.ElapsedMilliseconds, stopWatch.ElapsedMilliseconds)
                         .SetProperty(x => x.ExceptionDetails, cancelledDetails)
                         .SetProperty(
                             x => x.AttemptEnd,
@@ -2019,7 +2019,7 @@ internal sealed class JobsExecutionTaskHandler
                     context
                         .SetProperty(x => x.Status, ex.Status)
                         .SetProperty(x => x.ExecutedAt, terminatedAt)
-                        .SetProperty(x => x.ElapsedTime, stopWatch.ElapsedMilliseconds)
+                        .SetProperty(x => x.ElapsedMilliseconds, stopWatch.ElapsedMilliseconds)
                         .SetProperty(
                             x => x.AttemptEnd,
                             attemptEnd(_AttemptOutcomeOf(ex.Status), terminatedAt, terminateReason)
@@ -2123,7 +2123,7 @@ internal sealed class JobsExecutionTaskHandler
 
             var completedAt = _timeProvider.GetUtcNow();
             context
-                .SetProperty(x => x.ElapsedTime, stopWatch.ElapsedMilliseconds)
+                .SetProperty(x => x.ElapsedMilliseconds, stopWatch.ElapsedMilliseconds)
                 .SetProperty(x => x.ExecutedAt, completedAt);
 
             if (success)
@@ -2554,7 +2554,7 @@ internal sealed class JobsExecutionTaskHandler
         context
             .SetProperty(x => x.Status, JobStatus.Cancelled)
             .SetProperty(x => x.ExecutedAt, cancelledAt)
-            .SetProperty(x => x.ElapsedTime, 0L)
+            .SetProperty(x => x.ElapsedMilliseconds, 0L)
             .SetProperty(x => x.ExceptionDetails, reason)
             .SetProperty(x => x.FailureFingerprint, value: null)
             .SetProperty(

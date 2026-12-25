@@ -140,7 +140,7 @@ public sealed record JobRunSummary
     public DateTimeOffset? ExecutedAt { get; init; }
 
     /// <summary>Gets the last execution's elapsed time in milliseconds.</summary>
-    public long ElapsedTime { get; init; }
+    public long ElapsedMilliseconds { get; init; }
 
     /// <summary>Gets the number of retries the run used.</summary>
     public int RetryCount { get; init; }

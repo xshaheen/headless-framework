@@ -3912,7 +3912,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         job.RetryCount = stored.RetryCount;
         job.CreatedAt = stored.CreatedAt;
         job.ExecutedAt = stored.ExecutedAt;
-        job.ElapsedTime = stored.ElapsedTime;
+        job.ElapsedMilliseconds = stored.ElapsedMilliseconds;
         job.ExceptionMessage = stored.ExceptionMessage;
         job.FailureFingerprint = stored.FailureFingerprint;
         job.SkippedReason = stored.SkippedReason;
@@ -7286,7 +7286,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             ExceptionMessage = job.ExceptionMessage,
             FailureFingerprint = job.FailureFingerprint,
             SkippedReason = job.SkippedReason,
-            ElapsedTime = job.ElapsedTime,
+            ElapsedMilliseconds = job.ElapsedMilliseconds,
             ProgressPercent = job.ProgressPercent,
             ProgressMessage = job.ProgressMessage,
             ProgressUpdatedAt = job.ProgressUpdatedAt,
@@ -7359,7 +7359,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             // Same reasoning as RecoveredFrom above: the occupied-instant rule reads this and nothing else, so a
             // clone that dropped it would silently turn a seeding-migration retirement into an ordinary one.
             Disposition = occurrence.Disposition,
-            ElapsedTime = occurrence.ElapsedTime,
+            ElapsedMilliseconds = occurrence.ElapsedMilliseconds,
             ProgressPercent = occurrence.ProgressPercent,
             ProgressMessage = occurrence.ProgressMessage,
             ProgressUpdatedAt = occurrence.ProgressUpdatedAt,
@@ -7421,10 +7421,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             job.FailureFingerprint = context.FailureFingerprint;
         }
 
-        // ELAPSED_TIME
-        if (propsToUpdate.Contains(nameof(JobExecutionState.ElapsedTime)))
+        // ELAPSED_MILLISECONDS
+        if (propsToUpdate.Contains(nameof(JobExecutionState.ElapsedMilliseconds)))
         {
-            job.ElapsedTime = context.ElapsedTime;
+            job.ElapsedMilliseconds = context.ElapsedMilliseconds;
         }
 
         // RETRY COUNT
@@ -7494,10 +7494,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             occurrence.FailureFingerprint = context.FailureFingerprint;
         }
 
-        // ELAPSED_TIME
-        if (propsToUpdate.Contains(nameof(JobExecutionState.ElapsedTime)))
+        // ELAPSED_MILLISECONDS
+        if (propsToUpdate.Contains(nameof(JobExecutionState.ElapsedMilliseconds)))
         {
-            occurrence.ElapsedTime = context.ElapsedTime;
+            occurrence.ElapsedMilliseconds = context.ElapsedMilliseconds;
         }
 
         // RETRY COUNT

@@ -433,9 +433,9 @@ internal static class MappingExtensions
             set.Value(nameof(TimeJobEntity.FailureFingerprint), functionContext.FailureFingerprint);
         }
 
-        if (propsToUpdate.Contains(nameof(JobExecutionState.ElapsedTime)))
+        if (propsToUpdate.Contains(nameof(JobExecutionState.ElapsedMilliseconds)))
         {
-            set.Value(nameof(TimeJobEntity.ElapsedTime), functionContext.ElapsedTime);
+            set.Value(nameof(TimeJobEntity.ElapsedMilliseconds), functionContext.ElapsedMilliseconds);
         }
 
         if (propsToUpdate.Contains(nameof(JobExecutionState.RetryCount)))

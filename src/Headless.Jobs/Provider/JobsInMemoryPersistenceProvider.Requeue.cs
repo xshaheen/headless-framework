@@ -63,7 +63,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             updated.SelectedDecisionPath = null;
             updated.Lease = _Revoked(updated.Lease);
             updated.ExecutedAt = null;
-            updated.ElapsedTime = 0;
+            updated.ElapsedMilliseconds = 0;
             // A requeue is a new run, so the old run's progress would misreport it.
             updated.ProgressPercent = null;
             updated.ProgressMessage = null;
@@ -172,7 +172,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             updated.SkippedReason = null;
             updated.Lease = _Revoked(updated.Lease);
             updated.ExecutedAt = null;
-            updated.ElapsedTime = 0;
+            updated.ElapsedMilliseconds = 0;
             // A requeue is a new run, so the old run's progress would misreport it.
             updated.ProgressPercent = null;
             updated.ProgressMessage = null;

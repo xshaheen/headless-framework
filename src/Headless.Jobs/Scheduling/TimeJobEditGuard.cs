@@ -24,7 +24,7 @@ internal static class TimeJobEditGuard
         nameof(TimeJobEntity.UpdatedAt),
         nameof(TimeJobEntity.CreatedAt),
         nameof(TimeJobEntity.ExecutedAt),
-        nameof(TimeJobEntity.ElapsedTime),
+        nameof(TimeJobEntity.ElapsedMilliseconds),
         nameof(TimeJobEntity.ExceptionMessage),
         nameof(TimeJobEntity.FailureFingerprint),
         nameof(TimeJobEntity.SkippedReason),

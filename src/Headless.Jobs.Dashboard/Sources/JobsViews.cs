@@ -311,7 +311,7 @@ internal sealed record JobsRunView(
             run.ScheduledAt,
             run.CreatedAt,
             run.ExecutedAt,
-            run.ElapsedTime,
+            run.ElapsedMilliseconds,
             run.RetryCount,
             run.OwnerId,
             type,

@@ -192,7 +192,7 @@ public class JobExecutionState
     public JobStatus Status { get; set; }
 
     /// <summary>Wall-clock duration of the execution, in milliseconds.</summary>
-    public long ElapsedTime { get; set; }
+    public long ElapsedMilliseconds { get; set; }
 
     /// <summary>Captured exception text when the execution faulted; otherwise <see langword="null"/>.</summary>
     public string? ExceptionDetails { get; set; }

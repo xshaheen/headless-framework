@@ -124,7 +124,7 @@ public class CronJobOccurrenceEntity<TCronJob>
     public virtual CronOccurrenceDisposition Disposition { get; internal set; } = CronOccurrenceDisposition.Accounted;
 
     /// <summary>Wall-clock execution duration in milliseconds, set after the function completes.</summary>
-    public virtual long ElapsedTime { get; internal set; }
+    public virtual long ElapsedMilliseconds { get; internal set; }
 
     /// <summary>
     /// Completion percentage (<c>0</c>–<c>100</c>) the run last reported, or <see langword="null"/> when it never
