@@ -5,12 +5,14 @@ using Headless.DistributedLocks;
 using Headless.Testing.Testcontainers;
 using Headless.Testing.Tests;
 using Npgsql;
+using Testcontainers.PostgreSql;
 using Tests.Oracle;
 using Tests.Scenarios;
+using Tests.Toxiproxy;
 
 namespace Tests;
 
-/// <summary>A private PostgreSQL server for the lock chaos scenarios, which terminate sessions on it.</summary>
+/// <summary>A private PostgreSQL server for the lock chaos scenarios, which terminate sessions on it and kill it.</summary>
 [UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class PostgreSqlLockChaosFixture
@@ -67,6 +69,42 @@ public sealed class PostgreSqlLockHolderChaosTests(PostgreSqlLockChaosFixture fi
     }
 
     [Fact]
+    public async Task should_grant_every_lock_again_with_a_higher_token_when_the_server_is_killed_and_restarted()
+    {
+        // given — nodes reach the server through a route, because the restarted server has another host port
+        var seed = ChaosRunSettings.Current.SeedFor("S8 PostgreSQL server kills");
+        TestContext.Current.TestOutputHelper?.WriteLine(
+            $"S8 PostgreSQL: {ChaosRunSettings.Current}, scenario seed {seed}"
+        );
+        await using var route = await ToxiproxyDatabaseRoute.StartAsync(_HostPort(), AbortToken);
+        var routed = new NpgsqlConnectionStringBuilder(fixture.ConnectionString)
+        {
+            Host = route.Proxy.Host,
+            Port = route.Proxy.Port,
+            Timeout = 5,
+        }.ConnectionString;
+        await using var nodes = await _StartNodesAsync(_ApplicationName(), routed);
+
+        // when
+        var violations = await LockChaosScenario.RunServerCrashesAsync(
+            _Store,
+            nodes.Locks,
+            seed,
+            () =>
+                DatabaseServerCrash.KillAndRestartAsync(
+                    fixture.Container,
+                    container => fixture.PortCheck.StartAsync(container),
+                    _HostPort,
+                    [route.Proxy]
+                ),
+            AbortToken
+        );
+
+        // then
+        violations.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task should_fail_the_issuer_rule_when_a_sabotaged_lock_reuses_tokens_under_session_kills()
     {
         // given — the negative control: the same workload and faults, with a lock that hands out an old token
@@ -108,9 +146,11 @@ public sealed class PostgreSqlLockHolderChaosTests(PostgreSqlLockChaosFixture fi
 
     private static string _ApplicationName() => "s7-" + Guid.NewGuid().ToString("N")[..12];
 
-    private Task<LockNodes> _StartNodesAsync(string application)
+    private int _HostPort() => fixture.Container.GetMappedPublicPort(PostgreSqlBuilder.PostgreSqlPort);
+
+    private Task<LockNodes> _StartNodesAsync(string application, string? routed = null)
     {
-        var connectionString = new NpgsqlConnectionStringBuilder(fixture.ConnectionString)
+        var connectionString = new NpgsqlConnectionStringBuilder(routed ?? fixture.ConnectionString)
         {
             ApplicationName = application,
         }.ConnectionString;
