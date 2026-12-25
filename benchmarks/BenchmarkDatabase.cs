@@ -6,9 +6,10 @@ using Npgsql;
 using Testcontainers.MsSql;
 using Testcontainers.PostgreSql;
 
-namespace Headless.Fencing.Benchmarks;
+namespace Headless.Benchmarks;
 
-public enum FencingProvider
+/// <summary>The database engine a benchmark runs on.</summary>
+public enum BenchmarkEngine
 {
     PostgreSql,
     SqlServer,
@@ -20,6 +21,7 @@ public enum FencingProvider
 /// unset, on a container started for the run. Either way the database is created here and dropped on dispose, so a
 /// run never touches existing data.
 /// </summary>
+/// <remarks>Each benchmark project that needs a database links this file.</remarks>
 internal sealed class BenchmarkDatabase : IAsyncDisposable
 {
     // The images the integration fixtures pin (Headless.Testing.Testcontainers TestImages); the digests keep a fresh
@@ -36,7 +38,7 @@ internal sealed class BenchmarkDatabase : IAsyncDisposable
     private readonly string _name;
 
     private BenchmarkDatabase(
-        FencingProvider provider,
+        BenchmarkEngine provider,
         IAsyncDisposable? container,
         string serverConnectionString,
         string name,
@@ -50,26 +52,30 @@ internal sealed class BenchmarkDatabase : IAsyncDisposable
         ConnectionString = connectionString;
     }
 
-    public FencingProvider Provider { get; }
+    public BenchmarkEngine Provider { get; }
 
     public string ConnectionString { get; }
 
-    public static async Task<BenchmarkDatabase> CreateAsync(FencingProvider provider)
+    public static async Task<BenchmarkDatabase> CreateAsync(BenchmarkEngine provider)
     {
-        var name = $"fencing_bench_{Guid.NewGuid():N}";
+        var name = $"headless_bench_{Guid.NewGuid():N}";
         IAsyncDisposable? container = null;
 
         try
         {
             string server;
 
-            if (provider == FencingProvider.PostgreSql)
+            if (provider == BenchmarkEngine.PostgreSql)
             {
                 server = Environment.GetEnvironmentVariable("HEADLESS_BENCH_POSTGRES") ?? "";
 
                 if (server.Length == 0)
                 {
-                    var postgres = new PostgreSqlBuilder(_PostgreSqlImage).Build();
+                    // The statistics extension counts every statement the server runs; a benchmark that reads it creates
+                    // the extension in its own database.
+                    var postgres = new PostgreSqlBuilder(_PostgreSqlImage)
+                        .WithCommand("-c", "shared_preload_libraries=pg_stat_statements")
+                        .Build();
                     container = postgres;
                     await postgres.StartAsync();
                     server = postgres.GetConnectionString();
@@ -115,7 +121,7 @@ internal sealed class BenchmarkDatabase : IAsyncDisposable
 
     public DbConnection CreateConnection()
     {
-        return Provider == FencingProvider.PostgreSql
+        return Provider == BenchmarkEngine.PostgreSql
             ? new NpgsqlConnection(ConnectionString)
             : new SqlConnection(ConnectionString);
     }
@@ -124,7 +130,7 @@ internal sealed class BenchmarkDatabase : IAsyncDisposable
     {
         try
         {
-            if (Provider == FencingProvider.PostgreSql)
+            if (Provider == BenchmarkEngine.PostgreSql)
             {
                 NpgsqlConnection.ClearAllPools();
                 await _ExecuteAsync(
@@ -152,10 +158,10 @@ internal sealed class BenchmarkDatabase : IAsyncDisposable
         }
     }
 
-    private static async Task _ExecuteAsync(FencingProvider provider, string connectionString, string sql)
+    private static async Task _ExecuteAsync(BenchmarkEngine provider, string connectionString, string sql)
     {
         await using DbConnection connection =
-            provider == FencingProvider.PostgreSql
+            provider == BenchmarkEngine.PostgreSql
                 ? new NpgsqlConnection(connectionString)
                 : new SqlConnection(
                     new SqlConnectionStringBuilder(connectionString) { TrustServerCertificate = true }.ConnectionString

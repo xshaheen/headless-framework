@@ -822,4 +822,7 @@
         <Project Path="tests/Headless.UnitOfWork.Tests.Harness/Headless.UnitOfWork.Tests.Harness.csproj" />
         <Project Path="tests/Headless.UnitOfWork.Tests.Unit/Headless.UnitOfWork.Tests.Unit.csproj" />
     </Folder>
+    <Folder Name="/Workload/">
+        <Project Path="benchmarks/Headless.Workload.Benchmarks/Headless.Workload.Benchmarks.csproj" />
+    </Folder>
 </Solution>
