@@ -239,7 +239,7 @@ app.MapPut("/tenants/{tenantId}/settings/branding", async (string tenantId, Dict
 .RequireIfMatch();
 ```
 
-**Verify:** in a test, call `GetVersionedAsync`, write one of the names with `SetForTenantAsync`, then call `SetVersionedAsync` with the version you read. It throws `VersionMismatchException` (assignable to `ConflictException`) whose `Errors[0].Code` is `g:setting_version_mismatch`, and `GetForTenantAsync` still returns the value the other write stored. Over HTTP, a stale save on a `.RequireIfMatch()` endpoint answers 412 `g:precondition_failed`; on an endpoint without `RequireIfMatch`, it answers 409 `g:setting_version_mismatch`.
+**Verify:** in a test, call `GetVersionedAsync`, write one of the names with `SetForTenantAsync`, then call `SetVersionedAsync` with the version you read. It throws `VersionMismatchException` (assignable to `ConflictException`) whose `Error.Code` is `g:setting_version_mismatch`, and `GetForTenantAsync` still returns the value the other write stored. Over HTTP, a stale save on a `.RequireIfMatch()` endpoint answers 412 `g:precondition_failed`; on an endpoint without `RequireIfMatch`, it answers 409 `g:setting_version_mismatch`.
 
 - **The group.** The version covers the names you pass, in one provider scope (`providerName` and the key the provider resolves). Two forms over different names do not block each other. To lock a whole scope, pass every name the form shows.
 - **Same names on save.** Save exactly the names you read. Another name set has another version, so a save with fewer or more names throws `g:setting_version_mismatch`.

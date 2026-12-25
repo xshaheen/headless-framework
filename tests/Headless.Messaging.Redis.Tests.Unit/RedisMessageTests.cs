@@ -151,7 +151,10 @@ public sealed class RedisMessageTests : TestBase
 
         // when & then
         var action = () => RedisMessage.Create(streamEntry);
-        action.Should().ThrowExactly<RedisConsumeMissingHeadersException>();
+        action
+            .Should()
+            .ThrowExactly<MessageDeserializationException>()
+            .WithMessage("Redis entry [1234567-0] is missing message headers.");
     }
 
     [Fact]
@@ -163,7 +166,10 @@ public sealed class RedisMessageTests : TestBase
 
         // when & then
         var action = () => RedisMessage.Create(streamEntry);
-        action.Should().ThrowExactly<RedisConsumeMissingHeadersException>();
+        action
+            .Should()
+            .ThrowExactly<MessageDeserializationException>()
+            .WithMessage("Redis entry [1234567-0] is missing message headers.");
     }
 
     [Fact]
@@ -182,7 +188,10 @@ public sealed class RedisMessageTests : TestBase
 
         // when & then
         var action = () => RedisMessage.Create(streamEntry);
-        action.Should().ThrowExactly<RedisConsumeMissingBodyException>();
+        action
+            .Should()
+            .ThrowExactly<MessageDeserializationException>()
+            .WithMessage("Redis entry [1234567-0] is missing message body.");
     }
 
     [Fact]
@@ -194,7 +203,11 @@ public sealed class RedisMessageTests : TestBase
 
         // when & then
         var action = () => RedisMessage.Create(streamEntry);
-        action.Should().ThrowExactly<RedisConsumeInvalidHeadersException>();
+        action
+            .Should()
+            .ThrowExactly<MessageDeserializationException>()
+            .WithMessage("Redis entry [1234567-0] has headers that are not a valid Messaging envelope.")
+            .WithInnerException<JsonException>();
     }
 
     [Fact]
@@ -241,7 +254,11 @@ public sealed class RedisMessageTests : TestBase
 
         // when & then
         var action = () => RedisMessage.Create(streamEntry, headersOptional: true);
-        action.Should().ThrowExactly<RedisConsumeInvalidHeadersException>();
+        action
+            .Should()
+            .ThrowExactly<MessageDeserializationException>()
+            .WithMessage("Redis entry [1234567-0] has headers that are not a valid Messaging envelope.")
+            .WithInnerException<JsonException>();
     }
 
     [Fact]
@@ -253,7 +270,11 @@ public sealed class RedisMessageTests : TestBase
 
         // when & then
         var action = () => RedisMessage.Create(streamEntry, headersOptional: true);
-        action.Should().ThrowExactly<RedisConsumeInvalidHeadersException>();
+        action
+            .Should()
+            .ThrowExactly<MessageDeserializationException>()
+            .WithMessage("Redis entry [1234567-0] has headers that are not a valid Messaging envelope.")
+            .WithInnerException<JsonException>();
     }
 
     [Fact]
@@ -264,7 +285,10 @@ public sealed class RedisMessageTests : TestBase
 
         // when & then
         var action = () => RedisMessage.Create(streamEntry, headersOptional: true);
-        action.Should().ThrowExactly<RedisConsumeMissingBodyException>();
+        action
+            .Should()
+            .ThrowExactly<MessageDeserializationException>()
+            .WithMessage("Redis entry [1234567-0] is missing message body.");
     }
 
     [Fact]

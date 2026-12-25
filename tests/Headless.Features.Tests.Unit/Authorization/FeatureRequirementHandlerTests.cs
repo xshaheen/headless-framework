@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Security.Claims;
 using Headless;
 using Headless.Features;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.DependencyInjection;

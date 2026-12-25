@@ -148,7 +148,7 @@ public sealed class MessagingTelemetryTests : TestBase
             publish,
             publishMessage,
             broker,
-            new PublisherSentFailedException("send failed", new TimeoutException("broker down")),
+            new MessageSendFailedException("send failed", new TimeoutException("broker down")),
             masker: null,
             elapsedMs: 1500
         );
@@ -346,7 +346,7 @@ public sealed class MessagingTelemetryTests : TestBase
             publish,
             publishMessage,
             _Broker,
-            new PublisherSentFailedException("send failed", new TimeoutException("broker down")),
+            new MessageSendFailedException("send failed", new TimeoutException("broker down")),
             masker: null,
             elapsedMs: 5
         );

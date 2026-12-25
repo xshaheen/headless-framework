@@ -577,7 +577,7 @@ public sealed class EntityTagConcurrencyTests : TestBase
             .RequireIfMatch(allowCreateOnly: true);
         app.MapPut("/create-only-existing/{id}", (string id, IIfMatchContext ifMatch) =>
                 ifMatch.IsCreateOnly
-                    ? throw new PreconditionFailedException($"Order {id} already exists.")
+                    ? throw Error.PreconditionFailed($"Order {id} already exists.")
                     : ifMatch.GetRequiredEntityTag().OpaqueValue
             )
             .RequireIfMatch(allowCreateOnly: true);
@@ -686,7 +686,7 @@ public sealed class EntityTagConcurrencyTests : TestBase
     }
 
     private static string _ThrowVersionMismatch(string code) =>
-        throw new VersionMismatchException(new ErrorDescriptor(code, "The group changed."));
+        throw new VersionMismatchException(Error.Conflict(code, "The group changed."));
 
     private const string _MvcPrefix = "/" + EntityTagConcurrencyController.RoutePrefix;
 }
@@ -739,11 +739,11 @@ public sealed class EntityTagConcurrencyController : ControllerBase
     [HttpPut("stale-version/{code}")]
     [RequireIfMatch]
     public string UpdateStaleVersion(string code) =>
-        throw new VersionMismatchException(new ErrorDescriptor(code, "The group changed."));
+        throw new VersionMismatchException(Error.Conflict(code, "The group changed."));
 
     [HttpPut("unguarded-stale-version/{code}")]
     public string UpdateUnguardedStaleVersion(string code) =>
-        throw new VersionMismatchException(new ErrorDescriptor(code, "The group changed."));
+        throw new VersionMismatchException(Error.Conflict(code, "The group changed."));
 
     [HttpPut("create-only/42")]
     [RequireIfMatch(AllowCreateOnly = true)]
@@ -754,7 +754,7 @@ public sealed class EntityTagConcurrencyController : ControllerBase
     [RequireIfMatch(AllowCreateOnly = true)]
     public string CreateExisting([FromServices] IIfMatchContext ifMatch) =>
         ifMatch.IsCreateOnly
-            ? throw new PreconditionFailedException("Order 42 already exists.")
+            ? throw Error.PreconditionFailed("Order 42 already exists.")
             : ifMatch.GetRequiredEntityTag().OpaqueValue;
 }
 

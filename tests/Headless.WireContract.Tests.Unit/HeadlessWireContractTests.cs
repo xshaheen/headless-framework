@@ -5,7 +5,9 @@ using Headless;
 using Headless.Api;
 using Headless.Api.Identity;
 using Headless.Api.Resources;
+using Headless.Primitives;
 using Headless.Testing.Tests;
+using File = System.IO.File;
 
 namespace Tests;
 
@@ -152,18 +154,20 @@ public sealed partial class HeadlessWireContractTests : TestBase
         fromCatalog.Should().Equal(reflected);
     }
 
-    [Theory]
-    [InlineData(typeof(UnauthorizedException))]
-    [InlineData(typeof(ForbiddenException))]
-    [InlineData(typeof(ConflictException))]
-    public void should_include_each_exception_default_code_in_the_wire_contract(Type exception)
+    [Fact]
+    public void should_include_the_default_code_of_each_error_kind_in_the_wire_contract()
     {
-        var code = (string)exception.GetField("DefaultErrorCode")!.GetRawConstantValue()!;
+        Error[] errors =
+        [
+            Error.Conflict("Taken."),
+            Error.Forbidden("Not yours."),
+            Error.Unauthorized(),
+            Error.PreconditionFailed(),
+            Error.TooManyRequests(TimeSpan.FromSeconds(1)),
+            Error.ServiceUnavailable(),
+        ];
 
-        FrameworkErrorCodes
-            .Read()
-            .Should()
-            .ContainSingle(entry => string.Equals(entry.Code, code, StringComparison.Ordinal));
+        FrameworkErrorCodes.Read().Select(entry => entry.Code).Should().Contain(errors.Select(error => error.Code));
     }
 
     [Theory]

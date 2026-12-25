@@ -1114,7 +1114,7 @@ internal sealed class MessageSender : IMessageSender
             return;
         }
 
-        var ex = new PublisherSentFailedException(result.ToString(), result.Exception);
+        var ex = new MessageSendFailedException(result.ToString(), result.Exception);
         _telemetry.PublishError(
             traceHandle.Activity,
             message,

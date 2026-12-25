@@ -3,6 +3,7 @@
 using Headless.Api;
 using Headless.Api.Identity;
 using Headless.Captcha;
+using Headless.DistributedLocks;
 using Headless.Features;
 using Headless.FluentValidation;
 using Headless.Http;
@@ -34,6 +35,7 @@ internal static class FrameworkErrorCodes
         typeof(TenancyErrors),
         typeof(HttpIdempotencyErrors),
         typeof(CaptchaErrors),
+        typeof(DistributedLockErrors),
         typeof(IdentityErrors),
         typeof(FeatureErrors),
         typeof(PermissionErrors),

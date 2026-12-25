@@ -11,20 +11,20 @@ namespace Headless.Jobs;
 /// every problem at once. Single-entity operations produce exactly one entry.
 /// </remarks>
 [PublicAPI]
-public sealed class JobValidatorException : Exception
+public sealed class JobValidationException : Exception
 {
     /// <summary>
     /// Initializes a new instance with a single validation failure message.
     /// </summary>
     /// <param name="message">The validation failure description.</param>
-    public JobValidatorException(string message)
+    public JobValidationException(string message)
         : base(message) => Errors = [message];
 
     /// <summary>
     /// Initializes a new instance aggregating multiple validation failures into one exception.
     /// </summary>
     /// <param name="errors">All individual failure messages; joined with "; " as the exception message.</param>
-    public JobValidatorException(IReadOnlyList<string> errors)
+    public JobValidationException(IReadOnlyList<string> errors)
         : base(string.Join("; ", errors)) => Errors = errors;
 
     /// <summary>

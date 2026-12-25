@@ -213,7 +213,7 @@ app.MapPut("/roles/{role}/permissions/orders", async (string role, Dictionary<st
 .RequireIfMatch();
 ```
 
-**Verify:** in a test, call `GetVersionedAsync`, change one of the permissions with `GrantToRoleAsync` or `RevokeFromRoleAsync`, then call `SetVersionedAsync` with the version you read. It throws `VersionMismatchException` (assignable to `ConflictException`) whose `Errors[0].Code` is `g:permission_version_mismatch`, and `GetVersionedAsync` returns the other write's state. Over HTTP, a stale save on a `.RequireIfMatch()` endpoint answers 412 `g:precondition_failed`; on an endpoint without `RequireIfMatch`, it answers 409 `g:permission_version_mismatch`.
+**Verify:** in a test, call `GetVersionedAsync`, change one of the permissions with `GrantToRoleAsync` or `RevokeFromRoleAsync`, then call `SetVersionedAsync` with the version you read. It throws `VersionMismatchException` (assignable to `ConflictException`) whose `Error.Code` is `g:permission_version_mismatch`, and `GetVersionedAsync` returns the other write's state. Over HTTP, a stale save on a `.RequireIfMatch()` endpoint answers 412 `g:precondition_failed`; on an endpoint without `RequireIfMatch`, it answers 409 `g:permission_version_mismatch`.
 
 - **The group.** The version covers the names you pass, for one target (`providerName` and `providerKey`) in the current tenant. Two forms over different names do not block each other. A version read in one tenant never authorizes a save in another.
 - **Same names on save.** Save exactly the names you read. Another name set has another version, so a save with fewer or more names throws `g:permission_version_mismatch`.

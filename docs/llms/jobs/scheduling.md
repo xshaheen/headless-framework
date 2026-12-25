@@ -131,7 +131,7 @@ By default (`SchedulerOptionsBuilder.PropagateCulture = true`), scheduling a non
 - **Explicit overrides.** Set `Culture` and `UICulture` on `JobOptions` or call `options.WithCulture(culture, uiCulture)` on `JobOptionsBuilder`. Setting `Culture` alone (`UICulture` omitted) applies that tag to both formatting and UI culture. Explicit values still apply when `PropagateCulture` is `false` or `IsSystemJob` is `true`.
 - **When ambient capture is skipped.** System jobs (`IsSystemJob = true`), `PropagateCulture = false`, `CultureInfo.InvariantCulture`, and all cron definitions skip ambient capture. So does an ambient culture that `CultureHelper.IsValidCultureCode` refuses, such as `ar-SA-u-ca-gregory`: the job is scheduled without that tag.
 - **Chains and updates.** Chain and workflow descendants inherit their root's resolved `Culture` and `UICulture` unless a descendant sets its own explicit culture. Ordinary updates on existing time jobs cannot overwrite the scheduling culture.
-- **Validation.** Explicit tags are validated strictly at schedule time (`CultureHelper.TryGetCultureInfo`, max `JobContract.CultureMaxLength` = 128); invalid tags throw `JobValidatorException`. Startup scheduling policies (`ConfigureDefaults`, `ConfigureJob<TRequest>`, `Tune(...).Options(...)`) reject `Culture` and `UICulture`. At execute time, an unreadable stored tag logs a warning (EventId 3410) and leaves the host default culture untouched.
+- **Validation.** Explicit tags are validated strictly at schedule time (`CultureHelper.TryGetCultureInfo`, max `JobContract.CultureMaxLength` = 128); invalid tags throw `JobValidationException`. Startup scheduling policies (`ConfigureDefaults`, `ConfigureJob<TRequest>`, `Tune(...).Options(...)`) reject `Culture` and `UICulture`. At execute time, an unreadable stored tag logs a warning (EventId 3410) and leaves the host default culture untouched.
 
 ### Set startup defaults
 
@@ -720,7 +720,7 @@ JobFunctionDelegate handler = static (serviceProvider, context, cancellationToke
 | Exception | Thrown when |
 | --- | --- |
 | `JobFunctionNotFoundException` | A scheduling call names an argument type or job class no added module declares |
-| `JobValidatorException` | Scheduling validation fails, such as a tenant rule; `Errors` lists each failure of a batch |
+| `JobValidationException` | Scheduling validation fails, such as a tenant rule; `Errors` lists each failure of a batch |
 | `TerminateExecutionException` | A handler throws it to stop without retry ([failures.md](failures.md#stop-a-run-with-terminateexecutionexception)) |
 | `ArgumentOutOfRangeException` | A negative or overflowing delay, or an invalid `ReportProgress` argument |
 | `NotSupportedException` | A capability the store lacks, such as runtime cron creation on an EF backend without a statement clock |

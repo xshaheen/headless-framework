@@ -442,6 +442,14 @@ public sealed class ErrorTests
     }
 
     [Fact]
+    public void should_refuse_a_null_not_found_key()
+    {
+        var act = () => Error.NotFound("User", (UserId)null!);
+
+        act.Should().Throw<ArgumentNullException>().WithParameterName("key");
+    }
+
+    [Fact]
     public void should_find_the_descriptor_inside_a_conflict_or_a_validation_error()
     {
         var first = new ErrorDescriptor("user:taken", "Taken.", ValidationSeverity.Warning, ("field", "email"));

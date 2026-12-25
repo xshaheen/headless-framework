@@ -66,7 +66,7 @@ internal sealed class KafkaTransport(ILogger<KafkaTransport> logger, IKafkaProdu
                 return OperateResult.Success;
             }
 
-            throw new PublisherSentFailedException("kafka message persisted failed!");
+            throw new MessageSendFailedException("kafka message persisted failed!");
         }
         catch (OperationCanceledException)
         {
@@ -81,7 +81,7 @@ internal sealed class KafkaTransport(ILogger<KafkaTransport> logger, IKafkaProdu
                 producerProvider.DiscardFailedProducer(producer);
             }
 
-            var failure = new PublisherSentFailedException(e.Message, e);
+            var failure = new MessageSendFailedException(e.Message, e);
 
             if (IsBrokerUnreachable(e))
             {

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Api;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Diagnostics;
@@ -9,7 +10,7 @@ using Microsoft.AspNetCore.Http.Features;
 
 namespace Tests;
 
-public sealed class UnreadableRequestDiagnosticsTests : TestBase
+public sealed class AnsweredFailureDiagnosticsTests : TestBase
 {
     [Fact]
     public void should_suppress_an_unreadable_request_even_when_the_app_asks_to_record_every_exception()
@@ -136,9 +137,79 @@ public sealed class UnreadableRequestDiagnosticsTests : TestBase
         suppressed.Should().Be(expected);
     }
 
+    // The handler gave the status and left the body to the middleware, which then reports nobody handled the failure.
+    [Theory]
+    [InlineData(ExceptionHandledType.Unhandled)]
+    [InlineData(ExceptionHandledType.ExceptionHandlingPath)]
+    public void should_suppress_a_failure_the_handler_answered_without_a_body(ExceptionHandledType handledBy)
+    {
+        // given
+        var options = _PostConfigure(new ExceptionHandlerOptions());
+        Exception exception = Error.NotFound("Order", 7);
+        var context = _Context(exception, handledBy);
+        context.HttpContext.Features.Set(new AnsweredFailure(exception));
+
+        // then
+        options.SuppressDiagnosticsCallback!(context).Should().BeTrue();
+    }
+
+    [Fact]
+    public void should_tell_the_app_callback_that_the_handler_answered_the_failure()
+    {
+        // given
+        ExceptionHandlerSuppressDiagnosticsContext? seen = null;
+        var options = _PostConfigure(
+            new ExceptionHandlerOptions
+            {
+                SuppressDiagnosticsCallback = context =>
+                {
+                    seen = context;
+                    return false;
+                },
+            }
+        );
+        Exception exception = Error.NotFound("Order", 7);
+        var context = _Context(exception, ExceptionHandledType.Unhandled);
+        context.HttpContext.Features.Set(new AnsweredFailure(exception));
+
+        // when
+        var suppressed = options.SuppressDiagnosticsCallback!(context);
+
+        // then
+        suppressed.Should().BeFalse();
+        seen!.ExceptionHandledBy.Should().Be(ExceptionHandledType.ExceptionHandlerService);
+        seen.Exception.Should().BeSameAs(exception);
+        seen.HttpContext.Should().BeSameAs(context.HttpContext);
+    }
+
+    [Fact]
+    public void should_record_an_exception_the_error_page_throws_while_it_renders_an_answered_failure()
+    {
+        // given
+        var options = _PostConfigure(new ExceptionHandlerOptions());
+        var context = _Context(new InvalidOperationException("page fault"), ExceptionHandledType.Unhandled);
+        context.HttpContext.Features.Set(new AnsweredFailure(Error.NotFound("Order", 7)));
+
+        // then
+        options.SuppressDiagnosticsCallback!(context).Should().BeFalse();
+    }
+
+    // ASP.NET Core throws for a 404 with no body, because an error page that is not mapped answers exactly that.
+    [Fact]
+    public void should_allow_a_404_without_a_body_only_when_the_app_has_no_error_page()
+    {
+        _PostConfigure(new ExceptionHandlerOptions()).AllowStatusCode404Response.Should().BeTrue();
+        _PostConfigure(new ExceptionHandlerOptions { ExceptionHandlingPath = "/error" })
+            .AllowStatusCode404Response.Should()
+            .BeFalse();
+        _PostConfigure(new ExceptionHandlerOptions { ExceptionHandler = _ => Task.CompletedTask })
+            .AllowStatusCode404Response.Should()
+            .BeFalse();
+    }
+
     private static ExceptionHandlerOptions _PostConfigure(ExceptionHandlerOptions options)
     {
-        new UnreadableRequestDiagnostics().PostConfigure(name: null, options);
+        new AnsweredFailureDiagnostics().PostConfigure(name: null, options);
         return options;
     }
 

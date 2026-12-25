@@ -32,7 +32,7 @@ public interface IUnitOfWorkFeatures : IUnitOfWorkFeature
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the writes ran inside the unit's transaction.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="unitOfWork" /> or <paramref name="values" /> is <see langword="null" />.</exception>
-    /// <exception cref="ConflictException">A feature is not defined, or the provider is not registered or is read-only.</exception>
+    /// <exception cref="Headless.Primitives.ConflictException">A feature is not defined, or the provider is not registered or is read-only.</exception>
     /// <exception cref="InvalidOperationException">The unit cannot host the write.</exception>
     /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
     Task SetAsync(

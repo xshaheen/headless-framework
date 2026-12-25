@@ -324,7 +324,7 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
         var endpoints = new TestEndpointRouteBuilder(services);
         _sender
             .Send(Arg.Any<FindItem>(), Arg.Any<CancellationToken>())
-            .Returns<ValueTask<ItemView>>(_ => throw new EntityNotFoundException("item", "a1"));
+            .Returns<ValueTask<ItemView>>(_ => throw Error.NotFound("item", "a1"));
         endpoints.MapGetRequest<FindItem, ItemView>("/items/{id}");
         var httpContext = _GetContext(services);
 
@@ -332,7 +332,7 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
         var send = () => MinimalApiTestHost.SingleEndpoint(endpoints).RequestDelegate!(httpContext);
 
         // then
-        await send.Should().ThrowAsync<EntityNotFoundException>();
+        await send.Should().ThrowAsync<NotFoundException>();
     }
 
     [Fact]

@@ -17,9 +17,7 @@ public sealed class CurrentUserExtensionsTests : TestBase
 
         var act = () => user.GetRequiredAccountId();
 
-        var exception = act.Should().Throw<UnauthorizedException>().Which;
-        exception.Error.Should().NotBeNull();
-        exception.Error!.Code.Should().Be(CommonErrorCodes.Unauthorized);
+        act.Should().Throw<UnauthorizedException>().Which.Error.Code.Should().Be(CommonErrorCodes.Unauthorized);
     }
 
     [Fact]
@@ -30,9 +28,7 @@ public sealed class CurrentUserExtensionsTests : TestBase
 
         var act = () => user.GetRequiredUserId();
 
-        var exception = act.Should().Throw<UnauthorizedException>().Which;
-        exception.Error.Should().NotBeNull();
-        exception.Error!.Code.Should().Be(CommonErrorCodes.Unauthorized);
+        act.Should().Throw<UnauthorizedException>().Which.Error.Code.Should().Be(CommonErrorCodes.Unauthorized);
     }
 
     [Fact]

@@ -111,21 +111,21 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
             mixedTenants.Root.Then(new OrderStep("c"), new JobOptions { TenantId = "tenant-b" });
 
             var act1 = () => scheduler.EnqueueAsync(mixedTenants.Build(), AbortToken);
-            await act1.Should().ThrowAsync<JobValidatorException>();
+            await act1.Should().ThrowAsync<JobValidationException>();
 
             // Root tenant-a, child system -> rejected
             var tenantAndSystem = JobWorkflow.Start(new OrderStep("r"), new JobOptions { TenantId = "tenant-a" });
             tenantAndSystem.Root.Then(new OrderStep("c"), new JobOptions { IsSystemJob = true });
 
             var act2 = () => scheduler.EnqueueAsync(tenantAndSystem.Build(), AbortToken);
-            await act2.Should().ThrowAsync<JobValidatorException>();
+            await act2.Should().ThrowAsync<JobValidationException>();
 
             // Root system, child tenant-a -> rejected
             var systemAndTenant = JobWorkflow.Start(new OrderStep("r"), new JobOptions { IsSystemJob = true });
             systemAndTenant.Root.Then(new OrderStep("c"), new JobOptions { TenantId = "tenant-a" });
 
             var act3 = () => scheduler.EnqueueAsync(systemAndTenant.Build(), AbortToken);
-            await act3.Should().ThrowAsync<JobValidatorException>();
+            await act3.Should().ThrowAsync<JobValidationException>();
 
             // Nothing persisted
             (await store.GetTimeJobsAsync(predicate: null, AbortToken)).Should().BeEmpty();
@@ -226,7 +226,7 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
             var mixed = JobWorkflow.Start(new OrderStep("r"), new JobOptions { TenantId = "tenant-a" });
             mixed.Root.Then(new OrderStep("c"), new JobOptions { TenantId = "tenant-b" });
             var mixedAct = () => scheduler.EnqueueAsync(mixed.Build(), AbortToken);
-            await mixedAct.Should().ThrowAsync<JobValidatorException>();
+            await mixedAct.Should().ThrowAsync<JobValidationException>();
 
             // Workflow enqueue, read, and cancel must still persist and manage the workflow instance.
             var valid = JobWorkflow
@@ -275,7 +275,7 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
             workflow.Root.Then(new OrderStep("c"));
 
             var act = () => scheduler.EnqueueAsync(workflow.Build(), AbortToken);
-            await act.Should().ThrowAsync<JobValidatorException>();
+            await act.Should().ThrowAsync<JobValidationException>();
         }
         finally
         {

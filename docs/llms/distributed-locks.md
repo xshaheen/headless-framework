@@ -330,7 +330,7 @@ Defines the public distributed-lock contracts.
 - `DistributedReadWriteLockRequest(string Resource, DistributedLockMode Mode)` and `DistributedLockMode` (`None = 0`, `Read = 1`, `Write = 2`), used by both `IDistributedReadWriteLock` composites and `unit.TransactionLocks`.
 - `IDistributedSemaphoreProvider` and `IDistributedSemaphore`, and `DistributedSemaphoreRequest(string Resource, int MaxCount)`, which carries no permit count.
 - `IDistributedLease` with `LeaseId`, nullable `FencingToken` (`LockFencingToken?`), `LostToken`, `CanObserveLoss`, `IsLost`, `ThrowIfLost()`, `RenewAsync(...)`, and `ReleaseAsync(...)`.
-- `DistributedLockException` and its subtypes `LockAcquisitionTimeoutException`, `LockHandleLostException`, `LockCleanupFailedException`, and `DistributedLockDeadlockException`. None derives from `TimeoutException`.
+- `DistributedLockException` and its subtypes `LockAcquisitionTimeoutException`, `LockHandleLostException`, `LockCleanupFailedException`, and `DistributedLockDeadlockException`. None derives from `TimeoutException`. `LockAcquisitionTimeoutException` carries the error an endpoint answers it with (`IHasError.Error`): 503 with the code `DistributedLockErrors.Codes.ResourceBusy`, `g:resource_busy`.
 - `LockKey.For<T>(id)` builds `"{typeof(T).Name}:{id}"` from an entity type and a `string`, `Guid` (`"D"` format), or `long` id (an `int` widens; invariant culture). It returns a plain `string` for `IDistributedLock`, the composites, and `unit.TransactionLocks`. Two same-named types in different namespaces share names, which only adds contention. Renaming the type changes the name, so during a rolling deployment old and new nodes do not exclude each other on that entity.
 - `unit.TransactionLocks` (`UnitOfWorkTransactionLocks`) and its feature contract `IUnitOfWorkTransactionLocks`, implemented by the PostgreSQL and SQL Server providers. See [Locks inside a unit of work](#locks-inside-a-unit-of-work).
 - Inspection: `GetLeaseIdAsync(resource)`, `GetLockInfoAsync(resource)`, `ListActiveLocksAsync()`, `GetActiveLocksCountAsync()`, and `GetExpirationAsync(resource)`. A `LeaseId` may be `null` when the backend sees the lock but not the holder, and list and count results are limited to what the backend can enumerate. The dashboard's Leases module shows these reads to operators; see [Headless.Leases.Dashboard](fencing.md#headlessleasesdashboard).
@@ -860,7 +860,7 @@ _ = await unit.TransactionLocks.TryAcquireAllAsync(
         [LockKey.For<Wallet>(fromWalletId), LockKey.For<Wallet>(toWalletId)],
         TimeSpan.FromMilliseconds(500),
         ct
-    ) ?? throw new ConflictException("The wallet is being updated by another request.");
+    ) ?? throw Error.Conflict("wallet:busy", "The wallet is being updated by another request.");
 
 // 5 s, then 503 g:resource_busy from the Headless API exception handler.
 await unit.TransactionLocks.AcquireAsync(LockKey.For<Ledger>(ledgerId), TimeSpan.FromSeconds(5), ct);

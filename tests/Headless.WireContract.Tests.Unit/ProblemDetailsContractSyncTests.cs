@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Text.RegularExpressions;
 using Headless;
 using Headless.Api;
+using Headless.DistributedLocks;
 using Headless.MultiTenancy;
 using Headless.Primitives;
 using Headless.Testing.Tests;
@@ -24,8 +25,9 @@ public sealed partial class ProblemDetailsContractSyncTests : TestBase
     [
         typeof(Exception).Assembly,
         typeof(ConflictException).Assembly,
-        typeof(PreconditionFailedException).Assembly,
+        typeof(IfMatchRequiredException).Assembly,
         typeof(MissingTenantContextException).Assembly,
+        typeof(LockAcquisitionTimeoutException).Assembly,
         typeof(ValidationException).Assembly,
         typeof(BadHttpRequestException).Assembly,
         typeof(HeadlessProblemDetailsOptions).Assembly,
@@ -38,11 +40,12 @@ public sealed partial class ProblemDetailsContractSyncTests : TestBase
     private static readonly HashSet<string> _AuditedWhenGuards =
     [
         with(StringComparer.Ordinal),
-        "_IsCancellationException",
+        "httpContext.RequestAborted.IsCancellationRequested && _IsCancellationException",
+        // A VersionMismatchException that sent no If-Match tag falls through to the IHasError case.
+        "_SentIfMatchTag",
         "_IsDbUpdateConcurrencyException",
         "_IsUniqueConstraintViolation",
         "_IsTransactionConflict",
-        "_IsLockAcquisitionTimeout",
         "FormLimitExceeded.Is",
         "MalformedForm.Is",
         "problemMappings.Value.TryGetMapping",
@@ -91,27 +94,37 @@ public sealed partial class ProblemDetailsContractSyncTests : TestBase
                 continue;
             }
 
-            var typeName = match.Groups["type"].Value;
-            var exceptionType = _ResolveExceptionType(typeName);
-            unconditionalTypes.Add(exceptionType);
+            foreach (var exceptionType in _ResolveExceptionTypes(match.Groups["type"].Value))
+            {
+                unconditionalTypes.Add(exceptionType);
 
-            var invoke = () =>
-                mapException.MakeGenericMethod(exceptionType).Invoke(options, [StatusCodes.Status400BadRequest, null]);
+                var invoke = () =>
+                    mapException
+                        .MakeGenericMethod(exceptionType)
+                        .Invoke(options, [StatusCodes.Status400BadRequest, null]);
 
-            invoke
-                .Should()
-                .Throw<TargetInvocationException>(
-                    $"framework-handled {exceptionType.Name} must be rejected by HeadlessProblemDetailsOptions.MapException<T>"
-                )
-                .WithInnerException<InvalidOperationException>();
+                invoke
+                    .Should()
+                    .Throw<TargetInvocationException>(
+                        $"framework-handled {exceptionType.Name} must be rejected by HeadlessProblemDetailsOptions.MapException<T>"
+                    )
+                    .WithInnerException<InvalidOperationException>();
+            }
         }
 
         unconditionalTypes
             .Should()
             .Contain(
                 [
+                    typeof(ErrorException),
+                    typeof(NotFoundException),
+                    typeof(ValidationFailedException),
+                    typeof(ForbiddenException),
+                    typeof(UnauthorizedException),
                     typeof(ConflictException),
                     typeof(VersionMismatchException),
+                    typeof(MissingTenantContextException),
+                    typeof(LockAcquisitionTimeoutException),
                     typeof(PreconditionFailedException),
                     typeof(IfMatchRequiredException),
                     typeof(IfMatchInvalidException),
@@ -128,19 +141,24 @@ public sealed partial class ProblemDetailsContractSyncTests : TestBase
         mapTce.Should().Throw<InvalidOperationException>();
     }
 
-    private static Type _ResolveExceptionType(string typeName)
+    private static List<Type> _ResolveExceptionTypes(string typeName)
     {
-        var matches = _ExceptionAssemblies
+        var exceptionTypes = _ExceptionAssemblies
             .Distinct()
             .SelectMany(assembly => assembly.GetExportedTypes())
+            .Where(type => type.IsAssignableTo(typeof(Exception)));
+
+        // The one case on an interface handles every exception type that carries an error.
+        if (string.Equals(typeName, nameof(IHasError), StringComparison.Ordinal))
+        {
+            return [.. exceptionTypes.Where(type => type.IsAssignableTo(typeof(IHasError)))];
+        }
+
+        var matches = exceptionTypes
             .Where(type =>
-                type.IsAssignableTo(typeof(Exception))
-                && (
-                    string.Equals(type.Name, typeName, StringComparison.Ordinal)
-                    || string.Equals(type.FullName, typeName, StringComparison.Ordinal)
-                )
+                string.Equals(type.Name, typeName, StringComparison.Ordinal)
+                || string.Equals(type.FullName, typeName, StringComparison.Ordinal)
             )
-            .Distinct()
             .ToList();
 
         matches
@@ -149,7 +167,7 @@ public sealed partial class ProblemDetailsContractSyncTests : TestBase
                 $"exception type '{typeName}' from HeadlessApiExceptionHandler must resolve uniquely in the loaded framework assemblies"
             );
 
-        return matches[0];
+        return matches;
     }
 
     [GeneratedRegex(

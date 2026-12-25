@@ -80,7 +80,7 @@ public sealed class JobsDurableRetryTests : TestBase
         await fixture
             .ExceptionHandler.Received(1)
             .HandleExceptionAsync(
-                Arg.Any<EntityNotFoundException>(),
+                Arg.Any<NotFoundException>(),
                 context.JobId,
                 JobType.TimeJob,
                 Arg.Any<CancellationToken>()

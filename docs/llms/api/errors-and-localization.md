@@ -88,32 +88,44 @@ The exception handler covers MVC actions, Minimal API endpoints, and middleware 
 
 ## Map your own exceptions and errors
 
-Exception mapping from `AddHeadlessProblemDetails()`:
+An `Error` decides its response once, so a handler that returns `Error.Conflict(...)` and one that throws it answer the same. [Return, throw, or validate](../extensions.md#return-throw-or-validate) says which to use. The response of each error kind, returned or thrown:
+
+| Error | Thrown as | Response |
+| --- | --- | --- |
+| `UnauthorizedError` | `UnauthorizedException` | 401. A descriptor becomes `error` and its description becomes `detail` |
+| `ForbiddenError` | `ForbiddenException` | 403 with `error`. Its description becomes `detail` |
+| `NotFoundError` | `NotFoundException` | 404 `entity-not-found`. The body never names the entity or its key |
+| `ConflictError` | `ConflictException` | 409 with `errors` |
+| `PreconditionFailedError` | `PreconditionFailedException` | 412 `precondition-failed` with `error` (`g:precondition_failed` by default). Use it when a precondition the request sent evaluates to false, such as a create-only write whose resource already exists ([ETag concurrency](mvc.md#etag-concurrency)) |
+| `ValidationError` | `ValidationFailedException` | 422 with field errors under camelCase field paths |
+| `TooManyRequestsError` | `TooManyRequestsException` | 429 with a `Retry-After` header (whole seconds, rounded up, at least 1), `retryAfter`, and an optional `error`, whose description becomes `detail` |
+| `ServiceUnavailableError` | `ServiceUnavailableException` | 503 with `Cache-Control: no-store`, an optional `error`, whose description becomes `detail`, and `Retry-After` with `retryAfter` only when the error sets `RetryAfter`. Use it when a dependency the request needs cannot answer. A thrown one logs event 5016 (Warning) with the exception, so keep its message safe to log |
+| `CustomError` | `ErrorException` | The status you map with `MapError<TError>`, else 409 |
+
+The framework throws some of these itself, each under its own type to catch by name:
 
 | Exception | Response |
-|-----------|----------|
-| `MissingTenantContextException` | 403 with `error.code: g:tenant_required` |
-| `TenantMismatchException` (thrown by `ICurrentTenant.EnterOrVerify`) | 403 with `error.code: g:tenant_mismatch`. Neither tenant id reaches the response |
-| `CrossTenantWriteException` | 409 with `errors[].code: g:cross_tenant_write` |
-| `UnauthorizedException` | 401. A descriptor's description becomes `detail`. Created from a message alone, `error.code` is `g:unauthorized` |
-| `ForbiddenException` | 403 with `error`. Its description becomes `detail`. Created from a message alone, `error.code` is `g:forbidden` |
-| `VersionMismatchException` (subclass of `ConflictException`, thrown by versioned saves in Settings, Features, and Permissions) | 412 with `error.code: g:precondition_failed` when the endpoint's `If-Match` check accepted the request's tag. A tag set on `IIfMatchContext` by hand does not count. Otherwise 409 with `errors` carrying the exception's descriptors (for example `g:setting_version_mismatch`, `g:feature_version_mismatch`, or `g:permission_version_mismatch`) |
-| `ConflictException` | 409 with `errors`. Created from a message alone, `errors[].code` is `g:conflict` |
-| `TooManyRequestsException` | 429 with a `Retry-After` header (whole seconds, rounded up, at least 1), `retryAfter`, and an optional `error`. A descriptor's description becomes `detail` |
+| --- | --- |
+| `MissingTenantContextException` (a `ForbiddenException`) | 403 with `error.code: g:tenant_required` |
+| `TenantMismatchException` (a `ForbiddenException`, thrown by `ICurrentTenant.EnterOrVerify`) | 403 with `error.code: g:tenant_mismatch`. Neither tenant id reaches the response |
+| `CrossTenantWriteException` (a `ConflictException`) | 409 with `errors[].code: g:cross_tenant_write` |
+| `VersionMismatchException` (a `ConflictException`, thrown by versioned saves in Settings, Features, and Permissions) | 412 with `error.code: g:precondition_failed` when the endpoint's `If-Match` check accepted the request's tag. A tag set on `IIfMatchContext` by hand does not count. Otherwise 409 with `errors` carrying the exception's descriptors (for example `g:setting_version_mismatch`, `g:feature_version_mismatch`, or `g:permission_version_mismatch`) |
+| `LockAcquisitionTimeoutException` (a `DistributedLockException` that carries a `ServiceUnavailableError`) | 503 with `error.code: g:resource_busy` and no `Retry-After`, because the lock wait says nothing about when the holder finishes. The resource name stays in the logs |
+| `AttemptLimiterUnavailableException` (a `ServiceUnavailableException`) | 503 with no `Retry-After` |
+
+`AddHeadlessProblemDetails()` maps these exceptions too:
+
+| Exception | Response |
+| --- | --- |
 | `IfMatchRequiredException` (thrown by `IIfMatchContext.GetRequiredEntityTag()` and `GetRequiredUInt32()`) | 428 `precondition-required` with `error.code: g:if_match_required` |
 | `IfMatchInvalidException` (thrown by `IIfMatchContext.GetRequiredUInt32()` for a tag that does not decode as a `uint`) | 400 `bad-request` with `error.code: g:if_match_invalid`, the response an `IfMatchValidator` rejection writes |
-| `PreconditionFailedException` | 412 `precondition-failed` with `error.code: g:precondition_failed`. Throw it when a precondition the request sent evaluates to false, such as a create-only write whose resource already exists ([ETag concurrency](mvc.md#etag-concurrency)) |
 | `FluentValidation.ValidationException` | 422 with field errors |
-| `EntityNotFoundException` | 404 |
 | EF Core `DbUpdateConcurrencyException` | 412 with `error.code: g:precondition_failed` when the endpoint's `If-Match` check accepted the request's tag. A tag set on `IIfMatchContext` by hand does not count. Otherwise 409 with `errors[].code: g:concurrency_failure`, including a request that sent `If-Match` to an endpoint that does not require it. One that wraps a deadlock or serialization failure takes the next row |
 | A deadlock or serialization failure, as the driver throws it or inside any wrapper: PostgreSQL SQLSTATE `40P01` or `40001`, SQL Server error `1205`, `3960`, or `3961`, SQLite busy or locked | 409 with `errors[].code: g:concurrency_failure`, never 412, with or without an `If-Match` tag. The database rolled the write back, so the client can send the same request again. A mapping you register for the thrown exception's type wins, unless the table lists that type |
 | EF Core `DbUpdateException` whose provider exception is a unique-constraint violation: PostgreSQL SQLSTATE `23505`, SQL Server error `2627` or `2601`, SQLite extended code `2067` or `1555` (`RelationalFaults.IsUniqueViolation` in `Headless.Extensions` tests the same) | 409 with `errors[].code: g:unique_violation`. To return your own error for a named index instead, save with `SaveChangesOrConflictAsync` ([Unique conflicts](../orm.md#unique-conflicts)). Event 5013 (Warning) logs only the provider exception type and SQLSTATE, never the message, which on SQL Server carries the duplicate value |
-| `LockAcquisitionTimeoutException` from `Headless.DistributedLocks` | 503 with `error.code: g:resource_busy` and no `Retry-After`, because the lock wait says nothing about when the holder finishes. The resource name stays in the logs (event 5014) |
-| `ServiceUnavailableException` and derived types, such as `AttemptLimiterUnavailableException` | 503 with `Cache-Control: no-store`, the exception's `Error` descriptor when it has one (whose localized description becomes `detail`), and `Retry-After` with `retryAfter` only when the exception sets `RetryAfter`. The message and inner exception stay in the logs (event 5016). Throw it, or a derived type, when a dependency the request needs cannot answer. Keep its message safe to log |
 | `TimeoutException` | 503 with no `Retry-After`. A timeout while serving the request (a cache factory, Redis, a database command) is the server's wait running out. A 408 would invite clients to resend a request whose writes may have committed. Only ASP.NET Core's request-timeout middleware answers 408 |
-| `ErrorException` (thrown by `GetValueOrThrow()` and `Error.ToException()` for an error kind without an exception of its own) | The response its `Error` gets when a handler returns it: 422 for a `ValidationError`, 412 for a `PreconditionFailedError`, and for a `CustomError` its `MapError` status, or 409 |
 | `NotImplementedException` | 501 |
-| `BadHttpRequestException` (a Minimal API body that cannot be bound, an unsupported content type, or an oversized body) | Its `StatusCode`: 400 `bad-request`, or 413 `payload-too-large`. A 400 that wraps a form over its `FormOptions` limits answers 413 `payload-too-large`. The exception message, which names the failed parameter or the JSON parse position, stays out of the body and is logged at Debug (event 5015), never as an unhandled error. A client that does not accept JSON gets the status and your `ExceptionHandlerPath` page when you set one |
+| `BadHttpRequestException` (a Minimal API body that cannot be bound, an unsupported content type, or an oversized body) | Its `StatusCode`: 400 `bad-request`, or 413 `payload-too-large`. A 400 that wraps a form over its `FormOptions` limits answers 413 `payload-too-large`. The exception message, which names the failed parameter or the JSON parse position, stays out of the body and is logged at Debug (event 5015), never as an unhandled error |
 | `InvalidDataException` with the message ASP.NET Core's form reader writes for a form over its `FormOptions` limits (value count, key or value length, multipart body, headers, or boundary length) | 413 `payload-too-large`, logged like the row above. One your own code throws with another message is passed on, like any exception the table does not list |
 | `IOException` with the message `Buffer limit exceeded.`, thrown by the stream that buffers a form over `FormOptions.BufferBodyLengthLimit` when `FormOptions.BufferBody` is `true` | 413 `payload-too-large`, logged like the rows above. Any other `IOException`, such as a dropped connection, one your own code throws with the same message, or the same message from `FileBufferingWriteStream` while writing a response, is passed on, like any exception the table does not list |
 | Any other `InvalidDataException` ASP.NET Core's form or multipart reader throws, for a form it cannot parse (multipart without a boundary, a malformed section header), on a request whose content type is a form | 400 `bad-request`, logged like the rows above. Your own code's `InvalidDataException` is passed on, like any exception the table does not list, whatever its message. So is a `MultipartReader` error your code hits reading another service's response while serving a request that is not a form |
@@ -123,7 +135,9 @@ A form over its `FormOptions` limits, `BufferBodyLengthLimit` included when `Buf
 
 **Verify:** post a form with one field more than `FormOptions.ValueCountLimit` to an MVC action and to a Minimal API endpoint that bind it, and assert both answer 413 with `title` `payload-too-large`.
 
-Each row also matches a type derived from the exception it names. To give a business failure its own type that your code catches by name, derive it from `ConflictException`, `ForbiddenException`, `UnauthorizedException`, `TooManyRequestsException`, or `EntityNotFoundException` and pass your message and descriptors to the protected constructor: `class OrderAlreadyShippedException(ErrorDescriptor error) : ConflictException("Order already shipped.", [error])`. The response is the base type's body, with the descriptors in `errors` (or `error`), and the message stays in the logs. Do not register an `IExceptionHandler` or a `MapException<TException>` mapping for it: the framework handler answers it first, and `MapException` throws for a derived type.
+Each row also matches a type derived from the exception it names. To give a business failure its own type that your code catches by name, derive it from the exception of its kind: `class OrderAlreadyShippedException(Guid id) : ConflictException(Error.Conflict("orders:already_shipped", "The order has shipped."), $"Order {id} has shipped.")`. The client gets the error's response, and the message stays in the logs. Do not register an `IExceptionHandler` or a `MapException<TException>` mapping for it: the framework handler answers it first, and `MapException` throws for an exception that carries an `Error`.
+
+A client whose `Accept` header allows no JSON gets the same status, `Retry-After`, and `Cache-Control` for every row above, without the problem body. Your `ExceptionHandlerPath` page, when you set one, renders the body with that status. Such a failure is not logged as an unhandled exception.
 
 An exception you mapped answers with its mapped status. The handler passes every other exception on, and the host default or a later handler renders it.
 
@@ -149,7 +163,6 @@ builder.Services.AddHeadlessProblemDetails(problems =>
 - Without `describe`, a mapped exception writes only the standard fields. Its message never reaches the response. A mapped error always carries its `ToErrorDescriptor()`.
 - A mapped failure has the title the framework writes for that status, such as `conflict-request` for 409. A failure you map to 404 is titled `entity-not-found`, so a client can tell it from a route that does not exist (`endpoint-not-found`). A status the framework has no title for, such as 402, keeps ASP.NET Core's (`Payment Required`).
 - The framework's statuses never change. Mapping an exception in the table above, or one derived from it, throws `InvalidOperationException`. `MapError<TError>` takes only a type derived from `CustomError`, so mapping a framework error kind does not compile.
-- An `ErrorException` answers as its `Error` does, so a `CustomError` gets one status returned or thrown.
 - The status must be 400 to 599. `Headless.OpenApi` lists every mapped status on every operation, under the same switch as 404, 409, and 422. See [openapi.md](../openapi.md#headlessopenapi).
 
 ## Map a request language to formatting and UI cultures

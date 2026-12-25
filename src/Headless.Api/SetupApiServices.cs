@@ -83,29 +83,25 @@ public static class SetupApiServices
         /// <remarks>
         /// The exception handler maps the following exception types to HTTP status codes:
         /// <list type="bullet">
-        /// <item><description><see cref="Headless.UnauthorizedException"/> → 401</description></item>
-        /// <item><description><see cref="Headless.VersionMismatchException"/> → 412 with <c>g:precondition_failed</c> when the endpoint's <c>If-Match</c> check accepted the request's tag (an <see cref="IIfMatchContext"/> set by hand does not count), else 409 carrying the exception's descriptors</description></item>
-        /// <item><description><see cref="Headless.ConflictException"/> → 409</description></item>
+        /// <item><description>Any exception that carries an error (<see cref="Headless.Primitives.IHasError"/>: <see cref="Headless.Primitives.ErrorException"/> and the types derived from it, and a distributed lock's wait timeout) → the response the error gets when a handler returns it: 401, 403, 404, 409, 412, 422, 429, or 503, and for a <see cref="Headless.Primitives.CustomError"/> its mapped status, else 409</description></item>
+        /// <item><description><see cref="Headless.Primitives.VersionMismatchException"/> → 412 with <c>g:precondition_failed</c> instead of its 409 when the endpoint's <c>If-Match</c> check accepted the request's tag (an <see cref="IIfMatchContext"/> set by hand does not count)</description></item>
         /// <item><description><see cref="IfMatchRequiredException"/> → 428 with <c>g:if_match_required</c></description></item>
         /// <item><description><see cref="IfMatchInvalidException"/> → 400 with <c>g:if_match_invalid</c></description></item>
-        /// <item><description><see cref="PreconditionFailedException"/> → 412 with <c>g:precondition_failed</c></description></item>
-        /// <item><description><see cref="Headless.EntityNotFoundException"/> → 404</description></item>
-        /// <item><description><see cref="Headless.MultiTenancy.CrossTenantWriteException"/> → 409 with <c>g:cross_tenant_write</c></description></item>
-        /// <item><description><see cref="Headless.MultiTenancy.MissingTenantContextException"/> → 403 with <c>g:tenant_required</c></description></item>
-        /// <item><description><see cref="Headless.MultiTenancy.TenantMismatchException"/> → 403 with <c>g:tenant_mismatch</c></description></item>
         /// <item><description><c>FluentValidation.ValidationException</c> → 422</description></item>
         /// <item><description><c>Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException</c> (matched by name) → 412 with <c>g:precondition_failed</c> when the endpoint's <c>If-Match</c> check accepted the request's tag (an <see cref="IIfMatchContext"/> set by hand does not count), else 409 with <c>g:concurrency_failure</c></description></item>
         /// <item><description>A deadlock or serialization failure (<see cref="RelationalFaults.IsConcurrencyConflict"/>, unique violations aside) → 409 with <c>g:concurrency_failure</c>, with or without an <c>If-Match</c> tag</description></item>
         /// <item><description><c>Microsoft.EntityFrameworkCore.DbUpdateException</c> (matched by name) caused by a PostgreSQL, SQL Server, or SQLite unique-constraint violation → 409 with <c>g:unique_violation</c></description></item>
-        /// <item><description><see cref="Headless.ServiceUnavailableException"/> and derived types → 503 with <c>Cache-Control: no-store</c> and the exception's descriptor, and <c>Retry-After</c> only when the exception sets it</description></item>
         /// <item><description><see cref="TimeoutException"/> → 503 without <c>Retry-After</c> (a server-side wait ran out, not a slow client)</description></item>
-        /// <item><description><see cref="Headless.ErrorException"/> → the response its error gets when a handler returns it: 422, 412, or for a <see cref="Headless.Primitives.CustomError"/> its mapped status, else 409</description></item>
         /// <item><description><see cref="NotImplementedException"/> → 501</description></item>
         /// <item><description><see cref="Microsoft.AspNetCore.Http.BadHttpRequestException"/> → its <c>StatusCode</c> (400 for an unbindable body, 413 for an oversized one), or 413 when it wraps a form over its <see cref="FormOptions"/> limits</description></item>
         /// <item><description><see cref="InvalidDataException"/> thrown by ASP.NET Core's form reader for a form over its <see cref="FormOptions"/> limits → 413 (one the application throws is left to the next handler)</description></item>
         /// <item><description>Client-cancelled (<see cref="OperationCanceledException"/> with <c>RequestAborted</c>) → 499</description></item>
         /// </list>
         /// All other exceptions return <see langword="false"/> and are left to subsequent handlers.
+        /// <para>
+        /// A client whose <c>Accept</c> header refuses JSON gets the same status and headers without the problem body, so
+        /// the application's error page, when it has one, renders with that status.
+        /// </para>
         /// <para>
         /// Every problem response written through <see cref="Microsoft.AspNetCore.Http.IProblemDetailsService"/>,
         /// <c>Results.Problem</c>, or the MVC problem results adds <c>Accept-Language</c> to its <c>Vary</c> header,
@@ -180,12 +176,12 @@ public static class SetupApiServices
             // registered.
             RequestCultureSeedExceptionHandler.Register(services);
 
-            // An unreadable request is the client's fault: it must not reach the error log, even when the handler
-            // leaves a client that takes no JSON to the application's error page.
+            // The handler leaves a client that takes no JSON to the application's error page. The failure is answered all
+            // the same, so it must not reach the error log for the client's Accept header alone.
             services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<
                     IPostConfigureOptions<ExceptionHandlerOptions>,
-                    UnreadableRequestDiagnostics
+                    AnsweredFailureDiagnostics
                 >()
             );
 

@@ -132,7 +132,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         var errors = new[] { new ErrorDescriptor("conflict_code", "Already exists") };
         await using var app = await _CreateAppAsync(
             handlerSetup: _ => { },
-            endpoint: () => throw new ConflictException(errors)
+            endpoint: () => throw Error.Conflict(errors)
         );
         using var client = _CreateClient(app);
 
@@ -193,6 +193,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
 
         // then — server-side contention, with no invented Retry-After and no resource name in the body
         response.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+        response.Headers.CacheControl!.NoStore.Should().BeTrue();
         response.Headers.RetryAfter.Should().BeNull();
         response.Content.Headers.ContentType!.MediaType.Should().Be("application/problem+json");
 
@@ -203,7 +204,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         var root = doc.RootElement;
         root.GetProperty("status").GetInt32().Should().Be(503);
         root.TryGetProperty("retryAfter", out _).Should().BeFalse();
-        root.GetProperty("error").GetProperty("code").GetString().Should().Be(GeneralErrors.Codes.ResourceBusy);
+        root.GetProperty("error").GetProperty("code").GetString().Should().Be(DistributedLockErrors.Codes.ResourceBusy);
     }
 
     [Fact]
@@ -214,11 +215,12 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         await using var app = await _CreateAppAsync(
             handlerSetup: _ => { },
             endpoint: () =>
-                throw new ServiceUnavailableException(
-                    "The counter store is unavailable.",
-                    error: null,
-                    new InvalidOperationException(sentinel + ":6379 refused the connection")
-                )
+                throw Error
+                    .ServiceUnavailable()
+                    .ToException(
+                        new InvalidOperationException(sentinel + ":6379 refused the connection"),
+                        "The counter store is unavailable."
+                    )
         );
         using var client = _CreateClient(app);
 
@@ -348,7 +350,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
     }
 
     [Theory]
-    [InlineData("EntityNotFoundException")]
+    [InlineData("NotFoundException")]
     [InlineData("DbUpdateConcurrencyException")]
     [InlineData("TimeoutException")]
     [InlineData("NotImplementedException")]
@@ -361,7 +363,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         const string sentinel = "LEAKED-SENTINEL-XYZ";
         Action endpoint = kind switch
         {
-            "EntityNotFoundException" => () => throw new EntityNotFoundException(sentinel, sentinel),
+            "NotFoundException" => () => throw Error.NotFound(sentinel, sentinel),
             "DbUpdateConcurrencyException" => () => throw new DbUpdateConcurrencyException(sentinel),
             "TimeoutException" => () => throw new TimeoutException(sentinel),
             "NotImplementedException" => () => throw new NotImplementedException(sentinel),
@@ -377,6 +379,73 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         // then - body must never echo the exception message
         var body = await response.Content.ReadAsStringAsync(AbortToken);
         body.Should().NotContain(sentinel);
+    }
+
+    // A client that takes no JSON gets no problem body, but it must still learn what happened from the status.
+    [Theory]
+    [InlineData("not_found", 404)]
+    [InlineData("forbidden", 403)]
+    [InlineData("conflict", 409)]
+    [InlineData("rate_limited", 429)]
+    [InlineData("unavailable", 503)]
+    public async Task should_keep_the_status_of_a_thrown_error_for_a_client_that_takes_no_json(string kind, int status)
+    {
+        // given
+        await using var app = await _CreateAppAsync(
+            handlerSetup: _ => { },
+            endpoint: () =>
+                throw kind switch
+                {
+                    "not_found" => Error.NotFound("Order", 7),
+                    "forbidden" => Error.Forbidden("Only owners can edit"),
+                    "conflict" => Error.Conflict("Email already exists"),
+                    "rate_limited" => Error.TooManyRequests(TimeSpan.FromSeconds(30)),
+                    "unavailable" => Error.ServiceUnavailable(),
+                    _ => new InvalidOperationException($"unknown kind {kind}"),
+                }
+        );
+        using var client = _CreateClient(app);
+        client.DefaultRequestHeaders.Accept.ParseAdd("text/csv");
+
+        // when
+        using var response = await client.GetAsync("/throw", AbortToken);
+
+        // then
+        ((int)response.StatusCode).Should().Be(status);
+        (await response.Content.ReadAsStringAsync(AbortToken)).Should().BeEmpty();
+        (response.Headers.RetryAfter?.Delta)
+            .Should()
+            .Be(status == StatusCodes.Status429TooManyRequests ? TimeSpan.FromSeconds(30) : null);
+    }
+
+    // An error page keeps the last word for a browser, and its own status when it sets one.
+    [Fact]
+    public async Task should_let_the_error_page_answer_a_thrown_error_for_a_client_that_takes_no_json()
+    {
+        // given
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = EnvironmentNames.Test }
+        );
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddHttpContextAccessor();
+        builder.Services.TryAddSingleton(TimeProvider.System);
+        builder.Services.TryAddSingleton<IBuildInformationAccessor, BuildInformationAccessor>();
+        builder.Services.AddHeadlessProblemDetails();
+
+        await using var app = builder.Build();
+        app.UseExceptionHandler("/error");
+        app.MapGet("/error", () => Results.Content("<h1>Not here</h1>", MediaTypeNames.Text.Html));
+        app.MapGet("/throw", (Action)(() => throw Error.NotFound("Order", 7)));
+        await app.StartAsync(AbortToken);
+        using var client = _CreateClient(app);
+        client.DefaultRequestHeaders.Accept.ParseAdd("text/html");
+
+        // when
+        using var response = await client.GetAsync("/throw", AbortToken);
+
+        // then
+        (await response.Content.ReadAsStringAsync(AbortToken)).Should().Be("<h1>Not here</h1>");
+        response.StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
 
     [Fact]
@@ -526,9 +595,9 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
     {
         return kind switch
         {
-            "unauthorized" => new UnauthorizedException("Session expired"),
-            "forbidden" => new ForbiddenException("Only owners can edit"),
-            "conflict" => new ConflictException("Email already exists"),
+            "unauthorized" => Error.Unauthorized("Session expired"),
+            "forbidden" => Error.Forbidden("Only owners can edit"),
+            "conflict" => Error.Conflict("Email already exists"),
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, message: null),
         };
     }

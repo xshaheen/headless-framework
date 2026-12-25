@@ -19,7 +19,7 @@ namespace Headless.Primitives;
 /// </para>
 /// <para>
 /// Read it with a <see langword="switch"/> over the value and the error kinds, or with
-/// <see cref="TryGetValue(out T, out Error)"/>. No member hands out the value of a failed result by accident.
+/// <see cref="TryGetValue(out T, out Error)"/>. <see cref="GetValueOrThrow"/> throws the error of a failed one.
 /// </para>
 /// <para>
 /// A pattern tests the content, not the result: <c>result is Order</c> asks whether it succeeded, and
@@ -99,6 +99,15 @@ public readonly record struct Result<T> : Result<T>.IUnionMembers, IResultFactor
         error = _error;
         return !IsSuccess;
     }
+
+    /// <summary>
+    /// Gets the value of a successful result, or throws the error of a failed one. Use it in a method that returns no
+    /// result, such as a job, a message consumer, or a hosted service, whose retry policy acts on exceptions.
+    /// </summary>
+    /// <returns>The value.</returns>
+    /// <exception cref="ErrorException">The operation failed; the type is the one <see cref="Error.ToException"/> creates.</exception>
+    /// <exception cref="InvalidOperationException">The result was never assigned.</exception>
+    public T GetValueOrThrow() => TryGetValue(out var value, out var error) ? value : throw error;
 
     /// <summary>Turns both outcomes into one value.</summary>
     /// <typeparam name="TOut">The type both functions return.</typeparam>

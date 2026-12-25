@@ -35,7 +35,7 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
         var (derivedStatus, derivedBody, derivedRaw) = await _SendAsync(() =>
             throw new OrderAlreadyShippedException(error)
         );
-        var (baseStatus, baseBody, _) = await _SendAsync(() => throw new ConflictException(error));
+        var (baseStatus, baseBody, _) = await _SendAsync(() => throw Error.Conflict(error));
 
         // then
         derivedStatus.Should().Be(HttpStatusCode.Conflict);
@@ -50,6 +50,11 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
     [InlineData("unauthorized", HttpStatusCode.Unauthorized)]
     [InlineData("too_many_requests", HttpStatusCode.TooManyRequests)]
     [InlineData("not_found", HttpStatusCode.NotFound)]
+    [InlineData("precondition_failed", HttpStatusCode.PreconditionFailed)]
+    [InlineData("service_unavailable", HttpStatusCode.ServiceUnavailable)]
+    [InlineData("validation", HttpStatusCode.UnprocessableEntity)]
+    [InlineData("custom", HttpStatusCode.Conflict)]
+    [InlineData("other_base", HttpStatusCode.ServiceUnavailable)]
     public async Task should_map_an_app_defined_failure_to_the_same_body_as_its_framework_exception(
         string kind,
         HttpStatusCode expectedStatus
@@ -59,18 +64,30 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
         var error = new ErrorDescriptor($"app_{kind}", "Refused by the application.");
         (Action Derived, Action Framework) endpoints = kind switch
         {
-            "forbidden" => (() => throw new AppForbiddenException(error), () => throw new ForbiddenException(error)),
-            "unauthorized" => (
-                () => throw new AppUnauthorizedException(error),
-                () => throw new UnauthorizedException(error)
-            ),
+            "forbidden" => (() => throw new AppForbiddenException(error), () => throw Error.Forbidden(error)),
+            "unauthorized" => (() => throw new AppUnauthorizedException(error), () => throw Error.Unauthorized(error)),
             "too_many_requests" => (
                 () => throw new AppTooManyRequestsException(error),
-                () => throw new TooManyRequestsException(TimeSpan.FromSeconds(30), error)
+                () => throw Error.TooManyRequests(TimeSpan.FromSeconds(30), error)
             ),
-            "not_found" => (
-                () => throw new AppEntityNotFoundException(),
-                () => throw new EntityNotFoundException("Account", "42")
+            "not_found" => (() => throw new AppNotFoundException(), () => throw Error.NotFound("Account", "42")),
+            "precondition_failed" => (
+                () => throw new AppPreconditionFailedException(error),
+                () => throw Error.PreconditionFailed(error)
+            ),
+            "service_unavailable" => (
+                () => throw new AppServiceUnavailableException(error),
+                () => throw Error.ServiceUnavailable(error)
+            ),
+            "validation" => (
+                () => throw new AppValidationFailedException(),
+                () => throw Error.Validation(("email", "Email is required."))
+            ),
+            "custom" => (() => throw new AppOrderLockedException(), () => throw new OrderLockedError()),
+            // A type that already has a base class of its own joins through the interface.
+            "other_base" => (
+                () => throw new AppStoreTimeoutException(error),
+                () => throw Error.ServiceUnavailable(error)
             ),
             _ => throw new InvalidOperationException($"unknown kind {kind}"),
         };
@@ -84,18 +101,6 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
         frameworkStatus.Should().Be(expectedStatus);
         JsonNode.DeepEquals(derivedBody, frameworkBody).Should().BeTrue($"{derivedBody} should equal {frameworkBody}");
         derivedRaw.Should().NotContain(_LogOnlyMessage);
-    }
-
-    [Theory]
-    [InlineData("precondition_failed", HttpStatusCode.PreconditionFailed)]
-    [InlineData("too_many_requests", HttpStatusCode.TooManyRequests)]
-    [InlineData("service_unavailable", HttpStatusCode.ServiceUnavailable)]
-    public async Task should_write_the_same_status_body_and_headers_for_a_result_and_its_exception_on_mvc_and_minimal_api(
-        string kind,
-        HttpStatusCode expectedStatus
-    )
-    {
-        await _AssertSameResponseAsync(expectedStatus, $"throw/{kind}", $"minimal/{kind}", $"mvc/{kind}");
     }
 
     [Theory]
@@ -116,12 +121,8 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
         HttpStatusCode expectedStatus
     )
     {
-        await _AssertSameResponseAsync(expectedStatus, $"unwrap/{kind}", $"minimal/{kind}", $"mvc/{kind}");
-    }
-
-    private async Task _AssertSameResponseAsync(HttpStatusCode expectedStatus, params string[] routes)
-    {
         // given
+        string[] routes = [$"unwrap/{kind}", $"minimal/{kind}", $"mvc/{kind}"];
         await using var app = await _CreateParityAppAsync();
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
         JsonNode? expectedBody = null;
@@ -184,22 +185,6 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
         var app = builder.Build();
         app.UseExceptionHandler();
         app.MapControllers();
-        app.MapGet("/parity/throw/{kind}", (string kind) =>
-        {
-            throw kind switch
-            {
-                "precondition_failed" => new PreconditionFailedException(),
-                "too_many_requests" => new TooManyRequestsException(
-                    TimeSpan.FromSeconds(15),
-                    new ErrorDescriptor("app:rate_limit", "Slow down.")
-                ),
-                "service_unavailable" => new ServiceUnavailableException(
-                    "Store down.",
-                    new ErrorDescriptor("app:store_down", "Try later.")
-                ),
-                _ => new InvalidOperationException(kind),
-            };
-        });
         app.MapGet("/parity/minimal/{kind}", (string kind) => ResultParityController.BuildResult(kind).ToHttpResult());
         app.MapGet("/parity/unwrap/{kind}", (string kind) =>
         {
@@ -252,20 +237,37 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
 
     // An application's own conflict family, caught by type in its code and answered as a 409 by the framework.
     private abstract class OrderRefusedException(ErrorDescriptor error, string message)
-        : ConflictException(message, [error]);
+        : ConflictException(Error.Conflict(error), message);
 
     private sealed class OrderAlreadyShippedException(ErrorDescriptor error)
         : OrderRefusedException(error, _LogOnlyMessage);
 
-    private sealed class AppForbiddenException(ErrorDescriptor error) : ForbiddenException(_LogOnlyMessage, error);
+    private sealed class AppForbiddenException(ErrorDescriptor error)
+        : ForbiddenException(Error.Forbidden(error), _LogOnlyMessage);
 
     private sealed class AppUnauthorizedException(ErrorDescriptor error)
-        : UnauthorizedException(_LogOnlyMessage, error);
+        : UnauthorizedException(Error.Unauthorized(error), _LogOnlyMessage);
 
     private sealed class AppTooManyRequestsException(ErrorDescriptor error)
-        : TooManyRequestsException(_LogOnlyMessage, TimeSpan.FromSeconds(30), error);
+        : TooManyRequestsException(Error.TooManyRequests(TimeSpan.FromSeconds(30), error), _LogOnlyMessage);
 
-    private sealed class AppEntityNotFoundException() : EntityNotFoundException(_LogOnlyMessage, "Account", "42");
+    private sealed class AppNotFoundException() : NotFoundException(Error.NotFound("Account", "42"), _LogOnlyMessage);
+
+    private sealed class AppPreconditionFailedException(ErrorDescriptor error)
+        : PreconditionFailedException(Error.PreconditionFailed(error), _LogOnlyMessage);
+
+    private sealed class AppServiceUnavailableException(ErrorDescriptor error)
+        : ServiceUnavailableException(Error.ServiceUnavailable(error), _LogOnlyMessage);
+
+    private sealed class AppValidationFailedException()
+        : ValidationFailedException(Error.Validation(("email", "Email is required.")), _LogOnlyMessage);
+
+    private sealed class AppOrderLockedException() : ErrorException(new OrderLockedError(), _LogOnlyMessage);
+
+    private sealed class AppStoreTimeoutException(ErrorDescriptor error) : TimeoutException(_LogOnlyMessage), IHasError
+    {
+        public Error Error { get; } = Error.ServiceUnavailable(error);
+    }
 }
 
 [ApiController]

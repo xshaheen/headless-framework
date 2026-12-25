@@ -14,7 +14,9 @@ namespace Headless.Primitives;
 /// and the compiler reports the kind it misses.
 /// </para>
 /// <para>
-/// Returning an error and throwing its counterpart exception answer an HTTP request the same way.
+/// The signature decides how to report it. A method that returns a <see cref="Result{T}"/> returns the error:
+/// <c>return Error.Conflict(...)</c>. Any other method throws it: <c>throw Error.Conflict(...)</c>. Both answer an HTTP
+/// request the same way.
 /// </para>
 /// </remarks>
 [PublicAPI]
@@ -183,6 +185,30 @@ public closed record Error
         return new ServiceUnavailableError(descriptor, retryAfter);
     }
 
+    /// <summary>Lets <see langword="throw"/> take an error directly: <c>throw Error.NotFound("Order", id);</c>.</summary>
+    /// <param name="error">The error to throw.</param>
+    /// <returns>The exception <see cref="ToException"/> creates.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="error"/> is <see langword="null"/>.</exception>
+    public static implicit operator Exception(Error error) => Argument.IsNotNull(error).ToException();
+
+    /// <summary>
+    /// Creates the exception that carries this error: the type named after its kind, such as
+    /// <see cref="ConflictException"/>, or <see cref="ErrorException"/> for a <see cref="CustomError"/>.
+    /// </summary>
+    /// <remarks>
+    /// Call it to throw with a cause: <c>throw Error.Conflict("order:closed", "...").ToException(exception);</c>. Override
+    /// it on a <see cref="CustomError"/> to throw a type of your own.
+    /// </remarks>
+    /// <param name="innerException">The exception that caused this failure, if any.</param>
+    /// <param name="message">
+    /// The text for the logs, which never reaches a response, or <see langword="null"/> for this error's code and message.
+    /// </param>
+    /// <returns>A new exception; the caller throws it.</returns>
+    public virtual ErrorException ToException(Exception? innerException = null, string? message = null)
+    {
+        return new ErrorException(this, message, innerException);
+    }
+
     /// <summary>
     /// Creates a descriptor with <see cref="Code"/>, <see cref="Message"/>, and every <see cref="Metadata"/> entry as a
     /// parameter, which is what the problem response of a <see cref="CustomError"/> carries.
@@ -261,6 +287,12 @@ public sealed record NotFoundError : Error
     public override string Message => $"{Entity} with key '{Key}' was not found.";
 
     /// <inheritdoc/>
+    public override NotFoundException ToException(Exception? innerException = null, string? message = null)
+    {
+        return new NotFoundException(this, message, innerException);
+    }
+
+    /// <inheritdoc/>
     public override IReadOnlyDictionary<string, object?> Metadata =>
         new Dictionary<string, object?>(StringComparer.Ordinal) { ["entity"] = Entity, ["key"] = Key };
 }
@@ -294,6 +326,12 @@ public sealed record UnauthorizedError : Error
 
     /// <inheritdoc/>
     public override string Message => Descriptor?.Description ?? "Authentication required.";
+
+    /// <inheritdoc/>
+    public override UnauthorizedException ToException(Exception? innerException = null, string? message = null)
+    {
+        return new UnauthorizedException(this, message, innerException);
+    }
 
     /// <summary>Determines equality from descriptor presence plus the public code and message.</summary>
     /// <param name="other">The unauthorized error to compare with.</param>
@@ -332,6 +370,12 @@ public sealed record ForbiddenError : Error
 
     /// <inheritdoc/>
     public override string Message => Descriptor.Description;
+
+    /// <inheritdoc/>
+    public override ForbiddenException ToException(Exception? innerException = null, string? message = null)
+    {
+        return new ForbiddenException(this, message, innerException);
+    }
 
     /// <summary>Determines equality from the public code and message, independent of descriptor identity.</summary>
     /// <param name="other">The forbidden error to compare with.</param>
@@ -384,6 +428,12 @@ public sealed record ConflictError : Error
     /// <inheritdoc/>
     public override string Message => Errors.Count == 1 ? Errors[0].Description : $"{Errors.Count} conflicts occurred.";
 
+    /// <inheritdoc/>
+    public override ConflictException ToException(Exception? innerException = null, string? message = null)
+    {
+        return new ConflictException(this, message, innerException);
+    }
+
     /// <summary>Determines equality from the ordered descriptor codes and messages.</summary>
     /// <param name="other">The conflict error to compare with.</param>
     /// <returns><see langword="true"/> when both errors carry equivalent descriptors in the same order.</returns>
@@ -422,6 +472,12 @@ public sealed record PreconditionFailedError : Error
 
     /// <inheritdoc/>
     public override string Message => Descriptor?.Description ?? "A precondition the request sent evaluated to false.";
+
+    /// <inheritdoc/>
+    public override PreconditionFailedException ToException(Exception? innerException = null, string? message = null)
+    {
+        return new PreconditionFailedException(this, message, innerException);
+    }
 
     /// <summary>Determines equality from descriptor presence plus the public code and message.</summary>
     /// <param name="other">The precondition-failed error to compare with.</param>
@@ -485,6 +541,12 @@ public sealed record TooManyRequestsError : Error
     /// <inheritdoc/>
     public override string Message => Descriptor?.Description ?? "Too many requests. Try again later.";
 
+    /// <inheritdoc/>
+    public override TooManyRequestsException ToException(Exception? innerException = null, string? message = null)
+    {
+        return new TooManyRequestsException(this, message, innerException);
+    }
+
     /// <summary>Determines equality from retry window, quota metadata, descriptor presence, code, and message.</summary>
     /// <param name="other">The too-many-requests error to compare with.</param>
     /// <returns><see langword="true"/> when both errors carry equivalent rate-limit state and descriptor text.</returns>
@@ -537,6 +599,12 @@ public sealed record ServiceUnavailableError : Error
     public override string Message =>
         Descriptor?.Description ?? "The service is temporarily unavailable. Try again later.";
 
+    /// <inheritdoc/>
+    public override ServiceUnavailableException ToException(Exception? innerException = null, string? message = null)
+    {
+        return new ServiceUnavailableException(this, message, innerException);
+    }
+
     /// <summary>Determines equality from retry duration, descriptor presence, code, and message.</summary>
     /// <param name="other">The service-unavailable error to compare with.</param>
     /// <returns><see langword="true"/> when both errors carry the same retry delay, code, and message.</returns>
@@ -577,6 +645,12 @@ public sealed record ValidationError : Error
 
     /// <inheritdoc/>
     public override string Message => "One or more validation errors occurred.";
+
+    /// <inheritdoc/>
+    public override ValidationFailedException ToException(Exception? innerException = null, string? message = null)
+    {
+        return new ValidationFailedException(this, message, innerException);
+    }
 
     /// <inheritdoc/>
     // Computed (not field-backed): a `field` backing store would participate in the record's

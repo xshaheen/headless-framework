@@ -10,24 +10,16 @@ using Microsoft.Extensions.Options;
 namespace Headless.Api;
 
 /// <summary>
-/// The one mapping from an <see cref="Error"/> to its problem-details response, shared by the Minimal API and
-/// MVC result conversions, so the two never disagree on which status an error kind gets.
+/// The one mapping from an <see cref="Error"/> to its problem-details response. The Minimal API and MVC result
+/// conversions call it for a returned error, and the exception handler calls it for the error an exception carries, so a
+/// failure answers with the same status, body, and headers however it leaves the application.
 /// </summary>
 /// <remarks>
-/// <para>
 /// <see cref="NotFoundError"/> 404, <see cref="ValidationError"/> 422, <see cref="ForbiddenError"/> 403,
 /// <see cref="UnauthorizedError"/> 401, <see cref="PreconditionFailedError"/> 412, <see cref="TooManyRequestsError"/>
 /// 429, <see cref="ServiceUnavailableError"/> 503, <see cref="ConflictError"/> 409, a <see cref="CustomError"/> the
 /// application mapped through <see cref="HeadlessProblemDetailsOptions.MapError{TError}"/> its mapped status, and every
 /// other <see cref="CustomError"/> 409. The status is the returned <see cref="ProblemDetails.Status"/>.
-/// </para>
-/// <para>
-/// The per-kind builders (<see cref="NotFound"/>, <see cref="Unauthorized"/>, <see cref="Forbidden"/>,
-/// <see cref="Conflict"/>, <see cref="PreconditionFailed"/>, <see cref="Validation"/>, <see cref="TooManyRequests"/>,
-/// <see cref="ServiceUnavailable"/>, <see cref="Mapped"/>) are also what the exception handler calls for the exception
-/// of the same kind, so a returned error and a thrown exception that mean the same failure write the same body and
-/// response headers.
-/// </para>
 /// </remarks>
 internal static class ErrorProblemDetails
 {
@@ -58,26 +50,30 @@ internal static class ErrorProblemDetails
 
         return error switch
         {
-            NotFoundError => NotFound(creator),
-            ValidationError e => Validation(creator, _CamelizeFields(e.Errors)),
-            ForbiddenError e => Forbidden(creator, e.Descriptor),
-            UnauthorizedError e => Unauthorized(creator, e.Descriptor),
-            PreconditionFailedError e => PreconditionFailed(creator, e.Descriptor),
-            TooManyRequestsError e => TooManyRequests(
-                creator,
-                retryAfterSeconds!.Value,
-                e.Descriptor,
-                e.Limit,
-                e.WindowSeconds
+            NotFoundError => creator.EntityNotFound(),
+            ValidationError e => creator.UnprocessableEntity(_CamelizeFields(e.Errors)),
+            ForbiddenError e => creator.Forbidden(error: e.Descriptor),
+            UnauthorizedError e => creator.Unauthorized(error: e.Descriptor),
+            PreconditionFailedError e => creator.PreconditionFailed(
+                error: e.Descriptor ?? GeneralErrors.PreconditionFailed()
             ),
-            ServiceUnavailableError e => ServiceUnavailable(creator, retryAfterSeconds, e.Descriptor),
-            ConflictError e => Conflict(creator, e.Errors),
+            TooManyRequestsError e => creator.TooManyRequests(
+                retryAfterSeconds!.Value,
+                error: e.Descriptor,
+                limit: e.Limit,
+                windowSeconds: e.WindowSeconds
+            ),
+            ServiceUnavailableError e => creator.ServiceUnavailable(
+                retryAfterSeconds: retryAfterSeconds,
+                error: e.Descriptor
+            ),
+            ConflictError e => creator.Conflict(e.Errors),
             CustomError e when mappings?.TryGetStatusCode(e, out var statusCode) == true => Mapped(
                 creator,
                 statusCode,
                 e.ToErrorDescriptor()
             ),
-            CustomError e => Conflict(creator, [e.ToErrorDescriptor()]),
+            CustomError e => creator.Conflict([e.ToErrorDescriptor()]),
         };
     }
 
@@ -103,37 +99,6 @@ internal static class ErrorProblemDetails
     /// <summary>The application's mappings registered in <paramref name="services"/>, if any.</summary>
     public static HeadlessProblemDetailsOptions? GetMappings(IServiceProvider? services) =>
         services?.GetService<IOptions<HeadlessProblemDetailsOptions>>()?.Value;
-
-    /// <summary>The 404 body for a missing entity, whether it was returned as an error or thrown.</summary>
-    public static ProblemDetails NotFound(IProblemDetailsCreator creator) => creator.EntityNotFound();
-
-    /// <summary>The 401 body; a carried reason becomes the <c>detail</c>.</summary>
-    public static ProblemDetails Unauthorized(IProblemDetailsCreator creator, ErrorDescriptor? error) =>
-        creator.Unauthorized(error: error);
-
-    /// <summary>The 403 body; the reason becomes the <c>detail</c>.</summary>
-    public static ProblemDetails Forbidden(IProblemDetailsCreator creator, ErrorDescriptor error) =>
-        creator.Forbidden(error: error);
-
-    /// <summary>The 412 body; defaults to <c>g:precondition_failed</c> when no descriptor was supplied.</summary>
-    public static ProblemDetails PreconditionFailed(IProblemDetailsCreator creator, ErrorDescriptor? error = null) =>
-        creator.PreconditionFailed(error: error ?? GeneralErrors.PreconditionFailed());
-
-    /// <summary>The 429 body with <c>retryAfter</c> and optional descriptor/quota metadata.</summary>
-    public static ProblemDetails TooManyRequests(
-        IProblemDetailsCreator creator,
-        int retryAfterSeconds,
-        ErrorDescriptor? error = null,
-        int? limit = null,
-        int? windowSeconds = null
-    ) => creator.TooManyRequests(retryAfterSeconds, error: error, limit: limit, windowSeconds: windowSeconds);
-
-    /// <summary>The 503 body with optional <c>retryAfter</c> and descriptor.</summary>
-    public static ProblemDetails ServiceUnavailable(
-        IProblemDetailsCreator creator,
-        int? retryAfterSeconds = null,
-        ErrorDescriptor? error = null
-    ) => creator.ServiceUnavailable(retryAfterSeconds: retryAfterSeconds, error: error);
 
     /// <summary>
     /// The body of a failure the application mapped to <paramref name="statusCode"/>: the standard fields, plus the
@@ -172,18 +137,6 @@ internal static class ErrorProblemDetails
             _ => null,
         };
     }
-
-    /// <summary>The 409 body listing every conflicting condition.</summary>
-    public static ProblemDetails Conflict(
-        IProblemDetailsCreator creator,
-        IReadOnlyCollection<ErrorDescriptor> errors
-    ) => creator.Conflict(errors);
-
-    /// <summary>The 422 body listing every field error.</summary>
-    public static ProblemDetails Validation(
-        IProblemDetailsCreator creator,
-        IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>> errors
-    ) => creator.UnprocessableEntity(errors);
 
     /// <summary>
     /// The status <see cref="Create(Error, IProblemDetailsCreator, HeadlessProblemDetailsOptions?)"/> gives

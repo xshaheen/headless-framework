@@ -110,7 +110,7 @@ public sealed class RabbitMqTransportTests : TestBase
         atLimit.Succeeded.Should().BeTrue();
         overLimit.Succeeded.Should().BeFalse();
         overLimit.IsPermanent.Should().BeTrue("resending the same body cannot succeed");
-        overLimit.Exception.Should().BeOfType<PublisherSentFailedException>();
+        overLimit.Exception.Should().BeOfType<MessageSendFailedException>();
         overLimit.Exception!.Message.Should().Contain("ClaimCheck(");
         await _pool.ReceivedWithAnyArgs(1).Rent(AbortToken);
         _ = _SinglePublishedCall();
@@ -188,7 +188,7 @@ public sealed class RabbitMqTransportTests : TestBase
         var result = await transport.SendAsync(_CreateMessage(), AbortToken);
 
         result.Succeeded.Should().BeFalse();
-        result.Exception.Should().BeOfType<PublisherSentFailedException>();
+        result.Exception.Should().BeOfType<MessageSendFailedException>();
         result.Exception!.InnerException.Should().BeSameAs(expectedException);
         _pool.Received(1).Return(_channel);
     }
@@ -326,7 +326,7 @@ public sealed class RabbitMqTransportTests : TestBase
         var result = await transport.SendAsync(_CreateMessage("orders"), AbortToken);
 
         result.Succeeded.Should().BeFalse();
-        result.Exception.Should().BeOfType<PublisherSentFailedException>();
+        result.Exception.Should().BeOfType<MessageSendFailedException>();
         await _pool.DidNotReceiveWithAnyArgs().Rent(AbortToken);
     }
 

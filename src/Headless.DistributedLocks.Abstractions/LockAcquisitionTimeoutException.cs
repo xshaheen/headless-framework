@@ -1,10 +1,14 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Primitives;
 
 namespace Headless.DistributedLocks;
 
-/// <summary>Exception raised when acquiring a distributed lock exceeds the configured timeout.</summary>
+/// <summary>
+/// Exception raised when acquiring a distributed lock exceeds the configured timeout. Another holder still has the
+/// resource, so the same request can succeed later: answers HTTP 503 with <c>g:resource_busy</c>.
+/// </summary>
 /// <remarks>
 /// This exception intentionally inherits <see cref="DistributedLockException"/> rather than
 /// <see cref="TimeoutException"/>. Callers writing <c>catch (TimeoutException)</c> will NOT catch
@@ -14,7 +18,7 @@ namespace Headless.DistributedLocks;
 /// base, while keeping lock-acquisition timeouts distinct from generic I/O-style timeouts.
 /// </remarks>
 [PublicAPI]
-public sealed class LockAcquisitionTimeoutException : DistributedLockException
+public sealed class LockAcquisitionTimeoutException : DistributedLockException, IHasError
 {
     // Validation runs as part of the chained-ctor argument evaluation (left-to-right) so an
     // invalid `resource` throws before the message is interpolated and before the base ctor
@@ -55,6 +59,12 @@ public sealed class LockAcquisitionTimeoutException : DistributedLockException
 
     /// <summary>The resource whose lock acquisition timed out.</summary>
     public string Resource { get; }
+
+    /// <summary>
+    /// The error a response carries. It never names the resource, and has no wait: nothing knows when the holder will
+    /// finish.
+    /// </summary>
+    public Error Error { get; } = Error.ServiceUnavailable(DistributedLockErrors.ResourceBusy());
 
     /// <summary>
     /// Throw shape for the <c>acquireTimeout: TimeSpan.Zero</c> fast-path. The single storage

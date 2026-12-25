@@ -418,7 +418,7 @@ public sealed class RequestClientTests : TestBase
         thrown.Which.RequestId.Should().NotBeNullOrWhiteSpace();
         thrown
             .Which.InnerException.Should()
-            .BeOfType<PublisherSentFailedException>()
+            .BeOfType<MessageSendFailedException>()
             .Which.InnerException.Should()
             .BeOfType<InvalidOperationException>();
         _Pending(provider).TrackedCount.Should().Be(0);

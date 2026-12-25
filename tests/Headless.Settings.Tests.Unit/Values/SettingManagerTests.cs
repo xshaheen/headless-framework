@@ -69,10 +69,7 @@ public sealed class SettingManagerTests : TestBase
 
         var act = () => _sut.SetAsync("App.Theme", "dark", "Tenant", "tenant-1", cancellationToken: AbortToken);
 
-        var error = (await act.Should().ThrowExactlyAsync<ConflictException>())
-            .Which.Errors.Should()
-            .ContainSingle()
-            .Which;
+        var error = (await act.Should().ThrowExactlyAsync<ConflictException>()).Which.Error;
         error.Code.Should().Be(SettingErrors.Codes.SettingProviderNotAllowed);
     }
 

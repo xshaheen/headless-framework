@@ -178,7 +178,9 @@ public sealed class OrderEvents(IBus bus)
 
 ## When a publish throws
 
-A `Durable` `IBus.PublishAsync` or `IQueue.EnqueueAsync` writes its outbox row on the storage's own connection. When the database fails during that write, the call throws the driver's exception unchanged: an `NpgsqlException` on PostgreSQL or a `SqlException` on SQL Server, both `DbException`. A cancelled token throws `OperationCanceledException`.
+A `Durable` `IBus.PublishAsync` or `IQueue.EnqueueAsync` writes its outbox row on the storage's own connection. When the database fails during that write, the call throws the driver's exception unchanged: an `NpgsqlException` on PostgreSQL or a `SqlException` on SQL Server, both `DbException`. A cancelled token throws `OperationCanceledException`. A `Direct` publish the transport refuses throws `MessageSendFailedException`.
+
+The exceptions Messaging defines derive from `MessagingException`: catch it to handle a messaging failure without naming each type. The database, cancellation, and argument errors above and your handler's own exceptions do not derive from it.
 
 - **The exception does not tell you whether the row was written.** The database can commit the insert and then lose the reply. That publish throws the same exception type as a write that never reached the database, and its message is still delivered.
 - **Retry with the same message id.** Set `MessageId` on `PublishOptions` or `QueueOptions` before the first attempt, from the business operation (for example `$"order-placed:{orderId}"`), and pass the same value on every retry. Without it, each attempt gets a fresh id, and nothing can tell the retry from a new message. A recurring job takes the id from its occurrence: see [Publish a message from a recurring job](../jobs/recurring.md#publish-a-message-from-a-recurring-job).
@@ -269,7 +271,7 @@ A guarded publish resolves its tenant in this order:
 2. Otherwise the ambient `ICurrentTenant.Id`, unless `SuppressAmbientBusinessContext` is set.
 3. Otherwise the publish throws `Headless.MultiTenancy.MissingTenantContextException`, unless it is a system message.
 
-`MissingTenantContextException` derives from `Exception`, not `InvalidOperationException`. Catch it directly to map it to an HTTP 4xx or to stop retries. A raw `headless-tenant-id` header written without `TenantId` throws `InvalidOperationException` whether or not strict tenancy is on, so turning the setting on cannot bypass that check.
+`MissingTenantContextException` derives from `ForbiddenException`, not `InvalidOperationException`, so an endpoint answers it with 403. Declare `FailOn<MissingTenantContextException>()` to stop retries. A raw `headless-tenant-id` header written without `TenantId` throws `InvalidOperationException` whether or not strict tenancy is on, so turning the setting on cannot bypass that check.
 
 **System messages.** `MessageOptions.IsSystemMessage = true` lets a publish with no explicit and no ambient tenant go out tenantless instead of throwing. It never removes a resolved tenant, and a system message that sets `SuppressAmbientBusinessContext` while an ambient tenant exists is still rejected. The framework sets it on its own messages (cache invalidations, lock release signals, and settings, features, and permissions change announcements). Leave it unset on application messages. It mirrors `JobOptions.IsSystemJob`.
 
