@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using Headless.Sql;
 using Headless.Sql.SqlServer;
 using Microsoft.Data.SqlClient;
@@ -57,6 +58,66 @@ public sealed class SqlServerDialectConformanceTests(SqlServerTestFixture fixtur
     public override Task should_surface_the_deadlock_after_the_attempt_cap_and_apply_nothing()
     {
         return base.should_surface_the_deadlock_after_the_attempt_cap_and_apply_nothing();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_refuse_to_hold_a_scope_from_a_snapshot_older_than_its_last_hold(bool rowIsOlder)
+    {
+        await _ExecuteAsync("IF DB_ID() > 4 ALTER DATABASE CURRENT SET ALLOW_SNAPSHOT_ISOLATION ON");
+
+        var fault = await HoldFromStaleSnapshotAsync(IsolationLevel.Snapshot, rowIsOlder);
+
+        // The engine reports an update conflict (3960) when it meets the newer row; an update that only finds no row
+        // is reported by the hold.
+        fault
+            .Should()
+            .Match(x => x is DBConcurrencyException || (x is SqlException && ((SqlException)x).Number == 3960));
+    }
+
+    [Fact]
+    public async Task should_hold_unrelated_scopes_at_once_after_a_plan_was_compiled_on_an_empty_table()
+    {
+        // given: the scope table's own shape, a heap with a nonclustered key, whose first hold compiles the plan
+        var name = $"Scopes{Guid.NewGuid():N}";
+        var table = Dialect.Qualify("KitConformance", name);
+        await _ExecuteAsync(
+            $"""
+            IF SCHEMA_ID(N'KitConformance') IS NULL EXEC(N'CREATE SCHEMA [KitConformance]');
+            CREATE TABLE {table} ([Key] nvarchar(64) NOT NULL PRIMARY KEY NONCLUSTERED, [Value] bigint NOT NULL);
+            """
+        );
+
+        foreach (var scope in (string[])["a", "b", "c"])
+        {
+            await using var seeder = new SqlConnection(ConnectionString);
+            await seeder.OpenAsync(AbortToken);
+            await using var seed = await seeder.BeginTransactionAsync(AbortToken);
+            await HoldAsync(seeder, seed, table, scope);
+            await seed.CommitAsync(AbortToken);
+        }
+
+        await using var holder = new SqlConnection(ConnectionString);
+        await holder.OpenAsync(AbortToken);
+        await using var held = await holder.BeginTransactionAsync(AbortToken);
+        await HoldAsync(holder, held, table, "b");
+
+        // when: a scan would wait here for the held row
+        await using var other = new SqlConnection(ConnectionString);
+        await other.OpenAsync(AbortToken);
+        await using var transaction = (SqlTransaction)await other.BeginTransactionAsync(AbortToken);
+        await using (var command = other.CreateCommand())
+        {
+            command.Transaction = transaction;
+            command.CommandText = "SET LOCK_TIMEOUT 0";
+            await command.ExecuteNonQueryAsync(AbortToken);
+        }
+
+        var act = async () => await HoldAsync(other, transaction, table, "a", "c");
+
+        // then
+        await act.Should().NotThrowAsync();
     }
 
     [Fact]

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Runtime.ExceptionServices;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 
@@ -69,5 +70,85 @@ internal static class EfStoreSave
         timeout?.Throw();
 
         return saved;
+    }
+
+    /// <summary>
+    /// Runs a store's write in a transaction of its own, repeats it on a fresh context after a transient fault, and
+    /// never repeats one that may have committed or that ran past its timeout.
+    /// </summary>
+    /// <param name="contextFactory">Creates the context each attempt runs on.</param>
+    /// <param name="write">Writes on the context it receives, whose transaction is open. It runs once per attempt.</param>
+    /// <param name="cancellationToken">Cancels the write.</param>
+    /// <remarks>
+    /// The transaction is explicit on a Headless context too, so its save pipeline joins it and leaves the commit, and
+    /// the decision not to repeat it, to this method.
+    /// </remarks>
+    public static async Task WriteInTransactionAsync<TContext>(
+        this IDbContextFactory<TContext> contextFactory,
+        Func<TContext, CancellationToken, Task> write,
+        CancellationToken cancellationToken
+    )
+        where TContext : DbContext
+    {
+        await using var context = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var strategy = context.Database.CreateExecutionStrategy();
+
+        var fault = strategy.RetriesOnFailure
+            ? await strategy
+                .ExecuteAsync(
+                    async ct =>
+                    {
+                        await using var attempt = await contextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+
+                        return await _AttemptWriteAsync(attempt, write, ct).ConfigureAwait(false);
+                    },
+                    cancellationToken
+                )
+                .ConfigureAwait(false)
+            : await _AttemptWriteAsync(context, write, cancellationToken).ConfigureAwait(false);
+        fault?.Throw();
+    }
+
+    private static async Task<ExceptionDispatchInfo?> _AttemptWriteAsync<TContext>(
+        TContext context,
+        Func<TContext, CancellationToken, Task> write,
+        CancellationToken cancellationToken
+    )
+        where TContext : DbContext
+    {
+        await using var transaction = await context
+            .Database.BeginTransactionAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        var (_, timeout) = await EfStoreStatement
+            .AttemptAsync(
+                context,
+                async ct =>
+                {
+                    await write(context, ct).ConfigureAwait(false);
+
+                    return true;
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        if (timeout is not null)
+        {
+            return timeout;
+        }
+
+        try
+        {
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+
+            return null;
+        }
+#pragma warning disable CA1031 // Returned, not swallowed: the caller rethrows it outside the strategy, which would run a write that may have committed again.
+        catch (Exception exception)
+#pragma warning restore CA1031
+        {
+            return ExceptionDispatchInfo.Capture(exception);
+        }
     }
 }

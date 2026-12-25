@@ -4,4 +4,11 @@
     <PackageTags>headless;sql;dotnet</PackageTags>
     <RootNamespace>Headless.Sql</RootNamespace>
   </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Features" />
+    <InternalsVisibleTo Include="Headless.Permissions" />
+    <InternalsVisibleTo Include="Headless.Settings" />
+    <InternalsVisibleTo Include="Headless.Sql.Tests.Harness" />
+    <InternalsVisibleTo Include="Headless.Sql.SqlServer.Tests.Integration" />
+  </ItemGroup>
 </Project>
