@@ -220,11 +220,14 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             // the lease lapses. The reload only reads, so a transient fault runs it again.
             var roots = await _ExecuteWithRetryAsync(
                     JobsClaimRetry.ClaimTimedOutTimeJobs,
-                    async (_, ct) =>
+                    async (attempt, ct) =>
                     {
                         await using var dbContext = await dbContextFactory
                             .CreateDbContextAsync(ct)
                             .ConfigureAwait(false);
+                        // Opened here, not by the query, so a query that ran past its timeout is told from a failed open.
+                        await dbContext.Database.OpenConnectionAsync(ct).ConfigureAwait(false);
+                        attempt.MarkConnectionOpened();
 
                         // Reload the claimed roots flat and rebuild their non-timed subtree to MaxChainDepth in memory
                         // (a recursive .Select is not EF-translatable), then prune to the claim's leased set so deep
@@ -526,11 +529,14 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             // the lease lapses. The reload only reads, so a transient fault runs it again.
             claimed = await _ExecuteWithRetryAsync(
                     JobsClaimRetry.ClaimTimedOutCronJobOccurrences,
-                    async (_, ct) =>
+                    async (attempt, ct) =>
                     {
                         await using var dbContext = await dbContextFactory
                             .CreateDbContextAsync(ct)
                             .ConfigureAwait(false);
+                        // Opened here, not by the query, so a query that ran past its timeout is told from a failed open.
+                        await dbContext.Database.OpenConnectionAsync(ct).ConfigureAwait(false);
+                        attempt.MarkConnectionOpened();
 
                         return await dbContext
                             .Set<CronJobOccurrenceEntity<TCronJob>>()

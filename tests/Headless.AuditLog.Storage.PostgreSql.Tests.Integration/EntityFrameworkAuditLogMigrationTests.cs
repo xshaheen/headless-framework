@@ -363,6 +363,62 @@ public sealed class EntityFrameworkAuditLogLeastPrivilegeTests(PostgreSqlAuditLo
     }
 
     [Fact]
+    public async Task should_not_repeat_an_owner_purge_that_ran_past_its_timeout()
+    {
+        // given: a delete that outlasts the timeout, counted by a sequence because a rollback does not undo one
+        const string schema = OwnerPurgeAuditDbContext.Schema;
+        await using var owner = await _MigrateAsOwnerAsync<OwnerPurgeAuditDbContext>(schema);
+        await EntityFrameworkAuditLogServices.AddAsync<OwnerPurgeAuditDbContext>(
+            owner,
+            AbortToken,
+            ("expired", _Expired)
+        );
+        await PostgreSqlTestDatabase.ExecuteAsync(
+            fixture.ConnectionString,
+            $"""
+            CREATE SEQUENCE "{schema}"."purge_attempts";
+            CREATE FUNCTION "{schema}"."outlast_timeout"() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$
+            BEGIN
+                PERFORM nextval('"{schema}"."purge_attempts"');
+                PERFORM pg_sleep(30);
+                RETURN OLD;
+            END $$;
+            CREATE TRIGGER "a_outlast_timeout" BEFORE DELETE ON "{schema}"."{_Table}"
+                FOR EACH ROW EXECUTE FUNCTION "{schema}"."outlast_timeout"();
+            """,
+            AbortToken
+        );
+        var now = await PostgreSqlTestDatabase.ServerNowAsync(fixture.ConnectionString, AbortToken);
+        var connectionString = new NpgsqlConnectionStringBuilder(fixture.AppConnectionString) { CommandTimeout = 2 };
+        await using var app = EntityFrameworkAuditLogServices.Create<OwnerPurgeAuditDbContext>(
+            connectionString.ConnectionString,
+            schema,
+            retryOnFailure: true,
+            options => options.PurgeAuthority = AuditLogPurgeAuthority.Owner,
+            new FakeTimeProvider(now)
+        );
+        var retention = app.GetRequiredService<IAuditLogRetention<OwnerPurgeAuditDbContext>>();
+
+        // when
+        var purge = () => retention.PurgeAsync(TimeSpan.FromDays(31), limit: 10, AbortToken);
+
+        // then
+        (await purge.Should().ThrowAsync<NpgsqlException>())
+            .Which.InnerException.Should()
+            .BeOfType<TimeoutException>();
+        (
+            await PostgreSqlTestDatabase.ScalarAsync<long>(
+                fixture.ConnectionString,
+                $"""SELECT last_value FROM "{schema}"."purge_attempts";""",
+                AbortToken
+            )
+        )
+            .Should()
+            .Be(1);
+        (await _ActionsAsync(schema)).Should().Equal("expired");
+    }
+
+    [Fact]
     public async Task should_add_partitions_to_the_migrated_table_and_keep_the_keys_and_indexes_the_model_maps()
     {
         // given, when

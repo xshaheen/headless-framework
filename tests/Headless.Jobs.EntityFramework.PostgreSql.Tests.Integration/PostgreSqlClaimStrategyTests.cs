@@ -381,6 +381,32 @@ public abstract class PostgreSqlClaimRetryConformanceTestsBase<TFixture>(TFixtur
         fault.Commands.Should().Be(1);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task loading_fallback_claimed_rows_does_not_repeat_a_load_that_ran_past_its_timeout(bool cron)
+    {
+        var ct = AbortToken;
+        var fault = new FirstCommandTimeoutInterceptor("culture");
+        await using var host = await Fixture.StartHostAsync(
+            "fallback-load-timeout",
+            waitForStampOwner: true,
+            stopBackgroundRecovery: true,
+            useNativeClaims: true,
+            interceptor: fault,
+            cancellationToken: ct
+        );
+        _ = cron ? await SeedOccurrenceAsync(host.Persistence, ct) : await SeedTimeJobAsync(host.Persistence, ct);
+        fault.Arm();
+
+        Func<Task> claim = cron
+            ? async () => await host.Persistence.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct)
+            : async () => await host.Persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct);
+
+        await claim.Should().ThrowAsync<NpgsqlException>();
+        fault.Commands.Should().Be(1);
+    }
+
     [Fact]
     public async Task a_store_write_that_ran_past_its_timeout_is_not_replayed()
     {

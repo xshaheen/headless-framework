@@ -689,7 +689,7 @@ EF Core audit storage on PostgreSQL: everything `Headless.AuditLog.Storage.Entit
 
 - `setup.UsePostgreSqlEntityFramework<TContext>()` registers EF storage with a PostgreSQL retention and `IAuditLogPartitions<TContext>`.
 - Migration helpers (namespace `Microsoft.EntityFrameworkCore.Migrations`): `AddHeadlessPostgreSqlAuditLogAppendOnly`, `DropHeadlessPostgreSqlAuditLogAppendOnly`, `AddHeadlessPostgreSqlAuditLogPartitions`, and `DropHeadlessPostgreSqlAuditLogPartitions`. See [Retention and append-only storage](#retention-and-append-only-storage) and [Monthly partitions (PostgreSQL)](#monthly-partitions-postgresql).
-- The retention passes the append-only trigger. With `PurgeAuthority.Owner` it calls the `{table}_purge` function instead.
+- The retention passes the append-only trigger. With `PurgeAuthority.Owner` it calls the `{table}_purge` function instead. `EnableRetryOnFailure` repeats neither a purge nor a partition call that ran past the command timeout.
 - The helpers emit the same SQL as raw PostgreSQL storage. Referencing that package registers nothing. Raw storage is selected only by `UsePostgreSql(...)`.
 
 ### Install
