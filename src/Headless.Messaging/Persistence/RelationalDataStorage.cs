@@ -110,9 +110,10 @@ internal sealed partial class RelationalDataStorage
     private readonly string _sequenceRowSql;
     private readonly string _sequenceBlockSql;
     private readonly string _sequenceLockSql;
+    private readonly string[] _missingSubscriptionCondition;
     private readonly string[] _inboxRoutabilitySet;
     private readonly string _inboxRoutabilityCondition;
-    private readonly string[] _inboxRoutabilityReturning;
+    private readonly string[] _leaseAndDueReturning;
     private readonly string _admitInboxSql;
     private readonly string _readInboxGenerationSql;
     private readonly BatchReceiveSql _batchReceiveSql;
@@ -234,6 +235,11 @@ internal sealed partial class RelationalDataStorage
                 """
             )
         );
+        _missingSubscriptionCondition =
+        [
+            _RenderMissingSubscriptionCondition(delayed: false),
+            _RenderMissingSubscriptionCondition(delayed: true),
+        ];
         _inboxRoutabilitySet =
         [
             _RenderInboxRoutabilitySet(orphaned: false),
@@ -241,7 +247,7 @@ internal sealed partial class RelationalDataStorage
         ];
         _inboxRoutabilityCondition =
             $"{_t.IntentType}=@IntentType AND {_t.Generation}=@Generation AND {_t.GenerationIncarnationId}=@GenerationIncarnationId AND {_t.AttemptId}=@AttemptId";
-        _inboxRoutabilityReturning = [.. _t.LeaseColumnNames, _dialect.Name("NextRetryAt")];
+        _leaseAndDueReturning = [.. _t.LeaseColumnNames, _dialect.Name("NextRetryAt")];
         _admitInboxSql = _RenderAdmitInbox();
         _readInboxGenerationSql = _RenderReadInboxGeneration();
         ClaimDelayedSqlForTest = _RenderClaimDelayed();

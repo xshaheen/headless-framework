@@ -505,9 +505,9 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
     )
     {
         // Resolved per cycle: runtime subscriptions attach and detach while the host runs.
-        var consumerIdentities = _hostOwnership?.GetRetriedIdentities();
+        var filter = _hostOwnership?.GetRetryFilter();
         var pickup = await _GetSafelyAsync(
-                token => connection.GetReceivedMessagesOfNeedRetryAsync(state.Key.Lane, consumerIdentities, token),
+                token => connection.GetReceivedMessagesOfNeedRetryAsync(state.Key.Lane, filter, token),
                 state,
                 context.CancellationToken
             )
@@ -535,7 +535,11 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
         {
             var orphans = await _GetSafelyAsync(
                     token =>
-                        connection.GetReceivedInboxOrphansOfNeedRetryAsync(state.Key.Lane, consumerIdentities, token),
+                        connection.GetReceivedInboxOrphansOfNeedRetryAsync(
+                            state.Key.Lane,
+                            filter is { LimitsInboxRows: true } ? filter.ConsumerIdentities : null,
+                            token
+                        ),
                     state,
                     context.CancellationToken
                 )
@@ -604,6 +608,19 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
                 }
 
                 var consumerIdentity = message.Origin.GetConsumerIdentity();
+
+                // No host ran this row's subscription within MissingSubscriptionTimeout, so the claim is there to end
+                // the row. A busy consumer or an open circuit must not put it back: that moves the due time the limit
+                // counts from, and the row would start its whole wait again.
+                if (
+                    message.InboxKey is null
+                    && filter is not null
+                    && !filter.ConsumerIdentities.Contains(consumerIdentity, StringComparer.Ordinal)
+                )
+                {
+                    healthy.Add(message);
+                    continue;
+                }
 
                 // The row's own delivery is still alive on this host, waiting for its permit without a lease. That
                 // delivery keeps putting the row's pickup off, so a claim lands here only when it could not, such as

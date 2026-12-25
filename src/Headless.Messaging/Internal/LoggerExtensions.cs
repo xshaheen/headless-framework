@@ -758,6 +758,14 @@ internal static partial class LoggerExtensions
     );
 
     [LoggerMessage(
+        EventId = 4162,
+        EventName = "MessageWaitsForSubscription",
+        Level = LogLevel.Information,
+        Message = "Stored message {StorageId} waits for a host that runs subscription {Consumer}. It spent no retry."
+    )]
+    internal static partial void MessageWaitsForSubscription(this ILogger logger, Guid storageId, string? consumer);
+
+    [LoggerMessage(
         EventId = 71,
         EventName = "SkippingSuccessfulAlreadyTerminal",
         Level = LogLevel.Information,

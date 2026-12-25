@@ -78,7 +78,7 @@ public sealed class RetryProcessorDistributedLockTests : TestBase
                 .Storage.DidNotReceive()
                 .GetReceivedMessagesOfNeedRetryAsync(
                     MessageLane.Bus,
-                    Arg.Any<IReadOnlyCollection<string>?>(),
+                    Arg.Any<ReceivedRetryFilter?>(),
                     Arg.Any<CancellationToken>()
                 );
         }
@@ -258,7 +258,7 @@ public sealed class RetryProcessorDistributedLockTests : TestBase
             .Storage.Received(1)
             .GetReceivedMessagesOfNeedRetryAsync(
                 MessageLane.Bus,
-                Arg.Any<IReadOnlyCollection<string>?>(),
+                Arg.Any<ReceivedRetryFilter?>(),
                 Arg.Any<CancellationToken>()
             );
     }

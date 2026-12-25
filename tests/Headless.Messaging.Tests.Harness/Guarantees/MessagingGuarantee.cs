@@ -230,6 +230,12 @@ public static class MessagingGuarantees
             realSystem: true,
             "A delayed row claimed by a host that then died is claimed again, once, by another host after the claim's lease ended and the row is a minute past due."
         ),
+        _Bound(
+            "MSG-RETRY-13",
+            GuaranteeArea.DispatchRetry,
+            realSystem: true,
+            "A stored message whose runtime subscription no running host has waits without spending a retry, runs on a host that attaches the subscription, and ends Failed once when none does within the limit."
+        ),
         // Leases and the storage clock
         _Bound(
             "MSG-LEASE-01",
