@@ -489,7 +489,7 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
             WorkflowId = workflowId,
             Function = "orders.start",
             Status = JobStatus.Idle,
-            ExecutionTime = now.UtcDateTime,
+            ScheduledAt = now.UtcDateTime,
             CreatedAt = now,
             UpdatedAt = now,
         };
@@ -499,7 +499,7 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
             WorkflowId = workflowId,
             Function = JobContract.WorkflowCompletionFunction,
             Status = JobStatus.Idle,
-            ExecutionTime = now.UtcDateTime,
+            ScheduledAt = now.UtcDateTime,
             CreatedAt = now,
             UpdatedAt = now,
         };

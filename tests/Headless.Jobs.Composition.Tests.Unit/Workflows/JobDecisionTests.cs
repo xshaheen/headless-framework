@@ -95,11 +95,11 @@ public sealed class JobDecisionTests : TestBase
         workflow.Root.DecisionPaths[0].Root!.DecisionPath.Should().Be("approve");
         workflow.Root.DecisionPaths[0].Root!.OnSuccess.Should().NotBeNull();
         workflow.Root.DecisionPaths[0].Root!.OnSuccess!.DecisionPath.Should().BeNull();
-        workflow.Root.DecisionPaths[0].Root!.OnSuccess!.ExecutionTime.Should().Be(dueAt);
+        workflow.Root.DecisionPaths[0].Root!.OnSuccess!.ScheduledAt.Should().Be(dueAt);
 
         workflow.Root.DecisionPaths[1].Path.Should().Be(_Reject);
         workflow.Root.DecisionPaths[1].Root!.JobType.Should().Be<NoArgJob>();
-        workflow.Root.DecisionPaths[1].Root!.ExecutionTime.Should().Be(dueAt);
+        workflow.Root.DecisionPaths[1].Root!.ScheduledAt.Should().Be(dueAt);
         workflow.Root.DecisionPaths[1].Root!.OnSuccess!.JobType.Should().Be<NoArgJob>();
 
         workflow.Root.DecisionPaths[2].Path.Should().Be(_Done);
@@ -423,10 +423,7 @@ public sealed class JobDecisionTests : TestBase
                 new TimeJobEntity
                 {
                     Function = "unit.decision.step",
-                    ExecutionTime = host
-                        .Services.GetRequiredService<TimeProvider>()
-                        .GetUtcNow()
-                        .UtcDateTime.AddHours(1),
+                    ScheduledAt = host.Services.GetRequiredService<TimeProvider>().GetUtcNow().UtcDateTime.AddHours(1),
                 },
                 AbortToken
             );
@@ -453,7 +450,7 @@ public sealed class JobDecisionTests : TestBase
                     {
                         Function = "unit.decision.step",
                         RunCondition = RunCondition.OnDecision,
-                        ExecutionTime = host
+                        ScheduledAt = host
                             .Services.GetRequiredService<TimeProvider>()
                             .GetUtcNow()
                             .UtcDateTime.AddHours(1),
@@ -534,7 +531,7 @@ public sealed class JobDecisionTests : TestBase
             WorkflowId = wfId,
             Function = "unit.decision.decide",
             Status = JobStatus.Idle,
-            ExecutionTime = now.UtcDateTime.AddSeconds(-1),
+            ScheduledAt = now.UtcDateTime.AddSeconds(-1),
             DeclaredDecisionPaths = ["approve"],
         };
         await provider.AddWorkflowAsync(
@@ -610,7 +607,7 @@ public sealed class JobDecisionTests : TestBase
                     Id = activeParentId,
                     Function = "unit.decision.decide",
                     Status = JobStatus.Idle,
-                    ExecutionTime = now.UtcDateTime.AddHours(1),
+                    ScheduledAt = now.UtcDateTime.AddHours(1),
                 },
             ],
             AbortToken
@@ -661,7 +658,7 @@ public sealed class JobDecisionTests : TestBase
             ),
             OnNodeDeath: "\"on_node_death\"",
             UpdatedAt: "\"updated_at\"",
-            ExecutionTime: "\"execution_time\"",
+            ScheduledAt: "\"scheduled_at\"",
             ParentId: "\"gate_id\"",
             ParentIdIndex: null,
             RunCondition: "\"run_condition\"",
@@ -682,7 +679,7 @@ public sealed class JobDecisionTests : TestBase
             CompensationForStepId: "\"compensation_for_step_id\"",
             CompensationAttemptTimeoutTicks: "\"compensation_attempt_timeout_ticks\"",
             RetryCount: "\"retry_count\"",
-            AuthoredExecutionTime: "\"authored_execution_time\"",
+            AuthoredScheduledAt: "\"authored_scheduled_at\"",
             SkippedReason: "\"skipped_reason\"",
             FailureFingerprint: "\"failure_fingerprint\"",
             WaitArmedAt: "\"wait_armed_at\""

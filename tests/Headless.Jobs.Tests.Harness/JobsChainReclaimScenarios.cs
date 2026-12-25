@@ -52,7 +52,7 @@ public static class JobsChainReclaimScenarios
         reclaimed.Released.Should().Be(3);
         var child = await _ReadAsync(backend, chain.Child, cancellationToken);
         child.Status.Should().Be(JobStatus.Idle);
-        child.ExecutionTime.Should().NotBeNull("a reclaimed descendant needs a due time for a claim to select it");
+        child.ScheduledAt.Should().NotBeNull("a reclaimed descendant needs a due time for a claim to select it");
 
         // and the root's on-failure child is skipped, because the root succeeded
         var refund = await _ReadAsync(backend, chain.Refund, cancellationToken);
@@ -100,7 +100,7 @@ public static class JobsChainReclaimScenarios
         reclaimed.Released.Should().Be(1);
         var child = await _ReadAsync(backend, chain.Child, cancellationToken);
         child.Status.Should().Be(JobStatus.Idle);
-        child.ExecutionTime.Should().NotBeNull("a reclaimed descendant needs a due time for a claim to select it");
+        child.ScheduledAt.Should().NotBeNull("a reclaimed descendant needs a due time for a claim to select it");
 
         var claimedChild = await _ClaimThroughPeekAsync(backend.LiveNode, chain.Root, chain.Child, cancellationToken);
         await _SettleAsync(backend.LiveNode, claimedChild, JobStatus.Succeeded, cancellationToken);
@@ -379,9 +379,7 @@ public static class JobsChainReclaimScenarios
         // then: the matching stranded child gets a due time and runs with its grandchild
         var settledChild = await _ReadAsync(backend, matchingChild.Id, cancellationToken);
         settledChild.Status.Should().Be(JobStatus.Idle);
-        settledChild
-            .ExecutionTime.Should()
-            .NotBeNull("reclaim must stamp a due time on a stranded gated untimed child");
+        settledChild.ScheduledAt.Should().NotBeNull("reclaim must stamp a due time on a stranded gated untimed child");
         var expectedEndedLease =
             leasePath == StrandedUntimedLeasePath.LapsedAfterStartRejected
                 ? RowLeaseState.Abandoned
@@ -419,7 +417,7 @@ public static class JobsChainReclaimScenarios
         // and: the never-claimed RowLeaseState.Idle child is left untouched (preserves MaxChainDepth truncation)
         var unclaimed = await _ReadAsync(backend, deepLeaf.Id, cancellationToken);
         unclaimed.Status.Should().Be(JobStatus.Idle, "reclaim must never move a never-claimed row");
-        unclaimed.ExecutionTime.Should().BeNull("reclaim must never promote a never-claimed row past MaxChainDepth");
+        unclaimed.ScheduledAt.Should().BeNull("reclaim must never promote a never-claimed row past MaxChainDepth");
         unclaimed.Lease.State.Should().Be(RowLeaseState.Idle);
 
         // and: the live child claims and their generation fences are left completely intact
@@ -434,7 +432,7 @@ public static class JobsChainReclaimScenarios
         {
             var live = await _ReadAsync(backend, id, cancellationToken);
             live.Status.Should().Be(JobStatus.Idle, "reclaim must never move a live untimed child claim");
-            live.ExecutionTime.Should().BeNull("reclaim must never stamp a due time onto a live untimed child claim");
+            live.ScheduledAt.Should().BeNull("reclaim must never stamp a due time onto a live untimed child claim");
             live.Lease.Should().Be(expectedLease, "reclaim must keep a live child's lease and generation intact");
         }
 
@@ -469,7 +467,7 @@ public static class JobsChainReclaimScenarios
         var root = _NewJob("chain-reclaim-root", runCondition: null, child, refund);
         await backend.DeadNode.AddTimeJobsAsync([root], cancellationToken);
 
-        // The root has no execution time, so the immediate acquire takes it with its untimed subtree, as a run-now
+        // The root has no scheduled time, so the immediate acquire takes it with its untimed subtree, as a run-now
         // chain is dispatched.
         var acquired = await backend.DeadNode.AcquireImmediateTimeJobsAsync([root.Id], cancellationToken);
         var claimedRoot = acquired.Should().ContainSingle(x => x.Id == root.Id).Subject;
@@ -477,7 +475,7 @@ public static class JobsChainReclaimScenarios
 
         var childRow = await _ReadAsync(backend, child.Id, cancellationToken);
         childRow.Lease.Holder.Should().Be(owner, "the child runs under the root's claim");
-        childRow.ExecutionTime.Should().BeNull();
+        childRow.ScheduledAt.Should().BeNull();
 
         await _WriteAsync(backend.DeadNode, root.Id, claimedRoot.Lease, JobStatus.Succeeded, cancellationToken);
         await _WriteAsync(backend.DeadNode, child.Id, childRow.Lease, JobStatus.InProgress, cancellationToken);
@@ -501,7 +499,7 @@ public static class JobsChainReclaimScenarios
         {
             // given: a succeeded parent and its long-overdue child, released by one pass and seen by the scheduler
             var child = _NewJob("chain-repeat-child", RunCondition.OnSuccess);
-            child.ExecutionTime = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            child.ScheduledAt = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
             var parent = _NewJob("chain-repeat-parent", runCondition: null, child);
             parent.Status = JobStatus.Succeeded;
             await store.AddTimeJobsAsync([parent], cancellationToken);
@@ -561,8 +559,8 @@ public static class JobsChainReclaimScenarios
         var row = await store.GetTimeJobByIdAsync(id, cancellationToken);
 
         throw new InvalidOperationException(
-            $"Job {id} was not claimed after {_PeekAttempts} peeks: status {row?.Status}, execution time "
-                + $"{row?.ExecutionTime:O}, lease {row?.Lease.State} held by {row?.Lease.Holder}."
+            $"Job {id} was not claimed after {_PeekAttempts} peeks: status {row?.Status}, scheduled time "
+                + $"{row?.ScheduledAt:O}, lease {row?.Lease.State} held by {row?.Lease.Holder}."
         );
     }
 

@@ -13,27 +13,27 @@ public sealed record CronRecoveryRequest
     /// <summary>The cron definition entering recovery.</summary>
     public required Guid CronJobId { get; init; }
 
-    /// <summary>The exact durable watermark the caller observed. Also the exclusive lower bound of the missed window.</summary>
-    public required DateTime ObservedReconciledThroughUtc { get; init; }
+    /// <summary>The exact durable watermark (UTC) the caller observed. Also the exclusive lower bound of the missed window.</summary>
+    public required DateTime ObservedReconciledThrough { get; init; }
 
     /// <summary>
-    /// The exact durable projection (<see cref="CronJobEntity.NextDueUtc"/>) the caller observed. Recovery is rejected
+    /// The exact durable projection (<see cref="CronJobEntity.NextDueAt"/>, UTC) the caller observed. Recovery is rejected
     /// if it no longer matches, so a backlog evaluated under rules a concurrent rebase already replaced is never
     /// resolved.
     /// </summary>
-    public required DateTime ObservedNextDueUtc { get; init; }
+    public required DateTime ObservedNextDueAt { get; init; }
 
     /// <summary>The exact durable schedule revision the caller observed.</summary>
     public required long ExpectedScheduleRevision { get; init; }
 
     /// <summary>
-    /// The recovery instant — the store instant recovery ran at. Becomes the new watermark and the inclusive upper
+    /// The recovery instant — the store's UTC instant recovery ran at. Becomes the new watermark and the inclusive upper
     /// bound of the missed window, so the backlog it resolved is never reconsidered.
     /// </summary>
-    public required DateTime RecoveredThroughUtc { get; init; }
+    public required DateTime RecoveredThrough { get; init; }
 
-    /// <summary>The projection to persist: the first occurrence after <see cref="RecoveredThroughUtc"/>.</summary>
-    public required DateTime NextDueUtc { get; init; }
+    /// <summary>The projection (UTC) to persist: the first occurrence after <see cref="RecoveredThrough"/>.</summary>
+    public required DateTime NextDueAt { get; init; }
 
     /// <summary>
     /// Fingerprint of the rules the backlog and the new projection were evaluated under, persisted with the position
@@ -42,13 +42,13 @@ public sealed record CronRecoveryRequest
     public required string EvaluationFingerprint { get; init; }
 
     /// <summary>
-    /// Last schedule instant actually examined by a saturated bounded evaluation. Used only when coalesce found every
+    /// Last schedule instant (UTC) actually examined by a saturated bounded evaluation. Used only when coalesce found every
     /// examined instant already accounted for, so recovery can persist prefix progress without skipping unseen work.
     /// </summary>
-    public required DateTime BoundedProgressThroughUtc { get; init; }
+    public required DateTime BoundedProgressThrough { get; init; }
 
-    /// <summary>Projection immediately after <see cref="BoundedProgressThroughUtc"/>.</summary>
-    public required DateTime NextDueAfterBoundedProgressUtc { get; init; }
+    /// <summary>Projection (UTC) immediately after <see cref="BoundedProgressThrough"/>.</summary>
+    public required DateTime NextDueAfterBoundedProgress { get; init; }
 
     /// <summary>Whether more elapsed schedule instants existed beyond the bounded evaluation page.</summary>
     public required bool EvaluationSaturated { get; init; }
@@ -57,20 +57,20 @@ public sealed record CronRecoveryRequest
     public required MissedRunPolicy Policy { get; init; }
 
     /// <summary>
-    /// First occurrence after the observed watermark. The coalesced run's preferred scheduled instant and durable
+    /// First occurrence (UTC) after the observed watermark. The coalesced run's preferred scheduled instant and durable
     /// recovery stamp, and exact even when the backlog count saturated, because it is the first instant the walk
     /// visits.
     /// </summary>
-    public required DateTime EarliestMissedUtc { get; init; }
+    public required DateTime EarliestMissedAt { get; init; }
 
     /// <summary>
-    /// Every missed instant the evaluation walk visited, in schedule order — the first element is
-    /// <see cref="EarliestMissedUtc"/>, and the list is bounded by the evaluation ceiling. Coalesce materializes its
+    /// Every missed UTC instant the evaluation walk visited, in schedule order — the first element is
+    /// <see cref="EarliestMissedAt"/>, and the list is bounded by the evaluation ceiling. Coalesce materializes its
     /// run at the FIRST of these not already accounted for by an executing or terminal occurrence — stepping past an
     /// already-occupied instant while still owing the backlog a run when later instants were genuinely missed.
     /// Transient input only — never persisted.
     /// </summary>
-    public required IReadOnlyList<DateTime> MissedInstantsUtc { get; init; }
+    public required IReadOnlyList<DateTime> MissedInstants { get; init; }
 
     /// <summary>Identifier to use when the coalesced run has to be created rather than repurposed.</summary>
     public required Guid CoalescedOccurrenceId { get; init; }
@@ -79,7 +79,7 @@ public sealed record CronRecoveryRequest
     public NodeDeathPolicy OnNodeDeath { get; init; } = NodeDeathPolicy.Retry;
 
     /// <summary>Observational timestamp for audit fields on rows this recovery touches.</summary>
-    public required DateTimeOffset OperationTimeUtc { get; init; }
+    public required DateTimeOffset AuditAt { get; init; }
 }
 
 /// <summary>What a recovery actually did, read back from the store.</summary>
@@ -91,7 +91,7 @@ public sealed record CronRecoveryResult<TCronJob>
     /// <summary>
     /// The single run standing in for the backlog, or <see langword="null"/> under skip — and under coalesce only
     /// when EVERY missed instant is already accounted for by an executing or terminal occurrence. Its
-    /// <c>ExecutionTime</c> is the earliest unaccounted-for instant, which is later than the earliest missed
+    /// <c>ScheduledAt</c> is the earliest unaccounted-for instant, which is later than the earliest missed
     /// instant when recovery stepped past occupied ones.
     /// </summary>
     public CronJobOccurrenceEntity<TCronJob>? CoalescedRun { get; init; }
@@ -107,9 +107,9 @@ public sealed record CronRecoveryResult<TCronJob>
     /// </summary>
     public CronJobOccurrenceEntity<TCronJob>? OverlapSkippedRun { get; init; }
 
-    /// <summary>The persisted watermark after recovery.</summary>
-    public required DateTime ReconciledThroughUtc { get; init; }
+    /// <summary>The persisted watermark (UTC) after recovery.</summary>
+    public required DateTime ReconciledThrough { get; init; }
 
-    /// <summary>The persisted projection after recovery.</summary>
-    public required DateTime NextDueUtc { get; init; }
+    /// <summary>The persisted projection (UTC) after recovery.</summary>
+    public required DateTime NextDueAt { get; init; }
 }

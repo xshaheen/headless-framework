@@ -414,14 +414,14 @@ describe('jobs dashboard', () => {
   it('lists the next recurring runs soonest first, leaving out paused ones', async () => {
     open({
       cronJobs: [
-        cronJob({ id: 'c1', function: 'reports.daily', expression: '0 6 * * *', nextDueUtc: '2026-11-06T06:00:00Z' }),
+        cronJob({ id: 'c1', function: 'reports.daily', expression: '0 6 * * *', nextDueAt: '2026-11-06T06:00:00Z' }),
         cronJob({
           id: 'c2',
           function: 'sandbox.progress',
           expression: '*/30 * * * * *',
-          nextDueUtc: '2026-11-05T10:00:06.500Z',
+          nextDueAt: '2026-11-05T10:00:06.500Z',
         }),
-        cronJob({ id: 'c3', function: 'cleanup.sessions', isPaused: true, nextDueUtc: '2026-11-05T10:00:01Z' }),
+        cronJob({ id: 'c3', function: 'cleanup.sessions', isPaused: true, nextDueAt: '2026-11-05T10:00:01Z' }),
       ],
     })
 
@@ -448,7 +448,7 @@ describe('jobs dashboard', () => {
           id: 'c1',
           function: 'sandbox.overlap-fails',
           expression: '*/5 * * * * *',
-          nextDueUtc: '2026-11-05T09:59:18Z',
+          nextDueAt: '2026-11-05T09:59:18Z',
         }),
       ],
     })
@@ -522,11 +522,11 @@ describe('jobs dashboard', () => {
 
   it('shows the scheduled time job as the next execution when it is due before the next cron fire', async () => {
     const view = open({
-      cronJobs: [cronJob({ function: 'reports.nightly', nextDueUtc: '2026-11-06T01:00:00Z' })],
+      cronJobs: [cronJob({ function: 'reports.nightly', nextDueAt: '2026-11-06T01:00:00Z' })],
       extra: (request) =>
         request.path === 'jobs/runs' && request.query?.kind === 'TimeJob'
           ? {
-              items: [run('Idle', { function: 'export.ledger', executionTime: '2026-11-05T12:00:30Z' })],
+              items: [run('Idle', { function: 'export.ledger', scheduledAt: '2026-11-05T12:00:30Z' })],
               count: 1,
               countCapped: false,
             }
@@ -538,17 +538,17 @@ describe('jobs dashboard', () => {
     expect(view.requests.find((request) => request.query?.kind === 'TimeJob')?.query).toMatchObject({
       status: ['Idle', 'Queued'],
       from: expect.stringMatching(/^2026-11-05T10:00:/),
-      sort: 'executionTime',
+      sort: 'scheduledAt',
       direction: 'ascending',
       limit: '1',
     })
   })
 
   it('reads the next time job again once the shown one starts', async () => {
-    const due = run('Idle', { function: 'export.ledger', executionTime: '2026-11-05T12:00:30Z' })
+    const due = run('Idle', { function: 'export.ledger', scheduledAt: '2026-11-05T12:00:30Z' })
     const waiting = [due]
     const view = open({
-      cronJobs: [cronJob({ function: 'reports.nightly', nextDueUtc: '2026-11-06T01:00:00Z' })],
+      cronJobs: [cronJob({ function: 'reports.nightly', nextDueAt: '2026-11-06T01:00:00Z' })],
       extra: (request) =>
         request.path === 'jobs/runs' && request.query?.kind === 'TimeJob'
           ? { items: waiting, count: waiting.length, countCapped: false }
@@ -566,10 +566,10 @@ describe('jobs dashboard', () => {
   })
 
   it('reads the next time job again on the next visit when the operator leaves before the burst settles', async () => {
-    const due = run('Idle', { function: 'export.ledger', executionTime: '2026-11-05T12:00:30Z' })
+    const due = run('Idle', { function: 'export.ledger', scheduledAt: '2026-11-05T12:00:30Z' })
     const waiting = [due]
     const view = open({
-      cronJobs: [cronJob({ function: 'reports.nightly', nextDueUtc: '2026-11-06T01:00:00Z' })],
+      cronJobs: [cronJob({ function: 'reports.nightly', nextDueAt: '2026-11-06T01:00:00Z' })],
       extra: (request) =>
         request.path === 'jobs/runs' && request.query?.kind === 'TimeJob'
           ? { items: waiting, count: waiting.length, countCapped: false }
@@ -592,7 +592,7 @@ describe('jobs dashboard', () => {
   it('reads the next time job again after a run change that carries no projection', async () => {
     const waiting: Run[] = []
     const view = open({
-      cronJobs: [cronJob({ function: 'reports.nightly', nextDueUtc: '2026-11-06T01:00:00Z' })],
+      cronJobs: [cronJob({ function: 'reports.nightly', nextDueAt: '2026-11-06T01:00:00Z' })],
       extra: (request) =>
         request.path === 'jobs/runs' && request.query?.kind === 'TimeJob'
           ? { items: waiting, count: waiting.length, countCapped: false }
@@ -603,7 +603,7 @@ describe('jobs dashboard', () => {
     await waitFor(() => expect(header.textContent).toContain('reports.nightly'))
 
     // A projection-less change names no kind or time, so it may be a time job now due before the cron fire.
-    const due = run('Idle', { function: 'export.ledger', executionTime: '2026-11-05T12:00:30Z' })
+    const due = run('Idle', { function: 'export.ledger', scheduledAt: '2026-11-05T12:00:30Z' })
     waiting.push(due)
     act(() => view.stream.push('change', { ...change(due), projection: null }))
     await act(() => vi.advanceTimersByTimeAsync(1_000))
@@ -613,7 +613,7 @@ describe('jobs dashboard', () => {
 
   it('reads the next time job once for a burst of run changes, after it settles', async () => {
     const view = open({
-      cronJobs: [cronJob({ function: 'reports.nightly', nextDueUtc: '2026-11-06T01:00:00Z' })],
+      cronJobs: [cronJob({ function: 'reports.nightly', nextDueAt: '2026-11-06T01:00:00Z' })],
       extra: (request) =>
         request.path === 'jobs/runs' && request.query?.kind === 'TimeJob'
           ? { items: [], count: 0, countCapped: false }
@@ -640,7 +640,7 @@ describe('jobs dashboard', () => {
 
   it('reads the next time job and the days again on a stream reset, which no change patches', async () => {
     const view = open({
-      cronJobs: [cronJob({ function: 'reports.nightly', nextDueUtc: '2026-11-06T01:00:00Z' })],
+      cronJobs: [cronJob({ function: 'reports.nightly', nextDueAt: '2026-11-06T01:00:00Z' })],
       daily: () => ({ Succeeded: 3 }),
       extra: (request) =>
         request.path === 'jobs/runs' && request.query?.kind === 'TimeJob'
@@ -665,11 +665,11 @@ describe('jobs dashboard', () => {
 
   it('keeps the next cron fire as the next execution when no time job is due before it', async () => {
     open({
-      cronJobs: [cronJob({ function: 'reports.nightly', nextDueUtc: '2026-11-05T11:00:30Z' })],
+      cronJobs: [cronJob({ function: 'reports.nightly', nextDueAt: '2026-11-05T11:00:30Z' })],
       extra: (request) =>
         request.path === 'jobs/runs' && request.query?.kind === 'TimeJob'
           ? {
-              items: [run('Idle', { function: 'export.ledger', executionTime: '2026-11-05T12:00:30Z' })],
+              items: [run('Idle', { function: 'export.ledger', scheduledAt: '2026-11-05T12:00:30Z' })],
               count: 1,
               countCapped: false,
             }

@@ -11,7 +11,7 @@ public sealed class JobExecutionStateTests
 
         context
             .SetProperty(c => c.Status, JobStatus.InProgress)
-            .SetProperty(c => c.ElapsedTime, 123L)
+            .SetProperty(c => c.ElapsedMilliseconds, 123L)
             .SetProperty(c => c.ReleaseLock, true);
 
         var updated = context.PropertiesToUpdate;
@@ -22,14 +22,14 @@ public sealed class JobExecutionStateTests
                 new[]
                 {
                     nameof(JobExecutionState.Status),
-                    nameof(JobExecutionState.ElapsedTime),
+                    nameof(JobExecutionState.ElapsedMilliseconds),
                     nameof(JobExecutionState.ReleaseLock),
                 }
             );
 
         updated.Should().HaveCount(3);
         context.Status.Should().Be(JobStatus.InProgress);
-        context.ElapsedTime.Should().Be(123L);
+        context.ElapsedMilliseconds.Should().Be(123L);
         context.ReleaseLock.Should().BeTrue();
     }
 
@@ -38,7 +38,7 @@ public sealed class JobExecutionStateTests
     {
         var context = new JobExecutionState() { FunctionName = "Test" };
 
-        context.SetProperty(c => c.Status, JobStatus.Succeeded).SetProperty(c => c.ElapsedTime, 500L);
+        context.SetProperty(c => c.Status, JobStatus.Succeeded).SetProperty(c => c.ElapsedMilliseconds, 500L);
 
         context.PropertiesToUpdate.Should().NotBeEmpty();
 
@@ -52,12 +52,12 @@ public sealed class JobExecutionStateTests
     {
         var context = new JobExecutionState() { FunctionName = "Test" };
 
-        context.SetProperty(c => c.Status, JobStatus.Succeeded).SetProperty(c => c.ElapsedTime, 250L);
+        context.SetProperty(c => c.Status, JobStatus.Succeeded).SetProperty(c => c.ElapsedMilliseconds, 250L);
 
         context.ResetUpdateProps();
 
         context.Status.Should().Be(JobStatus.Succeeded);
-        context.ElapsedTime.Should().Be(250L);
+        context.ElapsedMilliseconds.Should().Be(250L);
         context.PropertiesToUpdate.Should().BeEmpty();
     }
 
@@ -94,7 +94,7 @@ public sealed class JobExecutionStateTests
     {
         var context = new JobExecutionState() { FunctionName = "Test" };
 
-        Action act = () => context.SetProperty(c => c.ElapsedTime + 1, 10L);
+        Action act = () => context.SetProperty(c => c.ElapsedMilliseconds + 1, 10L);
 
         act.Should().Throw<ArgumentException>().WithMessage("*Expression must point to a property*");
     }

@@ -61,7 +61,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         job.Id = result.JobId;
         if (result.Created)
         {
-            job.ExecutionTime = persisted.ExecutionTime;
+            job.ScheduledAt = persisted.ScheduledAt;
         }
 
         return result;
@@ -195,6 +195,6 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         await context.Set<TTimeJob>().AddAsync(job, cancellationToken).ConfigureAwait(false);
         await context.SaveChangesAndStampAsync<TTimeJob, TCronJob>(cancellationToken).ConfigureAwait(false);
-        return new JobIdempotencyEnqueueResult(job.Id, Created: true) { StoreUtcNow = seeder is null ? null : now };
+        return new JobIdempotencyEnqueueResult(job.Id, Created: true) { StoreNow = seeder is null ? null : now };
     }
 }

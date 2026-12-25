@@ -54,16 +54,16 @@ public sealed class CronFingerprintSweepTests : TestBase
         result.Rebased.Should().Be(1);
         var after = await _GetAsync(provider, definition.Id);
         after
-            .NextDueUtc.Should()
+            .NextDueAt.Should()
             .BeBefore(
-                definition.NextDueUtc,
+                definition.NextDueAt,
                 "an occurrence the new rules moved earlier must not stay suppressed behind the stale later projection"
             );
         after.EvaluationFingerprint.Should().NotBeNull().And.NotBe(staleFingerprint);
         after
-            .ReconciledThroughUtc.Should()
+            .ReconciledThrough.Should()
             .Be(
-                definition.ReconciledThroughUtc,
+                definition.ReconciledThrough,
                 "a rebase keeps the watermark, so runs owed behind it still reach the missed-run policy"
             );
     }
@@ -81,9 +81,9 @@ public sealed class CronFingerprintSweepTests : TestBase
         await _SweepAsync(manager);
 
         var after = await _GetAsync(provider, definition.Id);
-        after.ReconciledThroughUtc.Should().Be(watermark);
+        after.ReconciledThrough.Should().Be(watermark);
         after
-            .NextDueUtc.Should()
+            .NextDueAt.Should()
             .Be(watermark.AddMinutes(1), "the projection is the first occurrence after the watermark");
     }
 
@@ -100,18 +100,18 @@ public sealed class CronFingerprintSweepTests : TestBase
 
         result.Rebased.Should().Be(1);
         var after = await _GetAsync(provider, definition.Id);
-        after.ReconciledThroughUtc.Should().Be(watermark);
-        after.NextDueUtc.Should().Be(_Now.AddMinutes(-30));
+        after.ReconciledThrough.Should().Be(watermark);
+        after.NextDueAt.Should().Be(_Now.AddMinutes(-30));
 
         var pending = new CronScheduleCache(TimeZoneInfo.Utc).EvaluatePending(
             after.Expression,
             after.TimeZoneId,
-            after.ReconciledThroughUtc,
+            after.ReconciledThrough,
             _Now,
             after.MissedRunGraceSeconds
         );
         pending.IsRecovery.Should().BeTrue("the owed run is past its grace, so dispatch routes it through the policy");
-        pending.EarliestPendingUtc.Should().Be(_Now.AddMinutes(-30));
+        pending.EarliestPendingAt.Should().Be(_Now.AddMinutes(-30));
     }
 
     [Fact]
@@ -124,7 +124,7 @@ public sealed class CronFingerprintSweepTests : TestBase
         var result = await _SweepAsync(manager);
 
         result.Rebased.Should().Be(1);
-        (await _GetAsync(provider, definition.Id)).NextDueUtc.Should().Be(DateTime.MaxValue);
+        (await _GetAsync(provider, definition.Id)).NextDueAt.Should().Be(DateTime.MaxValue);
     }
 
     [Fact]
@@ -142,14 +142,14 @@ public sealed class CronFingerprintSweepTests : TestBase
 
         result.Rebased.Should().Be(0, "rebasing from an unset watermark would replay the definition's whole history");
         var swept = await _GetAsync(provider, definition.Id);
-        swept.ReconciledThroughUtc.Should().Be(default);
-        swept.NextDueUtc.Should().Be(default);
+        swept.ReconciledThrough.Should().Be(default);
+        swept.NextDueAt.Should().Be(default);
 
         await manager.GetNextJobs(AbortToken);
 
         var positioned = await _GetAsync(provider, definition.Id);
-        positioned.ReconciledThroughUtc.Should().Be(_Now, "the creation rule positions it at the store instant");
-        positioned.NextDueUtc.Should().Be(_Now.AddMinutes(1));
+        positioned.ReconciledThrough.Should().Be(_Now, "the creation rule positions it at the store instant");
+        positioned.NextDueAt.Should().Be(_Now.AddMinutes(1));
         positioned
             .EvaluationFingerprint.Should()
             .Be(new CronScheduleCache(TimeZoneInfo.Utc).ComputeEvaluationFingerprint(timeZoneId: null));
@@ -170,8 +170,8 @@ public sealed class CronFingerprintSweepTests : TestBase
 
         result.Rebased.Should().Be(0);
         (await _GetAsync(provider, definition.Id))
-            .NextDueUtc.Should()
-            .Be(definition.NextDueUtc, "matching rules means there is nothing to re-derive");
+            .NextDueAt.Should()
+            .Be(definition.NextDueAt, "matching rules means there is nothing to re-derive");
     }
 
     [Fact]
@@ -258,7 +258,7 @@ public sealed class CronFingerprintSweepTests : TestBase
         result.SkippedNodeLocal.Should().Be(1, "the node reports what it could not evaluate without acting on it");
         var stored = await _GetAsync(provider, unresolvable.Id);
         stored
-            .FingerprintRetryAfterUtc.Should()
+            .FingerprintRetryAfter.Should()
             .BeNull("a durable retry boundary quarantines the definition on every node, not just this one");
         stored.FingerprintFailureCount.Should().Be(0);
     }
@@ -300,7 +300,7 @@ public sealed class CronFingerprintSweepTests : TestBase
         result.Deferred.Should().Be(1);
         result.SkippedNodeLocal.Should().Be(0, "the defect is in the definition, not in this host");
         var stored = await _GetAsync(provider, invalid.Id);
-        stored.FingerprintRetryAfterUtc.Should().NotBeNull();
+        stored.FingerprintRetryAfter.Should().NotBeNull();
         stored.FingerprintFailureCount.Should().Be(1);
     }
 
@@ -327,7 +327,7 @@ public sealed class CronFingerprintSweepTests : TestBase
         second.Rebased.Should().Be(1);
         var storedInvalid = await _GetAsync(provider, invalidA.Id);
         storedInvalid.FingerprintFailureCount.Should().Be(1);
-        storedInvalid.FingerprintRetryAfterUtc.Should().NotBeNull();
+        storedInvalid.FingerprintRetryAfter.Should().NotBeNull();
         (await _GetAsync(provider, healthy.Id)).EvaluationFingerprint.Should().NotBe("stale");
     }
 
@@ -407,7 +407,7 @@ public sealed class CronFingerprintSweepTests : TestBase
             accepted.Should().BeTrue();
             var stored = await _GetAsync(provider, definition.Id);
             stored.FingerprintFailureCount.Should().Be(index + 1);
-            stored.FingerprintRetryAfterUtc.Should().Be(before.AddHours(expectedHours[index]));
+            stored.FingerprintRetryAfter.Should().Be(before.AddHours(expectedHours[index]));
             time.Advance(TimeSpan.FromHours(expectedHours[index]) + TimeSpan.FromSeconds(1));
         }
     }
@@ -418,7 +418,7 @@ public sealed class CronFingerprintSweepTests : TestBase
         var (_, provider, _) = _Create();
         var definition = _Definition(nextDue: _Now.AddDays(1));
         definition.FingerprintFailureCount = 2;
-        definition.FingerprintRetryAfterUtc = _Now.AddHours(1);
+        definition.FingerprintRetryAfter = _Now.AddHours(1);
         await provider.InsertCronJobsAsync([definition], AbortToken);
 
         var accepted = await provider.DeferStaleFingerprintDefinitionAsync(
@@ -429,7 +429,7 @@ public sealed class CronFingerprintSweepTests : TestBase
         accepted.Should().BeFalse();
         var stored = await _GetAsync(provider, definition.Id);
         stored.FingerprintFailureCount.Should().Be(2);
-        stored.FingerprintRetryAfterUtc.Should().Be(_Now.AddHours(1));
+        stored.FingerprintRetryAfter.Should().Be(_Now.AddHours(1));
     }
 
     [Fact]
@@ -438,7 +438,7 @@ public sealed class CronFingerprintSweepTests : TestBase
         var (manager, provider, _) = _Create();
         var definition = _Definition(nextDue: _Now.AddDays(1));
         definition.FingerprintFailureCount = 3;
-        definition.FingerprintRetryAfterUtc = _Now.AddMinutes(-1);
+        definition.FingerprintRetryAfter = _Now.AddMinutes(-1);
         await provider.InsertCronJobsAsync([definition], AbortToken);
 
         var result = await _SweepAsync(manager, limit: 1);
@@ -446,7 +446,7 @@ public sealed class CronFingerprintSweepTests : TestBase
         result.Rebased.Should().Be(1);
         var stored = await _GetAsync(provider, definition.Id);
         stored.FingerprintFailureCount.Should().Be(0);
-        stored.FingerprintRetryAfterUtc.Should().BeNull();
+        stored.FingerprintRetryAfter.Should().BeNull();
     }
 
     [Fact]
@@ -623,7 +623,7 @@ public sealed class CronFingerprintSweepTests : TestBase
         {
             CronJobId = definition.Id,
             ExpectedScheduleRevision = expectedRevision ?? definition.ScheduleRevision,
-            ObservedReconciledThroughUtc = definition.ReconciledThroughUtc,
+            ObservedReconciledThrough = definition.ReconciledThrough,
             ObservedEvaluationFingerprint = definition.EvaluationFingerprint,
             InitialDelay = TimeSpan.FromHours(1),
             MaximumDelay = TimeSpan.FromHours(24),
@@ -633,7 +633,7 @@ public sealed class CronFingerprintSweepTests : TestBase
         new()
         {
             Candidates = [.. candidates.Select(_Candidate)],
-            StoreUtcNow = _Now,
+            StoreNow = _Now,
             SnapshotHighWatermarkId = highWatermark,
             HasMore = hasMore,
         };
@@ -759,8 +759,8 @@ public sealed class CronFingerprintSweepTests : TestBase
             Expression = definition.Expression,
             TimeZoneId = definition.TimeZoneId,
             ScheduleRevision = definition.ScheduleRevision,
-            ReconciledThroughUtc = definition.ReconciledThroughUtc,
-            NextDueUtc = definition.NextDueUtc,
+            ReconciledThrough = definition.ReconciledThrough,
+            NextDueAt = definition.NextDueAt,
             Retries = definition.Retries,
             RetryDelays = definition.RetryDelays,
             OnNodeDeath = definition.OnNodeDeath,
@@ -784,8 +784,8 @@ public sealed class CronFingerprintSweepTests : TestBase
             Expression = expression,
             TimeZoneId = timeZoneId,
             ScheduleRevision = 2,
-            ReconciledThroughUtc = reconciledThrough ?? _Now.AddMinutes(-1),
-            NextDueUtc = nextDue ?? _Now.AddDays(20),
+            ReconciledThrough = reconciledThrough ?? _Now.AddMinutes(-1),
+            NextDueAt = nextDue ?? _Now.AddDays(20),
             EvaluationFingerprint = fingerprint,
             CreatedAt = new DateTimeOffset(_Now.AddHours(-1), TimeSpan.Zero),
             UpdatedAt = new DateTimeOffset(_Now.AddMinutes(-1), TimeSpan.Zero),

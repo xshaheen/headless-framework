@@ -1062,16 +1062,16 @@ public static partial class JobsCoordinationFixtureExtensions
         CancellationToken cancellationToken,
         NodeDeathPolicy onNodeDeath = NodeDeathPolicy.Retry,
         DateTime? lockedUntil = null,
-        DateTime? executionTime = null
+        DateTime? scheduledAt = null
     )
     {
         // Status and OnNodeDeath persist as enum names (HasConversion<string>), so seed the names, not ordinals.
         var lease = SeedLease((JobStatus)status, ownerId, lockedUntil);
         return fixture.ExecuteSqlAsync(
-            $"INSERT INTO {fixture.QualifiedTimeJobsTable} ({_InsertColumns}, \"ContractVersion\", \"ExecutionTime\") "
+            $"INSERT INTO {fixture.QualifiedTimeJobsTable} ({_InsertColumns}, \"ContractVersion\", \"ScheduledAt\") "
                 + "VALUES (@id, @function, @function, @status, "
                 + $"{fixture.UtcNowSqlExpression}, {fixture.UtcNowSqlExpression}, 0, 0, 0, @onNodeDeath, {_LeaseValues}, '1', "
-                + "@executionTime);",
+                + "@scheduledAt);",
             cancellationToken,
             [
                 ("@id", id),
@@ -1079,7 +1079,7 @@ public static partial class JobsCoordinationFixtureExtensions
                 ("@status", ((JobStatus)status).ToString()),
                 ("@onNodeDeath", onNodeDeath.ToString()),
                 .. _LeaseParameters(lease),
-                ("@executionTime", executionTime),
+                ("@scheduledAt", scheduledAt),
             ]
         );
     }
@@ -1152,7 +1152,7 @@ public static partial class JobsCoordinationFixtureExtensions
         CancellationToken cancellationToken
     ) =>
         fixture.QuerySingleRowAsync(
-            $"SELECT \"ReconciledThroughUtc\", \"NextDueUtc\" FROM {fixture.QualifiedCronJobsTable} WHERE \"Id\" = @id;",
+            $"SELECT \"ReconciledThrough\", \"NextDueAt\" FROM {fixture.QualifiedCronJobsTable} WHERE \"Id\" = @id;",
             static (reader, _) =>
                 Task.FromResult(
                     new CronSchedulePosition(
@@ -1198,7 +1198,7 @@ public static partial class JobsCoordinationFixtureExtensions
         string? ownerId,
         NodeDeathPolicy onNodeDeath,
         DateTime? lockedUntil,
-        DateTime executionTime,
+        DateTime scheduledAt,
         CancellationToken cancellationToken,
         string? skippedReason = null,
         CronOccurrenceDisposition disposition = CronOccurrenceDisposition.Accounted,
@@ -1217,7 +1217,7 @@ public static partial class JobsCoordinationFixtureExtensions
             ownerId,
             onNodeDeath,
             lockedUntil,
-            executionTime,
+            scheduledAt,
             skippedReason,
             disposition,
             rawStatus,
@@ -1238,7 +1238,7 @@ public static partial class JobsCoordinationFixtureExtensions
         this IJobsCoordinationFixture fixture,
         Guid cronJobId,
         NodeDeathPolicy onNodeDeath,
-        IReadOnlyList<(Guid Id, DateTime ExecutionTime)> occurrences,
+        IReadOnlyList<(Guid Id, DateTime ScheduledAt)> occurrences,
         CancellationToken cancellationToken
     )
     {
@@ -1246,7 +1246,7 @@ public static partial class JobsCoordinationFixtureExtensions
         await connection.OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
-        foreach (var (id, executionTime) in occurrences)
+        foreach (var (id, scheduledAt) in occurrences)
         {
             await using var command = _CreateCronOccurrenceInsert(
                 fixture,
@@ -1257,7 +1257,7 @@ public static partial class JobsCoordinationFixtureExtensions
                 ownerId: null,
                 onNodeDeath,
                 lockedUntil: null,
-                executionTime,
+                scheduledAt,
                 skippedReason: null,
                 CronOccurrenceDisposition.Accounted,
                 rawStatus: null,
@@ -1272,7 +1272,7 @@ public static partial class JobsCoordinationFixtureExtensions
     }
 
     /// <summary>
-    /// Stores one copy of the row <paramref name="sourceId" /> for each of <paramref name="executionTimes" />, under a new
+    /// Stores one copy of the row <paramref name="sourceId" /> for each of <paramref name="scheduledTimes" />, under a new
     /// id and with every other column as stored. For a test that needs thousands of rows only as volume, where the store
     /// copies a row far cheaper than the change tracker sends every column of every row.
     /// </summary>
@@ -1280,7 +1280,7 @@ public static partial class JobsCoordinationFixtureExtensions
         this IJobsCoordinationFixture fixture,
         StartedJobsHost host,
         Guid sourceId,
-        IEnumerable<DateTime> executionTimes,
+        IEnumerable<DateTime> scheduledTimes,
         CancellationToken cancellationToken
     )
         where TEntity : class
@@ -1295,20 +1295,20 @@ public static partial class JobsCoordinationFixtureExtensions
         var table = db.Model.FindEntityType(typeof(TEntity))!.GetTableMappings().Single().Table;
         var target = names.DelimitIdentifier(table.Name, table.Schema);
         var id = names.DelimitIdentifier(HeadlessStorageNaming.Apply(fixture.NamingStyle, "Id"));
-        var executionTime = names.DelimitIdentifier(HeadlessStorageNaming.Apply(fixture.NamingStyle, "ExecutionTime"));
+        var scheduledAt = names.DelimitIdentifier(HeadlessStorageNaming.Apply(fixture.NamingStyle, "ScheduledAt"));
         var copied = table
             .Columns.Select(column => names.DelimitIdentifier(column.Name))
             .Where(column =>
                 !string.Equals(column, id, StringComparison.Ordinal)
-                && !string.Equals(column, executionTime, StringComparison.Ordinal)
+                && !string.Equals(column, scheduledAt, StringComparison.Ordinal)
             )
             .ToArray();
-        copied.Should().HaveCount(table.Columns.Count() - 2, "the copy replaces the id and the execution time");
+        copied.Should().HaveCount(table.Columns.Count() - 2, "the copy replaces the id and the scheduled time");
 
-        foreach (var batch in executionTimes.Chunk(copiesPerStatement))
+        foreach (var batch in scheduledTimes.Chunk(copiesPerStatement))
         {
             var stored = await fixture.ExecuteSqlAsync(
-                $"INSERT INTO {target} ({id}, {executionTime}, {string.Join(", ", copied)}) "
+                $"INSERT INTO {target} ({id}, {scheduledAt}, {string.Join(", ", copied)}) "
                     + $"SELECT seed.new_id, seed.due, {string.Join(", ", copied.Select(column => "origin." + column))} "
                     + $"FROM {target} AS origin CROSS JOIN (VALUES "
                     + string.Join(", ", batch.Select((_, index) => $"(@id{index}, @due{index})"))
@@ -1339,7 +1339,7 @@ public static partial class JobsCoordinationFixtureExtensions
         string? ownerId,
         NodeDeathPolicy onNodeDeath,
         DateTime? lockedUntil,
-        DateTime executionTime,
+        DateTime scheduledAt,
         string? skippedReason,
         CronOccurrenceDisposition disposition,
         string? rawStatus,
@@ -1350,12 +1350,12 @@ public static partial class JobsCoordinationFixtureExtensions
         var createdAtSql = createdAtOffsetSeconds is { } offset
             ? fixture.UtcNowOffsetSqlExpression(offset)
             : fixture.UtcNowSqlExpression;
-        // ExecutionTime is an explicit parameter, not now(): the (CronJobId, ExecutionTime) unique index requires
-        // distinct execution times when several occurrences of the same cron are seeded together.
+        // ScheduledAt is an explicit parameter, not now(): the (CronJobId, ScheduledAt) unique index requires
+        // distinct scheduled times when several occurrences of the same cron are seeded together.
         command.CommandText = fixture.Sql(
             $"INSERT INTO {fixture.QualifiedCronJobOccurrencesTable} ({_CronOccurrenceInsertColumns}, "
                 + "\"SkippedReason\", \"Disposition\", \"Function\", \"ContractVersion\", \"Request\") "
-                + "SELECT @id, @cronJobId, @status, @executionTime, "
+                + "SELECT @id, @cronJobId, @status, @scheduledAt, "
                 + $"{createdAtSql}, {createdAtSql}, 0, 0, @onNodeDeath, {_LeaseValues}, "
                 + $"@skippedReason, @disposition, \"Function\", \"ContractVersion\", \"Request\" FROM {fixture.QualifiedCronJobsTable} WHERE \"Id\" = @cronJobId;"
         );
@@ -1363,7 +1363,7 @@ public static partial class JobsCoordinationFixtureExtensions
         AddParameter(command, "@id", id);
         AddParameter(command, "@cronJobId", cronJobId);
         AddParameter(command, "@status", rawStatus ?? ((JobStatus)status).ToString());
-        AddParameter(command, "@executionTime", executionTime);
+        AddParameter(command, "@scheduledAt", scheduledAt);
         AddParameter(command, "@onNodeDeath", onNodeDeath.ToString());
         _AddLeaseParameters(command, SeedLease((JobStatus)status, ownerId, lockedUntil));
         AddParameter(command, "@skippedReason", (object?)skippedReason ?? DBNull.Value);
@@ -1645,17 +1645,17 @@ public static partial class JobsCoordinationFixtureExtensions
 
     private const string _InsertColumns =
         "\"Id\", \"Function\", \"Description\", \"Status\", "
-        + "\"CreatedAt\", \"UpdatedAt\", \"ElapsedTime\", \"Retries\", \"RetryCount\", \"OnNodeDeath\", "
+        + "\"CreatedAt\", \"UpdatedAt\", \"ElapsedMilliseconds\", \"Retries\", \"RetryCount\", \"OnNodeDeath\", "
         + LeaseColumnList;
 
     private const string _CronInsertColumns =
         "\"Id\", \"Function\", \"Description\", \"Expression\", \"TimeZoneId\", \"IsPaused\", \"ScheduleRevision\", "
         + "\"Retries\", \"CreatedAt\", \"UpdatedAt\", \"OnNodeDeath\", "
-        + "\"ReconciledThroughUtc\", \"NextDueUtc\", \"MissedRunGraceSeconds\", \"OnMissedRun\"";
+        + "\"ReconciledThrough\", \"NextDueAt\", \"MissedRunGraceSeconds\", \"OnMissedRun\"";
 
     private const string _CronOccurrenceInsertColumns =
-        "\"Id\", \"CronJobId\", \"Status\", \"ExecutionTime\", "
-        + "\"CreatedAt\", \"UpdatedAt\", \"ElapsedTime\", \"RetryCount\", \"OnNodeDeath\", "
+        "\"Id\", \"CronJobId\", \"Status\", \"ScheduledAt\", "
+        + "\"CreatedAt\", \"UpdatedAt\", \"ElapsedMilliseconds\", \"RetryCount\", \"OnNodeDeath\", "
         + LeaseColumnList;
 
     // Both Npgsql and SqlClient accept the "@name" parameter form. Internal so the chain-conformance tests reuse it.

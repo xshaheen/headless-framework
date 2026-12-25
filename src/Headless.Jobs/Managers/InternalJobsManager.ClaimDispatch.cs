@@ -82,8 +82,8 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>
                         Retries = occurrence.CronJob.Retries,
                         RetryCount = occurrence.RetryCount,
                         RetryDelays = occurrence.CronJob.RetryDelays,
-                        ExecutionTime = occurrence.ExecutionTime,
-                        RecoveredFromUtc = occurrence.RecoveredFromUtc,
+                        ScheduledAt = occurrence.ScheduledAt,
+                        RecoveredFrom = occurrence.RecoveredFrom,
                         ClaimOwner = occurrence.Lease.Holder,
                         ClaimGeneration = occurrence.Lease.Generation,
                     }
@@ -207,7 +207,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>
             var upcomingDeadline = await persistenceProvider
                 .GetNextWorkflowDeadlineAsync(cancellationToken)
                 .ConfigureAwait(false);
-            if (upcomingDeadline.NextWakeUtc is { } nextDeadlineWake)
+            if (upcomingDeadline.NextWakeAt is { } nextDeadlineWake)
             {
                 _WakeSchedulerFor(nextDeadlineWake);
             }
@@ -234,8 +234,8 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>
                     RetryCount = timedOutCronJob.RetryCount,
                     RetryDelays = timedOutCronJob.CronJob.RetryDelays,
                     ParentId = timedOutCronJob.CronJobId,
-                    ExecutionTime = timedOutCronJob.ExecutionTime,
-                    RecoveredFromUtc = timedOutCronJob.RecoveredFromUtc,
+                    ScheduledAt = timedOutCronJob.ScheduledAt,
+                    RecoveredFrom = timedOutCronJob.RecoveredFrom,
                     ClaimOwner = timedOutCronJob.Lease.Holder,
                     ClaimGeneration = timedOutCronJob.Lease.Generation,
                 };

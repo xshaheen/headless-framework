@@ -81,23 +81,23 @@ public sealed class DurableCancellationProviderTests : TestBase
     public async Task idle_parent_cancellation_releases_matching_children_and_skips_rejected_branches()
     {
         var (provider, _) = _Create();
-        var eligible = _Job(JobStatus.Idle, owner: null, lockedUntil: null, executionTime: null);
-        eligible.ExecutionTime = null;
+        var eligible = _Job(JobStatus.Idle, owner: null, lockedUntil: null, scheduledAt: null);
+        eligible.ScheduledAt = null;
         eligible.RunCondition = RunCondition.OnCancelled;
-        var eligibleOnFailure = _Job(JobStatus.Idle, owner: null, lockedUntil: null, executionTime: null);
-        eligibleOnFailure.ExecutionTime = null;
+        var eligibleOnFailure = _Job(JobStatus.Idle, owner: null, lockedUntil: null, scheduledAt: null);
+        eligibleOnFailure.ScheduledAt = null;
         eligibleOnFailure.RunCondition = RunCondition.OnFailureOrCancelled;
-        var eligibleAlways = _Job(JobStatus.Idle, owner: null, lockedUntil: null, executionTime: null);
-        eligibleAlways.ExecutionTime = null;
+        var eligibleAlways = _Job(JobStatus.Idle, owner: null, lockedUntil: null, scheduledAt: null);
+        eligibleAlways.ScheduledAt = null;
         eligibleAlways.RunCondition = RunCondition.OnAnyCompletedStatus;
-        var rejectedGrandchild = _Job(JobStatus.Idle, owner: null, lockedUntil: null, executionTime: null);
-        rejectedGrandchild.ExecutionTime = null;
+        var rejectedGrandchild = _Job(JobStatus.Idle, owner: null, lockedUntil: null, scheduledAt: null);
+        rejectedGrandchild.ScheduledAt = null;
         rejectedGrandchild.RunCondition = RunCondition.OnCancelled;
-        var rejected = _Job(JobStatus.Idle, owner: null, lockedUntil: null, executionTime: null);
-        rejected.ExecutionTime = null;
+        var rejected = _Job(JobStatus.Idle, owner: null, lockedUntil: null, scheduledAt: null);
+        rejected.ScheduledAt = null;
         rejected.RunCondition = RunCondition.OnSuccess;
         rejected.Children = [rejectedGrandchild];
-        var root = _Job(JobStatus.Idle, owner: null, lockedUntil: null, executionTime: _Now.UtcDateTime.AddMinutes(10));
+        var root = _Job(JobStatus.Idle, owner: null, lockedUntil: null, scheduledAt: _Now.UtcDateTime.AddMinutes(10));
         root.Children = [eligible, eligibleOnFailure, eligibleAlways, rejected];
         await provider.AddTimeJobsAsync([root], AbortToken);
 
@@ -107,7 +107,7 @@ public sealed class DurableCancellationProviderTests : TestBase
         {
             var released = await provider.GetTimeJobByIdAsync(id, AbortToken);
             released!.Status.Should().Be(JobStatus.Idle);
-            released.ExecutionTime.Should().Be(_Now.UtcDateTime);
+            released.ScheduledAt.Should().Be(_Now.UtcDateTime);
             released.ExecutedAt.Should().BeNull();
         }
 
@@ -156,7 +156,7 @@ public sealed class DurableCancellationProviderTests : TestBase
         JobStatus status,
         string? owner,
         DateTime? lockedUntil,
-        DateTime? executionTime = null
+        DateTime? scheduledAt = null
     ) =>
         new()
         {
@@ -164,7 +164,7 @@ public sealed class DurableCancellationProviderTests : TestBase
             Function = "durable-cancellation",
             Status = status,
             Lease = TestLeases.Held(owner, lockedUntil),
-            ExecutionTime = executionTime ?? _Now.UtcDateTime.AddMinutes(1),
+            ScheduledAt = scheduledAt ?? _Now.UtcDateTime.AddMinutes(1),
             CreatedAt = _Now.AddMinutes(-5),
             UpdatedAt = _Now.AddMinutes(-2),
         };

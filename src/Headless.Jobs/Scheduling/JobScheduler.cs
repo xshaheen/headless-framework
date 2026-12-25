@@ -209,7 +209,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         return _ScheduleTimeAsync(
             _GetDescriptor<TArgs>(),
             request,
-            executionTime: null,
+            scheduledAt: null,
             delay: null,
             options,
             cancellationToken
@@ -225,7 +225,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         return _ScheduleTimeAsync<object?>(
             _GetJobDescriptor(typeof(TJob)),
             request: null,
-            executionTime: null,
+            scheduledAt: null,
             delay: null,
             options,
             cancellationToken
@@ -424,13 +424,13 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
 
     public Task<Guid> ScheduleAsync<TArgs>(
         TArgs request,
-        DateTimeOffset executionTime,
+        DateTimeOffset scheduledAt,
         CancellationToken cancellationToken = default
-    ) => ScheduleAsync(request, executionTime, options: null, cancellationToken);
+    ) => ScheduleAsync(request, scheduledAt, options: null, cancellationToken);
 
     public Task<Guid> ScheduleAsync<TArgs>(
         TArgs request,
-        DateTimeOffset executionTime,
+        DateTimeOffset scheduledAt,
         JobOptions? options,
         CancellationToken cancellationToken = default
     )
@@ -438,18 +438,18 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         return _ScheduleTimeAsync(
             _GetDescriptor<TArgs>(),
             request,
-            executionTime.UtcDateTime,
+            scheduledAt.UtcDateTime,
             delay: null,
             options,
             cancellationToken
         );
     }
 
-    public Task<Guid> ScheduleAsync<TJob>(DateTimeOffset executionTime, CancellationToken cancellationToken = default)
-        where TJob : IJob => ScheduleAsync<TJob>(executionTime, options: null, cancellationToken);
+    public Task<Guid> ScheduleAsync<TJob>(DateTimeOffset scheduledAt, CancellationToken cancellationToken = default)
+        where TJob : IJob => ScheduleAsync<TJob>(scheduledAt, options: null, cancellationToken);
 
     public Task<Guid> ScheduleAsync<TJob>(
-        DateTimeOffset executionTime,
+        DateTimeOffset scheduledAt,
         JobOptions? options,
         CancellationToken cancellationToken = default
     )
@@ -458,7 +458,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         return _ScheduleTimeAsync<object?>(
             _GetJobDescriptor(typeof(TJob)),
             request: null,
-            executionTime.UtcDateTime,
+            scheduledAt.UtcDateTime,
             delay: null,
             options,
             cancellationToken
@@ -484,7 +484,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         return _ScheduleTimeAsync(
             _GetDescriptor<TArgs>(),
             request,
-            executionTime: null,
+            scheduledAt: null,
             delay,
             options,
             cancellationToken
@@ -507,7 +507,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         return _ScheduleTimeAsync<object?>(
             _GetJobDescriptor(typeof(TJob)),
             request: null,
-            executionTime: null,
+            scheduledAt: null,
             delay,
             options,
             cancellationToken
@@ -558,7 +558,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
     private async Task<Guid> _ScheduleTimeAsync<TArgs>(
         JobFunctionDescriptor descriptor,
         TArgs request,
-        DateTime? executionTime,
+        DateTime? scheduledAt,
         TimeSpan? delay,
         JobOptions? options,
         CancellationToken cancellationToken
@@ -575,7 +575,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
             CausationId = resolved.CausationId,
             Request =
                 descriptor.RequestType == null ? null : JobsHelper.CreateJobRequest(request, _serializationOptions),
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
             Description = resolved.Description,
             Retries = resolved.Retries ?? 0,
             RetryDelays = resolved.RetryDelays,
@@ -586,7 +586,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
             IsSystemJob = resolved.IsSystemJob,
         };
 
-        // A delayed job keeps ExecutionTime unset and hands its delay to the manager, so the store adds it to its own
+        // A delayed job keeps ScheduledAt unset and hands its delay to the manager, so the store adds it to its own
         // clock inside the write: an instant computed here would be shifted by this node's skew from the database.
         // An idempotent job needs the resolved entity (function, contract version, final tenant scope), and policy
         // resolution above already validated the key/TTL pair, so the entity is fully built when the manager dedups
@@ -660,7 +660,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
             {
                 Function = JobContract.WorkflowWaitFunction,
                 ContractVersion = JobContract.InitialVersion,
-                ExecutionTime = null,
+                ScheduledAt = null,
                 Retries = 0,
                 OnNodeDeath = NodeDeathPolicy.Retry,
                 RunCondition = runCondition,
@@ -700,8 +700,8 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
                         _serializationOptions,
                         _serializationOptions.MaxDecompressedRequestBytes
                     ),
-                ExecutionTime = node.ExecutionTime?.UtcDateTime,
-                AuthoredExecutionTime = node.ExecutionTime?.UtcDateTime,
+                ScheduledAt = node.ScheduledAt?.UtcDateTime,
+                AuthoredScheduledAt = node.ScheduledAt?.UtcDateTime,
                 Description = options.Description,
                 Retries = options.Retries ?? 0,
                 RetryDelays = options.RetryDelays,

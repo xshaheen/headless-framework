@@ -10,8 +10,8 @@ namespace Headless.Jobs;
 
 /// <summary>
 /// The Jobs table names and the constraint and index names derived from them, in the casing of the database the
-/// model targets: PascalCase on SQL Server (<c>TimeJobs</c>, <c>IX_TimeJobs_ExecutionTime</c>) and snake_case on
-/// PostgreSQL (<c>time_jobs</c>, <c>ix_time_jobs_execution_time</c>).
+/// model targets: PascalCase on SQL Server (<c>TimeJobs</c>, <c>IX_TimeJobs_ScheduledAt</c>) and snake_case on
+/// PostgreSQL (<c>time_jobs</c>, <c>ix_time_jobs_scheduled_at</c>).
 /// </summary>
 internal static class JobsStorageNaming
 {

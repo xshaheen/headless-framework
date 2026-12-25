@@ -179,7 +179,7 @@ public sealed class IdempotentEnqueueTests : TestBase
             Function = _Function,
             ContractVersion = "v1",
             Request = [],
-            ExecutionTime = _NotDueAt.UtcDateTime,
+            ScheduledAt = _NotDueAt.UtcDateTime,
         };
         var zeroTtl = () => manager.AddIdempotentAsync(entity, "manager-ttl", TimeSpan.Zero, AbortToken);
         var negativeTtl = () => manager.AddIdempotentAsync(entity, "manager-ttl", TimeSpan.FromSeconds(-5), AbortToken);

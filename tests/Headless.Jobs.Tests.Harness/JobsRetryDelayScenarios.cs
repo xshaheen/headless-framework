@@ -27,7 +27,7 @@ public static class JobsRetryDelayScenarios
                 {
                     Id = id,
                     Function = AlwaysFailingJobsModule.FunctionName,
-                    ExecutionTime = FixedInstants.LongPastUtc,
+                    ScheduledAt = FixedInstants.LongPastUtc,
                     Retries = delays.Length,
                     RetryDelays = delays,
                     OnNodeDeath = NodeDeathPolicy.Retry,

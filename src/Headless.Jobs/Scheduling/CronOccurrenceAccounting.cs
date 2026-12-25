@@ -61,9 +61,9 @@ public static class CronOccurrenceAccounting
         {
             Id = x.Id,
             CronJobId = x.CronJobId,
-            ExecutionTime = x.ExecutionTime,
+            ScheduledAt = x.ScheduledAt,
             CreatedAt = x.CreatedAt,
-            RecoveredFromUtc = x.RecoveredFromUtc,
+            RecoveredFrom = x.RecoveredFrom,
             IsLive = x.Status == JobStatus.Idle || x.Status == JobStatus.Queued || x.Status == JobStatus.InProgress,
             IsRepurposable = x.Status == JobStatus.Idle || x.Status == JobStatus.Queued,
             AccountsForInstant = x.Status != UnaccountedStatus || x.Disposition != UnaccountedDisposition,
@@ -86,7 +86,7 @@ public static class CronOccurrenceAccounting
     /// a test of the first: several rows can share an instant (the filtered unique index constrains only the live
     /// ones), and if ANY of them accounts, the instant is taken.
     /// </summary>
-    /// <param name="rowsAtInstant">Every row projected at a single <c>(CronJobId, ExecutionTime)</c> pair.</param>
+    /// <param name="rowsAtInstant">Every row projected at a single <c>(CronJobId, ScheduledAt)</c> pair.</param>
     /// <exception cref="ArgumentNullException"><paramref name="rowsAtInstant" /> is <see langword="null" />.</exception>
     public static bool IsInstantAccountedFor(IEnumerable<CronOccurrenceInstantView> rowsAtInstant)
     {
@@ -136,13 +136,13 @@ public sealed class CronOccurrenceInstantView
     public Guid CronJobId { get; init; }
 
     /// <summary>The instant this row stands at.</summary>
-    public DateTime ExecutionTime { get; init; }
+    public DateTime ScheduledAt { get; init; }
 
     /// <summary>Creation timestamp, used as the stable tiebreak when several rows share an instant.</summary>
     public DateTimeOffset CreatedAt { get; init; }
 
     /// <summary>The recovery stamp carried by the row, or <see langword="null" /> for an ordinary dispatch.</summary>
-    public DateTime? RecoveredFromUtc { get; init; }
+    public DateTime? RecoveredFrom { get; init; }
 
     /// <summary>Whether the row is still in the live lifecycle (<c>Idle</c>, <c>Queued</c>, or <c>InProgress</c>).</summary>
     public bool IsLive { get; init; }

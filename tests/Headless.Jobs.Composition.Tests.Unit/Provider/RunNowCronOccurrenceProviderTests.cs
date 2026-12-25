@@ -18,7 +18,7 @@ public sealed class RunNowCronOccurrenceProviderTests : TestBase
     private static readonly DateTimeOffset _BuiltAt = new(2026, 10, 28, 12, 0, 0, TimeSpan.Zero);
 
     [Fact]
-    public async Task should_stamp_the_occurrence_from_the_store_clock_when_the_caller_supplied_an_execution_time()
+    public async Task should_stamp_the_occurrence_from_the_store_clock_when_the_caller_supplied_a_scheduled_time()
     {
         var clock = new FakeTimeProvider(_BuiltAt);
         await using var services = new ServiceCollection()
@@ -37,7 +37,7 @@ public sealed class RunNowCronOccurrenceProviderTests : TestBase
         {
             Id = Guid.NewGuid(),
             CronJobId = cron.Id,
-            ExecutionTime = _BuiltAt.UtcDateTime,
+            ScheduledAt = _BuiltAt.UtcDateTime,
         };
 
         // The store clock moves on between building the occurrence and the insert, as it does across a slow request.
@@ -47,8 +47,8 @@ public sealed class RunNowCronOccurrenceProviderTests : TestBase
         var returned = await provider.InsertRunNowCronJobOccurrenceAsync(occurrence, AbortToken);
 
         returned.Should().Be(storeNow);
-        occurrence.ExecutionTime.Should().Be(storeNow);
+        occurrence.ScheduledAt.Should().Be(storeNow);
         var persisted = await provider.GetAllCronJobOccurrencesAsync(x => x.Id == occurrence.Id, AbortToken);
-        persisted.Should().ContainSingle().Which.ExecutionTime.Should().Be(storeNow);
+        persisted.Should().ContainSingle().Which.ScheduledAt.Should().Be(storeNow);
     }
 }

@@ -30,7 +30,7 @@ public sealed class CronRecoveryObservabilityTests : TestBase
         MissedRunPolicy Policy,
         int MissedCount,
         bool CountIsLowerBound,
-        DateTime EarliestMissedUtc,
+        DateTime EarliestMissedAt,
         int SkippedOccurrenceCount
     );
 
@@ -47,7 +47,7 @@ public sealed class CronRecoveryObservabilityTests : TestBase
         outcome.Policy.Should().Be(MissedRunPolicy.Coalesce);
         outcome.MissedCount.Should().BeGreaterThan(1);
         outcome.CountIsLowerBound.Should().BeFalse("a four-hour hourly backlog is far inside the ceiling");
-        outcome.EarliestMissedUtc.Should().BeBefore(_Now);
+        outcome.EarliestMissedAt.Should().BeBefore(_Now);
     }
 
     [Fact]
@@ -86,7 +86,7 @@ public sealed class CronRecoveryObservabilityTests : TestBase
             .BeTrue("the walk stopped at the ceiling, so the number is 'at least', not 'exactly'");
         outcome.MissedCount.Should().Be(JobsRecoveryDefaults.EvaluationCeiling);
         outcome
-            .EarliestMissedUtc.Should()
+            .EarliestMissedAt.Should()
             .Be(
                 _Now.AddHours(-4).AddSeconds(1),
                 "the earliest instant stays exact under saturation — it is what the coalesced run reports"
@@ -98,7 +98,7 @@ public sealed class CronRecoveryObservabilityTests : TestBase
     {
         var (manager, provider, _, rebases) = _Create();
         var definition = _Behind(MissedRunPolicy.Coalesce);
-        definition.NextDueUtc = _Now.AddDays(20);
+        definition.NextDueAt = _Now.AddDays(20);
         definition.EvaluationFingerprint = "stale";
         await provider.InsertCronJobsAsync([definition], AbortToken);
 
@@ -113,8 +113,8 @@ public sealed class CronRecoveryObservabilityTests : TestBase
         var (manager, provider, outcomes, _) = _Create();
         var onTime = _Behind(MissedRunPolicy.Coalesce);
         onTime.Expression = "0 * * * * *";
-        onTime.ReconciledThroughUtc = _Now.AddSeconds(-30);
-        onTime.NextDueUtc = _Now;
+        onTime.ReconciledThrough = _Now.AddSeconds(-30);
+        onTime.NextDueAt = _Now;
         await provider.InsertCronJobsAsync([onTime], AbortToken);
 
         await manager.GetNextJobs(AbortToken);
@@ -131,12 +131,12 @@ public sealed class CronRecoveryObservabilityTests : TestBase
             MissedRunPolicy policy,
             int missedCount,
             bool countIsLowerBound,
-            DateTime earliestMissedUtc,
-            DateTime latestMissedUtc,
+            DateTime earliestMissedAt,
+            DateTime latestMissedAt,
             int skippedOccurrenceCount
         ) =>
             outcomes.Add(
-                new RecoveryOutcome(policy, missedCount, countIsLowerBound, earliestMissedUtc, skippedOccurrenceCount)
+                new RecoveryOutcome(policy, missedCount, countIsLowerBound, earliestMissedAt, skippedOccurrenceCount)
             );
 
         public void LogCronFingerprintRebased(
@@ -144,16 +144,16 @@ public sealed class CronRecoveryObservabilityTests : TestBase
             string functionName,
             string? previousFingerprint,
             string currentFingerprint,
-            DateTime reconciledThroughUtc,
-            DateTime previousNextDueUtc,
-            DateTime rebasedNextDueUtc
+            DateTime reconciledThrough,
+            DateTime previousNextDueAt,
+            DateTime rebasedNextDueAt
         ) => rebases.Add(cronJobId);
 
         public void LogCronOccurrenceSkippedForOverlap(
             Guid cronJobId,
             string functionName,
             Guid occurrenceId,
-            DateTime executionTimeUtc,
+            DateTime scheduledAt,
             bool isRecoveryRun
         ) { }
 
@@ -224,8 +224,8 @@ public sealed class CronRecoveryObservabilityTests : TestBase
             Function = "cron-observability",
             Expression = "0 0 * * * *",
             ScheduleRevision = 0,
-            ReconciledThroughUtc = _Now.AddHours(-4),
-            NextDueUtc = _Now.AddHours(-3),
+            ReconciledThrough = _Now.AddHours(-4),
+            NextDueAt = _Now.AddHours(-3),
             OnMissedRun = policy,
             MissedRunGraceSeconds = 60,
             CreatedAt = new DateTimeOffset(_Now.AddDays(-1), TimeSpan.Zero),

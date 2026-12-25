@@ -127,7 +127,7 @@ public static class JobsInterruptedRunScenarios
         var root = _NewEndedRoot("queued-member-root");
         var member = _NewMember("queued-member", root);
         member.Status = JobStatus.Queued;
-        member.ExecutionTime = FixedInstants.LongPastUtc;
+        member.ScheduledAt = FixedInstants.LongPastUtc;
         member.EligibleAt = _FirstEligibleAt;
         member.Lease = _Lease(FixedInstants.FarFuture);
         await _AddWorkflowAsync(backend, root, cancellationToken);
@@ -166,7 +166,7 @@ public static class JobsInterruptedRunScenarios
 
         var released = await _ReadAsync(backend, child.Id, cancellationToken);
         released.Status.Should().Be(JobStatus.Idle);
-        released.ExecutionTime.Should().NotBeNull("no claim selects an untimed descendant again");
+        released.ScheduledAt.Should().NotBeNull("no claim selects an untimed descendant again");
         released.EligibleAt.Should().BeNull("the parent still runs, so the child is not runnable");
 
         var sweep = await backend.LiveNode.SweepExpiredWorkflowDispatchGraceAsync(
@@ -201,7 +201,7 @@ public static class JobsInterruptedRunScenarios
         foreach (var member in (TimeJobEntity[])[running, queued])
         {
             member.CancelRequested = true;
-            member.ExecutionTime = FixedInstants.LongPastUtc;
+            member.ScheduledAt = FixedInstants.LongPastUtc;
             member.AttemptStartedAt = FixedInstants.LongPast;
             member.Lease = _Lease(FixedInstants.LongPast);
         }
@@ -247,7 +247,7 @@ public static class JobsInterruptedRunScenarios
             Id = Guid.NewGuid(),
             CronJobId = cronJob.Id,
             Function = cronJob.Function,
-            ExecutionTime = FixedInstants.LongPastUtc,
+            ScheduledAt = FixedInstants.LongPastUtc,
             Status = JobStatus.InProgress,
             OnNodeDeath = policy,
             Lease = lapsed,
@@ -295,8 +295,8 @@ public static class JobsInterruptedRunScenarios
         storedRetried.EligibleAt.Should().NotBeNull();
         storedRetried
             .EligibleAt!.Value.UtcDateTime.Should()
-            .Be(storedRetried.ExecutionTime!.Value, "the undo becomes runnable when its delay ends");
-        (storedRetried.ExecutionTime!.Value - storedRetried.UpdatedAt.UtcDateTime)
+            .Be(storedRetried.ScheduledAt!.Value, "the undo becomes runnable when its delay ends");
+        (storedRetried.ScheduledAt!.Value - storedRetried.UpdatedAt.UtcDateTime)
             .Should()
             .BeCloseTo(TimeSpan.FromSeconds(600), TimeSpan.FromSeconds(30));
 
@@ -310,7 +310,7 @@ public static class JobsInterruptedRunScenarios
 
         var storedOversized = await _ReadAsync(backend, oversized.Id, cancellationToken);
         storedOversized.Status.Should().Be(JobStatus.Idle);
-        (storedOversized.ExecutionTime!.Value - storedOversized.UpdatedAt.UtcDateTime)
+        (storedOversized.ScheduledAt!.Value - storedOversized.UpdatedAt.UtcDateTime)
             .Should()
             .BeCloseTo(TimeSpan.FromHours(24), TimeSpan.FromSeconds(30), "a stored delay counts as at most 24 hours");
     }
@@ -333,7 +333,7 @@ public static class JobsInterruptedRunScenarios
         var fanOut = _NewEndedRoot("join-root");
         var join = _NewMember("join", fanOut);
         join.JoinPolicy = JoinPolicy.AllSucceeded;
-        join.ExecutionTime = FixedInstants.LongPastUtc;
+        join.ScheduledAt = FixedInstants.LongPastUtc;
         join.EligibleAt = _FirstEligibleAt;
         var branch = _NewMember("branch", fanOut);
         branch.JoinId = join.Id;
@@ -345,11 +345,11 @@ public static class JobsInterruptedRunScenarios
         await backend.LiveNode.ReleaseCompletedJoinAsync(fanOut.Id, cancellationToken);
 
         var storedChild = await _ReadAsync(backend, stranded.Id, cancellationToken);
-        storedChild.ExecutionTime.Should().NotBeNull("the reclaim makes the stranded child due");
+        storedChild.ScheduledAt.Should().NotBeNull("the reclaim makes the stranded child due");
         storedChild.EligibleAt.Should().Be(_FirstEligibleAt);
 
         var storedJoin = await _ReadAsync(backend, join.Id, cancellationToken);
-        storedJoin.ExecutionTime.Should().BeAfter(FixedInstants.LongPastUtc, "the completed group makes the join due");
+        storedJoin.ScheduledAt.Should().BeAfter(FixedInstants.LongPastUtc, "the completed group makes the join due");
         storedJoin.EligibleAt.Should().Be(_FirstEligibleAt);
     }
 
@@ -410,7 +410,7 @@ public static class JobsInterruptedRunScenarios
             Id = Guid.NewGuid(),
             CronJobId = cronJob.Id,
             Function = cronJob.Function,
-            ExecutionTime = FixedInstants.LongPastUtc,
+            ScheduledAt = FixedInstants.LongPastUtc,
             Status = JobStatus.InProgress,
             Lease = _Lease(FixedInstants.FarFuture) with { Generation = 2 },
         };
@@ -470,7 +470,7 @@ public static class JobsInterruptedRunScenarios
             Id = Guid.NewGuid(),
             CronJobId = cronJob.Id,
             Function = cronJob.Function,
-            ExecutionTime = FixedInstants.LongPastUtc,
+            ScheduledAt = FixedInstants.LongPastUtc,
             Status = JobStatus.InProgress,
             Lease = lease,
         };
@@ -563,7 +563,7 @@ public static class JobsInterruptedRunScenarios
         var released = await _ReadAsync(backend, join.Id, cancellationToken);
         released.Status.Should().Be(JobStatus.Idle);
         released.EligibleAt.Should().NotBeNull();
-        released.ExecutionTime.Should().BeAfter(FixedInstants.LongPastUtc, "the pass makes the past-due join due now");
+        released.ScheduledAt.Should().BeAfter(FixedInstants.LongPastUtc, "the pass makes the past-due join due now");
         await JobsScenarioClaims.ClaimDueAsync(backend.LiveNode, x => x.Id == join.Id, cancellationToken);
 
         // The pass repeats on every host, so it must not hand out a join that is already claimed.
@@ -585,7 +585,7 @@ public static class JobsInterruptedRunScenarios
         var stored = await _ReadAsync(backend, join.Id, cancellationToken);
         stored.Status.Should().Be(JobStatus.Idle);
         stored.EligibleAt.Should().BeNull();
-        stored.ExecutionTime.Should().Be(FixedInstants.LongPastUtc);
+        stored.ScheduledAt.Should().Be(FixedInstants.LongPastUtc);
         (await _ClaimAllDueAsync(backend.LiveNode, cancellationToken)).Should().NotContain(join.Id);
     }
 
@@ -598,7 +598,7 @@ public static class JobsInterruptedRunScenarios
         var root = _NewEndedRoot("lost-release-root");
         var join = _NewMember("lost-release-join", root);
         join.JoinPolicy = JoinPolicy.AllSucceeded;
-        join.ExecutionTime = FixedInstants.LongPastUtc;
+        join.ScheduledAt = FixedInstants.LongPastUtc;
         TimeJobEntity[] branches = [newBranch("lost-release-branch-a"), newBranch("lost-release-branch-b")];
         await _AddWorkflowAsync(backend, root, cancellationToken);
         return (join, branches);
@@ -769,7 +769,7 @@ public static class JobsInterruptedRunScenarios
         undo.CompensationOrdinal = root.Children.Count;
         undo.CompensationAttemptTimeoutTicks = TimeSpan.FromMinutes(1).Ticks;
         undo.Status = JobStatus.InProgress;
-        undo.ExecutionTime = FixedInstants.LongPastUtc;
+        undo.ScheduledAt = FixedInstants.LongPastUtc;
         undo.AttemptStartedAt = FixedInstants.LongPast;
         undo.RetryCount = retryCount;
         undo.RetryDelays = [TimeSpan.FromSeconds(600)];

@@ -137,7 +137,7 @@ public sealed class InMemoryCronOccurrenceLifecycleTests : TestBase
             storedCron.CorrelationId.Should().Be("root");
             storedCron.CausationId.Should().Be("parent");
             var occurrence = fixture.Occurrence(storedCron, JobStatus.Idle);
-            occurrence.ExecutionTime = _Now.AddMinutes(atomic ? 2 : 1).UtcDateTime;
+            occurrence.ScheduledAt = _Now.AddMinutes(atomic ? 2 : 1).UtcDateTime;
             await provider.InsertCronJobOccurrencesAsync([occurrence], AbortToken);
             occurrence.CorrelationId.Should().Be("root");
             occurrence.CausationId.Should().Be("parent");
@@ -364,7 +364,7 @@ public sealed class InMemoryCronOccurrenceLifecycleTests : TestBase
                 Id = Guid.NewGuid(),
                 CronJobId = cron.Id,
                 CronJob = cron,
-                ExecutionTime = _Now.UtcDateTime,
+                ScheduledAt = _Now.UtcDateTime,
                 Status = status,
                 OnNodeDeath = policy,
                 Lease = TestLeases.Held(ownerId, lockedUntil),

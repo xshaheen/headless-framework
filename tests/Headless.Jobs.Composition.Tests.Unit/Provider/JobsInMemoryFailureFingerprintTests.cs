@@ -171,7 +171,7 @@ public sealed class JobsInMemoryFailureFingerprintTests : TestBase
             Status = JobStatus.InProgress,
             Lease = TestLeases.Held(_Owner, lockedUntil),
             OnNodeDeath = policy,
-            ExecutionTime = _Now.UtcDateTime.AddMinutes(-2),
+            ScheduledAt = _Now.UtcDateTime.AddMinutes(-2),
         };
     }
 
@@ -203,7 +203,7 @@ public sealed class JobsInMemoryFailureFingerprintTests : TestBase
             Status = JobStatus.InProgress,
             Lease = TestLeases.Held(_Owner, lockedUntil),
             OnNodeDeath = NodeDeathPolicy.MarkFailed,
-            ExecutionTime = _Now.UtcDateTime.AddMinutes(-1),
+            ScheduledAt = _Now.UtcDateTime.AddMinutes(-1),
             CronJobId = cronJob.Id,
             CronJob = cronJob,
         };

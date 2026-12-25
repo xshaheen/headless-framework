@@ -54,7 +54,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         {
                             x.Status,
                             x.CronJobId,
-                            x.ExecutionTime,
+                            x.ScheduledAt,
                             x.ChangedAt,
                         })
                         .SingleOrDefaultAsync(ct),
@@ -124,10 +124,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     }
 
                     // The occurrence keeps its instant, which the filtered unique index allows to only one live row.
-                    var executionTime = observed.ExecutionTime;
+                    var scheduledAt = observed.ScheduledAt;
                     if (
                         await unfinishedSiblings
-                            .AnyAsync(x => x.ExecutionTime == executionTime, cancellationToken)
+                            .AnyAsync(x => x.ScheduledAt == scheduledAt, cancellationToken)
                             .ConfigureAwait(false)
                     )
                     {
@@ -147,7 +147,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                     .SetProperty(x => x.FailureFingerprint, _ => null)
                                     .SetProperty(x => x.SkippedReason, _ => null)
                                     .SetProperty(x => x.ExecutedAt, _ => null)
-                                    .SetProperty(x => x.ElapsedTime, 0L)
+                                    .SetProperty(x => x.ElapsedMilliseconds, 0L)
                                     // A requeue is a new run, so the old run's progress would misreport it.
                                     .SetProperty(x => x.ProgressPercent, _ => null)
                                     .SetProperty(x => x.ProgressMessage, _ => null)

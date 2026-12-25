@@ -87,7 +87,7 @@ internal static class JobsSubtreeLeaseWalk
             var childrenQuery = jobsByParent.Where(x =>
                 ((IEnumerable<Guid>)parentIds).Contains(x.ParentId!.Value)
                 && x.Status == JobStatus.Idle
-                && x.ExecutionTime == null
+                && x.ScheduledAt == null
                 && x.Function != JobContract.WorkflowWaitFunction
             );
 
@@ -153,7 +153,7 @@ internal static class JobsSubtreeLeaseWalk
                 );
                 var condition =
                     $"{status} = {set.Parameter(nameof(TimeJobEntity.Status), JobStatus.Idle)}"
-                    + $" AND {set.Column(nameof(TimeJobEntity.ExecutionTime))} IS NULL"
+                    + $" AND {set.Column(nameof(TimeJobEntity.ScheduledAt))} IS NULL"
                     + $" AND {set.Column(nameof(TimeJobEntity.Function))} <> {set.Parameter(nameof(TimeJobEntity.Function), JobContract.WorkflowWaitFunction)}"
                     + $" AND {set.InIds(nameof(TimeJobEntity.ParentId), parentIdsByRoot[rootId])}"
                     + $" AND {JobsLeaseGrant.CurrentFence(columns, "jobs_root", rootParameter, generationParameter)}";
@@ -248,7 +248,7 @@ internal static class JobsSubtreeLeaseWalk
                 var where =
                     $"{set.InIds(nameof(TimeJobEntity.ParentId), frontier)}"
                     + $" AND {set.Column(nameof(TimeJobEntity.Status))} = {set.Parameter(nameof(TimeJobEntity.Status), JobStatus.Idle)}"
-                    + $" AND {set.Column(nameof(TimeJobEntity.ExecutionTime))} IS NULL"
+                    + $" AND {set.Column(nameof(TimeJobEntity.ScheduledAt))} IS NULL"
                     + $" AND {set.Column(nameof(TimeJobEntity.Function))} <> {set.Parameter(nameof(TimeJobEntity.Function), JobContract.WorkflowWaitFunction)}"
                     + rootNotWait
                     + $" AND {JobsLeaseGrant.HeldLive(columns, holderParameter)}"

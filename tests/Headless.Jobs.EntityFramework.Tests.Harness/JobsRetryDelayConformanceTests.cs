@@ -58,7 +58,7 @@ public abstract class JobsRetryDelayConformanceTests<TFixture>(TFixture fixture)
             {
                 Id = ids.TimeJob,
                 Function = AlwaysFailingJobsModule.FunctionName,
-                ExecutionTime = FixedInstants.LongPastUtc,
+                ScheduledAt = FixedInstants.LongPastUtc,
                 RetryDelays = delays,
                 CreatedAt = now,
                 UpdatedAt = now,

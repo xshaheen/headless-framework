@@ -213,11 +213,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
         );
 
     private static TimeJobEntity _NewTimeJob() =>
-        new()
-        {
-            Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
-            ExecutionTime = _Due.UtcDateTime,
-        };
+        new() { Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName, ScheduledAt = _Due.UtcDateTime };
 
     // Builds an ENTIRELY SEPARATE DI container (with OverrideJobsDbContext), enlists the caller's outer
     // connection/transaction in observed mode through ITS factory, runs the body, and asserts the caller's handle
@@ -319,7 +315,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
 
         public Task StopAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 
-        public void RestartIfNeeded(DateTime? dueAtStoreUtc) { }
+        public void RestartIfNeeded(DateTime? dueAtStore) { }
 
         public void Restart()
         {

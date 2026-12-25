@@ -332,7 +332,7 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
                 {
                     Id = id,
                     Function = _Function,
-                    ExecutionTime = _OverdueAt,
+                    ScheduledAt = _OverdueAt,
                     Retries = 0,
                 },
             ],
@@ -447,7 +447,7 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
         stored!.Status.Should().Be(JobStatus.Idle);
         stored.RetryCount.Should().Be(0);
         stored.Lease.State.Should().NotBe(RowLeaseState.Active);
-        stored.ExecutionTime.Should().Be(_Now.UtcDateTime, "the next owner claims it as soon as it polls");
+        stored.ScheduledAt.Should().Be(_Now.UtcDateTime, "the next owner claims it as soon as it polls");
     }
 
     private static IHost _BuildHost(

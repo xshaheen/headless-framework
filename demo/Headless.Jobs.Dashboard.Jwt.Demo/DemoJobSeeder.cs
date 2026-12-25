@@ -101,7 +101,7 @@ public sealed class DemoJobSeeder(IServiceScopeFactory scopeFactory, ILogger<Dem
             _counter++;
             var function = _TimeJobFunctions[Random.Shared.Next(_TimeJobFunctions.Length)];
 
-            // Mix of immediate (past) and near-future execution times
+            // Mix of immediate (past) and near-future scheduled times
             var delay =
                 Random.Shared.Next(10) < 4
                     ? TimeSpan.FromSeconds(-1) // immediate
@@ -115,7 +115,7 @@ public sealed class DemoJobSeeder(IServiceScopeFactory scopeFactory, ILogger<Dem
                         CultureInfo.InvariantCulture,
                         $"{function["demo.".Length..]} job #{_counter}"
                     ),
-                    ExecutionTime = DateTime.UtcNow.Add(delay),
+                    ScheduledAt = DateTime.UtcNow.Add(delay),
                 },
                 ct
             );

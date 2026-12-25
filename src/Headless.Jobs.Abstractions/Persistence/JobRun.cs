@@ -27,8 +27,8 @@ public enum JobRunKind
 [PublicAPI]
 public enum JobRunSortKey
 {
-    /// <summary>When the run is due, a run without an execution time sorting at <see cref="JobRunPosition.Unscheduled"/>.</summary>
-    ExecutionTime = 0,
+    /// <summary>When the run is due, a run without a scheduled time sorting at <see cref="JobRunPosition.Unscheduled"/>.</summary>
+    ScheduledAt = 0,
 
     /// <summary>The job function, compared in the store's order: its column collation, ordinal in memory.</summary>
     Function = 1,
@@ -55,13 +55,13 @@ public sealed record JobRunQuery
     public IReadOnlyCollection<JobStatus>? Statuses { get; init; }
 
     /// <summary>
-    /// Gets the inclusive lower bound of the execution time (UTC). A run without an execution time, a chain member
+    /// Gets the inclusive lower bound of the scheduled time (UTC). A run without a scheduled time, a chain member
     /// waiting on its parent, is outside every bounded range.
     /// </summary>
-    public DateTime? ExecutionFrom { get; init; }
+    public DateTime? ScheduledFrom { get; init; }
 
-    /// <summary>Gets the exclusive upper bound of the execution time (UTC).</summary>
-    public DateTime? ExecutionBefore { get; init; }
+    /// <summary>Gets the exclusive upper bound of the scheduled time (UTC).</summary>
+    public DateTime? ScheduledBefore { get; init; }
 
     /// <summary>Gets the correlation id every run read must carry, compared ordinally.</summary>
     public string? CorrelationId { get; init; }
@@ -86,7 +86,7 @@ public sealed record JobRunQuery
     /// </summary>
     public string? Text { get; init; }
 
-    /// <summary>Gets the value the run list sorts on, then the identifier. The default is the execution time.</summary>
+    /// <summary>Gets the value the run list sorts on, then the identifier. The default is the scheduled time.</summary>
     public JobRunSortKey SortBy { get; init; }
 
     /// <summary>
@@ -128,7 +128,7 @@ public sealed record JobRunSummary
     /// <summary>
     /// Gets when the run is due (UTC), or <see langword="null"/> for a chain member waiting on its parent.
     /// </summary>
-    public DateTime? ExecutionTime { get; init; }
+    public DateTime? ScheduledAt { get; init; }
 
     /// <summary>Gets when the run was created.</summary>
     public DateTimeOffset CreatedAt { get; init; }
@@ -140,7 +140,7 @@ public sealed record JobRunSummary
     public DateTimeOffset? ExecutedAt { get; init; }
 
     /// <summary>Gets the last execution's elapsed time in milliseconds.</summary>
-    public long ElapsedTime { get; init; }
+    public long ElapsedMilliseconds { get; init; }
 
     /// <summary>Gets the number of retries the run used.</summary>
     public int RetryCount { get; init; }
@@ -277,7 +277,7 @@ public sealed record JobCorrelatedRun
     /// Gets when the run is due (UTC), or <see langword="null"/> for a chain member waiting on its parent. A run that
     /// has not run yet is placed by this time.
     /// </summary>
-    public DateTime? ExecutionTime { get; init; }
+    public DateTime? ScheduledAt { get; init; }
 
     /// <summary>Gets when the run's last execution ended, or <see langword="null"/> when it has not run.</summary>
     public DateTimeOffset? ExecutedAt { get; init; }
@@ -291,19 +291,19 @@ public sealed record JobCorrelatedRun
 /// of its query's <see cref="JobRunQuery.SortBy"/> and the identifier, and ignores the others.
 /// </summary>
 /// <remarks>
-/// A run without an execution time sorts at <see cref="Unscheduled"/>. Stores order identifiers and text differently,
+/// A run without a scheduled time sorts at <see cref="Unscheduled"/>. Stores order identifiers and text differently,
 /// so a position is meaningful only to the store that produced it.
 /// </remarks>
-/// <param name="ExecutionTime">The run's execution time, or <see cref="Unscheduled"/>.</param>
+/// <param name="ScheduledAt">The run's scheduled time, or <see cref="Unscheduled"/>.</param>
 /// <param name="Function">The run's job function.</param>
 /// <param name="Status">The run's status.</param>
 /// <param name="Id">The run's identifier.</param>
 [PublicAPI]
 [StructLayout(LayoutKind.Auto)]
-public readonly record struct JobRunPosition(DateTime ExecutionTime, string Function, JobStatus Status, Guid Id)
+public readonly record struct JobRunPosition(DateTime ScheduledAt, string Function, JobStatus Status, Guid Id)
 {
     /// <summary>
-    /// The sort key of a run without an execution time: after every scheduled run. A fixed date rather than
+    /// The sort key of a run without a scheduled time: after every scheduled run. A fixed date rather than
     /// <see cref="DateTime.MaxValue"/>, which some stores map to infinity or cannot store.
     /// </summary>
     public static readonly DateTime Unscheduled = new(9999, 12, 31, 0, 0, 0, DateTimeKind.Utc);
@@ -314,7 +314,7 @@ public readonly record struct JobRunPosition(DateTime ExecutionTime, string Func
     {
         Argument.IsNotNull(run);
 
-        return new(run.ExecutionTime ?? Unscheduled, run.Function, run.Status, run.Id);
+        return new(run.ScheduledAt ?? Unscheduled, run.Function, run.Status, run.Id);
     }
 
     /// <summary>
@@ -325,7 +325,7 @@ public readonly record struct JobRunPosition(DateTime ExecutionTime, string Func
     {
         return sortBy switch
         {
-            JobRunSortKey.ExecutionTime => ExecutionTime.CompareTo(other.ExecutionTime),
+            JobRunSortKey.ScheduledAt => ScheduledAt.CompareTo(other.ScheduledAt),
             JobRunSortKey.Function => string.CompareOrdinal(Function, other.Function),
             JobRunSortKey.Status => ((int)Status).CompareTo((int)other.Status),
             _ => throw new ArgumentOutOfRangeException(nameof(sortBy), sortBy, "Unknown sort key."),
@@ -504,8 +504,8 @@ public sealed record JobRunCursor
                 )
                 : null
         );
-        add(query.ExecutionFrom?.Ticks.ToString(CultureInfo.InvariantCulture));
-        add(query.ExecutionBefore?.Ticks.ToString(CultureInfo.InvariantCulture));
+        add(query.ScheduledFrom?.Ticks.ToString(CultureInfo.InvariantCulture));
+        add(query.ScheduledBefore?.Ticks.ToString(CultureInfo.InvariantCulture));
         add(query.CorrelationId);
         add(query.CronJobId?.ToString("N"));
         add(query.FailureFingerprint);
@@ -537,7 +537,7 @@ public sealed record JobRunCursor
         return position is { } value
             ? string.Join(
                 _PositionSeparator,
-                value.ExecutionTime.Ticks.ToString(CultureInfo.InvariantCulture),
+                value.ScheduledAt.Ticks.ToString(CultureInfo.InvariantCulture),
                 value.Id.ToString("N"),
                 ((int)value.Status).ToString(CultureInfo.InvariantCulture),
                 Base64Url.EncodeToString(Encoding.UTF8.GetBytes(value.Function))

@@ -151,18 +151,15 @@ public sealed class JobsManagerValidationTests : TestBase
     }
 
     [Fact]
-    public async Task should_return_the_refusal_when_a_time_job_update_has_no_job_or_no_execution_time()
+    public async Task should_return_the_refusal_when_a_time_job_update_has_no_job_or_no_scheduled_time()
     {
         var undated = _TimeJob();
-        undated.ExecutionTime = null;
+        undated.ScheduledAt = null;
 
         _ShouldHaveFailed(await TimeJobs.UpdateAsync(null!, AbortToken), "Job must not be null!");
         _ShouldHaveFailed(await TimeJobs.UpdateBatchAsync([null!], AbortToken), "Job must not be null!");
-        _ShouldHaveFailed(await TimeJobs.UpdateAsync(undated, AbortToken), "Job ExecutionTime must not be null!");
-        _ShouldHaveFailed(
-            await TimeJobs.UpdateBatchAsync([undated], AbortToken),
-            "Job ExecutionTime must not be null!"
-        );
+        _ShouldHaveFailed(await TimeJobs.UpdateAsync(undated, AbortToken), "Job ScheduledAt must not be null!");
+        _ShouldHaveFailed(await TimeJobs.UpdateBatchAsync([undated], AbortToken), "Job ScheduledAt must not be null!");
         _ShouldHaveWrittenNothing();
     }
 
@@ -260,7 +257,7 @@ public sealed class JobsManagerValidationTests : TestBase
         new()
         {
             Function = function,
-            ExecutionTime = new DateTime(2026, 2, 1, 0, 0, 0, DateTimeKind.Utc),
+            ScheduledAt = new DateTime(2026, 2, 1, 0, 0, 0, DateTimeKind.Utc),
             Children = [],
         };
 
@@ -268,7 +265,7 @@ public sealed class JobsManagerValidationTests : TestBase
     private static TimeJobEntity _SkippedTimeJob()
     {
         var job = _TimeJob();
-        job.ExecutionTime = new DateTime(2026, 3, 8, 2, 30, 0, DateTimeKind.Unspecified);
+        job.ScheduledAt = new DateTime(2026, 3, 8, 2, 30, 0, DateTimeKind.Unspecified);
 
         return job;
     }

@@ -964,14 +964,14 @@ public sealed class SchedulerOptionsBuilder
 
     /// <summary>
     /// The timezone used when evaluating cron expressions that name no zone of their own and when interpreting
-    /// <c>Kind=Unspecified</c> execution times. Defaults to UTC. Must be an IANA time zone (or
+    /// <c>Kind=Unspecified</c> scheduled times. Defaults to UTC. Must be an IANA time zone (or
     /// <see cref="TimeZoneInfo.Utc"/>): <c>AddHeadlessJobs</c> throws <see cref="InvalidOperationException"/> for a
     /// Windows id, a custom zone, or a non-IANA <see cref="TimeZoneInfo.Local"/>, because only an IANA id names the
     /// same rules on every node.
     /// </summary>
     /// <remarks>
     /// Configure the same zone on every node. Nodes with different zones do not run a tick twice: the cron
-    /// compare-and-advance and the unique (CronJobId, ExecutionTime) index prevent duplicates. Instead, each tick's
+    /// compare-and-advance and the unique (CronJobId, ScheduledAt) index prevent duplicates. Instead, each tick's
     /// fire time follows the zone of whichever node advanced the schedule last, misfire classification can be wrong,
     /// and fingerprint sweeps keep rebasing each other's definitions that name no zone, flapping between nodes.
     /// </remarks>

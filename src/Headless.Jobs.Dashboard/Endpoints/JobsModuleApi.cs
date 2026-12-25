@@ -613,7 +613,7 @@ internal sealed class JobsModuleApi(
                         return JobsCronJobView.From(
                             cronJob,
                             preview,
-                            fires is null || cronJob.IsPaused ? [] : preview.NextFiresUtc,
+                            fires is null || cronJob.IsPaused ? [] : preview.NextFires,
                             lastRuns.GetValueOrDefault(cronJob.Id)
                         );
                     }),
@@ -650,7 +650,7 @@ internal sealed class JobsModuleApi(
             JobsCronJobView.From(
                 cronJob,
                 preview,
-                cronJob.IsPaused ? [] : preview.NextFiresUtc,
+                cronJob.IsPaused ? [] : preview.NextFires,
                 lastRuns.GetValueOrDefault(cronJob.Id)
             ),
             JobsDashboardJsonContext.Default.JobsCronJobView
@@ -679,7 +679,7 @@ internal sealed class JobsModuleApi(
             new JobsSchedulePreview(
                 zone ?? _reader.SchedulerTimeZone.Id,
                 preview.Reading,
-                preview.NextFiresUtc,
+                preview.NextFires,
                 preview.ValidationMessage
             ),
             JobsDashboardJsonContext.Default.JobsSchedulePreview

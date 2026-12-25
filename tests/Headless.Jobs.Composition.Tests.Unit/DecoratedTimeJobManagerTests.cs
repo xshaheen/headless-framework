@@ -29,7 +29,7 @@ public sealed class DecoratedTimeJobManagerTests : TestBase
         decorator.Calls.Should().ContainSingle().Which.Should().Be($"AddAsync(delay={delay})");
         var stored = await persistence.GetTimeJobByIdAsync(id, AbortToken);
         stored.Should().NotBeNull();
-        stored!.ExecutionTime.Should().Be(clock.GetUtcNow().UtcDateTime + delay);
+        stored!.ScheduledAt.Should().Be(clock.GetUtcNow().UtcDateTime + delay);
     }
 
     [Fact]
@@ -46,11 +46,11 @@ public sealed class DecoratedTimeJobManagerTests : TestBase
         decorator.Calls.Should().ContainSingle().Which.Should().Be($"AddIdempotentAsync(decorated-key, delay={delay})");
         var stored = await persistence.GetTimeJobByIdAsync(id, AbortToken);
         stored.Should().NotBeNull();
-        stored!.ExecutionTime.Should().Be(clock.GetUtcNow().UtcDateTime + delay);
+        stored!.ScheduledAt.Should().Be(clock.GetUtcNow().UtcDateTime + delay);
     }
 
     [Fact]
-    public async Task should_reject_a_negative_delay_or_a_preset_execution_time_on_the_public_delayed_members()
+    public async Task should_reject_a_negative_delay_or_a_preset_scheduled_time_on_the_public_delayed_members()
     {
         var (provider, _, decorator, clock) = _Host();
         await using var host = provider;
@@ -61,7 +61,7 @@ public sealed class DecoratedTimeJobManagerTests : TestBase
         Action negativeIdempotent = () =>
             _ = manager.AddIdempotentAsync(_Entity(), "k", TimeSpan.FromHours(1), TimeSpan.FromTicks(-1), AbortToken);
         var preset = _Entity();
-        preset.ExecutionTime = clock.GetUtcNow().UtcDateTime.AddHours(1);
+        preset.ScheduledAt = clock.GetUtcNow().UtcDateTime.AddHours(1);
         Action presetTime = () => _ = manager.AddAsync(preset, TimeSpan.FromMinutes(1), AbortToken);
         Action presetIdempotent = () =>
             _ = manager.AddIdempotentAsync(preset, "k", TimeSpan.FromHours(1), TimeSpan.FromMinutes(1), AbortToken);

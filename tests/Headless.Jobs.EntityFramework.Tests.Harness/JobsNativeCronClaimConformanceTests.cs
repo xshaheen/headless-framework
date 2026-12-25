@@ -14,7 +14,7 @@ namespace Tests;
 public abstract class JobsNativeCronClaimConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : class, IJobsCoordinationFixture
 {
-    private static readonly DateTime _ExecutionTime = new(2035, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTime _ScheduledAt = new(2035, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
     [Theory]
     [InlineData(0, false)]
@@ -68,7 +68,7 @@ public abstract class JobsNativeCronClaimConformanceTests<TFixture>(TFixture fix
                 {
                     Id = Guid.NewGuid(),
                     CronJobId = definition.Id,
-                    ExecutionTime = _ExecutionTime,
+                    ScheduledAt = _ScheduledAt,
                 };
                 await provider.InsertCronJobOccurrencesAsync([occurrence], ct);
                 existingIds.Add(occurrence.Id);
@@ -124,9 +124,7 @@ public abstract class JobsNativeCronClaimConformanceTests<TFixture>(TFixture fix
         CronJobOccurrenceEntity<CronJobEntity>[] claims;
         using (capture.Window())
         {
-            claims = await provider
-                .QueueCronJobOccurrencesAsync((_ExecutionTime, [.. dispatches]), ct)
-                .ToArrayAsync(ct);
+            claims = await provider.QueueCronJobOccurrencesAsync((_ScheduledAt, [.. dispatches]), ct).ToArrayAsync(ct);
         }
 
         // Native lock/write commands bypass EF interception; only the optional definition batch + occurrence readback run.
@@ -190,12 +188,12 @@ public abstract class JobsNativeCronClaimConformanceTests<TFixture>(TFixture fix
             .ToArray();
         var claims = await Task.WhenAll(
             firstHost
-                .Persistence.QueueCronJobOccurrencesAsync((_ExecutionTime, dispatches), ct)
+                .Persistence.QueueCronJobOccurrencesAsync((_ScheduledAt, dispatches), ct)
                 .ToArrayAsync(ct)
                 .AsTask(),
             secondHost
                 .Persistence.QueueCronJobOccurrencesAsync(
-                    (_ExecutionTime, [.. dispatches.OrderByDescending(x => x.Id)]),
+                    (_ScheduledAt, [.. dispatches.OrderByDescending(x => x.Id)]),
                     ct
                 )
                 .ToArrayAsync(ct)

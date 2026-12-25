@@ -70,9 +70,9 @@ partial class InitialJobsOperationalStore
                     .HasDefaultValue(0)
                     .HasColumnName("fingerprint_failure_count");
 
-                b.Property<DateTime?>("FingerprintRetryAfterUtc")
+                b.Property<DateTime?>("FingerprintRetryAfter")
                     .HasColumnType("timestamp with time zone")
-                    .HasColumnName("fingerprint_retry_after_utc");
+                    .HasColumnName("fingerprint_retry_after");
 
                 b.Property<string>("Function")
                     .IsRequired()
@@ -95,9 +95,9 @@ partial class InitialJobsOperationalStore
                     .HasColumnType("integer")
                     .HasColumnName("missed_run_grace_seconds");
 
-                b.Property<DateTime>("NextDueUtc")
+                b.Property<DateTime>("NextDueAt")
                     .HasColumnType("timestamp with time zone")
-                    .HasColumnName("next_due_utc");
+                    .HasColumnName("next_due_at");
 
                 b.Property<string>("OnMissedRun")
                     .IsRequired()
@@ -121,9 +121,9 @@ partial class InitialJobsOperationalStore
                     .HasDefaultValue("Allow")
                     .HasColumnName("on_overlap");
 
-                b.Property<DateTime>("ReconciledThroughUtc")
+                b.Property<DateTime>("ReconciledThrough")
                     .HasColumnType("timestamp with time zone")
-                    .HasColumnName("reconciled_through_utc");
+                    .HasColumnName("reconciled_through");
 
                 b.Property<byte[]>("Request")
                     .HasColumnType("bytea")
@@ -166,14 +166,14 @@ partial class InitialJobsOperationalStore
                 b.HasIndex("Expression")
                     .HasDatabaseName("ix_cron_jobs_expression");
 
-                b.HasIndex("FingerprintRetryAfterUtc", "Id")
-                    .HasDatabaseName("ix_cron_jobs_fingerprint_retry_after_utc_id");
+                b.HasIndex("FingerprintRetryAfter", "Id")
+                    .HasDatabaseName("ix_cron_jobs_fingerprint_retry_after_id");
 
                 b.HasIndex("Function", "Expression")
                     .HasDatabaseName("ix_cron_jobs_function_expression");
 
-                b.HasIndex("IsPaused", "NextDueUtc")
-                    .HasDatabaseName("ix_cron_jobs_is_paused_next_due_utc");
+                b.HasIndex("IsPaused", "NextDueAt")
+                    .HasDatabaseName("ix_cron_jobs_is_paused_next_due_at");
 
                 b.ToTable("cron_jobs", "headless");
 
@@ -215,9 +215,9 @@ partial class InitialJobsOperationalStore
                     .HasColumnType("character varying(32)")
                     .HasColumnName("disposition");
 
-                b.Property<long>("ElapsedTime")
+                b.Property<long>("ElapsedMilliseconds")
                     .HasColumnType("bigint")
-                    .HasColumnName("elapsed_time");
+                    .HasColumnName("elapsed_milliseconds");
 
                 b.Property<string>("ExceptionMessage")
                     .HasColumnType("text")
@@ -227,9 +227,9 @@ partial class InitialJobsOperationalStore
                     .HasColumnType("timestamp with time zone")
                     .HasColumnName("executed_at");
 
-                b.Property<DateTime>("ExecutionTime")
+                b.Property<DateTime>("ScheduledAt")
                     .HasColumnType("timestamp with time zone")
-                    .HasColumnName("execution_time");
+                    .HasColumnName("scheduled_at");
 
                 b.Property<string>("Function")
                     .IsRequired()
@@ -265,9 +265,9 @@ partial class InitialJobsOperationalStore
                     .HasColumnType("timestamp with time zone")
                     .HasColumnName("progress_updated_at");
 
-                b.Property<DateTime?>("RecoveredFromUtc")
+                b.Property<DateTime?>("RecoveredFrom")
                     .HasColumnType("timestamp with time zone")
-                    .HasColumnName("recovered_from_utc");
+                    .HasColumnName("recovered_from");
 
                 b.Property<byte[]>("Request")
                     .HasColumnType("bytea")
@@ -307,19 +307,19 @@ partial class InitialJobsOperationalStore
                 b.HasIndex("CronJobId")
                     .HasDatabaseName("ix_cron_job_occurrences_cron_job_id");
 
-                b.HasIndex("ExecutionTime")
-                    .HasDatabaseName("ix_cron_job_occurrences_execution_time");
+                b.HasIndex("ScheduledAt")
+                    .HasDatabaseName("ix_cron_job_occurrences_scheduled_at");
 
-                b.HasIndex("CronJobId", "ExecutionTime")
+                b.HasIndex("CronJobId", "ScheduledAt")
                     .IsUnique()
-                    .HasDatabaseName("uq_cron_job_occurrences_cron_job_id_execution_time")
+                    .HasDatabaseName("uq_cron_job_occurrences_cron_job_id_scheduled_at")
                     .HasFilter("\"status\" IN ('Idle', 'Queued', 'InProgress')");
 
                 b.HasIndex("OwnerId", "Status")
                     .HasDatabaseName("ix_cron_job_occurrences_owner_id_status");
 
-                b.HasIndex("Status", "ExecutionTime")
-                    .HasDatabaseName("ix_cron_job_occurrences_status_execution_time");
+                b.HasIndex("Status", "ScheduledAt")
+                    .HasDatabaseName("ix_cron_job_occurrences_status_scheduled_at");
 
                 b.HasIndex("Status", "LockedUntil")
                     .HasDatabaseName("ix_cron_job_occurrences_status_locked_until");
@@ -429,9 +429,9 @@ partial class InitialJobsOperationalStore
                     .HasColumnType("text")
                     .HasColumnName("description");
 
-                b.Property<long>("ElapsedTime")
+                b.Property<long>("ElapsedMilliseconds")
                     .HasColumnType("bigint")
-                    .HasColumnName("elapsed_time");
+                    .HasColumnName("elapsed_milliseconds");
 
                 b.Property<string>("ExceptionMessage")
                     .HasColumnType("text")
@@ -441,9 +441,9 @@ partial class InitialJobsOperationalStore
                     .HasColumnType("timestamp with time zone")
                     .HasColumnName("executed_at");
 
-                b.Property<DateTime?>("ExecutionTime")
+                b.Property<DateTime?>("ScheduledAt")
                     .HasColumnType("timestamp with time zone")
-                    .HasColumnName("execution_time");
+                    .HasColumnName("scheduled_at");
 
                 b.Property<string>("FingerprintAlgorithm")
                     .HasMaxLength(16)
@@ -554,8 +554,8 @@ partial class InitialJobsOperationalStore
                 b.HasKey("Id")
                     .HasName("pk_time_jobs");
 
-                b.HasIndex("ExecutionTime")
-                    .HasDatabaseName("ix_time_jobs_execution_time");
+                b.HasIndex("ScheduledAt")
+                    .HasDatabaseName("ix_time_jobs_scheduled_at");
 
                 b.HasIndex("ParentId")
                     .HasDatabaseName("ix_time_jobs_parent_id");
@@ -563,14 +563,14 @@ partial class InitialJobsOperationalStore
                 b.HasIndex("OwnerId", "Status")
                     .HasDatabaseName("ix_time_jobs_owner_id_status");
 
-                b.HasIndex("Status", "ExecutionTime")
-                    .HasDatabaseName("ix_time_jobs_status_execution_time");
+                b.HasIndex("Status", "ScheduledAt")
+                    .HasDatabaseName("ix_time_jobs_status_scheduled_at");
 
                 b.HasIndex("Status", "LockedUntil")
                     .HasDatabaseName("ix_time_jobs_status_locked_until");
 
-                b.HasIndex("TenantId", "Status", "ExecutionTime")
-                    .HasDatabaseName("ix_time_jobs_tenant_id_status_execution_time");
+                b.HasIndex("TenantId", "Status", "ScheduledAt")
+                    .HasDatabaseName("ix_time_jobs_tenant_id_status_scheduled_at");
 
                 b.HasIndex(new[] { "Function", "BusinessKey" }, "ux_time_jobs_current_key_system")
                     .IsUnique()

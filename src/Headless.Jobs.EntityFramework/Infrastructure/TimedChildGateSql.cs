@@ -6,7 +6,7 @@ namespace Headless.Jobs.Infrastructure;
 
 /// <summary>
 /// Builds the native-SQL fragment of the timed-descendant claim gate for the PostgreSQL and SQL Server
-/// fallback claims, which select timed rows directly (<c>ExecutionTime IS NOT NULL</c>) and so must keep a timed
+/// fallback claims, which select timed rows directly (<c>ScheduledAt IS NOT NULL</c>) and so must keep a timed
 /// descendant out of the claim until its parent reached its matching terminal state. Mirrors the generic-EF
 /// <c>WhereClaimableUnderParentTerminalGate</c> and the in-memory <c>_ParentGateAllowsClaim</c> — the three must
 /// stay in lockstep. Enum member names come from <see langword="nameof"/> (compile-time literals, never runtime

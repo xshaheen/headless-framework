@@ -171,7 +171,7 @@ public sealed class JobsDurableRetryTests : TestBase
             waiting.Status.Should().Be(JobStatus.Idle);
             waiting.Lease.State.Should().NotBe(RowLeaseState.Active);
             // The store stamps both from one read of its clock, so the delay is exact.
-            waiting.ExecutionTime.Should().Be(waiting.UpdatedAt.UtcDateTime.AddSeconds(5));
+            waiting.ScheduledAt.Should().Be(waiting.UpdatedAt.UtcDateTime.AddSeconds(5));
 
             // and the only worker runs other work meanwhile
             await scheduler.EnqueueAsync<OtherJob>(o => o.WithRetries(0), AbortToken);
@@ -182,7 +182,7 @@ public sealed class JobsDurableRetryTests : TestBase
             var done = await _WaitForAsync(store, id, row => row.Status is JobStatus.Succeeded or JobStatus.DueDone);
             done.RetryCount.Should().Be(1);
             done.ExecutedAt.Should()
-                .BeOnOrAfter(new DateTimeOffset(waiting.ExecutionTime!.Value.AddSeconds(-1), TimeSpan.Zero));
+                .BeOnOrAfter(new DateTimeOffset(waiting.ScheduledAt!.Value.AddSeconds(-1), TimeSpan.Zero));
             probe.Invocations.Should().Be(2);
         }
         finally
@@ -209,7 +209,7 @@ public sealed class JobsDurableRetryTests : TestBase
         var stopped = await store.GetTimeJobByIdAsync(id, AbortToken);
         stopped!.Status.Should().Be(JobStatus.Idle);
         stopped.RetryCount.Should().Be(1);
-        stopped.ExecutionTime.Should().Be(waiting.ExecutionTime);
+        stopped.ScheduledAt.Should().Be(waiting.ScheduledAt);
 
         // when
         using var second = _BuildHost(probe, store);
@@ -522,7 +522,7 @@ public sealed class JobsDurableRetryTests : TestBase
                 JobId = Guid.NewGuid(),
                 FunctionName = _Function,
                 Type = type,
-                ExecutionTime = _Now.UtcDateTime,
+                ScheduledAt = _Now.UtcDateTime,
                 RetryDelays = retryDelays,
                 Retries = 3,
                 RetryCount = 0,

@@ -14,7 +14,7 @@ public class TimeJobEntity : TimeJobEntity<TimeJobEntity>;
 
 /// <summary>
 /// Persistent row for a one-shot scheduled (time) job. A time job runs once at its
-/// <see cref="ExecutionTime"/> and may carry a chain of child jobs that execute based on
+/// <see cref="ScheduledAt"/> and may carry a chain of child jobs that execute based on
 /// the parent's terminal <c>RunCondition</c>.
 /// </summary>
 /// <typeparam name="TTicker">
@@ -78,16 +78,16 @@ public class TimeJobEntity<TTicker> : BaseJobEntity
     /// the store sets it to its own instant when it writes the row, so the enqueuing node's clock skew does not move
     /// it.
     /// </summary>
-    public virtual DateTime? ExecutionTime { get; set; }
+    public virtual DateTime? ScheduledAt { get; set; }
 
     /// <summary>
-    /// Frozen UTC execution instant explicitly authored on a workflow step via a timed builder overload, or
+    /// Frozen UTC scheduled instant explicitly authored on a workflow step via a timed builder overload, or
     /// <see langword="null"/> when authored without an explicit instant. Never mutated after enqueue so forward
     /// workflow retry can restore future timed boundaries and distinguish originally timed steps from untimed
-    /// descendants even after releases, backoffs, or deferred retries rewrite <see cref="ExecutionTime"/>.
+    /// descendants even after releases, backoffs, or deferred retries rewrite <see cref="ScheduledAt"/>.
     /// </summary>
     /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
-    public virtual DateTime? AuthoredExecutionTime { get; set; }
+    public virtual DateTime? AuthoredScheduledAt { get; set; }
 
     /// <summary>UTC timestamp when execution completed, or <see langword="null"/> if not yet completed.</summary>
     public virtual DateTimeOffset? ExecutedAt { get; internal set; }
@@ -152,7 +152,7 @@ public class TimeJobEntity<TTicker> : BaseJobEntity
     public virtual string? SkippedReason { get; internal set; }
 
     /// <summary>Wall-clock execution duration in milliseconds, set after the function completes.</summary>
-    public virtual long ElapsedTime { get; internal set; }
+    public virtual long ElapsedMilliseconds { get; internal set; }
 
     /// <summary>
     /// Completion percentage (<c>0</c>–<c>100</c>) the run last reported, or <see langword="null"/> when it never

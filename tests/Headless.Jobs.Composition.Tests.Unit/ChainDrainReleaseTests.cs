@@ -44,7 +44,7 @@ public sealed class ChainDrainReleaseTests : TestBase
         {
             Id = Guid.NewGuid(),
             Function = _RootFunction,
-            ExecutionTime = _ScheduledAt,
+            ScheduledAt = _ScheduledAt,
             Retries = 3,
             RetryCount = 1,
             RetryDelays = [TimeSpan.Zero],
@@ -174,7 +174,7 @@ public sealed class ChainDrainReleaseTests : TestBase
             FunctionName = row.Function,
             ContractVersion = row.ContractVersion,
             Type = JobType.TimeJob,
-            ExecutionTime = row.ExecutionTime ?? _ScheduledAt,
+            ScheduledAt = row.ScheduledAt ?? _ScheduledAt,
             Status = row.Status,
             RunCondition = runCondition,
             RetryCount = row.RetryCount,

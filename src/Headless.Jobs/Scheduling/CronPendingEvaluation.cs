@@ -17,10 +17,10 @@ internal readonly record struct CronPendingEvaluation
     /// First occurrence after the watermark, or <see langword="null"/> when nothing is pending. Always exact, even when
     /// the count saturated, because it is the first instant the walk visits.
     /// </summary>
-    public DateTime? EarliestPendingUtc { get; init; }
+    public DateTime? EarliestPendingAt { get; init; }
 
     /// <summary>Last pending instant the walk reached. Equals the earliest when exactly one is pending.</summary>
-    public DateTime? LatestPendingUtc { get; init; }
+    public DateTime? LatestPendingAt { get; init; }
 
     /// <summary>Pending occurrences counted. A lower bound when <see cref="CountSaturated"/> is set.</summary>
     public int PendingCount { get; init; }
@@ -30,10 +30,10 @@ internal readonly record struct CronPendingEvaluation
 
     /// <summary>
     /// Every pending instant the walk visited, in schedule order — the first element is
-    /// <see cref="EarliestPendingUtc"/>. Bounded by the evaluation ceiling. Coalesce recovery walks this list to
+    /// <see cref="EarliestPendingAt"/>. Bounded by the evaluation ceiling. Coalesce recovery walks this list to
     /// find the earliest instant not already accounted for by an executing or terminal occurrence.
     /// </summary>
-    public IReadOnlyList<DateTime> PendingInstantsUtc { get; init; }
+    public IReadOnlyList<DateTime> PendingInstants { get; init; }
 
     /// <summary>
     /// Whether this backlog is a misfire: more than one pending instant, or a single one older than the definition's
@@ -49,11 +49,11 @@ internal readonly record struct CronPendingEvaluation
     /// Surfaced so the ordinary dispatch path does not evaluate the expression a third time. The walk already computes
     /// this value to decide where to stop and used to discard it, leaving the caller to recompute the identical
     /// <c>GetNextOccurrenceOrDefault(expression, lastPending, timeZoneId)</c> for its new projection. It is only
-    /// interchangeable with that call when <see cref="LatestPendingUtc"/> is the instant the caller would have passed,
+    /// interchangeable with that call when <see cref="LatestPendingAt"/> is the instant the caller would have passed,
     /// which the caller checks — same function, same input, same answer.
     /// </remarks>
-    public DateTime? NextAfterPendingUtc { get; init; }
+    public DateTime? NextAfterPendingAt { get; init; }
 
     /// <summary>Nothing pending — the schedule is fully reconciled as of the evaluated instant.</summary>
-    public static CronPendingEvaluation None => new() { PendingInstantsUtc = [] };
+    public static CronPendingEvaluation None => new() { PendingInstants = [] };
 }

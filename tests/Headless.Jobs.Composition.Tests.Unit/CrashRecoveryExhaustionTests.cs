@@ -142,7 +142,7 @@ public sealed class CrashRecoveryExhaustionTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = "fn",
             Type = JobType.TimeJob,
-            ExecutionTime = _ScheduledAt,
+            ScheduledAt = _ScheduledAt,
             Retries = retries,
             RetryCount = retryCount,
             RetryDelays = [TimeSpan.Zero],
