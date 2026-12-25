@@ -24,7 +24,7 @@ public sealed class NotificationCallbackAspNetCoreTests : TestBase
         builder.WebHost.UseTestServer();
         builder.Services.AddControllers().AddApplicationPart(typeof(TestNotificationWebhookController).Assembly);
         builder.Services.AddSingleton<INotificationWebhookVerifier>(verifier);
-        builder.Services.AddHeadlessNotifications(setup => setup.UseInMemory());
+        builder.Services.AddHeadlessNotifications(setup => setup.UseInMemory().UseMessagingDelivery());
 
         await using var app = builder.Build();
         app.MapNotificationCallback("/minimal/webhooks/{channel}/{provider}");
@@ -53,6 +53,7 @@ public sealed class NotificationCallbackAspNetCoreTests : TestBase
                 },
                 NotificationType = "auth.otp",
                 TemplateCode = "otp",
+                IsCritical = false,
                 SendStatus = NotificationSendStatus.Sent,
                 CallbackToken = "tok-http-1",
             },

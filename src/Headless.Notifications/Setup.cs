@@ -3,7 +3,6 @@
 using Headless.Checks;
 using Headless.Hosting;
 using Headless.Jobs;
-using Headless.Messaging;
 using Headless.MultiTenancy;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -20,15 +19,16 @@ public static class SetupNotifications
         /// Registers notification dispatch (<see cref="INotificationDispatcher"/>, the enlisted
         /// <c>unit.Notifications</c> feature, <see cref="INotificationCallbackProcessor"/>,
         /// <see cref="INotificationAbandonmentSweeper"/>, <see cref="INotificationLedgerInspector"/>, built-in Email,
-        /// SMS, and Push channel senders, Messaging consumer, and Jobs sweep) with the chosen ledger storage provider.
-        /// Exactly one <c>setup.Use…</c> call (<c>UseInMemory</c>, <c>UsePostgreSql</c>, or <c>UseSqlServer</c>) is
-        /// required.
+        /// SMS, and Push channel senders, and the Jobs sweep) with the chosen ledger storage provider.
+        /// Exactly one <c>setup.Use…</c> call (<c>UseInMemory</c>, <c>UsePostgreSql</c>, or <c>UseSqlServer</c>) and
+        /// exactly one delivery (<c>UseMessagingDelivery</c> or <c>UseJobsDelivery</c>) are required.
         /// </summary>
         /// <param name="configure">Chooses the storage provider and configures options, renderer, policy, senders, and verifiers.</param>
         /// <returns>The service collection, to allow chaining.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
         /// <exception cref="InvalidOperationException">
-        /// No storage provider or more than one storage provider was chosen, or notifications were already registered.
+        /// Not exactly one storage provider or not exactly one delivery was chosen, or notifications were already
+        /// registered.
         /// </exception>
         public IServiceCollection AddHeadlessNotifications(Action<HeadlessNotificationsSetupBuilder> configure)
         {
@@ -44,6 +44,14 @@ public static class SetupNotifications
                 ["UseInMemory", "UsePostgreSql", "UseSqlServer"],
                 static name => new NotificationsProviderRegistration(name)
             );
+
+            if (setup.Deliveries.Count != 1)
+            {
+                throw new InvalidOperationException(
+                    "AddHeadlessNotifications requires exactly one delivery. Call setup.UseMessagingDelivery() or "
+                        + $"setup.UseJobsDelivery() once ({setup.Deliveries.Count} were chosen)."
+                );
+            }
 
             services.AddOptions<NotificationsOptions, NotificationsOptionsValidator>();
             services.AddOptions<NotificationsStorageOptions>();
@@ -82,18 +90,11 @@ public static class SetupNotifications
                 ServiceDescriptor.Singleton<INotificationChannelSender, PushNotificationChannelSender>()
             );
 
-            // Contribute the compiled MessagingModule and JobsModule unconditionally so registration order against
-            // AddHeadlessMessaging and AddHeadlessJobs does not matter.
-            services.ConfigureMessaging(static messaging =>
-            {
-                messaging.Message<NotificationDispatchMessage>(
-                    NotificationDispatchMessage.MessageName,
-                    MessageLanes.Queue,
-                    "1"
-                );
-                messaging.AddModule<MessagingModule>();
-            });
+            // The sweep always runs through Jobs. Contribute the compiled module unconditionally so registration order
+            // against AddHeadlessJobs does not matter.
             services.ConfigureJobs(static jobs => jobs.AddModule<JobsModule>());
+
+            setup.Deliveries[0](services);
 
             foreach (var registration in setup.Registrations)
             {

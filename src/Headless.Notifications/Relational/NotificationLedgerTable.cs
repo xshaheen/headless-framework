@@ -54,6 +54,8 @@ internal sealed class NotificationLedgerTable
         DeliveredAt = column("DeliveredAt");
         LastCallbackAt = column("LastCallbackAt");
         ExpiresAt = column("ExpiresAt");
+        SenderName = column("SenderName");
+        IsCritical = column("IsCritical");
         LeaseGeneration = dialect.Quote(LeaseColumns.Generation);
         LeaseState = dialect.Quote(LeaseColumns.State);
         LeaseExpiresAt = dialect.Quote(LeaseColumns.ExpiresAt);
@@ -101,6 +103,8 @@ internal sealed class NotificationLedgerTable
             LeaseExpiresAt,
             LeaseHolder,
             LeaseTakeoverCount,
+            SenderName,
+            IsCritical,
         ];
     }
 
@@ -159,6 +163,10 @@ internal sealed class NotificationLedgerTable
     public string LastCallbackAt { get; }
 
     public string ExpiresAt { get; }
+
+    public string SenderName { get; }
+
+    public string IsCritical { get; }
 
     public string LeaseGeneration { get; }
 

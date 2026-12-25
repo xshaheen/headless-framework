@@ -49,6 +49,8 @@ describe('notifications view', () => {
     expect(within(panel).getByText('Provider request timed out after dispatch started.')).toBeTruthy()
     expect(within(panel).getByText('security_login_push')).toBeTruthy()
     expect(within(panel).getByText('Abandoned')).toBeTruthy()
+    expect(within(panel).getByText('security-alerts')).toBeTruthy()
+    expect(within(panel).getByText('Yes')).toBeTruthy()
     expect(within(panel).getByText('Read-only.')).toBeTruthy()
   })
 

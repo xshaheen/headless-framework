@@ -56,6 +56,9 @@ public static class NotificationFieldLimits
     /// <summary>Maximum length of a delivery-status callback token.</summary>
     public const int CallbackTokenMaxLength = 128;
 
+    /// <summary>Maximum length of a named sender chosen by the channel policy.</summary>
+    public const int SenderNameMaxLength = 128;
+
     /// <summary>Maximum length of a channel-policy denial reason.</summary>
     public const int DenialReasonMaxLength = 256;
 

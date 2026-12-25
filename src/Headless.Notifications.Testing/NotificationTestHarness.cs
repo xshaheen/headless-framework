@@ -376,6 +376,24 @@ public sealed class DelegateNotificationRenderer(
     ) => _render(context, cancellationToken);
 }
 
+/// <summary>Inline delegate-based <see cref="INotificationRecipientResolver"/> for tests.</summary>
+[PublicAPI]
+public sealed class DelegateNotificationRecipientResolver(
+    Func<NotificationRecipientContext, CancellationToken, ValueTask<NotificationDestination?>> resolve
+) : INotificationRecipientResolver
+{
+    private readonly Func<
+        NotificationRecipientContext,
+        CancellationToken,
+        ValueTask<NotificationDestination?>
+    > _resolve = Argument.IsNotNull(resolve);
+
+    public ValueTask<NotificationDestination?> ResolveAsync(
+        NotificationRecipientContext context,
+        CancellationToken cancellationToken
+    ) => _resolve(context, cancellationToken);
+}
+
 /// <summary>DI registration helpers for <see cref="NotificationTestHarness"/>.</summary>
 [PublicAPI]
 public static class NotificationTestHarnessExtensions

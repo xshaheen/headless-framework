@@ -1,6 +1,6 @@
 <Project Sdk="Headless.NET.Sdk">
   <PropertyGroup>
-    <Description>Notification dispatch runtime for Headless: at-most-once send ledger with FencedRows leases, enlisted unit.Notifications and autonomous INotificationDispatcher, channel policy and preference merge, Messaging outbox fan-out consumer, Jobs abandonment sweep, HTTP-agnostic webhook callback pipeline, built-in Email/SMS/Push senders, and shared relational ledger storage.</Description>
+    <Description>Notification dispatch runtime for Headless: at-most-once send ledger with FencedRows leases, enlisted unit.Notifications and autonomous INotificationDispatcher, channel policy and preference merge, delivery through Messaging or Jobs that carries only the send id, Jobs abandonment sweep, HTTP-agnostic webhook callback pipeline, built-in Email/SMS/Push senders, and shared relational ledger storage.</Description>
     <PackageTags>headless;notifications;dispatch;ledger;outbox;webhooks;dotnet</PackageTags>
     <RootNamespace>Headless.Notifications</RootNamespace>
   </PropertyGroup>
@@ -32,7 +32,6 @@
     <ProjectReference Include="..\Headless.Notifications.Abstractions\Headless.Notifications.Abstractions.csproj" />
     <ProjectReference Include="..\Headless.PushNotifications.Abstractions\Headless.PushNotifications.Abstractions.csproj" />
     <ProjectReference Include="..\Headless.Reliability.Abstractions\Headless.Reliability.Abstractions.csproj" />
-    <ProjectReference Include="..\Headless.Serializer.Json\Headless.Serializer.Json.csproj" />
     <ProjectReference Include="..\Headless.Sms.Abstractions\Headless.Sms.Abstractions.csproj" />
     <ProjectReference Include="..\Headless.Sql.Abstractions\Headless.Sql.Abstractions.csproj" />
     <ProjectReference Include="..\Headless.Sql\Headless.Sql.csproj" />
