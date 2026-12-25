@@ -28,7 +28,7 @@ builder.Services.AddSettingDefinitionProvider<AppSettingDefinitionProvider>();
 
 Define settings in an `ISettingDefinitionProvider`. Read with `ISettingManager.GetAsync` and write with `SetAsync`. For an application-wide policy built from Global settings, inject `ISettingsSnapshot<T>`.
 
-**Verify:** `dotnet app.dll check` passes. It fails with `MissingRequiredServiceException` when no caching provider is registered. Run `dotnet app.dll seed` (or `deploy`), then `seed verify` reports the `SettingDefinitions` seeder current. In a test, `GetAsync("App.MaxFileSize")` returns the definition's default with `Provider.Name == SettingValueProviderNames.DefaultValue`.
+**Verify:** `dotnet app.dll check` passes. It fails with `MissingRequiredServiceException` when no caching provider is registered, and with the provider's own exception when an `ISettingDefinitionProvider` throws. Run `dotnet app.dll seed` (or `deploy`), then `seed verify` reports the `SettingDefinitions` seeder current. In a test, `GetAsync("App.MaxFileSize")` returns the definition's default with `Provider.Name == SettingValueProviderNames.DefaultValue`.
 
 ## Agent Rules
 
@@ -43,11 +43,12 @@ Define settings in an `ISettingDefinitionProvider`. Read with `ISettingManager.G
 - Pass `settingNames` to the batch reads as any `IReadOnlyCollection<string>`: an array, a list, or a set. A duplicate name resolves once and appears once in the result. An empty collection throws `ArgumentException`.
 - To hold a Global policy in memory, register `AddSettingsSnapshot<T>(...)` and inject `ISettingsSnapshot<T>`. Do not hand-write a cache, a `SettingChangedMessage` consumer, a poller, and a revision. See [Settings snapshot](#settings-snapshot).
 - For an edit form that must not overwrite another admin's save, read with `GetVersionedAsync(names, providerName, providerKey)` and save with `SetVersionedAsync(values, providerName, providerKey, version)`. Do not compare values yourself and then call `SetAsync`: the check and the write are not atomic. A stale save throws `VersionMismatchException` (a subclass of `ConflictException`) with `g:setting_version_mismatch` (`SettingErrors.Codes.SettingVersionMismatch`, namespace `Headless.Settings.Resources`), which the Headless API exception handler maps to 412 `g:precondition_failed` when the endpoint accepted an `If-Match` tag and to 409 `g:setting_version_mismatch` otherwise. See [Editing a group with optimistic concurrency](#editing-a-group-with-optimistic-concurrency).
-- An `ISettingManager` write commits on its own connection and does not join a unit of work the caller has open. To write inside the unit, call `unit.Settings.SetAsync(...)`. See [Writing settings inside a unit of work](#writing-settings-inside-a-unit-of-work).
+- An `ISettingManager` write commits on its own connection and does not join a unit of work the caller has open. To write inside the unit, call `unit.Settings.SetAsync(...)`, or `unit.Settings.SetVersionedAsync(...)` for an edit form. See [Writing settings inside a unit of work](#writing-settings-inside-a-unit-of-work).
 - For a secret, set `IsEncrypted = true` on the definition and register `AddHeadlessEncryption(...)`. Reading or writing an encrypted setting without it throws `InvalidOperationException`. See [Encrypted settings](#encrypted-settings).
 - Do not call `IDynamicSettingDefinitionStore.SaveAsync` to persist definitions. The `SettingDefinitions` seeder does that when the deployment runs `seed`. See [Definition Seeding](#definition-seeding).
 - To remove every value of a deleted tenant or user, call `DeleteAsync(providerName, providerKey)`. Every writable provider registered under that name deletes its own values. The Global provider keeps one scope, so it deletes every global value whatever key you pass. For a name no provider is registered under, the values left in the setting store are deleted, so you can clean up after a provider you removed.
-- To read or write a named user's settings from host scope (an admin endpoint or a system job), register an `IUserTenantResolver`. Without one, `GetForUserAsync(userId, …)` falls back through the host's chain and returns a value the user never sees. See [Resolution order](#resolution-order).
+- To read a named user's settings from host scope (an admin endpoint or a system job), register an `IUserTenantResolver`. Without one, `GetForUserAsync(name, userId, …)` falls back through the host's chain and returns a value the user never sees. See [Resolution order](#resolution-order).
+- A write stores the value you pass, also when it equals the inherited one, and the scope then stops following later changes to the inherited value. To make a scope inherit, write `null`, not a copy of the inherited value. See [Writing values](#writing-values).
 - Write through `ISettingManager`, `unit.Settings`, or the EF `ISettingValueRecordRepository` only. A raw SQL write, a direct `DbContext` write, or a direct call to the PostgreSQL or SQL Server repository leaves the cache stale until `ValueCacheExpiration` (5 hours by default).
 - Normalize setting names, provider names, and provider keys at your own boundary. Every read and write throws `ArgumentException` for a key with leading or trailing white space, a NUL character, or an unpaired UTF-16 surrogate.
 - Create definitions through `ISettingDefinitionContext.Add(new SettingDefinitionCreateOptions { … })`. The `SettingDefinition` constructor is not public. `Add` returns the definition, so you can then change its `Providers` or `ExtraProperties`.
@@ -76,6 +77,8 @@ The built-in providers, from lowest to highest priority:
 
 `GetAsync` walks the chain from the highest priority down and returns the first non-null value. A read that names a provider starts at that provider and falls back to every provider below it. An empty string is a value, not a gap: a configuration source added later that sets `Settings:<name>` to `""` overrides an earlier source, also through `AddConfiguration` (chained configuration), and `GetAsync` returns `""` instead of the definition's `DefaultValue`. To fall back, remove the key instead of setting it to `""`.
 
+`User` reads `ICurrentUser`. `AddHeadless()` registers it from the request. `AddHeadlessSettings` registers the anonymous `NullCurrentUser` when nothing else did, so in a worker host a read without a user id finds no `User` value and falls back. Register your own `ICurrentUser`, or pass the user id.
+
 Place a custom provider with one of two calls. Both work whether they run before or after `AddHeadlessSettings`:
 
 - `services.AddSettingValueProvider<T>()` adds `T` above `User`, so it has the highest priority.
@@ -83,13 +86,13 @@ Place a custom provider with one of two calls. Both work whether they run before
 
 Do not insert into `SettingManagementProvidersOptions.ValueProviders` from `PostConfigure` by hand. `AddSettingValueProviderBelow` does that, moves a provider already in the chain, and throws `InvalidOperationException` when the settings options are first resolved if `THigher` is not in the chain.
 
-The Tenant level resolves from the ambient tenant. A read or write for a named user from host scope (no current tenant), such as an admin endpoint or a system job, needs the user's tenant instead. To give it, register an `IUserTenantResolver` that maps a user id to the tenant id the user belongs to:
+The Tenant level resolves from the ambient tenant. A read for a named user from host scope (no current tenant), such as an admin endpoint or a system job, needs the user's tenant instead. To give it, register an `IUserTenantResolver` that maps a user id to the tenant id the user belongs to:
 
 ```csharp
 builder.Services.AddSingleton<IUserTenantResolver, MyUserTenantResolver>();
 ```
 
-`IUserTenantResolver.GetTenantIdAsync(userId, cancellationToken)` returns the tenant id, or `null` for a user that belongs to no tenant. The manager calls it only when a call names a user (`GetForUserAsync(userId, …)`, `IsTrueForUserAsync`, `GetAllForUserAsync`, `GetVersionedAsync` with `fallback`, `SetForUserAsync`) and no tenant is ambient. The Tenant level then reads that tenant's value. A `null` answer keeps the host's chain. Cache the answer if resolving it requires I/O.
+`IUserTenantResolver.GetTenantIdAsync(userId, cancellationToken)` returns the tenant id, or `null` for a user that belongs to no tenant. The manager calls it only when a read names a user (`GetForUserAsync(name, userId, …)`, `IsTrueForUserAsync`, `GetAllForUserAsync`, `GetVersionedAsync` with `fallback`) and no tenant is ambient. The Tenant level then reads that tenant's value. A `null` answer keeps the host's chain. A write stores the value it receives and never calls the resolver. Cache the answer if resolving it requires I/O.
 
 Without a resolver, a host-scope read for a named user falls back through the host's chain, not the user's tenant. To see what the user sees without a resolver, read inside the user's tenant (`currentTenant.Change(tenantId)`). Calls for the current user, and calls inside a tenant, never ask the resolver.
 
@@ -101,9 +104,10 @@ Without a resolver, a host-scope read for a named user falls back through the ho
 - The batch checks every name, the provider, and its writability before writing. An undefined name (`g:setting_not_defined`), an unknown provider (`g:setting_provider_not_found`), or a read-only provider (`g:setting_provider_readonly`) rejects the whole batch with `ConflictException` and changes nothing.
 - The built-in stores write the batch in one transaction. A failed write leaves every value as it was. A successful write publishes one `SettingChangedMessage` listing every name. An empty dictionary writes and announces nothing.
 - Atomicity holds per provider. When several registered providers share `providerName`, each writes the batch in its own transaction.
-- A value written through `SetGlobalAsync<T>` or `SetAsync<T>` is JSON. To put a typed value in a batch, serialize it with `JsonSerializer.Serialize(value, JsonConstants.DefaultStorageJsonOptions)`.
+- A value written through `SetGlobalAsync<T>` or `SetAsync<T>` is JSON. To put a typed value in a batch, serialize it with `JsonSerializer.Serialize(value, StorageJson.For(settingManager))`, which follows the host's [enum naming](serialization.md#enum-naming).
 - Clearing a value removes only the row stored under the exact key the provider resolves, not the setting under every key of that provider.
-- When the value written equals what the next provider below supplies, the manager stores nothing, so the setting keeps inheriting. A write for a named user from host scope compares against the user's tenant chain when an `IUserTenantResolver` is registered. Without one, it skips the comparison and stores the value. To clear such a value without a resolver, write inside the user's tenant.
+- A write stores the value it receives, also when the value equals what the scope inherits. The scope then keeps that value when the default, the configuration, or a level it falls back to changes. To make the scope inherit again, write `null`; an empty string is a value and does not clear. With `SetAsync`, write only the values a user changed, because writing back every value a form displayed fixes all of them at that scope. A versioned save takes every name you read, with `null` for a name the scope does not set ([Editing a group with optimistic concurrency](#editing-a-group-with-optimistic-concurrency)).
+- The typed helpers, such as `SetAsync<T>` and `SetForTenantAsync<T>`, serialize the value, so a `null` of type `T` is stored as the JSON text `null` and does not clear the setting. To clear a typed setting, call the string overload: `SetForTenantAsync(name, null, tenantId)`.
 - When a concurrent writer inserts or deletes one of the batch's rows during the write, or the write loses a deadlock, the store reads again and retries, up to three attempts. The last writer wins.
 
 Scoped helpers on `ISettingManager`:
@@ -114,6 +118,8 @@ Scoped helpers on `ISettingManager`:
 - `GetDefaultAsync`, `GetAllDefaultAsync` (all or named batch), `GetInConfigurationAsync`, `GetAllInConfigurationAsync` (all or named batch).
 - `IsTrueAsync`, `IsFalseAsync`, `GetAsync<T>` (deserializes JSON), and `SetAsync<T>` (serializes to JSON).
 
+The tenant or user id comes after the name and the value, as in `SetForTenantAsync(name, value, tenantId)` and `GetForUserAsync(name, userId)`. All of them are strings, so a call that passes the id first compiles. It then throws `ConflictException` with `g:setting_not_defined`, and the message names the id instead of a setting.
+
 A non-generic scoped `Get*` helper returns the raw `string?`. A generic `Get*<T>` helper deserializes the JSON value to `T`. The `GetAll*` helpers return `IReadOnlyList<SettingValue>`.
 
 ### Value caching
@@ -122,7 +128,9 @@ Resolved values are cached in the registered `ICache` for `ValueCacheExpiration`
 
 - A write through `ISettingManager`, the EF `ISettingValueRecordRepository`, or `unit.Settings` updates the cache, so the next read sees it. A `unit.Settings` write updates the cache only after its unit commits. A unit that rolls back leaves the cache as it was.
 - When a `unit.Settings` write, a `SetVersionedAsync` save, a delete's extra provider scopes, or a direct EF `ISettingValueRecordRepository` write cannot update the cache after the commit, the written entries are removed, so the next read loads the committed value from storage. It logs the fault as warning `FailedToInvalidateSettingCacheAfterCommit` and never throws, because the write is durable. When the removal fails too, it logs error `FailedToRemoveSettingCacheAfterFailedSync`, and the old value stays cached until `ValueCacheExpiration`.
-- When any other `ISettingManager` write (a set without a version, or a delete's requested provider scope) cannot update the cache, the call throws the cache or storage fault, although the value is already stored. The written entries are removed first, so the next read loads the stored value. Retrying the call is safe. When the removal fails too, it logs error `FailedToRemoveSettingCacheAfterFailedSync`, and the old value stays cached until `ValueCacheExpiration`.
+- When any other `ISettingManager` write (a set without a version, or a delete's requested provider scope) cannot update the cache, the call throws the cache or storage fault, although the value is already stored. The written entries are removed first, so the next read loads the stored value. A delete that throws this way has already published its `SettingChangedMessage`. When the removal fails too, it logs error `FailedToRemoveSettingCacheAfterFailedSync`, and the old value stays cached until `ValueCacheExpiration` or until a retry clears it.
+- Retry a delete that threw until it succeeds. The retry clears the deleted values the first call left cached, also when another writer has added a value to the scope in between, and `DeleteAsync(providerName, providerKey)` announces the names it cleared. It keeps throwing while the shared tier of a hybrid cache cannot be reached. The one exception is a scope delete on another instance: it trusts each name its local tier already holds as empty and does not check that name's shared entry, so retry on the instance that threw. When a fault hides the entries from a scope delete, or another caller reads the scope while the delete runs, it also announces defined names that may have held no value.
+- A retried `DeleteAsync(providerName, providerKey)` clears only names that still have a definition. A deleted value whose definition is gone stays cached until `ValueCacheExpiration`. It is served only if the definition returns before then, or to a direct `ISettingValueStore` read. Clear it with `ISettingValueStore.DeleteAsync(name, providerName, providerKey)`. The first call's `SettingChangedMessage` lists the names.
 - The cache keeps the last committed value even when two writers' cache updates land in the opposite order to their commits. Each write costs one extra repository read for that.
 - A hybrid cache's peers learn of a write through its backplane, so the window between nodes is the backplane's.
 
@@ -143,7 +151,7 @@ With the dynamic store off, the warm-up does nothing and does not hold readiness
 
 For a typed value bound from Global settings, use a [settings snapshot](#settings-snapshot). It already includes this consumer, a backstop, and a revision. Write your own consumer only for state a snapshot does not fit, such as a value per tenant.
 
-After each successful `SetAsync` or `DeleteAsync`, `ISettingManager` publishes one `SettingChangedMessage` over `IBus`, listing every name that call changed. The state a consumer refreshes lives in each process, so consume the message with an [every-instance consumer](messaging/consumers.md#every-instance-bus-delivery). Delivery is at most once, so reload after a gap in the subscription too.
+After each successful `SetAsync` or `DeleteAsync`, and after a `DeleteAsync` that removed values and then threw, `ISettingManager` publishes one `SettingChangedMessage` over `IBus`, listing every name that call changed. The state a consumer refreshes lives in each process, so consume the message with an [every-instance consumer](messaging/consumers.md#every-instance-bus-delivery). Delivery is at most once, so reload after a gap in the subscription too.
 
 `AddHeadlessSettings` declares the message as `headless.settings.changed` on `MessageLanes.Bus`, contract version `1` (`SettingChangedMessage.MessageName`), so your consumer needs no `Message<T>` declaration. The host's naming conventions (`UseConventions`) do not rename it. Only `MessagingOptions.MessageNamePrefix` applies, as it does to every message.
 
@@ -186,27 +194,27 @@ public sealed class ReloadLimits(MyPolicyCache cache) : IConsume<SettingChangedM
 
 ### Writing settings inside a unit of work
 
-`unit.Settings` writes settings inside a unit of work. `Headless.Settings.Abstractions` adds it to `IUnitOfWork` (namespace `Headless.UnitOfWork`). It offers `SetAsync` (one name, a typed `SetAsync<T>`, or a dictionary batch), `SetGlobalAsync`, `SetForTenantAsync`, `SetForUserAsync`, and `DeleteAsync(providerName, providerKey)`. Each call runs on the unit's connection and transaction, so the value commits or rolls back with the caller's other writes:
+`unit.Settings` writes settings inside a unit of work. `Headless.Settings.Abstractions` adds it to `IUnitOfWork` (namespace `Headless.UnitOfWork`). It offers `SetAsync` (one name, a typed `SetAsync<T>`, or a dictionary batch), `SetGlobalAsync`, `SetForTenantAsync`, `SetForUserAsync`, `SetVersionedAsync`, and `DeleteAsync(providerName, providerKey)`. Each call runs on the unit's connection and transaction, so the value commits or rolls back with the caller's other writes:
 
 ```csharp
 await factory.RunAsync(db, async (unit, ct) =>
 {
     db.Tenants.Add(tenant);
     await db.SaveChangesAsync(ct);
-    await unit.Settings.SetForTenantAsync(tenant.Id, "App.Theme", "dark", cancellationToken: ct);
+    await unit.Settings.SetForTenantAsync("App.Theme", "dark", tenant.Id, cancellationToken: ct);
 }, ct);
 ```
 
 **Verify:** in a test, throw after `unit.Settings.SetForTenantAsync` inside `RunAsync` and assert `GetForTenantAsync` still returns the old value.
 
 - **Which unit joins.** Any unit with a live relational transaction on the database the storage uses: an EF unit (`BeginAsync(db)`, `RunAsync(db, …)`) or a raw ADO.NET unit (`BeginAsync(connection)`), on any of the three stores. A unit on another database, a unit with no resource, or a completed unit throws `InvalidOperationException` before any write, and the unit stays usable. `unit.Settings` also throws `InvalidOperationException` when `AddHeadlessSettings` was not called.
-- **Reads in the unit.** Fallback reads from a store-backed provider run inside the unit's transaction, so they see a value the same unit already wrote.
+- **Versioned save.** `unit.Settings.SetVersionedAsync` saves an edit form's group only while it keeps the version you read. See [Saving a versioned group with your own writes](#saving-a-versioned-group-with-your-own-writes).
 - **One attempt.** An enlisted batch is not retried on a concurrent-write collision. A failed statement aborts the unit's transaction, so the collision surfaces to the unit's owner, which decides whether to run the whole unit again.
 - **After commit.** The committed values go to the cache and `SettingChangedMessage` is published. A rolled-back unit does neither.
 - **Validation and encryption.** Definition and provider checks throw `ConflictException` before the unit is touched. An encrypted setting is encrypted as `ISettingManager.SetAsync` encrypts it.
 - **Replay.** Inside an owned `RunAsync` block, the writes replay with the block. Inside an observed unit (a domain-event handler in the `HeadlessDbContext` save pipeline), the first write calls `IUnitOfWork.PreventRetry()`, because the pipeline's replay cannot restore rows written outside its change tracker.
 - **EF with a retrying execution strategy.** A context configured with `EnableRetryOnFailure` joins only from inside `RunAsync(db, …)`. From a raw ADO.NET unit it throws `InvalidOperationException` naming `RunAsync(db, …)`.
-- **Custom providers.** A custom `ISettingValueProvider` joins a unit by also implementing `IEnlistableSettingValueProvider`, and a custom `ISettingValueRecordRepository` by overriding its `*EnlistedAsync` members. Otherwise the write throws `NotSupportedException`. A custom read provider that reads the unit's database overrides `GetAllEnlistedAsync` (and `GetOrDefaultEnlistedAsync`), because `SettingManager` resolves enlisted fallback comparisons in one batch through `GetAllEnlistedAsync`. A host that replaces `ISettingManager` keeps the framework's enlisted path.
+- **Custom providers.** A custom `ISettingValueProvider` joins a unit by also implementing `IEnlistableSettingValueProvider`, and a custom `ISettingValueRecordRepository` by overriding its `*EnlistedAsync` members. Otherwise the write throws `NotSupportedException`. `GetAllEnlistedAsync` and `GetOrDefaultEnlistedAsync` read on a unit's transaction, and default to the ordinary reads. A versioned save of an encrypted setting inside a unit calls `GetAllEnlistedAsync`, so a provider that reads the unit's database overrides it. No write calls `GetOrDefaultEnlistedAsync`. A host that replaces `ISettingManager` keeps the framework's enlisted path.
 
 ### Editing a group with optimistic concurrency
 
@@ -229,7 +237,7 @@ app.MapPut("/tenants/{tenantId}/settings/branding", async (string tenantId, Dict
 
     // Every name of the group, so an omitted name clears its value instead of failing the version check.
     var values = branding.ToDictionary(name => name, name => body.GetValueOrDefault(name), StringComparer.Ordinal);
-    var savedVersion = await settings.SetVersionedAsync(values, SettingValueProviderNames.Tenant, tenantId, version, forceToSet: true, cancellationToken: ct);
+    var savedVersion = await settings.SetVersionedAsync(values, SettingValueProviderNames.Tenant, tenantId, version, ct);
     response.Headers.ETag = EntityTag.CreateStrong(savedVersion).HeaderValue;
 
     return Results.NoContent();
@@ -237,18 +245,41 @@ app.MapPut("/tenants/{tenantId}/settings/branding", async (string tenantId, Dict
 .RequireIfMatch();
 ```
 
-**Verify:** in a test, call `GetVersionedAsync`, write one of the names with `SetForTenantAsync`, then call `SetVersionedAsync` with the version you read. It throws `VersionMismatchException` (assignable to `ConflictException`) whose `Errors[0].Code` is `g:setting_version_mismatch`, and `GetForTenantAsync` still returns the value the other write stored. Over HTTP, a stale save on a `.RequireIfMatch()` endpoint answers 412 `g:precondition_failed`; on an endpoint without `RequireIfMatch`, it answers 409 `g:setting_version_mismatch`.
+**Verify:** in a test, call `GetVersionedAsync`, write one of the names with `SetForTenantAsync`, then call `SetVersionedAsync` with the version you read. It throws `VersionMismatchException` (assignable to `ConflictException`) whose `Error.Code` is `g:setting_version_mismatch`, and `GetForTenantAsync` still returns the value the other write stored. Over HTTP, a stale save on a `.RequireIfMatch()` endpoint answers 412 `g:precondition_failed`; on an endpoint without `RequireIfMatch`, it answers 409 `g:setting_version_mismatch`.
 
 - **The group.** The version covers the names you pass, in one provider scope (`providerName` and the key the provider resolves). Two forms over different names do not block each other. To lock a whole scope, pass every name the form shows.
 - **Same names on save.** Save exactly the names you read. Another name set has another version, so a save with fewer or more names throws `g:setting_version_mismatch`.
 - **Stored representation.** The version covers the current local rows, not write history. An unchanged save writes nothing and returns the same token. An absent → set → cleared sequence can reuse its original token.
-- **Scope-local editing.** `GetVersionedAsync` defaults to `fallback: false`, so it returns only what the scope stores. Use `forceToSet: true` on saves as above. The save then preserves explicit local values even when they equal an inherited value. Do not pass `fallback: true` for an edit form: the version never covers inherited values, so a form that saves an inherited value back unchanged stores it as a local override, even after the inherited value changed, and no version mismatch reports it. If you display inherited values, read them separately and never submit them as local values.
+- **Scope-local editing.** `GetVersionedAsync` defaults to `fallback: false`, so it returns only what the scope stores. A save stores every non-null value it receives, also one that equals the inherited value. Do not pass `fallback: true` for an edit form: a form that saves an inherited value back unchanged stores it as a local override, and the scope stops following the inherited value. The version never covers inherited values, so no version mismatch reports it. If you display inherited values, read them separately and never submit them as local values.
 - **Read from storage.** `GetVersionedAsync` reads the scope's values from the database, not the cache, so the values and the version come from one read. Encrypted values come back decrypted.
 - **Atomicity.** The check and the write run in one serializable transaction. Of two saves that change the same group from one version, at most one succeeds. A serialization, deadlock, or unique-violation failure, including one reported at commit, triggers a fresh storage read. A changed version produces a version conflict. An unchanged version permits another attempt, up to three attempts. When the third attempt also conflicts, the save throws the same `VersionMismatchException`, so the client re-reads and retries instead of receiving a 500. A lost commit reply never triggers replay. If storage confirms the intended representation, the save returns its version. Otherwise, the original failure propagates.
 - **Returned version.** `SetVersionedAsync` returns the resulting token computed inside its transaction. Return that token as the PUT response's ETag, rather than issuing a later GET that could observe another writer. A cache-maintenance failure after a confirmed commit does not reject the save. The store removes the affected entries and logs the fault, as [Value caching](#value-caching) describes.
 - **After the commit.** Every write, versioned or not, refreshes the cache and announces the change to other hosts even when the caller's cancellation token fires after the commit. A client that disconnects mid-save therefore cannot leave hosts serving the old value.
-- **Not in a unit of work.** `unit.Settings` has no versioned write, because the save owns its serializable transaction, its retries, and its commit. Do not wrap `SetVersionedAsync` in your own transaction or `TransactionScope`: it would not join it, and a rollback of yours would not undo it. A versioned save commits on its own connection.
-- **Supported stores.** The EF Core, PostgreSQL, and SQL Server storage support it. A custom `ISettingValueProvider` must implement `GetAllVersionedAsync` and `SetAllVersionedAsync`, and a custom `ISettingValueRecordRepository` must implement `SaveIfVersionAsync` and compute the version with `SettingValueVersion.Compute`. Their defaults throw `NotSupportedException`, so a versioned call never silently runs unversioned. More than one provider registered under the same name also throws `NotSupportedException`.
+- **On its own connection.** `ISettingManager.SetVersionedAsync` commits on its own connection. Do not wrap it in your own transaction or `TransactionScope`: it would not join it, and a rollback of yours would not undo it. To commit the save with your own writes, call `unit.Settings.SetVersionedAsync`.
+- **Supported stores.** The EF Core, PostgreSQL, and SQL Server storage support it. A custom `ISettingValueProvider` must implement `GetAllVersionedAsync` and `SetAllVersionedAsync`, and a custom `ISettingValueRecordRepository` must implement `SaveIfVersionAsync` and compute the version with `SettingValueVersion.Compute`. To support the save inside a unit, they also implement `IEnlistableSettingValueProvider.SetAllVersionedEnlistedAsync` and `SaveIfVersionEnlistedAsync`. Their defaults throw `NotSupportedException`, so a versioned call never silently runs unversioned. More than one provider registered under the same name also throws `NotSupportedException`.
+
+#### Saving a versioned group with your own writes
+
+`unit.Settings.SetVersionedAsync` checks the version and saves the group in the unit's transaction, so the settings commit or roll back with your entities, audit rows, and jobs:
+
+```csharp
+var savedVersion = await factory.RunAsync(db, async (unit, ct) =>
+{
+    db.BrandingChanges.Add(change);
+    await db.SaveChangesAsync(ct);
+
+    return await unit.Settings.SetVersionedAsync(values, SettingValueProviderNames.Tenant, tenantId, version, ct);
+}, ct);
+```
+
+**Verify:** in a test, read a version, change one of the names with `SetForTenantAsync`, then run the block with the version you read. It throws `VersionMismatchException`, and neither your row nor the settings changed.
+
+- **Version.** Read it with `ISettingManager.GetVersionedAsync` and pass every name of the group, as for the injected save. Send the returned version as the new `ETag` only after the unit commits.
+- **Concurrent saves.** The save holds the group until the unit ends, so another save of it waits, whether it goes through a unit or `ISettingManager`. Of two saves that change the group from one version, one succeeds and the other throws `VersionMismatchException`. When the first unit rolls back, the waiting save can succeed. Keep the unit short after the save.
+- **Isolation.** It works at the isolation level the unit already has. On PostgreSQL, a unit you begin at `Serializable` can also fail at its commit with a serialization failure (`40001`), which reaches you unchanged.
+- **After a mismatch, let the unit roll back.** Do not catch `VersionMismatchException` inside the block and keep writing: the database may have ended the transaction. The save makes one attempt, and any deadlock, serialization failure, or duplicate key it hits also becomes `VersionMismatchException`. A retrying execution strategy does not replay it. Read the group again.
+- **After the commit.** The cache changes and `SettingChangedMessage` goes out only after the unit commits.
+- **Database triggers.** The save briefly inserts and deletes a row for each absent name of the group, and updates stored rows to the value they have. A trigger or change capture on the settings value table sees those statements.
 
 ### Settings snapshot
 
@@ -297,9 +328,12 @@ A definition with `IsEncrypted = true` stores its value through `IFieldEncryptor
 - **Shredding.** `IDataKeyManager.ShredAsync(tenantId)` also destroys the tenant's encrypted settings. Reading one afterwards throws `ConflictException` with `g:setting_decryption_failed` (`SettingErrors.Codes.SettingDecryptionFailed`), the same error a corrupt or foreign value gets. Writing one throws `DataKeyScopeShreddedException` until `IDataKeyManager.EnsureAsync(tenantId)` reopens the scope.
 - **Stored size.** The value column holds the frame as base64url text: 46 bytes plus the UTF-8 value, before encoding. An encrypted value fits the default 2,000-character value column only up to 1,454 UTF-8 bytes. Each write draws a fresh nonce, so the stored text changes on every write of the same value.
 - **Only stored values decrypt.** A plaintext `DefaultValue` or `IConfiguration` value resolved through fallback is returned as it is, on every read path.
-- **Fallback clearing.** For an encrypted setting, the inherited-value comparison runs on the plaintext.
 
 To change how values are protected, replace `ISettingEncryptionService`. Its `EncryptAsync` and `DecryptAsync` take the definition, the value, and the provider name and key that decide the scope.
+
+### Definition validation
+
+A zero-I/O startup validator builds the static definitions during host startup and `dotnet app.dll check`, so a definition provider that throws fails the start instead of the first setting read.
 
 ### Definition Seeding
 
@@ -370,7 +404,7 @@ public sealed class NotificationService(ISettingManager settingManager)
         settingManager.IsTrueAsync("Notifications.EmailEnabled", cancellationToken: ct);
 
     public Task SetTenantPreferenceAsync(string tenantId, string settingName, string value, CancellationToken ct) =>
-        settingManager.SetForTenantAsync(tenantId, settingName, value, cancellationToken: ct);
+        settingManager.SetForTenantAsync(settingName, value, tenantId, cancellationToken: ct);
 
     public Task SetUserPreferenceAsync(string userId, string settingName, string value, CancellationToken ct) =>
         settingManager.SetAsync(settingName, value, SettingValueProviderNames.User, userId, cancellationToken: ct);
@@ -549,6 +583,7 @@ If you use `HeadlessDbContext`, register a dispatcher with `builder.Services.Add
 
 - Reads use a fresh context from the factory, with `AsNoTracking()`.
 - Writes commit through a fresh context the repository owns, so they do not join your outer transaction. To join, use [`unit.Settings`](#writing-settings-inside-a-unit-of-work).
+- **`EnableRetryOnFailure`.** The store retries a transient fault as your context's strategy says, except a command that ran past its timeout: that exception reaches you after one attempt, although Npgsql calls it transient. Raise the command timeout if a settings read or write needs longer. Your own queries on the same context keep EF Core's behavior.
 - Value uniqueness is a pair of filtered unique indexes: on (`Name`, `ProviderName`, `ProviderKey`) where the key is not null, and on (`Name`, `ProviderName`) where it is null. Global values (null key) stay unique on databases that treat nulls as distinct.
 
 ---

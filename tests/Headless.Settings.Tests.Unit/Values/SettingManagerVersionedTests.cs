@@ -5,6 +5,7 @@ using Headless;
 using Headless.Context;
 using Headless.Messaging;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Settings;
 using Headless.Settings.Resources;
 using Headless.Testing.Tests;
@@ -52,7 +53,7 @@ public sealed class SettingManagerVersionedTests : TestBase
 
         // then
         var exception = (await act.Should().ThrowExactlyAsync<VersionMismatchException>()).Which;
-        exception.Errors.Should().ContainSingle().Which.Code.Should().Be("g:setting_version_mismatch");
+        exception.Error.Code.Should().Be("g:setting_version_mismatch");
         await _bus.DidNotReceive()
             .PublishAsync(Arg.Any<SettingChangedMessage>(), Arg.Any<PublishOptions>(), Arg.Any<CancellationToken>());
     }
@@ -82,6 +83,29 @@ public sealed class SettingManagerVersionedTests : TestBase
                 Arg.Any<PublishOptions>(),
                 // Not the caller's token: a caller that stops waiting after the commit must not keep peers stale.
                 CancellationToken.None
+            );
+    }
+
+    [Fact]
+    public async Task should_save_a_value_equal_to_the_inherited_one()
+    {
+        // given the level below already supplies "dark"
+        var inherited = new FakeSettingValueProvider { Name = SettingValueProviderNames.Global };
+        inherited.SetValue("App.Theme", "dark");
+        _providerManager.Providers.Returns([new FakeStoreSettingValueProvider(_store), inherited]);
+
+        // when
+        await _sut.SetVersionedAsync(_Values("dark"), "Store", "t1", "current", cancellationToken: AbortToken);
+
+        // then
+        await _store
+            .Received(1)
+            .SetAllVersionedAsync(
+                Arg.Is<IReadOnlyDictionary<string, string?>>(x => x["App.Theme"] == "dark"),
+                "Store",
+                "t1",
+                "current",
+                AbortToken
             );
     }
 

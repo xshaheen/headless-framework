@@ -37,7 +37,7 @@ public abstract class JobsCultureConformanceTests<TFixture>(TFixture fixture) : 
             {
                 Id = Guid.NewGuid(),
                 Function = "culture-time-fn",
-                ExecutionTime = now.UtcDateTime,
+                ScheduledAt = now.UtcDateTime,
                 Culture = _Culture,
                 UICulture = _UICulture,
             };
@@ -97,12 +97,12 @@ public abstract class JobsCultureConformanceTests<TFixture>(TFixture fixture) : 
             };
             await persistence.InsertCronJobsAsync([definition], ct);
 
-            var executionTime = new DateTime(2035, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            var scheduledAt = new DateTime(2035, 1, 1, 0, 0, 0, DateTimeKind.Utc);
             var materialized = (
                 await persistence
                     .QueueCronJobOccurrencesAsync(
                         (
-                            executionTime,
+                            scheduledAt,
                             [
                                 new JobManagerDispatchContext(definition.Id)
                                 {
@@ -133,7 +133,7 @@ public abstract class JobsCultureConformanceTests<TFixture>(TFixture fixture) : 
             {
                 Id = Guid.NewGuid(),
                 CronJobId = definition.Id,
-                ExecutionTime = now.UtcDateTime,
+                ScheduledAt = now.UtcDateTime,
             };
             await persistence.InsertRunNowCronJobOccurrenceAsync(runNow, ct);
 

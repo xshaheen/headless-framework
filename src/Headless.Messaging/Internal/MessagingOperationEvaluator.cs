@@ -61,7 +61,7 @@ internal static class MessagingOperationEvaluator
         }
 
         if (
-            !string.Equals(row.MessageVersion, row.ConfiguredVersion, StringComparison.Ordinal)
+            !string.Equals(row.StoredVersion, MessagingKeys.StoredVersion, StringComparison.Ordinal)
             || row.Status is not (StatusName.Delayed or StatusName.Queued)
             || row.Retries > 0
             || row.NextRetryAt is not null
@@ -141,8 +141,7 @@ internal readonly record struct ScheduledDeliveryOperationState(
     int Retries,
     DateTimeOffset? NextRetryAt,
     bool HasLiveLease,
-    string ConfiguredVersion,
-    string MessageVersion,
+    string StoredVersion,
     DateTimeOffset? DueAt
 );
 

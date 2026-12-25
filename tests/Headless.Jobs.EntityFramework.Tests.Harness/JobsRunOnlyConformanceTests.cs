@@ -160,12 +160,12 @@ public abstract class JobsRunOnlyConformanceTests<TFixture>(TFixture fixture) : 
     private static IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _Store(IHost host) =>
         host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
 
-    private static TimeJobEntity _TimeJob(string function, DateTime executionTime) =>
+    private static TimeJobEntity _TimeJob(string function, DateTime scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),
             Function = function,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
         };
 
     private static CronJobEntity _CronDefinition(string function) =>
@@ -176,12 +176,12 @@ public abstract class JobsRunOnlyConformanceTests<TFixture>(TFixture fixture) : 
             Expression = "0 0 * * * *",
         };
 
-    private static CronJobOccurrenceEntity<CronJobEntity> _Occurrence(Guid cronJobId, DateTime executionTime) =>
+    private static CronJobOccurrenceEntity<CronJobEntity> _Occurrence(Guid cronJobId, DateTime scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),
             CronJobId = cronJobId,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
         };
 
     private static JobManagerDispatchContext _Dispatch(CronJobEntity definition) =>

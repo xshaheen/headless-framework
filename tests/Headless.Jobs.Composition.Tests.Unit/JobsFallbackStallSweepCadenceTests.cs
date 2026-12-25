@@ -15,6 +15,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
+using NSubstitute.ExceptionExtensions;
 
 namespace Tests;
 
@@ -114,6 +115,38 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
             await manager.Received(drainingPasses + 1).RunTimedOutTickers(Arg.Any<CancellationToken>());
             await manager.Received(2).ReclaimStalledResources(Arg.Any<CancellationToken>());
             await manager.Received(2).DeleteExpiredIdempotencyReservationsAsync(Arg.Any<CancellationToken>());
+        }
+        finally
+        {
+            await harness.Service.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task should_run_timed_out_work_when_the_scheduler_requests_a_pass_after_a_failed_sweep()
+    {
+        // given: the stall sweep fails, so the first pass ends before it reaches the timed-out work
+        var manager = _Manager(drainingPasses: 0);
+        manager
+            .ReclaimStalledResources(Arg.Any<CancellationToken>())
+            .ThrowsAsync(new TimeoutException("store is busy"));
+        var clock = new TimerSignalingFakeTimeProvider();
+        var wake = new JobsFallbackWake();
+        await using var harness = _Service(manager, clock, wake: wake);
+        await harness.Service.StartAsync(AbortToken);
+
+        try
+        {
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+            await manager.DidNotReceive().RunTimedOutTickers(Arg.Any<CancellationToken>());
+
+            // when: the scheduler requests a pass, and the clock does not move
+            wake.Request();
+
+            // then: the pass runs the timed-out work now, and the failed sweep still waits for its own period
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+            await manager.Received(1).RunTimedOutTickers(Arg.Any<CancellationToken>());
+            await manager.Received(1).ReclaimStalledResources(Arg.Any<CancellationToken>());
         }
         finally
         {
@@ -272,6 +305,47 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_still_run_the_purges_and_timed_out_work_when_the_expired_key_cleanup_fails(
+        bool reservationsFail
+    )
+    {
+        // given: every pass fails to delete expired keys, on either of the two stores the cleanup sweeps
+        var manager = _Manager(drainingPasses: 0);
+        var failure = new TimeoutException("key store is busy");
+        if (reservationsFail)
+        {
+            manager.DeleteExpiredIdempotencyReservationsAsync(Arg.Any<CancellationToken>()).ThrowsAsync(failure);
+        }
+        else
+        {
+            manager.SweepExpiredSignalKeysAsync(Arg.Any<CancellationToken>()).ThrowsAsync(failure);
+        }
+
+        var clock = new TimerSignalingFakeTimeProvider();
+        await using var harness = _Service(manager, clock);
+        await harness.Service.StartAsync(AbortToken);
+
+        try
+        {
+            // when
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+            clock.Advance(_period);
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+
+            // then
+            await manager.Received(2).DeleteExpiredIdempotencyReservationsAsync(Arg.Any<CancellationToken>());
+            await manager.Received(2).PurgeExpiredWorkflowsAsync(Arg.Any<CancellationToken>());
+            await manager.Received(2).RunTimedOutTickers(Arg.Any<CancellationToken>());
+        }
+        finally
+        {
+            await harness.Service.StopAsync(CancellationToken.None);
+        }
+    }
+
     [Fact]
     public async Task should_stop_workflow_purge_pass_when_time_budget_elapses()
     {
@@ -415,7 +489,7 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
             WorkflowId = workflowId,
             Function = "orders.start",
             Status = JobStatus.Idle,
-            ExecutionTime = now.UtcDateTime,
+            ScheduledAt = now.UtcDateTime,
             CreatedAt = now,
             UpdatedAt = now,
         };
@@ -425,7 +499,7 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
             WorkflowId = workflowId,
             Function = JobContract.WorkflowCompletionFunction,
             Status = JobStatus.Idle,
-            ExecutionTime = now.UtcDateTime,
+            ScheduledAt = now.UtcDateTime,
             CreatedAt = now,
             UpdatedAt = now,
         };
@@ -520,7 +594,8 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
     private static FallbackServiceHarness _Service(
         IInternalJobManager manager,
         TimeProvider clock,
-        JobsRetentionOptions? retention = null
+        JobsRetentionOptions? retention = null,
+        JobsFallbackWake? wake = null
     )
     {
         var services = new ServiceCollection();
@@ -554,6 +629,7 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
                 ownerIdentity,
                 TestActivationBarrier.Opened(),
                 NullLogger<JobsFallbackBackgroundService>.Instance,
+                wake: wake,
                 retentionOptions: retention is null ? null : Options.Create(retention)
             ),
             taskScheduler,

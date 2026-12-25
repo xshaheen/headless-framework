@@ -8,7 +8,7 @@ namespace Headless.Sql;
 
 /// <summary>
 /// Runs one read-only store call on its own connection with no transaction, and retries any transient fault
-/// <see cref="RelationalTransientFaults" /> classifies.
+/// <see cref="RelationalTransientFaults" /> classifies, except a command that ran past its timeout.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -21,8 +21,9 @@ namespace Headless.Sql;
 /// </para>
 /// <para>
 /// A body that runs two statements whose results must agree needs
-/// <see cref="SqlAutonomousTransaction.RunAsync{T}" /> instead. The call writes nothing, so every transient fault is
-/// retried, however late it was raised.
+/// <see cref="SqlAutonomousTransaction.RunAsync{T}" /> instead. The call writes nothing, so a transient fault is
+/// retried however late it was raised. Only a command that ran past its timeout is not, because another attempt would
+/// hold the caller, and load the database, for the whole timeout again.
 /// </para>
 /// </remarks>
 [PublicAPI]
@@ -55,10 +56,10 @@ public static class SqlAutonomousRead
         Argument.IsNotNull(createConnection);
         Argument.IsNotNull(body);
 
-        // No attempt ever marks a commit as started, so the retry treats every transient fault as safe to repeat.
+        // No attempt ever marks a commit as started, so however late a transient fault comes, it is safe to repeat.
         return SqlAutonomousTransaction.RetryAsync(
             operation,
-            (_, ct) => _RunOnceAsync(createConnection, body, ct),
+            (attempt, ct) => _RunOnceAsync(createConnection, body, attempt, ct),
             timeProvider,
             onRetry: null,
             cancellationToken
@@ -68,6 +69,7 @@ public static class SqlAutonomousRead
     private static async Task<T> _RunOnceAsync<T>(
         Func<DbConnection> createConnection,
         Func<DbConnection, CancellationToken, Task<T>> body,
+        SqlAutonomousAttempt attempt,
         CancellationToken cancellationToken
     )
     {
@@ -76,6 +78,7 @@ public static class SqlAutonomousRead
         await Task.Yield();
         await using var connection = createConnection();
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        attempt.MarkConnectionOpened();
 
         return await body(connection, cancellationToken).ConfigureAwait(false);
     }

@@ -110,7 +110,7 @@ Canonical section `Headless:Caching:Hybrid` (`HybridCacheOptions.SectionPath`; n
 | Option | Default | Description |
 | --- | --- | --- |
 | `KeyPrefix` | `""` | Prefix for all cache keys. |
-| `DefaultEntryOptions` | `null` | Default `CacheEntryOptions` for the option-less `GetOrAddAsync` overloads; `null` makes them throw. |
+| `DefaultEntryOptions` | `null` | Default `CacheEntryOptions` for the option-less `GetOrAddAsync` overloads; `null` makes them throw. When set, its `Duration` must be greater than zero, or the host fails to start. |
 | `DefaultLocalExpiration` | 5 minutes | L1 TTL cap. `null` makes L1 use the L2 expiration. |
 | `InstanceId` | Generated | This instance's id; a receiver drops messages carrying its own id. |
 | `LocalCacheName` | `null` | Named `ICache` to use as L1; it must implement `IInMemoryCache` or resolution throws. `null` uses the default `IInMemoryCache`. |
@@ -133,7 +133,7 @@ At startup the hybrid logs warnings, never failures, for valid but questionable 
 - A read checks L1, then L2. A fresh L2 value fills L1, unless a local write, removal, or invalidation of that key landed after the L2 read began; then the fill is dropped, so an older value never lands in L1 after a peer's newer invalidation.
 - A logically stale L2 entry does not fill L1 on a plain read. Fail-safe activation and background refresh still write through both tiers.
 - A Redis sliding hit without a current idle deadline is served from L2. Hybrid caches it in L1 only when both expiry deadlines are known.
-- An L1 miss on `GetSetAsync` or `GetAllSetMembersAsync` serves straight from L2 without filling L1, so a paged read never replaces a full local set. Sets enter L1 only through the hybrid's `SetAddAsync`.
+- **Sets live only in L2.** `GetSetAsync` and `GetAllSetMembersAsync` go to L2 on every call and never fill L1. With L2 unreachable, they read as a miss, or throw under `ReThrowDistributedCacheExceptions`.
 - A sliding L1 hit is checked against L2 before the re-arm, so L2 keeps `Duration` as the absolute cap. With L2 unreachable, a fresh L1 sliding value still returns but is not re-armed.
 - Fail-safe, factory timeouts, eager refresh, and conditional refresh behave as in [Factory-backed reads](factory.md); a stale reserve can come from L1 or L2, and every refresh writes both tiers.
 
@@ -146,6 +146,7 @@ At startup the hybrid logs warnings, never failures, for valid but questionable 
 - `RemoveByTagAsync` and `ClearAsync` bump the local L1 marker first, so local invalidation always lands even with L2 down. Then they publish, then bump the L2 marker under the circuit breaker; an L2 failure is logged and trips the breaker. Under `EnableAutoRecovery` a skipped or failed L2 marker bump is replayed with its original timestamp and published again. Without it, the L2 marker is not replayed: a host relying only on the shared marker (a late joiner, or one whose marker cache expired) sees the invalidation only when each entry's TTL ends. L1 and peers reached by the publish are not affected.
 - `FlushAsync` publishes a flush: receivers wipe L1 and see a logical L2 remove marker stamped with the sender's time.
 - **Atomic numeric operations** (`IncrementAsync`, `SetIfHigherAsync`, `SetIfLowerAsync`) drop the key from L1 instead of writing their result into it, and the next read fills L1 from L2. Concurrent operations can finish in either order, so writing each result could leave an older total in L1.
+- **Set operations** (`SetAddAsync`, `SetRemoveAsync`) change the set in L2 and drop the key from L1. A node knows the members of its own call, not the ones L2 already holds, so a local copy could miss some.
 - **Per-tier skip writes.** A factory write guards against concurrent changes only on the tier its snapshot came from. A concurrent write that touched only the other tier is not detected. Only `SkipMemoryCacheWrite` and `SkipDistributedCacheWrite` writes can race this way.
 
 ### L2 failures
@@ -153,17 +154,18 @@ At startup the hybrid logs warnings, never failures, for valid but questionable 
 - `DistributedCacheSoftTimeout` bounds an L2 read that has a fallback. Inside `GetOrAddAsync`, a timed-out L2 read with an L1 stale reserve serves that reserve and skips the factory. A plain read degrades to a miss.
 - `DistributedCacheHardTimeout` bounds an L2 read with no local reserve.
 - `DistributedCacheCircuitBreakerDuration` skips L2 for a while after a failure other than cancellation. Reads degrade to L1 or a miss, and additive writes update L1 without waiting on L2.
-- When a non-replayable write fails against L2 (removes, `Try*` compare-and-swap, atomic numeric operations, set mutations, prefix sweeps), the hybrid removes the affected L1 entries, or logically expires them for `ExpireAsync`, and then rethrows. This node stops serving values whose L2 state is unknown.
+- With the circuit breaker or `EnableAutoRecovery` on, a compare-and-swap (`TryReplaceIfEqualAsync`, `RemoveIfEqualAsync`), an atomic numeric operation, or a set mutation that fails against L2 removes the key from L1 and rethrows, so this node stops serving a value whose L2 state is unknown. `TryReplaceAsync` removes it too, but returns `false`. With only the breaker on, `RemoveAsync` removes the L1 entry and `ExpireAsync` logically expires it, and both rethrow. `EnableAutoRecovery` queues these two instead, and they report success. With neither on, all of these calls throw and L1 keeps the entry.
+- A failed `RemoveAllAsync` or `RemoveByPrefixAsync` always removes the L1 entries and tells the peers to drop the keys, because L2 may have removed some of them, and then rethrows.
 
 ### Auto-recovery
 
-`EnableAutoRecovery = true` is degraded-mode behavior, not a guarantee. A failing single-key L2 write succeeds against L1, logs a warning, and is replayed later, so L2 and other hosts lag L1 until the replay lands. Bulk, atomic, and set operations are never queued and still surface failures.
+`EnableAutoRecovery = true` is degraded-mode behavior, not a guarantee. A failing single-key L2 write succeeds against L1, logs a warning, and is replayed later, so L2 and other hosts lag L1 until the replay lands. A removal by key or prefix from another host that is older than a queued write leaves that write in L1 and in the queue. Bulk, atomic, and set operations are never queued and still surface failures.
 
 - **One pending item per key.** A newer set or remove replaces a queued item. A publish never replaces a queued set or remove, because a successful replay of the set or remove publishes the invalidation itself, stamped with the original write time. When that publish fails, a publish is queued in its place under the same retry limit.
-- **L1 decides.** A queued set replays only while the L1 entry still carries the stamp that write produced; otherwise it is dropped as obsolete. Any successful L2 write of the key clears its pending item.
+- **L1 decides.** A queued set replays only while the L1 entry still carries the stamp that write produced; otherwise it is dropped as obsolete. A successful `UpsertAsync`, `UpsertEntryAsync`, factory write, `RemoveAsync`, or `ExpireAsync` of the key clears its pending item, and so does a `SetAddAsync` that stores a member.
 - **Invalidations win.** A replayed set keeps its original birth time and expiry, so a tag or clear issued on another node between the write and its replay still invalidates it. An invalidation from another host drops older queued items for that key, and a single-key invalidation older than a pending local item is ignored. Under an outage, concurrent writers converge on the last writer's value once every node has replayed. A message without a timestamp counts as newer. Tag invalidations do not drop queued items.
 - **Custom L2.** An L2 that does not implement `IFactoryCacheStore` gets a plain upsert on replay, born at replay time, so only invalidations this node has already seen stop the replay.
-- **Back-off.** Items with no expiry of their own (removes, publishes) are kept for `AutoRecoveryDelay × AutoRecoveryMaxRetries`. A replay pass runs oldest first and stops at the first failure, then waits `AutoRecoveryDelay`, so a long outage does not become a retry storm.
+- **Back-off.** Items with no expiry of their own (removes, publishes) are kept for `AutoRecoveryDelay × AutoRecoveryMaxRetries`. A replay pass tries every pending item once, in no fixed order. After a failed replay the next pass waits `AutoRecoveryDelay`, so a long outage does not become a retry storm.
 - Tag, clear, and flush marker writes replay at their original timestamp, raise-only, and publish again.
 
 ### Custom L2 and custom backplane

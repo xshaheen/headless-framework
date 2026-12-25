@@ -7,6 +7,7 @@ using Headless.Features.Resources;
 using Headless.Hosting;
 using Headless.Messaging;
 using Headless.MultiTenancy;
+using Headless.Serializer;
 using Headless.UnitOfWork;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.DependencyInjection;
@@ -282,11 +283,15 @@ public static class SetupFeatures
     private static FeatureManager _CreateFeatureManager(IServiceProvider sp) =>
         new(
             sp.GetRequiredService<IFeatureDefinitionManager>(),
+            sp.GetRequiredService<IFeatureValueStore>(),
             sp.GetRequiredService<IFeatureValueProviderManager>(),
             sp.GetRequiredService<IFeatureErrorsDescriptor>(),
             sp.GetRequiredService<IHostIdentityAccessor>(),
             sp.GetRequiredService<ICurrentTenant>(),
             OptionalAnnouncementBus.Resolve(sp),
             sp.GetService<ILogger<FeatureManager>>()
-        );
+        )
+        {
+            StorageJsonOptions = StorageJson.ForHost(sp),
+        };
 }

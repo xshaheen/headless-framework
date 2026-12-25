@@ -22,8 +22,8 @@ public sealed class SqlServerInboxAdmissionTests(SqlServerTestFixture fixture, I
     public async Task should_seek_root_hash_index_for_concurrent_admissions_into_populated_inbox()
     {
         var schema = $"admission_{Guid.NewGuid():N}";
-        var messagingOptions = Options.Create(new MessagingOptions { Version = "v1" });
-        var sqlOptions = Options.Create(new SqlServerOptions { ConnectionString = fixture.ConnectionString });
+        var messagingOptions = Options.Create(new MessagingOptions());
+        var sqlOptions = Options.Create(new SqlServerMessagingOptions { ConnectionString = fixture.ConnectionString });
         var tableNames = TestStorageOptions.TableNames(schema);
         await TestMessagingSchema.ApplyAsync(sqlOptions.Value, schema, AbortToken);
         await using var connection = new SqlConnection(fixture.ConnectionString);

@@ -4,7 +4,9 @@ using System.Data;
 using System.Runtime.ExceptionServices;
 using Headless.Caching;
 using Headless.Checks;
+using Headless.EntityFramework.Internal;
 using Headless.UnitOfWork;
+using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -53,11 +55,15 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
-        return await db.Set<FeatureValueRecord>()
-            .AsNoTracking()
-            .OrderBy(x => x.Id)
-            .FirstOrDefaultAsync(
-                s => s.Name == name && s.ProviderName == providerName && s.ProviderKey == providerKey,
+        return await db.RunStatementAsync(
+                ct =>
+                    db.Set<FeatureValueRecord>()
+                        .AsNoTracking()
+                        .OrderBy(x => x.Id)
+                        .FirstOrDefaultAsync(
+                            s => s.Name == name && s.ProviderName == providerName && s.ProviderKey == providerKey,
+                            ct
+                        ),
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -85,7 +91,7 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
             query = query.Where(s => s.ProviderKey == providerKey);
         }
 
-        return await query.ToListAsync(cancellationToken).ConfigureAwait(false);
+        return await db.RunStatementAsync(ct => query.ToListAsync(ct), cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -98,10 +104,16 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
-        return await db.Set<FeatureValueRecord>()
-            .AsNoTracking()
-            .Where(s => names.Contains(s.Name) && s.ProviderName == providerName && s.ProviderKey == providerKey)
-            .ToListAsync(cancellationToken)
+        return await db.RunStatementAsync(
+                ct =>
+                    db.Set<FeatureValueRecord>()
+                        .AsNoTracking()
+                        .Where(s =>
+                            names.Contains(s.Name) && s.ProviderName == providerName && s.ProviderKey == providerKey
+                        )
+                        .ToListAsync(ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 
@@ -114,28 +126,46 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
-        return await db.Set<FeatureValueRecord>()
-            .AsNoTracking()
-            .Where(s => s.ProviderName == providerName && s.ProviderKey == providerKey)
-            .ToListAsync(cancellationToken)
+        return await db.RunStatementAsync(
+                ct =>
+                    db.Set<FeatureValueRecord>()
+                        .AsNoTracking()
+                        .Where(s => s.ProviderName == providerName && s.ProviderKey == providerKey)
+                        .ToListAsync(ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
     public async Task InsertAsync(FeatureValueRecord featureValue, CancellationToken cancellationToken = default)
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        db.Set<FeatureValueRecord>().Add(featureValue);
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await dbFactory
+            .SaveStoreChangesAsync(
+                (db, ct) =>
+                {
+                    db.Set<FeatureValueRecord>().Add(featureValue);
+                    return db.SaveChangesAsync(ct);
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
         await _WriteCacheAsync([featureValue], []).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
     public async Task UpdateAsync(FeatureValueRecord featureValue, CancellationToken cancellationToken = default)
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        db.Set<FeatureValueRecord>().Update(featureValue);
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await dbFactory
+            .SaveStoreChangesAsync(
+                (db, ct) =>
+                {
+                    db.Set<FeatureValueRecord>().Update(featureValue);
+                    return db.SaveChangesAsync(ct);
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
         await _WriteCacheAsync([featureValue], []).ConfigureAwait(false);
     }
 
@@ -145,9 +175,16 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        db.Set<FeatureValueRecord>().RemoveRange(featureValues);
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await dbFactory
+            .SaveStoreChangesAsync(
+                (db, ct) =>
+                {
+                    db.Set<FeatureValueRecord>().RemoveRange(featureValues);
+                    return db.SaveChangesAsync(ct);
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
         await _WriteCacheAsync([], featureValues).ConfigureAwait(false);
     }
 
@@ -164,16 +201,22 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
             return;
         }
 
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        await dbFactory
+            .SaveStoreChangesAsync(
+                (db, ct) =>
+                {
+                    var set = db.Set<FeatureValueRecord>();
+                    set.AddRange(inserted);
+                    set.UpdateRange(updated);
+                    set.RemoveRange(deleted);
 
-        var set = db.Set<FeatureValueRecord>();
-        set.AddRange(inserted);
-        set.UpdateRange(updated);
-        set.RemoveRange(deleted);
-
-        // One SaveChanges runs every statement in the transaction EF opens for it, so a failing row rolls back
-        // the whole batch.
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                    // One SaveChanges runs every statement in the transaction EF opens for it, so a failing row rolls back
+                    // the whole batch.
+                    return db.SaveChangesAsync(ct);
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
         await _WriteCacheAsync([.. inserted, .. updated], deleted).ConfigureAwait(false);
     }
 

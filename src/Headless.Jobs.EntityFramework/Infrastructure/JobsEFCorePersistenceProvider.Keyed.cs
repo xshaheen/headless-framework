@@ -34,9 +34,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             .ConfigureAwait(false);
 
         // Preserve the successful input-entity updates without exposing a failed attempt to the caller.
-        job.ExecutionTime = persisted.ExecutionTime;
+        job.ScheduledAt = persisted.ScheduledAt;
         job.Request = persisted.Request;
-        job.RetryIntervals = persisted.RetryIntervals;
+        job.RetryDelays = persisted.RetryDelays;
         job.Id = persisted.Id;
         job.BusinessKey = persisted.BusinessKey;
         job.IntentFingerprint = persisted.IntentFingerprint;
@@ -170,11 +170,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         CancellationToken cancellationToken
     )
     {
-        return JobsStoreTransaction.ExecuteAsync<TDbContext, TResult>(
-            DbContextFactory,
-            async (attempt, ct) =>
+        return ExecuteTransactionWithDeadlockRetryAsync(
+            async (attempt, markCommitStarted, ct) =>
             {
                 var result = await operation(attempt.DbContext, ct).ConfigureAwait(false);
+                markCommitStarted();
                 await attempt.CommitAsync(ct).ConfigureAwait(false);
                 return result;
             },

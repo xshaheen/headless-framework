@@ -54,6 +54,9 @@ public sealed class AmazonSqsMessagingOptions
     /// development environments such as LocalStack (for example <c>http://localhost:4566</c>).
     /// When <see langword="null"/>, the standard AWS regional endpoint is used.
     /// </summary>
+    /// <remarks>
+    /// Requests are signed for the AWS region the URL's host names, or for <see cref="Region"/> when it names none.
+    /// </remarks>
     public string? SnsServiceUrl { get; set; }
 
     /// <summary>
@@ -61,6 +64,9 @@ public sealed class AmazonSqsMessagingOptions
     /// development environments such as LocalStack (for example <c>http://localhost:4566</c>).
     /// When <see langword="null"/>, the standard AWS regional endpoint is used.
     /// </summary>
+    /// <remarks>
+    /// Requests are signed for the AWS region the URL's host names, or for <see cref="Region"/> when it names none.
+    /// </remarks>
     public string? SqsServiceUrl { get; set; }
 
     /// <summary>

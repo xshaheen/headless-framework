@@ -81,9 +81,9 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>
                         Type = JobType.CronJobOccurrence,
                         Retries = occurrence.CronJob.Retries,
                         RetryCount = occurrence.RetryCount,
-                        RetryIntervals = occurrence.CronJob.RetryIntervals,
-                        ExecutionTime = occurrence.ExecutionTime,
-                        RecoveredFromUtc = occurrence.RecoveredFromUtc,
+                        RetryDelays = occurrence.CronJob.RetryDelays,
+                        ScheduledAt = occurrence.ScheduledAt,
+                        RecoveredFrom = occurrence.RecoveredFrom,
                         ClaimOwner = occurrence.Lease.Holder,
                         ClaimGeneration = occurrence.Lease.Generation,
                     }
@@ -207,7 +207,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>
             var upcomingDeadline = await persistenceProvider
                 .GetNextWorkflowDeadlineAsync(cancellationToken)
                 .ConfigureAwait(false);
-            if (upcomingDeadline.NextWakeUtc is { } nextDeadlineWake)
+            if (upcomingDeadline.NextWakeAt is { } nextDeadlineWake)
             {
                 _WakeSchedulerFor(nextDeadlineWake);
             }
@@ -232,10 +232,10 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>
                     Type = JobType.CronJobOccurrence,
                     Retries = timedOutCronJob.CronJob.Retries,
                     RetryCount = timedOutCronJob.RetryCount,
-                    RetryIntervals = timedOutCronJob.CronJob.RetryIntervals,
+                    RetryDelays = timedOutCronJob.CronJob.RetryDelays,
                     ParentId = timedOutCronJob.CronJobId,
-                    ExecutionTime = timedOutCronJob.ExecutionTime,
-                    RecoveredFromUtc = timedOutCronJob.RecoveredFromUtc,
+                    ScheduledAt = timedOutCronJob.ScheduledAt,
+                    RecoveredFrom = timedOutCronJob.RecoveredFrom,
                     ClaimOwner = timedOutCronJob.Lease.Holder,
                     ClaimGeneration = timedOutCronJob.Lease.Generation,
                 };

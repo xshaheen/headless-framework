@@ -37,25 +37,49 @@ public sealed class UnitOfWorkSettingsTests : TestBase
         // when
         await settings.SetAsync("App.Theme", "dark", "Global", null, cancellationToken: AbortToken);
         await settings.SetAsync("App.Count", 3, "Global", null, cancellationToken: AbortToken);
-        await settings.SetAsync(batch, "Tenant", "t1", forceToSet: true, AbortToken);
+        await settings.SetAsync(batch, "Tenant", "t1", cancellationToken: AbortToken);
         await settings.SetGlobalAsync("App.Mode", "on", AbortToken);
-        await settings.SetForTenantAsync("t1", "App.Theme", "light", cancellationToken: AbortToken);
-        await settings.SetForUserAsync("u1", "App.Theme", "blue", cancellationToken: AbortToken);
+        await settings.SetForTenantAsync("App.Theme", "light", "t1", cancellationToken: AbortToken);
+        await settings.SetForUserAsync("App.Theme", "blue", "u1", cancellationToken: AbortToken);
+        await settings.SetVersionedAsync(batch, "Tenant", "t1", "v1", AbortToken);
         await settings.DeleteAsync("User", "u1", AbortToken);
 
         // then
-        await _feature.Received(1).SetAsync(_unit, _One("App.Theme", "dark"), "Global", null, false, AbortToken);
-        await _feature.Received(1).SetAsync(_unit, _One("App.Count", "3"), "Global", null, false, AbortToken);
-        await _feature.Received(1).SetAsync(_unit, batch, "Tenant", "t1", true, AbortToken);
+        await _feature.Received(1).SetVersionedAsync(_unit, batch, "Tenant", "t1", "v1", AbortToken);
         await _feature
             .Received(1)
-            .SetAsync(_unit, _One("App.Mode", "on"), SettingValueProviderNames.Global, null, false, AbortToken);
+            .SetAsync(_unit, _One("App.Theme", "dark"), "Global", null, cancellationToken: AbortToken);
         await _feature
             .Received(1)
-            .SetAsync(_unit, _One("App.Theme", "light"), SettingValueProviderNames.Tenant, "t1", false, AbortToken);
+            .SetAsync(_unit, _One("App.Count", "3"), "Global", null, cancellationToken: AbortToken);
+        await _feature.Received(1).SetAsync(_unit, batch, "Tenant", "t1", cancellationToken: AbortToken);
         await _feature
             .Received(1)
-            .SetAsync(_unit, _One("App.Theme", "blue"), SettingValueProviderNames.User, "u1", false, AbortToken);
+            .SetAsync(
+                _unit,
+                _One("App.Mode", "on"),
+                SettingValueProviderNames.Global,
+                null,
+                cancellationToken: AbortToken
+            );
+        await _feature
+            .Received(1)
+            .SetAsync(
+                _unit,
+                _One("App.Theme", "light"),
+                SettingValueProviderNames.Tenant,
+                "t1",
+                cancellationToken: AbortToken
+            );
+        await _feature
+            .Received(1)
+            .SetAsync(
+                _unit,
+                _One("App.Theme", "blue"),
+                SettingValueProviderNames.User,
+                "u1",
+                cancellationToken: AbortToken
+            );
         await _feature.Received(1).DeleteAsync(_unit, "User", "u1", AbortToken);
     }
 

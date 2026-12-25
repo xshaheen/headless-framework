@@ -7,6 +7,9 @@ using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Storage.PostgreSql;
 using Headless.Primitives;
+using Headless.Sql;
+using Headless.Sql.PostgreSql;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -65,6 +68,58 @@ public sealed class PostgreSqlMonitoringTest(PostgreSqlTestFixture fixture) : Te
         var monitoringApi = storage.GetMonitoringApi();
         (await monitoringApi.GetPublishedSucceededCountAsync(AbortToken)).Should().Be(1);
         (await monitoringApi.GetPublishedFailedCountAsync(AbortToken)).Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_not_repeat_a_read_that_ran_past_its_command_timeout(bool count)
+    {
+        // given
+        const string sql = "SELECT 1 FROM pg_sleep(30);";
+        var operation = count ? "messaging.test_timeout_count" : "messaging.test_timeout_read";
+        using var recorder = new TelemetryRecorder(SqlDiagnostics.SourceName);
+        var attempts = 0;
+        var storage = new RelationalMessagingStorage(
+            PostgreSqlDialect.Instance,
+            "PostgreSql",
+            () =>
+            {
+                attempts++;
+                return new NpgsqlConnection(fixture.ConnectionString);
+            },
+            leaseHolderMaxLength: DataStorageConstants.MinimumLeaseHolderMaxLength
+        );
+
+        // when
+        var act = async () =>
+        {
+            if (count)
+            {
+                await storage.CountAsync(operation, sql, timeoutSeconds: 1, bind: null, AbortToken);
+            }
+            else
+            {
+                await storage.ReadAsync(
+                    operation,
+                    sql,
+                    timeoutSeconds: 1,
+                    bind: null,
+                    static (reader, ct) => reader.ReadAsync(ct),
+                    AbortToken
+                );
+            }
+        };
+
+        // then: a replay would hold the caller, and load the database, for the whole timeout again
+        (await act.Should().ThrowAsync<NpgsqlException>()).Which.InnerException.Should().BeOfType<TimeoutException>();
+        attempts.Should().Be(1);
+        var span = recorder
+            .Activities.Should()
+            .ContainSingle(activity => operation.Equals(activity.GetTagItem("headless.sql.operation")))
+            .Which;
+        span.GetTagItem("error.type").Should().Be(typeof(NpgsqlException).FullName);
+        span.GetTagItem("headless.sql.outcome").Should().Be("non_transient");
     }
 
     [Fact]
@@ -457,19 +512,18 @@ public sealed class PostgreSqlMonitoringTest(PostgreSqlTestFixture fixture) : Te
         var services = new ServiceCollection();
         services.AddOptions();
         services.AddLogging();
-        services.Configure<PostgreSqlOptions>(x => x.ConnectionString = fixture.ConnectionString);
+        services.Configure<PostgreSqlMessagingOptions>(x => x.ConnectionString = fixture.ConnectionString);
         services.Configure<MessagingOptions>(x =>
         {
-            x.Version = "v1";
             x.RetryPolicy.MaxPersistedRetries = 4;
-            x.FailedMessageExpiredAfter = 3600;
+            x.FailedMessageRetention = TimeSpan.FromHours(1);
             x.UseStorageLock = true;
         });
         services.AddSingleton<IMessageSerializer, JsonUtf8Serializer>();
         services.AddSingleton(TimeProvider.System);
 
         var provider = services.BuildServiceProvider();
-        var postgreSqlOptions = provider.GetRequiredService<IOptions<PostgreSqlOptions>>();
+        var postgreSqlOptions = provider.GetRequiredService<IOptions<PostgreSqlMessagingOptions>>();
         var messagingOptions = provider.GetRequiredService<IOptions<MessagingOptions>>();
 
         _tableNames = TestStorageOptions.TableNames();

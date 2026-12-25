@@ -12,14 +12,12 @@ namespace Tests;
 
 public sealed class K8sDiscoveryConfigurationSchemaTests
 {
-    private static readonly string _RepoRoot = _FindRepoRoot();
-
     [Fact]
     public async Task should_validate_k8s_discovery_schema_contents_defaults_exclusions_and_payloads()
     {
         K8sDiscoveryOptions.SectionPath.Should().Be("Headless:Dashboard:K8s");
 
-        var schemaPath = Path.Combine(_RepoRoot, "src", "Headless.Dashboard.K8s", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Dashboard.K8s/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -122,21 +120,5 @@ public sealed class K8sDiscoveryConfigurationSchemaTests
         act.Should()
             .Throw<InvalidOperationException>()
             .WithMessage("*Headless:Dashboard:K8s:ShowOnlyExplicitVisibleNodes*");
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

@@ -30,25 +30,19 @@ internal sealed partial class RelationalDataStorage
         var pageSize = Math.Clamp(query.PageSize, 1, 200);
         var (where, bind) = _InboxGenerationFilter(query);
 
-        await using var connection = _CreateConnection();
-        var total = Convert.ToInt64(
-            await RelationalCommand
-                .ExecuteScalarAsync(
-                    connection,
-                    transaction: null,
-                    $"SELECT COUNT(*) FROM {_receivedTable} WHERE {where};",
-                    CommandTimeoutSeconds,
-                    bind,
-                    cancellationToken
-                )
-                .ConfigureAwait(false),
-            CultureInfo.InvariantCulture
-        );
+        var total = await _storage
+            .CountAsync(
+                "messaging.count_inbox_generations",
+                $"SELECT COUNT(*) FROM {_receivedTable} WHERE {where};",
+                CommandTimeoutSeconds,
+                bind,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
 
-        var items = await RelationalCommand
-            .ExecuteReaderAsync(
-                connection,
-                transaction: null,
+        var items = await _storage
+            .ReadAsync(
+                "messaging.list_inbox_generations",
                 $"""
                 SELECT {_t.Id},{_t.GenerationIncarnationId},{_t.Generation},{_t.TenantPresent},{_t.TenantId},{_t.MessageId},{_t.IntentType},
                        {_t.ContractIdentity},{_t.ContractVersion},{_t.ConsumerIdentity},{_t.StatusName},{_t.IsCurrentGeneration},
@@ -129,9 +123,9 @@ internal sealed partial class RelationalDataStorage
             where += $" AND {_t.IntentType}=@IntentType";
         }
 
-        if (query.Status is not null)
+        if (query.Status is { } status)
         {
-            where += $" AND {_t.StatusName}=@StatusName";
+            where += $" AND {RelationalMessageFilter.StatusIs(_t, status)}";
         }
 
         if (query.IsOrphaned is not null)
@@ -167,7 +161,6 @@ internal sealed partial class RelationalDataStorage
                 SqlColumnType.Int16,
                 query.Lane is null ? null : MessageLaneCompatibility.ToPersistedValue(query.Lane.Value)
             );
-            _dialect.AddParameter(command, "StatusName", _StatusType, query.Status?.ToString());
             _dialect.AddParameter(command, "IsOrphaned", SqlColumnType.Boolean, query.IsOrphaned);
             _dialect.AddParameter(command, "IsHeld", SqlColumnType.Boolean, query.IsHeld);
         }

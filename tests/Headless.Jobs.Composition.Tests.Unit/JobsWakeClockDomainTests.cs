@@ -50,11 +50,11 @@ public sealed class JobsWakeClockDomainTests : TestBase
 
         var (wake, _) = await manager.GetNextJobs(AbortToken);
 
-        wake.StoreUtcNow.Should().Be(_StoreNow);
+        wake.StoreNow.Should().Be(_StoreNow);
         wake.Remaining.Should().Be(TimeSpan.FromSeconds(expectedRemainingSeconds));
         if (dueOffsetSeconds > 0)
         {
-            wake.WakeAtStoreUtc.Should().Be(_StoreNow.AddSeconds(dueOffsetSeconds));
+            wake.WakeAtStore.Should().Be(_StoreNow.AddSeconds(dueOffsetSeconds));
         }
     }
 
@@ -70,7 +70,7 @@ public sealed class JobsWakeClockDomainTests : TestBase
         var (wake, functions) = await manager.GetNextJobs(AbortToken);
 
         functions.Should().BeEmpty();
-        wake.WakeAtStoreUtc.Should().Be(future.ExecutionTime);
+        wake.WakeAtStore.Should().Be(future.ScheduledAt);
         var stored = (await provider.GetTimeJobByIdAsync(future.Id, AbortToken))!;
         stored.Status.Should().Be(JobStatus.Idle);
         stored.Lease.State.Should().NotBe(RowLeaseState.Active);
@@ -120,9 +120,9 @@ public sealed class JobsWakeClockDomainTests : TestBase
         var (wake, functions) = await manager.GetNextJobs(AbortToken);
 
         functions.Should().BeEmpty();
-        wake.WakeAtStoreUtc.Should().BeNull();
+        wake.WakeAtStore.Should().BeNull();
         wake.Remaining.Should().Be(Timeout.InfiniteTimeSpan);
-        wake.StoreUtcNow.Should().Be(_StoreNow);
+        wake.StoreNow.Should().Be(_StoreNow);
     }
 
     [Fact]
@@ -338,7 +338,7 @@ public sealed class JobsWakeClockDomainTests : TestBase
         {
             JobId = Guid.NewGuid(),
             FunctionName = "slow-claim",
-            ExecutionTime = _StoreNow.AddSeconds(-2),
+            ScheduledAt = _StoreNow.AddSeconds(-2),
         };
         await using var rig = SchedulerRig.Polling(
             (poll, _) => Task.FromResult(new JobsWakeSchedule(_StoreNow, _StoreNow.AddMinutes(poll))),
@@ -441,13 +441,13 @@ public sealed class JobsWakeClockDomainTests : TestBase
         return (manager, provider);
     }
 
-    private static FakeTimeJob _TimeJob(DateTime executionTime) =>
+    private static FakeTimeJob _TimeJob(DateTime scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),
             Function = "wake-domain",
             Status = JobStatus.Idle,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
             CreatedAt = new DateTimeOffset(_StoreNow.AddMinutes(-5), TimeSpan.Zero),
             UpdatedAt = new DateTimeOffset(_StoreNow.AddMinutes(-5), TimeSpan.Zero),
             Request = [],
@@ -461,12 +461,12 @@ public sealed class JobsWakeClockDomainTests : TestBase
             Expression = "0 0 * * * *",
         };
 
-    private static CronJobOccurrenceEntity<FakeCronJob> _CronOccurrence(Guid cronJobId, DateTime executionTime) =>
+    private static CronJobOccurrenceEntity<FakeCronJob> _CronOccurrence(Guid cronJobId, DateTime scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),
             CronJobId = cronJobId,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
         };
 
     /// <summary>
@@ -514,8 +514,8 @@ public sealed class JobsWakeClockDomainTests : TestBase
 
         public JobsFallbackWake FallbackWake { get; } = new();
 
-        public static SchedulerRig Sleeping(DateTime storeNow, DateTime wakeAtStoreUtc) =>
-            new((_, _) => Task.FromResult(new JobsWakeSchedule(storeNow, wakeAtStoreUtc)));
+        public static SchedulerRig Sleeping(DateTime storeNow, DateTime wakeAtStore) =>
+            new((_, _) => Task.FromResult(new JobsWakeSchedule(storeNow, wakeAtStore)));
 
         /// <summary>Runs the loop against <paramref name="poll"/>, which receives the poll's number from 1.</summary>
         public static SchedulerRig Polling(
@@ -687,6 +687,7 @@ public sealed class JobsWakeClockDomainTests : TestBase
         /// Pass-through over <see cref="FakeTimeProvider"/> that records armed timers so virtual time advances only
         /// to timers the scheduler loop has actually scheduled.
         /// </summary>
+        // create-timer: tracks rearms and the next live due time, which the shared clock does not expose
         private sealed class ObservedNodeClock(FakeTimeProvider inner) : TimeProvider
         {
             private readonly Lock _gate = new();

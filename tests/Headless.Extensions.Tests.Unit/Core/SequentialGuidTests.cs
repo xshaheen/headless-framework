@@ -27,9 +27,9 @@ public sealed class SequentialGuidTests
     [Fact]
     public void should_be_sequential_when_next_sequential_at_end()
     {
-        // given - generate multiple GUIDs and verify ordering
+        // given - more than 256 values, so the counter carries into its second byte whatever its start
         var guids = new List<Guid>();
-        for (var i = 0; i < 100; i++)
+        for (var i = 0; i < 600; i++)
         {
             guids.Add(SequentialGuid.NextSequentialAtEnd());
         }
@@ -75,6 +75,18 @@ public sealed class SequentialGuidTests
 
         // then
         allOrdered.Should().BeTrue("sequential GUIDs should sort in order when using SQL Server byte ordering");
+    }
+
+    [Fact]
+    public void should_keep_a_random_part_when_next_sequential_at_end()
+    {
+        // when - the counter fills the last eight bytes; two processes that share its value differ in the first eight
+        var randomParts = Enumerable
+            .Range(0, 100)
+            .Select(_ => BitConverter.ToUInt64(SequentialGuid.NextSequentialAtEnd().ToByteArray()));
+
+        // then
+        randomParts.Should().OnlyHaveUniqueItems();
     }
 
     [Fact]

@@ -25,6 +25,7 @@ public abstract class NotificationLedgerConformanceTests<TFixture>(TFixture fixt
         services.AddHeadlessNotifications(setup =>
         {
             Fixture.ConfigureNotifications(setup);
+            setup.UseMessagingDelivery();
             extra?.Invoke(setup);
         });
 
@@ -187,6 +188,83 @@ public abstract class NotificationLedgerConformanceTests<TFixture>(TFixture fixt
     }
 
     [Fact]
+    public async Task should_hand_a_claim_the_stored_send_and_record_a_denial_at_send_time()
+    {
+        await using var provider = await BuildServicesAsync();
+        var store = provider.GetRequiredService<INotificationLedgerStore>();
+        var inspector = provider.GetRequiredService<INotificationLedgerInspector>();
+
+        var full = _PendingInsert(
+            _Key("t-claim", $"evt-{Guid.NewGuid():N}", NotificationChannels.Sms, "user", "u-full"),
+            token: $"tok-{Guid.NewGuid():N}"
+        ) with
+        {
+            Locale = "ar-EG",
+            SenderName = "otp",
+            IsCritical = true,
+        };
+        var bare = _PendingInsert(_Key("", $"evt-{Guid.NewGuid():N}", NotificationChannels.Email, "user", "u-bare"));
+        await store.TryInsertAsync(full, null, AbortToken);
+        await store.TryInsertAsync(bare, null, AbortToken);
+
+        var claim = await store.ClaimForSendAsync(full.Id, TimeSpan.FromMinutes(2), "worker-a", AbortToken);
+        claim
+            .Send.Should()
+            .Be(
+                new NotificationClaimedSend
+                {
+                    Key = full.Key,
+                    NotificationType = full.NotificationType,
+                    TemplateCode = full.TemplateCode,
+                    Locale = "ar-EG",
+                    CallbackToken = full.CallbackToken,
+                    SenderName = "otp",
+                    IsCritical = true,
+                }
+            );
+
+        // Only a claim may send, so a refused one carries no row.
+        var held = await store.ClaimForSendAsync(full.Id, TimeSpan.FromMinutes(2), "worker-b", AbortToken);
+        held.Status.Should().Be(NotificationClaimStatus.Held);
+        held.Send.Should().BeNull();
+
+        var bareClaim = await store.ClaimForSendAsync(bare.Id, TimeSpan.FromMinutes(2), "worker-a", AbortToken);
+        bareClaim
+            .Send.Should()
+            .Be(
+                new NotificationClaimedSend
+                {
+                    Key = bare.Key,
+                    NotificationType = bare.NotificationType,
+                    TemplateCode = bare.TemplateCode,
+                    IsCritical = false,
+                }
+            );
+
+        var denied = await store.CompleteSendAsync(
+            full.Id,
+            claim.LeaseGeneration,
+            NotificationChannelSendResult.Deny("recipient_not_found"),
+            canRetry: false,
+            AbortToken
+        );
+        denied.Applied.Should().BeTrue();
+
+        var record = await inspector.GetByIdAsync(full.Id, AbortToken);
+        record!.SendStatus.Should().Be(NotificationSendStatus.Denied);
+        record.DenialReason.Should().Be("recipient_not_found");
+        record.FailureKind.Should().BeNull();
+        record.SentAt.Should().BeNull();
+        record.SenderName.Should().Be("otp");
+        record.IsCritical.Should().BeTrue();
+        record.LeaseState.Should().Be(RowLeaseState.Settled);
+
+        var redelivered = await store.ClaimForSendAsync(full.Id, TimeSpan.FromMinutes(2), "worker-c", AbortToken);
+        redelivered.Status.Should().Be(NotificationClaimStatus.AlreadyTerminal);
+        redelivered.CurrentSendStatus.Should().Be(NotificationSendStatus.Denied);
+    }
+
+    [Fact]
     public async Task should_sweep_idle_abandoned_pending_rows_as_failed()
     {
         await using var provider = await BuildServicesAsync();
@@ -316,6 +394,7 @@ public abstract class NotificationLedgerConformanceTests<TFixture>(TFixture fixt
                 Key = key,
                 NotificationType = "auth.otp",
                 TemplateCode = "otp",
+                IsCritical = false,
                 SendStatus = NotificationSendStatus.Pending,
                 ExpiresAt = new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero),
             },
@@ -346,6 +425,7 @@ public abstract class NotificationLedgerConformanceTests<TFixture>(TFixture fixt
                 Key = key2,
                 NotificationType = "auth.otp",
                 TemplateCode = "otp",
+                IsCritical = false,
                 SendStatus = NotificationSendStatus.Pending,
                 ExpiresAt = new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero),
             },
@@ -414,6 +494,7 @@ public abstract class NotificationLedgerConformanceTests<TFixture>(TFixture fixt
                 Key = deniedKey,
                 NotificationType = "orders.shipped",
                 TemplateCode = "order_shipped",
+                IsCritical = false,
                 SendStatus = NotificationSendStatus.Denied,
                 DenialReason = "preference_disabled",
             },
@@ -462,6 +543,7 @@ public abstract class NotificationLedgerConformanceTests<TFixture>(TFixture fixt
             Key = key,
             NotificationType = "orders.shipped",
             TemplateCode = "order_shipped",
+            IsCritical = false,
             SendStatus = NotificationSendStatus.Pending,
             CallbackToken = token,
         };

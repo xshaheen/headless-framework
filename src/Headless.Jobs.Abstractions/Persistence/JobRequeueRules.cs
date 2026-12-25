@@ -115,7 +115,7 @@ public static class JobRequeueRules
     /// </summary>
     /// <param name="status">The occurrence's status.</param>
     /// <param name="laterOccurrenceSucceeded">
-    /// Whether an occurrence of the same cron job with a later execution time succeeded.
+    /// Whether an occurrence of the same cron job with a later scheduled time succeeded.
     /// </param>
     public static bool IsActionableCronJobOccurrenceFailure(JobStatus status, bool laterOccurrenceSucceeded)
     {
@@ -165,7 +165,7 @@ public static class JobRequeueRules
 
     /// <summary>
     /// The actionable-failure rule for cron occurrences as a query predicate: <c>Failed</c>, and no occurrence of the
-    /// same cron job with a later execution time succeeded.
+    /// same cron job with a later scheduled time succeeded.
     /// </summary>
     /// <param name="occurrences">The occurrence set the later-success check reads.</param>
     /// <typeparam name="TCronJob">The cron-job entity type.</typeparam>
@@ -179,7 +179,7 @@ public static class JobRequeueRules
             x.Status == JobStatus.Failed
             && !occurrences.Any(later =>
                 later.CronJobId == x.CronJobId
-                && later.ExecutionTime > x.ExecutionTime
+                && later.ScheduledAt > x.ScheduledAt
                 && (later.Status == JobStatus.Succeeded || later.Status == JobStatus.DueDone)
             );
     }

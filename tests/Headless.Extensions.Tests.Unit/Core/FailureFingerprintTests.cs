@@ -6,6 +6,7 @@ using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using Headless;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 
 namespace Tests.Core;
@@ -119,6 +120,23 @@ public sealed class FailureFingerprintTests : TestBase
     }
 
     [Fact]
+    public void should_keep_the_nested_type_in_the_frame_name()
+    {
+        var exception = _Catch(NestedWorker.Run);
+
+        FailureFingerprint
+            .Compute(exception)
+            .Should()
+            .Be(_Expected("System.TimeoutException", $"{_Self}+NestedWorker.Run", $"{_Self}._Catch"));
+    }
+
+    [Fact]
+    public void should_fingerprint_the_aggregate_itself_when_it_holds_no_inner_exception()
+    {
+        FailureFingerprint.Compute(new AggregateException()).Should().Be(_Expected("System.AggregateException"));
+    }
+
+    [Fact]
     public void should_throw_when_the_exception_is_null()
     {
         var act = () => FailureFingerprint.Compute(null!);
@@ -131,6 +149,7 @@ public sealed class FailureFingerprintTests : TestBase
     [InlineData("node-not-alive")]
     [InlineData("retry-budget-exhausted-by-recovery")]
     [InlineData("http-503")]
+    [InlineData("az-lost")]
     // Fifteen and seventeen hex digits cannot equal a 16-character computed hash.
     [InlineData("abcdef012345678")]
     [InlineData("abcdef01234567890")]
@@ -158,6 +177,7 @@ public sealed class FailureFingerprintTests : TestBase
     [Theory]
     [InlineData("386c08bd726234e4")]
     [InlineData("0000000000000000")]
+    [InlineData("9999999999999999")]
     [InlineData("abcdefabcdefabcd")]
     public void should_refuse_a_cause_when_it_could_equal_a_computed_fingerprint(string cause)
     {
@@ -172,6 +192,29 @@ public sealed class FailureFingerprintTests : TestBase
         var act = () => FailureFingerprint.ForCause("");
 
         act.Should().Throw<ArgumentException>();
+    }
+
+    // One exception type covers every conflict, so the type and the stack alone would merge two causes thrown by one method.
+    [Fact]
+    public void should_separate_failures_of_one_type_by_the_code_of_the_error_they_carry()
+    {
+        var closed = _Catch(() => _ThrowError(Error.Conflict("orders:closed", "Order 1 is closed.")));
+        var closedAgain = _Catch(() => _ThrowError(Error.Conflict("orders:closed", "Order 2 is closed.")));
+        var paid = _Catch(() => _ThrowError(Error.Conflict("orders:paid", "Order 1 is paid.")));
+
+        var fingerprint = FailureFingerprint.Compute(closed);
+
+        fingerprint.Should().StartWith(FailureFingerprint.VersionPrefix);
+        fingerprint.Should().Be(FailureFingerprint.Compute(closedAgain));
+        fingerprint.Should().NotBe(FailureFingerprint.Compute(paid));
+    }
+
+    [Fact]
+    public void should_read_the_error_code_of_an_exception_that_only_implements_the_interface()
+    {
+        var exception = new TimeoutWithError(Error.ServiceUnavailable(new ErrorDescriptor("orders:busy", "Busy.")));
+
+        FailureFingerprint.Compute(exception).Should().Be(_Expected(typeof(TimeoutWithError).FullName!, "orders:busy"));
     }
 
     #region Helpers
@@ -205,6 +248,9 @@ public sealed class FailureFingerprintTests : TestBase
     private static void _ThrowForOrder(string message) => throw new InvalidOperationException(message);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void _ThrowError(Error error) => throw error;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void _ThrowTimeout() => throw new TimeoutException("timed out after 30 s");
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -215,6 +261,17 @@ public sealed class FailureFingerprintTests : TestBase
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void _Parse(string value) => _ = int.Parse(value, CultureInfo.InvariantCulture);
+
+    private sealed class TimeoutWithError(Error error) : TimeoutException(error.Message), IHasError
+    {
+        public Error Error => error;
+    }
+
+    private static class NestedWorker
+    {
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static void Run() => throw new TimeoutException("nested");
+    }
 
     private static async Task _FailAsync(string id)
     {

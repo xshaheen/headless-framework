@@ -5,7 +5,7 @@ namespace Headless.Features;
 /// <summary>
 /// Maps a tenant to the edition it subscribes to, so <see cref="EditionFeatureValueProvider"/> can resolve edition
 /// values where no principal carries the edition claim: a job or a message consumer that restored the tenant, or a
-/// host administrator reading or writing another tenant's features.
+/// host administrator reading another tenant's features.
 /// </summary>
 /// <remarks>
 /// <para>

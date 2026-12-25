@@ -105,7 +105,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
             Id = Guid.NewGuid(),
             Function = _FunctionName,
             TenantId = "t-root",
-            ExecutionTime = _StoreAnchorUtc,
+            ScheduledAt = _StoreAnchorUtc,
             Children =
             [
                 new TimeJobEntity
@@ -153,7 +153,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         var job = new TimeJobEntity
         {
             Function = _FunctionName,
-            ExecutionTime = now.UtcDateTime.AddHours(1),
+            ScheduledAt = now.UtcDateTime.AddHours(1),
             CreatedAt = stale,
             UpdatedAt = stale.AddDays(1),
             Children =
@@ -208,7 +208,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
                 ? async () => _ = await sut.Time.AddBatchAsync([_FutureTimeJob(), _FutureTimeJob()], AbortToken)
                 : async () => _ = await sut.Time.AddAsync(_FutureTimeJob(), AbortToken);
 
-            await act.Should().ThrowAsync<JobValidatorException>();
+            await act.Should().ThrowAsync<JobValidationException>();
             await _AssertNoTimeJobWritesAsync(sut, checkWriter: !isBatch);
             if (isBatch)
             {
@@ -225,12 +225,12 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
     [Fact]
     public async Task Time_batch_schedule_middleware_runs_before_manager_normalizes_the_entity()
     {
-        DateTime? executionTimeSeenByMiddleware = DateTime.MaxValue;
+        DateTime? scheduledAtSeenByMiddleware = DateTime.MaxValue;
         using (
             _ReplaceScheduleDispatch(
                 (context, next, token) =>
                 {
-                    executionTimeSeenByMiddleware = ((TimeJobEntity)context.Job).ExecutionTime;
+                    scheduledAtSeenByMiddleware = ((TimeJobEntity)context.Job).ScheduledAt;
                     return next(token);
                 }
             )
@@ -241,8 +241,8 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
 
             await sut.Time.AddBatchAsync([job], AbortToken);
 
-            executionTimeSeenByMiddleware.Should().BeNull();
-            job.ExecutionTime.Should().NotBeNull();
+            scheduledAtSeenByMiddleware.Should().BeNull();
+            job.ScheduledAt.Should().NotBeNull();
         }
     }
 
@@ -424,7 +424,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         await _StartWorkerAsync(sut);
         await notified.Task.WaitAsync(_WaitTimeout, AbortToken);
 
-        sut.Scheduler.Received(1).RestartIfNeeded(job.ExecutionTime!.Value);
+        sut.Scheduler.Received(1).RestartIfNeeded(job.ScheduledAt!.Value);
         await sut.Notification.Received(1).AddTimeJobNotifyAsync(job.Id);
         // The one signal re-stamps the committed row's change marker before the notification it carries.
         await sut
@@ -448,7 +448,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         await sut.Time.AddAsync(job, AbortToken);
         await _CommitAndWaitAsync(sut, notified);
 
-        sut.Scheduler.Received(1).RestartIfNeeded(job.ExecutionTime!.Value);
+        sut.Scheduler.Received(1).RestartIfNeeded(job.ScheduledAt!.Value);
         var entry = await sut.SignalsLogger.WaitForAsync(e => e.Exception is not null, AbortToken);
         entry.Level.Should().Be(LogLevel.Warning);
         entry.Exception.Should().BeSameAs(boom);
@@ -489,7 +489,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
                     {
                         Id = call.Arg<Guid[]>().Single(),
                         Function = _FunctionName,
-                        ExecutionTime = job.ExecutionTime,
+                        ScheduledAt = job.ScheduledAt,
                     },
                 ]
             );
@@ -517,7 +517,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         await sut.Time.AddAsync(job, AbortToken);
         await _CommitAndWaitAsync(sut, notified);
 
-        sut.Scheduler.Received(1).RestartIfNeeded(job.ExecutionTime!.Value);
+        sut.Scheduler.Received(1).RestartIfNeeded(job.ScheduledAt!.Value);
         await sut.Admission.DidNotReceiveWithAnyArgs().QueueImmediateTimeJobsAsync(default!, AbortToken);
     }
 
@@ -548,7 +548,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         await _CommitAndWaitAsync(sut, notified);
 
         var expectedDueUtc = _StoreAnchorUtc.AddSeconds(delaySeconds);
-        job.ExecutionTime.Should().Be(expectedDueUtc);
+        job.ScheduledAt.Should().Be(expectedDueUtc);
         if (expectedImmediate)
         {
             await sut
@@ -584,7 +584,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
 
         var result = await sut.Time.AddAsync(job, AbortToken);
 
-        result.ExecutionTime.Should().Be(_StoreAnchorUtc);
+        result.ScheduledAt.Should().Be(_StoreAnchorUtc);
         await sut
             .Admission.Received(1)
             .QueueImmediateTimeJobsAsync(Arg.Is<Guid[]>(ids => ids.Single() == job.Id), Arg.Any<CancellationToken>());
@@ -603,8 +603,8 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
 
         var result = await sut.Time.AddBatchAsync([.. runNow, absolute], AbortToken);
 
-        result.Take(3).Should().AllSatisfy(job => job.ExecutionTime.Should().Be(_StoreAnchorUtc));
-        result[3].ExecutionTime.Should().Be(absoluteTime);
+        result.Take(3).Should().AllSatisfy(job => job.ScheduledAt.Should().Be(_StoreAnchorUtc));
+        result[3].ScheduledAt.Should().Be(absoluteTime);
         var runNowIds = runNow.Select(x => x.Id).ToHashSet();
         await sut
             .Admission.Received(1)
@@ -633,7 +633,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         nodeClock.Advance(TimeSpan.FromSeconds(3));
         await _CommitAndWaitAsync(sut, notified);
 
-        result.ExecutionTime.Should().Be(_StoreAnchorUtc);
+        result.ScheduledAt.Should().Be(_StoreAnchorUtc);
         await sut
             .Admission.Received(1)
             .QueueImmediateTimeJobsAsync(Arg.Is<Guid[]>(ids => ids.Single() == job.Id), Arg.Any<CancellationToken>());
@@ -668,8 +668,8 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
 
         var stored = await store.GetTimeJobByIdAsync(result.Id, AbortToken);
         stored.Should().NotBeNull();
-        stored!.ExecutionTime.Should().Be(entered.AddMinutes(1));
-        result.ExecutionTime.Should().Be(stored.ExecutionTime);
+        stored!.ScheduledAt.Should().Be(entered.AddMinutes(1));
+        result.ScheduledAt.Should().Be(stored.ScheduledAt);
     }
 
     [Theory]
@@ -882,7 +882,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         await sut
             .Admission.Received(1)
             .QueueImmediateTimeJobsAsync(Arg.Is<Guid[]>(ids => ids.Single() == due.Id), Arg.Any<CancellationToken>());
-        sut.Scheduler.Received(1).RestartIfNeeded(later.ExecutionTime!.Value);
+        sut.Scheduler.Received(1).RestartIfNeeded(later.ScheduledAt!.Value);
     }
 
     [Fact]
@@ -988,7 +988,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
             new TimeJobEntity
             {
                 Function = _FunctionName,
-                ExecutionTime = _StoreAnchorUtc,
+                ScheduledAt = _StoreAnchorUtc,
                 Retries = -1,
             },
         ];
@@ -996,7 +996,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
             ? async () => _ = await sut.Time.AddBatchAsync([_FutureTimeJob(), invalidJob], AbortToken)
             : async () => _ = await sut.Time.AddAsync(invalidJob, AbortToken);
 
-        (await act.Should().ThrowAsync<JobValidatorException>()).WithMessage("*Retries must be >= 0*");
+        (await act.Should().ThrowAsync<JobValidationException>()).WithMessage("*Retries must be >= 0*");
         await _AssertNoTimeJobWritesAsync(sut);
         if (isBatch)
         {
@@ -1110,7 +1110,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
                 throw new ArgumentOutOfRangeException(nameof(scenario));
         }
 
-        var exception = (await act.Should().ThrowAsync<JobValidatorException>()).Which;
+        var exception = (await act.Should().ThrowAsync<JobValidationException>()).Which;
         foreach (var fragment in expectedFragments)
         {
             exception.Message.Should().Contain(fragment);
@@ -1153,7 +1153,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
             result.IsSucceeded.Should().BeFalse();
             result
                 .Exception.Should()
-                .BeOfType<JobValidatorException>()
+                .BeOfType<JobValidationException>()
                 .Which.Message.Should()
                 .Contain(expectedFragment);
             await sut.Persistence.DidNotReceiveWithAnyArgs().GetCronJobsAsync(default, AbortToken);
@@ -1165,7 +1165,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
             result.IsSucceeded.Should().BeFalse();
             result
                 .Exception.Should()
-                .BeOfType<JobValidatorException>()
+                .BeOfType<JobValidationException>()
                 .Which.Message.Should()
                 .Contain(expectedFragment);
             await sut.Persistence.DidNotReceiveWithAnyArgs().GetCronJobByIdAsync(default, AbortToken);
@@ -1203,8 +1203,8 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
 
         // Expression is "0 0 0 * * *" (midnight daily), so the first occurrence after the 2031-03-04T05:06:07 anchor
         // is 2031-03-05T00:00:00 — a value unreachable from the node clock.
-        cron.ReconciledThroughUtc.Should().Be(_StoreAnchorUtc);
-        cron.NextDueUtc.Should().Be(new DateTime(2031, 3, 5, 0, 0, 0, DateTimeKind.Utc));
+        cron.ReconciledThrough.Should().Be(_StoreAnchorUtc);
+        cron.NextDueAt.Should().Be(new DateTime(2031, 3, 5, 0, 0, 0, DateTimeKind.Utc));
         cron.EvaluationFingerprint.Should().NotBeNullOrEmpty();
         sut.Scheduler.Received(1).RestartIfNeeded(new DateTime(2031, 3, 5, 0, 0, 0, DateTimeKind.Utc));
     }
@@ -1220,8 +1220,8 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
 
         await sut.Cron.AddBatchAsync([daily, hourly], AbortToken);
 
-        hourly.ReconciledThroughUtc.Should().Be(_StoreAnchorUtc);
-        daily.ReconciledThroughUtc.Should().Be(_StoreAnchorUtc);
+        hourly.ReconciledThrough.Should().Be(_StoreAnchorUtc);
+        daily.ReconciledThrough.Should().Be(_StoreAnchorUtc);
         // The hourly definition fires first, so it — not the batch's first element — decides the wake.
         sut.Scheduler.Received(1).RestartIfNeeded(new DateTime(2031, 3, 4, 6, 0, 0, DateTimeKind.Utc));
     }
@@ -1241,7 +1241,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
 
         await _CommitAndWaitAsync(sut, notified);
 
-        cron.ReconciledThroughUtc.Should().Be(_StoreAnchorUtc);
+        cron.ReconciledThrough.Should().Be(_StoreAnchorUtc);
         sut.Scheduler.Received(1).RestartIfNeeded(new DateTime(2031, 3, 5, 0, 0, 0, DateTimeKind.Utc));
     }
 
@@ -1253,20 +1253,20 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         return services;
     }
 
-    private static TimeJobEntity _CreateTimeJob(DateTime? executionTime) =>
+    private static TimeJobEntity _CreateTimeJob(DateTime? scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),
             Function = _FunctionName,
             Description = _FunctionName,
             Request = [],
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
         };
 
     private static TimeJobEntity _FutureTimeJob() => _CreateTimeJob(_NodeNow.UtcDateTime.AddHours(1));
 
-    // No ExecutionTime: the job runs now and the store stamps it inside the write.
-    private static TimeJobEntity _RunNowTimeJob() => _CreateTimeJob(executionTime: null);
+    // No ScheduledAt: the job runs now and the store stamps it inside the write.
+    private static TimeJobEntity _RunNowTimeJob() => _CreateTimeJob(scheduledAt: null);
 
     private static TimeJobEntity _ImmediateTimeJob() => _CreateTimeJob(_NodeNow.UtcDateTime);
 
@@ -1588,21 +1588,21 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         foreach (var job in jobs)
         {
             var seed = seeder(job, _StoreAnchorUtc);
-            job.ReconciledThroughUtc = seed.ReconciledThroughUtc;
-            job.NextDueUtc = seed.NextDueUtc;
+            job.ReconciledThrough = seed.ReconciledThrough;
+            job.NextDueAt = seed.NextDueAt;
             job.EvaluationFingerprint = seed.EvaluationFingerprint;
 
-            if (earliest is null || seed.NextDueUtc < earliest.Value)
+            if (earliest is null || seed.NextDueAt < earliest.Value)
             {
-                earliest = seed.NextDueUtc;
+                earliest = seed.NextDueAt;
             }
         }
 
         return new CronSchedulePositionSeedResult
         {
-            StoreUtcNow = _StoreAnchorUtc,
+            StoreNow = _StoreAnchorUtc,
             AffectedRows = jobs.Length,
-            EarliestNextDueUtc = earliest,
+            EarliestNextDueAt = earliest,
         };
     }
 
@@ -1615,13 +1615,13 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
 
         foreach (var job in jobs)
         {
-            if (seeder(job, _StoreAnchorUtc) is { } dueUtc)
+            if (seeder(job, _StoreAnchorUtc) is { } dueAt)
             {
-                job.ExecutionTime = dueUtc;
+                job.ScheduledAt = dueAt;
             }
         }
 
-        return new TimeJobDueTimeSeedResult { StoreUtcNow = _StoreAnchorUtc, AffectedRows = jobs.Length };
+        return new TimeJobDueTimeSeedResult { StoreNow = _StoreAnchorUtc, AffectedRows = jobs.Length };
     }
 
     private sealed class Sut

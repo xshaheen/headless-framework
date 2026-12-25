@@ -202,7 +202,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
             {
                 Id = Guid.NewGuid(),
                 Function = "mapped",
-                ExecutionTime = FixedInstants.LongPastUtc,
+                ScheduledAt = FixedInstants.LongPastUtc,
             };
             await persistence.AddTimeJobsAsync([job], ct);
 
@@ -236,7 +236,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
                             Function = "previous-mapped-cron",
                             ContractVersion = "mapped-v1",
                             Request = [7, 8],
-                            ExecutionTime = FixedInstants.LongPastUtc,
+                            ScheduledAt = FixedInstants.LongPastUtc,
                         }
                     );
                 await db.SaveChangesAsync(ct);
@@ -306,7 +306,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
             {
                 Id = Guid.NewGuid(),
                 Function = "sub-second-lease",
-                ExecutionTime = FixedInstants.LongPastUtc,
+                ScheduledAt = FixedInstants.LongPastUtc,
             };
             await persistence.AddTimeJobsAsync([job], ct);
 
@@ -366,7 +366,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
             {
                 Id = Guid.NewGuid(),
                 Function = "rollback-root",
-                ExecutionTime = FixedInstants.LongPastUtc,
+                ScheduledAt = FixedInstants.LongPastUtc,
                 Children = [child],
             };
             await persistence.AddTimeJobsAsync([root], ct);
@@ -520,8 +520,8 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
         var persistence = host.Persistence;
 
         // Two disjoint trees: rootA is due and in candidates; rootB is future and not in candidates, but childB is an
-        // untimed Idle descendant (ExecutionTime IS NULL). Without a PK seek on _ClaimRootsAsync, SQL Server walks the
-        // filtered claimable index from ExecutionTime IS NULL under UPDLOCK, skipping childA via READPAST and holding
+        // untimed Idle descendant (ScheduledAt IS NULL). Without a PK seek on _ClaimRootsAsync, SQL Server walks the
+        // filtered claimable index from ScheduledAt IS NULL under UPDLOCK, skipping childA via READPAST and holding
         // a transaction-duration U lock on childB until commit. When a peer holding childA updates childB while
         // _StampDescendantsAsync waits on childA, SQL Server raises error 1205 on every retry attempt.
         var childA = new TimeJobEntity
@@ -534,7 +534,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
         {
             Id = Guid.NewGuid(),
             Function = "desc-lock-root-a",
-            ExecutionTime = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            ScheduledAt = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc),
             Children = [childA],
         };
         var childB = new TimeJobEntity
@@ -547,7 +547,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
         {
             Id = Guid.NewGuid(),
             Function = "desc-lock-root-b",
-            ExecutionTime = new DateTime(2099, 1, 2, 0, 0, 0, DateTimeKind.Utc),
+            ScheduledAt = new DateTime(2099, 1, 2, 0, 0, 0, DateTimeKind.Utc),
             Children = [childB],
         };
         await persistence.AddTimeJobsAsync([rootA, rootB], ct);
@@ -556,7 +556,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
         candidates.Should().ContainSingle().Which.Id.Should().Be(rootA.Id);
 
         await fixture.ExecuteSqlAsync(
-            $"UPDATE {fixture.QualifiedTimeJobsTable} SET [ExecutionTime] = {fixture.UtcNowOffsetSqlExpression(-10)} WHERE [Id] = @id;",
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET [ScheduledAt] = {fixture.UtcNowOffsetSqlExpression(-10)} WHERE [Id] = @id;",
             ct,
             ("@id", rootA.Id)
         );
@@ -673,7 +673,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
             {
                 Id = Guid.NewGuid(),
                 Function = "chunk-root",
-                ExecutionTime = i == 0 ? firstRootTime : otherRootsTime,
+                ScheduledAt = i == 0 ? firstRootTime : otherRootsTime,
                 Children = [children[i]],
             };
         }
@@ -684,7 +684,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
         candidates.Should().HaveCount(roots.Length);
 
         await fixture.ExecuteSqlAsync(
-            $"UPDATE {fixture.QualifiedTimeJobsTable} SET [ExecutionTime] = CASE WHEN [Id] = @firstId THEN {fixture.UtcNowOffsetSqlExpression(-60)} ELSE {fixture.UtcNowOffsetSqlExpression(-10)} END WHERE [ExecutionTime] IS NOT NULL;",
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET [ScheduledAt] = CASE WHEN [Id] = @firstId THEN {fixture.UtcNowOffsetSqlExpression(-60)} ELSE {fixture.UtcNowOffsetSqlExpression(-10)} END WHERE [ScheduledAt] IS NOT NULL;",
             ct,
             ("@firstId", roots[0].Id)
         );
@@ -933,7 +933,7 @@ internal sealed class SqlServerMappedJobsDbContext(DbContextOptions<SqlServerMap
             entity.ComplexProperty(x => x.Lease).Property(x => x.ExpiresAt).HasColumnName("lease_until");
             entity.Property(x => x.OnNodeDeath).HasColumnName("death_policy");
             entity.Property(x => x.UpdatedAt).HasColumnName("updated_on");
-            entity.Property(x => x.ExecutionTime).HasColumnName("run_on");
+            entity.Property(x => x.ScheduledAt).HasColumnName("run_on");
             entity.Property(x => x.ParentId).HasColumnName("parent_key");
         });
         modelBuilder.Entity<CronJobOccurrenceEntity<CronJobEntity>>(entity =>
@@ -947,11 +947,11 @@ internal sealed class SqlServerMappedJobsDbContext(DbContextOptions<SqlServerMap
             entity.Property(x => x.CausationId).HasColumnName("causation_key");
             entity.Property(x => x.Status).HasColumnName("occurrence_status");
             entity.ComplexProperty(x => x.Lease).Property(x => x.Holder).HasColumnName("occurrence_owner");
-            entity.Property(x => x.ExecutionTime).HasColumnName("occurrence_time");
+            entity.Property(x => x.ScheduledAt).HasColumnName("occurrence_time");
             entity.Property(x => x.CronJobId).HasColumnName("cron_key");
             entity.ComplexProperty(x => x.Lease).Property(x => x.ExpiresAt).HasColumnName("occurrence_lease");
             entity.Property(x => x.OnNodeDeath).HasColumnName("occurrence_policy");
-            entity.Property(x => x.ElapsedTime).HasColumnName("elapsed_ms");
+            entity.Property(x => x.ElapsedMilliseconds).HasColumnName("elapsed_ms");
             entity.Property(x => x.RetryCount).HasColumnName("retry_count");
             entity.Property(x => x.CreatedAt).HasColumnName("created_on");
             entity.Property(x => x.UpdatedAt).HasColumnName("updated_on");

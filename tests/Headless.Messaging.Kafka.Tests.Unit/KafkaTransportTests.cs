@@ -192,7 +192,7 @@ public sealed class KafkaTransportTests : TestBase
 
         // then
         result.Succeeded.Should().BeFalse();
-        result.Exception.Should().BeOfType<PublisherSentFailedException>();
+        result.Exception.Should().BeOfType<MessageSendFailedException>();
     }
 
     [Theory]
@@ -512,7 +512,7 @@ public sealed class KafkaTransportTests : TestBase
 
         // then
         result.Succeeded.Should().BeFalse();
-        result.Exception.Should().BeOfType<PublisherSentFailedException>();
+        result.Exception.Should().BeOfType<MessageSendFailedException>();
         result.Exception!.Message.Should().Contain("persisted failed");
     }
 
@@ -544,7 +544,7 @@ public sealed class KafkaTransportTests : TestBase
 
         // then
         result.Succeeded.Should().BeFalse();
-        result.Exception.Should().BeOfType<PublisherSentFailedException>();
+        result.Exception.Should().BeOfType<MessageSendFailedException>();
         result.Exception!.Message.Should().Contain("persisted failed");
     }
 

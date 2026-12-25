@@ -8,7 +8,7 @@ namespace Tests;
 
 /// <summary>
 /// Forwards to a real container, but never completes an exec whose command contains one argument, and ignores its
-/// cancellation token, as a <c>docker exec</c> does when its output stream stalls on a loaded Docker engine.
+/// cancellation token, as a <c>docker exec</c> does when its command hangs in the container.
 /// </summary>
 public class StalledExecContainer : DispatchProxy
 {

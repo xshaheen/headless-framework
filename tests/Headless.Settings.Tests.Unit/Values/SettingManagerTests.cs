@@ -13,6 +13,7 @@ using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using NSubstitute.ExceptionExtensions;
 using Tests.Fakes;
 
 namespace Tests.Values;
@@ -68,10 +69,7 @@ public sealed class SettingManagerTests : TestBase
 
         var act = () => _sut.SetAsync("App.Theme", "dark", "Tenant", "tenant-1", cancellationToken: AbortToken);
 
-        var error = (await act.Should().ThrowExactlyAsync<ConflictException>())
-            .Which.Errors.Should()
-            .ContainSingle()
-            .Which;
+        var error = (await act.Should().ThrowExactlyAsync<ConflictException>()).Which.Error;
         error.Code.Should().Be(SettingErrors.Codes.SettingProviderNotAllowed);
     }
 
@@ -121,6 +119,30 @@ public sealed class SettingManagerTests : TestBase
         Func<Task> action = async () => _ = await _sut.GetAsync("UndefinedSetting", cancellationToken: AbortToken);
 
         await action.Should().ThrowExactlyAsync<ConflictException>();
+    }
+
+    [Fact]
+    public async Task should_name_the_id_as_the_undefined_setting_when_a_scoped_call_passes_the_id_first()
+    {
+        // The id, the name, and the value are all strings, so the compiler accepts these calls.
+        _SetupSingle(new SettingDefinition("App.Theme"), _Provider("Tenant"), _Provider("User"));
+        _definitionManager.FindAsync("tenant-1", AbortToken).Returns((SettingDefinition?)null);
+        _definitionManager.FindAsync("user-1", AbortToken).Returns((SettingDefinition?)null);
+
+        (string Id, Func<Task> Call)[] calls =
+        [
+            ("tenant-1", async () => _ = await _sut.GetForTenantAsync("tenant-1", "App.Theme", true, AbortToken)),
+            ("tenant-1", () => _sut.SetForTenantAsync("tenant-1", "App.Theme", "dark", AbortToken)),
+            ("user-1", async () => _ = await _sut.GetForUserAsync("user-1", "App.Theme", true, AbortToken)),
+            ("user-1", () => _sut.SetForUserAsync("user-1", "App.Theme", "dark", AbortToken)),
+        ];
+
+        foreach (var (id, call) in calls)
+        {
+            var error = (await call.Should().ThrowExactlyAsync<ConflictException>()).Which.Error;
+            error.Code.Should().Be(SettingErrors.Codes.SettingNotDefined);
+            error.Message.Should().Contain(id);
+        }
     }
 
     [Fact]
@@ -738,21 +760,49 @@ public sealed class SettingManagerTests : TestBase
         (await provider.GetOrDefaultAsync(definition, cancellationToken: AbortToken)).Should().Be("encrypted-value");
     }
 
-    [Fact]
-    public async Task should_clear_if_same_as_fallback()
+    [Theory]
+    [InlineData(SettingValueProviderNames.Tenant, "tenant-1")]
+    [InlineData(SettingValueProviderNames.User, "user-1")]
+    [InlineData(SettingValueProviderNames.Global, null)]
+    public async Task should_keep_a_value_equal_to_the_default_after_the_default_changes(string scope, string? key)
     {
-        var definition = new SettingDefinition("TestSetting", isInherited: true);
-        var provider1 = _Provider("Provider1", ("TestSetting", "old-value"));
-        var provider2 = _Provider("Provider2", ("TestSetting", "fallback-value"));
-        _SetupSingle(definition, provider1, provider2);
+        // given a scope whose language equals the default
+        var definition = new SettingDefinition("Language", defaultValue: "en");
+        _SetupSingle(definition, _Provider(scope), new DefaultValueSettingValueProvider());
+        await _sut.SetAsync("Language", "en", scope, key, cancellationToken: AbortToken);
 
-        await _sut.SetAsync("TestSetting", "fallback-value", "Provider1", null, cancellationToken: AbortToken);
+        // when the default changes
+        definition.DefaultValue = "ar";
 
-        (await provider1.GetOrDefaultAsync(definition, cancellationToken: AbortToken)).Should().BeNull();
+        // then the scope still reads what it set
+        var value = await _sut.GetAsync("Language", scope, key, cancellationToken: AbortToken);
+        value.Value.Should().Be("en");
+        value.Provider.Should().Be(new SettingValueProvider(scope, key));
+    }
+
+    [Theory]
+    [InlineData(SettingValueProviderNames.Tenant, "tenant-1")]
+    [InlineData(SettingValueProviderNames.User, "user-1")]
+    public async Task should_inherit_again_after_a_null_write(string scope, string key)
+    {
+        // given a scope that stored the default's value
+        var definition = new SettingDefinition("Language", defaultValue: "en");
+        var provider = _Provider(scope);
+        provider.SetValue("Language", "en", key);
+        _SetupSingle(definition, provider, new DefaultValueSettingValueProvider());
+
+        // when
+        await _sut.SetAsync("Language", null, scope, key, cancellationToken: AbortToken);
+        definition.DefaultValue = "ar";
+
+        // then the stored value is gone, and the scope follows the default
+        (await provider.GetOrDefaultAsync(definition, key, AbortToken)).Should().BeNull();
+        var value = await _sut.GetAsync("Language", scope, key, cancellationToken: AbortToken);
+        value.Value.Should().Be("ar");
     }
 
     [Fact]
-    public async Task should_clear_an_encrypted_value_that_matches_the_decrypted_fallback()
+    public async Task should_store_an_encrypted_value_that_equals_the_inherited_plaintext()
     {
         var definition = new SettingDefinition("SecretSetting", isInherited: true, isEncrypted: true);
         var provider1 = _Provider("Provider1", ("SecretSetting", "old-cipher"));
@@ -761,14 +811,16 @@ public sealed class SettingManagerTests : TestBase
         _encryptionService
             .DecryptAsync(definition, "fallback-cipher", "Provider2", null, Arg.Any<CancellationToken>())
             .Returns("fallback-value");
+        _encryptionService
+            .EncryptAsync(definition, "fallback-value", "Provider1", null, Arg.Any<CancellationToken>())
+            .Returns("new-cipher");
 
-        // Each encryption draws a fresh nonce, so only the plaintext can match the fallback.
         await _sut.SetAsync("SecretSetting", "fallback-value", "Provider1", null, cancellationToken: AbortToken);
 
-        (await provider1.GetOrDefaultAsync(definition, cancellationToken: AbortToken)).Should().BeNull();
+        (await provider1.GetOrDefaultAsync(definition, cancellationToken: AbortToken)).Should().Be("new-cipher");
         _ = _encryptionService
             .DidNotReceiveWithAnyArgs()
-            .EncryptAsync(default!, default, default!, default, AbortToken);
+            .DecryptAsync(default!, default, default!, default, AbortToken);
     }
 
     [Fact]
@@ -898,14 +950,11 @@ public sealed class SettingManagerTests : TestBase
     }
 
     [Fact]
-    public async Task should_resolve_fallback_values_in_one_batch_read_when_setting_multiple_settings()
+    public async Task should_store_a_batch_as_given_without_reading_a_lower_provider()
     {
-        var s1 = new SettingDefinition("Setting1", isInherited: true);
-        var s2 = new SettingDefinition("Setting2", isInherited: true);
-        var s3 = new SettingDefinition("Setting3", isInherited: true);
-        _definitionManager.FindAsync("Setting1", AbortToken).Returns(s1);
-        _definitionManager.FindAsync("Setting2", AbortToken).Returns(s2);
-        _definitionManager.FindAsync("Setting3", AbortToken).Returns(s3);
+        _definitionManager.FindAsync("Setting1", AbortToken).Returns(new SettingDefinition("Setting1"));
+        _definitionManager.FindAsync("Setting2", AbortToken).Returns(new SettingDefinition("Setting2"));
+        _definitionManager.FindAsync("Setting3", AbortToken).Returns(new SettingDefinition("Setting3"));
 
         var writer = Substitute.For<ISettingValueProvider>();
         writer.Name.Returns("Tenant");
@@ -914,32 +963,29 @@ public sealed class SettingManagerTests : TestBase
         _valueProviderManager.Providers.Returns([writer, fallback]);
         fallback
             .GetAllAsync(Arg.Any<SettingDefinition[]>(), null, AbortToken)
-            .Returns([
-                new SettingValue("Setting1", "same"),
-                new SettingValue("Setting2", "different"),
-                new SettingValue("Setting3", null),
-            ]);
+            .Returns([new SettingValue("Setting1", "same"), new SettingValue("Setting2", "different")]);
 
         var values = new Dictionary<string, string?>(StringComparer.Ordinal)
         {
             ["Setting1"] = "same",
             ["Setting2"] = "override",
-            ["Setting3"] = "fresh",
+            ["Setting3"] = null,
         };
 
-        await _sut.SetAsync(values, "Tenant", "t1", forceToSet: false, AbortToken);
+        await _sut.SetAsync(values, "Tenant", "t1", cancellationToken: AbortToken);
 
-        await fallback.Received(1).GetAllAsync(Arg.Is<SettingDefinition[]>(a => a.Length == 3), null, AbortToken);
-        await fallback.DidNotReceiveWithAnyArgs().GetOrDefaultAsync(default!, default, AbortToken);
+        // The value equal to the global one is stored like the other, and null still clears.
         await writer
             .Received(1)
             .SetAllAsync(
                 Arg.Is<IReadOnlyList<KeyValuePair<SettingDefinition, string?>>>(w =>
-                    w.Count == 3 && w[0].Value == null && w[1].Value == "override" && w[2].Value == "fresh"
+                    w.Count == 3 && w[0].Value == "same" && w[1].Value == "override" && w[2].Value == null
                 ),
                 "t1",
                 AbortToken
             );
+        await fallback.DidNotReceiveWithAnyArgs().GetAllAsync(default!, default, AbortToken);
+        await fallback.DidNotReceiveWithAnyArgs().GetOrDefaultAsync(default!, default, AbortToken);
     }
 
     #endregion
@@ -1019,6 +1065,46 @@ public sealed class SettingManagerTests : TestBase
     }
 
     [Fact]
+    public async Task should_announce_every_committed_delete_when_the_cache_fault_is_thrown()
+    {
+        // given two providers under one name: the first deletes, and the store behind the second deletes its row but
+        // cannot reach the cache afterwards
+        var custom = new FakeSettingValueProvider { Name = SettingValueProviderNames.Tenant };
+        custom.SetValue("Setting1", "a", "tenant-1");
+        var repository = Substitute.For<ISettingValueRecordRepository>();
+        repository
+            .GetListAsync(SettingValueProviderNames.Tenant, "tenant-1", AbortToken)
+            .Returns([
+                new SettingValueRecord(Guid.NewGuid(), "Setting2", "b", SettingValueProviderNames.Tenant, "tenant-1"),
+            ]);
+        var cache = Substitute.For<ICache<SettingValueCacheItem>>();
+        cache
+            .GetAllAsync(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new InvalidOperationException("cache down"));
+        var store = new SettingValueStore(
+            repository,
+            _definitionManager,
+            Substitute.For<IGuidGenerator>(),
+            cache,
+            Options.Create(new SettingManagementOptions()),
+            NullLogger<SettingValueStore>.Instance
+        );
+        _valueProviderManager.Providers.Returns([
+            custom,
+            new TenantSettingValueProvider(store, new TestCurrentTenant()),
+        ]);
+
+        // when
+        var act = () => _sut.DeleteAsync(SettingValueProviderNames.Tenant, "tenant-1", AbortToken);
+
+        // then the caller sees the fault, and peers still learn that both values are gone
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("cache down");
+        await _AssertPublishedAsync(static m =>
+            m.SettingNames.Order(StringComparer.Ordinal).SequenceEqual(["Setting1", "Setting2"])
+        );
+    }
+
+    [Fact]
     public async Task should_delete_nothing_for_a_read_only_provider()
     {
         // given
@@ -1089,6 +1175,36 @@ public sealed class SettingManagerTests : TestBase
         result.Value.Should().Be("user-value");
         result.Provider.Should().Be(new SettingValueProvider(UserSettingValueProvider.ProviderName, null));
         await cache.Received(1).GetAsync(userKey, AbortToken);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_read_no_provider_after_the_one_that_answers_when_the_cache_has_an_in_process_tier(
+        bool batch
+    )
+    {
+        // given the user overrides the setting, so no read ever fills the tenant's or the global entry
+        var (sut, cache) = _CreateStoreChain(out var userKey, out _, out _, hasMemoryTier: true);
+        cache
+            .GetAsync(userKey, AbortToken)
+            .Returns(new CacheValue<SettingValueCacheItem>(new SettingValueCacheItem("user-value"), hasValue: true));
+        var definition = new SettingDefinition("TestSetting");
+        _definitionManager.GetAllAsync(AbortToken).Returns([definition]);
+
+        // when
+        var result = batch
+            ? (await sut.GetAllAsync(["TestSetting"], AbortToken))["TestSetting"]
+            : await sut.GetAsync("TestSetting", cancellationToken: AbortToken);
+
+        // then
+        result.Value.Should().Be("user-value");
+        result.Provider!.Name.Should().Be(UserSettingValueProvider.ProviderName);
+        cache
+            .ReceivedCalls()
+            .Count(call => call.GetMethodInfo().Name.StartsWith("Get", StringComparison.Ordinal))
+            .Should()
+            .Be(1);
     }
 
     #endregion
@@ -1216,11 +1332,14 @@ public sealed class SettingManagerTests : TestBase
     private (SettingManager Sut, ICache<SettingValueCacheItem> Cache) _CreateStoreChain(
         out string userKey,
         out string tenantKey,
-        out string globalKey
+        out string globalKey,
+        bool hasMemoryTier = false
     )
     {
         const string settingName = "TestSetting";
         var cache = Substitute.For<ICache<SettingValueCacheItem>>();
+        var events = hasMemoryTier ? Substitute.For<ICacheEvents>() : CacheEvents.NoOp;
+        cache.Events.Returns(events);
         var store = new SettingValueStore(
             Substitute.For<ISettingValueRecordRepository>(),
             _definitionManager,
@@ -1260,6 +1379,7 @@ public sealed class SettingManagerTests : TestBase
         var theme = new SettingDefinition("App.Theme");
         var secret = new SettingDefinition("App.Secret", isEncrypted: true);
         var cache = Substitute.For<ICache<SettingValueCacheItem>>();
+        cache.Events.Returns(CacheEvents.NoOp);
         var store = new SettingValueStore(
             Substitute.For<ISettingValueRecordRepository>(),
             _definitionManager,

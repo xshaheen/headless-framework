@@ -2,7 +2,9 @@
 
 using System.Data.Common;
 using Headless.Checks;
+using Headless.Fencing;
 using Headless.Messaging.Internal;
+using Headless.Messaging.Retry;
 using Headless.Sql;
 
 namespace Headless.Messaging.Persistence;
@@ -96,6 +98,7 @@ internal sealed partial class RelationalDataStorage
                     _t.CorrelationId,
                     _t.CausationId,
                     _t.ChangedAt,
+                    .. _FirstAttemptLeaseColumns(),
                 ],
                 [
                     "@Id",
@@ -104,7 +107,7 @@ internal sealed partial class RelationalDataStorage
                     "@Content",
                     "@IntentType",
                     "0",
-                    "0",
+                    "@FirstAttempt",
                     SqlDialectTokens.Now,
                     "@ExpiresAt",
                     $"CASE WHEN @ExpiresAt IS NULL THEN {_dialect.ShiftByDuration(SqlDialectTokens.Now, "Grace")} END",
@@ -114,14 +117,47 @@ internal sealed partial class RelationalDataStorage
                     "@CorrelationId",
                     "@CausationId",
                     SqlDialectTokens.Now,
+                    .. _FirstAttemptLeaseValues(),
                 ],
-                [_t.Added, _t.NextRetryAt]
+                [_t.Added, _t.NextRetryAt, _t.LeaseExpiresAt]
             )
+        );
+    }
+
+    /// <summary>The columns an insert that can lease its row for the first attempt writes beside the attempt counter.</summary>
+    private string[] _FirstAttemptLeaseColumns() =>
+        [_t.LeaseGeneration, _t.LeaseState, _t.LeaseExpiresAt, _t.LeaseHolder];
+
+    /// <summary>
+    /// The values of <see cref="_FirstAttemptLeaseColumns"/>. <c>@FirstAttempt</c> is 1 for a row its insert leases, which
+    /// makes it the first generation and an active lease, and 0 for a row that starts idle. The database clock sets the
+    /// expiry from the same reading that sets when the relay may pick the row up.
+    /// </summary>
+    private string[] _FirstAttemptLeaseValues() =>
+        [
+            "@FirstAttempt",
+            $"CASE WHEN @FirstAttempt = 1 THEN {_t.ActiveLease} ELSE 0 END",
+            $"CASE WHEN @FirstAttempt = 1 THEN {_dialect.ShiftByDuration(SqlDialectTokens.Now, "FirstLease")} END",
+            "@LeaseHolder",
+        ];
+
+    private void _BindFirstAttemptLease(DbCommand command, FirstAttemptLease? lease)
+    {
+        _dialect.AddParameter(command, "FirstAttempt", SqlColumnType.Int16, lease is null ? (short)0 : (short)1);
+        _dialect.AddDuration(command, "FirstLease", lease?.Duration ?? TimeSpan.Zero);
+        _dialect.AddParameter(
+            command,
+            "LeaseHolder",
+            SqlColumnType.Text(_t.PublishedLease.HolderMaxLength),
+            lease is null ? null : LeaseHolder
         );
     }
 
     public MediumMessage CreatePublishedMessage(MediumMessage message, DateTimeOffset? publishAt)
     {
+        // A row that waits for its publish time is dispatched by whichever host claims it then.
+        var firstAttemptLease = publishAt is null ? message.FirstAttemptLease : null;
+
         return new MediumMessage
         {
             StorageId = _guidGenerator.Create(),
@@ -131,7 +167,8 @@ internal sealed partial class RelationalDataStorage
             TransportName = message.TransportName,
             ExpiresAt = publishAt,
             Retries = 0,
-            InlineAttempts = 0,
+            InlineAttempts = firstAttemptLease is null ? 0 : 1,
+            FirstAttemptLease = firstAttemptLease,
         };
     }
 
@@ -174,13 +211,7 @@ internal sealed partial class RelationalDataStorage
                 CommandTimeoutSeconds,
                 binds,
                 _MaxCommandParameters,
-                async (reader, index, ct) =>
-                {
-                    var (added, nextRetryAt) = await _ReadStoredPublishedAsync(reader, ct).ConfigureAwait(false);
-                    var message = rows[index].Message;
-                    message.Added = added;
-                    message.NextRetryAt = nextRetryAt;
-                },
+                (reader, index, ct) => _ReadStoredPublishedAsync(reader, rows[index].Message, ct),
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -211,20 +242,22 @@ internal sealed partial class RelationalDataStorage
             ?? ownedConnection
             ?? throw new InvalidOperationException(_NoTransactionConnection);
 
-        var (added, nextRetryAt) = await RelationalCommand
+        await RelationalCommand
             .ExecuteReaderAsync(
                 connection,
                 transaction,
                 _storePublishedSql,
                 CommandTimeoutSeconds,
                 command => _BindStorePublished(command, name, stored),
-                _ReadStoredPublishedAsync,
+                async (reader, ct) =>
+                {
+                    await _ReadStoredPublishedAsync(reader, stored, ct).ConfigureAwait(false);
+                    return true;
+                },
                 cancellationToken
             )
             .ConfigureAwait(false);
 
-        stored.Added = added;
-        stored.NextRetryAt = nextRetryAt;
         StoreInterceptor?.AfterStore(name, stored, transaction);
 
         return stored;
@@ -259,10 +292,13 @@ internal sealed partial class RelationalDataStorage
             _CorrelationType,
             StoredCorrelation.CausationId(stored.Origin.Headers)
         );
+        _BindFirstAttemptLease(command, stored.FirstAttemptLease);
     }
 
-    private static async Task<(DateTimeOffset Added, DateTimeOffset? NextRetryAt)> _ReadStoredPublishedAsync(
+    /// <summary>Mirrors onto <paramref name="stored"/> what the database clock stamped on the row it was inserted as.</summary>
+    private async Task _ReadStoredPublishedAsync(
         DbDataReader reader,
+        MediumMessage stored,
         CancellationToken cancellationToken
     )
     {
@@ -271,19 +307,22 @@ internal sealed partial class RelationalDataStorage
             throw new InvalidOperationException("The message insert returned no row.");
         }
 
-        return (
-            await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken).ConfigureAwait(false),
-            await _ReadInstantAsync(reader, 1, cancellationToken).ConfigureAwait(false)
-        );
+        stored.Added = await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken).ConfigureAwait(false);
+        stored.NextRetryAt = await _ReadInstantAsync(reader, 1, cancellationToken).ConfigureAwait(false);
+        if (stored.FirstAttemptLease is not null)
+        {
+            var expiresAt = await _ReadInstantAsync(reader, 2, cancellationToken).ConfigureAwait(false);
+            stored.Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, expiresAt, LeaseHolder, TakeoverCount: 0);
+        }
     }
 
     /// <summary>
     /// Stores a received message that failed before it could be dispatched, using its raw serialized
-    /// <paramref name="content"/> string. The row is written directly into the <c>Failed</c> state with
-    /// the maximum retry count so it will not be re-picked up by the normal retry path.
+    /// <paramref name="content"/> string. The row is written directly into the terminal <c>Failed</c> state with no
+    /// <c>NextRetryAt</c>, which keeps the retry path off it; no consume attempt ran, so it records zero retries.
     /// </summary>
-    /// <returns><see langword="true"/> if a new row was inserted or an existing non-terminal row was updated.</returns>
-    public async ValueTask<bool> StoreReceivedExceptionMessageAsync(
+    /// <returns>Whether the row was stored, already recorded the message as failed, or was refused.</returns>
+    public async ValueTask<ReceivedExceptionStoreOutcome> StoreReceivedExceptionMessageAsync(
         string name,
         string consumerIdentity,
         string content,
@@ -313,8 +352,8 @@ internal sealed partial class RelationalDataStorage
     /// <c>MediumMessage</c>. The row is written directly into the terminal <c>Failed</c> state with no
     /// <c>NextRetryAt</c>, which keeps the retry path off it; no consume attempt ran, so it records zero retries.
     /// </summary>
-    /// <returns><see langword="true"/> if a new row was inserted or an existing non-terminal row was updated.</returns>
-    public async ValueTask<bool> StoreReceivedExceptionMessageAsync(
+    /// <returns>Whether the row was stored, already recorded the message as failed, or was refused.</returns>
+    public async ValueTask<ReceivedExceptionStoreOutcome> StoreReceivedExceptionMessageAsync(
         string name,
         string consumerIdentity,
         MediumMessage message,
@@ -334,7 +373,7 @@ internal sealed partial class RelationalDataStorage
             StatusName.Failed,
             exceptionInfo,
             message.FailureFingerprint ?? MessagingFailureFingerprints.Poison,
-            ExpiresAfter: TimeSpan.FromSeconds(Options.FailedMessageExpiredAfter),
+            ExpiresAfter: Options.FailedMessageRetention,
             DueAfter: null,
             // Written terminal, so it never holds its key.
             SequenceKey: null
@@ -344,9 +383,19 @@ internal sealed partial class RelationalDataStorage
             CausationId = StoredCorrelation.CausationId(message.Origin.Headers),
         };
 
-        var stored = await _StoreReceivedAsync("messaging.store_received_exception_message", row, cancellationToken)
+        var (stored, alreadyFailed) = await _StoreReceivedAsync(
+                "messaging.store_received_exception_message",
+                row,
+                cancellationToken
+            )
             .ConfigureAwait(false);
-        return stored is not null;
+
+        if (stored is not null)
+        {
+            return ReceivedExceptionStoreOutcome.Stored;
+        }
+
+        return alreadyFailed ? ReceivedExceptionStoreOutcome.AlreadyFailed : ReceivedExceptionStoreOutcome.Refused;
     }
 
     /// <summary>
@@ -405,11 +454,9 @@ internal sealed partial class RelationalDataStorage
         // Adopt the authoritative persisted row: a redelivery that rewrites an existing row keeps that row's id and
         // counters, so the generated id would make the caller's later state change (by id) a no-op, and fresh counters
         // would fail its lease-and-reserve, which compares them with the row's.
-        if (
-            await _StoreReceivedAsync("messaging.store_received_message", row, cancellationToken)
-                .ConfigureAwait(false) is
-            { } stored
-        )
+        var (written, _) = await _StoreReceivedAsync("messaging.store_received_message", row, cancellationToken)
+            .ConfigureAwait(false);
+        if (written is { } stored)
         {
             mediumMessage.StorageId = stored.Id;
             mediumMessage.Added = stored.Added;
@@ -485,7 +532,7 @@ internal sealed partial class RelationalDataStorage
     /// Renders the statements that store a received message: the first-delivery insert, the redelivery's locking read,
     /// and its rewrite, with the expiry and due time read from the database clock only when the delivery carries them.
     /// A <paramref name="delivery"/> rewrite leaves a row whose retry or deferral is still ahead alone, and keeps the
-    /// status and failure history of the row it rewrites.
+    /// status and failure history of the row it rewrites. Any other rewrite leaves a row that recorded an outcome alone.
     /// </summary>
     private ReceivedStoreSql _RenderStoreReceived(bool hasExpiry, bool hasDue, bool delivery = false)
     {
@@ -546,13 +593,17 @@ internal sealed partial class RelationalDataStorage
                 nonInbox
             )
         );
-        var lockSql = _dialect.Render(new SqlLockedRead(_receivedTable, identity, [_t.Id], nonInbox));
+        var lockSql = _dialect.Render(
+            new SqlLockedRead(_receivedTable, identity, [_t.Id, _t.StatusName, _t.NextRetryAt], nonInbox)
+        );
         var unleased = $"({_t.LeaseState} <> {_t.ActiveLease} OR {_t.LeaseExpiresAt} <= {SqlDialectTokens.Now})";
         // A delivery's row is rewritten only once it is due: a row whose retry back-off or circuit deferral is ahead
-        // waits for it, and one whose dispatch is put off is still held by a delivery that waits on some host.
+        // waits for it, and one whose dispatch is put off is still held by a delivery that waits on some host. A
+        // delivery that failed on arrival also leaves a failed row between two attempts alone, however late its next one
+        // is: retry pickup runs the content that arrived intact.
         var rewriteCondition = delivery
             ? $"{nonInbox} AND {_terminalGuard} AND {unleased} AND ({_t.NextRetryAt} IS NULL OR {_t.NextRetryAt} <= {SqlDialectTokens.Now})"
-            : $"{nonInbox} AND {_terminalGuard} AND {unleased}";
+            : $"{nonInbox} AND {_t.StatusName} NOT IN ('{nameof(StatusName.Succeeded)}','{nameof(StatusName.Failed)}') AND {unleased}";
         // The redelivery runs the row as the attempt after its last one, so the status and failure history stay. The
         // correlation columns follow the redelivered envelope, so a row stored before they existed becomes findable.
         var rewriteSet = delivery
@@ -575,7 +626,8 @@ internal sealed partial class RelationalDataStorage
 
     /// <summary>Inserts a received message, or rewrites its redelivered non-terminal, unleased row.</summary>
     /// <returns>
-    /// The written row's id, database-stamped times, and counters, or <see langword="null"/> when a guard refused it.
+    /// The written row's id, database-stamped times, and counters, or <see langword="null"/> when a guard refused it,
+    /// with whether the refused row already recorded the message as failed for good.
     /// </returns>
     /// <remarks>
     /// The row's identity is a partial unique index over non-inbox rows keyed by the consumer it was delivered to, so a
@@ -583,10 +635,12 @@ internal sealed partial class RelationalDataStorage
     /// redelivery locks the existing row and rewrites it only while it is neither terminal (a redelivered message must
     /// not turn a Succeeded row back to Failed and fire OnTerminal again) nor leased (releasing the lease of an
     /// in-flight attempt would let the retry processor pick the row up mid-attempt). A delivery's redelivery also
-    /// waits for a row that is not yet due, and keeps the row's status and failure history. The rewrite never resets
-    /// the durable retry counters, and returns them.
+    /// waits for a row that is not yet due, and keeps the row's status and failure history. A redelivery that failed on
+    /// arrival also leaves a failed row that waits for its next attempt. The rewrite never resets the durable retry
+    /// counters, and returns them. The locking read also names what refused the write, so it holds until the
+    /// transaction ends.
     /// </remarks>
-    private async ValueTask<StoredReceivedRow?> _StoreReceivedAsync(
+    private async ValueTask<(StoredReceivedRow? Written, bool AlreadyFailed)> _StoreReceivedAsync(
         string operation,
         ReceivedRow row,
         CancellationToken cancellationToken
@@ -597,7 +651,7 @@ internal sealed partial class RelationalDataStorage
             : _storeReceivedSql[(row.ExpiresAfter is null ? 0 : 2) | (row.DueAfter is null ? 0 : 1)];
 
         var intentType = MessageLaneCompatibility.ToPersistedValue(row.Lane);
-        var identityHash = CreateConsumerIdentityHash(Options.Version, row.MessageId, intentType, row.ConsumerIdentity);
+        var identityHash = CreateConsumerIdentityHash(row.MessageId, intentType, row.ConsumerIdentity);
 
         void bindIdentityHash(DbCommand command)
         {
@@ -653,7 +707,7 @@ internal sealed partial class RelationalDataStorage
                             await _LockSequenceKeyAsync(
                                     connection,
                                     transaction,
-                                    Options.Version,
+                                    MessagingKeys.StoredVersion,
                                     row.ConsumerIdentity,
                                     sequenceKey,
                                     ct
@@ -694,7 +748,7 @@ internal sealed partial class RelationalDataStorage
 
                 if (inserted)
                 {
-                    return insertedRow;
+                    return (insertedRow, AlreadyFailed: false);
                 }
             }
             else
@@ -726,11 +780,11 @@ internal sealed partial class RelationalDataStorage
 
                 if (inserted)
                 {
-                    return insertedRow;
+                    return (insertedRow, AlreadyFailed: false);
                 }
             }
 
-            var (found, stored) = await SqlAutonomousTransaction
+            var (found, stored, alreadyFailed) = await SqlAutonomousTransaction
                 .RunAsync(
                     operation,
                     _CreateConnection,
@@ -738,24 +792,27 @@ internal sealed partial class RelationalDataStorage
                     {
                         // The locking read waits out any other writer of the row and finds its id, which the
                         // transition is keyed by.
-                        var storedId = await RelationalCommand
+                        var existing = await RelationalCommand
                             .ExecuteReaderAsync(
                                 connection,
                                 transaction,
                                 lockSql,
                                 CommandTimeoutSeconds,
                                 bindIdentityHash,
-                                static async (reader, token) =>
-                                    await reader.ReadAsync(token).ConfigureAwait(false)
-                                        ? reader.GetGuid(0)
-                                        : (Guid?)null,
+                                _ReadExistingReceivedAsync,
                                 ct
                             )
                             .ConfigureAwait(false);
 
-                        if (storedId is not { } id)
+                        if (existing is not { } current)
                         {
-                            return (Found: false, Stored: (StoredReceivedRow?)null);
+                            return (Found: false, Stored: (StoredReceivedRow?)null, AlreadyFailed: false);
+                        }
+
+                        // No rewrite touches a row that failed for good, and the lock keeps it that way.
+                        if (current.FailedForGood)
+                        {
+                            return (Found: true, Stored: null, AlreadyFailed: true);
                         }
 
                         var (transitioned, transitionedRow) = await RelationalCommand
@@ -767,14 +824,14 @@ internal sealed partial class RelationalDataStorage
                                 command =>
                                 {
                                     bindValues(command);
-                                    _dialect.AddParameter(command, "Id", SqlColumnType.Guid, id);
+                                    _dialect.AddParameter(command, "Id", SqlColumnType.Guid, current.Id);
                                 },
                                 _ReadStoredReceivedAsync,
                                 ct
                             )
                             .ConfigureAwait(false);
 
-                        return (Found: true, Stored: transitioned ? transitionedRow : null);
+                        return (Found: true, Stored: transitioned ? transitionedRow : null, AlreadyFailed: false);
                     },
                     _timeProvider,
                     cancellationToken
@@ -783,9 +840,25 @@ internal sealed partial class RelationalDataStorage
 
             if (found || attempt == _ReceivedStoreAttempts)
             {
-                return stored;
+                return (stored, alreadyFailed);
             }
         }
+    }
+
+    /// <summary>Reads the row a redelivery found: its id, and whether it is failed with no retry due.</summary>
+    private static async Task<(Guid Id, bool FailedForGood)?> _ReadExistingReceivedAsync(
+        DbDataReader reader,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        var isFailed = string.Equals(reader.GetString(1), nameof(StatusName.Failed), StringComparison.Ordinal);
+        var nextRetryAt = await _ReadInstantAsync(reader, 2, cancellationToken).ConfigureAwait(false);
+        return (reader.GetGuid(0), isFailed && nextRetryAt is null);
     }
 
     private static async Task<(bool Applied, StoredReceivedRow? Row)> _ReadStoredReceivedAsync(

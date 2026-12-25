@@ -190,7 +190,7 @@ public static class BlobStorageExtensions
                     .SerializeAsync(
                         utf8Json: memoryStream,
                         value: contents,
-                        options: JsonConstants.DefaultStorageJsonOptions,
+                        options: StorageJson.For(storage),
                         cancellationToken: cancellationToken
                     )
                     .ConfigureAwait(false);
@@ -328,7 +328,7 @@ public static class BlobStorageExtensions
             }
 
             result.Stream.ResetPosition();
-            options ??= JsonConstants.DefaultStorageJsonOptions;
+            options ??= StorageJson.For(storage);
             return await JsonSerializer
                 .DeserializeAsync<T>(result.Stream, options, cancellationToken)
                 .ConfigureAwait(false);

@@ -128,7 +128,7 @@ public sealed class JobSchedulerTests : TestBase
             {
                 Description = "Create invoice",
                 Retries = 3,
-                RetryIntervals = [5, 10],
+                RetryDelays = [TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10)],
                 OnNodeDeath = NodeDeathPolicy.MarkFailed,
             },
             AbortToken
@@ -138,10 +138,10 @@ public sealed class JobSchedulerTests : TestBase
         var captured = harness.CapturedTimeJob;
         captured.Should().NotBeNull();
         captured.Function.Should().Be("typed");
-        captured.ExecutionTime.Should().BeNull();
+        captured.ScheduledAt.Should().BeNull();
         captured.Description.Should().Be("Create invoice");
         captured.Retries.Should().Be(3);
-        captured.RetryIntervals.Should().Equal(5, 10);
+        captured.RetryDelays.Should().Equal(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10));
         captured.OnNodeDeath.Should().Be(NodeDeathPolicy.MarkFailed);
         JobsHelper
             .ReadJobRequest<SampleRequest>(captured.Request!, JobsRequestSerializationOptions.Default)
@@ -218,36 +218,32 @@ public sealed class JobSchedulerTests : TestBase
     public async Task should_schedule_requestless_delayed_job_without_payload()
     {
         var harness = new SchedulerHarness();
-        var executionTime = new DateTimeOffset(2026, 7, 14, 3, 0, 0, TimeSpan.Zero);
+        var scheduledAt = new DateTimeOffset(2026, 7, 14, 3, 0, 0, TimeSpan.Zero);
 
-        var id = await harness.Scheduler.ScheduleAsync<CleanupJob>(executionTime, cancellationToken: AbortToken);
+        var id = await harness.Scheduler.ScheduleAsync<CleanupJob>(scheduledAt, cancellationToken: AbortToken);
 
         id.Should().Be(harness.PersistedId);
         var captured = harness.CapturedTimeJob;
         captured.Should().NotBeNull();
         captured.Function.Should().Be("requestless");
         captured.Request.Should().BeNull();
-        captured.ExecutionTime.Should().Be(executionTime.UtcDateTime);
+        captured.ScheduledAt.Should().Be(scheduledAt.UtcDateTime);
     }
 
     [Fact]
     public async Task should_schedule_typed_delayed_job_with_default_options()
     {
         var harness = new SchedulerHarness();
-        var executionTime = new DateTimeOffset(2026, 7, 15, 3, 0, 0, TimeSpan.Zero);
+        var scheduledAt = new DateTimeOffset(2026, 7, 15, 3, 0, 0, TimeSpan.Zero);
 
-        await harness.Scheduler.ScheduleAsync(
-            new SampleRequest("delayed"),
-            executionTime,
-            cancellationToken: AbortToken
-        );
+        await harness.Scheduler.ScheduleAsync(new SampleRequest("delayed"), scheduledAt, cancellationToken: AbortToken);
 
         var captured = harness.CapturedTimeJob;
         captured.Should().NotBeNull();
-        captured.ExecutionTime.Should().Be(executionTime.UtcDateTime);
+        captured.ScheduledAt.Should().Be(scheduledAt.UtcDateTime);
         captured.Description.Should().BeNull();
         captured.Retries.Should().Be(0);
-        captured.RetryIntervals.Should().BeNull();
+        captured.RetryDelays.Should().BeNull();
         captured.OnNodeDeath.Should().Be(NodeDeathPolicy.Retry);
     }
 
@@ -265,7 +261,7 @@ public sealed class JobSchedulerTests : TestBase
                 Description = "Daily invoice",
                 TimeZoneId = "America/New_York",
                 Retries = 2,
-                RetryIntervals = [30],
+                RetryDelays = [TimeSpan.FromSeconds(30)],
                 OnNodeDeath = NodeDeathPolicy.Retry,
             },
             AbortToken
@@ -279,7 +275,7 @@ public sealed class JobSchedulerTests : TestBase
         captured.Description.Should().Be("Daily invoice");
         captured.TimeZoneId.Should().Be("America/New_York");
         captured.Retries.Should().Be(2);
-        captured.RetryIntervals.Should().Equal(30);
+        captured.RetryDelays.Should().Equal(TimeSpan.FromSeconds(30));
         JobsHelper
             .ReadJobRequest<SampleRequest>(captured.Request!, JobsRequestSerializationOptions.Default)
             .Should()
@@ -522,7 +518,7 @@ public sealed class JobSchedulerTests : TestBase
                 nameof(JobOptions.CausationId),
                 nameof(JobOptions.Description),
                 nameof(JobOptions.Retries),
-                nameof(JobOptions.RetryIntervals),
+                nameof(JobOptions.RetryDelays),
                 nameof(JobOptions.OnNodeDeath),
                 nameof(JobOptions.TenantId),
                 nameof(JobOptions.Culture),
@@ -543,7 +539,7 @@ public sealed class JobSchedulerTests : TestBase
                 nameof(RecurringJobOptions.UICulture),
                 nameof(RecurringJobOptions.Description),
                 nameof(RecurringJobOptions.Retries),
-                nameof(RecurringJobOptions.RetryIntervals),
+                nameof(RecurringJobOptions.RetryDelays),
                 nameof(RecurringJobOptions.OnNodeDeath)
             );
     }

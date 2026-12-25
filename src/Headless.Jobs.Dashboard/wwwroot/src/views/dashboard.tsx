@@ -24,6 +24,7 @@ import { useEffect, useRef } from 'react'
 import { StatusDistribution, useRunsPerDay } from '../insight.tsx'
 import { cronJobsTopic, fetchCronJobs, workerCapacity, type CronJob } from '../cron.ts'
 import {
+  figuresKey,
   JobsStats,
   RunProgress,
   StaleNotice,
@@ -240,7 +241,7 @@ function useNextTimeJob() {
           kind: 'TimeJob',
           status: ['Idle', 'Queued'],
           from: new Date().toISOString(),
-          sort: 'executionTime',
+          sort: 'scheduledAt',
           direction: 'ascending',
           limit: '1',
         },
@@ -260,8 +261,8 @@ function useNextTimeJob() {
       !run ||
       (run.kind === 'TimeJob' &&
         (run.status === 'Idle' || run.status === 'Queued') &&
-        run.executionTime !== undefined &&
-        (!shown?.executionTime || Date.parse(run.executionTime) < Date.parse(shown.executionTime)))
+        run.scheduledAt !== undefined &&
+        (!shown?.scheduledAt || Date.parse(run.scheduledAt) < Date.parse(shown.scheduledAt)))
 
     if (change.topic === runsTopic && (change.id === shown?.id || sooner)) {
       reread()
@@ -274,8 +275,8 @@ function useNextTimeJob() {
 /** The next execution of either kind: the next cron fire or the next scheduled time job, whichever is sooner. */
 function useNextExecution(cronJob: CronJob | undefined) {
   const timeJob = useNextTimeJob().data
-  const fire = cronJob ? { at: cronJob.nextDueUtc, function: cronJob.function } : undefined
-  const scheduled = timeJob?.executionTime ? { at: timeJob.executionTime, function: timeJob.function } : undefined
+  const fire = cronJob ? { at: cronJob.nextDueAt, function: cronJob.function } : undefined
+  const scheduled = timeJob?.scheduledAt ? { at: timeJob.scheduledAt, function: timeJob.function } : undefined
 
   if (!fire || !scheduled) {
     return fire ?? scheduled
@@ -321,7 +322,7 @@ function RunsPerDay() {
   return (
     <Card title="Runs per day" action={control} wide>
       <CardRow>
-        <Text tone="hint">{`By execution day, ${format.timeZone}`}</Text>
+        <Text tone="hint">{`By scheduled day, ${format.timeZone}`}</Text>
         {body}
       </CardRow>
     </Card>
@@ -334,7 +335,7 @@ function useNextRecurringRuns() {
   const all = list.data?.items ?? []
   const next = all
     .filter((cronJob) => !cronJob.isPaused)
-    .sort((left, right) => Date.parse(left.nextDueUtc) - Date.parse(right.nextDueUtc))
+    .sort((left, right) => Date.parse(left.nextDueAt) - Date.parse(right.nextDueAt))
 
   return { list, total: all.length, next }
 }
@@ -377,7 +378,7 @@ function NextRecurringRuns({ list, total, next }: ReturnType<typeof useNextRecur
           name={<Link to={`/jobs/cron-jobs/${encodeURIComponent(cronJob.id)}`}>{cronJob.function}</Link>}
           meta={cronJob.expression}
           title={`${cronJob.function} ${cronJob.expression}`}
-          value={<Timestamp value={cronJob.nextDueUtc} scheduled />}
+          value={<Timestamp value={cronJob.nextDueAt} scheduled />}
         />
       ))}
     </Card>
@@ -407,7 +408,13 @@ function attentionPath(item: AttentionItem) {
 }
 
 function JobsAttention() {
-  const { answer, items } = useJobsAttention()
+  const queryClient = useQueryClient()
+  const { answer, items, stale } = useJobsAttention()
+  const retry = () => {
+    void answer.refetch()
+    // The same outage left the figures above unknown, and nothing else asks for them again on this page.
+    void queryClient.invalidateQueries({ queryKey: figuresKey })
+  }
 
   return (
     <Card
@@ -418,9 +425,11 @@ function JobsAttention() {
       action={items.length > 0 ? <Link to="/jobs/runs?status=Failed">All</Link> : undefined}
       empty={
         answer.isError ? (
-          <LoadError message={answer.error.message} onRetry={() => void answer.refetch()} />
+          <LoadError message={answer.error.message} onRetry={retry} />
         ) : answer.isPending ? (
           <Skeleton label="Loading what needs attention" rows={2} />
+        ) : stale ? (
+          <LoadError message="Jobs did not answer, so what needs attention is unknown." onRetry={retry} />
         ) : (
           'Nothing in Jobs needs attention.'
         )

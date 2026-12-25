@@ -61,38 +61,29 @@ public static class EditionFeatureManagerExtensions
         /// <param name="name">The feature name.</param>
         /// <param name="value">The value to store, or <see langword="null"/> to clear it.</param>
         /// <param name="editionId">The edition identifier used as the provider key.</param>
-        /// <param name="forceToSet">When <see langword="false"/> and <paramref name="value"/> matches the fallback value, the write is skipped.</param>
-        public Task SetForEditionAsync(string name, string? value, string editionId, bool forceToSet = false)
+        public Task SetForEditionAsync(string name, string? value, string editionId)
         {
-            return featureManager.SetAsync(name, value, FeatureValueProviderNames.Edition, editionId, forceToSet);
+            return featureManager.SetAsync(name, value, FeatureValueProviderNames.Edition, editionId);
         }
 
         /// <summary>Sets several feature values for the given edition as one batch, announced in one <see cref="FeatureChangedMessage"/>.</summary>
         /// <param name="values">The values keyed by feature name. A <see langword="null"/> value clears that feature.</param>
         /// <param name="editionId">The edition identifier used as the provider key.</param>
-        /// <param name="forceToSet">When <see langword="false"/>, a value that matches its fallback value is cleared instead of stored.</param>
         /// <param name="cancellationToken">The abort token.</param>
         public Task SetAllForEditionAsync(
             IReadOnlyDictionary<string, string?> values,
             string editionId,
-            bool forceToSet = false,
             CancellationToken cancellationToken = default
         )
         {
-            return featureManager.SetAsync(
-                values,
-                FeatureValueProviderNames.Edition,
-                editionId,
-                forceToSet,
-                cancellationToken
-            );
+            return featureManager.SetAsync(values, FeatureValueProviderNames.Edition, editionId, cancellationToken);
         }
 
         /// <summary>Grants a feature to an edition by setting its value to <see langword="true"/>.</summary>
         /// <param name="name">The feature name.</param>
         /// <param name="editionId">The edition identifier to grant the feature to.</param>
         /// <exception cref="ArgumentNullException"><paramref name="name"/> is <see langword="null"/>.</exception>
-        /// <exception cref="Headless.ConflictException">The feature is not defined or the Edition provider is read-only.</exception>
+        /// <exception cref="Headless.Primitives.ConflictException">The feature is not defined or the Edition provider is read-only.</exception>
         public Task GrantToEditionAsync(string name, string editionId)
         {
             return featureManager.GrantAsync(name, FeatureValueProviderNames.Edition, editionId);
@@ -103,7 +94,7 @@ public static class EditionFeatureManagerExtensions
         /// <param name="editionId">The edition identifier to grant the features to.</param>
         /// <param name="cancellationToken">The abort token.</param>
         /// <exception cref="ArgumentNullException"><paramref name="names"/> or any element of <paramref name="names"/> is <see langword="null"/>.</exception>
-        /// <exception cref="Headless.ConflictException">A feature is not defined or the Edition provider is read-only.</exception>
+        /// <exception cref="Headless.Primitives.ConflictException">A feature is not defined or the Edition provider is read-only.</exception>
         public Task GrantToEditionAsync(
             IReadOnlyCollection<string> names,
             string editionId,
@@ -117,7 +108,7 @@ public static class EditionFeatureManagerExtensions
         /// <param name="name">The feature name.</param>
         /// <param name="editionId">The edition identifier to revoke the feature from.</param>
         /// <exception cref="ArgumentNullException"><paramref name="name"/> is <see langword="null"/>.</exception>
-        /// <exception cref="Headless.ConflictException">The feature is not defined or the Edition provider is read-only.</exception>
+        /// <exception cref="Headless.Primitives.ConflictException">The feature is not defined or the Edition provider is read-only.</exception>
         public Task RevokeFromEditionAsync(string name, string editionId)
         {
             return featureManager.RevokeAsync(name, FeatureValueProviderNames.Edition, editionId);
@@ -128,7 +119,7 @@ public static class EditionFeatureManagerExtensions
         /// <param name="editionId">The edition identifier to revoke the features from.</param>
         /// <param name="cancellationToken">The abort token.</param>
         /// <exception cref="ArgumentNullException"><paramref name="names"/> or any element of <paramref name="names"/> is <see langword="null"/>.</exception>
-        /// <exception cref="Headless.ConflictException">A feature is not defined or the Edition provider is read-only.</exception>
+        /// <exception cref="Headless.Primitives.ConflictException">A feature is not defined or the Edition provider is read-only.</exception>
         public Task RevokeFromEditionAsync(
             IReadOnlyCollection<string> names,
             string editionId,

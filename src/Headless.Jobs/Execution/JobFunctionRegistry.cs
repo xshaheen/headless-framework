@@ -310,9 +310,9 @@ internal sealed record JobFunctionRegistry(
         return DefaultExecutionTimeout;
     }
 
-    private FrozenDictionary<string, (int Retries, int[]? RetryIntervals)> _flattenedFailurePolicies = [];
+    private FrozenDictionary<string, (int Retries, TimeSpan[]? RetryDelays)> _flattenedFailurePolicies = [];
 
-    private (int Retries, int[]? RetryIntervals) _flattenedDefaultFailurePolicy = JobSchedulingPolicies.Flatten(
+    private (int Retries, TimeSpan[]? RetryDelays) _flattenedDefaultFailurePolicy = JobSchedulingPolicies.Flatten(
         FailurePolicyDefinition.None
     );
 
@@ -325,16 +325,16 @@ internal sealed record JobFunctionRegistry(
 
     /// <summary>
     /// Returns <see cref="GetFailurePolicy"/> of <paramref name="functionName"/> flattened by
-    /// <see cref="JobSchedulingPolicies.Flatten"/>. The intervals are a fresh array on every call, because callers
+    /// <see cref="JobSchedulingPolicies.Flatten"/>. The delays are a fresh array on every call, because callers
     /// store them on a job row they may still change.
     /// </summary>
-    public (int Retries, int[]? RetryIntervals) GetFlattenedFailurePolicy(string functionName)
+    public (int Retries, TimeSpan[]? RetryDelays) GetFlattenedFailurePolicy(string functionName)
     {
-        var (retries, retryIntervals) = _flattenedFailurePolicies.TryGetValue(functionName, out var flattened)
+        var (retries, retryDelays) = _flattenedFailurePolicies.TryGetValue(functionName, out var flattened)
             ? flattened
             : _flattenedDefaultFailurePolicy;
 
-        return (retries, retryIntervals?.ToArray());
+        return (retries, retryDelays?.ToArray());
     }
 }
 
@@ -352,11 +352,11 @@ public static class JobsRequestProvider
     /// <param name="cancellationToken">Token that can abort the persistence read.</param>
     /// <returns>The deserialized request, or <see langword="default"/> when the job stored no request.</returns>
     /// <remarks>
-    /// A read or deserialization failure propagates and therefore fails the attempt, which the retry pipeline
-    /// classifies like any other job failure. It is never converted into a handler invocation with a default
-    /// payload: doing so would either surface the infrastructure fault as a misleading
-    /// <see cref="NullReferenceException"/> from consumer code or record a job as succeeded although its payload
-    /// was never processed.
+    /// A failure to read the row fails the attempt, and the retry pipeline classifies it like any other job failure. A
+    /// stored request that cannot be deserialized ends the run at once, because every attempt would read the same
+    /// bytes. Neither is ever converted into a handler invocation with a default payload: doing so would either surface
+    /// the infrastructure fault as a misleading <see cref="NullReferenceException"/> from consumer code or record a job
+    /// as succeeded although its payload was never processed.
     /// </remarks>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
     public static async Task<T?> GetRequestAsync<T>(JobContext context, CancellationToken cancellationToken)

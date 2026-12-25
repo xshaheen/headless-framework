@@ -6,6 +6,7 @@ using Headless.Context;
 using Headless.Messaging;
 using Headless.MultiTenancy;
 using Headless.Permissions.Resources;
+using Headless.Primitives;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -192,7 +193,10 @@ public sealed class PermissionManager(
         }
         catch (DBConcurrencyException exception)
         {
-            throw new VersionMismatchException(errorsDescriptor.VersionMismatch(providerName), exception);
+            throw new VersionMismatchException(
+                Error.Conflict(errorsDescriptor.VersionMismatch(providerName)),
+                innerException: exception
+            );
         }
 
         await _PublishChangedAsync([.. grants.Keys], providerName, providerKey).ConfigureAwait(false);
@@ -491,7 +495,7 @@ public sealed class PermissionManager(
     )
     {
         var permission = await definitionManager.FindAsync(permissionName, cancellationToken).ConfigureAwait(false)
-            ?? throw new ConflictException(errorsDescriptor.PermissionIsNotDefined(permissionName));
+            ?? throw Error.Conflict(errorsDescriptor.PermissionIsNotDefined(permissionName));
 
         _EnsureWritable(permission, providerName);
 
@@ -517,7 +521,7 @@ public sealed class PermissionManager(
         if (undefinedPermissions.Count != 0)
         {
             // Maybe they removed from dynamic permission definition store
-            throw new ConflictException(errorsDescriptor.SomePermissionsAreNotDefined(undefinedPermissions));
+            throw Error.Conflict(errorsDescriptor.SomePermissionsAreNotDefined(undefinedPermissions));
         }
 
         _EnsureWritable(definedPermissions, providerName);
@@ -578,12 +582,12 @@ public sealed class PermissionManager(
     {
         if (!permission.IsEnabled)
         {
-            throw new ConflictException(errorsDescriptor.PermissionDisabled(permission.Name));
+            throw Error.Conflict(errorsDescriptor.PermissionDisabled(permission.Name));
         }
 
         if (permission.Providers.Count != 0 && !permission.Providers.Contains(providerName, StringComparer.Ordinal))
         {
-            throw new ConflictException(errorsDescriptor.PermissionProviderNotDefined(permission.Name, providerName));
+            throw Error.Conflict(errorsDescriptor.PermissionProviderNotDefined(permission.Name, providerName));
         }
     }
 
@@ -593,7 +597,7 @@ public sealed class PermissionManager(
 
         if (disabledPermissions.Count != 0)
         {
-            throw new ConflictException(errorsDescriptor.SomePermissionsAreDisabled(disabledPermissions));
+            throw Error.Conflict(errorsDescriptor.SomePermissionsAreDisabled(disabledPermissions));
         }
 
         var notDefinedProviderPermissions = definedPermissions
@@ -603,7 +607,7 @@ public sealed class PermissionManager(
 
         if (notDefinedProviderPermissions.Count != 0)
         {
-            throw new ConflictException(
+            throw Error.Conflict(
                 errorsDescriptor.ProviderNotDefinedForSomePermissions(notDefinedProviderPermissions, providerName)
             );
         }
@@ -612,7 +616,7 @@ public sealed class PermissionManager(
     private IPermissionGrantProvider _FindProvider(string providerName)
     {
         return _FindProviderOrDefault(providerName)
-            ?? throw new ConflictException(errorsDescriptor.PermissionsProviderNotFound(providerName));
+            ?? throw Error.Conflict(errorsDescriptor.PermissionsProviderNotFound(providerName));
     }
 
     /// <summary>Returns <paramref name="provider"/> when its writes can join a unit of work, and refuses it otherwise.</summary>
@@ -751,9 +755,9 @@ public sealed class PermissionManager(
 
     /// <summary>Asks every matching provider once, returning the results in provider order.</summary>
     /// <remarks>
-    /// The built-in user and role providers only read the singleton grant store, whose cache and repository serve
-    /// concurrent callers, so they run together: with a distributed cache the check then costs one round trip instead
-    /// of one per provider. Any other provider may share a scoped, single-threaded service, so a chain that has one
+    /// The built-in user and role providers only read the singleton grant store, so one cache read answers both. What
+    /// it lacks is loaded by its provider, and those loads run together, because the store's cache and repository serve
+    /// concurrent callers. Any other provider may share a scoped, single-threaded service, so a chain that has one
     /// keeps the sequential walk.
     /// </remarks>
     private async Task<List<(string ProviderName, MultiplePermissionGrantStatusResult Grants)>> _CheckProvidersAsync(
@@ -791,12 +795,15 @@ public sealed class PermissionManager(
 
         if (allBuiltIn && providers.Count > 1)
         {
+            var cached = await _ReadCachedGrantsAsync(providers, currentUser, cancellationToken).ConfigureAwait(false);
             var checks = new Task<MultiplePermissionGrantStatusResult>[providers.Count];
 
             for (var i = 0; i < providers.Count; i++)
             {
                 var (provider, allowed) = providers[i];
-                checks[i] = provider.CheckAsync(allowed, currentUser, cancellationToken);
+                checks[i] = cached?[i] is { } hit
+                    ? Task.FromResult(hit)
+                    : provider.CheckAsync(allowed, currentUser, cancellationToken);
             }
 
             var grants = await Task.WhenAll(checks).ConfigureAwait(false);
@@ -816,6 +823,102 @@ public sealed class PermissionManager(
                 .ConfigureAwait(false);
 
             results.Add((provider.Name, providerGrants));
+        }
+
+        return results;
+    }
+
+    /// <summary>
+    /// Reads the cached grants of the user and of every role in one cache call, indexed like
+    /// <paramref name="providers"/>; an element is <see langword="null"/> when its provider must answer itself, and the
+    /// whole result is when fewer than two providers read the default store's cache.
+    /// </summary>
+    /// <remarks>
+    /// A cached entry is exactly what the store returns for it, so a provider whose entries are all cached needs no
+    /// call. A provider missing any entry is asked for all of them, which also loads the missing ones.
+    /// </remarks>
+    private static async Task<MultiplePermissionGrantStatusResult?[]?> _ReadCachedGrantsAsync(
+        List<(IPermissionGrantProvider Provider, List<PermissionDefinition> Permissions)> providers,
+        ICurrentUser currentUser,
+        CancellationToken cancellationToken
+    )
+    {
+        PermissionGrantStore? sharedStore = null;
+        var providerKeys = new string[providers.Count][];
+        var cacheKeys = new List<string>();
+        var count = 0;
+
+        for (var i = 0; i < providers.Count; i++)
+        {
+            var (provider, permissions) = providers[i];
+            string[] keys =
+                provider is UserPermissionGrantProvider
+                    ? currentUser.UserId?.ToString() is { } userId
+                        ? [userId]
+                        : []
+                    : [.. currentUser.Roles];
+            providerKeys[i] = keys;
+
+            // A provider with no key to read answers without the store.
+            if (keys.Length == 0)
+            {
+                continue;
+            }
+
+            if (
+                provider is not StorePermissionGrantProvider { Store: PermissionGrantStore store }
+                || (sharedStore is not null && !ReferenceEquals(sharedStore, store))
+            )
+            {
+                return null;
+            }
+
+            sharedStore = store;
+            count++;
+
+            foreach (var key in keys)
+            {
+                foreach (var permission in permissions)
+                {
+                    cacheKeys.Add(PermissionGrantCacheItem.CalculateCacheKey(permission.Name, provider.Name, key));
+                }
+            }
+        }
+
+        if (sharedStore is null || count < 2)
+        {
+            return null;
+        }
+
+        var entries = await sharedStore.GetCachedAsync(cacheKeys, cancellationToken).ConfigureAwait(false);
+        var results = new MultiplePermissionGrantStatusResult?[providers.Count];
+        var next = 0;
+
+        for (var i = 0; i < providers.Count; i++)
+        {
+            var (provider, permissions) = providers[i];
+            var keys = providerKeys[i];
+            var end = next + (keys.Length * permissions.Count);
+            var statuses = new List<PermissionGrantStatus>(end - next);
+
+            for (; next < end; next++)
+            {
+                if (entries.TryGetValue(cacheKeys[next], out var entry) && entry.HasValue)
+                {
+                    statuses.Add(PermissionGrantStatus.From(entry.Value?.IsGranted));
+                }
+            }
+
+            if (keys.Length == 0 || statuses.Count != keys.Length * permissions.Count)
+            {
+                continue;
+            }
+
+            var names = permissions.ConvertAll(static permission => permission.Name);
+            results[i] =
+                provider is UserPermissionGrantProvider
+                    ? UserPermissionGrantProvider.ToResult(names, keys[0], statuses)
+                    : RolePermissionGrantProvider.Combine(names, keys, statuses);
         }
 
         return results;

@@ -1,0 +1,7 @@
+<Project>
+  <Import Project="../Directory.Build.props" />
+  <!-- BDN1605 wants a cancellation token in every async benchmark, and a live token changes the path being measured. -->
+  <PropertyGroup>
+    <NoWarn>$(NoWarn);BDN1605</NoWarn>
+  </PropertyGroup>
+</Project>

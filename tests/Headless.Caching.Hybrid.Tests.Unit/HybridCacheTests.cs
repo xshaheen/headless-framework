@@ -4,21 +4,11 @@ using Headless.Caching;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
 public sealed class HybridCacheTests : HybridCacheTestBase
 {
-    private readonly TimerSignalingTimeProvider _clock;
-
-    public HybridCacheTests()
-    {
-        _clock = new TimerSignalingTimeProvider(FakeTime);
-    }
-
-    protected override TimeProvider DefaultClock => _clock;
-
     #region GetOrAddAsync - Basic
 
     [Fact]
@@ -501,7 +491,7 @@ public sealed class HybridCacheTests : HybridCacheTestBase
 
     #endregion
 
-    #region GetSetAsync - Cold Reads
+    #region Set Operations
 
     [Fact]
     public async Task should_serve_set_from_l2_without_seeding_l1_when_l1_misses()
@@ -524,21 +514,110 @@ public sealed class HybridCacheTests : HybridCacheTestBase
     }
 
     [Fact]
-    public async Task should_not_clobber_l1_set_when_paged_read_falls_through_to_l2()
+    public async Task should_return_every_member_when_this_node_adds_to_a_set_another_node_wrote()
     {
-        // given - L1 and L2 both hold the full set (hybrid write path)
-        var (cache, l1, _, _) = CreateCache();
+        // given
+        var (cache, _, l2, _) = CreateCache();
         var key = Faker.Random.AlphaNumeric(10);
-        await cache.SetAddAsync<string>(key, ["a", "b", "c"], TimeSpan.FromMinutes(5), AbortToken);
+        await l2.SetAddAsync<string>(key, ["a", "b"], TimeSpan.FromMinutes(5), AbortToken);
 
-        // when - a page past the end misses L1 and falls through to L2
-        var pastEnd = await cache.GetSetAsync<string>(key, pageIndex: 5, pageSize: 2, cancellationToken: AbortToken);
+        // when
+        await cache.SetAddAsync<string>(key, ["c"], TimeSpan.FromMinutes(5), AbortToken);
 
-        // then - the miss must not disturb the full L1 set
-        pastEnd.HasValue.Should().BeFalse();
-        var full = await l1.GetAllSetMembersAsync<string>(key, AbortToken);
-        full.HasValue.Should().BeTrue();
-        full.Value.Should().BeEquivalentTo("a", "b", "c");
+        // then
+        var all = await cache.GetAllSetMembersAsync<string>(key, AbortToken);
+        var page = await cache.GetSetAsync<string>(key, cancellationToken: AbortToken);
+        all.Value.Should().BeEquivalentTo("a", "b", "c");
+        page.Value.Should().BeEquivalentTo("a", "b", "c");
+    }
+
+    [Fact]
+    public async Task should_read_the_set_from_l2_when_l1_still_holds_a_plain_value()
+    {
+        // given - another node replaced a plain value with a set, and its invalidation has not arrived yet
+        var (cache, l1, l2, _) = CreateCache();
+        var key = Faker.Random.AlphaNumeric(10);
+        await l1.UpsertAsync(key, "stale", TimeSpan.FromMinutes(5), AbortToken);
+        await l2.SetAddAsync<string>(key, ["a", "b"], TimeSpan.FromMinutes(5), AbortToken);
+
+        // when
+        var all = await cache.GetAllSetMembersAsync<string>(key, AbortToken);
+        var page = await cache.GetSetAsync<string>(key, cancellationToken: AbortToken);
+
+        // then
+        all.Value.Should().BeEquivalentTo("a", "b");
+        page.Value.Should().BeEquivalentTo("a", "b");
+    }
+
+    [Theory]
+    [InlineData("set-add", "c", 1)]
+    [InlineData("set-remove", "a", 1)]
+    [InlineData("set-remove", "missing", 0)]
+    public async Task should_drop_l1_when_a_set_mutation_succeeds(string operation, string member, long expected)
+    {
+        // given - the same late invalidation, so this node's plain value is stale
+        var (cache, l1, l2, _) = CreateCache();
+        var key = Faker.Random.AlphaNumeric(10);
+        await l1.UpsertAsync(key, "stale", TimeSpan.FromMinutes(5), AbortToken);
+        await l2.SetAddAsync<string>(key, ["a", "b"], TimeSpan.FromMinutes(5), AbortToken);
+
+        // when
+        var changed = operation switch
+        {
+            "set-add" => await cache.SetAddAsync<string>(key, [member], TimeSpan.FromMinutes(5), AbortToken),
+            "set-remove" => await cache.SetRemoveAsync<string>(key, [member], TimeSpan.FromMinutes(5), AbortToken),
+            _ => throw new ArgumentOutOfRangeException(nameof(operation), operation, null),
+        };
+
+        // then
+        changed.Should().Be(expected);
+        (await l1.ExistsAsync(key, AbortToken)).Should().BeFalse("sets live only in L2");
+    }
+
+    [Theory]
+    [InlineData("set-add")]
+    [InlineData("set-remove")]
+    public async Task should_drop_l1_when_the_caller_cancels_after_l2_applied_a_set_mutation(string operation)
+    {
+        // given - Redis finishes a command it has already received, so the cancellation arrives with its answer
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var l1 = CreateLocalCache();
+        var l2 = Substitute.For<IRemoteCache>();
+        l2.SetAddAsync(
+                Arg.Any<string>(),
+                Arg.Any<IEnumerable<string>>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(_ => applyThenCancel());
+        l2.SetRemoveAsync(
+                Arg.Any<string>(),
+                Arg.Any<IEnumerable<string>>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(_ => applyThenCancel());
+        var cache = CreateHybridCache(l1, l2);
+        var key = Faker.Random.AlphaNumeric(10);
+        await l1.UpsertAsync(key, "stale", TimeSpan.FromMinutes(5), AbortToken);
+
+        // when
+        var changed = operation switch
+        {
+            "set-add" => await cache.SetAddAsync<string>(key, ["a"], TimeSpan.FromMinutes(5), caller.Token),
+            "set-remove" => await cache.SetRemoveAsync<string>(key, ["a"], TimeSpan.FromMinutes(5), caller.Token),
+            _ => throw new ArgumentOutOfRangeException(nameof(operation), operation, null),
+        };
+
+        // then
+        changed.Should().Be(1);
+        (await l1.ExistsAsync(key, AbortToken)).Should().BeFalse("L2 already holds the change");
+
+        long applyThenCancel()
+        {
+            caller.Cancel();
+            return 1;
+        }
     }
 
     #endregion
@@ -563,6 +642,43 @@ public sealed class HybridCacheTests : HybridCacheTestBase
         await publisher
             .Received(1)
             .PublishAsync(Arg.Is<CacheInvalidationMessage>(m => m.Key == key), Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-300)]
+    public async Task should_evict_from_an_l2_that_is_not_an_entry_store_when_the_duration_is_not_positive(int seconds)
+    {
+        // given — an L2 with only the ICache contract, which rejects a negative expiration
+        using var store = new InMemoryCache(FakeTime, new InMemoryCacheOptions());
+        var l2 = Substitute.For<IRemoteCache>();
+        l2.UpsertAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+                store.UpsertAsync(
+                    call.ArgAt<string>(0),
+                    call.ArgAt<int>(1),
+                    call.ArgAt<TimeSpan?>(2),
+                    call.ArgAt<CancellationToken>(3)
+                )
+            );
+        var cache = CreateHybridCache(CreateLocalCache(), l2);
+        var key = Faker.Random.AlphaNumeric(10);
+        await cache.UpsertAsync(key, 1, TimeSpan.FromMinutes(5), AbortToken);
+        (await store.ExistsAsync(key, AbortToken)).Should().BeTrue();
+
+        // when — the clock moves between stamping the entry and writing it to L2, as a real one does
+        FakeTime.AutoAdvanceAmount = TimeSpan.FromMilliseconds(1);
+        await cache.UpsertEntryAsync(
+            key,
+            2,
+            new CacheEntryOptions { Duration = TimeSpan.FromSeconds(seconds) },
+            AbortToken
+        );
+
+        // then
+        (await store.ExistsAsync(key, AbortToken))
+            .Should()
+            .BeFalse("the old value must not outlive an expire-now write");
     }
 
     [Theory]
@@ -776,7 +892,7 @@ public sealed class HybridCacheTests : HybridCacheTestBase
         var factoryStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var factoryGate = new TaskCompletionSource<int?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var published = _SignalOnPublish(publisher);
-        var softTimerArmed = _clock.WatchForTimer(options.FactorySoftTimeout);
+        var softTimerArmed = FakeTime.WatchForTimer(options.FactorySoftTimeout);
 
         // when — the caller soft-times-out, then the detached factory completes and writes through the store
         var timedOutTask = cache
@@ -1028,11 +1144,6 @@ public sealed class HybridCacheTests : HybridCacheTestBase
                 (await cache.GetAsync<long>(key, AbortToken)).Value.Should().Be(7L);
                 (await l1.GetAsync<long>(key, AbortToken)).HasValue.Should().BeTrue();
                 break;
-            case "set-add":
-            case "set-remove":
-                await cache.SetAddAsync<string>(key, ["a", "b"], TimeSpan.FromMinutes(5), AbortToken);
-                (await l1.GetSetAsync<string>(key, cancellationToken: AbortToken)).HasValue.Should().BeTrue();
-                break;
             default:
                 await cache.UpsertAsync(key, 7, TimeSpan.FromMinutes(5), AbortToken);
                 (await l1.GetAsync<int>(key, AbortToken)).HasValue.Should().BeTrue();
@@ -1060,7 +1171,6 @@ public sealed class HybridCacheTests : HybridCacheTestBase
         var l1StillHasValue = operation switch
         {
             "increment" => (await l1.GetAsync<long>(key, AbortToken)).HasValue,
-            "set-add" or "set-remove" => (await l1.GetSetAsync<string>(key, cancellationToken: AbortToken)).HasValue,
             _ => (await l1.GetAsync<int>(key, AbortToken)).HasValue,
         };
         l1StillHasValue.Should().BeFalse("L1 must be wiped before the L2 failure is rethrown");
@@ -1248,7 +1358,7 @@ public sealed class HybridCacheTests : HybridCacheTestBase
     }
 
     [Fact]
-    public async Task should_propagate_exception_and_clear_l1_when_remove_all_l2_fails_mid_batch()
+    public async Task should_propagate_exception_clear_l1_and_notify_peers_when_remove_all_l2_fails_mid_batch()
     {
         // given — the L2 bulk removal throws
         var l1 = CreateLocalCache();
@@ -1268,7 +1378,7 @@ public sealed class HybridCacheTests : HybridCacheTestBase
         // when
         var act = async () => await cache.RemoveAllAsync(keys, AbortToken);
 
-        // then — failure propagates, L1 is cleaned before rethrow, nothing published, nothing queued
+        // then — failure propagates, L1 is cleaned before rethrow, nothing queued
         await act.Should().ThrowAsync<InvalidOperationException>();
 
         foreach (var key in keys)
@@ -1278,8 +1388,160 @@ public sealed class HybridCacheTests : HybridCacheTestBase
                 .BeFalse("L1 is cleaned before the rethrow to avoid stale entries");
         }
 
-        await publisher.DidNotReceive().PublishAsync(Arg.Any<CacheInvalidationMessage>(), Arg.Any<CancellationToken>());
+        // L2 may have removed some keys before it failed, so the peers drop their copies of all of them
+        await publisher
+            .Received(1)
+            .PublishAsync(
+                Arg.Is<CacheInvalidationMessage>(message => message.Keys!.SequenceEqual(keys)),
+                Arg.Any<CancellationToken>()
+            );
         cache.RecoveryQueue!.Count.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task should_surface_the_l2_failure_when_a_bulk_removal_also_cannot_notify_peers(
+        bool byPrefix,
+        bool callerCancels
+    )
+    {
+        // given — the L2 bulk removal throws, then the caller leaves during the publish, or the backplane is down
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var l1 = CreateLocalCache();
+        var l2 = Substitute.For<IRemoteCache>();
+        l2.RemoveAllAsync(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>())
+            .Returns<int>(_ => throw new InvalidOperationException("L2 batch failed"));
+        l2.RemoveByPrefixAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns<int>(_ => throw new InvalidOperationException("L2 batch failed"));
+        var delivered = new List<CacheInvalidationMessage>();
+        var publisher = Substitute.For<IHybridCacheBackplane>();
+        publisher
+            .PublishAsync(Arg.Any<CacheInvalidationMessage>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                if (!callerCancels)
+                {
+                    throw new InvalidOperationException("backplane down");
+                }
+
+                caller.Cancel();
+                call.Arg<CancellationToken>().ThrowIfCancellationRequested();
+                delivered.Add(call.Arg<CacheInvalidationMessage>());
+
+                return ValueTask.CompletedTask;
+            });
+        var cache = CreateHybridCache(l1, l2, new HybridCacheOptions { ReThrowBackplaneExceptions = true }, publisher);
+        await l1.UpsertAsync("bulk-remove", 1, TimeSpan.FromMinutes(5), AbortToken);
+
+        // when
+        var act = async () =>
+            byPrefix
+                ? await cache.RemoveByPrefixAsync("bulk-", caller.Token)
+                : await cache.RemoveAllAsync(["bulk-remove"], caller.Token);
+
+        // then
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("L2 batch failed");
+        (await l1.GetAsync<int>("bulk-remove", AbortToken)).HasValue.Should().BeFalse();
+        if (callerCancels)
+        {
+            var message = delivered.Should().ContainSingle().Which;
+            message.Prefix.Should().Be(byPrefix ? "bulk-" : null);
+            (message.Keys ?? []).Should().Equal(byPrefix ? [] : ["bulk-remove"]);
+        }
+
+        await publisher.Received(1).PublishAsync(Arg.Any<CacheInvalidationMessage>(), Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_clear_l1_and_notify_peers_when_remove_by_prefix_l2_fails_midway(bool resilienceConfigured)
+    {
+        // given: L2 fails partway through the sweep, with and without a circuit breaker and auto-recovery
+        var options = resilienceConfigured
+            ? new HybridCacheOptions
+            {
+                EnableAutoRecovery = true,
+                DistributedCacheCircuitBreakerDuration = TimeSpan.FromSeconds(30),
+            }
+            : new HybridCacheOptions();
+        var l1 = CreateLocalCache();
+        var l2 = Substitute.For<IRemoteCache>();
+        l2.RemoveByPrefixAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns<int>(_ => throw new InvalidOperationException("L2 sweep failed"));
+        var publisher = CreateNoopBackplane();
+        var cache = CreateHybridCache(l1, l2, options, publisher);
+        await l1.UpsertAsync("orders:1", 1, TimeSpan.FromMinutes(5), AbortToken);
+        await l1.UpsertAsync("customers:1", 1, TimeSpan.FromMinutes(5), AbortToken);
+
+        // when
+        var act = async () => await cache.RemoveByPrefixAsync("orders:", AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("L2 sweep failed");
+        (await l1.GetAsync<int>("orders:1", AbortToken)).HasValue.Should().BeFalse();
+        (await l1.GetAsync<int>("customers:1", AbortToken)).HasValue.Should().BeTrue();
+
+        // L2 may have removed some keys before it failed, so the peers drop their copies of all of them
+        await publisher
+            .Received(1)
+            .PublishAsync(
+                Arg.Is<CacheInvalidationMessage>(message => message.Prefix == "orders:"),
+                Arg.Any<CancellationToken>()
+            );
+        (cache.RecoveryQueue?.Count ?? 0).Should().Be(0);
+
+        // An open circuit skips L2 on the next read
+        l2.ClearReceivedCalls();
+        (await cache.GetAsync<int>("orders:1", AbortToken)).HasValue.Should().BeFalse();
+        l2.ReceivedCalls().Any().Should().Be(!resilienceConfigured);
+    }
+
+    [Fact]
+    public async Task should_refuse_an_empty_prefix_before_any_tier_sees_it()
+    {
+        // given: the breaker would open if the refusal came from L2
+        var l1 = CreateLocalCache();
+        var l2 = CreateRemoteAdapter();
+        var cache = CreateHybridCache(
+            l1,
+            l2,
+            new HybridCacheOptions { DistributedCacheCircuitBreakerDuration = TimeSpan.FromSeconds(30) }
+        );
+        await l2.UpsertAsync("orders:1", 1, TimeSpan.FromMinutes(5), AbortToken);
+
+        // when
+        var act = async () => await cache.RemoveByPrefixAsync("", AbortToken);
+
+        // then: L2 still answers the next read
+        await act.Should().ThrowAsync<ArgumentException>();
+        (await cache.GetAsync<int>("orders:1", AbortToken)).Value.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_not_notify_peers_when_the_caller_cancels_remove_by_prefix()
+    {
+        // given
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var l2 = Substitute.For<IRemoteCache>();
+        l2.RemoveByPrefixAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns<int>(call =>
+            {
+                caller.Cancel();
+                throw new OperationCanceledException(call.Arg<CancellationToken>());
+            });
+        var publisher = CreateNoopBackplane();
+        var cache = CreateHybridCache(CreateLocalCache(), l2, new HybridCacheOptions(), publisher);
+
+        // when
+        var act = async () => await cache.RemoveByPrefixAsync("orders:", caller.Token);
+
+        // then
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        await publisher.DidNotReceive().PublishAsync(Arg.Any<CacheInvalidationMessage>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -1437,16 +1699,14 @@ public sealed class HybridCacheTests : HybridCacheTestBase
 }
 
 /// <summary>
-/// Shared fixture base for <see cref="HybridCache"/> unit tests: owns a <see cref="FakeTimeProvider"/>, creates
+/// Shared fixture base for <see cref="HybridCache"/> unit tests: owns a <see cref="TimerSignalingFakeTimeProvider"/>, creates
 /// tracked L1/L2 stores and hybrid caches, and disposes every created resource in reverse order at teardown.
 /// </summary>
 public abstract class HybridCacheTestBase : TestBase
 {
     private readonly List<object> _disposables = [];
 
-    protected FakeTimeProvider FakeTime { get; } = new();
-
-    protected virtual TimeProvider DefaultClock => FakeTime;
+    protected TimerSignalingFakeTimeProvider FakeTime { get; } = new();
 
     protected static IHybridCacheBackplane CreateNoopBackplane()
     {
@@ -1477,7 +1737,7 @@ public abstract class HybridCacheTestBase : TestBase
     protected IInMemoryCache CreateLocalCache(TimeProvider? timeProvider = null, InMemoryCacheOptions? options = null)
     {
         var cache = new InMemoryCache(
-            timeProvider ?? DefaultClock,
+            timeProvider ?? FakeTime,
             options ?? new InMemoryCacheOptions { CloneValues = true }
         );
         _disposables.Add(cache);
@@ -1490,7 +1750,7 @@ public abstract class HybridCacheTestBase : TestBase
     )
     {
         var inner = new InMemoryCache(
-            timeProvider ?? DefaultClock,
+            timeProvider ?? FakeTime,
             options ?? new InMemoryCacheOptions { CloneValues = true }
         );
         _disposables.Add(inner);
@@ -1513,7 +1773,7 @@ public abstract class HybridCacheTestBase : TestBase
             backplane ?? CreateNoopBackplane(),
             options ?? new HybridCacheOptions(),
             logger: logger,
-            timeProvider: timeProvider ?? DefaultClock,
+            timeProvider: timeProvider ?? FakeTime,
             eventsConfig: eventsConfig
         );
         _disposables.Add(cache);
@@ -1533,7 +1793,7 @@ public abstract class HybridCacheTestBase : TestBase
         CacheEventsConfig? eventsConfig = null
     )
     {
-        var clock = timeProvider ?? DefaultClock;
+        var clock = timeProvider ?? FakeTime;
         var l1 = CreateLocalCache(clock);
         var l2 = CreateRemoteAdapter(clock);
         var publisher = backplane ?? CreateNoopBackplane();
@@ -1553,7 +1813,7 @@ public abstract class HybridCacheTestBase : TestBase
         TimeProvider? timeProvider = null
     )
     {
-        var clock = timeProvider ?? DefaultClock;
+        var clock = timeProvider ?? FakeTime;
         var l1 = CreateLocalCache(clock);
         var l2 = new TogglableRemoteCache(clock);
         _disposables.Add(l2);
@@ -1574,7 +1834,7 @@ public abstract class HybridCacheTestBase : TestBase
         TimeProvider? timeProvider = null
     )
     {
-        var clock = timeProvider ?? DefaultClock;
+        var clock = timeProvider ?? FakeTime;
         var l1 = CreateLocalCache(clock);
         var l2 = new GatedRemoteCache(clock);
         _disposables.Add(l2);
@@ -1588,7 +1848,7 @@ public abstract class HybridCacheTestBase : TestBase
         TimeProvider? timeProvider = null
     )
     {
-        var clock = timeProvider ?? DefaultClock;
+        var clock = timeProvider ?? FakeTime;
         var l1 = CreateLocalCache(clock);
         var l2 = new ThrowingReadRemoteCache(clock);
         _disposables.Add(l2);
@@ -1620,7 +1880,7 @@ public abstract class HybridCacheTestBase : TestBase
         DateTime? createdAt = null
     )
     {
-        var now = (timeProvider ?? DefaultClock).GetUtcNow().UtcDateTime;
+        var now = (timeProvider ?? FakeTime).GetUtcNow().UtcDateTime;
         await ((IFactoryCacheStore)store).SetEntryAsync(
             key,
             new CacheStoreEntryWrite<T>

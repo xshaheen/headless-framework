@@ -28,8 +28,8 @@ public sealed class PostgreSqlClockAfterLockTests(PostgreSqlTestFixture fixture)
     public override async ValueTask InitializeAsync()
     {
         await base.InitializeAsync();
-        var messagingOptions = Options.Create(new MessagingOptions { Version = "v1" });
-        var options = new PostgreSqlOptions { ConnectionString = fixture.ConnectionString };
+        var messagingOptions = Options.Create(new MessagingOptions());
+        var options = new PostgreSqlMessagingOptions { ConnectionString = fixture.ConnectionString };
         _tableNames = TestStorageOptions.TableNames(_schema);
         await TestMessagingSchema.ApplyAsync(options, _schema, AbortToken);
         _storage = new RelationalDataStorage(

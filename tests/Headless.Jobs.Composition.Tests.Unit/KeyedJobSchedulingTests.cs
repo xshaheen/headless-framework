@@ -63,7 +63,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
     [InlineData("payload")]
     [InlineData("due")]
     [InlineData("retries")]
-    [InlineData("intervals")]
+    [InlineData("delays")]
     [InlineData("node-death")]
     [InlineData("all-policy")]
     public void fingerprint_changes_only_for_business_identity(string changed)
@@ -79,20 +79,20 @@ public sealed class KeyedJobSchedulingTests : TestBase
                 modified.Request = [1, 2, 4];
                 break;
             case "due":
-                modified.ExecutionTime = modified.ExecutionTime!.Value.AddTicks(10);
+                modified.ScheduledAt = modified.ScheduledAt!.Value.AddTicks(10);
                 break;
             case "retries":
                 modified.Retries = 1;
                 break;
-            case "intervals":
-                modified.RetryIntervals = [1];
+            case "delays":
+                modified.RetryDelays = [TimeSpan.FromSeconds(1)];
                 break;
             case "node-death":
                 modified.OnNodeDeath = NodeDeathPolicy.Skip;
                 break;
             case "all-policy":
                 modified.Retries = 4;
-                modified.RetryIntervals = [1, 3];
+                modified.RetryDelays = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3)];
                 modified.OnNodeDeath = NodeDeathPolicy.MarkFailed;
                 break;
         }
@@ -101,7 +101,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
         JobIntentFingerprint.Normalize(modified);
         var originalFingerprint = JobIntentFingerprint.Compute(original, JobIntentFingerprint.Algorithm);
         var modifiedFingerprint = JobIntentFingerprint.Compute(modified, JobIntentFingerprint.Algorithm);
-        if (changed is "retries" or "intervals" or "node-death" or "all-policy")
+        if (changed is "retries" or "delays" or "node-death" or "all-policy")
         {
             modifiedFingerprint.Should().Be(originalFingerprint);
         }
@@ -116,14 +116,14 @@ public sealed class KeyedJobSchedulingTests : TestBase
     {
         var one = JobsKeyedSchedulingScenarios.Candidate();
         var two = JobsKeyedSchedulingScenarios.Candidate();
-        two.ExecutionTime = new DateTimeOffset(2030, 1, 1, 5, 30, 0, TimeSpan.FromMinutes(330)).UtcDateTime.AddTicks(9);
-        two.RetryIntervals = [];
+        two.ScheduledAt = new DateTimeOffset(2030, 1, 1, 5, 30, 0, TimeSpan.FromMinutes(330)).UtcDateTime.AddTicks(9);
+        two.RetryDelays = [];
         two.TenantId = "other-tenant";
         two.CorrelationId = "other-root";
         two.Description = "other-display";
         JobIntentFingerprint.Normalize(one);
         JobIntentFingerprint.Normalize(two);
-        one.ExecutionTime.Should().Be(two.ExecutionTime);
+        one.ScheduledAt.Should().Be(two.ScheduledAt);
         // Independently packed length-prefixed UTF-8 tag/version, payload, and ticks (640290528000000000), hashed with Digest::SHA.
         JobIntentFingerprint.Algorithm.Should().Be("v1");
         JobIntentFingerprint
@@ -151,7 +151,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
     {
         var current = JobsKeyedSchedulingScenarios.Candidate();
         current.Retries = 3;
-        current.RetryIntervals = [2, 5];
+        current.RetryDelays = [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5)];
         current.OnNodeDeath = NodeDeathPolicy.Skip;
         JobIntentFingerprint.Normalize(current);
         current.FingerprintAlgorithm = JobIntentFingerprint.Algorithm;
@@ -160,18 +160,18 @@ public sealed class KeyedJobSchedulingTests : TestBase
         current.Status = status;
         current.Lease = TestLeases.Held("node@incarnation", expiresAt: null);
         current.RetryCount = 2;
-        current.ExecutionTime = current.ExecutionTime!.Value.AddHours(1);
+        current.ScheduledAt = current.ScheduledAt!.Value.AddHours(1);
         current.Request = [9];
 
         var candidate = JobsKeyedSchedulingScenarios.Candidate();
         candidate.Retries = 7;
-        candidate.RetryIntervals = [8, 13];
+        candidate.RetryDelays = [TimeSpan.FromSeconds(8), TimeSpan.FromSeconds(13)];
         candidate.OnNodeDeath = NodeDeathPolicy.MarkFailed;
         JobIntentFingerprint.Normalize(candidate);
         var currentSnapshot = current.Clone();
         var candidateSnapshot = candidate.Clone();
-        var currentIntervals = current.RetryIntervals;
-        var candidateIntervals = candidate.RetryIntervals;
+        var currentDelays = current.RetryDelays;
+        var candidateDelays = candidate.RetryDelays;
         var currentRequest = current.Request;
         var candidateRequest = candidate.Request;
 
@@ -179,8 +179,8 @@ public sealed class KeyedJobSchedulingTests : TestBase
 
         current.Should().BeEquivalentTo(currentSnapshot);
         candidate.Should().BeEquivalentTo(candidateSnapshot);
-        current.RetryIntervals.Should().BeSameAs(currentIntervals);
-        candidate.RetryIntervals.Should().BeSameAs(candidateIntervals);
+        current.RetryDelays.Should().BeSameAs(currentDelays);
+        candidate.RetryDelays.Should().BeSameAs(candidateDelays);
         current.Request.Should().BeSameAs(currentRequest);
         candidate.Request.Should().BeSameAs(candidateRequest);
     }
@@ -245,7 +245,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
             .Be(JobScheduleDisposition.StaleGeneration);
         var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
         var persisted = await store.GetTimeJobByIdAsync(replaced.RunId!.Value, AbortToken);
-        persisted!.ExecutionTime!.Value.Ticks.Should().Be(due.AddMinutes(1).UtcTicks / 10 * 10);
+        persisted!.ScheduledAt!.Value.Ticks.Should().Be(due.AddMinutes(1).UtcTicks / 10 * 10);
         var dto = JobsKeyedSchedulingScenarios.Candidate([9]);
         dto.Id = persisted.Id;
         var manager = provider.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
@@ -290,7 +290,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
             {
                 var row = (TimeJobEntity)context.Job;
                 row.Retries = retryPolicy;
-                row.ExecutionTime = row.ExecutionTime!.Value.AddMinutes(1).AddTicks(1);
+                row.ScheduledAt = row.ScheduledAt!.Value.AddMinutes(1).AddTicks(1);
                 return next(cancellationToken);
             }
         );
@@ -327,7 +327,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
             var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
             var persisted = await store.GetTimeJobByIdAsync(created.RunId!.Value, AbortToken);
             persisted!.Retries.Should().Be(2);
-            persisted.ExecutionTime.Should().Be(due.AddMinutes(1).AddTicks(1).UtcDateTime);
+            persisted.ScheduledAt.Should().Be(due.AddMinutes(1).AddTicks(1).UtcDateTime);
             (await scheduler.ScheduleKeyedAsync<DeadlineJob>(key, due, cancellationToken: AbortToken))
                 .Disposition.Should()
                 .Be(JobScheduleDisposition.Existing);
@@ -391,7 +391,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
                 Id = Guid.NewGuid(),
                 Function = "deadline",
                 ContractVersion = "1",
-                ExecutionTime = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+                ScheduledAt = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc),
                 Request = [1, 2, 3],
             });
 

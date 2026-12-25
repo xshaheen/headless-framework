@@ -51,6 +51,14 @@ public sealed class SettingValueStore(
         }
     }
 
+    private static void _EnsureVersion(string currentVersion, string expectedVersion)
+    {
+        if (!string.Equals(currentVersion, expectedVersion, StringComparison.Ordinal))
+        {
+            throw new DBConcurrencyException("The setting values changed after the version was read.");
+        }
+    }
+
     /// <inheritdoc/>
     public async Task<string?> GetOrDefaultAsync(
         string name,
@@ -319,12 +327,12 @@ public sealed class SettingValueStore(
             .FindAllAsync(name, providerName, providerKey, cancellationToken)
             .ConfigureAwait(false);
 
-        if (settings.Count == 0)
+        // No row still runs the cache update below: an earlier delete may have committed without reaching the cache, and
+        // the update throws unless it reaches the shared tier, where a read would report a fault as a miss.
+        if (settings.Count > 0)
         {
-            return;
+            await _repository.DeleteAsync(settings, cancellationToken).ConfigureAwait(false);
         }
-
-        await _repository.DeleteAsync(settings, cancellationToken).ConfigureAwait(false);
 
         // A delete using a null provider key can remove rows from multiple cache scopes.
         var requestedScope = (ProviderName: providerName, ProviderKey: providerKey);
@@ -382,28 +390,144 @@ public sealed class SettingValueStore(
             .GetListAsync(providerName, providerKey, cancellationToken)
             .ConfigureAwait(false);
 
-        if (records.Count == 0)
+        var changedNames = records.ConvertAll(x => x.Name);
+
+        if (records.Count > 0)
         {
-            return [];
+            await _repository.DeleteAsync(records, cancellationToken).ConfigureAwait(false);
+
+            // The delete is durable, so a caller that stops waiting must not leave its values cached.
+            cancellationToken = CancellationToken.None;
         }
 
-        await _repository.DeleteAsync(records, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (records.Count > 0)
+            {
+                await SettingValueCacheInvalidation
+                    .SyncOrRemoveThenThrowAsync(
+                        cache,
+                        _repository,
+                        changedNames,
+                        providerName,
+                        providerKey,
+                        _cacheExpiration,
+                        logger
+                    )
+                    .ConfigureAwait(false);
+            }
 
-        var removedNames = records.ConvertAll(x => x.Name);
+            await _ClearEntriesWithoutRowAsync(changedNames, providerName, providerKey, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            CommittedSettingDeletes.Report(changedNames);
 
-        await SettingValueCacheInvalidation
-            .SyncOrRemoveThenThrowAsync(
-                cache,
-                _repository,
-                removedNames,
-                providerName,
-                providerKey,
-                _cacheExpiration,
-                logger
-            )
+            throw;
+        }
+
+        return changedNames;
+    }
+
+    /// <summary>
+    /// Finishes an earlier scope delete that committed but could not reach the cache: empties the entry of every defined
+    /// name outside <paramref name="changedNames"/> that still holds a value, and adds the name to that list. Without
+    /// this, a retry would succeed and leave the deleted value cached until it expires.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A hybrid cache reports an unreachable shared tier as misses, so a missing entry proves nothing. Writing an empty
+    /// entry where none exists does: it throws on a fault, or falls short of the count when the tier refused it or holds
+    /// an entry the read missed. For a scope that holds nothing, that is one bulk read and at most one bulk write,
+    /// however many names are defined.
+    /// </para>
+    /// <para>
+    /// An entry the local tier holds as empty is trusted. A failed write drops the local entries it covers, so the
+    /// instance that failed never trusts one. Proving every empty entry against the shared tier would cost one
+    /// compare-and-swap and one peer invalidation per defined name on each delete.
+    /// </para>
+    /// </remarks>
+    private async Task _ClearEntriesWithoutRowAsync(
+        List<string> changedNames,
+        string providerName,
+        string? providerKey,
+        CancellationToken cancellationToken
+    )
+    {
+        var definitions = await definitionManager.GetAllAsync(cancellationToken).ConfigureAwait(false);
+        var keys = definitions
+            .Select(definition => definition.Name)
+            .Except(changedNames, StringComparer.Ordinal)
+            .ToDictionary(
+                name => SettingValueCacheItem.CalculateCacheKey(name, providerName, providerKey),
+                StringComparer.Ordinal
+            );
+
+        if (keys.Count == 0)
+        {
+            return;
+        }
+
+        var entries = await cache.GetAllAsync(keys.Keys, cancellationToken).ConfigureAwait(false);
+        var staleNames = new List<string>();
+        var missingNames = new List<string>();
+        var emptyItems = new Dictionary<string, SettingValueCacheItem>(StringComparer.Ordinal);
+
+        foreach (var (key, name) in keys)
+        {
+            if (!entries.TryGetValue(key, out var entry) || !entry.HasValue)
+            {
+                missingNames.Add(name);
+                emptyItems[key] = new SettingValueCacheItem(value: null);
+            }
+            else if (entry.Value?.Value is not null)
+            {
+                staleNames.Add(name);
+            }
+        }
+
+        if (staleNames.Count > 0)
+        {
+            // Before the update, which removes the entries when it fails: a later retry could no longer tell that they
+            // held a value.
+            changedNames.AddRange(staleNames);
+
+            await SettingValueCacheInvalidation
+                .SyncOrRemoveThenThrowAsync(
+                    cache,
+                    _repository,
+                    staleNames,
+                    providerName,
+                    providerKey,
+                    _cacheExpiration,
+                    logger
+                )
+                .ConfigureAwait(false);
+        }
+
+        var filled = await SettingValueCacheInvalidation
+            .FillAbsentAsync(cache, emptyItems, _cacheExpiration, cancellationToken)
             .ConfigureAwait(false);
 
-        return removedNames;
+        if (filled < missingNames.Count)
+        {
+            // The shared tier holds an entry the read missed, or refused the write. The update empties what is there,
+            // and throws when it cannot reach the tier.
+            await SettingValueCacheInvalidation
+                .SyncOrRemoveThenThrowAsync(
+                    cache,
+                    _repository,
+                    missingNames,
+                    providerName,
+                    providerKey,
+                    _cacheExpiration,
+                    logger
+                )
+                .ConfigureAwait(false);
+
+            changedNames.AddRange(missingNames);
+        }
     }
 
     /// <inheritdoc/>
@@ -461,7 +585,7 @@ public sealed class SettingValueStore(
             .ConfigureAwait(false);
 
         // Checked here too, so a stale write fails before it opens a serializable transaction.
-        _EnsureVersion(SettingValueVersion.Compute(providerName, providerKey, names, existingRecords));
+        _EnsureVersion(SettingValueVersion.Compute(providerName, providerKey, names, existingRecords), expectedVersion);
 
         var changes = _PlanChanges(values, existingRecords, providerName, providerKey);
 
@@ -484,14 +608,6 @@ public sealed class SettingValueStore(
             .ConfigureAwait(false);
 
         return committedVersion;
-
-        void _EnsureVersion(string currentVersion)
-        {
-            if (!string.Equals(currentVersion, expectedVersion, StringComparison.Ordinal))
-            {
-                throw new DBConcurrencyException("The setting values changed after the version was read.");
-            }
-        }
     }
 
     /// <inheritdoc/>
@@ -596,6 +712,79 @@ public sealed class SettingValueStore(
     }
 
     /// <inheritdoc/>
+    public async Task<string> SetAllVersionedEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyDictionary<string, string?> values,
+        string providerName,
+        string? providerKey,
+        string expectedVersion,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        Argument.IsNotNullOrEmpty(values);
+        Argument.IsNotNull(providerName);
+        Argument.IsNotNull(expectedVersion);
+        _EnsureKey(providerName, providerKey);
+        _EnsureNames(values.Keys);
+
+        var names = values.Keys.ToHashSet(StringComparer.Ordinal);
+        string version;
+
+        try
+        {
+            // One attempt, like SetAllEnlistedAsync.
+            var existingRecords = await _repository
+                .GetListEnlistedAsync(unitOfWork, names, providerName, providerKey, cancellationToken)
+                .ConfigureAwait(false);
+
+            // The repository checks the version again once it holds the group, but it cannot tell which rows the changes
+            // were planned from. Rows that differ here and are restored before the hold would pass that later check
+            // with a plan that no longer writes the requested values.
+            _EnsureVersion(
+                SettingValueVersion.Compute(providerName, providerKey, names, existingRecords),
+                expectedVersion
+            );
+
+            var changes = _PlanChanges(values, existingRecords, providerName, providerKey);
+
+            version = await _repository
+                .SaveIfVersionEnlistedAsync(
+                    unitOfWork,
+                    names,
+                    providerName,
+                    providerKey,
+                    expectedVersion,
+                    changes.Inserted,
+                    changes.Updated,
+                    changes.Deleted,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception)
+            when (!cancellationToken.IsCancellationRequested && RelationalFaults.IsConcurrencyConflict(exception))
+        {
+            // The failed statement may have ended the unit's transaction, so nothing can be read again to tell whether
+            // the version changed. The caller reads the group again either way.
+            throw new DBConcurrencyException("The setting values changed after the version was read.", exception);
+        }
+
+        SettingValueCacheInvalidation.SyncAfterCommit(
+            unitOfWork,
+            cache,
+            _repository,
+            [.. names],
+            providerName,
+            providerKey,
+            _cacheExpiration,
+            logger
+        );
+
+        return version;
+    }
+
+    /// <inheritdoc/>
     public async Task<IReadOnlyList<string>> DeleteEnlistedAsync(
         IUnitOfWork unitOfWork,
         string providerName,
@@ -630,6 +819,13 @@ public sealed class SettingValueStore(
 
         return records.ConvertAll(x => x.Name);
     }
+
+    /// <summary>
+    /// Whether the cache is known to put a memory tier in front of the remote one: it reports that tier in
+    /// <see cref="ICacheEvents.Memory"/>, which only a hybrid cache has. A cache that reports none counts as remote,
+    /// because an unneeded batch costs one read while an unneeded walk costs one per provider.
+    /// </summary>
+    internal bool HasInProcessCache => cache.Events.Memory is not null;
 
     /// <summary>
     /// Reads the cached values of several (name, provider, key) entries in one cache call, without loading misses.
@@ -999,7 +1195,10 @@ public interface ISettingValueStore
     /// <param name="providerName">The provider name.</param>
     /// <param name="providerKey">The provider-scoped key, or <see langword="null"/>.</param>
     /// <param name="cancellationToken">The abort token.</param>
-    /// <returns>The names whose values were deleted; empty when the scope stored none.</returns>
+    /// <returns>
+    /// The names whose values were deleted, and the names whose cached value an earlier failed delete left behind and
+    /// this call cleared; empty when there were none.
+    /// </returns>
     Task<IReadOnlyList<string>> DeleteAsync(
         string providerName,
         string? providerKey,
@@ -1140,6 +1339,36 @@ public interface ISettingValueStore
         IUnitOfWork unitOfWork,
         string providerName,
         string? providerKey,
+        CancellationToken cancellationToken
+    )
+    {
+        throw _NotEnlistable();
+    }
+
+    /// <summary>
+    /// Writes the same changes as <see cref="SetAllEnlistedAsync"/>, but only while the group of the dictionary's names
+    /// still has <paramref name="expectedVersion"/>, and keeps other writers off the group until the unit ends.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction holds the writes.</param>
+    /// <param name="values">The values keyed by setting name; a <see langword="null"/> value removes the stored entry.</param>
+    /// <param name="providerName">The provider name.</param>
+    /// <param name="providerKey">The provider-scoped key, or <see langword="null"/>.</param>
+    /// <param name="expectedVersion">The version <see cref="GetAllVersionedAsync"/> returned.</param>
+    /// <param name="cancellationToken">The abort token.</param>
+    /// <returns>The group's version after the write, computed inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentException"><paramref name="values"/> is empty.</exception>
+    /// <exception cref="DBConcurrencyException">
+    /// The group changed after <paramref name="expectedVersion"/> was read, or the write lost to a concurrent one. The
+    /// unit can only be rolled back.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">The unit cannot host the writes.</exception>
+    /// <exception cref="NotSupportedException">This store or its repository cannot write a versioned group inside a unit of work.</exception>
+    Task<string> SetAllVersionedEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyDictionary<string, string?> values,
+        string providerName,
+        string? providerKey,
+        string expectedVersion,
         CancellationToken cancellationToken
     )
     {

@@ -402,22 +402,22 @@ public sealed class MessagingOptionsCopyToTests : TestBase
     private static void _SetNonDefaultValues(MessagingOptions options)
     {
         options.MessageNamePrefix = "messageName-prefix";
-        options.Version = "v99";
-        options.SucceedMessageExpiredAfter = 1;
-        options.FailedMessageExpiredAfter = 2;
+        options.SucceededMessageRetention = TimeSpan.FromSeconds(1);
+        options.FailedMessageRetention = TimeSpan.FromSeconds(2);
         options.InboxCleanupReceiptRetention = TimeSpan.FromDays(1);
         options.InboxCleanupAuditRetention = TimeSpan.FromDays(2);
         options.InboxOperatorReceiptRetention = TimeSpan.FromDays(3);
         options.InboxOperatorAuditRetention = TimeSpan.FromDays(4);
         options.OrphanProbeInterval = TimeSpan.FromSeconds(47);
         options.OrphanProbeBatchSize = 11;
+        options.MissingSubscriptionTimeout = TimeSpan.FromHours(5);
         options.ConsumerThreadCount = 3;
         options.EnableSubscriberParallelExecute = true;
         options.SubscriberParallelExecuteThreadCount = 4;
         options.SubscriberParallelExecuteBufferFactor = 5;
         options.EnablePublishParallelSend = true;
         options.PublishBatchSize = 42;
-        options.CollectorCleaningInterval = 6;
+        options.CleanupInterval = TimeSpan.FromSeconds(6);
         options.SchedulerBatchSize = 7;
         options.RetryBatchSize = 8;
         options.UseStorageLock = true;

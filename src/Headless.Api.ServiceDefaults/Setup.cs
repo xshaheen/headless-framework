@@ -36,6 +36,7 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Validation;
 using OpenTelemetry;
 using OpenTelemetry.Instrumentation.AspNetCore;
 using OpenTelemetry.Metrics;
@@ -50,6 +51,9 @@ namespace Headless.Api.ServiceDefaults;
 public static class SetupApi
 {
     private const string _HeadlessWildcardSourceName = "Headless.*";
+
+    // Published by every MemoryCache that tracks statistics, the credential and user-agent caches included.
+    private const string _MemoryCacheMeterName = "Microsoft.Extensions.Caching.Memory.MemoryCache";
 
     // ASP.NET Core has no HeaderNames or IHeaderDictionary member for this header.
     private const string _ReferrerPolicyHeader = "Referrer-Policy";
@@ -170,12 +174,32 @@ public static class SetupApi
             }
 
             builder.Services.AddValidation();
-            builder.Services.Configure<MvcJsonOptions>(jsonOptions =>
-                JsonConstants.ConfigureWebJsonOptions(jsonOptions.JsonSerializerOptions)
-            );
-            builder.Services.Configure<HttpJsonOptions>(jsonOptions =>
-                JsonConstants.ConfigureWebJsonOptions(jsonOptions.SerializerOptions)
-            );
+            builder.Services.PostConfigure<ValidationOptions>(IdleValidationResolver.Wrap);
+
+            if (options.EnumNaming is { } enumNaming)
+            {
+                builder.Services.AddHeadlessEnumNaming(enumNaming.Policy, enumNaming.Storage);
+            }
+
+            builder.Services.AddRequestBinding();
+            builder
+                .Services.AddOptions<MvcJsonOptions>()
+                .Configure<IServiceProvider>(
+                    static (jsonOptions, services) =>
+                        JsonConstants.ConfigureWebJsonOptions(
+                            jsonOptions.JsonSerializerOptions,
+                            services.GetService<EnumNaming>()
+                        )
+                );
+            builder
+                .Services.AddOptions<HttpJsonOptions>()
+                .Configure<IServiceProvider>(
+                    static (jsonOptions, services) =>
+                        JsonConstants.ConfigureWebJsonOptions(
+                            jsonOptions.SerializerOptions,
+                            services.GetService<EnumNaming>()
+                        )
+                );
 
             builder.Services.AddHeadlessGuidGenerator();
             builder.Services.AddHeadlessHostIdentity();
@@ -355,7 +379,8 @@ public static class SetupApi
                         .AddHttpClientInstrumentation()
                         .AddRuntimeInstrumentation()
                         .AddMeter(builder.Environment.ApplicationName, builder.Environment.ApplicationName + ".*")
-                        .AddMeter(_HeadlessWildcardSourceName);
+                        .AddMeter(_HeadlessWildcardSourceName)
+                        .AddMeter(_MemoryCacheMeterName);
 
                     options.OpenTelemetry.ConfigureMetrics?.Invoke(metrics);
                 })
@@ -410,7 +435,7 @@ public static class SetupApi
     /// <remarks>
     /// <para>
     /// The steps run in a fixed order as the outer block of the pipeline: forwarded headers, response compression,
-    /// status-code pages with the status-codes rewriter, the exception handler, HTTPS redirection, HSTS, the no-cache
+    /// the status-codes rewriter, the exception handler, HTTPS redirection, HSTS, the no-cache
     /// header, and the security headers (<c>X-Content-Type-Options</c>, <c>Referrer-Policy</c>, and
     /// <c>X-Frame-Options</c>, each only when the response does not set it). HTTPS redirection and HSTS never run in
     /// the Development or Test environment. Call it first,
@@ -473,7 +498,6 @@ public static class SetupApi
 
         if (options.UseStatusCodePages)
         {
-            app.UseStatusCodePages();
             app.UseStatusCodesRewriter();
         }
 
@@ -586,7 +610,7 @@ public static class SetupApi
         else
         {
             // ASP.NET Core's path overload builds fresh options and ignores the configured ones, so they are built here
-            // the same way, carrying the diagnostics callback that keeps unreadable requests out of the error log.
+            // the same way, carrying the diagnostics callback that keeps answered failures out of the error log.
             var configured = app.ApplicationServices.GetRequiredService<IOptions<ExceptionHandlerOptions>>().Value;
             app.UseExceptionHandler(
                 new ExceptionHandlerOptions

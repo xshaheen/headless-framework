@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Net;
+using Docker.DotNet;
 using DotNet.Testcontainers.Containers;
 using Headless.Testing.Testcontainers;
 using Headless.Testing.Tests;
@@ -87,20 +89,44 @@ public sealed class HeadlessResourceReaperFixtureTests : TestBase
     }
 
     [Fact]
-    public async Task should_not_retry_when_the_run_is_cancelled()
+    public async Task should_start_again_when_the_reaper_image_was_not_downloaded()
     {
         // given
+        var attempts = 0;
+
+        // when
+        await HeadlessResourceReaperFixture.StartAsync(
+            _ =>
+            {
+                attempts++;
+                return attempts == 1
+                    ? Task.FromException(new DockerImageNotFoundException(HttpStatusCode.NotFound, "No such image"))
+                    : Task.CompletedTask;
+            },
+            _ => { },
+            AbortToken,
+            imagePullDelay: TimeSpan.Zero
+        );
+
+        // then
+        attempts.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_not_retry_when_the_run_is_cancelled()
+    {
+        // given - the run is cancelled while Ryuk starts
         using var cancellation = new CancellationTokenSource();
-        await cancellation.CancelAsync();
         var attempts = 0;
 
         // when
         var act = () =>
             HeadlessResourceReaperFixture.StartAsync(
-                _ =>
+                async _ =>
                 {
                     attempts++;
-                    return Task.FromException(new ResourceReaperException("Initialization has been cancelled."));
+                    await cancellation.CancelAsync();
+                    throw new ResourceReaperException("Initialization has been cancelled.");
                 },
                 _ => { },
                 cancellation.Token

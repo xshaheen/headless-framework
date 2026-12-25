@@ -1,13 +1,17 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Context;
+using Headless.Hosting;
 using Headless.Settings;
+using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
 namespace Tests.Setup;
 
-public sealed class CoreSettingsSetupTests
+public sealed class CoreSettingsSetupTests : TestBase
 {
     [Fact]
     public void should_register_settings_without_encryption_when_add_headless_settings()
@@ -22,6 +26,109 @@ public sealed class CoreSettingsSetupTests
 
         // then
         serviceProvider.GetRequiredService<ISettingEncryptionService>().Should().BeOfType<SettingEncryptionService>();
+    }
+
+    [Fact]
+    public async Task should_read_settings_in_a_host_that_registers_no_current_user()
+    {
+        // given a worker: no ServiceDefaults, so nothing supplies the current user
+        var setting = new SettingDefinition("App.Theme", defaultValue: "light");
+        var definitions = Substitute.For<ISettingDefinitionManager>();
+        definitions.FindAsync("App.Theme", AbortToken).Returns(setting);
+        var store = Substitute.For<ISettingValueStore>();
+        store.GetOrDefaultAsync(default!, default!, default, AbortToken).ReturnsForAnyArgs((string?)null);
+        store.GetOrDefaultAsync("App.Theme", SettingValueProviderNames.Global, null, AbortToken).Returns("dark");
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+        services.AddSingleton(definitions);
+        services.AddSingleton(store);
+        services.AddHeadlessSettings(setup => setup.UseEntityFramework<OptionsTestDbContext>());
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var value = await provider
+            .GetRequiredService<ISettingManager>()
+            .GetAsync("App.Theme", cancellationToken: AbortToken);
+
+        // then the User level holds nothing, and the read falls through to the value below it
+        value.Value.Should().Be("dark");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_keep_the_host_current_user_whichever_is_registered_first(bool userFirst)
+    {
+        // given
+        var user = Substitute.For<ICurrentUser>();
+        var services = new ServiceCollection();
+
+        // when
+        if (userFirst)
+        {
+            services.AddSingleton(user);
+        }
+
+        services.AddHeadlessSettings(setup => setup.UseEntityFramework<OptionsTestDbContext>());
+
+        if (!userFirst)
+        {
+            services.AddSingleton(user);
+        }
+
+        await using var provider = services.BuildServiceProvider();
+
+        // then the anonymous fallback never hides the user the host supplies
+        provider.GetRequiredService<ICurrentUser>().Should().BeSameAs(user);
+    }
+
+    [Theory]
+    [InlineData(typeof(ThrowingProvider), "*Broken catalog*")]
+    [InlineData(typeof(ValidProvider), null)]
+    public async Task should_validate_the_static_catalog_at_startup(Type definitionProvider, string? failure)
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddSingleton(definitionProvider);
+        services.Configure<SettingManagementProvidersOptions>(options =>
+            options.DefinitionProviders.Add(definitionProvider)
+        );
+        services.AddHeadlessSettings(setup => setup.UseEntityFramework<OptionsTestDbContext>());
+        await using var provider = services.BuildServiceProvider();
+        var validators = provider
+            .GetServices<IHeadlessStartupValidator>()
+            .Where(static v => v.GetType().Assembly == typeof(SettingManagementProvidersOptions).Assembly);
+
+        // when
+        var act = async () =>
+        {
+            foreach (var validator in validators)
+            {
+                await validator.ValidateAsync(AbortToken);
+            }
+        };
+
+        // then
+        if (failure is null)
+        {
+            await act.Should().NotThrowAsync();
+        }
+        else
+        {
+            await act.Should().ThrowExactlyAsync<InvalidOperationException>().WithMessage(failure);
+        }
+    }
+
+    private sealed class ValidProvider : ISettingDefinitionProvider
+    {
+        public void Define(ISettingDefinitionContext context) =>
+            context.Add(new SettingDefinitionCreateOptions { Name = "App.Theme" });
+    }
+
+    private sealed class ThrowingProvider : ISettingDefinitionProvider
+    {
+        public void Define(ISettingDefinitionContext context) => throw new InvalidOperationException("Broken catalog");
     }
 
     private sealed class OptionsTestDbContext(DbContextOptions<OptionsTestDbContext> options) : DbContext(options);

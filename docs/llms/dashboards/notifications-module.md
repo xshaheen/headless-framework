@@ -22,6 +22,7 @@ using Headless.Notifications;
 builder.Services.AddHeadlessNotifications(setup =>
 {
     setup.UsePostgreSql(builder.Configuration.GetConnectionString("App")!);
+    setup.UseMessagingDelivery();
 });
 builder.Services.AddHeadlessDashboard(dashboard => dashboard
     .WithHostAuthentication(host => host.ViewPolicy = "ops.view")

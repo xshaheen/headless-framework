@@ -40,11 +40,15 @@ internal static class TestMessagingSchema
         CancellationToken cancellationToken = default
     )
     {
-        return ApplyAsync(new SqlServerOptions { ConnectionString = connectionString }, schema, cancellationToken);
+        return ApplyAsync(
+            new SqlServerMessagingOptions { ConnectionString = connectionString },
+            schema,
+            cancellationToken
+        );
     }
 
     public static Task ApplyAsync(
-        SqlServerOptions options,
+        SqlServerMessagingOptions options,
         string schema = HeadlessStorageDefaults.Schema,
         CancellationToken cancellationToken = default
     )
@@ -53,7 +57,7 @@ internal static class TestMessagingSchema
     }
 
     public static SchemaContribution Contribution(
-        SqlServerOptions options,
+        SqlServerMessagingOptions options,
         string schema = HeadlessStorageDefaults.Schema
     )
     {
@@ -79,7 +83,7 @@ internal static class TestMessagingSchema
 
     /// <summary>
     /// Registers the table names and the schema contribution on a hand-built service collection, so
-    /// <c>ApplyMessagingSchemaAsync</c> finds a runner. Reads the bound <see cref="SqlServerOptions"/> and
+    /// <c>ApplyMessagingSchemaAsync</c> finds a runner. Reads the bound <see cref="SqlServerMessagingOptions"/> and
     /// <see cref="MessagingStorageOptions"/>.
     /// </summary>
     public static IServiceCollection AddTestMessagingSchema(this IServiceCollection services)
@@ -90,7 +94,7 @@ internal static class TestMessagingSchema
         ));
         services.AddHeadlessSchemaContribution(sp =>
             SqlServerMessagingSchemaContribution.Create(
-                sp.GetRequiredService<IOptions<SqlServerOptions>>().Value,
+                sp.GetRequiredService<IOptions<SqlServerMessagingOptions>>().Value,
                 sp.GetRequiredService<IOptions<MessagingStorageOptions>>().Value
             )
         );

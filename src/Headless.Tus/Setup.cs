@@ -3,6 +3,7 @@
 using FileSignatures;
 using Headless.Api;
 using Headless.Checks;
+using Headless.Hosting;
 using Headless.IO;
 using Headless.Logging;
 using Headless.Tus.Internal;
@@ -83,6 +84,7 @@ public static class SetupTus
         }
 
         services.TryAddSingleton(TimeProvider.System);
+        services.AddHeadlessGuidGenerator();
         services.AddMetrics();
         services.AddSingleton<TusMetrics>();
         services.Configure<TusExpiredUploadsCleanupOptions, TusExpiredUploadsCleanupOptionsValidator>(_ => { });
@@ -101,6 +103,7 @@ public static class SetupTus
         // Registered whether or not uploads are scoped by tenant: the tenancy setup that turns scoping on may run
         // after this call, and a store that keeps uploads per tenant asks on every call.
         services.AddSingleton<TusTenantScope>();
+        services.AddSingleton<TusUploadLifetimeScope>();
         services.AddSingleton<TusUploadBinding>();
         services.AddSingleton<TusUploadLifecycle>();
         services.AddSingleton<TusUploadAuthorizer>();

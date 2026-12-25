@@ -84,7 +84,7 @@ app.MapScalarOpenApi();
 | Operation | [File downloads](#file-downloads) use a string schema for each declared media type, with `format: binary` outside `text/*` |
 | Operation | `ETag` header on 2xx responses whose body type implements `IHasEntityTag`, or is a `DataEnvelope<T>`, `ValueEnvelope<T>`, or `OperationsDataEnvelope<T>` whose `T` implements it |
 | Operation | `x-headless-idempotency` and `x-headless-problem-codes` from the `If-Match` requirement, the idempotency contract, and `ProducesErrorCode` declarations, plus the problem response of a declared status the operation does not list yet (see [Client semantics extensions](#client-semantics-extensions)) |
-| Operation | 400 on operations that bind a body or a route, query, header, or form value. 413 on operations with a request body. The antiforgery token header and its 400 on endpoints that validate one |
+| Operation | 400 on operations that bind a body or a route, query, header, or form value. 413 on operations with a request body. The antiforgery token header and its 400 on endpoints that validate one, or the cross-site reason in the 400 of a form endpoint when the app registers no antiforgery |
 | Operation | The FluentValidation constraints and `required` of each part of an MVC `[FromForm]` model, dotted nested parts included (see below) |
 | Operation | Root-validator rules on dotted JSON member paths as use-site `allOf` overlays, without changing the nested type's shared component |
 | Operation | The multipart encoding `contentType` and a description of each file part that a form's `ContentTypes`, `FileNotEmpty`, `GreaterThanOrEqualTo`, or `LessThanOrEqualTo` rule constrains |
@@ -94,7 +94,7 @@ app.MapScalarOpenApi();
 | Operation | `tenantRequired` 403 example on endpoints that require a tenant |
 | Operation | Under tenant catalog resolution: the tenant header, and the 400, 404, and (with detailed errors) 403 rejections with their examples and `Cache-Control` header |
 | Operation | `4XX` and `5XX` range responses typed with `HeadlessProblemDetails` on every operation, last, so they cover only the statuses the operation does not list |
-| Operation | Every header parameter's schema typed `{ "type": "string" }`, after every transformer that declares a header |
+| Operation | Every header parameter's schema typed `{ "type": "string" }`, after every transformer that declares a header. When the host sets an [enum naming](serialization.md#enum-naming), an enum header also lists its names |
 | Document | Title `{Application assembly product} API` and the framework response-conventions description |
 | Document | Every configured security scheme, and one per credential of each authentication scheme that describes its credentials, under `components.securitySchemes` |
 | Document | A `servers` entry with a `tenant` variable per tenant host template |
@@ -107,7 +107,7 @@ app.MapScalarOpenApi();
 
 An endpoint that answers 404 in the current host environment, because its `IEnvironmentRestrictionMetadata` (`Headless.Api.Abstractions`, for example `[RequireEnvironment]` or `[BlockInEnvironment]`) says so, is left out of every Headless document, path and schemas alike.
 
-**What the native generator already does.** Response content types come from API Explorer's supported formats, parameter defaults and `required` come from binding metadata, inheritance is flattened, and string enums list their names. The transformers do not repeat that work.
+**What the native generator already does.** Response content types come from API Explorer's supported formats, parameter defaults and `required` come from binding metadata, inheritance is flattened, and string enums list their names. The transformers do not repeat that work. The one exception is a host with an [enum naming](serialization.md#enum-naming): `AddHeadlessTransformers()` lists the names there, and a native document without it shows such an enum with no type and no names.
 
 **A `MapControllers()` convention documents a controller action.** A convention on `MapControllers()` (`RequireAuthorization(...)`, `RequireRateLimiting(...)`, `WithMetadata(...)`, `RequireIdempotencyKey()`) documents the action the way the matching attribute or Minimal API call does. `AddHeadlessOpenApi()`, `AddHeadlessApiSurfaceDocuments()`, and `ConfigureHeadlessOpenApi(...)` turn this on. A document built with native `AddOpenApi()` and only `AddHeadlessTransformers()` reads the controller and action attributes alone. The native generator's own parameters and responses still come from the action attributes.
 
@@ -193,7 +193,7 @@ The document publishes these security schemes under `components.securitySchemes`
 - `AddBearerSecurity` (default `true`) publishes an HTTP bearer scheme named `Bearer`.
 - `AddApiKeySecurity` publishes an API-key scheme named `ApiKey` that reads `ApiKeyHeaderName`.
 - `SecuritySchemes` adds any number of named schemes.
-- Each registered authentication scheme whose options implement `IHttpCredentialSchemeOptions` publishes one scheme per credential: the first under the authentication scheme's name, each further one under that name plus its location. The `Headless.Api.Identity` handlers implement it. `AddApiKey()` publishes `ApiKey` (the configured `ApiKeyHeaderName` header) and, with `AllowApiKeyInQueryString`, `ApiKeyQuery` (the `ApiKeyParamName` query parameter). `AddBasicSchema()` publishes `Basic` (HTTP `basic`).
+- Each registered authentication scheme whose options implement `IHttpCredentialSchemeOptions` publishes one scheme per credential: the first under the authentication scheme's name, each further one under that name plus its location. The `Headless.Api.Identity` handlers implement it. `AddApiKey()` publishes `ApiKey` (the configured `ApiKeyHeaderName` header) and, with `AllowApiKeyInQueryString`, `ApiKeyQuery` (the `ApiKeyParamName` query parameter). `AddBasicScheme()` publishes `Basic` (HTTP `basic`).
 
 Leave `AddApiKeySecurity` off when you use those handlers. A configured scheme wins over a discovered one with the same name. Each entry in an operation's `security` array is an alternative.
 
@@ -288,15 +288,16 @@ route.WithMetadata(attachment);
 - 400 goes on every operation that binds a body, route, query, header, form, or model-bound value. A value that fails to bind raises `BadHttpRequestException`, which the Headless exception handler writes as a 400 problem.
 - 413 goes on every operation with a request body, because the server's body size limit applies to it. An endpoint whose `IRequestSizeLimitMetadata` (`[RequestSizeLimit]`) sets a limit names it. An endpoint that lifts the limit (`[DisableRequestSizeLimit]`) gets no 413.
 - An endpoint whose last `IAntiforgeryMetadata` requires validation, in an app that registers antiforgery, gets an optional `AntiforgeryOptions.HeaderName` header parameter and the token reason in its 400. The token may come in the `FormFieldName` form field instead. An invalid token ends the request with 400, which the status-codes rewriter writes as a problem.
+- The same endpoint in an app that registers no antiforgery gets the reason "a browser sent it from another site" in its 400, because `WebApplication` refuses a cross-site form by itself. Setting `DisableCsrfProtection` to `true` in the host configuration turns that check off, and the reason goes with it.
 
 A status the operation already documents keeps its description. Every operation also documents the standard problem responses and the range responses below. Any other status, such as 500, is covered by the `5XX` range and appears as an exact status only when declared.
 
-**Every operation documents 404, 409, and 422.** The exception handler and the `ApiResult` conversion write these statuses for not-found, conflict, and validation failures. Any handler or service can raise them, so endpoint metadata cannot tell which operations return them. They are documented whether the handler returns an `ApiResult` result type or a plain value and throws. An operation that does not raise them over-states its contract, and a client generated from it only gains branches it never takes.
+**Every operation documents 404, 409, and 422.** The exception handler and the `Result<T>` conversions write these statuses for not-found, conflict, and validation failures. Any handler or service can raise them, so endpoint metadata cannot tell which operations return them. They are documented whether the handler returns a converted `Result<T>` or a plain value and throws. An operation that does not raise them over-states its contract, and a client generated from it only gains branches it never takes.
 
 - Every status the application mapped its own exceptions and errors to through `AddHeadlessProblemDetails(problems => ...)` joins them. It is typed with `HeadlessProblemDetails` unless the status already has a Headless problem shape (429, for example), and it follows the same control.
 - The innermost setting decides, in both directions: a `StandardProblemResponsesAttribute` on the action, then on its controller, then a marker on the endpoint, its route group, or a `MapControllers()` convention, then the surface's `OpenApi.StandardProblemResponses`, then `HeadlessOpenApiOptions.StandardProblemResponses`. A marker always beats the surface setting, even on a route group around `MapApiSurface(...)`.
 - Turning them off changes the document only. The endpoint still returns these statuses, and a `ValidateArguments()` endpoint with them off answers 422 with only the `4XX` range documenting it.
-- An app that reads API Explorer metadata without this package (its own Swashbuckle setup, for example) sees no error statuses from the `ApiResult` result types.
+- An app that reads API Explorer metadata without this package (its own Swashbuckle setup, for example) sees no error statuses from the converted `Result<T>` types.
 
 **Range responses cover the statuses no rule predicts.** Every operation lists `4XX` and `5XX` responses typed with `HeadlessProblemDetails`, the base shape every Headless problem shares, after its exact statuses, so those keep their specific schemas. Every error the framework writes is problem details, so a range is always true: a timeout, an unavailable dependency, or an application's own mapped exception reaches a generated client as a typed problem. The endpoint markers and the surface setting do not remove the ranges. `HeadlessOpenApiOptions.ProblemResponseRanges = false` does, API-wide.
 
@@ -325,10 +326,12 @@ For a document that feeds NSwag or `typescript-fetch`, set `ProblemResponseRange
 
 An entry the operation already has keeps its own description. A header the handler binds is reused and becomes required only when the metadata requires it. A declared response or response header is not replaced. `.RequireIdempotencyKey()` and `.WithIdempotency(...)` attach this metadata, so an idempotent endpoint documents its key header and rejections. See [Headless.Idempotency.ResponseReplay](idempotency.md#headlessidempotencyresponsereplay). A controller action renders the metadata a `MapControllers()` convention attaches (`MapControllers().WithMetadata(...)`, `.RequireIdempotencyKey()`) as well as its attributes.
 
-**`ApiResult` result types publish only their success response.** These types publish 200 with `T`, 201, 202 with `T` or without a body, or a bodyless 204:
+**A converted `Result<T>` publishes only its success response.** These types publish 200 with `T`, 201, 202 with `T` or without a body, or a bodyless 204:
 
-- MVC actions declared as `ApiActionResult<T>` or `ApiActionResult` (what `ApiResult.ToActionResult(...)` returns in `Headless.Api.Mvc`), with `ApiCreatedActionResult<T>` for 201 and `ApiAcceptedActionResult<T>` or `ApiAcceptedActionResult` for 202.
-- Minimal API endpoints that return `ApiResultHttpResult<T>`, `ApiResultHttpResult`, `ApiResultCreatedHttpResult<T>`, `ApiResultAcceptedHttpResult<T>`, or `ApiResultAcceptedHttpResult`.
+- MVC actions declared as `ApiActionResult<T>` (what `ToActionResult(...)` returns in `Headless.Api.Mvc`), with `ApiCreatedActionResult<T>` for 201 and `ApiAcceptedActionResult<T>` for 202.
+- Minimal API endpoints that return `ApiHttpResult<T>`, `ApiCreatedHttpResult<T>`, or `ApiAcceptedHttpResult<T>`.
+
+`Success` as `T` publishes the bodyless form: 204, or 202 with no body.
 
 Their error responses come from the transformers like any other operation's, so an anonymous action lists no 401 or 403.
 
@@ -344,7 +347,7 @@ Their error responses come from the transformers like any other operation's, so 
 - A use with no annotation reads as non-nullable, as the native generator reads an oblivious type. This covers `[ProducesResponseType(typeof(DataEnvelope<User>), 200)]` on an `IActionResult` action, and a Minimal API lambda whose return type is inferred, because the compiler emits no nullable annotations for an inferred lambda return type. To publish a nullable argument, declare the return type (`DataEnvelope<User?> () => ...`) or use a method.
 - The element of a collection (`IReadOnlyList<T>` items) is always published non-nullable by the native generator, whatever the argument.
 
-**Primitives are inlined.** A type that implements `IPrimitive<T>` serializes as its underlying value through its own converter, which the native generator cannot see through. Its schema becomes the underlying JSON type and format (`MoneyAmount` is `number`/`decimal`, `Month` is `integer`/`int32`, `AccountId` and `UserId` are `string`), nullable for `T?`, and it gets no component. A string primitive with `[StringLength(min, max)]` (`Headless.Generator.Primitives`) also gets `minLength` and `maxLength`, unless the attribute sets `validate: false`. A primitive that wraps another primitive (`Price : IPrimitive<Amount>`) takes the innermost value's type and format, and the tightest `[StringLength]` bounds across the chain, because a value must pass every primitive in it. Nothing else about a primitive reaches the document. Primitives from every assembly need no registration.
+**Primitives are inlined.** A type that implements `IPrimitive<T>` serializes as its underlying value through its own converter, which the native generator cannot see through. Its schema becomes the underlying JSON type and format (`MoneyAmount` is `number`/`decimal`, `Month` is `integer`/`int32`, `AccountId` and `UserId` are `string`), nullable for `T?`, and it gets no component. A string primitive with `[PrimitiveLength(min, max)]` (`Headless.Generator.Primitives`) also gets `minLength` and `maxLength`, unless the attribute sets `validate: false`. A primitive that wraps another primitive (`Price : IPrimitive<Amount>`) takes the innermost value's type and format, and the tightest `[PrimitiveLength]` bounds across the chain, because a value must pass every primitive in it. Nothing else about a primitive reaches the document. Primitives from every assembly need no registration.
 
 **`LocalizedText` publishes as a string-map component.** `LocalizedText` (`Headless.Primitives`) serializes through `LocalizedTextJsonConverter` as a flat JSON object mapping BCP-47 culture tags to strings (`{"ar":"...","en":"..."}`) and does not implement `IPrimitive<T>`. Headless publishes its `LocalizedText` component with `"type": "object"` and `"additionalProperties": { "type": "string" }` (no `properties`), preserving its XML summary, nullable `oneOf: [$ref, null]` properties, and typed `items` / `additionalProperties` on collections and dictionaries of `LocalizedText`. When a custom `CreateSchemaReferenceId` returns `null` for `LocalizedText`, the object map is inlined instead (with `"type": ["object", "null"]` on nullable properties).
 

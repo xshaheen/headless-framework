@@ -10,6 +10,31 @@ namespace Tests;
 public sealed class PostgreSqlClaimIndexTests(PostgreSqlJobsCoordinationFixture fixture)
     : JobsClaimIndexConformanceTests<PostgreSqlJobsCoordinationFixture>(fixture)
 {
+    [Fact]
+    public async Task due_time_index_keeps_status_as_its_trailing_column()
+    {
+        var ct = AbortToken;
+        await using var host = await Fixture.StartHostAsync("pg-due-index", start: false, cancellationToken: ct);
+
+        var columns = await Fixture.QueryRowsAsync(
+            """
+            SELECT a.attname
+            FROM pg_index AS ix
+            INNER JOIN pg_class AS ic ON ic.oid = ix.indexrelid
+            INNER JOIN pg_namespace AS ns ON ns.oid = ic.relnamespace
+            INNER JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord) ON TRUE
+            INNER JOIN pg_attribute AS a ON a.attrelid = ix.indrelid AND a.attnum = k.attnum
+            WHERE ns.nspname = 'headless'
+              AND ic.relname = 'ix_time_jobs_scheduled_at_id'
+            ORDER BY k.ord;
+            """,
+            static (reader, _) => Task.FromResult(reader.GetString(0)),
+            ct
+        );
+
+        columns.Should().Equal("scheduled_at", "id", "status");
+    }
+
     protected override bool Sorts(string plan) => plan.Contains("Sort", StringComparison.Ordinal);
 
     protected override bool ScansTable(string plan) => plan.Contains("Seq Scan", StringComparison.Ordinal);

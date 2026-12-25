@@ -107,7 +107,7 @@ public sealed class DispatcherTests : TestBase
 
         if (isPublished)
         {
-            await sender.ReceivedWithAnyArgs(1).SendRetryAsync(default!, default!, default!);
+            await sender.ReceivedWithAnyArgs(1).SendRetryAsync(default!, default!, default!, AbortToken);
             await releaser.DidNotReceiveWithAnyArgs().ReleasePublishedLeaseAsync(default, AbortToken);
         }
         else
@@ -202,6 +202,7 @@ public sealed class DispatcherTests : TestBase
     public async Task shutdown_releases_queued_retry_but_not_running_retry()
     {
         var timeProvider = new FakeTimeProvider();
+        await using var clocks = _BackoffClockServices(timeProvider);
         var runningEntered = _Tcs();
         var releaseRunning = _Tcs();
         var leaseReleased = _Tcs<MessageLeaseIdentity>();
@@ -230,7 +231,8 @@ public sealed class DispatcherTests : TestBase
                 o.EnablePublishParallelSend = true;
                 o.PublishBatchSize = 1;
                 o.ShutdownTimeout = TimeSpan.FromSeconds(2);
-            }
+            },
+            serviceProvider: clocks
         );
         var running = _CreateRetryMessage();
         var queued = _CreateRetryMessage();
@@ -275,6 +277,7 @@ public sealed class DispatcherTests : TestBase
     public async Task shutdown_deadline_includes_abandoned_retry_release()
     {
         var timeProvider = new FakeTimeProvider();
+        await using var clocks = _BackoffClockServices(timeProvider);
         var releaseStarted = _Tcs();
         var releaseBlocked = _Tcs();
         var runningEntered = _Tcs();
@@ -305,7 +308,8 @@ public sealed class DispatcherTests : TestBase
                 o.EnablePublishParallelSend = true;
                 o.PublishBatchSize = 1;
                 o.ShutdownTimeout = TimeSpan.FromSeconds(2);
-            }
+            },
+            serviceProvider: clocks
         );
         var retryDispatcher = (IRetryDispatcher)dispatcher;
 
@@ -419,7 +423,7 @@ public sealed class DispatcherTests : TestBase
         var fastDone = _Tcs();
         var sender = Substitute.For<IMessageSender>();
         sender
-            .SendAsync(default!, default!)
+            .SendAsync(default!, default!, AbortToken)
             .ReturnsForAnyArgs(call =>
             {
                 if (call.Arg<MediumMessage>().StorageId == slowId)
@@ -458,7 +462,7 @@ public sealed class DispatcherTests : TestBase
         var release = _Tcs<OperateResult>();
         var sender = Substitute.For<IMessageSender>();
         sender
-            .SendAsync(default!, default!)
+            .SendAsync(default!, default!, AbortToken)
             .ReturnsForAnyArgs(_ =>
             {
                 entered.TrySetResult();
@@ -478,6 +482,86 @@ public sealed class DispatcherTests : TestBase
         disposeTask.IsCompleted.Should().BeFalse("shutdown must wait for the send that is still in flight");
         release.SetResult(OperateResult.Success);
         await disposeTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+    }
+
+    [Fact]
+    public async Task should_start_the_next_send_while_an_accepted_one_is_still_being_marked()
+    {
+        var sender = new MarkingMessageSender();
+        await using var dispatcher = await _CreateStartedDispatcherAsync(sender: sender);
+
+        await _EnqueueCommittedAsync(dispatcher, 1, 2);
+        await sender.WaitForStartedAsync(1).Bounded();
+        sender.Accept(1);
+
+        // The first row is never marked before this point, so only the broker's answer can have started the second send.
+        await sender.WaitForStartedAsync(2).Bounded();
+        sender.Mark(1);
+        sender.Accept(2);
+        sender.Mark(2);
+    }
+
+    [Fact]
+    public async Task should_hold_the_next_send_until_a_send_the_broker_never_accepted_has_ended()
+    {
+        var sender = new MarkingMessageSender();
+        await using var dispatcher = await _CreateStartedDispatcherAsync(sender: sender);
+
+        await _EnqueueCommittedAsync(dispatcher, 1, 2);
+        await sender.WaitForStartedAsync(1).Bounded();
+        sender.Fail(1);
+        await sender.WaitForStartedAsync(2).Bounded();
+        sender.Accept(2);
+        sender.Mark(2);
+
+        sender
+            .Log.Should()
+            .StartWith(["start 1", "end 1", "start 2"], "a later message must not overtake a failing one");
+    }
+
+    [Fact]
+    public async Task should_keep_at_most_eight_sent_rows_waiting_to_be_marked()
+    {
+        const int window = 8;
+        const int total = 20;
+        var sender = new MarkingMessageSender();
+        await using var dispatcher = await _CreateStartedDispatcherAsync(sender: sender);
+        for (var id = 1; id <= total; id++)
+        {
+            sender.Accept(id);
+        }
+
+        await _EnqueueCommittedAsync(dispatcher, [.. Enumerable.Range(1, total)]);
+        await sender.WaitForStartedAsync(window).Bounded();
+        for (var id = 1; id <= total; id++)
+        {
+            sender.Mark(id);
+            await sender.WaitForStartedAsync(Math.Min(id + window, total)).Bounded();
+        }
+
+        sender.PeakInFlight.Should().Be(window, "a host that dies leaves every unmarked row to be sent again");
+    }
+
+    [Fact]
+    public async Task should_wait_for_a_row_still_being_marked_on_shutdown()
+    {
+        var sender = new MarkingMessageSender();
+        await using var dispatcher = await _CreateStartedDispatcherAsync(sender: sender, configure: o =>
+            o.ShutdownTimeout = TimeSpan.FromSeconds(10)
+        );
+        await using var idleDispatcher = await _CreateStartedDispatcherAsync();
+        await _EnqueueCommittedAsync(dispatcher, 1);
+        await sender.WaitForStartedAsync(1).Bounded();
+        sender.Accept(1);
+
+        // A single pending row leaves every other slot free, so a stop that waits for one slot too few ends at once. The
+        // idle dispatcher stops later along the same path, so a stop that ends too early has ended by the time it does.
+        var disposeTask = dispatcher.DisposeAsync(TimeSpan.FromSeconds(10), AbortToken).AsTask();
+        await idleDispatcher.DisposeAsync(TimeSpan.FromSeconds(10), AbortToken).AsTask().Bounded();
+
+        disposeTask.IsCompleted.Should().BeFalse("a sent row left unmarked is sent again by the relay");
+        sender.Mark(1);
+        await disposeTask.Bounded();
     }
 
     [Fact]
@@ -857,6 +941,45 @@ public sealed class DispatcherTests : TestBase
         await sender.WaitForCountAsync(1, AbortToken).Bounded();
 
         sender.ReceivedMessages.Should().ContainSingle().Which.Should().BeSameAs(message);
+    }
+
+    [Fact]
+    public async Task should_keep_sending_when_the_host_stop_cancels_one_send_before_the_dispatcher_stops()
+    {
+        // given: a host that has begun to stop, whose dispatcher still runs, and a sender its stop cancels once
+        using var lifetime = new TestHostApplicationLifetime();
+        lifetime.SignalStopping();
+        var cancelledId = _StorageGuid(1);
+        var nextId = _StorageGuid(2);
+        var nextSent = _Tcs();
+        var sender = Substitute.For<IMessageSender>();
+        sender
+            .SendAsync(default!, default!, AbortToken)
+            .ReturnsForAnyArgs(call =>
+            {
+                if (call.Arg<MediumMessage>().StorageId == cancelledId)
+                {
+                    return Task.FromException<OperateResult>(new OperationCanceledException());
+                }
+
+                nextSent.TrySetResult();
+                return Task.FromResult(OperateResult.Success);
+            });
+        await using var dispatcher = await _CreateStartedDispatcherAsync(sender: sender, lifetime: lifetime);
+        var committed = (ICommittedMessageDispatcher)dispatcher;
+
+        // when
+        await committed.EnqueueCommittedMessageAsync(
+            _CreateTestMessage(cancelledId),
+            committed.StartCommittedCapacityWait()
+        );
+        await committed.EnqueueCommittedMessageAsync(
+            _CreateTestMessage(nextId),
+            committed.StartCommittedCapacityWait()
+        );
+
+        // then: the cancelled send did not end the sending loop
+        await nextSent.Task.Bounded();
     }
 
     [Fact]
@@ -1258,6 +1381,7 @@ public sealed class DispatcherTests : TestBase
         var flushStarted = _Tcs();
         var releaseFlush = _Tcs();
         var timeProvider = new FakeTimeProvider();
+        await using var clocks = _BackoffClockServices(timeProvider);
         _storage
             .ChangePublishStateToDelayedAsync(default!, AbortToken)
             .ReturnsForAnyArgs(_ =>
@@ -1265,7 +1389,10 @@ public sealed class DispatcherTests : TestBase
                 flushStarted.TrySetResult();
                 return new ValueTask(releaseFlush.Task);
             });
-        await using var dispatcher = await _CreateStartedDispatcherAsync(timeProvider: timeProvider);
+        await using var dispatcher = await _CreateStartedDispatcherAsync(
+            timeProvider: timeProvider,
+            serviceProvider: clocks
+        );
         await dispatcher.EnqueueToScheduler(
             _CreateTestMessage(_StorageGuid(1)),
             timeProvider.GetUtcNow().AddSeconds(50),
@@ -1301,7 +1428,8 @@ public sealed class DispatcherTests : TestBase
     {
         _logger.IsEnabled(LogLevel.Error).Returns(true);
         var timeProvider = new TimerSignalingFakeTimeProvider(DateTimeOffset.UnixEpoch);
-        var (dispatcher, release) = await _StartBlockedExecutionAsync(timeProvider: timeProvider);
+        await using var clocks = _BackoffClockServices(timeProvider);
+        var (dispatcher, release) = await _StartBlockedExecutionAsync(serviceProvider: clocks);
         await using (dispatcher)
         {
             var firstDispose = dispatcher.DisposeAsync(TimeSpan.FromSeconds(2), AbortToken).AsTask();
@@ -1483,7 +1611,7 @@ public sealed class DispatcherTests : TestBase
     }
 
     private async Task<(Dispatcher Dispatcher, TaskCompletionSource Release)> _StartBlockedExecutionAsync(
-        TimeProvider? timeProvider = null,
+        IServiceProvider? serviceProvider = null,
         CancellationToken? stoppingToken = null
     )
     {
@@ -1498,7 +1626,7 @@ public sealed class DispatcherTests : TestBase
                 return OperateResult.Success;
             });
         var dispatcher = await _CreateStartedDispatcherAsync(
-                timeProvider: timeProvider,
+                serviceProvider: serviceProvider,
                 configure: o =>
                 {
                     o.EnableSubscriberParallelExecute = true;
@@ -1527,7 +1655,7 @@ public sealed class DispatcherTests : TestBase
     private static void _StubRetrySend(IMessageSender sender, Action<RetryExecutionState> onRetry)
     {
         sender
-            .SendRetryAsync(default!, default!, default!)
+            .SendRetryAsync(default!, default!, default!, AbortToken)
             .ReturnsForAnyArgs(call =>
             {
                 onRetry(call.Arg<RetryExecutionState>());
@@ -1538,7 +1666,7 @@ public sealed class DispatcherTests : TestBase
     private static void _StubRetrySend(IMessageSender sender, Func<RetryExecutionState, Task<OperateResult>> handler)
     {
         sender
-            .SendRetryAsync(default!, default!, default!)
+            .SendRetryAsync(default!, default!, default!, AbortToken)
             .ReturnsForAnyArgs(call => handler(call.Arg<RetryExecutionState>()));
     }
 
@@ -1605,6 +1733,17 @@ public sealed class DispatcherTests : TestBase
         var message = _CreateTestMessage();
         var waiting = committed.EnqueueCommittedMessageAsync(message, committed.StartCommittedCapacityWait()).AsTask();
         return (accepted + 1, message, waiting);
+    }
+
+    private static async Task _EnqueueCommittedAsync(Dispatcher dispatcher, params int[] ids)
+    {
+        var committed = (ICommittedMessageDispatcher)dispatcher;
+        foreach (var id in ids)
+        {
+            await committed
+                .EnqueueCommittedMessageAsync(_CreateTestMessage(id), committed.StartCommittedCapacityWait())
+                .ConfigureAwait(false);
+        }
     }
 
     private static MediumMessage _CreateTestMessage(int storageId) => _CreateTestMessage(_StorageGuid(storageId));
@@ -2178,7 +2317,7 @@ public sealed class DispatcherTests : TestBase
 
         var sender = Substitute.For<IMessageSender>();
         sender
-            .SendAsync(default!, default!)
+            .SendAsync(default!, default!, AbortToken)
             .ReturnsForAnyArgs(async call =>
             {
                 var id = call.Arg<MediumMessage>().StorageId;
@@ -2255,16 +2394,93 @@ public sealed class DispatcherTests : TestBase
             return await Sent.SendAsync(message).ConfigureAwait(false);
         }
 
-        public Task<OperateResult> SendAsync(MediumMessage message, IServiceProvider dispatchServices) =>
-            SendAsync(message);
+        public Task<OperateResult> SendAsync(
+            MediumMessage message,
+            IServiceProvider dispatchServices,
+            CancellationToken stoppingToken
+        ) => SendAsync(message);
 
         public Task<OperateResult> SendRetryAsync(
             MediumMessage message,
             IServiceProvider dispatchServices,
-            RetryExecutionState executionState
+            RetryExecutionState executionState,
+            CancellationToken stoppingToken
         ) => SendAsync(message);
 
         internal void Release() => _gate.TrySetResult();
+    }
+
+    /// <summary>Lets a test end the broker's part and the storage part of each send on its own.</summary>
+    private sealed class MarkingMessageSender : IMessageSender
+    {
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, Send> _sends = new();
+        private readonly System.Collections.Concurrent.ConcurrentQueue<string> _log = new();
+
+        private int _inFlight;
+
+        internal IReadOnlyList<string> Log => [.. _log];
+
+        // Only the sending loop starts sends, one after the other, so nothing races this write.
+        internal int PeakInFlight { get; private set; }
+
+        public async Task<OperateResult> SendAsync(MediumMessage message)
+        {
+            var id = _Number(message.StorageId);
+            var send = _Get(id);
+            _log.Enqueue($"start {id}");
+            PeakInFlight = Math.Max(PeakInFlight, Interlocked.Increment(ref _inFlight));
+            send.Started.TrySetResult();
+
+            if (!await send.Accepted.Task.ConfigureAwait(false))
+            {
+                _End(id);
+                return OperateResult.Failed(new TimeoutException("the broker did not accept the send"));
+            }
+
+            message.BrokerAccepted?.TrySetResult();
+            await send.Marked.Task.ConfigureAwait(false);
+            _End(id);
+            return OperateResult.Success;
+        }
+
+        public Task<OperateResult> SendAsync(
+            MediumMessage message,
+            IServiceProvider dispatchServices,
+            CancellationToken stoppingToken
+        ) => SendAsync(message);
+
+        public Task<OperateResult> SendRetryAsync(
+            MediumMessage message,
+            IServiceProvider dispatchServices,
+            RetryExecutionState executionState,
+            CancellationToken stoppingToken
+        ) => SendAsync(message);
+
+        internal Task WaitForStartedAsync(int id) => _Get(id).Started.Task;
+
+        internal void Accept(int id) => _Get(id).Accepted.TrySetResult(true);
+
+        internal void Fail(int id) => _Get(id).Accepted.TrySetResult(false);
+
+        internal void Mark(int id) => _Get(id).Marked.TrySetResult();
+
+        private void _End(int id)
+        {
+            Interlocked.Decrement(ref _inFlight);
+            _log.Enqueue($"end {id}");
+        }
+
+        private Send _Get(int id) =>
+            _sends.GetOrAdd(_StorageGuid(id), static _ => new Send(_Tcs(), _Tcs<bool>(), _Tcs()));
+
+        private static int _Number(Guid storageId) =>
+            int.Parse(storageId.ToString("N"), System.Globalization.CultureInfo.InvariantCulture);
+
+        private sealed record Send(
+            TaskCompletionSource Started,
+            TaskCompletionSource<bool> Accepted,
+            TaskCompletionSource Marked
+        );
     }
 
     private sealed class SynchronouslyBlockingMessageSender : IMessageSender, IDisposable
@@ -2280,13 +2496,17 @@ public sealed class DispatcherTests : TestBase
             return Task.FromResult(OperateResult.Success);
         }
 
-        public Task<OperateResult> SendAsync(MediumMessage message, IServiceProvider dispatchServices) =>
-            SendAsync(message);
+        public Task<OperateResult> SendAsync(
+            MediumMessage message,
+            IServiceProvider dispatchServices,
+            CancellationToken stoppingToken
+        ) => SendAsync(message);
 
         public Task<OperateResult> SendRetryAsync(
             MediumMessage message,
             IServiceProvider dispatchServices,
-            RetryExecutionState executionState
+            RetryExecutionState executionState,
+            CancellationToken stoppingToken
         ) => SendAsync(message);
 
         internal void Release() => _release.Set();
@@ -2311,6 +2531,8 @@ public sealed class DispatcherTests : TestBase
         public bool StopRequested { get; private set; }
 
         public void StopApplication() => StopRequested = true;
+
+        public void SignalStopping() => _stoppingCts.Cancel();
 
         public void Dispose()
         {

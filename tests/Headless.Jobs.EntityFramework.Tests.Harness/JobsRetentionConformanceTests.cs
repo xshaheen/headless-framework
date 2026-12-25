@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using System.Data.Common;
 using Headless.Fencing;
 using Headless.Jobs;
@@ -144,6 +145,46 @@ public abstract class JobsRetentionConformanceTests<TFixture>(TFixture fixture) 
         (await host.Persistence.GetWorkflowAsync(wf2Id, AbortToken)).Should().BeNull();
     }
 
+    [Fact]
+    public virtual async Task a_workflow_purge_leaves_no_connection_open_on_a_pooled_context()
+    {
+        // given
+        await using var host = await fixture.StartHostAsync(
+            "wf-retention-connection",
+            start: false,
+            cancellationToken: AbortToken
+        );
+        var dbFactory = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
+
+        // when
+        await host.Persistence.PurgeExpiredWorkflowsAsync(maxBatchSize: 1, AbortToken);
+
+        // then: the host runs no background work, so leasing this many at once reaches every context the purge returned.
+        var leased = new List<JobsDbContext>();
+
+        try
+        {
+            for (var i = 0; i < 8; i++)
+            {
+                var db = await dbFactory.CreateDbContextAsync(AbortToken);
+                leased.Add(db);
+                await db.Set<JobWorkflowInstanceEntity>().AnyAsync(AbortToken);
+            }
+
+            leased
+                .Select(db => db.Database.GetDbConnection().State)
+                .Should()
+                .AllBeEquivalentTo(ConnectionState.Closed, "a query must give its connection back when it ends");
+        }
+        finally
+        {
+            foreach (var db in leased)
+            {
+                await db.DisposeAsync();
+            }
+        }
+    }
+
     /// <summary>Throws a non-transient error when deleting the targeted workflow instance row.</summary>
     private sealed class FailFirstWorkflowInstanceDelete : DbCommandInterceptor
     {
@@ -275,7 +316,7 @@ public abstract class JobsRetentionConformanceTests<TFixture>(TFixture fixture) 
             CronJobId = cronJobId,
             Function = "report.build",
             Status = JobStatus.Failed,
-            ExecutionTime = dueAt.UtcDateTime,
+            ScheduledAt = dueAt.UtcDateTime,
             ExecutedAt = dueAt,
             CreatedAt = dueAt,
             UpdatedAt = dueAt,
@@ -327,7 +368,7 @@ public abstract class JobsRetentionConformanceTests<TFixture>(TFixture fixture) 
             Id = Guid.NewGuid(),
             Function = "billing.charge",
             Status = status,
-            ExecutionTime = finishedAt.UtcDateTime,
+            ScheduledAt = finishedAt.UtcDateTime,
             ExecutedAt = finishedAt,
             CreatedAt = finishedAt,
             UpdatedAt = finishedAt,

@@ -4,6 +4,7 @@ using System.Data.Common;
 using Headless.Jobs.Infrastructure;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Tests.Provider;
 
@@ -25,6 +26,20 @@ public sealed class TimeJobDeleteConflictClassifierTests : TestBase
         );
 
         result.Should().BeTrue();
+    }
+
+    [Fact]
+    public void should_not_retry_after_execution_strategy_exhausts_its_retry_limit()
+    {
+        var exception = new RetryLimitExceededException("strategy exhausted", new FakeDbException(sqlState: "40P01"));
+
+        var result = JobsTreeDeleteConflicts.IsRetryableTreeDeleteFailure(
+            exception,
+            commitStarted: false,
+            CancellationToken.None
+        );
+
+        result.Should().BeFalse("the application's own strategy already spent its attempts on this fault");
     }
 
     [Fact]

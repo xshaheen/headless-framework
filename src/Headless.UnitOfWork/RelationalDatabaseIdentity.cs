@@ -32,6 +32,7 @@ public static class RelationalDatabaseIdentity
 
     // Npgsql's key for its host list; its builder resolves the "Server" synonym to it.
     private const string _HostKey = "Host";
+    private const string _PortKey = "Port";
 
     private static readonly string[] _LoopbackAliases = ["localhost", "127.0.0.1", "[::1]", "::1", "(local)", "."];
 
@@ -60,13 +61,13 @@ public static class RelationalDatabaseIdentity
             return false;
         }
 
-        var configuredSources = _DataSources(configured);
+        var configuredSources = GetDataSources(configured);
         if (configuredSources.Count == 0)
         {
             return false;
         }
 
-        var candidateSources = _DataSources(candidate);
+        var candidateSources = GetDataSources(candidate);
 
         // Every host the candidate can reach must be one the participant is configured for: an opened multi-host
         // connection names the one host it reached, which must be in the configured list.
@@ -147,7 +148,7 @@ public static class RelationalDatabaseIdentity
     /// inline port (<c>pg1:5433</c>) or the shared <c>Port</c>. The listed hosts are taken to serve one database: a
     /// multi-host source is a set of replicas or failover peers of the same database name.
     /// </remarks>
-    private static HashSet<string> _DataSources(DbConnection connection)
+    internal static HashSet<string> GetDataSources(DbConnection connection)
     {
         var sources = new HashSet<string>(StringComparer.Ordinal);
 
@@ -184,6 +185,16 @@ public static class RelationalDatabaseIdentity
         )
         {
             return sources;
+        }
+
+        // Only the host and the shared port name a data source. The other settings stay out, because some are valid only
+        // beside a host list: Npgsql refuses "Target Session Attributes" on a single host.
+        var hasPort = builder.TryGetValue(_PortKey, out var port);
+        builder.Clear();
+
+        if (hasPort)
+        {
+            builder[_PortKey] = port;
         }
 
         foreach (var host in hosts.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 
 namespace Headless.Jobs.Infrastructure;
@@ -74,6 +75,20 @@ internal static class JobsStoreClock
             : null;
     }
 
+    /// <summary>
+    /// Whether the backend translates <c>DateTimeOffset.UtcNow</c> in a query to its own clock, so an autocommit
+    /// statement can compare against it without reading the clock first. An embedded store such as SQLite runs on the
+    /// host clock.
+    /// </summary>
+    /// <remarks>
+    /// Never write <c>DateTime.UtcNow</c> in such a query: SQL Server translates it to <c>GETUTCDATE()</c>, which rounds
+    /// to 3.33 ms, so it can disagree with the full-precision instants the store wrote.
+    /// </remarks>
+    public static bool IsTranslated(DbContext dbContext)
+    {
+        return _StatementClockSql(dbContext.Database.ProviderName) is not null;
+    }
+
     private static string? _StatementClockSql(string? providerName)
     {
         return providerName switch
@@ -86,12 +101,11 @@ internal static class JobsStoreClock
 
     private static async Task<DateTime> _ReadAsync(DbContext dbContext, string sql, CancellationToken cancellationToken)
     {
-        var storeUtcNow = await dbContext
-            .Database.SqlQueryRaw<DateTime>(sql)
-            .SingleAsync(cancellationToken)
+        var storeNow = await dbContext
+            .RunStatementAsync(ct => dbContext.Database.SqlQueryRaw<DateTime>(sql).SingleAsync(ct), cancellationToken)
             .ConfigureAwait(false);
 
         // Both expressions are UTC by construction; the providers surface them as Kind=Unspecified.
-        return DateTime.SpecifyKind(storeUtcNow, DateTimeKind.Utc);
+        return DateTime.SpecifyKind(storeNow, DateTimeKind.Utc);
     }
 }

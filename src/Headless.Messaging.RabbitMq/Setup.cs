@@ -294,11 +294,7 @@ public static class SetupMessagingRabbitMq
             _ApplyHostPrefix(services);
 
             services.AddKeyedSingleton<IConnectionChannelPool>(name, (sp, _) =>
-                new ConnectionChannelPool(
-                    sp.GetRequiredService<ILogger<ConnectionChannelPool>>(),
-                    sp.GetRequiredService<IOptions<MessagingOptions>>(),
-                    _Options(sp)
-                )
+                new ConnectionChannelPool(sp.GetRequiredService<ILogger<ConnectionChannelPool>>(), _Options(sp))
             );
             services.AddKeyedSingleton<IBusTransport>(name, (sp, _) =>
                 new RabbitMqTransport(

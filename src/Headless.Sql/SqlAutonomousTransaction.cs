@@ -11,9 +11,15 @@ namespace Headless.Sql;
 /// <summary>
 /// Runs one store call on its own connection and READ COMMITTED transaction, commits it, and retries a transient
 /// fault raised before the commit started: whatever <see cref="RelationalTransientFaults" /> classifies as transient
-/// (a deadlock, a serialization conflict, a lock timeout, a dropped connection, a capacity fault).
+/// (a deadlock, a serialization conflict, a lock timeout, a dropped connection, a capacity fault), except a command
+/// that ran past its timeout.
 /// </summary>
 /// <remarks>
+/// <para>
+/// A command that ran past its timeout is never repeated, although PostgreSQL's driver calls it transient: another
+/// attempt would hold the caller, and load the database, for the whole timeout again. A timeout raised while the
+/// connection opens is retried, because no statement ran.
+/// </para>
 /// <para>
 /// A fault raised once the commit started is never retried, whatever its classification: the commit may have
 /// succeeded on the server before it failed on the wire, and a retry would apply the call twice. It surfaces
@@ -82,7 +88,8 @@ public static class SqlAutonomousTransaction
     /// <c>headless.sql.operation</c>. Pass a constant: each distinct value is a separate metric series.
     /// </param>
     /// <param name="attempt">
-    /// One self-contained attempt: it opens its own connection and transaction, and calls
+    /// One self-contained attempt: it opens its own connection and transaction, calls
+    /// <see cref="SqlAutonomousAttempt.MarkConnectionOpened" /> immediately after the open, and calls
     /// <see cref="SqlAutonomousAttempt.MarkCommitStarted" /> immediately before it commits.
     /// </param>
     /// <param name="timeProvider">The clock retries wait on.</param>
@@ -92,8 +99,8 @@ public static class SqlAutonomousTransaction
     /// <param name="cancellationToken">Token used to cancel the call and the waits between attempts.</param>
     /// <returns>The successful attempt's result.</returns>
     /// <remarks>
-    /// The fault that ends the call, a non-transient one, one raised after the commit started, or the last
-    /// attempt's, propagates unchanged, except a database fault raised before the commit started after
+    /// The fault that ends the call (a non-transient one, a command timeout, one raised after the commit started, or the
+    /// last attempt's) propagates unchanged, except a database fault raised before the commit started after
     /// <paramref name="cancellationToken" /> was cancelled, which surfaces as the cancellation.
     /// </remarks>
     /// <exception cref="OperationCanceledException">
@@ -151,7 +158,7 @@ public static class SqlAutonomousTransaction
                     },
                     ex =>
                     {
-                        if (current.CommitStarted || !RelationalTransientFaults.IsTransient(ex, cancellationToken))
+                        if (!current.MayRetry(ex, cancellationToken))
                         {
                             return false;
                         }
@@ -189,6 +196,7 @@ public static class SqlAutonomousTransaction
         await Task.Yield();
         await using var connection = createConnection();
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        attempt.MarkConnectionOpened();
         // Explicit so the call runs at READ COMMITTED whatever the server default or a pooled session last used: a
         // stricter level turns a lock wait or a lost insert race into a conflict, and SQL Server refuses READPAST.
         await using var transaction = await connection

@@ -344,7 +344,7 @@ internal sealed class ProblemDetailsTransformer : IOpenApiOperationTransformer
                 (
                     "error",
                     Error(
-                        ApiResultErrorCodes.PreconditionFailed,
+                        CommonErrorCodes.PreconditionFailed,
                         "The resource no longer matches the precondition the request sent. Read it again, then retry."
                     )
                 )

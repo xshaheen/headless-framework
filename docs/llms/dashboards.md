@@ -29,7 +29,7 @@ Read [jobs.md](jobs.md) for Headless Jobs and [messaging.md](messaging.md) for H
 - Call `HttpContext.SignOutHeadlessDashboardAsync()` for the shell, and `SignOutHeadlessDashboardAsync(name)` for a dashboard a host writes, from the host's own sign-out, so dashboard sessions end with the application session.
 - The shell's document replaces any `Content-Security-Policy` header already on its response. Add the sources a module or the host needs through `ConfigureContentSecurityPolicy`, never by loosening the policy in host middleware.
 - Never put production credentials or API keys in source, examples, logs, URLs, or frontend storage.
-- `WithNoAuth()` and `AuthMode.None` make a dashboard public. Use them only in an isolated development environment.
+- `WithNoAuth()` and `DashboardAuthenticationMode.Anonymous` make a dashboard public. Use them only in an isolated development environment.
 
 ## Choosing an authentication mode
 
@@ -38,7 +38,7 @@ Read [jobs.md](jobs.md) for Headless Jobs and [messaging.md](messaging.md) for H
 | Host | `WithHostAuthentication(...)` | The application already signs users in, with a cookie, OpenID Connect, or a bearer token | Separate view and operate policies per module, server-side session with idle and absolute expiry; same origin only |
 | Basic | `WithBasicAuth(user, password)` | A small standalone deployment needs simple credentials | One shared credential for viewing and operating every module; the application owns secret storage and rotation |
 | API key | `WithApiKey(key)` | Automation or a controlled operator client needs bearer access | One shared credential for viewing and operating every module; the application owns key distribution and rotation |
-| None | `WithNoAuth()` | Isolated local development only | No access control |
+| Anonymous | `WithNoAuth()` | Isolated local development only | No access control: everyone who can reach the dashboard may view and operate it |
 
 There is no custom-validator mode. To sign operators in with your own credential check, write an ASP.NET Core authentication handler, register it in the host, and use host mode over it.
 
@@ -192,7 +192,7 @@ Correlation flows on its own: a message a running job publishes takes the run's 
 
 Options validate at startup; invalid host options fail with `OptionsValidationException`.
 
-`WithHostAuthentication(Action<DashboardHostAuthenticationOptions>? configure = null)` sets a `DashboardHostAuthenticationOptions`. A dashboard a host writes reads the same type from `AuthConfig.Host`; `AddDashboardAuthentication(name)` binds `Headless:Dashboard:Authentication:{name}` (`AuthConfig.SectionPath`) in isolation. `Headless.Dashboard` and the discovery and module packages (`Headless.Dashboard.Consul`, `Headless.Dashboard.Coordination`, `Headless.Dashboard.K8s`, `Headless.Cluster.Dashboard`, `Headless.DevInbox.Dashboard`, `Headless.Jobs.Dashboard`, `Headless.Leases.Dashboard`, `Headless.RateLimiting.Dashboard`, `Headless.Sequences.Dashboard`) ship generated `ConfigurationSchema.json` files for `appsettings.json` completion; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
+`WithHostAuthentication(Action<DashboardHostAuthenticationOptions>? configure = null)` sets a `DashboardHostAuthenticationOptions`. A dashboard a host writes reads the same type from `DashboardAuthenticationOptions.Host`; `AddDashboardAuthentication(name)` binds `Headless:Dashboard:Authentication:{name}` (`DashboardAuthenticationOptions.SectionPath`) in isolation. `Headless.Dashboard` and the discovery and module packages (`Headless.Dashboard.Consul`, `Headless.Dashboard.Coordination`, `Headless.Dashboard.K8s`, `Headless.Cluster.Dashboard`, `Headless.DevInbox.Dashboard`, `Headless.Jobs.Dashboard`, `Headless.Leases.Dashboard`, `Headless.RateLimiting.Dashboard`, `Headless.Sequences.Dashboard`) ship generated `ConfigurationSchema.json` files for `appsettings.json` completion; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
 
 | Option | Default | Description |
 | --- | --- | --- |

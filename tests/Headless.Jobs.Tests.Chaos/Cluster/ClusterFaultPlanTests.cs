@@ -61,7 +61,7 @@ public sealed class ClusterFaultPlanTests : TestBase
     {
         var kinds = Enum.GetValues<ClusterFaultKind>();
 
-        var plan = ClusterFaultPlan.Create(seed, TimeSpan.FromSeconds(90), kinds.Length, nodes: 3, _Freeze);
+        var plan = ClusterFaultPlan.Create(seed, TimeSpan.FromSeconds(120), kinds.Length, nodes: 3, _Freeze);
 
         plan.Faults.Select(fault => fault.Kind).Should().BeEquivalentTo(kinds);
     }

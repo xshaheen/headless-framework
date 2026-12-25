@@ -7,8 +7,10 @@ using Headless.Messaging;
 using Headless.Messaging.Aws;
 using Headless.Testing.Testcontainers;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Tests.Helpers;
 
 namespace Tests;
 
@@ -151,11 +153,15 @@ public sealed class LocalStackTestFixture : HeadlessLocalStackFixture, ICollecti
             MessageLane.Queue => new AmazonSqsQueueTransport(NullLogger<AmazonSqsQueueTransport>.Instance, options),
             _ => throw new ArgumentOutOfRangeException(nameof(lane), lane, null),
         };
+        var clientLog = new List<(LogLevel Level, EventId EventId, string Message)>();
+        var loggerFactory = LoggerFactory.Create(logging =>
+            logging.AddProvider(new CapturingLoggerProvider(clientLog))
+        );
         var consumer = new AmazonSqsConsumerClient(
             group,
             sessionOptions.Concurrency,
             options,
-            NullLogger<AmazonSqsConsumerClient>.Instance,
+            loggerFactory.CreateLogger<AmazonSqsConsumerClient>(),
             lane switch
             {
                 MessageLane.Bus => MessageLane.Bus,
@@ -228,6 +234,7 @@ public sealed class LocalStackTestFixture : HeadlessLocalStackFixture, ICollecti
                     finally
                     {
                         cleanupClient.Dispose();
+                        loggerFactory.Dispose();
                     }
                 },
                 createReplacementSession: createReplacement
@@ -242,7 +249,8 @@ public sealed class LocalStackTestFixture : HeadlessLocalStackFixture, ICollecti
                             replacementToken,
                             sessionOptions
                         )
-                    : null
+                    : null,
+                clientLog: clientLog
             );
         }
         catch
@@ -250,6 +258,7 @@ public sealed class LocalStackTestFixture : HeadlessLocalStackFixture, ICollecti
             await consumer.DisposeAsync();
             await producer.DisposeAsync();
             cleanupClient.Dispose();
+            loggerFactory.Dispose();
             throw;
         }
     }

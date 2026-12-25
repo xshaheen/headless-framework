@@ -318,7 +318,9 @@ public static class SetupRedisCache
         // installing the package standalone (no ServiceDefaults, no sibling that happens to register it) throws
         // 'No service for type TimeProvider' at resolve time.
         services.TryAddSingleton(TimeProvider.System);
-        services.TryAddSingleton<IJsonOptionsProvider>(new DefaultJsonOptionsProvider());
+        services.TryAddSingleton<IJsonOptionsProvider>(sp => new DefaultJsonOptionsProvider(
+            sp.GetService<EnumNaming>()
+        ));
         services.TryAddSingleton<IJsonSerializer>(sp => new SystemJsonSerializer(
             sp.GetRequiredService<IJsonOptionsProvider>()
         ));

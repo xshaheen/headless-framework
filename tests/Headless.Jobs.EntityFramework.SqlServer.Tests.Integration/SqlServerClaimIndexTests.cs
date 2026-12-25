@@ -17,6 +17,11 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
 {
     private static readonly XNamespace _ShowPlanNs = "http://schemas.microsoft.com/sqlserver/2004/07/showplan";
 
+    // A share of due occurrences large enough for SQL Server to prefer reading in time order, beside a history long enough
+    // that scanning the whole table is never the cheaper plan.
+    private const int _DueBacklog = 2_000;
+    private const int _FinishedHistory = 20_000;
+
     // The fixture keeps its tables between tests and deletes their rows, which leaves emptied pages behind for a while.
     // The optimizer counts pages, so each plan here is checked on rebuilt tables.
     public override async ValueTask InitializeAsync()
@@ -32,8 +37,8 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
         await using var host = await Fixture.StartHostAsync("claim-index-descendants", ct);
 
         // Seed 101 three-level trees (303 rows, 202 idle descendants) so the optimizer sees the same multi-tree
-        // cardinality where an unpinned direct claim scans IX_TimeJobs_ExecutionTime_Id_Claimable from
-        // ExecutionTime IS NULL under UPDLOCK and an unpinned fallback claim can scan PK_TimeJobs.
+        // cardinality where an unpinned direct claim scans IX_TimeJobs_ScheduledAt_Id_Claimable from
+        // ScheduledAt IS NULL under UPDLOCK and an unpinned fallback claim can scan PK_TimeJobs.
         var roots = Enumerable
             .Range(0, 101)
             .Select(_ =>
@@ -55,7 +60,7 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
                 {
                     Id = Guid.NewGuid(),
                     Function = "desc-plan-root",
-                    ExecutionTime = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+                    ScheduledAt = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc),
                     Children = [child],
                 };
             })
@@ -66,7 +71,7 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
         candidates.Should().HaveCount(roots.Length);
 
         await Fixture.ExecuteSqlAsync(
-            $"UPDATE {Fixture.QualifiedTimeJobsTable} SET [ExecutionTime] = {Fixture.UtcNowOffsetSqlExpression(-10)} WHERE [ExecutionTime] IS NOT NULL;",
+            $"UPDATE {Fixture.QualifiedTimeJobsTable} SET [ScheduledAt] = {Fixture.UtcNowOffsetSqlExpression(-10)} WHERE [ScheduledAt] IS NOT NULL;",
             ct
         );
 
@@ -112,7 +117,7 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
                 index.GetFilter() is not null
                 && index
                     .Properties.Select(p => p.Name)
-                    .SequenceEqual([nameof(TimeJobEntity.ExecutionTime), nameof(TimeJobEntity.Id)])
+                    .SequenceEqual([nameof(TimeJobEntity.ScheduledAt), nameof(TimeJobEntity.Id)])
             )
             .GetDatabaseName()!;
 
@@ -165,7 +170,7 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
             );
 
         // Direct root claims must seek PK_TimeJobs for @requested rather than walking the filtered claimable index
-        // from ExecutionTime IS NULL (which holds transaction-duration UPDLOCKs on non-matching descendants).
+        // from ScheduledAt IS NULL (which holds transaction-duration UPDLOCKs on non-matching descendants).
         var directRootClaimPlan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(
             "%OPENJSON(@requested)%UPDATE candidate%",
             ct
@@ -216,7 +221,7 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
                 directRootClaimPlan
             );
 
-        // Small-table fallback sweeps must seek the filtered claimable index past ExecutionTime IS NULL descendants
+        // Small-table fallback sweeps must seek the filtered claimable index past ScheduledAt IS NULL descendants
         // rather than scanning PK_TimeJobs under UPDLOCK.
         var fallbackClaimed = await host.Persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct);
         fallbackClaimed.Should().NotBeEmpty();
@@ -239,7 +244,7 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
                 x =>
                     x.Op == "Index Seek"
                     && string.Equals(x.Index, $"[{claimableIndexName}]", StringComparison.OrdinalIgnoreCase),
-                "small-table fallback claims must seek {0} past ExecutionTime IS NULL descendants; ops: [{1}]; plan:\n{2}",
+                "small-table fallback claims must seek {0} past ScheduledAt IS NULL descendants; ops: [{1}]; plan:\n{2}",
                 claimableIndexName,
                 string.Join(", ", fallbackReads.Select(x => $"{x.Op}({x.Index})")),
                 fallbackPlan
@@ -272,6 +277,79 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
                 string.Join(", ", fallbackReads.Select(x => $"{x.Op}({x.Index})")),
                 fallbackPlan
             );
+    }
+
+    /// <summary>
+    /// With a backlog of due occurrences, SQL Server expects to meet one soon in time order. Unless the claim states the
+    /// claimable index's filter, it walks the finished history from its oldest row, with a lookup for each.
+    /// </summary>
+    [Fact]
+    public async Task cron_fallback_claim_reads_the_claimable_index_and_not_the_finished_history()
+    {
+        var ct = AbortToken;
+        await using var host = await Fixture.StartHostAsync("claim-index-cron-fallback", ct);
+        await SeedOccurrenceHistoryAsync(host, ct);
+
+        await using var db = await host
+            .Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
+            .CreateDbContextAsync(ct);
+        var occurrences = db.Set<CronJobOccurrenceEntity<CronJobEntity>>()
+            .Select(x => new
+            {
+                x.Id,
+                x.Status,
+                x.ScheduledAt,
+            });
+        var finished = await occurrences
+            .Where(x => x.Status == JobStatus.Succeeded)
+            .OrderBy(x => x.ScheduledAt)
+            .FirstAsync(ct);
+        var due = await occurrences.OrderByDescending(x => x.ScheduledAt).FirstAsync(ct);
+        await Fixture.CopyRowAsync<CronJobOccurrenceEntity<CronJobEntity>>(
+            host,
+            finished.Id,
+            Enumerable.Range(1, _FinishedHistory).Select(i => finished.ScheduledAt.AddSeconds(-i)),
+            ct
+        );
+        await Fixture.CopyRowAsync<CronJobOccurrenceEntity<CronJobEntity>>(
+            host,
+            due.Id,
+            Enumerable.Range(1, _DueBacklog).Select(i => due.ScheduledAt.AddMinutes(i)),
+            ct
+        );
+        await using (var connection = Fixture.CreateConnection())
+        {
+            await connection.OpenAsync(ct);
+            await AnalyzeAsync(connection, Fixture.QualifiedCronJobOccurrencesTable, ct);
+        }
+
+        // The new statistics retire the plan of any earlier sweep. The host's own sweep may run first; it runs the same
+        // statement, so either run leaves the plan.
+        _ = await host.Persistence.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct);
+
+        var claimableIndexName = db
+            .Model.FindEntityType(typeof(CronJobOccurrenceEntity<CronJobEntity>))!
+            .GetIndexes()
+            .Single(index =>
+                index.GetFilter() is not null
+                && index
+                    .Properties.Select(p => p.Name)
+                    .SequenceEqual([
+                        nameof(CronJobOccurrenceEntity<>.ScheduledAt),
+                        nameof(CronJobOccurrenceEntity<>.Id),
+                    ])
+            )
+            .GetDatabaseName()!;
+
+        var plan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(
+            "%candidate AS (%CronJobOccurrences%IsPaused%",
+            ct
+        );
+
+        plan.Should().NotBeNullOrWhiteSpace("the claim must produce a cached SQL Server plan");
+        ReadsIndex(plan!, claimableIndexName)
+            .Should()
+            .BeTrue("the claim must find its rows in the claimable index; plan:\n{0}", plan);
     }
 
     [Fact]
@@ -425,8 +503,57 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
         await host.Services.GetRequiredService<IJobScheduler>().EnqueueAsync(workflow.Build(), ct);
 
         var peek = await host.Persistence.GetNextWorkflowDeadlineAsync(ct);
-        peek.NextWakeUtc.Should().Be(deadline.UtcDateTime);
+        peek.NextWakeAt.Should().Be(deadline.UtcDateTime);
 
+        var plan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(
+            "%SELECT TOP (1) @readyDue = %@backedOffDue%",
+            ct
+        );
+
+        // The due and the backed-off statement each look a workflow up.
+        await _AssertPlanForcesWorkflowSeeksAsync(host, plan, expectedCount: 2, "deadline read", ct);
+    }
+
+    /// <summary>
+    /// Reading a workflow counts its steps by status, and the optimizer likes to answer that from the index on the status.
+    /// A status write locks the job row and then that index's entry, so a count that reads them the other way round
+    /// deadlocks with it. The check is that both counts leave the optimizer no choice, not which plan it chose.
+    /// </summary>
+    [Fact]
+    public async Task workflow_status_counts_are_pinned_to_the_workflow_index()
+    {
+        var ct = AbortToken;
+        await using var host = await Fixture.StartHostAsync(
+            "claim-index-counts",
+            configureJobs: static jobs => jobs.AddModule<CompensationTestModule>(),
+            runBackgroundServices: false,
+            cancellationToken: ct
+        );
+        var workflow = JobWorkflow
+            .Named("counts-plan")
+            .Start(new CompStepArgs(Guid.NewGuid().ToString("N"), "s1", "ok"), new JobOptions { Retries = 0 });
+        var workflowId = await host.Services.GetRequiredService<IJobScheduler>().EnqueueAsync(workflow.Build(), ct);
+
+        var run = await host.Persistence.GetWorkflowAsync(workflowId, ct);
+        run.Should().NotBeNull();
+
+        // Each "_" stands for a delimiter.
+        const string counts = "%_Status_, COUNT(*) AS _Count_%_CompensationForStepId_ ";
+        var stepsPlan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(counts + "IS NULL%", ct);
+        var undoPlan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(counts + "IS NOT NULL%", ct);
+
+        await _AssertPlanForcesWorkflowSeeksAsync(host, stepsPlan, expectedCount: 1, "step count", ct);
+        await _AssertPlanForcesWorkflowSeeksAsync(host, undoPlan, expectedCount: 1, "undo step count", ct);
+    }
+
+    private static async Task _AssertPlanForcesWorkflowSeeksAsync(
+        StartedJobsHost host,
+        string? plan,
+        int expectedCount,
+        string label,
+        CancellationToken ct
+    )
+    {
         await using var db = await host
             .Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
             .CreateDbContextAsync(ct);
@@ -439,11 +566,7 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
             )
             .GetDatabaseName()!;
 
-        var plan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(
-            "%SELECT TOP (1) @readyDue = %@backedOffDue%",
-            ct
-        );
-        plan.Should().NotBeNullOrWhiteSpace("the deadline read must produce a cached SQL Server plan");
+        plan.Should().NotBeNullOrWhiteSpace("the {0} must produce a cached SQL Server plan", label);
         var reads = XDocument
             .Parse(plan!)
             .Descendants(_ShowPlanNs + "IndexScan")
@@ -455,13 +578,24 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
                 )
             )
             .ToArray();
-        reads.Should().HaveCount(2, "the due and the backed-off statement each look a workflow up; plan:\n{0}", plan);
+        reads.Should().HaveCount(expectedCount, "the {0} must look workflows up by index; plan:\n{1}", label, plan);
         reads
             .Should()
             .OnlyContain(
                 x => (bool?)x.Attribute("ForcedIndex") == true && (bool?)x.Attribute("ForceSeek") == true,
-                "both statements must force a seek on {0}; plan:\n{1}",
+                "the {0} must force a seek on {1}; plan:\n{2}",
+                label,
                 workflowIndexName,
+                plan
+            );
+        // A seek on "is not null" is reported as a seek but reads the jobs of every workflow.
+        reads
+            .Descendants(_ShowPlanNs + "SeekKeys")
+            .Should()
+            .OnlyContain(
+                x => x.Elements(_ShowPlanNs + "Prefix").Any(p => (string?)p.Attribute("ScanType") == "EQ"),
+                "the {0} must seek one workflow at a time; plan:\n{1}",
+                label,
                 plan
             );
     }
@@ -577,6 +711,11 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
 
     private Task<string?> _ReadLatestCachedPlanForCurrentDatabaseAsync(string sqlLikePattern, CancellationToken ct) =>
         _ReadLatestCachedPlanForCurrentDatabaseAsync(sqlLikePattern, excludePattern: null, ct);
+
+    // An UPDATE's plan also names every index it maintains, so only the operators that read rows count.
+    protected override bool ReadsIndex(string plan, string indexName) =>
+        _ReadTimeJobsOperators(plan)
+            .Any(x => string.Equals(x.Index, $"[{indexName}]", StringComparison.OrdinalIgnoreCase));
 
     protected override bool Sorts(string plan) => plan.Contains("PhysicalOp=\"Sort\"", StringComparison.Ordinal);
 

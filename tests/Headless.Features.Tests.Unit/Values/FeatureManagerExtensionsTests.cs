@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using AwesomeAssertions.Specialized;
 using Headless;
 using Headless.Features;
 using Headless.Features.Resources;
@@ -12,6 +13,11 @@ namespace Tests.Values;
 public sealed class FeatureManagerExtensionsTests : TestBase
 {
     private readonly IFeatureManager _featureManager = Substitute.For<IFeatureManager>();
+
+    private static ErrorDescriptor _DescriptorOf(ExceptionAssertions<ConflictException> assertions)
+    {
+        return assertions.Which.Error.Should().BeOfType<ConflictError>().Which.Errors.Should().ContainSingle().Which;
+    }
 
     private void _SetupValues(params (string Name, string? Value)[] values)
     {
@@ -107,11 +113,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
             .Returns((Dictionary<string, FeatureValue>)[with(StringComparer.Ordinal)]);
         _featureManager
             .GetAsync("Missing", Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
-            .ThrowsAsync(
-                new ConflictException(
-                    new ErrorDescriptor(FeatureErrors.Codes.FeatureNotDefined, "The feature 'Missing' is undefined.")
-                )
-            );
+            .ThrowsAsync(Error.Conflict(FeatureErrors.Codes.FeatureNotDefined, "The feature 'Missing' is undefined."));
 
         // when
         var act = async () => await _featureManager.IsEnabledAsync(requiresAll: true, ["Missing"], AbortToken);
@@ -171,7 +173,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
         var act = () => _featureManager.EnsureEnabledAsync("A", AbortToken);
 
         // then
-        var error = (await act.Should().ThrowAsync<ConflictException>()).Which.Errors.Should().ContainSingle().Which;
+        var error = _DescriptorOf(await act.Should().ThrowAsync<ConflictException>());
         error.Code.Should().Be(FeatureErrors.Codes.FeatureCurrentlyNotAvailable);
         error.Params!.Should().ContainKey("Type").WhoseValue.Should().Be("Single");
         error.Params!.Should().ContainKey("FeatureNames").WhoseValue.Should().BeEquivalentTo(new[] { "A" });
@@ -187,7 +189,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
         var act = () => _featureManager.EnsureEnabledAsync(requiresAll: true, ["A", "B"], AbortToken);
 
         // then
-        var error = (await act.Should().ThrowAsync<ConflictException>()).Which.Errors.Should().ContainSingle().Which;
+        var error = _DescriptorOf(await act.Should().ThrowAsync<ConflictException>());
         error.Code.Should().Be("g:feature_currently_not_available");
         error.Params!.Should().ContainKey("Type").WhoseValue.Should().Be("And");
         error.Params!.Should().ContainKey("FeatureNames").WhoseValue.Should().BeEquivalentTo(new[] { "A", "B" });
@@ -203,7 +205,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
         var act = () => _featureManager.EnsureEnabledAsync(requiresAll: false, ["A", "B"], AbortToken);
 
         // then
-        var error = (await act.Should().ThrowAsync<ConflictException>()).Which.Errors.Should().ContainSingle().Which;
+        var error = _DescriptorOf(await act.Should().ThrowAsync<ConflictException>());
         error.Params!.Should().ContainKey("Type").WhoseValue.Should().Be("Or");
     }
 
@@ -234,10 +236,10 @@ public sealed class FeatureManagerExtensionsTests : TestBase
         // then
         await _featureManager
             .Received(1)
-            .SetAsync("Reports", "true", FeatureValueProviderNames.Tenant, "t1", forceToSet: true, AbortToken);
+            .SetAsync("Reports", "true", FeatureValueProviderNames.Tenant, "t1", cancellationToken: AbortToken);
         await _featureManager
             .Received(1)
-            .SetAsync("Billing", "false", FeatureValueProviderNames.Edition, "e1", forceToSet: true, AbortToken);
+            .SetAsync("Billing", "false", FeatureValueProviderNames.Edition, "e1", cancellationToken: AbortToken);
     }
 
     [Fact]
@@ -256,8 +258,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
                 ),
                 FeatureValueProviderNames.Tenant,
                 "t1",
-                forceToSet: true,
-                AbortToken
+                cancellationToken: AbortToken
             );
         await _featureManager
             .Received(1)
@@ -267,8 +268,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
                 ),
                 FeatureValueProviderNames.Edition,
                 "e1",
-                forceToSet: true,
-                AbortToken
+                cancellationToken: AbortToken
             );
     }
 
@@ -304,7 +304,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
 
         // when
         var read = await _featureManager.GetAllForTenantAsync(names, "t1", fallback: false, AbortToken);
-        await _featureManager.SetAllForTenantAsync(values, "t1", forceToSet: true, AbortToken);
+        await _featureManager.SetAllForTenantAsync(values, "t1", cancellationToken: AbortToken);
         await _featureManager.GrantToTenantAsync(names, "t1", AbortToken);
         await _featureManager.RevokeFromTenantAsync(names, "t1", AbortToken);
 
@@ -312,7 +312,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
         read.Should().BeSameAs(expected);
         await _featureManager
             .Received(1)
-            .SetAsync(values, FeatureValueProviderNames.Tenant, "t1", forceToSet: true, AbortToken);
+            .SetAsync(values, FeatureValueProviderNames.Tenant, "t1", cancellationToken: AbortToken);
         await _featureManager
             .Received(1)
             .SetAsync(
@@ -321,8 +321,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
                 ),
                 FeatureValueProviderNames.Tenant,
                 "t1",
-                forceToSet: true,
-                AbortToken
+                cancellationToken: AbortToken
             );
         await _featureManager
             .Received(1)
@@ -332,8 +331,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
                 ),
                 FeatureValueProviderNames.Tenant,
                 "t1",
-                forceToSet: true,
-                AbortToken
+                cancellationToken: AbortToken
             );
     }
 
@@ -350,7 +348,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
 
         // when
         var read = await _featureManager.GetAllForEditionAsync(names, "ed-1", fallback: false, AbortToken);
-        await _featureManager.SetAllForEditionAsync(values, "ed-1", forceToSet: true, AbortToken);
+        await _featureManager.SetAllForEditionAsync(values, "ed-1", cancellationToken: AbortToken);
         await _featureManager.GrantToEditionAsync(names, "ed-1", AbortToken);
         await _featureManager.RevokeFromEditionAsync(names, "ed-1", AbortToken);
 
@@ -358,7 +356,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
         read.Should().BeSameAs(expected);
         await _featureManager
             .Received(1)
-            .SetAsync(values, FeatureValueProviderNames.Edition, "ed-1", forceToSet: true, AbortToken);
+            .SetAsync(values, FeatureValueProviderNames.Edition, "ed-1", cancellationToken: AbortToken);
         await _featureManager
             .Received(1)
             .SetAsync(
@@ -367,8 +365,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
                 ),
                 FeatureValueProviderNames.Edition,
                 "ed-1",
-                forceToSet: true,
-                AbortToken
+                cancellationToken: AbortToken
             );
         await _featureManager
             .Received(1)
@@ -378,8 +375,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
                 ),
                 FeatureValueProviderNames.Edition,
                 "ed-1",
-                forceToSet: true,
-                AbortToken
+                cancellationToken: AbortToken
             );
     }
 

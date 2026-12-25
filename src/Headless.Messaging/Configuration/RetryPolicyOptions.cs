@@ -125,6 +125,11 @@ public sealed class RetryPolicyOptions
     /// dispatch-crashed message) and picks it up.
     /// Lower this for faster crash-recovery; raise it to reduce storage scan pressure during
     /// burst publishes.
+    /// <para>
+    /// A row whose first attempt follows at once is stored leased for this long, or for <see cref="DispatchTimeout"/> when
+    /// that is shorter, so the attempt starts without a second write. Below 10 seconds the row is stored unleased and the
+    /// attempt takes its own lease.
+    /// </para>
     /// </remarks>
     public TimeSpan InitialDispatchGrace { get; set; } = TimeSpan.FromSeconds(30);
 
@@ -254,8 +259,9 @@ public sealed class RetryPolicyOptions
     /// <item><description>
     /// <see cref="MessageTerminalReason.PermanentFailure"/>: a failure the publish retry classification calls
     /// non-retryable, a send the transport reports as <see cref="OperateResult.IsPermanent"/>, a consumer fail rule, the built-in permanent set (for example an argument validation error), a
-    /// payload that fails to deserialize, a consumer that is no longer registered, a responder's null response, or a
-    /// message poisoned on arrival.
+    /// payload that fails to deserialize, a runtime subscription no host attached within
+    /// <see cref="MessagingOptions.MissingSubscriptionTimeout"/>, a responder's null response, or a message poisoned on
+    /// arrival.
     /// </description></item>
     /// <item><description>
     /// <see cref="MessageTerminalReason.DeliveryDeadlineExpired"/>: a stored message's delivery deadline

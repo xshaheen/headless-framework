@@ -14,7 +14,8 @@ public readonly record struct SqlKeyColumn(string Column, string Parameter);
 
 /// <summary>
 /// Reads one row by key and takes its update-intent lock until the transaction ends; when the row is absent, the key
-/// is locked where the engine can (a key-range lock), so two first writers of one key serialize.
+/// is locked where the engine can (a key-range lock), so two first writers of one key serialize. Clear
+/// <see cref="LockAbsentKey" /> to lock only a row that exists.
 /// </summary>
 /// <remarks>
 /// Its result set holds the row's <see cref="Columns" />, or no row. The lock is update-intent rather than shared: a
@@ -28,12 +29,18 @@ public readonly record struct SqlKeyColumn(string Column, string Parameter);
 /// <see langword="null" /> when the key is the primary key or a full unique index. It is matched as written, so the
 /// engine can use that index.
 /// </param>
+/// <param name="LockAbsentKey">
+/// Whether an absent row's key is locked, where the engine can. A key-range lock also covers the next stored key, so
+/// inserts between the two and writes of that next row wait for this transaction. Pass <see langword="false" /> when
+/// the caller writes nothing for an absent row, above all inside a caller's transaction, which can stay open long.
+/// </param>
 [PublicAPI]
 public sealed record SqlLockedRead(
     string Table,
     IReadOnlyList<SqlKeyColumn> Key,
     IReadOnlyList<string> Columns,
-    string? KeyPredicate = null
+    string? KeyPredicate = null,
+    bool LockAbsentKey = true
 );
 
 /// <summary>
@@ -144,6 +151,13 @@ public sealed record SqlKeyIndex(string Name, IReadOnlyList<string> Columns);
 /// <param name="BatchSizeParameter">
 /// The parameter that bounds how many rows one statement claims, or <see langword="null" /> to claim one.
 /// </param>
+/// <param name="Seek">
+/// Whether SQL Server must reach the rows by seeking an index instead of scanning the table. It compares with the
+/// database clock through a variable whose value it does not know, so on a large table it can guess that many rows are
+/// due and scan them all. Set it only when <paramref name="Filter" /> compares the leading key column of an index with
+/// a value, because SQL Server refuses the statement (error 8622) when no index can serve it. PostgreSQL and SQLite
+/// ignore it.
+/// </param>
 [PublicAPI]
 public sealed record SqlClaimNext(
     string Table,
@@ -152,7 +166,8 @@ public sealed record SqlClaimNext(
     IReadOnlyList<string> OrderBy,
     string Set,
     IReadOnlyList<string> Returning,
-    string? BatchSizeParameter = null
+    string? BatchSizeParameter = null,
+    bool Seek = false
 );
 
 /// <summary>

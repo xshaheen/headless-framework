@@ -18,14 +18,9 @@ public sealed class PostgreSqlConfigurationSchemaTests : TestBase
     [Fact]
     public async Task should_validate_postgresql_schema_contents_defaults_and_payloads()
     {
-        PostgreSqlOptions.SectionPath.Should().Be("Headless:Messaging:Storage:PostgreSql");
+        PostgreSqlMessagingOptions.SectionPath.Should().Be("Headless:Messaging:Storage:PostgreSql");
 
-        var schemaPath = Path.Combine(
-            _FindRepoRoot(),
-            "src",
-            "Headless.Messaging.Storage.PostgreSql",
-            "ConfigurationSchema.json"
-        );
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Messaging.Storage.PostgreSql/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, AbortToken);
@@ -150,7 +145,7 @@ public sealed class PostgreSqlConfigurationSchemaTests : TestBase
         });
 
         await using var provider = services.BuildServiceProvider();
-        var monitor = provider.GetRequiredService<IOptionsMonitor<PostgreSqlOptions>>();
+        var monitor = provider.GetRequiredService<IOptionsMonitor<PostgreSqlMessagingOptions>>();
 
         monitor.CurrentValue.ConnectionString.Should().Be("Host=localhost;Database=orders");
         monitor.CurrentValue.EnableTransactionalInbox.Should().BeFalse();
@@ -182,7 +177,7 @@ public sealed class PostgreSqlConfigurationSchemaTests : TestBase
         });
 
         await using var sharedProvider = sharedServices.BuildServiceProvider();
-        var sharedOptions = sharedProvider.GetRequiredService<IOptions<PostgreSqlOptions>>().Value;
+        var sharedOptions = sharedProvider.GetRequiredService<IOptions<PostgreSqlMessagingOptions>>().Value;
         sharedOptions.ConnectionString.Should().Be("Host=localhost;Database=shared");
         sharedOptions.EnableTransactionalInbox.Should().BeFalse();
 
@@ -212,14 +207,16 @@ public sealed class PostgreSqlConfigurationSchemaTests : TestBase
 
         await using var invalidProvider = invalidServices.BuildServiceProvider();
 
-        var defaultAct = () => invalidProvider.GetRequiredService<IOptions<PostgreSqlOptions>>().Value;
+        var defaultAct = () => invalidProvider.GetRequiredService<IOptions<PostgreSqlMessagingOptions>>().Value;
         defaultAct
             .Should()
             .Throw<OptionsValidationException>()
             .WithMessage("*Headless:Messaging:Storage:PostgreSql:LeaseHolderMaxLength*");
 
         var namedAct = () =>
-            invalidProvider.GetRequiredService<IOptionsMonitor<PostgreSqlOptions>>().Get("Headless.Messaging.Outbox.1");
+            invalidProvider
+                .GetRequiredService<IOptionsMonitor<PostgreSqlMessagingOptions>>()
+                .Get("Headless.Messaging.Outbox.1");
         namedAct
             .Should()
             .Throw<OptionsValidationException>()
@@ -249,7 +246,7 @@ public sealed class PostgreSqlConfigurationSchemaTests : TestBase
         });
 
         await using var provider = services.BuildServiceProvider();
-        var act = () => provider.GetRequiredService<IOptions<PostgreSqlOptions>>().Value;
+        var act = () => provider.GetRequiredService<IOptions<PostgreSqlMessagingOptions>>().Value;
 
         act.Should().Throw<OptionsValidationException>().WithMessage("*Headless:Messaging:Storage:PostgreSql*");
     }
@@ -263,18 +260,16 @@ public sealed class PostgreSqlConfigurationSchemaTests : TestBase
         services.AddLogging();
         services.AddHeadlessMessaging(setup =>
         {
-            setup.Options.Version = "v3";
             setup.UseInMemory();
             setup.UsePostgreSql();
         });
-        services.Configure<PostgreSqlOptions>(options => options.DataSource = dataSource);
+        services.Configure<PostgreSqlMessagingOptions>(options => options.DataSource = dataSource);
 
         await using var provider = services.BuildServiceProvider();
-        var options = provider.GetRequiredService<IOptions<PostgreSqlOptions>>().Value;
+        var options = provider.GetRequiredService<IOptions<PostgreSqlMessagingOptions>>().Value;
 
         options.DataSource.Should().BeSameAs(dataSource);
         options.ConnectionString.Should().BeNull();
-        options.Version.Should().Be("v3");
     }
 
     [Fact]
@@ -302,24 +297,10 @@ public sealed class PostgreSqlConfigurationSchemaTests : TestBase
 
         await using var provider = services.BuildServiceProvider();
         var act = () =>
-            provider.GetRequiredService<IOptionsMonitor<PostgreSqlOptions>>().Get("Headless.Messaging.Outbox.1");
+            provider
+                .GetRequiredService<IOptionsMonitor<PostgreSqlMessagingOptions>>()
+                .Get("Headless.Messaging.Outbox.1");
 
         act.Should().Throw<OptionsValidationException>().WithMessage("*Headless:Messaging:Storage:PostgreSql:billing*");
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

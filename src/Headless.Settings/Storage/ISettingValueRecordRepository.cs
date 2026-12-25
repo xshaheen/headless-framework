@@ -116,7 +116,8 @@ public interface ISettingValueRecordRepository
     /// Read the group's records inside the transaction, compute <see cref="SettingValueVersion.Compute"/> over them, and
     /// throw <see cref="System.Data.DBConcurrencyException"/> before writing anything when it differs. The transaction
     /// must also keep a concurrent writer from inserting one of the absent names between that read and the commit
-    /// (the built-in stores run it at <see cref="System.Data.IsolationLevel.Serializable"/>). Compute the returned
+    /// (the built-in stores run it at <see cref="System.Data.IsolationLevel.Serializable"/> and hold the group as
+    /// <see cref="SaveIfVersionEnlistedAsync"/> does, so the two kinds of save conflict). Compute the returned
     /// version from the resulting rows inside that transaction. An unchanged save must issue no data writes.
     /// </remarks>
     /// <param name="names">The names of the group the version covers.</param>
@@ -200,6 +201,46 @@ public interface ISettingValueRecordRepository
     /// <exception cref="NotSupportedException">This storage cannot run inside a unit of work.</exception>
     Task SaveEnlistedAsync(
         IUnitOfWork unitOfWork,
+        IReadOnlyCollection<SettingValueRecord> inserted,
+        IReadOnlyCollection<SettingValueRecord> updated,
+        IReadOnlyCollection<SettingValueRecord> deleted,
+        CancellationToken cancellationToken
+    )
+    {
+        throw _NotEnlistable();
+    }
+
+    /// <summary>
+    /// Inserts, updates, and deletes the given records inside <paramref name="unitOfWork" />'s transaction, but only
+    /// while the group of <paramref name="names"/> in the scope still has <paramref name="expectedVersion"/>.
+    /// </summary>
+    /// <remarks>
+    /// The caller chose the transaction's isolation level, so do not rely on it. Before the version check, keep every
+    /// other transaction from changing a stored or an absent name of the group until the unit ends (the built-in stores
+    /// lock the stored rows and take the unique-index entries of the absent names). Read the group's records inside the
+    /// transaction, compute <see cref="SettingValueVersion.Compute"/> over them, and throw
+    /// <see cref="System.Data.DBConcurrencyException"/> before changing a value when it differs. Never commit, roll
+    /// back, or retry: the unit's owner decides its outcome.
+    /// </remarks>
+    /// <param name="unitOfWork">The unit whose transaction holds the write.</param>
+    /// <param name="names">The names of the group the version covers.</param>
+    /// <param name="providerName">The name of the value provider.</param>
+    /// <param name="providerKey">The resolved provider-specific scope key.</param>
+    /// <param name="expectedVersion">The version the caller read.</param>
+    /// <param name="inserted">The new records to insert.</param>
+    /// <param name="updated">The existing records whose values changed.</param>
+    /// <param name="deleted">The existing records to delete.</param>
+    /// <param name="cancellationToken">Token to cancel the operation.</param>
+    /// <returns>The group's version after the write, computed inside the transaction.</returns>
+    /// <exception cref="System.Data.DBConcurrencyException">The group's version is no longer <paramref name="expectedVersion"/>.</exception>
+    /// <exception cref="InvalidOperationException">The unit cannot host the write.</exception>
+    /// <exception cref="NotSupportedException">This storage cannot write a versioned group inside a unit of work.</exception>
+    Task<string> SaveIfVersionEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        HashSet<string> names,
+        string providerName,
+        string? providerKey,
+        string expectedVersion,
         IReadOnlyCollection<SettingValueRecord> inserted,
         IReadOnlyCollection<SettingValueRecord> updated,
         IReadOnlyCollection<SettingValueRecord> deleted,

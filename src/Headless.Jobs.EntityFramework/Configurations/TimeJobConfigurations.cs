@@ -66,8 +66,8 @@ public class TimeJobConfigurations<TTimeJob>(
         // SQL Server materializes datetime2 with DateTimeKind.Unspecified, which the manager reads as scheduler-local
         // time; a read-then-update would then shift the instant by the scheduler zone's offset.
         var nullableUtcDateTimeConverter = new NullableNormalizeDateTimeValueConverter();
-        builder.Property(x => x.ExecutionTime).IsRequired(false).HasConversion(nullableUtcDateTimeConverter);
-        builder.Property(x => x.AuthoredExecutionTime).IsRequired(false).HasConversion(nullableUtcDateTimeConverter);
+        builder.Property(x => x.ScheduledAt).IsRequired(false).HasConversion(nullableUtcDateTimeConverter);
+        builder.Property(x => x.AuthoredScheduledAt).IsRequired(false).HasConversion(nullableUtcDateTimeConverter);
 
         builder.Property(x => x.TenantId).IsRequired(false).HasMaxLength(JobsTenancyOptions.TenantIdMaxLength);
         builder.Property(x => x.Culture).IsRequired(false).HasMaxLength(JobContract.CultureMaxLength);
@@ -146,25 +146,16 @@ public class TimeJobConfigurations<TTimeJob>(
 
         builder.HasIndex("ParentId").HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "ParentId"));
 
-        builder
-            .HasIndex("ExecutionTime")
-            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "ExecutionTime"));
+        // The run list pages on (ScheduledAt DESC, Id DESC), and a time range seeks its days. On PostgreSQL and other
+        // databases the trailing Status lets counts per status and per day read the index alone. SQL Server omits
+        // Status: with READ_COMMITTED_SNAPSHOT off, every claim updates Status and would lock this index entry after
+        // the row while the scheduler's peek locks the index entry before the row, deadlocking them.
+        var scheduledAtIndex = JobsChangeMarkerModelConfiguration.IsSqlServer(builder.Metadata.Model)
+            ? builder.HasIndex("ScheduledAt", "Id")
+            : builder.HasIndex("ScheduledAt", "Id", "Status");
+        scheduledAtIndex.HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "ScheduledAt", "Id"));
 
-        // Index for scheduler queries: many jobs can share the same status/time
-        builder
-            .HasIndex("Status", "ExecutionTime")
-            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "Status", "ExecutionTime"));
-
-        // Tenant-scoped scheduler queries filter on TenantId alongside status/time.
-        builder
-            .HasIndex("TenantId", "Status", "ExecutionTime")
-            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "TenantId", "Status", "ExecutionTime"));
-
-        // Failures group by cause per function: the dashboard counts and lists failed runs by this key.
         builder.Property(x => x.FailureFingerprint).HasMaxLength(JobFailureFingerprints.MaxLength);
-        builder
-            .HasIndex("Function", "FailureFingerprint", "Status")
-            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "Function", "FailureFingerprint", "Status"));
 
         // The dashboard's run list sorted by function pages on (Function, Id), so each page seeks instead of sorting.
         builder

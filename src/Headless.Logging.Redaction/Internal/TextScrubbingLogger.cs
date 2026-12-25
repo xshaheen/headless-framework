@@ -20,7 +20,7 @@ internal sealed class TextScrubbingLogger(ILogger inner, LogTextRedactorRegistra
 
     // Every registration scans every level unless one is scoped to a higher level, so the common case needs no filter.
     private readonly LogLevel _lowestLevel = registrations.Min(static r => r.MinimumLevel);
-    private readonly bool _allSpanMatchable = registrations.All(static r => r.Redactor is RegexLogTextRedactor);
+    private readonly bool _allSpanMatchable = registrations.All(static r => r.Redactor is ISpanLogTextRedactor);
 
     public bool IsEnabled(LogLevel logLevel) => inner.IsEnabled(logLevel);
 
@@ -253,7 +253,7 @@ internal sealed class TextScrubbingLogger(ILogger inner, LogTextRedactorRegistra
                 continue;
             }
 
-            if (((RegexLogTextRedactor)registration.Redactor).IsMatch(text))
+            if (((ISpanLogTextRedactor)registration.Redactor).IsMatch(text))
             {
                 return true;
             }

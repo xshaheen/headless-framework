@@ -5,6 +5,7 @@ using Headless;
 using Headless.Api;
 using Headless.Api.Resources;
 using Headless.Idempotency;
+using Headless.Primitives;
 using Headless.Security;
 using HeaderUtilities = Microsoft.Net.Http.Headers.HeaderUtilities;
 using MediaTypeHeaderValue = Microsoft.Net.Http.Headers.MediaTypeHeaderValue;
@@ -16,13 +17,13 @@ namespace ConformanceHost;
 /// httpOnly refresh cookie, and a refresh that rotates both. An expired token answers 401 with
 /// <c>WWW-Authenticate: Bearer error="invalid_token"</c>, which the JWT bearer handler writes.
 /// </summary>
-public static class AuthEndpoints
+public sealed class AuthEndpoints : IEndpointGroup
 {
     public const string RefreshCookieName = "conformance_refresh";
 
-    public static void MapAuthEndpoints(this IEndpointRouteBuilder app)
+    public static void Map(IEndpointRouteBuilder endpoints)
     {
-        var auth = app.MapGroup("/auth").RequireCors(HeadlessCorsConstants.RestrictedCors);
+        var auth = endpoints.MapGroup("/auth").RequireCors(HeadlessCorsConstants.RestrictedCors);
 
         auth.MapPost(
             "/sign-in",
@@ -64,7 +65,8 @@ public static class AuthEndpoints
             }
         );
 
-        app.MapGet("/me", (HttpContext context) =>
+        endpoints
+            .MapGet("/me", (HttpContext context) =>
                 Results.Ok(new { userName = context.User.FindFirst(UserClaimTypes.Name)?.Value })
             )
             .RequireAuthorization()
@@ -101,13 +103,16 @@ public sealed record SignInRequest(string UserName, string Password);
 public sealed record TokenResponse(string AccessToken, string TokenType, int ExpiresIn);
 
 /// <summary>A resource with an entity tag and a write that requires <c>If-Match</c>: 428 without it, 412 when stale.</summary>
-public static class NoteEndpoints
+public sealed class NoteEndpoints : IEndpointGroup
 {
     private const string _GetNoteOperationId = "GetNotesById";
 
-    public static void MapNoteEndpoints(this IEndpointRouteBuilder app)
+    public static void Map(IEndpointRouteBuilder endpoints)
     {
-        var notes = app.MapGroup("/notes").RequireAuthorization().RequireCors(HeadlessCorsConstants.RestrictedCors);
+        var notes = endpoints
+            .MapGroup("/notes")
+            .RequireAuthorization()
+            .RequireCors(HeadlessCorsConstants.RestrictedCors);
 
         notes
             .MapPost("", (NoteRequest request, NoteStore store) =>
@@ -143,13 +148,14 @@ public sealed record NoteRequest(string Text);
 /// An idempotent write on the in-memory store. <c>delayMs</c> holds the request open, so a concurrent request with the
 /// same key meets the in-flight 409 and its <c>Retry-After</c>.
 /// </summary>
-public static class OrderEndpoints
+public sealed class OrderEndpoints : IEndpointGroup
 {
     private static readonly TimeSpan _MaxDelay = TimeSpan.FromSeconds(30);
 
-    public static void MapOrderEndpoints(this IEndpointRouteBuilder app)
+    public static void Map(IEndpointRouteBuilder endpoints)
     {
-        app.MapPost("/orders", async (OrderRequest request, CancellationToken cancellationToken) =>
+        endpoints
+            .MapPost("/orders", async (OrderRequest request, CancellationToken cancellationToken) =>
             {
                 if (request.DelayMs is > 0)
                 {
@@ -172,11 +178,12 @@ public sealed record OrderRequest(string Item, int? DelayMs = null);
 public sealed record OrderView(Guid Id, string Item);
 
 /// <summary>Echoes a multipart form, the boundary the request declared included, so a client can check its encoding.</summary>
-public static class UploadEndpoints
+public sealed class UploadEndpoints : IEndpointGroup
 {
-    public static void MapUploadEndpoints(this IEndpointRouteBuilder app)
+    public static void Map(IEndpointRouteBuilder endpoints)
     {
-        app.MapPost("/uploads", async (HttpRequest request, CancellationToken cancellationToken) =>
+        endpoints
+            .MapPost("/uploads", async (HttpRequest request, CancellationToken cancellationToken) =>
             {
                 if (!request.HasFormContentType)
                 {
@@ -219,13 +226,13 @@ public sealed record UploadEcho(
 public sealed record UploadedFile(string Name, string FileName, string ContentType, long Length);
 
 /// <summary>Endpoints that answer the framework's own 422, 409, and 429 problem documents.</summary>
-public static class ProblemEndpoints
+public sealed class ProblemEndpoints : IEndpointGroup
 {
     public const string RateLimitPolicy = "conformance-one-per-hour";
 
-    public static void MapProblemEndpoints(this IEndpointRouteBuilder app)
+    public static void Map(IEndpointRouteBuilder endpoints)
     {
-        var problems = app.MapGroup("/problems").RequireCors(HeadlessCorsConstants.RestrictedCors);
+        var problems = endpoints.MapGroup("/problems").RequireCors(HeadlessCorsConstants.RestrictedCors);
 
         // 422 with errors[field][].code from the validator's rules.
         problems.MapPost("/validation", (ValidatedRequest request) => Results.Ok(request)).ValidateArguments();
@@ -235,7 +242,7 @@ public static class ProblemEndpoints
         problems
             .MapPost("/conflict", () =>
             {
-                throw new ConflictException(GeneralErrors.ConcurrencyFailure());
+                throw Error.Conflict(GeneralErrors.ConcurrencyFailure());
             })
             .ProducesErrorCode(StatusCodes.Status409Conflict, GeneralErrors.Codes.ConcurrencyFailure);
 

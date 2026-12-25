@@ -14,11 +14,18 @@ internal sealed class ConsumerContext(
     ConsumerExecutorDescriptor descriptor,
     MediumMessage message,
     IUnitOfWork? unitOfWork = null,
-    ResolvedCulture? resolvedCulture = null
+    ResolvedCulture? resolvedCulture = null,
+    IRuntimeMessageHandlerInvoker? runtimeHandler = null
 )
 {
     public ConsumerContext(ConsumerContext context)
-        : this(context.ConsumerDescriptor, context.MediumMessage, context.UnitOfWork, context.ResolvedCulture) { }
+        : this(
+            context.ConsumerDescriptor,
+            context.MediumMessage,
+            context.UnitOfWork,
+            context.ResolvedCulture,
+            context.RuntimeHandler
+        ) { }
 
     /// <summary>The inbox transaction's unit on the transactional tier; null otherwise.</summary>
     public IUnitOfWork? UnitOfWork { get; } = unitOfWork;
@@ -28,6 +35,12 @@ internal sealed class ConsumerContext(
     /// <see langword="null"/> when the pipeline runs directly (every-instance delivery or direct pipeline tests).
     /// </summary>
     public ResolvedCulture? ResolvedCulture { get; } = resolvedCulture;
+
+    /// <summary>
+    /// The runtime subscription's handler <see cref="SubscribeExecutor"/> took when this attempt started;
+    /// <see langword="null"/> for a declared consumer, and when the pipeline runs directly and looks the handler up.
+    /// </summary>
+    public IRuntimeMessageHandlerInvoker? RuntimeHandler { get; } = runtimeHandler;
 
     /// <summary>A descriptor of consumer information need to be performed.</summary>
     public ConsumerExecutorDescriptor ConsumerDescriptor { get; } = Argument.IsNotNull(descriptor);

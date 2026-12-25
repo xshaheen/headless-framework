@@ -15,7 +15,7 @@ namespace Headless.Dashboard;
 /// </remarks>
 internal sealed class ForwardingStartupValidator(
     IOptions<HeadlessDashboardOptions> dashboard,
-    IOptionsMonitor<AuthConfig> auth,
+    IOptionsMonitor<DashboardAuthenticationOptions> auth,
     IAuthorizationPolicyProvider policies,
     DashboardRegistration registration,
     IServiceProvider services
@@ -33,7 +33,14 @@ internal sealed class ForwardingStartupValidator(
         var config = auth.Get(SetupDashboard.AuthenticationName);
 
         // An open dashboard admits everyone, so a forwarded call's operator name and access would be taken on trust.
-        if (config.Mode == AuthMode.None)
+        if (
+            config.Mode
+            is not (
+                DashboardAuthenticationMode.Basic
+                or DashboardAuthenticationMode.ApiKey
+                or DashboardAuthenticationMode.Host
+            )
+        )
         {
             throw new InvalidOperationException(
                 "Dashboard forwarding cannot run under WithNoAuth(): a node would accept the operator and access any "
@@ -49,8 +56,8 @@ internal sealed class ForwardingStartupValidator(
         // A policy a signed-in user passes would let that user's browser call the node-to-node surface as a peer.
         var dashboardPolicies = new List<string?>
         {
-            config.Mode == AuthMode.Host ? config.Host.ViewPolicy : null,
-            config.Mode == AuthMode.Host ? config.Host.OperatePolicy : null,
+            config.Mode == DashboardAuthenticationMode.Host ? config.Host.ViewPolicy : null,
+            config.Mode == DashboardAuthenticationMode.Host ? config.Host.OperatePolicy : null,
         };
 
         foreach (var module in registration.Modules)

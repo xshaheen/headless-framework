@@ -59,7 +59,15 @@ Every cache exposes in-process hooks on `cache.Events`, for work such as warming
 using var sub = cache.Events.Hit.AddHandler(e => logger.LogDebug("hit {Key} stale={Stale}", e.Key, e.IsStale));
 
 cache.Events.FailSafeActivation.AddHandler(async (e, ct) => await notifier.FailSafeAsync(e.Trigger, ct));
+
+cache.Events.Remove.AddHandler(async e => await audit.RecordRemovalAsync(e.Key));
 ```
+
+- When the work accepts a cancellation token, take the `(e, ct)` form. The cache cancels `ct` when it stops draining at disposal, and a handler without a token keeps running.
+- A one-parameter handler can return its call without `async`: `e => audit.RecordRemovalAsync(e.Key)`. The event awaits a returned `Task`, `ValueTask`, or `ValueTask<T>` and ignores the result.
+- When the call is conditional or ends in `.ConfigureAwait(false)`, await it in an `async` lambda: `async e => { if (service is not null) { await service.RunAsync(e); } }`. Without `async`, `e => RunAsync(e).ConfigureAwait(false)` compiles as a synchronous handler, so nothing awaits it and its exception is lost. The same holds for `e => service?.RunAsync(e)` when `RunAsync` returns `ValueTask` or `ValueTask<T>`.
+- To start work without delaying later signals, use a block body, `e => { _ = WarmAsync(e.Key); }`. Let `WarmAsync` return a `Task` and handle its own exceptions. The shorter `e => _ = WarmAsync(e.Key)` returns the work, so the event awaits it.
+- Pass an asynchronous handler to `AddHandler` directly. An `async` lambda stored in an `Action<TArgs>` variable first is `async void`: nothing awaits it, and its exception ends the process.
 
 **The events.**
 
@@ -74,6 +82,7 @@ Every argument carries `CacheName` and `Tier`. Keyed events add `Key`, the key a
 
 - Events are best-effort observability, not a durable channel. One bounded background queue per cache (shared by a hybrid and its tiers) runs signals one at a time, in emission order across event types. The operation that emitted a signal never waits for it.
 - Each signal runs the handlers subscribed when it was emitted; a later subscribe or unsubscribe affects only later signals.
+- An asynchronous handler is awaited before the next handler or signal runs, so a slow handler delays every later signal of that cache. Hand long work to a queue or a job.
 - A handler exception is caught and logged at `EventHandlerErrorLogLevel` (default `Warning`). It never reaches the cache caller and never stops other handlers.
 - The queue holds `EventBufferCapacity` signals (default 2,048). When it is full, the new signal is dropped; an older accepted one is never displaced, and the cache operation never blocks. `cache.Events.DispatchStatistics` reports accepted, processed, dropped, and pending counts, each drop increments `headless.cache.events.dropped`, and the drop warning logs at power-of-two drop counts.
 - Disposing the cache drains accepted signals for up to `EventShutdownDrainTimeout` (default 2 seconds), then abandons the rest.

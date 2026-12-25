@@ -87,19 +87,24 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
         // Each additional outbox relays through its own publish quadrants: its own lock, pickup-failure count, and
         // backoff, run as its own task, so an unreachable database backs off alone while the others keep relaying.
         var secondaries = outboxes?.Secondaries ?? [];
+        var storageKey = MessagingKeys.StorageKey(outboxes?.Primary);
         _quadrantStates =
         [
-            _CreateState(MessageType.Publish, MessageLane.Bus),
-            _CreateState(MessageType.Publish, MessageLane.Queue),
-            _CreateState(MessageType.Subscribe, MessageLane.Bus),
-            _CreateState(MessageType.Subscribe, MessageLane.Queue),
+            _CreateState(MessageType.Publish, MessageLane.Bus, storageKey),
+            _CreateState(MessageType.Publish, MessageLane.Queue, storageKey),
+            _CreateState(MessageType.Subscribe, MessageLane.Bus, storageKey),
+            _CreateState(MessageType.Subscribe, MessageLane.Queue, storageKey),
             .. secondaries.SelectMany(
                 (outbox, index) =>
-                    new[]
+                {
+                    var outboxKey = MessagingKeys.StorageKey(outbox.Storage);
+
+                    return new[]
                     {
-                        _CreateOutboxState(outbox, index + 1, MessageLane.Bus),
-                        _CreateOutboxState(outbox, index + 1, MessageLane.Queue),
-                    }
+                        _CreateOutboxState(outbox, index + 1, MessageLane.Bus, outboxKey),
+                        _CreateOutboxState(outbox, index + 1, MessageLane.Queue, outboxKey),
+                    };
+                }
             ),
         ];
         _quadrants = _quadrantStates.ToDictionary(state => state.Key);
@@ -505,9 +510,9 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
     )
     {
         // Resolved per cycle: runtime subscriptions attach and detach while the host runs.
-        var consumerIdentities = _hostOwnership?.GetRetriedIdentities();
+        var filter = _hostOwnership?.GetRetryFilter();
         var pickup = await _GetSafelyAsync(
-                token => connection.GetReceivedMessagesOfNeedRetryAsync(state.Key.Lane, consumerIdentities, token),
+                token => connection.GetReceivedMessagesOfNeedRetryAsync(state.Key.Lane, filter, token),
                 state,
                 context.CancellationToken
             )
@@ -535,7 +540,11 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
         {
             var orphans = await _GetSafelyAsync(
                     token =>
-                        connection.GetReceivedInboxOrphansOfNeedRetryAsync(state.Key.Lane, consumerIdentities, token),
+                        connection.GetReceivedInboxOrphansOfNeedRetryAsync(
+                            state.Key.Lane,
+                            filter is { LimitsInboxRows: true } ? filter.ConsumerIdentities : null,
+                            token
+                        ),
                     state,
                     context.CancellationToken
                 )
@@ -604,6 +613,23 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
                 }
 
                 var consumerIdentity = message.Origin.GetConsumerIdentity();
+
+                // This host cannot run the row's subscription, so its dispatch only ends the row, or puts it back when it
+                // may still wait. A busy consumer or an open circuit of another message under the same identity says
+                // nothing about it, and must not defer it: that moves the due time the limit counts from, and a circuit's
+                // probe would be spent on a message no handler runs.
+                if (
+                    message.InboxKey is null
+                    && filter is not null
+                    && (
+                        !filter.ConsumerIdentities.Contains(consumerIdentity, StringComparer.Ordinal)
+                        || _consumerResolver?.TryGetStoredMessageExecutor(message, out _) == false
+                    )
+                )
+                {
+                    healthy.Add(message);
+                    continue;
+                }
 
                 // The row's own delivery is still alive on this host, waiting for its permit without a lease. That
                 // delivery keeps putting the row's pickup off, so a claim lands here only when it could not, such as
@@ -1165,21 +1191,26 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
         _logger.AdaptivePollingIntervalDecreased(decreasedInterval);
     }
 
-    private RetryQuadrantState _CreateState(MessageType direction, MessageLane lane)
+    private RetryQuadrantState _CreateState(MessageType direction, MessageLane lane, string storageKey)
     {
         var resource = direction switch
         {
-            MessageType.Publish => MessagingKeys.PublishRetryResource(_options.Value.Version, lane),
-            MessageType.Subscribe => MessagingKeys.ReceiveRetryResource(_options.Value.Version, lane),
+            MessageType.Publish => MessagingKeys.PublishRetryResource(lane, storageKey),
+            MessageType.Subscribe => MessagingKeys.ReceiveRetryResource(lane, storageKey),
             _ => throw new InvalidOperationException($"Unsupported retry direction '{direction}'."),
         };
 
         return new RetryQuadrantState(new RetryQuadrantKey(direction, lane), resource, _baseInterval);
     }
 
-    private RetryQuadrantState _CreateOutboxState(MessagingOutbox outbox, int ordinal, MessageLane lane)
+    private RetryQuadrantState _CreateOutboxState(
+        MessagingOutbox outbox,
+        int ordinal,
+        MessageLane lane,
+        string storageKey
+    )
     {
-        var resource = MessagingKeys.PublishRetryResource(_options.Value.Version, lane, outbox.LockKey);
+        var resource = MessagingKeys.OutboxPublishRetryResource(lane, storageKey);
 
         return new RetryQuadrantState(
             new RetryQuadrantKey(MessageType.Publish, lane, ordinal),

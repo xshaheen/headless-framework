@@ -22,7 +22,7 @@ namespace Tests.Provider;
 /// Deleting a chain root must take the WHOLE subtree with it. The Parent/Children FK is
 /// <c>DeleteBehavior.NoAction</c>, so nothing cascades: the EF provider used to mark only the root rows Deleted,
 /// which orphaned every descendant. A surviving non-timed descendant is unreachable forever (every claim path
-/// requires <c>ExecutionTime != null</c>), and a surviving timed one whose <c>ParentId</c> was nulled passes the
+/// requires <c>ScheduledAt != null</c>), and a surviving timed one whose <c>ParentId</c> was nulled passes the
 /// <c>ParentId == null</c> arm of the parent-terminal gate and runs unconditionally at its scheduled time.
 /// </summary>
 public sealed class TimeJobDeleteCascadeTests : TestBase
@@ -47,7 +47,7 @@ public sealed class TimeJobDeleteCascadeTests : TestBase
                 Id = Guid.NewGuid(),
                 Function = $"fn-{level}",
                 Status = JobStatus.Idle,
-                ExecutionTime = isRoot ? _Now.AddMinutes(5) : null,
+                ScheduledAt = isRoot ? _Now.AddMinutes(5) : null,
                 RunCondition = isRoot ? null : RunCondition.OnSuccess,
                 ParentId = isRoot ? null : nodes[level - 1].Id,
             };
@@ -172,6 +172,25 @@ public sealed class TimeJobDeleteCascadeTests : TestBase
         var action = async () => await sut.RemoveTimeJobsAsync([chain[0].Id], AbortToken);
 
         (await action.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(failure);
+        attempts.Should().Be(1);
+        logger.RetryCount.Should().Be(0);
+        await _AssertRowsRemainAsync(sut, chain);
+    }
+
+    [Fact]
+    public async Task ef_remove_time_jobs_async_does_not_repeat_a_statement_that_ran_past_its_timeout()
+    {
+        await using var fixture = await EfFixture.CreateAsync();
+        var (sut, chain, logger) = await _SeedChainAsync(fixture);
+        var failure = new TransientDbException(new TimeoutException("Timeout during reading attempt"));
+        var attempts = 0;
+        // Only the first attempt fails, so an unwanted retry deletes the tree instead of waiting on a clock.
+        sut.OnTreeDeleteBeforeFirstDelete = () =>
+            Interlocked.Increment(ref attempts) == 1 ? throw failure : Task.CompletedTask;
+
+        var action = async () => await sut.RemoveTimeJobsAsync([chain[0].Id], AbortToken);
+
+        (await action.Should().ThrowAsync<TransientDbException>()).Which.Should().BeSameAs(failure);
         attempts.Should().Be(1);
         logger.RetryCount.Should().Be(0);
         await _AssertRowsRemainAsync(sut, chain);
@@ -362,7 +381,8 @@ public sealed class TimeJobDeleteCascadeTests : TestBase
         }
     }
 
-    private sealed class TransientDbException : DbException
+    private sealed class TransientDbException(Exception? innerException = null)
+        : DbException("transient fault", innerException)
     {
         public override bool IsTransient => true;
     }

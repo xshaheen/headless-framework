@@ -247,12 +247,12 @@ public sealed class JobsRunOnlyTests : TestBase
             Expression = "0 0 * * * *",
         };
 
-    private static CronJobOccurrenceEntity<CronJobEntity> _Occurrence(Guid cronJobId, DateTime executionTime) =>
+    private static CronJobOccurrenceEntity<CronJobEntity> _Occurrence(Guid cronJobId, DateTime scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),
             CronJobId = cronJobId,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
         };
 
     private static JobManagerDispatchContext _Dispatch(CronJobEntity definition) =>

@@ -24,7 +24,7 @@ public sealed class SqlServerCorrelationUpgradeTests(SqlServerTestFixture fixtur
     {
         // given: a database at the steps the previous build shipped
         var schema = $"msg_upgrade_{Guid.NewGuid():N}"[..24];
-        var options = new SqlServerOptions { ConnectionString = fixture.ConnectionString };
+        var options = new SqlServerMessagingOptions { ConnectionString = fixture.ConnectionString };
         var current = TestMessagingSchema.Contribution(options, schema);
         var shipped = new SchemaContribution(
             current.Feature,
@@ -47,7 +47,6 @@ public sealed class SqlServerCorrelationUpgradeTests(SqlServerTestFixture fixtur
         services.AddLogging();
         services.AddHeadlessMessaging(setup =>
         {
-            setup.Options.Version = "v1";
             setup.ConfigureStorage(storage => storage.Schema = schema);
             setup.UseSqlServer(fixture.ConnectionString);
         });
@@ -72,7 +71,7 @@ public sealed class SqlServerCorrelationUpgradeTests(SqlServerTestFixture fixtur
             (await start.Should().ThrowAsync<Exception>())
                 .Which.Message.Should()
                 .Contain(
-                    $"Steps {SqlServerMessagingSchemaContribution.CorrelationStepVersion}, {SqlServerMessagingSchemaContribution.SequenceIndexStepVersion} of Messaging"
+                    $"Steps {SqlServerMessagingSchemaContribution.CorrelationStepVersion}, {SqlServerMessagingSchemaContribution.SequenceIndexStepVersion}, {SqlServerMessagingSchemaContribution.TrimIndexesStepVersion}, {SqlServerMessagingSchemaContribution.RetryPickupStepVersion} of Messaging"
                 );
 
             // when: provisioning runs
@@ -91,6 +90,16 @@ public sealed class SqlServerCorrelationUpgradeTests(SqlServerTestFixture fixtur
                         schema,
                         "Messaging",
                         SqlServerMessagingSchemaContribution.SequenceIndexStepVersion
+                    ),
+                    new SchemaAppliedStep(
+                        schema,
+                        "Messaging",
+                        SqlServerMessagingSchemaContribution.TrimIndexesStepVersion
+                    ),
+                    new SchemaAppliedStep(
+                        schema,
+                        "Messaging",
+                        SqlServerMessagingSchemaContribution.RetryPickupStepVersion
                     )
                 );
             (await _ReadHistoryAsync(schema)).Take(historyBefore.Count).Should().Equal(historyBefore);

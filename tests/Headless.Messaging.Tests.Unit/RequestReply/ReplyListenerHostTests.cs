@@ -3,7 +3,9 @@
 using Headless.Messaging;
 using Headless.Messaging.RequestReply;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
@@ -82,6 +84,55 @@ public sealed class ReplyListenerHostTests : TestBase
         _pending.IsClosed.Should().BeTrue();
         var wait = () => _host.WaitForAddressAsync(AbortToken).AsTask();
         await wait.Should().ThrowAsync<RequestNotSentException>().WithMessage("*requester is stopping*");
+    }
+
+    [Fact]
+    public async Task should_bound_the_listener_close_by_the_backoff_clock_when_the_app_clock_is_frozen()
+    {
+        // given: a host resolved from the container, whose listener never finishes closing
+        var closing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var listener = Substitute.For<IReplyListener>();
+        listener.DisposeAsync().Returns(_ => new ValueTask(closing.Task));
+        _transport
+            .OpenListenerAsync(
+                Arg.Any<Func<TransportMessage, CancellationToken, ValueTask>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(_ => ValueTask.FromResult(listener));
+        var backoffClock = new TimerSignalingFakeTimeProvider();
+        var services = new ServiceCollection();
+        services.AddSingleton<TimeProvider>(new FakeTimeProvider());
+        services.AddKeyedSingleton<TimeProvider>(MessagingOptions.BackoffClockServiceKey, backoffClock);
+        await using var provider = services.BuildServiceProvider();
+        var host = ActivatorUtilities.CreateInstance<ReplyListenerHost>(
+            provider,
+            _transport,
+            new ReplyDispatcher(
+                _pending,
+                new JsonUtf8Serializer(Options.Create(new MessagingOptions())),
+                NullLogger<ReplyDispatcher>.Instance
+            ),
+            _pending,
+            NullLogger<ReplyListenerHost>.Instance
+        );
+        await host.StartAsync(AbortToken);
+
+        // when
+        var timeout = TimeSpan.FromSeconds(7);
+        var budgetArmed = backoffClock.WatchForTimer(timeout);
+        var stopping = host.StopAsync(timeout).AsTask();
+
+        // then
+        try
+        {
+            await budgetArmed.Bounded();
+            backoffClock.Advance(timeout);
+            await stopping.Bounded();
+        }
+        finally
+        {
+            closing.TrySetResult();
+        }
     }
 
     [Fact]

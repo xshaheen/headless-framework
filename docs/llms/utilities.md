@@ -31,7 +31,7 @@ CAPTCHA verification is its own domain: see [captcha.md](captcha.md).
 - To declare a strongly-typed primitive, install both `Headless.Generator.Primitives` and `Headless.Generator.Primitives.Abstractions`, and declare a `partial` type directly in a namespace that implements `IPrimitive<T>` with a static `Validate` method. Do not hand-write equality, conversions, or converters.
 - To declare a string ID, put `[IdPrefix("ord-")]` on it and create values with `OrderId.New(guid)`. Do not hand-write a `Prefix` constant or a `New` method: a hand-written pair does not refuse another type's ID.
 - Convert a primitive only where typed code meets raw data (a request, a database row, a third-party call), and write the conversion out: `new OrderId(text)` or `OrderId.TryCreate(...)` in, `(string)orderId` out. When a call does not compile because it expects another primitive or a raw value, change the parameter or property to the right primitive instead of adding a cast.
-- Define application errors, success messages, and localized text in paired `*.res.json` files with `Headless.Generator.Resources` instead of `.resx` files plus hand-written `*ErrorCodes`/`*ErrorDescriber` classes. Never pass raw error-code string literals to `new ErrorDescriptor(...)` or `ApiResult.Conflict(...)` (`HRESX100`).
+- Define application errors, success messages, and localized text in paired `*.res.json` files with `Headless.Generator.Resources` instead of `.resx` files plus hand-written `*ErrorCodes`/`*ErrorDescriber` classes. Never pass raw error-code string literals to `new ErrorDescriptor(...)` or `Error.Conflict(...)` (`HRESX100`).
 - Set the `Primitive*` MSBuild property to `true` for every converter kind you need besides JSON. Only `PrimitiveJsonConverters` defaults to `true`, so a primitive has no EF Core converter until you turn that one on.
 - Use the `Headless.FluentValidation` rules (`UniqueElements()`, `Latitude()`, `PageSize()`, `Id()`, ...) instead of writing custom predicates for the same checks. Branch on the error code (`FluentValidatorErrors.Codes` for the Headless rules, `FluentValidatorErrorCodes` for FluentValidation's built-in rules), never on the localized message. In a 422 response, FluentValidation's built-in rules report Headless codes too (`NotEmpty()` reports `FluentValidatorErrorCodes.MustBeNotEmpty`, `g:must_be_not_empty`), through `HeadlessFluentValidationErrorCodeMapper`.
 - Pass `WithErrorDescriptor` a factory, such as a describer method group, not a descriptor captured in the validator's constructor. A captured description answers every request in the language of the first one.
@@ -206,7 +206,7 @@ The JSON converter is on by default. Turn on each other converter kind you need 
 using System.Text.Json;
 using Headless.Generator.Primitives;
 
-[StringLength(1, 50)]
+[PrimitiveLength(1, 50)]
 public sealed partial class Email : IPrimitive<string>
 {
     public static PrimitiveValidationResult Validate(string value)
@@ -279,8 +279,9 @@ Set these MSBuild properties in the project that declares the primitives.
 - A primitive implements `IConvertible` only when its underlying type does, so `Guid`, `DateTimeOffset`, and `TimeSpan` primitives do not.
 - The Dapper handler binds the underlying value. Its `Parse` accepts a wider integer or floating-point type that a provider returns (for example `short` for a `byte` primitive on PostgreSQL) when the value fits, and throws `InvalidCastException` otherwise.
 - The MessagePack formatter writes the underlying value and reads it back through the validating constructor, so an invalid payload fails the read. A `class` primitive writes and reads nil as `null`. MessagePack's standard and contractless resolvers honor `[MessagePackFormatter]`, so `MessagePackBinarySerializer` picks the formatter up with no resolver to compose. With the property off, a primitive serializes as an empty map and reads back uninitialized.
-- No OpenAPI mapping is generated. `Headless.OpenApi` documents every `IPrimitive<T>` as its underlying JSON type (the innermost type for a primitive that wraps another), with a string primitive's `[StringLength]` bounds as `minLength` and `maxLength`.
+- No OpenAPI mapping is generated. `Headless.OpenApi` documents every `IPrimitive<T>` as its underlying JSON type (the innermost type for a primitive that wraps another), with a string primitive's `[PrimitiveLength]` bounds as `minLength` and `maxLength`.
 - The generator adds no runtime dependency.
+- Upgrade this package together with `Headless.Generator.Primitives.Abstractions`, and keep both on one version. The generator skips an attribute it does not know without a diagnostic. A release that does not match builds without errors and can drop the `[PrimitiveLength]` check. **Verify:** `TryCreate` returns `false` for a value longer than the declared maximum.
 
 ### Diagnostics
 
@@ -314,7 +315,7 @@ Install it with `Headless.Generator.Primitives` (see [its setup](#headlessgenera
 | Attribute | Effect |
 | --- | --- |
 | `IdPrefixAttribute` | The prefix every value of a string ID starts with. Generates `Prefix`, `New(Guid)`, and the check that refuses another type's ID. |
-| `StringLengthAttribute` | Minimum and maximum length of a string primitive. A value out of range throws `InvalidPrimitiveValueException`. |
+| `PrimitiveLengthAttribute` | Minimum and maximum length of a string primitive. A value out of range throws `InvalidPrimitiveValueException`. |
 | `SupportedOperationsAttribute` | Turns on arithmetic operators for a numeric primitive (`Addition`, `Subtraction`, ...) |
 | `SerializationFormatAttribute` | The format string a date or time primitive serializes with |
 | `UnderlyingPrimitiveTypeAttribute` | Names the underlying type explicitly |
@@ -447,7 +448,7 @@ Add one pair of `.res.json` files per slice (for example `Orders/Resources/Order
 | <a id="hresx013"></a>`HRESX013` | Error | The catalog defines `errors` or `messages` without referencing `Headless.Primitives`. | Reference `Headless.Primitives` or use only the `text` section. |
 | <a id="hresx014"></a>`HRESX014` | Error | A type marked `[GenerateErrorLocalizer]` is not a non-static, non-generic, top-level `partial class`. | Make the target a top-level non-generic `partial class`. |
 | <a id="hresx015"></a>`HRESX015` | Error | `[GenerateErrorLocalizer]` is used without referencing `Headless.Api.Abstractions`. | Reference `Headless.Api.Abstractions`. |
-| <a id="hresx100"></a>`HRESX100` | Warning | A raw string literal is passed as an error code to `ErrorDescriptor`, `ConflictError`, `ApiResult.*`, or `ApiResultError.Custom`. | Pass a catalog constant (`*Errors.Codes.*` or `*ErrorCodes.*`) instead of a raw literal. |
+| <a id="hresx100"></a>`HRESX100` | Warning | A raw string literal is passed as an error code to `ErrorDescriptor`, `ConflictError`, or an `Error` factory such as `Error.Conflict`. | Pass a catalog constant (`*Errors.Codes.*` or `*ErrorCodes.*`) instead of a raw literal. |
 
 ---
 
@@ -584,7 +585,7 @@ You can also set the environment variable `Headless__Prefix=wt1`, or call `servi
 - **Shape.** Empty (the default), or 1 to 20 lowercase letters, digits, and `-`, not starting or ending with `-`. Any other value fails the start with `OptionsValidationException` naming `Headless:Prefix`. The allowed characters include no store separator (`:`, `.`, `_`, `/`) and no pattern character, so a prefix cannot reach another environment's names or widen a pattern delete.
 - **Position.** The prefix goes in front of each feature's own key prefix, joined with `:`. A lock on `orders` uses `wt1:distributed-lock:orders`, and a cache with `KeyPrefix = "app:"` writes `wt1:app:{key}`. An empty prefix leaves every name unchanged.
 - **What it isolates.** Redis and in-memory cache keys and the Redis hybrid invalidation channel ([Caching](caching.md)); mutex, semaphore, and reader-writer lock resources and the Redis lock release channel ([Distributed Locks](distributed-locks.md)); Redis coordination keys ([Coordination](coordination.md)). Features that write through `ICache` or `IDistributedLock` inherit it: idempotency, rate limiting, the cache-factory lock, TUS file locks, tenant-scoped caching, Features, Settings, Permissions, and Jobs. Messaging transports put it in front of every broker name they derive: NATS subjects, streams, and durables; Redis stream keys; RabbitMQ exchanges and queues; Kafka topics and consumer groups; AWS topics and queues; Azure Service Bus topics and queues ([Host prefix](messaging/transports.md#host-prefix)). Messaging retry locks inherit it through `IDistributedLock`. InMemory messaging is per process and ignores it.
-- **What it does not isolate.** Messaging storage (outbox and inbox tables), message names, and dashboards; hosts that share a messaging storage database are one environment and need the same prefix. Database-backed locks (PostgreSQL advisory locks and SQL Server app locks, including the static `SqlServerDistributedLock` helpers), relational coordination (separated by cluster name), relational storage tables, and blob containers, `Headless.Blobs.Redis` included. Environments that share one Redis must give that blob provider distinct container names. Use a separate database, schema, or bucket for the rest.
+- **What it does not isolate.** Messaging storage (outbox and inbox tables), message names, and dashboards; hosts that share one messaging database and schema are one environment and need the same prefix. Database-backed locks (PostgreSQL advisory locks and SQL Server app locks, including the static `SqlServerDistributedLock` helpers), relational coordination (separated by cluster name), relational storage tables, and blob containers, `Headless.Blobs.Redis` included. Environments that share one Redis must give that blob provider distinct container names. Use a separate database, schema, or bucket for the rest.
 - **One prefix per shared relational store.** Hosts that share one Jobs or other relational store are one environment. Give them the same prefix, or distinct `CoordinationOptions.ClusterName` values. Otherwise a host treats the other prefix's live nodes as dead and reclaims their in-flight rows. For the same reason, adding or changing the prefix on a running fleet that shares such a store needs a full stop and restart, not a rolling deploy.
 - **Redis lock keys.** Lock storage hex-encodes the resource inside a hash tag, so a lock key does not start with the prefix and `SCAN wt1:*` does not find it. Cache and coordination keys do start with it.
 - **Not a security boundary.** The prefix separates names. Credentials still decide who can reach a store.

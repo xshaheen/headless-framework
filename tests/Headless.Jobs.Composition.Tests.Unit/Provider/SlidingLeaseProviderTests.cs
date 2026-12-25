@@ -63,7 +63,7 @@ public sealed class SlidingLeaseProviderTests : TestBase
             Status = status,
             Lease = TestLeases.Held(owner, lockedUntil, _GenerationHeldBy(owner)),
             OnNodeDeath = policy,
-            ExecutionTime = _Now.UtcDateTime.AddMinutes(-2),
+            ScheduledAt = _Now.UtcDateTime.AddMinutes(-2),
         };
 
     private static FakeTimeJob _Child(
@@ -77,7 +77,7 @@ public sealed class SlidingLeaseProviderTests : TestBase
             Function = "fn",
             Status = JobStatus.Idle,
             ParentId = parentId,
-            ExecutionTime = null,
+            ScheduledAt = null,
             RetryCount = retryCount,
             RunCondition = runCondition,
             OnNodeDeath = NodeDeathPolicy.Retry,
@@ -159,7 +159,7 @@ public sealed class SlidingLeaseProviderTests : TestBase
     {
         var (provider, _) = _Create();
         var root = _TimeJob(JobStatus.Idle, owner: null, lockedUntil: null);
-        root.ExecutionTime = _Now.UtcDateTime.AddMilliseconds(500);
+        root.ScheduledAt = _Now.UtcDateTime.AddMilliseconds(500);
         root.RetryCount = 2;
         var child = _Child(root.Id, retryCount: 3);
         var grandChild = _Child(child.Id, retryCount: 4);
@@ -536,7 +536,7 @@ public sealed class SlidingLeaseProviderTests : TestBase
             Status = status,
             Lease = TestLeases.Held(owner, lockedUntil, _GenerationHeldBy(owner)),
             OnNodeDeath = policy,
-            ExecutionTime = _Now.UtcDateTime.AddMinutes(-2),
+            ScheduledAt = _Now.UtcDateTime.AddMinutes(-2),
             CronJobId = cronJob.Id,
             CronJob = cronJob,
         };
@@ -626,7 +626,7 @@ public sealed class SlidingLeaseProviderTests : TestBase
             Id = Guid.NewGuid(),
             Function = "Root",
             Status = JobStatus.Idle,
-            ExecutionTime = _Now.UtcDateTime.AddSeconds(-1),
+            ScheduledAt = _Now.UtcDateTime.AddSeconds(-1),
             Children = [child],
         };
         child.ParentId = root.Id;

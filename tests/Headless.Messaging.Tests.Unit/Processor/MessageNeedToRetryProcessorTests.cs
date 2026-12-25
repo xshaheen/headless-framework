@@ -368,7 +368,7 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
             Storage
                 .GetReceivedMessagesOfNeedRetryAsync(
                     lane,
-                    Arg.Any<IReadOnlyCollection<string>?>(),
+                    Arg.Any<ReceivedRetryFilter?>(),
                     Arg.Any<CancellationToken>()
                 )
                 .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>(messages));
@@ -448,10 +448,7 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
             MessageLane lane = MessageLane.Bus
         )
         {
-            var resource =
-                direction == MessageType.Publish
-                    ? MessagingKeys.PublishRetryResource("v1", lane)
-                    : MessagingKeys.ReceiveRetryResource("v1", lane);
+            var resource = Sut.GetLockResourceForTest(direction, lane);
             LockProvider
                 .TryAcquireAsync(resource, Arg.Any<DistributedLockAcquireOptions?>(), Arg.Any<CancellationToken>())
                 .Returns(handler);
@@ -1777,7 +1774,7 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
         var h = _Harness(baseInterval: _FastInterval, captureLogs: true);
         h.Storage.GetReceivedMessagesOfNeedRetryAsync(
                 MessageLane.Bus,
-                Arg.Any<IReadOnlyCollection<string>?>(),
+                Arg.Any<ReceivedRetryFilter?>(),
                 Arg.Any<CancellationToken>()
             )
             .Returns(_ =>
@@ -1810,7 +1807,7 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
         var h = _Harness(baseInterval: _FastInterval, withMonitor: true);
         h.Storage.GetReceivedMessagesOfNeedRetryAsync(
                 MessageLane.Bus,
-                Arg.Any<IReadOnlyCollection<string>?>(),
+                Arg.Any<ReceivedRetryFilter?>(),
                 Arg.Any<CancellationToken>()
             )
             .Returns(_ =>
@@ -1908,7 +1905,7 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
             .Storage.Received(3)
             .GetReceivedMessagesOfNeedRetryAsync(
                 MessageLane.Bus,
-                Arg.Any<IReadOnlyCollection<string>?>(),
+                Arg.Any<ReceivedRetryFilter?>(),
                 Arg.Any<CancellationToken>()
             );
     }

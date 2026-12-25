@@ -1,5 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Security.Claims;
+using Headless.Caching;
+using Headless.Context;
 using Headless.Features;
 using Headless.Features.Resources;
 using Headless.Hosting;
@@ -25,6 +28,47 @@ public sealed class FeatureRegistrationTests : TestBase
 
         // then
         provider.GetRequiredService<IFeatureErrorsDescriptor>().Should().BeSameAs(descriptor);
+    }
+
+    [Fact]
+    public async Task should_read_features_in_a_host_that_registers_no_principal_accessor()
+    {
+        // given a worker: no ServiceDefaults, so nothing supplies the current principal, only the tenant's edition
+        var feature = new FeatureDefinition("Reports", isVisibleToClients: true);
+        var definitions = Substitute.For<IFeatureDefinitionManager>();
+        definitions.FindAsync("Reports", AbortToken).Returns(feature);
+        definitions.GetFeaturesAsync(AbortToken).Returns([feature]);
+        var editions = Substitute.For<ITenantEditionResolver>();
+        editions.GetEditionIdAsync("tenant-1", AbortToken).Returns("pro");
+        var store = Substitute.For<IFeatureValueStore>();
+        store.GetOrDefaultAsync(default!, default!, default, AbortToken).ReturnsForAnyArgs((string?)null);
+        store
+            .GetOrDefaultAsync("Reports", FeatureValueProviderNames.Edition, "pro", AbortToken)
+            .Returns("from-edition");
+        store.GetAllAsync(Arg.Any<HashSet<string>>(), Arg.Any<string>(), Arg.Any<string?>(), AbortToken).Returns([]);
+        store
+            .GetAllAsync(Arg.Any<HashSet<string>>(), FeatureValueProviderNames.Edition, "pro", AbortToken)
+            .Returns([new FeatureValue("Reports", "from-edition")]);
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(definitions);
+        services.AddSingleton(editions);
+        services.AddSingleton(store);
+        services.AddSingleton(Substitute.For<ICache>());
+        services.AddHeadlessFeatures(setup => setup.UseEntityFramework<RegistrationTestDbContext>());
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var value = await provider
+            .GetRequiredService<IFeatureManager>()
+            .GetAsync("Reports", FeatureValueProviderNames.Tenant, "tenant-1", cancellationToken: AbortToken);
+        var visible = await provider
+            .GetRequiredService<IClientVisibleFeaturesReader>()
+            .GetAsync(new PrincipalContext(new ClaimsPrincipal(), "tenant-1"), AbortToken);
+
+        // then
+        value.Value.Should().Be("from-edition");
+        visible.Should().Contain("Reports", "from-edition");
     }
 
     [Theory]

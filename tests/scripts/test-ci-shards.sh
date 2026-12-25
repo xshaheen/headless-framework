@@ -104,10 +104,18 @@ try:
     assert res_docs["unit_shards"] == "[]", res_docs
     assert res_docs["analyzer_shards"] == "[]", res_docs
     assert res_docs["non_unit_compile"] == "false", res_docs
+
+    # A baseline only the static checks read leaves the scope to the files beside it; any other eng/ file is build-wide.
+    pg.diff_files = lambda base, head: ["src/Headless.Checks/Ensure.cs", "eng/test-discipline-baseline.txt", "eng/namespace-baseline.txt"]
+    res_baseline = pg.ci_scope("pull_request", "abc", "def", scratch / "pr-baseline", "headless-framework.slnx", projects)
+    assert res_baseline == {**res, "solution": res_baseline["solution"], "unit_solution": res_baseline["unit_solution"]}, res_baseline
+    pg.diff_files = lambda base, head: ["src/Headless.Checks/Ensure.cs", "eng/unknown.txt"]
+    res_eng = pg.ci_scope("pull_request", "abc", "def", scratch / "pr-eng", "headless-framework.slnx", projects)
+    assert res_eng["scope"] == "full", res_eng
 finally:
     pg.diff_files = orig_diff
 PY
-echo 'PASS: scoped PR sharding narrows analyzers, widens on analyzer edits, and skips docs-only PRs'
+echo 'PASS: scoped PR sharding narrows analyzers, widens on analyzer edits, and skips docs-only PRs and static-check baselines'
 
 # 3. solution-filter --include-prefix and pack-batches cover every src project exactly once with BuildInParallel="false".
 src_slnf="$scratch/src.slnf"

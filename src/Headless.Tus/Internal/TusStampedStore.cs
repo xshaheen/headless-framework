@@ -23,8 +23,18 @@ namespace Headless.Tus.Internal;
 /// <param name="caller">
 /// The stamp an upload created by this request gets, or <see langword="null"/> when the request has no owner.
 /// </param>
+/// <param name="lifetimeScope">
+/// Carries <paramref name="lifetime"/> to the store in each call that creates an upload or can finish one.
+/// </param>
+/// <param name="lifetime">How long the request's endpoint keeps an upload.</param>
 /// <param name="bytesStored">Told how many bytes each append stored, for the endpoint's metrics.</param>
-internal sealed class TusStampedStore(ITusStore inner, TusUploadStamp? caller, Action<long>? bytesStored = null)
+internal sealed class TusStampedStore(
+    ITusStore inner,
+    TusUploadStamp? caller,
+    TusUploadLifetimeScope lifetimeScope,
+    TusUploadLifetime lifetime,
+    Action<long>? bytesStored = null
+)
     : ITusStore,
         ITusPipelineStore,
         ITusCreationStore,
@@ -52,11 +62,15 @@ internal sealed class TusStampedStore(ITusStore inner, TusUploadStamp? caller, A
 
     public async Task<long> AppendDataAsync(string fileId, Stream stream, CancellationToken cancellationToken)
     {
+        using var _ = lifetimeScope.Bind(lifetime);
+
         return _Stored(await inner.AppendDataAsync(fileId, stream, cancellationToken).ConfigureAwait(false));
     }
 
     public async Task<long> AppendDataAsync(string fileId, PipeReader pipeReader, CancellationToken cancellationToken)
     {
+        using var _ = lifetimeScope.Bind(lifetime);
+
         if (inner is ITusPipelineStore pipelineStore)
         {
             return _Stored(
@@ -81,6 +95,8 @@ internal sealed class TusStampedStore(ITusStore inner, TusUploadStamp? caller, A
 
     public async Task<string> CreateFileAsync(long uploadLength, string? metadata, CancellationToken cancellationToken)
     {
+        using var _ = lifetimeScope.Bind(lifetime);
+
         CreatedFileId = await _Inner<ITusCreationStore>()
             .CreateFileAsync(uploadLength, _Stamp(metadata), cancellationToken)
             .ConfigureAwait(false);
@@ -97,9 +113,13 @@ internal sealed class TusStampedStore(ITusStore inner, TusUploadStamp? caller, A
         return TusUploadStamp.Strip(metadata);
     }
 
-    public Task SetUploadLengthAsync(string fileId, long uploadLength, CancellationToken cancellationToken)
+    public async Task SetUploadLengthAsync(string fileId, long uploadLength, CancellationToken cancellationToken)
     {
-        return _Inner<ITusCreationDeferLengthStore>().SetUploadLengthAsync(fileId, uploadLength, cancellationToken);
+        using var _ = lifetimeScope.Bind(lifetime);
+
+        await _Inner<ITusCreationDeferLengthStore>()
+            .SetUploadLengthAsync(fileId, uploadLength, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     public Task DeleteFileAsync(string fileId, CancellationToken cancellationToken)
@@ -150,14 +170,18 @@ internal sealed class TusStampedStore(ITusStore inner, TusUploadStamp? caller, A
         return _Inner<ITusChecksumStore>().GetSupportedAlgorithmsAsync(cancellationToken);
     }
 
-    public Task<bool> VerifyChecksumAsync(
+    public async Task<bool> VerifyChecksumAsync(
         string fileId,
         string algorithm,
         byte[] checksum,
         CancellationToken cancellationToken
     )
     {
-        return _Inner<ITusChecksumStore>().VerifyChecksumAsync(fileId, algorithm, checksum, cancellationToken);
+        using var _ = lifetimeScope.Bind(lifetime);
+
+        return await _Inner<ITusChecksumStore>()
+            .VerifyChecksumAsync(fileId, algorithm, checksum, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     public Task<FileConcat?> GetUploadConcatAsync(string fileId, CancellationToken cancellationToken)

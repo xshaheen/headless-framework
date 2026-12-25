@@ -197,6 +197,30 @@ public sealed class SqlAutonomousTelemetryTests : TestBase
     }
 
     [Fact]
+    public async Task should_record_a_statement_that_ran_past_its_timeout_as_non_transient()
+    {
+        using var recorder = new TelemetryRecorder(SqlDiagnostics.SourceName);
+
+        var act = async () =>
+            await SqlAutonomousTransaction.RetryAsync<int>(
+                _Operation,
+                static (attempt, _) =>
+                {
+                    attempt.MarkConnectionOpened();
+
+                    throw new FakeDbException(isTransient: true, innerException: new TimeoutException());
+                },
+                TimeProvider.System,
+                cancellationToken: AbortToken
+            );
+
+        await act.Should().ThrowAsync<FakeDbException>();
+
+        _ShouldEndWith(recorder, "non_transient", attempts: 1);
+        recorder.Of(_Retries).Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task should_record_retries_exhausted_when_every_attempt_fails_with_a_transient_fault()
     {
         using var recorder = new TelemetryRecorder(SqlDiagnostics.SourceName);
@@ -349,7 +373,8 @@ public sealed class SqlAutonomousTelemetryTests : TestBase
         span.GetTagItem("error.type").Should().Be(errorType);
     }
 
-    private sealed class FakeDbException(bool isTransient, string? sqlState = null) : DbException("database fault")
+    private sealed class FakeDbException(bool isTransient, string? sqlState = null, Exception? innerException = null)
+        : DbException("database fault", innerException)
     {
         public override bool IsTransient { get; } = isTransient;
 

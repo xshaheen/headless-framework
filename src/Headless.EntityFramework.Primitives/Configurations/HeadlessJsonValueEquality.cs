@@ -1,11 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Serializer;
-
 namespace Headless.EntityFramework;
 
 /// <summary>
-/// Equality for loosely typed values stored inside a JSON column (a <c>File.Metadata</c> entry or an
+/// Equality for loosely typed values stored inside a JSON column (a <c>StoredFile.Metadata</c> entry or an
 /// <c>ExtraProperties</c> value): two values are equal when the column would store the same JSON for them.
 /// </summary>
 /// <remarks>
@@ -13,11 +11,11 @@ namespace Headless.EntityFramework;
 /// change-detection pass. A value read back from the column often has a different CLR type than the one the
 /// application assigned (a stored <see cref="int"/> reads back as <see cref="long"/>, an object as
 /// <see cref="JsonElement"/>), so differing types, and anything that is not a simple value, fall back to comparing
-/// the serialized JSON, as the JSON comparer does.
+/// the serialized JSON, as the JSON comparer does. The options are those of the property's converter.
 /// </remarks>
 internal static class HeadlessJsonValueEquality
 {
-    public static bool AreEqual(object? left, object? right)
+    public static bool AreEqual(object? left, object? right, JsonSerializerOptions options)
     {
         if (ReferenceEquals(left, right))
         {
@@ -39,10 +37,18 @@ internal static class HeadlessJsonValueEquality
             return _SimpleEquals(left, right);
         }
 
-        return string.Equals(_Serialize(left), _Serialize(right), StringComparison.Ordinal);
+        return string.Equals(
+            JsonSerializer.Serialize(left, options),
+            JsonSerializer.Serialize(right, options),
+            StringComparison.Ordinal
+        );
     }
 
-    public static bool AreEqual(Dictionary<string, object?>? left, Dictionary<string, object?>? right)
+    public static bool AreEqual(
+        Dictionary<string, object?>? left,
+        Dictionary<string, object?>? right,
+        JsonSerializerOptions options
+    )
     {
         if (ReferenceEquals(left, right))
         {
@@ -56,7 +62,7 @@ internal static class HeadlessJsonValueEquality
 
         foreach (var (key, value) in left)
         {
-            if (!right.TryGetValue(key, out var other) || !AreEqual(value, other))
+            if (!right.TryGetValue(key, out var other) || !AreEqual(value, other, options))
             {
                 return false;
             }
@@ -90,11 +96,11 @@ internal static class HeadlessJsonValueEquality
     /// A copy whose later comparison detects an in-place edit of the original: simple values are immutable and kept,
     /// anything else is copied through a JSON round trip.
     /// </summary>
-    public static object? Snapshot(object? value)
+    public static object? Snapshot(object? value, JsonSerializerOptions options)
     {
         return value is null or JsonElement || _IsSimple(value)
             ? value
-            : JsonSerializer.Deserialize<object>(_Serialize(value), JsonConstants.DefaultStorageJsonOptions);
+            : JsonSerializer.Deserialize<object>(JsonSerializer.Serialize(value, options), options);
     }
 
     // Equality must match the stored JSON, which keeps a DateTimeOffset's offset, a DateTime's kind, a decimal's scale
@@ -141,7 +147,4 @@ internal static class HeadlessJsonValueEquality
                 or Guid
                 or Enum;
     }
-
-    private static string _Serialize(object value) =>
-        JsonSerializer.Serialize(value, JsonConstants.DefaultStorageJsonOptions);
 }

@@ -94,6 +94,26 @@ internal sealed class StagedRows<TRow> : IRowView<TRow>
         _changes.Add((id, change));
     }
 
+    /// <summary>
+    /// Runs this unit's changes to one row again on the row as it is committed now, so what others committed since the
+    /// first change shows through.
+    /// </summary>
+    public void Rebase(Guid id)
+    {
+        if (!_own.Remove(id))
+        {
+            return;
+        }
+
+        foreach (var (changedId, change) in _changes)
+        {
+            if (changedId == id && change(Find(id)) is { } next)
+            {
+                _own[id] = next;
+            }
+        }
+    }
+
     private ValueTask _CommitAsync()
     {
         lock (_gate)
@@ -108,7 +128,7 @@ internal sealed class StagedRows<TRow> : IRowView<TRow>
     }
 }
 
-/// <summary>The check both in-memory stores run before they write inside a unit of work.</summary>
+/// <summary>The check the in-memory stores run before they write inside a unit of work.</summary>
 internal static class InMemoryEnlistment
 {
     public static void Validate(IUnitOfWork unitOfWork, string service)

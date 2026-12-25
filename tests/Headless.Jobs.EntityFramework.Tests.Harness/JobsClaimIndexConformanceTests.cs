@@ -8,12 +8,13 @@ using Headless.Sql;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
 
 /// <summary>
-/// The peek and the claims read the not-yet-started rows in (ExecutionTime, Id) order. Once the table holds a long
+/// The peek and the claims read the not-yet-started rows in (ScheduledAt, Id) order. Once the table holds a long
 /// history of finished rows, each database must serve those reads from the filtered claimable index rather than walk
 /// past the history. The dashboard's last-run read goes the other way, over the finished history itself, and must take
 /// it from the last-run index already in order rather than sort it.
@@ -44,6 +45,10 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
     /// <summary>Whether <paramref name="plan"/>, as <see cref="ExplainAsync" /> returned it, reads a whole table.</summary>
     protected abstract bool ScansTable(string plan);
 
+    /// <summary>Whether <paramref name="plan"/> reads rows through <paramref name="indexName"/>.</summary>
+    protected virtual bool ReadsIndex(string plan, string indexName) =>
+        plan.Contains(indexName, StringComparison.Ordinal);
+
     [Fact]
     public virtual async Task time_job_peek_reads_the_claimable_index()
     {
@@ -60,7 +65,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
         var peek = await host.Persistence.GetEarliestTimeJobsAsync(ct);
         peek.Jobs.Should().HaveCount(_DueRows);
 
-        // The windowed read is the one that pages the due rows in (ExecutionTime, Id) order.
+        // The windowed read is the one that pages the due rows in (ScheduledAt, Id) order.
         var windowed = capture.Statements.Last(x => x.Text.Contains("ORDER BY", StringComparison.Ordinal));
 
         await using var connection = fixture.CreateConnection();
@@ -71,14 +76,17 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
     }
 
     [Fact]
-    public virtual async Task native_fallback_claim_reads_the_claimable_index()
+    public virtual async Task native_fallback_claim_reads_the_unsucceeded_rows_alone()
     {
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("claim-index-native", ct);
-        var indexName = await _SeedHistoryAsync(host, ct);
+        await _SeedHistoryAsync(host, ct);
 
         await using var db = await _CreateDbContextAsync(host, ct);
-        (await _ExplainNativeFallbackClaimAsync(db, includeTimedChildGate: false, ct)).Should().Contain(indexName);
+        _AssertReadsUnsucceededRowsAlone(
+            await _ExplainNativeFallbackClaimAsync(db, includeTimedChildGate: false, ct),
+            db.Model.FindEntityType(typeof(TimeJobEntity))!
+        );
     }
 
     [Fact]
@@ -106,7 +114,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
             Id = Guid.NewGuid(),
             Function = "claim-index",
             Status = JobStatus.Idle,
-            ExecutionTime = past,
+            ScheduledAt = past,
             ParentId = parent.Id,
             RunCondition = RunCondition.OnSuccess,
             CreatedAt = new DateTimeOffset(past),
@@ -123,6 +131,83 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
             .BeFalse("the gate reads the candidate's own parent by key, not every finished row; plan:\n{0}", plan);
     }
 
+    [Theory]
+    [InlineData(JobRunKind.TimeJob)]
+    [InlineData(JobRunKind.CronJobOccurrence)]
+    public virtual async Task status_count_reads_the_unsucceeded_rows_alone(JobRunKind kind)
+    {
+        var ct = AbortToken;
+        var capture = new ParameterizedSqlCapture();
+        await using var host = await fixture.StartHostAsync(
+            "claim-index-status-count",
+            start: false,
+            interceptor: capture,
+            cancellationToken: ct
+        );
+        var isTimeJob = kind == JobRunKind.TimeJob;
+        _ = isTimeJob ? await _SeedHistoryAsync(host, ct) : await SeedOccurrenceHistoryAsync(host, ct);
+        await using var db = await _CreateDbContextAsync(host, ct);
+        var entity = db.Model.FindEntityType(
+            isTimeJob ? typeof(TimeJobEntity) : typeof(CronJobOccurrenceEntity<CronJobEntity>)
+        )!;
+        capture.Clear();
+
+        var idle = await host.Persistence.CountJobRunRowsAsync(
+            kind,
+            new JobRunQuery { Kind = kind, Statuses = [JobStatus.Idle] },
+            limit: 100,
+            ct
+        );
+        idle.Should().Be(isTimeJob ? _DueRows : _CronJobs);
+
+        await using var connection = fixture.CreateConnection();
+        await connection.OpenAsync(ct);
+        await using var command = capture.Statements[^1].CreateCommand(connection);
+        var plan = await ExplainAsync(command, ct);
+
+        _AssertReadsUnsucceededRowsAlone(plan, entity);
+    }
+
+    [Fact]
+    public virtual async Task time_job_page_reads_its_rows_in_order_from_the_scheduled_time_index()
+    {
+        var ct = AbortToken;
+        var capture = new ParameterizedSqlCapture();
+        await using var host = await fixture.StartHostAsync(
+            "claim-index-page",
+            start: false,
+            interceptor: capture,
+            cancellationToken: ct
+        );
+        await _SeedHistoryAsync(host, ct);
+        await using var db = await _CreateDbContextAsync(host, ct);
+        var indexName = db
+            .Model.FindEntityType(typeof(TimeJobEntity))!
+            .GetIndexes()
+            .Single(index =>
+                index.GetFilter() is null
+                && index
+                    .Properties.Select(static p => p.Name)
+                    .Take(2)
+                    .SequenceEqual([nameof(TimeJobEntity.ScheduledAt), nameof(TimeJobEntity.Id)])
+            )
+            .GetDatabaseName()!;
+        capture.Clear();
+
+        var page = await host.Persistence.GetTimeJobsPaginatedAsync(null, pageNumber: 1, pageSize: 10, ct);
+        page.Items.Should().HaveCount(10);
+
+        await using var connection = fixture.CreateConnection();
+        await connection.OpenAsync(ct);
+        await PreferIndexAsync(connection, ct);
+        var read = capture.Statements.Last(x => x.Text.Contains("ORDER BY", StringComparison.Ordinal));
+        await using var command = read.CreateCommand(connection);
+        var plan = await ExplainAsync(command, ct);
+
+        plan.Should().Contain(indexName);
+        ScansTable(plan).Should().BeFalse("the index hands the page its newest rows; {0}", plan);
+    }
+
     [Fact]
     public virtual async Task cron_job_last_run_read_takes_the_finished_history_in_order_from_the_last_run_index()
     {
@@ -135,7 +220,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
             interceptor: capture,
             cancellationToken: ct
         );
-        var indexName = await _SeedOccurrenceHistoryAsync(host, ct);
+        var indexName = await SeedOccurrenceHistoryAsync(host, ct);
         capture.Clear();
 
         var lastRuns = await host.Persistence.GetCronJobLastRunsAsync(ct);
@@ -165,7 +250,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
             interceptor: capture,
             cancellationToken: ct
         );
-        await _SeedOccurrenceHistoryAsync(host, ct);
+        await SeedOccurrenceHistoryAsync(host, ct);
         await _SeedFinishedJobsAsync(host, ct);
         await using var db = await _CreateDbContextAsync(host, ct);
         capture.Clear();
@@ -300,6 +385,28 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
         ScansTable(pagedPlan).Should().BeFalse("the paged read must not scan live workflows; {0}", pagedPlan);
     }
 
+    /// <summary>
+    /// Asserts that <paramref name="plan"/> reads an index whose filter leaves the succeeded rows out. With a handful of
+    /// live rows several such indexes cost the same, so which one the planner takes is its own choice.
+    /// </summary>
+    private void _AssertReadsUnsucceededRowsAlone(string plan, IEntityType entity)
+    {
+        var liveRowIndexes = entity
+            .GetIndexes()
+            .Where(static index =>
+                index.GetFilter() is { } filter
+                && (
+                    filter.Contains("<> 'Succeeded'", StringComparison.Ordinal)
+                    || filter.Contains("IN ('Idle', 'Queued'", StringComparison.Ordinal)
+                )
+            )
+            .Select(static index => index.GetDatabaseName()!)
+            .ToArray();
+
+        liveRowIndexes.Should().Contain(name => ReadsIndex(plan, name), "of the plan {0}", plan);
+        ScansTable(plan).Should().BeFalse("the read must not walk the succeeded history; {0}", plan);
+    }
+
     private static string _RetentionIndexName<TEntity>(JobsDbContext db) =>
         db
             .Model.FindEntityType(typeof(TEntity))!
@@ -328,7 +435,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
                         Id = Guid.NewGuid(),
                         Function = "retention-index",
                         Status = JobStatus.Succeeded,
-                        ExecutionTime = past.UtcDateTime,
+                        ScheduledAt = past.UtcDateTime,
                         ExecutedAt = past.AddMinutes(i),
                         CreatedAt = past,
                         UpdatedAt = past,
@@ -366,11 +473,11 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
                 mapping.Table,
                 [mapping.Id],
                 $"""
-                {mapping.ExecutionTime} IS NOT NULL
-                  AND {mapping.ExecutionTime} <= {SqlDialectTokens.Now}
+                {mapping.ScheduledAt} IS NOT NULL
+                  AND {mapping.ScheduledAt} <= {SqlDialectTokens.Now}
                   AND {AcquirePredicateSql.Fallback(mapping.Status, mapping.Lease, reclaimOwn: false)}{gate}
                 """,
-                [mapping.ExecutionTime, mapping.Id],
+                [mapping.ScheduledAt, mapping.Id],
                 $"{mapping.UpdatedAt} = {SqlDialectTokens.Now}",
                 [mapping.Id],
                 "batchSize"
@@ -391,7 +498,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
 
     // Seeds a long finished history for several cron jobs, each with one occurrence still due, refreshes statistics, and
     // returns the last-run index's name.
-    private async Task<string> _SeedOccurrenceHistoryAsync(StartedJobsHost host, CancellationToken ct)
+    protected async Task<string> SeedOccurrenceHistoryAsync(StartedJobsHost host, CancellationToken ct)
     {
         var past = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         List<Guid> cronJobs = [];
@@ -415,7 +522,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
                     CronJobId = cronJobId,
                     Function = "last-run-index",
                     Status = finished ? JobStatus.Succeeded : JobStatus.Idle,
-                    ExecutionTime = finished ? past : past.AddMinutes(_OccurrencesPerCronJob),
+                    ScheduledAt = finished ? past : past.AddMinutes(_OccurrencesPerCronJob),
                     ExecutedAt = finished ? new DateTimeOffset(past) : null,
                     CreatedAt = new DateTimeOffset(past),
                     UpdatedAt = new DateTimeOffset(past),
@@ -450,7 +557,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
                     .Take(3)
                     .SequenceEqual([
                         nameof(CronJobOccurrenceEntity<>.CronJobId),
-                        nameof(CronJobOccurrenceEntity<>.ExecutionTime),
+                        nameof(CronJobOccurrenceEntity<>.ScheduledAt),
                         nameof(CronJobOccurrenceEntity<>.Id),
                     ])
             )
@@ -493,17 +600,17 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
             .GetIndexes()
             .Single(index =>
                 index.GetFilter() is not null
-                && index.Properties.Select(p => p.Name).SequenceEqual([nameof(TimeJobEntity.ExecutionTime), "Id"])
+                && index.Properties.Select(p => p.Name).SequenceEqual([nameof(TimeJobEntity.ScheduledAt), "Id"])
             )
             .GetDatabaseName()!;
 
-        TimeJobEntity job(JobStatus status, DateTime executionTime) =>
+        TimeJobEntity job(JobStatus status, DateTime scheduledAt) =>
             new()
             {
                 Id = Guid.NewGuid(),
                 Function = "claim-index",
                 Status = status,
-                ExecutionTime = executionTime,
+                ScheduledAt = scheduledAt,
                 CreatedAt = new DateTimeOffset(past),
                 UpdatedAt = new DateTimeOffset(past),
             };

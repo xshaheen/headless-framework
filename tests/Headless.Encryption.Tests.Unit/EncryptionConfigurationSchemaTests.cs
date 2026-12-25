@@ -15,15 +15,13 @@ namespace Tests;
 
 public sealed class EncryptionConfigurationSchemaTests
 {
-    private readonly string _repoRoot = _FindRepoRoot();
-
     [Fact]
     public async Task should_validate_encryption_core_schema_defaults_and_payloads()
     {
         EncryptionOptions.SectionPath.Should().Be("Headless:Encryption");
         LocalKeyEncryptionKeyOptions.SectionPath.Should().Be("Headless:Encryption:LocalKey");
 
-        var schemaPath = Path.Combine(_repoRoot, "src", "Headless.Encryption", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Encryption/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -111,7 +109,7 @@ public sealed class EncryptionConfigurationSchemaTests
     {
         actualSectionPath.Should().Be(expectedSectionPath);
 
-        var schemaPath = Path.Combine(_repoRoot, "src", packageName, "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath($"src/{packageName}/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -425,20 +423,4 @@ public sealed class EncryptionConfigurationSchemaTests
     }
 
     private sealed record CacheDurationHolder(TimeSpan Duration);
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
-    }
 }

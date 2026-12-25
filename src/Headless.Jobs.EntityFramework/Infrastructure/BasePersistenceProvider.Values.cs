@@ -514,11 +514,11 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
     protected async Task<DateTimeOffset> GetStoreUtcNowAsync(DbContext dbContext, CancellationToken cancellationToken)
     {
-        var storeUtcNow = await JobsStoreClock
+        var storeNow = await JobsStoreClock
             .TryGetStatementUtcNowAsync(dbContext, cancellationToken)
             .ConfigureAwait(false);
 
-        return storeUtcNow is { } instant ? new DateTimeOffset(instant, TimeSpan.Zero) : TimeProvider.GetUtcNow();
+        return storeNow is { } instant ? new DateTimeOffset(instant, TimeSpan.Zero) : TimeProvider.GetUtcNow();
     }
 
     protected async Task ApplySuccessValuesAsync(

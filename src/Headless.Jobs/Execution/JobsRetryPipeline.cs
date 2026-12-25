@@ -10,7 +10,7 @@ namespace Headless.Jobs;
 
 /// <summary>
 /// Runs a job's attempts in process. The job's failure policy classifies each failure and paces retries the row stores
-/// no interval for; the row's durable <c>Retries</c> budget decides how many retries remain. No host setting caps or
+/// no delay for; the row's durable <c>Retries</c> budget decides how many retries remain. No host setting caps or
 /// overrides either, so the policy a job declares is the policy it runs with. A run allowed to defer hands a retry
 /// whose delay exceeds <see cref="DeferThreshold"/> back to the caller instead of waiting it out, so the wait happens in
 /// the store and not in a worker.
@@ -19,7 +19,7 @@ internal sealed class JobsRetryPipeline
 {
     private static readonly ResiliencePropertyKey<ExecutionState> _ExecutionKey = new("headless.jobs.retry");
 
-    // The wait before a retry that neither a stored interval nor the policy's delayed tier paces; it is the delay every
+    // The wait before a retry that neither a stored delay nor the policy's delayed tier paces; it is the delay every
     // retry waited before jobs carried a failure policy.
     private static readonly TimeSpan _UnpacedRetryDelay = TimeSpan.FromSeconds(30);
 
@@ -75,7 +75,7 @@ internal sealed class JobsRetryPipeline
         Func<int, CancellationToken, ValueTask> attempt,
         Func<int, Exception, TimeSpan, CancellationToken, ValueTask> onRetry,
         CancellationToken cancellationToken,
-        Func<bool>? isFatal = null,
+        Func<Exception, bool>? isFatal = null,
         Func<bool>? forceDefer = null
     )
     {
@@ -136,7 +136,7 @@ internal sealed class JobsRetryPipeline
         }
 
         var execution = args.Context.Properties.GetValue(_ExecutionKey, null!);
-        if (execution.IsFatal?.Invoke() == true)
+        if (execution.IsFatal?.Invoke(exception) == true)
         {
             return ValueTask.FromResult(false);
         }
@@ -182,20 +182,12 @@ internal sealed class JobsRetryPipeline
     // or a deferred retry continues where the previous attempt stopped.
     private static TimeSpan _RetryDelay(ExecutionState execution, int retryIndex)
     {
-        if (execution.Job.RetryIntervals is { Length: > 0 } intervals)
-        {
-            // RetryIntervals is an unvalidated public int[] on the job entity, so a negative value (a plausible typo)
-            // would otherwise reach Polly as a negative TimeSpan and break the retry mechanism itself, and an
-            // oversized one would park the row far past any delay a failure policy may declare.
-            var seconds = intervals[Math.Min(retryIndex, intervals.Length - 1)];
-            var delay = TimeSpan.FromSeconds(Math.Max(seconds, 0));
-            return delay > FailurePolicyDefinition.MaxDelayLimit ? FailurePolicyDefinition.MaxDelayLimit : delay;
-        }
-
-        return _PolicyDelay(execution.Policy, retryIndex);
+        return execution.Job.RetryDelays is { Length: > 0 } delays
+            ? JobRetryDelayRules.GetDelay(delays, retryIndex)
+            : _PolicyDelay(execution.Policy, retryIndex);
     }
 
-    // A row that stores no intervals (a manager-added row, or a call that set only a retry count) is paced by the
+    // A row that stores no delays (a manager-added row, or a call that set only a retry count) is paced by the
     // job's policy: its immediate retries run back-to-back and the rest wait the policy's jittered delayed delay. A
     // budget larger than the policy keeps waiting the delay the doubling reached, which the policy caps. A retry past
     // the immediate tier of a policy with no delayed tier has no policy delay at all, so it waits the framework
@@ -230,7 +222,7 @@ internal sealed class JobsRetryPipeline
         bool canDefer,
         Func<int, CancellationToken, ValueTask> attempt,
         Func<int, Exception, TimeSpan, CancellationToken, ValueTask> onRetry,
-        Func<bool>? isFatal,
+        Func<Exception, bool>? isFatal,
         Func<bool>? forceDefer
     )
     {
@@ -246,7 +238,7 @@ internal sealed class JobsRetryPipeline
 
         public Func<int, Exception, TimeSpan, CancellationToken, ValueTask> OnRetry { get; } = onRetry;
 
-        public Func<bool>? IsFatal { get; } = isFatal;
+        public Func<Exception, bool>? IsFatal { get; } = isFatal;
 
         public Func<bool>? ForceDefer { get; } = forceDefer;
 

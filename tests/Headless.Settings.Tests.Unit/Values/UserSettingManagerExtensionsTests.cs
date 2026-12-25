@@ -24,7 +24,7 @@ public sealed class UserSettingManagerExtensionsTests : TestBase
             .Returns(new SettingValue(settingName, "true"));
 
         // when
-        var result = await _settingManager.IsTrueForUserAsync(userId, settingName, cancellationToken: AbortToken);
+        var result = await _settingManager.IsTrueForUserAsync(settingName, userId, cancellationToken: AbortToken);
 
         // then
         result.Should().BeTrue();
@@ -46,8 +46,8 @@ public sealed class UserSettingManagerExtensionsTests : TestBase
 
         // when
         var result = await _settingManager.IsTrueForUserAsync(
-            userId,
             settingName,
+            userId,
             fallback: false,
             cancellationToken: AbortToken
         );
@@ -94,7 +94,7 @@ public sealed class UserSettingManagerExtensionsTests : TestBase
             .Returns(new SettingValue(settingName, "false"));
 
         // when
-        var result = await _settingManager.IsFalseForUserAsync(userId, settingName, cancellationToken: AbortToken);
+        var result = await _settingManager.IsFalseForUserAsync(settingName, userId, cancellationToken: AbortToken);
 
         // then
         result.Should().BeTrue();
@@ -140,8 +140,8 @@ public sealed class UserSettingManagerExtensionsTests : TestBase
 
         // when
         var result = await _settingManager.GetForUserAsync<TestSettings>(
-            userId,
             settingName,
+            userId,
             cancellationToken: AbortToken
         );
 
@@ -194,7 +194,7 @@ public sealed class UserSettingManagerExtensionsTests : TestBase
             .Returns(new SettingValue(settingName, expectedValue));
 
         // when
-        var result = await _settingManager.GetForUserAsync(userId, settingName, cancellationToken: AbortToken);
+        var result = await _settingManager.GetForUserAsync(settingName, userId, cancellationToken: AbortToken);
 
         // then
         result.Should().Be(expectedValue);
@@ -256,8 +256,8 @@ public sealed class UserSettingManagerExtensionsTests : TestBase
 
         // when
         var result = await _settingManager.GetAllForUserAsync(
-            userId,
             settingNames,
+            userId,
             fallback: false,
             cancellationToken: AbortToken
         );
@@ -326,35 +326,12 @@ public sealed class UserSettingManagerExtensionsTests : TestBase
         const string value = "new-user-value";
 
         // when
-        await _settingManager.SetForUserAsync(userId, settingName, value, cancellationToken: AbortToken);
+        await _settingManager.SetForUserAsync(settingName, value, userId, cancellationToken: AbortToken);
 
         // then
         await _settingManager
             .Received(1)
-            .SetAsync(settingName, value, SettingValueProviderNames.User, userId, false, AbortToken);
-    }
-
-    [Fact]
-    public async Task should_pass_force_to_set_for_user()
-    {
-        // given
-        const string userId = "user-123";
-        const string settingName = "TestSetting";
-        const string value = "forced-value";
-
-        // when
-        await _settingManager.SetForUserAsync(
-            userId,
-            settingName,
-            value,
-            forceToSet: true,
-            cancellationToken: AbortToken
-        );
-
-        // then
-        await _settingManager
-            .Received(1)
-            .SetAsync(settingName, value, SettingValueProviderNames.User, userId, true, AbortToken);
+            .SetAsync(settingName, value, SettingValueProviderNames.User, userId, cancellationToken: AbortToken);
     }
 
     #endregion
@@ -374,7 +351,7 @@ public sealed class UserSettingManagerExtensionsTests : TestBase
         // then
         await _settingManager
             .Received(1)
-            .SetAsync(settingName, value, SettingValueProviderNames.User, null, false, AbortToken);
+            .SetAsync(settingName, value, SettingValueProviderNames.User, null, cancellationToken: AbortToken);
     }
 
     #endregion
@@ -391,12 +368,12 @@ public sealed class UserSettingManagerExtensionsTests : TestBase
         var expectedJson = JsonSerializer.Serialize(testObj, JsonConstants.DefaultInternalJsonOptions);
 
         // when
-        await _settingManager.SetForUserAsync(userId, settingName, testObj, cancellationToken: AbortToken);
+        await _settingManager.SetForUserAsync(settingName, testObj, userId, cancellationToken: AbortToken);
 
         // then
         await _settingManager
             .Received(1)
-            .SetAsync(settingName, expectedJson, SettingValueProviderNames.User, userId, false, AbortToken);
+            .SetAsync(settingName, expectedJson, SettingValueProviderNames.User, userId, cancellationToken: AbortToken);
     }
 
     #endregion
@@ -417,7 +394,7 @@ public sealed class UserSettingManagerExtensionsTests : TestBase
         // then
         await _settingManager
             .Received(1)
-            .SetAsync(settingName, expectedJson, SettingValueProviderNames.User, null, false, AbortToken);
+            .SetAsync(settingName, expectedJson, SettingValueProviderNames.User, null, cancellationToken: AbortToken);
     }
 
     #endregion
@@ -432,12 +409,12 @@ public sealed class UserSettingManagerExtensionsTests : TestBase
         Dictionary<string, string?> values = new(StringComparer.Ordinal) { ["S1"] = "v1", ["S2"] = null };
 
         // when
-        await _settingManager.SetAllForUserAsync(userId, values, forceToSet: true, cancellationToken: AbortToken);
+        await _settingManager.SetAllForUserAsync(values, userId, cancellationToken: AbortToken);
 
         // then
         await _settingManager
             .Received(1)
-            .SetAsync(values, SettingValueProviderNames.User, userId, forceToSet: true, AbortToken);
+            .SetAsync(values, SettingValueProviderNames.User, userId, cancellationToken: AbortToken);
     }
 
     [Fact]
@@ -447,12 +424,12 @@ public sealed class UserSettingManagerExtensionsTests : TestBase
         Dictionary<string, string?> values = new(StringComparer.Ordinal) { ["S1"] = "v1" };
 
         // when
-        await _settingManager.SetAllForCurrentUserAsync(values, forceToSet: true, cancellationToken: AbortToken);
+        await _settingManager.SetAllForCurrentUserAsync(values, cancellationToken: AbortToken);
 
         // then
         await _settingManager
             .Received(1)
-            .SetAsync(values, SettingValueProviderNames.User, null, forceToSet: true, AbortToken);
+            .SetAsync(values, SettingValueProviderNames.User, null, cancellationToken: AbortToken);
     }
 
     #endregion

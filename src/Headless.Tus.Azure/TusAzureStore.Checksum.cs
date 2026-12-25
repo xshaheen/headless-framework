@@ -7,7 +7,6 @@ using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
 using Azure.Storage.Blobs.Specialized;
 using Headless.Tus.Models;
-using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using tusdotnet.Helpers;
 using tusdotnet.Interfaces;
@@ -56,46 +55,6 @@ public sealed partial class TusAzureStore : ITusChecksumStore
      *    every offset read reports it, so a verification that throws or never finishes cannot leave
      *    unverified bytes counted as uploaded. The next append discards the unverified chunk first.
      */
-
-    // The trailer name tusdotnet looks for, compared the way it compares it (ordinal).
-    private const string _UploadChecksumTrailer = "Upload-Checksum";
-
-    /// <summary>
-    /// Whether tusdotnet will call <c>VerifyChecksumAsync</c> for the chunk the current request has just read,
-    /// against an <c>Upload-Checksum</c> trailer. Called after the body is read, when the trailers have arrived.
-    /// </summary>
-    /// <remarks>
-    /// Mirrors tusdotnet's own decision: a declared trailer that arrived with a value is verified; a declared trailer
-    /// with no value is verified (as a discard) only when the client disconnected. A request that declares the
-    /// trailer and then sends none is never verified, so marking its chunk would leave a finished upload reported
-    /// short forever. Without an <c>IHttpContextAccessor</c> the store cannot see the request and reports
-    /// <see langword="false"/>.
-    /// </remarks>
-    private bool _AwaitsTrailerVerification(CancellationToken requestToken)
-    {
-        var request = _httpContextAccessor?.HttpContext?.Request;
-
-        if (
-            request
-                ?.GetDeclaredTrailers()
-                .Any(static name => string.Equals(name, _UploadChecksumTrailer, StringComparison.Ordinal))
-            is not true
-        )
-        {
-            return false;
-        }
-
-        if (
-            request.SupportsTrailers()
-            && request.CheckTrailersAvailable()
-            && !string.IsNullOrEmpty(request.GetTrailer(_UploadChecksumTrailer).FirstOrDefault())
-        )
-        {
-            return true;
-        }
-
-        return requestToken.IsCancellationRequested;
-    }
 
     /// <summary>
     /// Rolls back a checksum-trailer chunk whose verification never accepted it (it threw, or the process stopped
@@ -291,6 +250,7 @@ public sealed partial class TusAzureStore : ITusChecksumStore
                 // The chunk counts only once this write lands; if it fails, the exception propagates and the upload
                 // stays resumable from the chunk's start.
                 file.Metadata.VerifiedOffset = null;
+                _DecideFinishedDeadline(file.Metadata, file.CurrentContentLength);
                 await _UpdateMetadataAsync(blobClient, file, CancellationToken.None).ConfigureAwait(false);
             }
 
@@ -378,6 +338,8 @@ public sealed partial class TusAzureStore : ITusChecksumStore
         file.Metadata.LastChunkChecksum = null;
         file.Metadata.LastChunkOffset = null;
         file.Metadata.VerifiedOffset = null;
+        // The chunk may have finished the upload when it was committed; without it the upload is unfinished again.
+        _DecideFinishedDeadline(file.Metadata, cumulative);
 
         // Fenced on the ETag read with the file: the prefix and the recorded chunk start describe the
         // blob this request saw, so a rollback over a block list another request has since committed
@@ -564,6 +526,13 @@ public sealed partial class TusAzureStore : ITusChecksumStore
             file.Metadata.LastChunkBlocks = null;
             file.Metadata.LastChunkChecksum = null;
             file.Metadata.VerifiedOffset = null;
+
+            // Without the length nobody can tell here whether the chunk finishes the upload. That takes a direct caller of
+            // the store, because an endpoint verifies a chunk in the request that staged it.
+            if (committedLength is { } length)
+            {
+                _DecideFinishedDeadline(file.Metadata, length);
+            }
 
             // ATOMIC: Commit blocks + update metadata in single operation, fenced on the ETag read with
             // the file so a staged range another request has since replaced or committed is never

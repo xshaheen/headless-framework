@@ -42,7 +42,7 @@ export interface Run {
   function: string
   contractVersion?: string
   status: RunStatus
-  executionTime?: string
+  scheduledAt?: string
   createdAt: string
   executedAt?: string
   elapsedMilliseconds: number
@@ -63,7 +63,7 @@ export interface Run {
   /** The retries the run may take after its first attempt. */
   retries: number
   /** The wait, in seconds, before each retry; the last one repeats for any retry past the list. */
-  retryIntervals?: number[] | null
+  retryDelaySeconds?: number[] | null
   correlationId?: string
   causationId?: string
   traceId?: string
@@ -212,7 +212,7 @@ export function readSearch(params: URLSearchParams) {
   return params.get('q')?.trim() ?? ''
 }
 
-export const runSortKeys = ['executionTime', 'function', 'status'] as const
+export const runSortKeys = ['scheduledAt', 'function', 'status'] as const
 
 const sortDirections = ['ascending', 'descending'] as const
 
@@ -231,7 +231,7 @@ export function readSort(params: URLSearchParams): ListSort | undefined {
 export function runMatches(run: Run, filter: RunFilter, scope: RunScope = {}) {
   return (
     searchMatches(run, scope.search) &&
-    (!scope.range || (run.executionTime !== undefined && inRange(Date.parse(run.executionTime), scope.range))) &&
+    (!scope.range || (run.scheduledAt !== undefined && inRange(Date.parse(run.scheduledAt), scope.range))) &&
     (!filter.kind || run.kind === filter.kind) &&
     (!filter.function || run.function === filter.function) &&
     (!filter.status || run.status === filter.status) &&
@@ -440,7 +440,7 @@ export interface RunProjectionFacts {
   cronJobId?: string
   kind?: RunKind
   status?: RunStatus
-  executionTime?: string
+  scheduledAt?: string
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -460,13 +460,13 @@ export function readRunProjection(projection: unknown): RunProjectionFacts | und
     return undefined
   }
 
-  const { cronJobId, kind, status, executionTime } = projection
+  const { cronJobId, kind, status, scheduledAt } = projection
 
   return {
     cronJobId: typeof cronJobId === 'string' ? cronJobId : undefined,
     kind: oneOf(runKinds, kind),
     status: oneOf(runStatuses, status),
-    executionTime: typeof executionTime === 'string' ? executionTime : undefined,
+    scheduledAt: typeof scheduledAt === 'string' ? scheduledAt : undefined,
   }
 }
 

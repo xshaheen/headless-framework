@@ -24,7 +24,7 @@ public sealed class TenantSettingManagerExtensionsTests : TestBase
             .Returns(new SettingValue(settingName, "true"));
 
         // when
-        var result = await _settingManager.IsTrueForTenantAsync(tenantId, settingName, cancellationToken: AbortToken);
+        var result = await _settingManager.IsTrueForTenantAsync(settingName, tenantId, cancellationToken: AbortToken);
 
         // then
         result.Should().BeTrue();
@@ -46,8 +46,8 @@ public sealed class TenantSettingManagerExtensionsTests : TestBase
 
         // when
         var result = await _settingManager.IsTrueForTenantAsync(
-            tenantId,
             settingName,
+            tenantId,
             fallback: false,
             cancellationToken: AbortToken
         );
@@ -96,7 +96,7 @@ public sealed class TenantSettingManagerExtensionsTests : TestBase
             .Returns(new SettingValue(settingName, "false"));
 
         // when
-        var result = await _settingManager.IsFalseForTenantAsync(tenantId, settingName, cancellationToken: AbortToken);
+        var result = await _settingManager.IsFalseForTenantAsync(settingName, tenantId, cancellationToken: AbortToken);
 
         // then
         result.Should().BeTrue();
@@ -142,8 +142,8 @@ public sealed class TenantSettingManagerExtensionsTests : TestBase
 
         // when
         var result = await _settingManager.GetForTenantAsync<TestSettings>(
-            tenantId,
             settingName,
+            tenantId,
             cancellationToken: AbortToken
         );
 
@@ -196,7 +196,7 @@ public sealed class TenantSettingManagerExtensionsTests : TestBase
             .Returns(new SettingValue(settingName, expectedValue));
 
         // when
-        var result = await _settingManager.GetForTenantAsync(tenantId, settingName, cancellationToken: AbortToken);
+        var result = await _settingManager.GetForTenantAsync(settingName, tenantId, cancellationToken: AbortToken);
 
         // then
         result.Should().Be(expectedValue);
@@ -260,8 +260,8 @@ public sealed class TenantSettingManagerExtensionsTests : TestBase
 
         // when
         var result = await _settingManager.GetAllForTenantAsync(
-            tenantId,
             settingNames,
+            tenantId,
             fallback: false,
             cancellationToken: AbortToken
         );
@@ -330,35 +330,12 @@ public sealed class TenantSettingManagerExtensionsTests : TestBase
         const string value = "new-tenant-value";
 
         // when
-        await _settingManager.SetForTenantAsync(tenantId, settingName, value, cancellationToken: AbortToken);
+        await _settingManager.SetForTenantAsync(settingName, value, tenantId, cancellationToken: AbortToken);
 
         // then
         await _settingManager
             .Received(1)
-            .SetAsync(settingName, value, SettingValueProviderNames.Tenant, tenantId, false, AbortToken);
-    }
-
-    [Fact]
-    public async Task should_pass_force_to_set_for_tenant()
-    {
-        // given
-        const string tenantId = "tenant-123";
-        const string settingName = "TestSetting";
-        const string value = "forced-value";
-
-        // when
-        await _settingManager.SetForTenantAsync(
-            tenantId,
-            settingName,
-            value,
-            forceToSet: true,
-            cancellationToken: AbortToken
-        );
-
-        // then
-        await _settingManager
-            .Received(1)
-            .SetAsync(settingName, value, SettingValueProviderNames.Tenant, tenantId, true, AbortToken);
+            .SetAsync(settingName, value, SettingValueProviderNames.Tenant, tenantId, cancellationToken: AbortToken);
     }
 
     #endregion
@@ -378,7 +355,7 @@ public sealed class TenantSettingManagerExtensionsTests : TestBase
         // then
         await _settingManager
             .Received(1)
-            .SetAsync(settingName, value, SettingValueProviderNames.Tenant, null, false, AbortToken);
+            .SetAsync(settingName, value, SettingValueProviderNames.Tenant, null, cancellationToken: AbortToken);
     }
 
     #endregion
@@ -394,12 +371,12 @@ public sealed class TenantSettingManagerExtensionsTests : TestBase
         const string value = "tenant-or-global-value";
 
         // when
-        await _settingManager.SetForTenantOrGlobalAsync(tenantId, settingName, value, cancellationToken: AbortToken);
+        await _settingManager.SetForTenantOrGlobalAsync(settingName, value, tenantId, cancellationToken: AbortToken);
 
         // then
         await _settingManager
             .Received(1)
-            .SetAsync(settingName, value, SettingValueProviderNames.Tenant, tenantId, false, AbortToken);
+            .SetAsync(settingName, value, SettingValueProviderNames.Tenant, tenantId, cancellationToken: AbortToken);
     }
 
     [Fact]
@@ -410,12 +387,12 @@ public sealed class TenantSettingManagerExtensionsTests : TestBase
         const string value = "global-fallback-value";
 
         // when
-        await _settingManager.SetForTenantOrGlobalAsync(null, settingName, value, cancellationToken: AbortToken);
+        await _settingManager.SetForTenantOrGlobalAsync(settingName, value, null, cancellationToken: AbortToken);
 
         // then
         await _settingManager
             .Received(1)
-            .SetAsync(settingName, value, SettingValueProviderNames.Global, null, false, AbortToken);
+            .SetAsync(settingName, value, SettingValueProviderNames.Global, null, cancellationToken: AbortToken);
     }
 
     #endregion
@@ -432,12 +409,18 @@ public sealed class TenantSettingManagerExtensionsTests : TestBase
         var expectedJson = JsonSerializer.Serialize(testObj, JsonConstants.DefaultInternalJsonOptions);
 
         // when
-        await _settingManager.SetForTenantAsync(tenantId, settingName, testObj, cancellationToken: AbortToken);
+        await _settingManager.SetForTenantAsync(settingName, testObj, tenantId, cancellationToken: AbortToken);
 
         // then
         await _settingManager
             .Received(1)
-            .SetAsync(settingName, expectedJson, SettingValueProviderNames.Tenant, tenantId, false, AbortToken);
+            .SetAsync(
+                settingName,
+                expectedJson,
+                SettingValueProviderNames.Tenant,
+                tenantId,
+                cancellationToken: AbortToken
+            );
     }
 
     #endregion
@@ -458,7 +441,7 @@ public sealed class TenantSettingManagerExtensionsTests : TestBase
         // then
         await _settingManager
             .Received(1)
-            .SetAsync(settingName, expectedJson, SettingValueProviderNames.Tenant, null, false, AbortToken);
+            .SetAsync(settingName, expectedJson, SettingValueProviderNames.Tenant, null, cancellationToken: AbortToken);
     }
 
     #endregion
@@ -475,12 +458,18 @@ public sealed class TenantSettingManagerExtensionsTests : TestBase
         var expectedJson = JsonSerializer.Serialize(testObj, JsonConstants.DefaultInternalJsonOptions);
 
         // when
-        await _settingManager.SetForTenantOrGlobalAsync(tenantId, settingName, testObj, cancellationToken: AbortToken);
+        await _settingManager.SetForTenantOrGlobalAsync(settingName, testObj, tenantId, cancellationToken: AbortToken);
 
         // then
         await _settingManager
             .Received(1)
-            .SetAsync(settingName, expectedJson, SettingValueProviderNames.Tenant, tenantId, false, AbortToken);
+            .SetAsync(
+                settingName,
+                expectedJson,
+                SettingValueProviderNames.Tenant,
+                tenantId,
+                cancellationToken: AbortToken
+            );
     }
 
     [Fact]
@@ -492,12 +481,12 @@ public sealed class TenantSettingManagerExtensionsTests : TestBase
         var expectedJson = JsonSerializer.Serialize(testObj, JsonConstants.DefaultInternalJsonOptions);
 
         // when
-        await _settingManager.SetForTenantOrGlobalAsync(null, settingName, testObj, cancellationToken: AbortToken);
+        await _settingManager.SetForTenantOrGlobalAsync(settingName, testObj, null, cancellationToken: AbortToken);
 
         // then
         await _settingManager
             .Received(1)
-            .SetAsync(settingName, expectedJson, SettingValueProviderNames.Global, null, false, AbortToken);
+            .SetAsync(settingName, expectedJson, SettingValueProviderNames.Global, null, cancellationToken: AbortToken);
     }
 
     #endregion
@@ -512,12 +501,12 @@ public sealed class TenantSettingManagerExtensionsTests : TestBase
         Dictionary<string, string?> values = new(StringComparer.Ordinal) { ["S1"] = "v1", ["S2"] = null };
 
         // when
-        await _settingManager.SetAllForTenantAsync(tenantId, values, forceToSet: true, cancellationToken: AbortToken);
+        await _settingManager.SetAllForTenantAsync(values, tenantId, cancellationToken: AbortToken);
 
         // then
         await _settingManager
             .Received(1)
-            .SetAsync(values, SettingValueProviderNames.Tenant, tenantId, forceToSet: true, AbortToken);
+            .SetAsync(values, SettingValueProviderNames.Tenant, tenantId, cancellationToken: AbortToken);
     }
 
     [Fact]
@@ -527,12 +516,12 @@ public sealed class TenantSettingManagerExtensionsTests : TestBase
         Dictionary<string, string?> values = new(StringComparer.Ordinal) { ["S1"] = "v1" };
 
         // when
-        await _settingManager.SetAllForCurrentTenantAsync(values, forceToSet: true, cancellationToken: AbortToken);
+        await _settingManager.SetAllForCurrentTenantAsync(values, cancellationToken: AbortToken);
 
         // then
         await _settingManager
             .Received(1)
-            .SetAsync(values, SettingValueProviderNames.Tenant, null, forceToSet: true, AbortToken);
+            .SetAsync(values, SettingValueProviderNames.Tenant, null, cancellationToken: AbortToken);
     }
 
     [Fact]
@@ -543,21 +532,16 @@ public sealed class TenantSettingManagerExtensionsTests : TestBase
         Dictionary<string, string?> values = new(StringComparer.Ordinal) { ["S1"] = "v1" };
 
         // when
-        await _settingManager.SetAllForTenantOrGlobalAsync(
-            tenantId,
-            values,
-            forceToSet: true,
-            cancellationToken: AbortToken
-        );
-        await _settingManager.SetAllForTenantOrGlobalAsync(null, values, cancellationToken: AbortToken);
+        await _settingManager.SetAllForTenantOrGlobalAsync(values, tenantId, cancellationToken: AbortToken);
+        await _settingManager.SetAllForTenantOrGlobalAsync(values, null, cancellationToken: AbortToken);
 
         // then
         await _settingManager
             .Received(1)
-            .SetAsync(values, SettingValueProviderNames.Tenant, tenantId, forceToSet: true, AbortToken);
+            .SetAsync(values, SettingValueProviderNames.Tenant, tenantId, cancellationToken: AbortToken);
         await _settingManager
             .Received(1)
-            .SetAsync(values, SettingValueProviderNames.Global, null, forceToSet: false, AbortToken);
+            .SetAsync(values, SettingValueProviderNames.Global, null, cancellationToken: AbortToken);
     }
 
     #endregion

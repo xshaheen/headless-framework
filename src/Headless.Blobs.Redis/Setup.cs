@@ -101,7 +101,10 @@ public static class SetupRedisBlob
             serviceProvider.GetRequiredService<IJsonSerializer>(),
             normalizer,
             serviceProvider.GetRequiredService<TimeProvider>()
-        ));
+        )
+        {
+            StorageJsonOptions = StorageJson.ForHost(serviceProvider),
+        });
 
         // Container lifecycle is a separately-resolved capability (not a cast from IBlobStorage). Redis registers a
         // manager whose EnsureContainer is a no-op (writes auto-create the hash) and that deletes the backing
@@ -133,6 +136,9 @@ public static class SetupRedisBlob
                 normalizer,
                 serviceProvider.GetRequiredService<TimeProvider>()
             )
+            {
+                StorageJsonOptions = StorageJson.ForHost(serviceProvider),
+            }
         );
 
         // Keyed container-management capability for this named instance, sharing the same per-instance multiplexer
@@ -159,7 +165,9 @@ public static class SetupRedisBlob
     private static IServiceCollection _AddBlobsCoreShared(IServiceCollection services)
     {
         services.TryAddSingleton(TimeProvider.System);
-        services.TryAddSingleton<IJsonOptionsProvider>(new DefaultJsonOptionsProvider());
+        services.TryAddSingleton<IJsonOptionsProvider>(sp => new DefaultJsonOptionsProvider(
+            sp.GetService<EnumNaming>()
+        ));
         services.TryAddSingleton<IJsonSerializer>(sp => new SystemJsonSerializer(
             sp.GetRequiredService<IJsonOptionsProvider>()
         ));

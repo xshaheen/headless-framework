@@ -174,20 +174,28 @@ internal sealed class RequestClient(
         {
             // Shutdown can begin while publish middleware runs; a request that has not reached the transport yet
             // is held back rather than sent for a call that already failed.
-            if (pending.IsClosed)
+            if (!pending.TryPrepare(call, tenantId))
             {
                 throw ReplyListenerHost.Stopping(requestId);
             }
-
-            call.Prepare(tenantId);
         });
+
+        var sending = publisher.PublishRequestAsync(request, _CreateQueueOptions(options), stamp, cancellationToken);
+        _ = await Task.WhenAny(sending, pending.Closed).ConfigureAwait(false);
+
+        if (pending.IsClosed && call.IsPrepared)
+        {
+            // The stop already ended the call, so it neither waits for a confirm that may never come nor takes the failure
+            // of a send whose connection the stop closed: the broker may have taken the request either way. The outcome is
+            // the abort, or a reply that came first.
+            sending.Forget();
+            return _ToReply<TResponse>(await call.Outcome.ConfigureAwait(false));
+        }
 
         PublishReceipt receipt;
         try
         {
-            receipt = await publisher
-                .PublishRequestAsync(request, _CreateQueueOptions(options), stamp, cancellationToken)
-                .ConfigureAwait(false);
+            receipt = await sending.ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && call.IsPrepared)
         {
@@ -195,7 +203,7 @@ internal sealed class RequestClient(
             // still arrive. The call stays armed and ends with that reply or with its own timeout.
             return _ToReply<TResponse>(await call.Outcome.ConfigureAwait(false));
         }
-        catch (PublisherSentFailedException e)
+        catch (MessageSendFailedException e)
         {
             pending.Discard(call);
             throw new RequestNotSentException(

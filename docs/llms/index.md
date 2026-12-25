@@ -30,6 +30,7 @@ Package READMEs only route to these guides; they are not API reference.
 ## Framework-wide rules
 
 - Target `net11.0` and build with the .NET 11 SDK or Visual Studio 2026 18.12 or later. Every package ships only a `net11.0` build, so a `net10.0` project fails restore with NU1202. The source generator and analyzer packages target `netstandard2.0` and need the compiler those tools ship (Roslyn 5.12). An older compiler skips them with a warning, so the generated code is missing.
+- Run the packages on a server, not in a browser app such as Blazor WebAssembly. They are compiled with .NET 11 runtime async, which the browser runtime does not support, so their async methods throw `PlatformNotSupportedException` there. Call your API from the browser instead.
 - Keep provider types at the composition root. Application and domain code depend on abstractions such as `ICache`, `IBlobStorage`, `IBus`, or `IEmailSender`.
 - Install only the packages the host uses: usually an abstractions package, the domain's root package, and one provider. A guide whose domain has another shape says so.
 - Register each feature through its `AddHeadless*` setup builder and pick providers there. Do not register the feature's services a second way around the builder.
@@ -44,6 +45,7 @@ Package READMEs only route to these guides; they are not API reference.
   - The relational stores of Sequences, Fencing, Idempotency, and Coordination wait out a deadlock on the registered clock, so a test with a fake clock advances it to let the retry run.
 - For your own reconnect loop, use `ReconnectBackoff` (`Headless.Threading`). It runs on the system clock unless you pass another.
 - Treat tenancy, authorization, transactions, retries, ordering, and external side effects as contracts owned by their guides. When a change crosses one of them, read every guide it touches.
+- Describe an expected failure once, with an `Error` factory. In a method that returns `Result<T>`, return it. In any other method, throw it: `throw Error.Conflict(...)`. An endpoint answers both the same way. [Extensions](extensions.md#return-throw-or-validate) says when to return, throw, or validate.
 - Before you write a helper, search [Extensions](extensions.md) for guards, results, value objects, collections, IO, concurrency, and URL helpers.
 
 ## Task router
@@ -118,6 +120,7 @@ Package READMEs only route to these guides; they are not API reference.
 | Encrypt personal data per field under per-tenant keys, find rows by an encrypted value through a blind index, rotate data or key-encryption keys, or crypto-shred a tenant | [Encryption](encryption.md) |
 | Hash and verify secrets (PINs, API-key secrets, recovery codes, passwords outside Identity) | [Hashing](hashing.md) |
 | Find a primitive, result type, collection helper, concurrency helper, IO helper, or URL builder | [Extensions and Primitives](extensions.md) |
+| Spell every enum value one way in JSON, parameters, OpenAPI, and EF Core | [Enum naming](serialization.md#enum-naming) |
 | Serialize JSON or MessagePack behind `ISerializer` | [Serialization](serialization.md) |
 | Configure host logging: console format, enrichment on every entry, levels, a startup crash logger | [Logging](logging.md#headlesslogging) |
 | Keep secrets and personal data out of logs (data classification, redactors) | [Logging](logging.md) |

@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Azure;
+using Headless.Tus.Internal;
 using Headless.Tus.Models;
 using Microsoft.Extensions.Logging;
 using tusdotnet.Interfaces;
@@ -24,6 +26,10 @@ public sealed partial class TusAzureStore : ITusCreationStore
     /// </param>
     /// <param name="cancellationToken">token to cancel the operation</param>
     /// <returns>the unique file identifier assigned to the new upload</returns>
+    /// <exception cref="RequestFailedException">
+    /// The application's file id provider returned an id that already has a blob (409 or 412): another upload's, or
+    /// this one's own when the connection broke after the write and the SDK sent it again.
+    /// </exception>
     public async Task<string> CreateFileAsync(long uploadLength, string? metadata, CancellationToken cancellationToken)
     {
         var fileId = await _fileIdProvider.CreateId(metadata).ConfigureAwait(false);
@@ -40,6 +46,16 @@ public sealed partial class TusAzureStore : ITusCreationStore
             // too-much-data guard would reject every PATCH sent before the length is declared.
             blobMetadata.UploadLength = uploadLength >= 0 ? uploadLength : null;
 
+            // tusdotnet sets the expiration in a write of its own. A process that stops before it would leave an upload
+            // whose id no client knows and no cleanup removes.
+            if (_lifetimeScope?.Current is { } lifetime)
+            {
+                blobMetadata.ExpiresAt = TusUploadLifetime.After(blobMetadata.CreatedAt.Value, lifetime.Expiration);
+            }
+
+            // An empty upload is finished by this write.
+            _DecideFinishedDeadline(blobMetadata, committedLength: 0);
+
             // Create empty blob with metadata and content type
             // This ensures the blob exists and has the correct metadata from the start
             // The actual data (blocks) will be uploaded in subsequent requests
@@ -47,12 +63,17 @@ public sealed partial class TusAzureStore : ITusCreationStore
             var httpHeaders = await _blobHttpHeadersProvider
                 .GetBlobHttpHeadersAsync(blobMetadata.ToUser())
                 .ConfigureAwait(false);
-            var created = await blockBlobClient
-                .UploadAsync(
-                    content: Stream.Null,
-                    httpHeaders: httpHeaders,
-                    metadata: blobMetadata.ToAzure(),
-                    cancellationToken: cancellationToken
+            var etag = await _CreateBlobAsync(
+                    blockBlobClient,
+                    conditions =>
+                        blockBlobClient.UploadAsync(
+                            content: Stream.Null,
+                            httpHeaders: httpHeaders,
+                            metadata: blobMetadata.ToAzure(),
+                            conditions: conditions,
+                            cancellationToken: cancellationToken
+                        ),
+                    cancellationToken
                 )
                 .ConfigureAwait(false);
 
@@ -60,7 +81,7 @@ public sealed partial class TusAzureStore : ITusCreationStore
             // the blob just written instead of reading it back.
             _memo.Set(
                 blockBlobClient.Name,
-                TusAzureFile.Created(fileId, blockBlobClient.Name, created.Value.ETag, blobMetadata, httpHeaders)
+                TusAzureFile.Created(fileId, blockBlobClient.Name, etag, blobMetadata, httpHeaders)
             );
 
             _logger.FileCreated(fileId, uploadLength);

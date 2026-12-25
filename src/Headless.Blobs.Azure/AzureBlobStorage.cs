@@ -8,6 +8,7 @@ using Azure.Storage.Sas;
 using Headless.Checks;
 using Headless.IO;
 using Headless.Primitives;
+using Headless.Serializer;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -37,8 +38,10 @@ internal sealed class AzureBlobStorage(
     IOptions<AzureStorageOptions> optionAccessor,
     IBlobNamingNormalizer normalizer,
     ILogger<AzureBlobStorage> logger
-) : IBlobStorage, IPresignedUrlBlobStorage
+) : IBlobStorage, IPresignedUrlBlobStorage, IStorageJsonOptionsSource
 {
+    public JsonSerializerOptions StorageJsonOptions { get; init; } = JsonConstants.DefaultStorageJsonOptions;
+
     // The Azure Blob Batch API caps a single batch at 256 sub-requests.
     private const int _MaxBlobBatchSize = 256;
 
@@ -173,7 +176,7 @@ internal sealed class AzureBlobStorage(
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
-                results[i] = new BlobBulkResult(container, items[i], Result<bool, Exception>.Fail(e));
+                results[i] = BlobBulkResult.Failed(container, items[i], e);
             }
         }
 
@@ -202,17 +205,14 @@ internal sealed class AzureBlobStorage(
 
                     foreach (var response in responses)
                     {
-                        results[response.Index] = new BlobBulkResult(
-                            response.Location,
-                            MapDeleteResponse(response.Response)
-                        );
+                        results[response.Index] = MapDeleteResponse(response.Location, response.Response);
                     }
                 }
                 catch (RequestFailedException e)
                 {
                     foreach (var entry in chunk)
                     {
-                        results[entry.Index] = new BlobBulkResult(entry.Location, Result<bool, Exception>.Fail(e));
+                        results[entry.Index] = BlobBulkResult.Failed(entry.Location, e);
                     }
                 }
             }
@@ -221,25 +221,35 @@ internal sealed class AzureBlobStorage(
         return results;
     }
 
-    // Maps a single Azure batch sub-response to a per-blob result: success -> Ok(true); a 404 means the blob was
-    // already gone -> Ok(false) ("not found"); any other error (403/429/5xx) -> Fail so callers see the real cause
+    // Maps a single Azure batch sub-response: success -> Deleted; a 404 means the blob was already gone -> neither
+    // deleted nor failed ("not found"); any other error (403/429/5xx) -> a failure so callers see the real cause
     // rather than a misleading "not found", per the IBlobStorage.BulkDeleteAsync contract.
-    // internal (not private) so the 404 -> Ok(false) contract is pinned by a deterministic unit test: Azurite reports
+    // internal (not private) so the 404 -> not found contract is pinned by a deterministic unit test: Azurite reports
     // an already-absent blob as success, so the live integration path cannot observe the 404 branch (see the two
     // Skip-ped bulk_delete_reports_* conformance tests).
-    internal static Result<bool, Exception> MapDeleteResponse(Response response)
+    internal static BlobBulkResult MapDeleteResponse(BlobLocation location, Response response)
+    {
+        return _ReadDeleteResponse(response) switch
+        {
+            (true, _) => BlobBulkResult.Succeeded(location),
+            (_, { } failure) => BlobBulkResult.Failed(location, failure),
+            _ => BlobBulkResult.NotFound(location),
+        };
+    }
+
+    private static (bool Deleted, RequestFailedException? Failure) _ReadDeleteResponse(Response response)
     {
         if (!response.IsError)
         {
-            return Result<bool, Exception>.Ok(value: true);
+            return (Deleted: true, Failure: null);
         }
 
         if (response.Status == 404)
         {
-            return Result<bool, Exception>.Ok(value: false);
+            return (Deleted: false, Failure: null);
         }
 
-        return Result<bool, Exception>.Fail(new RequestFailedException(response.Status, response.ReasonPhrase));
+        return (Deleted: false, new RequestFailedException(response.Status, response.ReasonPhrase));
     }
 
     // Deletes already-resolved container-relative keys directly via the batch API, bypassing BlobLocation
@@ -273,13 +283,13 @@ internal sealed class AzureBlobStorage(
 
             foreach (var response in responses)
             {
-                var result = MapDeleteResponse(response);
+                var (wasDeleted, failure) = _ReadDeleteResponse(response);
 
-                if (result.IsFailure)
+                if (failure is not null)
                 {
-                    (failures ??= []).Add(result.Error);
+                    (failures ??= []).Add(failure);
                 }
-                else if (result.Value)
+                else if (wasDeleted)
                 {
                     deleted++;
                 }

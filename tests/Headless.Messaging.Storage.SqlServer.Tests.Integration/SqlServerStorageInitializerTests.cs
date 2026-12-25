@@ -75,15 +75,14 @@ public sealed class SqlServerStorageInitializerTests(SqlServerTestFixture fixtur
         });
 
     [Theory]
-    [InlineData("MessagingPublished", "IX_MessagingPublished_Version_NextRetryAt")]
-    [InlineData("MessagingReceived", "IX_MessagingReceived_Version_NextRetryAt")]
-    public Task should_key_retry_pickup_index_on_version_lane_then_next_retry_at(string table, string indexName)
+    [InlineData("MessagingPublished")]
+    [InlineData("MessagingReceived")]
+    public Task should_key_retry_pickup_index_on_every_equality_then_next_retry_at(string table)
     {
-        // Pin every equality predicate before the NextRetryAt range so each lane gets an isolated seek.
+        // Pin every equality predicate before the NextRetryAt range so each lane, and on the received table each
+        // kind of pickup, gets an isolated seek.
         var schema = $"index_shape_test_{Guid.NewGuid():N}";
-        return _WithSchemaAsync(schema, connection =>
-            _AssertRetryIndexShapeAsync(connection, schema, table, indexName)
-        );
+        return _WithSchemaAsync(schema, connection => _AssertRetryIndexShapeAsync(connection, schema, table));
     }
 
     [Fact]
@@ -101,18 +100,8 @@ public sealed class SqlServerStorageInitializerTests(SqlServerTestFixture fixtur
             schema,
             async connection =>
             {
-                await _AssertRetryIndexShapeAsync(
-                    connection,
-                    schema,
-                    "MessagingPublished",
-                    "IX_MessagingPublished_Version_NextRetryAt"
-                );
-                await _AssertRetryIndexShapeAsync(
-                    connection,
-                    schema,
-                    "MessagingReceived",
-                    "IX_MessagingReceived_Version_NextRetryAt"
-                );
+                await _AssertRetryIndexShapeAsync(connection, schema, "MessagingPublished");
+                await _AssertRetryIndexShapeAsync(connection, schema, "MessagingReceived");
             },
             apply: false
         );
@@ -121,11 +110,10 @@ public sealed class SqlServerStorageInitializerTests(SqlServerTestFixture fixtur
     [Theory]
     [InlineData("MessagingPublished")]
     [InlineData("MessagingReceived")]
-    public Task should_create_status_added_composite_index(string table)
+    public Task should_create_the_unsucceeded_status_index(string table)
     {
-        // #508 — the tables step creates the final ([StatusName],[Added]) dashboard index directly.
-        const string schema = "status_added_index_test";
-        var indexName = $"IX_{table}_StatusName_Added";
+        const string schema = "unsucceeded_index_test";
+        var indexName = $"IX_{table}_Unsucceeded";
         return _WithSchemaAsync(schema, async connection =>
         {
             var compositeKeyColumns = await _GetIndexColumnsAsync(connection, schema, table, indexName);
@@ -133,9 +121,9 @@ public sealed class SqlServerStorageInitializerTests(SqlServerTestFixture fixtur
                 .Should()
                 .BeEquivalentTo(["StatusName", "Added", "Id"], opts => opts.WithStrictOrdering());
 
-            // The dashboard counts filter on IntentType too; carrying it lets them read the index alone.
+            // The dashboard counts and the backlog read these columns too; carrying them lets both read the index alone.
             var includedColumns = await _GetIndexColumnsAsync(connection, schema, table, indexName, included: true);
-            includedColumns.Should().BeEquivalentTo(["IntentType"]);
+            includedColumns.Should().BeEquivalentTo(["IntentType", "ExpiresAt", "NextRetryAt"]);
         });
     }
 
@@ -262,15 +250,13 @@ public sealed class SqlServerStorageInitializerTests(SqlServerTestFixture fixtur
         }
     }
 
-    private static async Task _AssertRetryIndexShapeAsync(
-        SqlConnection connection,
-        string schema,
-        string table,
-        string indexName
-    )
+    private static async Task _AssertRetryIndexShapeAsync(SqlConnection connection, string schema, string table)
     {
+        var (indexName, expected) = string.Equals(table, "MessagingReceived", StringComparison.Ordinal)
+            ? ("IX_MessagingReceived_RetryPickup", new[] { "Version", "IntentType", "IsInboxOrphaned", "NextRetryAt" })
+            : ("IX_MessagingPublished_Version_NextRetryAt", ["Version", "IntentType", "NextRetryAt"]);
         var keyColumns = await _GetIndexColumnsAsync(connection, schema, table, indexName);
-        keyColumns.Should().BeEquivalentTo(["Version", "IntentType", "NextRetryAt"], opts => opts.WithStrictOrdering());
+        keyColumns.Should().BeEquivalentTo(expected, opts => opts.WithStrictOrdering());
 
         var filter = await connection.QueryFirstOrDefaultAsync<string>(
             new CommandDefinition(

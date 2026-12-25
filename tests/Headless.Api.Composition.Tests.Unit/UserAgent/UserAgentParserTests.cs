@@ -2,6 +2,7 @@
 
 using Headless.Api;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
 namespace Tests.UserAgent;
@@ -209,6 +210,20 @@ public sealed class UserAgentParserTests : TestBase
         // an unbounded string it never asked for.
         info.Should().NotBeNull();
         info!.UserAgent.Should().HaveLength(64);
+    }
+
+    [Fact]
+    public void should_report_one_miss_and_then_hits_for_a_repeated_user_agent()
+    {
+        using var services = new ServiceCollection().AddMetrics().AddHeadlessUserAgentParser().BuildServiceProvider();
+        using var requests = new MemoryCacheRequestReader(services);
+        var sut = services.GetRequiredService<IUserAgentParser>();
+
+        sut.Parse(_ChromeOnWindows);
+        sut.Parse(_ChromeOnWindows);
+        sut.Parse(_ChromeOnWindows);
+
+        requests.Read(UserAgentParser.CacheName).Should().Be(new MemoryCacheRequests(Hits: 2, Misses: 1));
     }
 
     [Fact]

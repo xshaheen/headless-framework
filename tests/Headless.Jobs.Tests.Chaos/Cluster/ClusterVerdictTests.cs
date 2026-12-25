@@ -50,6 +50,56 @@ public sealed class ClusterVerdictTests : TestBase
     }
 
     [Fact]
+    public void should_flag_a_job_when_two_bodies_completed_under_one_generation()
+    {
+        var job = _Spec(NodeDeathPolicy.Retry, retries: 3);
+        var ledger = _Ledger(
+            [job],
+            _Attempt(job, AttemptEnd.Completed) with
+            {
+                Generation = 4,
+            },
+            _Attempt(job, AttemptEnd.Completed) with
+            {
+                Generation = 4,
+            }
+        );
+
+        var verdict = ClusterVerdict.Evaluate(ledger, [_Row(job, JobStatus.Succeeded)], [], _Bound);
+
+        verdict.Violations.Should().ContainSingle().Which.Should().Contain($"{job.Id} generation 4");
+        verdict.ViolatingJobs.Should().Equal(job.Id);
+    }
+
+    [Fact]
+    public void should_accept_a_retry_job_when_a_later_generation_completed_it_again()
+    {
+        // The first body completed, but the crash aborted its settle, so a later claim ran the job again. A body that
+        // could not read its generation is not judged.
+        var job = _Spec(NodeDeathPolicy.Retry, retries: 3);
+        var ledger = _Ledger(
+            [job],
+            _Attempt(job, AttemptEnd.Completed) with
+            {
+                Generation = 4,
+            },
+            _Attempt(job, AttemptEnd.LeaseLost) with
+            {
+                Generation = 5,
+            },
+            _Attempt(job, AttemptEnd.Completed) with
+            {
+                Generation = 5,
+            },
+            _Attempt(job, AttemptEnd.Completed)
+        );
+
+        var verdict = ClusterVerdict.Evaluate(ledger, [_Row(job, JobStatus.Succeeded)], [], _Bound);
+
+        verdict.Violations.Should().BeEmpty();
+    }
+
+    [Fact]
     public void should_flag_a_retry_job_when_it_started_past_its_budget()
     {
         var job = _Spec(NodeDeathPolicy.Retry, retries: 1);
@@ -123,6 +173,18 @@ public sealed class ClusterVerdictTests : TestBase
         var verdict = ClusterVerdict.Evaluate(_Ledger([]), [], [brief, lasting], _Bound);
 
         verdict.Violations.Should().ContainSingle().Which.Should().Contain($"orphan on row {row}");
+    }
+
+    [Fact]
+    public void should_not_count_an_outage_against_the_orphan_bound()
+    {
+        var key = new OrphanKey(Guid.NewGuid(), "c/a@1", 1);
+        var outage = TimeSpan.FromSeconds(10);
+        var covered = new OrphanInterval(key, TimeSpan.Zero, _Bound + outage, outage);
+        var late = covered with { LastSeen = covered.LastSeen + TimeSpan.FromSeconds(1) };
+
+        ClusterVerdict.Evaluate(_Ledger([]), [], [covered], _Bound).Violations.Should().BeEmpty();
+        ClusterVerdict.Evaluate(_Ledger([]), [], [late], _Bound).Violations.Should().ContainSingle();
     }
 
     [Theory]

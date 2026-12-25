@@ -179,19 +179,47 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
             services.AddSettingDefinitionProvider<ThemeSettingDefinitionProvider>();
             // The definition manager takes a lock only for the dynamic store, which these hosts leave off.
             services.AddSingleton(Substitute.For<IDistributedLock>());
-            services.AddSingleton(Substitute.For<ICurrentUser>());
             services.AddSingleton(resolver);
         });
         await host.StartAsync(AbortToken);
         var manager = host.Services.GetRequiredService<ISettingManager>();
         await manager.SetGlobalAsync(_ThemeSetting, "dark", AbortToken);
-        await manager.SetForTenantAsync("t1", _ThemeSetting, "light", cancellationToken: AbortToken);
+        await manager.SetForTenantAsync(_ThemeSetting, "light", "t1", cancellationToken: AbortToken);
 
         // when
-        var value = await manager.GetForUserAsync("user-1", _ThemeSetting, cancellationToken: AbortToken);
+        var value = await manager.GetForUserAsync(_ThemeSetting, "user-1", cancellationToken: AbortToken);
 
         // then the user sees the tenant's value, not the host's
         value.Should().Be("light");
+    }
+
+    [Fact]
+    public async Task should_read_back_the_values_a_batch_saves_for_a_tenant_and_a_user()
+    {
+        // given
+        await fixture.DropSchemaAsync(_Schema, AbortToken);
+        using var host = fixture.CreateHost(_Schema, configureServices: services =>
+        {
+            services.AddSettingDefinitionProvider<ThemeSettingDefinitionProvider>();
+            // The definition manager takes a lock only for the dynamic store, which these hosts leave off.
+            services.AddSingleton(Substitute.For<IDistributedLock>());
+        });
+        await host.StartAsync(AbortToken);
+        var manager = host.Services.GetRequiredService<ISettingManager>();
+        var tenantValues = new Dictionary<string, string?>(StringComparer.Ordinal) { [_ThemeSetting] = "light" };
+        var userValues = new Dictionary<string, string?>(StringComparer.Ordinal) { [_ThemeSetting] = "dark" };
+
+        // when
+        await manager.SetAllForTenantAsync(tenantValues, "t1", AbortToken);
+        await manager.SetAllForUserAsync(userValues, "user-1", AbortToken);
+
+        // then each id holds its own value, and another id holds none
+        var forTenant = await manager.GetForTenantAsync(_ThemeSetting, "t1", fallback: false, AbortToken);
+        var forUser = await manager.GetForUserAsync(_ThemeSetting, "user-1", fallback: false, AbortToken);
+        var forOther = await manager.GetForTenantAsync(_ThemeSetting, "t2", fallback: false, AbortToken);
+        forTenant.Should().Be("light");
+        forUser.Should().Be("dark");
+        forOther.Should().BeNull();
     }
 
     private const string _ThemeSetting = "App.Theme";
@@ -766,6 +794,30 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
         rows.Select(x => (x.Name, x.Value))
             .Should()
             .BeEquivalentTo([("S1", "v1-updated"), ("S2", "v2-updated"), ("S5", "v5"), ("S6", "v6")]);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(" ")]
+    public async Task should_store_read_and_clear_a_blank_value(string blank)
+    {
+        // given — one name with a stored value and one without
+        await fixture.DropSchemaAsync(_Schema, AbortToken);
+        using var host = fixture.CreateHost(_Schema);
+        await host.StartAsync(AbortToken);
+        var repository = host.Services.GetRequiredService<ISettingValueRecordRepository>();
+        var store = _CreateStore(host);
+        await store.SetAllAsync(_Values(("S1", "v1")), "Tenant", "t-blank", AbortToken);
+
+        // when
+        await store.SetAllAsync(_Values(("S1", blank), ("S2", blank)), "Tenant", "t-blank", AbortToken);
+        var stored = await repository.GetListAsync("Tenant", "t-blank", AbortToken);
+        await store.SetAllAsync(_Values(("S1", null), ("S2", null)), "Tenant", "t-blank", AbortToken);
+        var cleared = await repository.GetListAsync("Tenant", "t-blank", AbortToken);
+
+        // then
+        stored.Select(x => (x.Name, x.Value)).Should().BeEquivalentTo([("S1", blank), ("S2", blank)]);
+        cleared.Should().BeEmpty();
     }
 
     [Fact]

@@ -16,24 +16,22 @@ describe('run projection', () => {
         cronJobId: 'cron-1',
         kind: 'CronJobOccurrence',
         status: 'Queued',
-        executionTime: '2026-11-05T12:00:00Z',
+        scheduledAt: '2026-11-05T12:00:00Z',
       }),
     ).toEqual({
       cronJobId: 'cron-1',
       kind: 'CronJobOccurrence',
       status: 'Queued',
-      executionTime: '2026-11-05T12:00:00Z',
+      scheduledAt: '2026-11-05T12:00:00Z',
     })
   })
 
   it('drops a field of the wrong type or an unknown value, so it decides nothing', () => {
-    expect(
-      readRunProjection({ cronJobId: 7, kind: 'Webhook', status: 'Paused', executionTime: 1_700_000_000 }),
-    ).toEqual({
+    expect(readRunProjection({ cronJobId: 7, kind: 'Webhook', status: 'Paused', scheduledAt: 1_700_000_000 })).toEqual({
       cronJobId: undefined,
       kind: undefined,
       status: undefined,
-      executionTime: undefined,
+      scheduledAt: undefined,
     })
   })
 })

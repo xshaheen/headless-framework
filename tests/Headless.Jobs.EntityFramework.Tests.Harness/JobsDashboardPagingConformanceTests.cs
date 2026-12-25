@@ -9,7 +9,7 @@ using Microsoft.Extensions.Hosting;
 namespace Tests;
 
 /// <summary>
-/// Dashboard pages over rows that share their sort key: a batch enqueue stamps one execution time on every root and a
+/// Dashboard pages over rows that share their sort key: a batch enqueue stamps one scheduled time on every root and a
 /// seed stamps one creation time on every definition. Paging through them must visit each row exactly once, in the
 /// order a single page holding them all reports, so the operator never sees a job twice or misses one.
 /// </summary>
@@ -21,13 +21,13 @@ public abstract class JobsDashboardPagingConformanceTests<TFixture>(TFixture fix
     private const int _PageSize = 10;
 
     [Fact]
-    public virtual async Task time_job_pages_over_one_execution_time_visit_every_root_once()
+    public virtual async Task time_job_pages_over_one_scheduled_time_visit_every_root_once()
     {
         var ct = AbortToken;
         await fixture.ResetDatabaseAsync(ct);
         using var host = fixture.BuildHost("paging-reader");
         await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var executionTime = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var scheduledAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         for (var i = 0; i < _RowCount; i++)
         {
             await fixture.SeedTimeJobAsync(
@@ -36,7 +36,7 @@ public abstract class JobsDashboardPagingConformanceTests<TFixture>(TFixture fix
                 (int)JobStatus.Succeeded,
                 ownerId: null,
                 ct,
-                executionTime: executionTime
+                scheduledAt: scheduledAt
             );
         }
 
@@ -111,7 +111,7 @@ public abstract class JobsDashboardPagingConformanceTests<TFixture>(TFixture fix
                 Id = Guid.NewGuid(),
                 Function = functions[index % functions.Length],
                 Status = statuses[index % statuses.Length],
-                ExecutionTime = at.AddMinutes(index),
+                ScheduledAt = at.AddMinutes(index),
                 CreatedAt = FixedInstants.LongPast,
                 UpdatedAt = FixedInstants.LongPast,
             })
@@ -124,7 +124,7 @@ public abstract class JobsDashboardPagingConformanceTests<TFixture>(TFixture fix
                 Id = Guid.NewGuid(),
                 CronJobId = cronJobId,
                 Status = statuses[index % 2],
-                ExecutionTime = at.AddHours(index + 1),
+                ScheduledAt = at.AddHours(index + 1),
                 CreatedAt = FixedInstants.LongPast,
                 UpdatedAt = FixedInstants.LongPast,
             })

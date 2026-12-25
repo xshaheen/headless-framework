@@ -22,7 +22,8 @@ namespace Headless.Settings;
 internal static class SettingValueCacheInvalidation
 {
     /// <summary>Fills each of <paramref name="cacheItems"/> only where the cache holds no entry yet.</summary>
-    public static async ValueTask FillAbsentAsync(
+    /// <returns>How many entries were absent and are now filled.</returns>
+    public static async ValueTask<int> FillAbsentAsync(
         ICache<SettingValueCacheItem> cache,
         IDictionary<string, SettingValueCacheItem> cacheItems,
         TimeSpan expiration,
@@ -31,10 +32,10 @@ internal static class SettingValueCacheInvalidation
     {
         if (cacheItems.Count == 0)
         {
-            return;
+            return 0;
         }
 
-        await cache.TryInsertAllAsync(cacheItems, expiration, cancellationToken).ConfigureAwait(false);
+        return await cache.TryInsertAllAsync(cacheItems, expiration, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

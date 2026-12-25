@@ -692,6 +692,7 @@ public sealed class KafkaConsumerClientTests : TestBase
 
         await using var scope = _StartListening(client, gate, () => releaseCallback.TrySetResult());
         await callbackEntered.Task.Bounded();
+        await gate.FirstIdlePoll.Bounded();
 
         // when: the revoke waits for the handler, which fails while the partition is still assigned
         var revokeTask = Task.Run(() => client.PartitionsRevoked([consumeResult.TopicPartitionOffset]), AbortToken);

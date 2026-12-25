@@ -41,6 +41,18 @@ public sealed class ChaosSettings
     /// <summary>Gets or sets whether hosts join a cluster on the database's coordination provider.</summary>
     public bool Coordination { get; set; }
 
+    /// <summary>
+    /// Gets or sets whether each work handler also writes its side effect to the database inside its inbox transaction,
+    /// so a scenario can judge what the database committed (<see cref="ChaosRun.Effects"/>).
+    /// </summary>
+    public bool RecordEffects { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether a refused publish is repeated under the same message ID until the stack accepts it, as a
+    /// caller that cannot tell a failed write from a lost reply is told to do.
+    /// </summary>
+    public bool RetryRefusedPublishes { get; set; }
+
     /// <summary>Gets the sends the run breaks on purpose; a real scenario leaves it empty.</summary>
     public TransportSabotage Sabotage { get; } = new();
 

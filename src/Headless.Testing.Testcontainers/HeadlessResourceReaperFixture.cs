@@ -79,14 +79,17 @@ public sealed class HeadlessResourceReaperFixture : IAsyncLifetime
     internal static async Task StartAsync(
         Func<CancellationToken, Task> start,
         Action<string> report,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        TimeSpan? imagePullDelay = null
     )
     {
         for (var attempt = 1; ; attempt++)
         {
             try
             {
-                await start(cancellationToken).ConfigureAwait(false);
+                await ImagePullRetry
+                    .StartAsync(start, imagePullDelay ?? ImagePullRetry.DefaultDelay, cancellationToken)
+                    .ConfigureAwait(false);
 
                 return;
             }

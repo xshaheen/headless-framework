@@ -11,14 +11,12 @@ namespace Tests;
 
 public sealed class ReCaptchaConfigurationSchemaTests
 {
-    private static readonly string _RepoRoot = _FindRepoRoot();
-
     [Fact]
     public async Task should_validate_recaptcha_schema_contents_defaults_and_payloads()
     {
         ReCaptchaOptions.SectionPath.Should().Be("Headless:Captcha:ReCaptcha");
 
-        var schemaPath = Path.Combine(_RepoRoot, "src", "Headless.Captcha.ReCaptcha", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Captcha.ReCaptcha/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -132,21 +130,5 @@ public sealed class ReCaptchaConfigurationSchemaTests
                 .GetRequiredService<IOptionsMonitor<ReCaptchaOptions>>()
                 .Get(CaptchaConstants.ReCaptchaV2Provider);
         act.Should().Throw<OptionsValidationException>().WithMessage("*Headless:Captcha:ReCaptcha:SiteKey*");
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

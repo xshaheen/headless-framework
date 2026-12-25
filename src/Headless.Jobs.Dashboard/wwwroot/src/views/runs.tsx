@@ -130,7 +130,7 @@ export default function RunsView() {
   const filterKey = [...filterNames.map((name) => filter[name]), search, range?.start, range?.end].join('\n')
   const creating = params.get('create')
   // The Failed list's date column shows when a run failed, so a due-time order chosen on another list does not apply.
-  const listSort = filter.status === 'Failed' && sort?.key === 'executionTime' ? undefined : sort
+  const listSort = filter.status === 'Failed' && sort?.key === 'scheduledAt' ? undefined : sort
 
   useEffect(() => {
     if (search !== written.current) {
@@ -635,15 +635,13 @@ function RunsTable({
           header: failed ? 'Failed at' : 'Due',
           cell: (run) => (
             <CellText>
-              <Timestamp
-                value={failed ? (run.executedAt ?? run.executionTime) : (run.executionTime ?? run.createdAt)}
-              />
+              <Timestamp value={failed ? (run.executedAt ?? run.scheduledAt) : (run.scheduledAt ?? run.createdAt)} />
             </CellText>
           ),
           kind: 'time',
           width: 110,
           // The Failed list shows when each run failed, while the server sorts by when it was due.
-          ...(failed ? {} : { sortKey: 'executionTime' }),
+          ...(failed ? {} : { sortKey: 'scheduledAt' }),
         },
       ]}
     />
@@ -813,18 +811,19 @@ function LookedUpRun({ id, pending }: { id: string; pending: Pending }) {
   const { api } = useDashboard()
   const detail = useDashboardObject({ topic: runsTopic, id, fetch: () => fetchRun(api, id) })
 
-  if (detail.data) {
+  // A read that finds the run gone keeps the run it read before, so the 404 wins over that run.
+  const gone = detail.error instanceof DashboardApiError && detail.error.status === 404
+
+  if (detail.data && !gone) {
     return <RunPanel run={detail.data} pending={pending} />
   }
 
   return (
     <DetailPanel label={`Run ${id}`} name="Run" id={id}>
-      {detail.isError ? (
-        detail.error instanceof DashboardApiError && detail.error.status === 404 ? (
-          <EmptyState role="alert" title="This run no longer exists." />
-        ) : (
-          <LoadError message={detail.error.message} onRetry={() => void detail.refetch()} />
-        )
+      {gone ? (
+        <EmptyState role="alert" title="This run no longer exists." />
+      ) : detail.isError ? (
+        <LoadError message={detail.error.message} onRetry={() => void detail.refetch()} />
       ) : (
         <Skeleton label="Loading the run" shape="fields" rows={4} />
       )}

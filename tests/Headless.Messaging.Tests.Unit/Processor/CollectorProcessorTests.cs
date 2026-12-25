@@ -5,6 +5,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Processor;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -20,7 +21,8 @@ public sealed class CollectorProcessorTests : TestBase
     public async Task should_visit_history_before_repeating_a_busy_published_batch()
     {
         var storage = Substitute.For<IDataStorage>();
-        var clock = new ImmediateTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
+        var waits = new List<TimeSpan>();
         var visits = new List<string>();
         var publishedCalls = 0;
         storage
@@ -60,18 +62,19 @@ public sealed class CollectorProcessorTests : TestBase
         await using var context = new ProcessingContext(provider, clock, AbortToken);
         var sut = _CreateCollector(provider);
 
-        var act = () => sut.ProcessAsync(context);
+        var act = () => _RunAsync(sut, context, clock, waits);
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("bounded stop");
 
         visits.Should().Equal("published", "received", "audits", "receipts", "published");
-        clock.Delays.Should().Equal(TimeSpan.FromSeconds(1));
+        waits.Should().Equal(TimeSpan.FromSeconds(1));
     }
 
     [Fact]
     public async Task should_reuse_provider_cutoffs_across_rounds_while_scheduling_clock_advances()
     {
         var storage = Substitute.For<IDataStorage>();
-        var clock = new ImmediateTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
+        var waits = new List<TimeSpan>();
         var messageCutoff = clock.GetUtcNow();
         var providerNow = messageCutoff.AddDays(-5);
         var cutoffs = new InboxHistoryRetentionCutoffs(
@@ -86,14 +89,14 @@ public sealed class CollectorProcessorTests : TestBase
         await using var provider = _CreateProvider(storage, clock);
         await using var context = new ProcessingContext(provider, clock, AbortToken);
 
-        await _CreateCollector(provider).ProcessAsync(context);
+        await _RunAsync(_CreateCollector(provider), context, clock, waits);
 
         await storage.Received(1).GetInboxHistoryRetentionCutoffsAsync(AbortToken);
         await storage.Received(2).DeleteExpiredInboxAuditsAsync(cutoffs, 1000, AbortToken);
         await storage.Received(2).DeleteExpiredInboxReceiptsAsync(cutoffs, 1000, AbortToken);
         await storage.Received(2).DeleteExpiresAsync("published", messageCutoff, 1000, AbortToken);
         await storage.Received(2).DeleteExpiresAsync("received", messageCutoff, 1000, AbortToken);
-        clock.Delays.Should().Equal(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(37));
+        waits.Should().Equal(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(37));
         clock.GetUtcNow().Should().BeAfter(messageCutoff);
     }
 
@@ -101,11 +104,12 @@ public sealed class CollectorProcessorTests : TestBase
     public async Task should_visit_all_empty_categories_then_wait_for_configured_interval()
     {
         var storage = Substitute.For<IDataStorage>();
-        var clock = new ImmediateTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
+        var waits = new List<TimeSpan>();
         await using var provider = _CreateProvider(storage, clock);
         await using var context = new ProcessingContext(provider, clock, AbortToken);
 
-        await _CreateCollector(provider).ProcessAsync(context);
+        await _RunAsync(_CreateCollector(provider), context, clock, waits);
 
         await storage.Received(1).DeleteExpiresAsync("published", Arg.Any<DateTimeOffset>(), 1000, AbortToken);
         await storage.Received(1).DeleteExpiresAsync("received", Arg.Any<DateTimeOffset>(), 1000, AbortToken);
@@ -115,7 +119,7 @@ public sealed class CollectorProcessorTests : TestBase
         await storage
             .Received(1)
             .DeleteExpiredInboxReceiptsAsync(Arg.Any<InboxHistoryRetentionCutoffs>(), 1000, AbortToken);
-        clock.Delays.Should().Equal(TimeSpan.FromSeconds(37));
+        waits.Should().Equal(TimeSpan.FromSeconds(37));
     }
 
     [Theory]
@@ -126,7 +130,7 @@ public sealed class CollectorProcessorTests : TestBase
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
         var cancellationToken = cancellation.Token;
         var storage = Substitute.For<IDataStorage>();
-        var clock = new ImmediateTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
         storage
             .DeleteExpiresAsync("published", Arg.Any<DateTimeOffset>(), 1000, cancellationToken)
             .Returns<ValueTask<int>>(async _ =>
@@ -137,7 +141,7 @@ public sealed class CollectorProcessorTests : TestBase
         await using var provider = _CreateProvider(storage, clock);
         await using var context = new ProcessingContext(provider, clock, cancellation.Token);
 
-        var act = () => _CreateCollector(provider).ProcessAsync(context);
+        var act = () => _RunAsync(_CreateCollector(provider), context, clock);
         await act.Should().ThrowAsync<OperationCanceledException>();
 
         await storage
@@ -157,7 +161,8 @@ public sealed class CollectorProcessorTests : TestBase
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
         var cancellationToken = cancellation.Token;
         var storage = Substitute.For<IDataStorage>();
-        var clock = new ImmediateTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
+        var waits = new List<TimeSpan>();
         var logger = Substitute.For<ILogger<CollectorProcessor>>();
         logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
         var failure = new InvalidOperationException("history unavailable");
@@ -178,15 +183,15 @@ public sealed class CollectorProcessorTests : TestBase
         await using var context = new ProcessingContext(provider, clock, cancellation.Token);
         var collector = new CollectorProcessor(logger, Options.Create(new MessagingOptions()), provider);
 
-        await new InfiniteRetryProcessor(collector, LoggerFactory).ProcessAsync(context);
+        await _RunAsync(new InfiniteRetryProcessor(collector, LoggerFactory), context, clock, waits);
 
         calls.Should().Be(2);
         await storage.Received(2).GetInboxHistoryRetentionCutoffsAsync(cancellation.Token);
         await storage
             .DidNotReceive()
             .DeleteExpiredInboxReceiptsAsync(Arg.Any<InboxHistoryRetentionCutoffs>(), 1000, cancellation.Token);
-        clock
-            .Delays.Should()
+        waits
+            .Should()
             .ContainSingle()
             .Which.Should()
             .BeGreaterThanOrEqualTo(TimeSpan.FromSeconds(1))
@@ -212,7 +217,8 @@ public sealed class CollectorProcessorTests : TestBase
         var election = new ScriptedDutyElection(
             holdsPrimary ? CollectorProcessor.PrimaryDuty : CollectorProcessor.OutboxDutyPrefix + "billing"
         );
-        var clock = new ImmediateTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
+        var waits = new List<TimeSpan>();
         await using var provider = _CreateProvider(
             storage,
             clock,
@@ -222,7 +228,7 @@ public sealed class CollectorProcessorTests : TestBase
         await using var context = new ProcessingContext(provider, clock, AbortToken);
 
         // when
-        await _CreateCollector(provider).ProcessAsync(context);
+        await _RunAsync(_CreateCollector(provider), context, clock, waits);
 
         // then
         election.Declared.Should().BeEquivalentTo(CollectorProcessor.PrimaryDuty, "messaging.collector:billing");
@@ -233,7 +239,7 @@ public sealed class CollectorProcessorTests : TestBase
         await billing
             .Storage.Received(holdsPrimary ? 0 : 1)
             .DeleteExpiresAsync("billing.published", Arg.Any<DateTimeOffset>(), 1000, AbortToken);
-        clock.Delays.Should().Equal(TimeSpan.FromSeconds(37));
+        waits.Should().Equal(TimeSpan.FromSeconds(37));
     }
 
     [Fact]
@@ -242,7 +248,7 @@ public sealed class CollectorProcessorTests : TestBase
         // given an outbox name that would overflow the election's duty-name limit
         var storage = AdditionalOutboxDoubles.CreateRelationalStorage("orders");
         var outbox = AdditionalOutboxDoubles.CreateOutbox("archive", name: new string('a', 300));
-        var clock = new ImmediateTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
         await using var provider = _CreateProvider(
             storage,
             clock,
@@ -252,7 +258,7 @@ public sealed class CollectorProcessorTests : TestBase
         await using var context = new ProcessingContext(provider, clock, AbortToken);
 
         // when
-        await _CreateCollector(provider).ProcessAsync(context);
+        await _RunAsync(_CreateCollector(provider), context, clock);
 
         // then
         await outbox
@@ -265,21 +271,22 @@ public sealed class CollectorProcessorTests : TestBase
     {
         // given
         var storage = Substitute.For<IDataStorage>();
-        var clock = new ImmediateTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
+        var waits = new List<TimeSpan>();
         await using var provider = _CreateProvider(storage, clock, new ScriptedDutyElection());
         await using var context = new ProcessingContext(provider, clock, AbortToken);
         var sut = new CollectorProcessor(
             NullLogger<CollectorProcessor>.Instance,
-            Options.Create(new MessagingOptions { CollectorCleaningInterval = 0 }),
+            Options.Create(new MessagingOptions { CleanupInterval = TimeSpan.Zero }),
             provider
         );
 
         // when
-        await sut.ProcessAsync(context);
+        await _RunAsync(sut, context, clock, waits);
 
         // then
         await storage.DidNotReceive().DeleteExpiresAsync("published", Arg.Any<DateTimeOffset>(), 1000, AbortToken);
-        clock.Delays.Should().Equal(TimeSpan.FromSeconds(1));
+        waits.Should().Equal(TimeSpan.FromSeconds(1));
     }
 
     [Fact]
@@ -289,7 +296,7 @@ public sealed class CollectorProcessorTests : TestBase
         var storage = AdditionalOutboxDoubles.CreateRelationalStorage("orders");
         var broken = AdditionalOutboxDoubles.CreateOutbox("broken");
         var billing = AdditionalOutboxDoubles.CreateOutbox("billing");
-        var clock = new ImmediateTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
         await using var provider = _CreateProvider(
             storage,
             clock,
@@ -299,7 +306,7 @@ public sealed class CollectorProcessorTests : TestBase
         await using var context = new ProcessingContext(provider, clock, AbortToken);
 
         // when
-        await _CreateCollector(provider).ProcessAsync(context);
+        await _RunAsync(_CreateCollector(provider), context, clock);
 
         // then
         await billing
@@ -319,12 +326,12 @@ public sealed class CollectorProcessorTests : TestBase
             .DeleteExpiresAsync("published", Arg.Any<DateTimeOffset>(), 1000, AbortToken)
             .Returns(_ => ++publishedCalls == 2 ? throw new InvalidOperationException("store unavailable") : 1000);
         var election = new ScriptedDutyElection(CollectorProcessor.PrimaryDuty);
-        var clock = new ImmediateTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
         await using var provider = _CreateProvider(storage, clock, election);
         await using var context = new ProcessingContext(provider, clock, AbortToken);
 
         // when
-        var act = () => _CreateCollector(provider).ProcessAsync(context);
+        var act = () => _RunAsync(_CreateCollector(provider), context, clock);
 
         // then the completed first round counts, and the failed second round does not
         await act.Should().ThrowAsync<InvalidOperationException>();
@@ -340,12 +347,12 @@ public sealed class CollectorProcessorTests : TestBase
             .DeleteExpiresAsync("received", Arg.Any<DateTimeOffset>(), 1000, AbortToken)
             .Returns<int>(_ => throw new InvalidOperationException("received table unavailable"));
         var election = new ScriptedDutyElection(CollectorProcessor.PrimaryDuty);
-        var clock = new ImmediateTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
         await using var provider = _CreateProvider(storage, clock, election);
         await using var context = new ProcessingContext(provider, clock, AbortToken);
 
         // when
-        var act = () => _CreateCollector(provider).ProcessAsync(context);
+        var act = () => _RunAsync(_CreateCollector(provider), context, clock);
 
         // then no progress is recorded, so a standby can take over the failing collector
         await act.Should().ThrowAsync<InvalidOperationException>();
@@ -360,12 +367,12 @@ public sealed class CollectorProcessorTests : TestBase
         var capabilities = Substitute.For<IMessagingCapabilityModel>();
         capabilities.StorageInboxGuarantee.Returns(InboxGuarantee.ProcessLocal);
         var election = new ScriptedDutyElection();
-        var clock = new ImmediateTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
         await using var provider = _CreateProvider(storage, clock, election, capabilities: capabilities);
         await using var context = new ProcessingContext(provider, clock, AbortToken);
 
         // when
-        await _CreateCollector(provider).ProcessAsync(context);
+        await _RunAsync(_CreateCollector(provider), context, clock);
 
         // then
         await storage.Received(1).DeleteExpiresAsync("published", Arg.Any<DateTimeOffset>(), 1000, AbortToken);
@@ -379,16 +386,16 @@ public sealed class CollectorProcessorTests : TestBase
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
         var storage = Substitute.For<IDataStorage>();
         var election = new ScriptedDutyElection(CollectorProcessor.PrimaryDuty);
-        var clock = new ImmediateTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
         await using var provider = _CreateProvider(storage, clock, election);
         await using var context = new ProcessingContext(provider, clock, cancellation.Token);
         var sut = _CreateCollector(provider);
-        await sut.ProcessAsync(context);
+        await _RunAsync(sut, context, clock);
         election.Declared.Should().ContainSingle();
 
         // when
         await cancellation.CancelAsync();
-        var act = () => sut.ProcessAsync(context);
+        var act = () => _RunAsync(sut, context, clock);
 
         // then
         await act.Should().ThrowAsync<OperationCanceledException>();
@@ -513,24 +520,28 @@ public sealed class CollectorProcessorTests : TestBase
     private static CollectorProcessor _CreateCollector(IServiceProvider provider) =>
         new(
             NullLogger<CollectorProcessor>.Instance,
-            Options.Create(new MessagingOptions { CollectorCleaningInterval = 37 }),
+            Options.Create(new MessagingOptions { CleanupInterval = TimeSpan.FromSeconds(37) }),
             provider
         );
 
-    private sealed class ImmediateTimeProvider : TimeProvider
+    /// <summary>Runs <paramref name="processor"/> to its end, moving the clock past each wait once it is armed.</summary>
+    private static async Task _RunAsync(
+        IProcessor processor,
+        ProcessingContext context,
+        TimerSignalingFakeTimeProvider clock,
+        List<TimeSpan>? waits = null
+    )
     {
-        private DateTimeOffset _now = new(2026, 9, 13, 0, 0, 0, TimeSpan.Zero);
+        var armed = clock.TimersCreated;
+        var run = processor.ProcessAsync(context);
 
-        public List<TimeSpan> Delays { get; } = [];
-
-        public override DateTimeOffset GetUtcNow() => _now;
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        while (await Task.WhenAny(run, clock.WhenTimersCreated(++armed)).Bounded() != run)
         {
-            Delays.Add(dueTime);
-            _now += dueTime;
-            callback(state);
-            return Substitute.For<ITimer>();
+            var wait = await clock.WaitForTimerAsync(AbortToken);
+            waits?.Add(wait);
+            clock.Advance(wait);
         }
+
+        await run;
     }
 }

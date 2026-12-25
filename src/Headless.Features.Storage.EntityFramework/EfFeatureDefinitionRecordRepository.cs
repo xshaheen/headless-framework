@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.EntityFramework.Internal;
+using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 
 namespace Headless.Features;
@@ -18,9 +20,10 @@ internal sealed class EfFeatureDefinitionRecordRepository<TContext>(IDbContextFa
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
-        return await db.Set<FeatureGroupDefinitionRecord>()
-            .AsNoTracking()
-            .ToListAsync(cancellationToken)
+        return await db.RunStatementAsync(
+                ct => db.Set<FeatureGroupDefinitionRecord>().AsNoTracking().ToListAsync(ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 
@@ -29,9 +32,10 @@ internal sealed class EfFeatureDefinitionRecordRepository<TContext>(IDbContextFa
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
-        return await db.Set<FeatureDefinitionRecord>()
-            .AsNoTracking()
-            .ToListAsync(cancellationToken)
+        return await db.RunStatementAsync(
+                ct => db.Set<FeatureDefinitionRecord>().AsNoTracking().ToListAsync(ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 
@@ -46,16 +50,22 @@ internal sealed class EfFeatureDefinitionRecordRepository<TContext>(IDbContextFa
         CancellationToken cancellationToken = default
     )
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        await dbFactory
+            .SaveStoreChangesAsync(
+                (db, ct) =>
+                {
+                    db.Set<FeatureGroupDefinitionRecord>().AddRange(newGroups);
+                    db.Set<FeatureGroupDefinitionRecord>().UpdateRange(updatedGroups);
+                    db.Set<FeatureGroupDefinitionRecord>().RemoveRange(deletedGroups);
 
-        db.Set<FeatureGroupDefinitionRecord>().AddRange(newGroups);
-        db.Set<FeatureGroupDefinitionRecord>().UpdateRange(updatedGroups);
-        db.Set<FeatureGroupDefinitionRecord>().RemoveRange(deletedGroups);
+                    db.Set<FeatureDefinitionRecord>().AddRange(newFeatures);
+                    db.Set<FeatureDefinitionRecord>().UpdateRange(updatedFeatures);
+                    db.Set<FeatureDefinitionRecord>().RemoveRange(deletedFeatures);
 
-        db.Set<FeatureDefinitionRecord>().AddRange(newFeatures);
-        db.Set<FeatureDefinitionRecord>().UpdateRange(updatedFeatures);
-        db.Set<FeatureDefinitionRecord>().RemoveRange(deletedFeatures);
-
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                    return db.SaveChangesAsync(ct);
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
     }
 }

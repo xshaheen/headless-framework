@@ -39,7 +39,6 @@ Use `IDistributedReadWriteLock` when concurrent readers are safe and writers nee
 - For a resource no caller ever waits on (every acquirer tries once with `AcquireTimeout = TimeSpan.Zero`), set `NotifyWaitersOnRelease = false` to skip the release wake-up. Any other `AcquireTimeout` with `false` throws `ArgumentException`.
 - To wake waiters on other hosts at once on the in-memory or Redis provider, call `setup.UseRedisReleaseSignal()` (`Headless.DistributedLocks.Redis`, no broker) or `setup.UseMessagingReleaseSignal()` (`Headless.DistributedLocks.Messaging`). Without one, waiters on other hosts wake on their polling backoff, even when the host registers `Headless.Messaging`. See [Release Wake-ups](#release-wake-ups).
 - Use `GetLeaseIdAsync(resource)` for operational inspection only. It does not renew the lease, and it may return `null` while `IsLockedAsync(resource)` reports a lock. A monitored holder observes `LostToken` or calls `ThrowIfLost()` instead of polling it.
-- Synchronous `TryUsingAsync(..., Action ...)` overloads force `LockMonitoringMode.None`, because a synchronous delegate cannot observe a cancellation token.
 - Do not use locks or semaphores as rate limiters. A semaphore caps concurrent holders; a rate limiter caps throughput per time window. Use `IAttemptLimiter` ([Rate Limiting](rate-limiting.md)) for exact per-subject quotas across replicas, or `Microsoft.AspNetCore.RateLimiting` for per-replica HTTP load shedding.
 - For stale-write rejection, use `IDistributedLease.FencingToken` (a `LockFencingToken`) when the backend supplies it. The protected resource persists `token.Value` as its high-water mark and rejects any write whose token is less than or equal to it. Never compare tokens for equality, never compare one with a Fencing lease generation, and never use `LeaseId` as the fence. See [Locks and Fencing Tokens](#locks-and-fencing-tokens).
 - Classify the use case as efficiency or correctness before you choose a backend. Redis locks are efficiency locks, not transaction-coupled correctness locks.
@@ -94,6 +93,8 @@ Lock tokens and [Fencing](fencing.md) lease generations (`FencedLease.Generation
 | InMemory | Mutex handles and semaphore slots | Increasing per resource within the process, with gaps; resets on restart. |
 
 Shared (read) handles never carry a token, and Redis and InMemory reader-writer handles carry none in either mode. A multi-resource composite lease reports `null`.
+
+PostgreSQL tokens survive a server crash only while `synchronous_commit` is not `off`. With it off, a crashed server can lose its latest commits and issue a token again. Keep the default for the database that holds the locks.
 
 A failed Redis acquire does not advance the counter. The fence key has no TTL; avoid `allkeys-*` eviction policies when you rely on Redis fencing. Redis replicates asynchronously, so a failover to a replica that missed a recent acquire can let a second caller acquire the same lock while the first still holds it, and receive a fence value already issued.
 
@@ -330,7 +331,7 @@ Defines the public distributed-lock contracts.
 - `DistributedReadWriteLockRequest(string Resource, DistributedLockMode Mode)` and `DistributedLockMode` (`None = 0`, `Read = 1`, `Write = 2`), used by both `IDistributedReadWriteLock` composites and `unit.TransactionLocks`.
 - `IDistributedSemaphoreProvider` and `IDistributedSemaphore`, and `DistributedSemaphoreRequest(string Resource, int MaxCount)`, which carries no permit count.
 - `IDistributedLease` with `LeaseId`, nullable `FencingToken` (`LockFencingToken?`), `LostToken`, `CanObserveLoss`, `IsLost`, `ThrowIfLost()`, `RenewAsync(...)`, and `ReleaseAsync(...)`.
-- `DistributedLockException` and its subtypes `LockAcquisitionTimeoutException`, `LockHandleLostException`, `LockCleanupFailedException`, and `DistributedLockDeadlockException`. None derives from `TimeoutException`.
+- `DistributedLockException` and its subtypes `LockAcquisitionTimeoutException`, `LockHandleLostException`, `LockCleanupFailedException`, and `DistributedLockDeadlockException`. None derives from `TimeoutException`. `LockAcquisitionTimeoutException` carries the error an endpoint answers it with (`IHasError.Error`): 503 with the code `DistributedLockErrors.Codes.ResourceBusy`, `g:resource_busy`.
 - `LockKey.For<T>(id)` builds `"{typeof(T).Name}:{id}"` from an entity type and a `string`, `Guid` (`"D"` format), or `long` id (an `int` widens; invariant culture). It returns a plain `string` for `IDistributedLock`, the composites, and `unit.TransactionLocks`. Two same-named types in different namespaces share names, which only adds contention. Renaming the type changes the name, so during a rolling deployment old and new nodes do not exclude each other on that entity.
 - `unit.TransactionLocks` (`UnitOfWorkTransactionLocks`) and its feature contract `IUnitOfWorkTransactionLocks`, implemented by the PostgreSQL and SQL Server providers. See [Locks inside a unit of work](#locks-inside-a-unit-of-work).
 - Inspection: `GetLeaseIdAsync(resource)`, `GetLockInfoAsync(resource)`, `ListActiveLocksAsync()`, `GetActiveLocksCountAsync()`, and `GetExpirationAsync(resource)`. A `LeaseId` may be `null` when the backend sees the lock but not the holder, and list and count results are limited to what the backend can enumerate. The dashboard's Leases module shows these reads to operators; see [Headless.Leases.Dashboard](fencing.md#headlessleasesdashboard).
@@ -419,7 +420,7 @@ The lock implementations, the composites, and the registration entry point.
 
 - `AddHeadlessDistributedLocks(...)` is the single registration entry point and returns the `IServiceCollection`. Provider packages add `Use...` methods on `HeadlessDistributedLocksSetupBuilder`.
 - Composite acquisition over any provider, as extension methods on the Abstractions contracts; reference this package to use them. See [Composite Acquisition](#composite-acquisition).
-- `TryUsingAsync(resource, work, ...)` acquires, runs the work, and releases. Prefer it to a manual try/finally for simple guarded execution.
+- `TryUsingAsync(resource, work, options, ...)` acquires, awaits the work, and releases. Prefer it to a manual try/finally for simple guarded execution. `work` returns `Task`: return `Task.CompletedTask` from synchronous work, and wrap a call that returns `ValueTask` in an async lambda (`async () => await SaveAsync()`). Pass the expiry and the acquire timeout in `DistributedLockAcquireOptions`.
 - `DistributedLockOptions` configures the key prefix, resource name length, waiter limits, and lease-monitor cadence.
 - `IDistributedLockReleaseSignal` and `IDistributedLockReleaseListener`. See [Release Wake-ups](#release-wake-ups).
 - `HeadlessDistributedLocksSetupBuilder.RegisterCrossCuttingExtension(Action<IServiceCollection>)` runs a registration after the provider's, without counting as a provider.
@@ -664,7 +665,7 @@ Pushes lock-release wake-ups to every host over the messaging bus.
 ### API and behavior
 
 - `setup.UseMessagingReleaseSignal()` on `HeadlessDistributedLocksSetupBuilder` replaces the in-process release signal with one that publishes `DistributedLockReleased` through `IBus`, and contributes the package's messaging module.
-- `DistributedLockReleased` (`Resource`, `LeaseId`) is the message: `headless.locks.released`, contract version `1` (`DistributedLockReleased.MessageName`), whatever naming conventions the host configures.
+- `DistributedLockReleased` (`Resource`, `LeaseId`) is the message: `headless.locks.released`, contract version `1` (`DistributedLockReleased.MessageName`), whatever naming conventions the host configures. Only `MessagingOptions.MessageNamePrefix` applies.
 - An [every-instance Bus consumer](messaging/consumers.md#every-instance-bus-delivery) with the identity `headless.distributed-locks.release` (concurrency 1) hands each release to every `IDistributedLockReleaseListener` in the host.
 
 ### Design constraints
@@ -860,7 +861,7 @@ _ = await unit.TransactionLocks.TryAcquireAllAsync(
         [LockKey.For<Wallet>(fromWalletId), LockKey.For<Wallet>(toWalletId)],
         TimeSpan.FromMilliseconds(500),
         ct
-    ) ?? throw new ConflictException("The wallet is being updated by another request.");
+    ) ?? throw Error.Conflict("wallet:busy", "The wallet is being updated by another request.");
 
 // 5 s, then 503 g:resource_busy from the Headless API exception handler.
 await unit.TransactionLocks.AcquireAsync(LockKey.For<Ledger>(ledgerId), TimeSpan.FromSeconds(5), ct);

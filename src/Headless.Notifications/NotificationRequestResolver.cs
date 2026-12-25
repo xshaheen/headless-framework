@@ -1,11 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Security.Cryptography;
-using System.Text.Json;
 using Headless.Checks;
 using Headless.Fencing;
 using Headless.MultiTenancy;
-using Headless.Serializer;
 using Headless.Sql;
 using Microsoft.Extensions.Options;
 
@@ -153,30 +151,6 @@ internal sealed class NotificationRequestResolver(
         return true;
     }
 
-    public static string? SerializeParameters(object? parameters)
-    {
-        if (parameters is null)
-        {
-            return null;
-        }
-
-        return parameters is JsonElement element
-            ? element.GetRawText()
-            : JsonSerializer.Serialize(parameters, JsonConstants.DefaultStorageJsonOptions);
-    }
-
-    public static JsonElement? DeserializeParameters(string? parametersJson)
-    {
-        if (string.IsNullOrEmpty(parametersJson))
-        {
-            return null;
-        }
-
-        using var document = JsonDocument.Parse(parametersJson);
-
-        return document.RootElement.Clone();
-    }
-
     public string? CreateCallbackToken()
     {
         if (!CurrentOptions.GenerateCallbackTokens)
@@ -203,6 +177,35 @@ internal sealed class NotificationRequestResolver(
         var separator = options.CallbackBaseUrl.Contains('?', StringComparison.Ordinal) ? '&' : '?';
 
         return $"{options.CallbackBaseUrl}{separator}{Uri.EscapeDataString(options.CallbackTokenQueryParameter)}={Uri.EscapeDataString(callbackToken)}";
+    }
+
+    /// <summary>
+    /// Finds the callback token under the parameter name <see cref="BuildCallbackUrl"/> writes. The exact name wins
+    /// over one that differs only in case, and a blank value counts as no token.
+    /// </summary>
+    public string? FindCallbackToken(IReadOnlyDictionary<string, string>? queryParameters)
+    {
+        if (queryParameters is null)
+        {
+            return null;
+        }
+
+        var name = CurrentOptions.CallbackTokenQueryParameter;
+
+        if (queryParameters.TryGetValue(name, out var token) && !string.IsNullOrWhiteSpace(token))
+        {
+            return token;
+        }
+
+        foreach (var (key, value) in queryParameters)
+        {
+            if (string.Equals(key, name, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(value))
+            {
+                return value;
+            }
+        }
+
+        return null;
     }
 
     public string ResolveLeaseHolder()

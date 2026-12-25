@@ -30,6 +30,45 @@ internal static class JobsSqlDialects
         return index is null ? string.Empty : $"WITH (INDEX({index}), FORCESEEK)";
     }
 
+    /// <summary>
+    /// The untracked rows of the jobs <paramref name="table"/>, pinned on SQL Server to a seek on <paramref name="index"/>.
+    /// </summary>
+    internal static IQueryable<TTimeJob> Seeking<TTimeJob>(DbContext context, string table, string? index)
+        where TTimeJob : TimeJobEntity<TTimeJob>, new()
+    {
+        var jobs = context.Set<TTimeJob>();
+
+        if (index is null || UsesReturning(context))
+        {
+            return jobs.AsNoTracking();
+        }
+
+        var sql = $"SELECT * FROM {table} {SqlServerSeekHint(index)}";
+
+        return jobs.FromSqlRaw(sql).AsNoTracking();
+    }
+
+    /// <summary>
+    /// The dialect that classifies a failed attempt, or <see langword="null"/> when the context's application services
+    /// have none.
+    /// </summary>
+    /// <remarks>
+    /// A context built without <see cref="JobsSqlDialect"/> still runs every statement that needs no dialect of its own;
+    /// it only loses the store's deadlock retry. A dialect that does not match the provider is refused, as in
+    /// <see cref="Resolve"/>.
+    /// </remarks>
+    internal static ISqlDialect? ResolveForRetry(DbContext context)
+    {
+        // EF's GetService throws for a missing service, so look where it looks: EF's own services, then the application's.
+        var registered = context.GetInfrastructure().GetService(typeof(JobsSqlDialect))
+            ?? context
+                .GetService<IDbContextOptions>()
+                .FindExtension<CoreOptionsExtension>()
+                ?.ApplicationServiceProvider?.GetService(typeof(JobsSqlDialect));
+
+        return registered is null ? null : Resolve(context);
+    }
+
     internal static ISqlDialect Resolve(DbContext context)
     {
         var provider = context.Database.ProviderName;

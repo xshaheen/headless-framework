@@ -45,7 +45,8 @@ When a host uses ASP.NET Core Identity (`AddIdentityCore<TUser>()` and optionall
 - Never auto-link an external OIDC login by email address alone, and never blindly import upstream roles or assurance levels into local claims. Bind external logins by `(issuer, sub)` and require explicit authenticated linking.
 - Never set `JwtBearerOptions.EventsType` on a scheme registered with `AddHeadlessJwtBearer(...)`: ASP.NET Core replaces `options.Events` and would bypass liveness checks, so Headless fails fast at configuration time. Attach callbacks on `options.Events` instead.
 - Put `UseAuthentication()` and `UseAuthorization()` after `UseRouting()` when using `[RequiresStepUp]`, `[DisallowImpersonation]`, `.RequireStepUp(...)`, or `.RequireNonImpersonatedSession()`.
-- To commit a challenge or session write with your own rows, call `unit.Challenges` or `unit.Sessions`, not `IChallengeService` or `ISessionManager`, which commit on their own inside your unit. See [Writing challenges and sessions inside a unit of work](#writing-challenges-and-sessions-inside-a-unit-of-work).
+- To commit a challenge, session, or TOTP write with your own rows, call `unit.Challenges`, `unit.Sessions`, or `unit.Totp`, not `IChallengeService`, `ISessionManager`, or `ITotpService`, which commit on their own inside your unit. See [Writing challenges, sessions, and TOTP inside a unit of work](#writing-challenges-sessions-and-totp-inside-a-unit-of-work).
+- Before `unit.Totp.VerifyAsync` or `unit.Totp.ConfirmSetupAsync`, count the attempt on a limiter that commits on its own (for example `Headless.RateLimiting.IAttemptLimiter`). A failed code leaves no trace in the unit, so a caller could otherwise guess without limit.
 - Run `resources provision` as a deploy step when using `UsePostgreSql` or `UseSqlServer`. Host startup verifies the tables and does not create them.
 
 ## Core Concepts
@@ -64,7 +65,7 @@ Each sign-in creates one row in `authentication_sessions` / `AuthenticationSessi
 
 - **Realm isolation:** every session persists its originating `Realm` (`null` for the default realm). `RefreshAsync`, `StepUpAsync`, and `UpdateScopeAsync` enforce exact realm match before mutating or minting, so a refresh token from one trust domain can never mint a JWT in another. Explicit cross-realm transitions happen only through authorized `IImpersonationManager.StartAsync` (`TargetRealm`).
 - **CAS rotation:** presenting the current generation increments `generation`, stamps `rotated_at` on the database clock, merges `DeviceMetadata` (including `Properties`) and `MetadataUpdates`, and slides `idle_expires_at` clamped to `absolute_expires_at`. `LifetimeClass`, `AbsoluteExpiresAt`, `Realm`, and `FactorProofs` always carry across rotation.
-- **Pre-rotation validation & lifecycle hooks:** register `ISessionRefreshValidator` (`auth.AddRefreshValidator<T>()`) to run account/lockout/security-stamp checks after HMAC verification and before committing rotation (failing with `SessionRefreshFailureReason.ValidationRejected` without advancing `generation`, with an option to revoke). Register `ISessionLifecycleHook` (`auth.AddLifecycleHook<T>()`) to observe issuance, rotation, reuse revocation, and explicit revocation.
+- **Pre-rotation validation & lifecycle hooks:** register `ISessionRefreshValidator` (`auth.AddRefreshValidator<T>()`) to run account/lockout/security-stamp checks after HMAC verification and before committing rotation (failing with `SessionRefreshFailureReason.ValidationRejected` without advancing `generation`, with an option to revoke). Validators do not run for a replayed token, so a refusal never hides a reuse. Register `ISessionLifecycleHook` (`auth.AddLifecycleHook<T>()`) to observe issuance, rotation, reuse revocation, and explicit revocation.
 - **Grace window:** presenting `generation - 1` within `SessionOptions.GraceWindow` follows `SessionOptions.GracePolicy`: `SessionGracePolicy.Reissue` returns the current generation's refresh token and a fresh access JWT without advancing `generation` or extending `rotated_at`; `SessionGracePolicy.Conflict` returns `SessionRefreshFailureReason.ConcurrentRefreshConflict` (map to HTTP 409) without revoking the chain.
 - **Reuse detection:** presenting any older generation, or `generation - 1` outside `GraceWindow`, atomically revokes the entire session chain (and cascades `ParentSessionRevoked` to all descendant impersonation sessions up to depth 8), returns `SessionRefreshFailureReason.TokenReuseDetected`, and populates `SessionRefreshResult.Session` for security audit logging.
 - **Scope switching & history:** `UpdateScopeAsync` updates `TenantId`, `AccountId`, `AccountType`, and `Metadata` on an active chain while preserving `AbsoluteExpiresAt`, `Realm`, and `FactorProofs`. `ListForSubjectAsync` returns paginated active and ended/revoked sessions (`SessionListQuery`), and `PurgeExpiredAsync` respects `SessionOptions.RevokedRetention` for both expired and revoked rows.
@@ -85,7 +86,7 @@ Enable `auth.AddTotp(...)` (requires `Headless.Encryption`'s `IFieldEncryptor` a
 - **Atomic session-bound pending setup & enrollment binding:** `BeginSetupAsync` runs as one atomic store operation: concurrent first requests from the same `SessionId` share the single winning secret (`ReusedPendingSetup = true`), another session rotates to a fresh `EnrollmentId` and secret, and calling `BeginSetupAsync` on a confirmed authenticator throws `InvalidOperationException`. Confirmation and step advancement both fence on `EnrollmentId` so a superseded or re-enrolled secret can never be activated or mutated by an older code.
 - **Monotonic step replay guard (RFC 6238 §5.2):** `ConfirmSetupAsync` confirms on the store clock, records `LastUsedStep`, and returns 10 formatted 80-bit recovery codes once (only subject-bound SHA-256 digests are persisted). `ICredentialVerifier<TotpCredential>` verifies within `±AllowedDriftSteps` (default `±1`) in constant time and atomically advances `LastUsedStep` (`WHERE enrollment_id = @EnrollmentId AND last_used_step IS NULL OR last_used_step < @Step`), blocking exact replays and older drift steps under concurrency.
 - **Atomic recovery codes:** `ICredentialVerifier<RecoveryCodeCredential>` normalizes case, spaces, and hyphens, locks the confirmed authenticator, deletes one matching hash, and returns the confirmed enrollment's tenant atomically in one transaction. `RegenerateRecoveryCodesAsync` replaces all codes inside one transaction; `DisableAsync` deletes the parent authenticator and relies on `ON DELETE CASCADE` to keep a strict `Authenticators -> RecoveryCodes` lock order.
-- **Integration with `AddIdentityVerifiers<TUser>` & standalone rate limiting:** when both `AddTotp()` and `AddIdentityVerifiers<TUser>()` (default or keyed realm) are enabled, Headless automatically wraps encrypted TOTP and recovery-code verification with ASP.NET Core Identity user lookup, `SignInManager.CanSignInAsync`, lockout checks, `AccessFailedAsync` / `ResetAccessFailedCountAsync` accounting, and `IIdentitySubjectMapper<TUser>` role/account mapping. Standalone non-Identity hosts calling `AddTotp()` must enforce attempt quotas (for example with `Headless.RateLimiting.IAttemptLimiter`) in front of TOTP and recovery-code endpoints.
+- **Integration with `AddIdentityVerifiers<TUser>` & standalone rate limiting:** when both `AddTotp()` and `AddIdentityVerifiers<TUser>()` (default or keyed realm) are enabled, Headless automatically wraps encrypted TOTP and recovery-code verification with ASP.NET Core Identity user lookup, `SignInManager.CanSignInAsync`, lockout checks, `AccessFailedAsync` / `ResetAccessFailedCountAsync` accounting, and `IIdentitySubjectMapper<TUser>` role/account mapping. `unit.Totp` does none of this; see [Writing challenges, sessions, and TOTP inside a unit of work](#writing-challenges-sessions-and-totp-inside-a-unit-of-work). Standalone non-Identity hosts calling `AddTotp()` must enforce attempt quotas (for example with `Headless.RateLimiting.IAttemptLimiter`) in front of TOTP and recovery-code endpoints.
 
 ### Impersonation and liveness
 
@@ -236,9 +237,9 @@ builder.Services
 - **Zero-downtime key rotation:** follow publish-before-sign: (1) add the new key with `IsActive = false` so JWKS publishes it and wait at least the JWKS `Cache-Control` `max-age` (default 300s) + refresher interval; (2) switch `IsActive = true` on the new key (`IOptionsMonitor` reloads live without restarting); (3) retain the old key with `IsActive = false` for at least `AccessTokenLifetime + ClockSkew + JWKS cache` before removing it.
 - **Offline revocation & `amr` notes:** offline JWT validation cannot see mid-lifetime session revocations until `exp` (keep `AccessTokenLifetime` short, or check `ISessionStore` when immediate revocation is required). Note that `pwd`, `otp`, `hwk`, `swk`, `mfa`, `sms` are RFC 8176 values, whereas `totp`, `link`, `fido`, `email`, and `ext` are Headless-defined `amr` identifiers. OIDC `auth_time`/`max_age` reflects the latest authentication event overall, not per-factor freshness; use store-backed `StepUpValidationMode.StoreWhenAvailable` whenever per-factor `MaxAge` matters.
 
-## Writing challenges and sessions inside a unit of work
+## Writing challenges, sessions, and TOTP inside a unit of work
 
-`IChallengeService` and `ISessionManager` commit each call on their own connection, even while you hold a unit of work. When a challenge or session write must commit or roll back with your own rows, make it through the unit: `unit.Challenges` and `unit.Sessions` (namespace `Headless.UnitOfWork`, added by `Headless.Authentication.Abstractions`, registered by `AddChallenges` and `AddSessions`).
+`IChallengeService`, `ISessionManager`, and `ITotpService` commit each call on their own connection, even while you hold a unit of work. When a challenge, session, or TOTP write must commit or roll back with your own rows, make it through the unit: `unit.Challenges`, `unit.Sessions`, and `unit.Totp` (namespace `Headless.UnitOfWork`, added by `Headless.Authentication.Abstractions`, registered by `AddChallenges`, `AddSessions`, and `AddTotp`).
 
 ```csharp
 // Suspend a user: the status change and the revocation commit together.
@@ -260,13 +261,16 @@ await factory.RunAsync(db, async (unit, ct) =>
 | Issue a session | `unit.Sessions.IssueAsync` | |
 | Update a session's scope or metadata | `unit.Sessions.UpdateScopeAsync` | |
 | Revoke one session, or all of a subject's sessions | `unit.Sessions.RevokeAsync`, `RevokeAllForSubjectAsync` | |
-| Refresh a session | | `ISessionManager.RefreshAsync`: a reuse revocation holds when you roll back |
-| Step up, replace factor proofs, start or stop impersonation | | `ISessionManager`, `IImpersonationManager` |
-| Enroll, confirm, or disable TOTP; use or regenerate recovery codes | | `ITotpService`, `ICredentialVerifier<T>` |
+| Refresh a session | `unit.Sessions.RefreshAsync` | |
+| Step up, replace factor proofs | `unit.Sessions.StepUpAsync`, `ReplaceFactorProofsAsync` | |
+| Start or stop impersonation | | `IImpersonationManager` |
+| Confirm or disable TOTP, regenerate recovery codes | `unit.Totp.ConfirmSetupAsync`, `DisableAsync`, `RegenerateRecoveryCodesAsync` | |
+| Use a TOTP code or a recovery code | `unit.Totp.VerifyAsync` | |
+| Start a TOTP setup, read the TOTP status | | `ITotpService` |
 
-- **Verify before the unit.** Verification consumes the challenge at once. If your later write fails, the code is spent and the user needs a new one.
+- **Verify a challenge before the unit.** Verification consumes the challenge at once. If your later write fails, the code is spent and the user needs a new one.
 - **Deliver a challenge secret only once the unit commits.** Send it after `RunAsync` returns, or publish it through `unit.Outbox`. The challenge's lifetime starts at the `IssueAsync` call, not at the commit.
-- **Mint the access token after the commit.** `unit.Sessions.IssueAsync` returns the session and its refresh token but no access token, because a signed token stays valid after a rollback. `SessionIssueRequest.AccessTokenLifetime` and `AdditionalClaims`, and `MintAccessToken` on a scope update, have no effect in a unit: pass them to `IAccessTokenIssuer` instead.
+- **Hand out tokens after the commit.** Send the refresh token to the client only once the unit commits: a client that presents a token from a rolled-back refresh looks like a replay and loses its session. Mint the access token then too. `unit.Sessions.IssueAsync` and `RefreshAsync` return the session and its refresh token but no access token, because a signed token stays valid after a rollback. `AccessTokenLifetime` and `AdditionalClaims` on the request, and `MintAccessToken` on a step-up or scope update, have no effect in a unit: pass them to `IAccessTokenIssuer` instead, with `IsRefresh = true` after a refresh.
 
   ```csharp
   var issued = await factory.RunAsync(db, async (unit, ct) =>
@@ -282,12 +286,88 @@ await factory.RunAsync(db, async (unit, ct) =>
   );
   ```
 
-- **Keep the unit short.** The rows it wrote stay locked until it ends. Do not call `IChallengeService` or `ISessionManager` on a row the same live unit wrote: the call uses another connection, so it misses the change or waits for a unit that is waiting for it, until the command timeout.
+- **Refresh in a unit when your own rows decide.** An `ISessionRefreshValidator` reads your account before the rotation commits on another connection, so a suspension can land between the two. Pass a guard to `unit.Sessions.RefreshAsync` that locks and checks the account in the same transaction:
+
+  ```csharp
+  var refreshed = await factory.RunAsync(db, (unit, ct) =>
+      unit.Sessions.RefreshAsync(
+          new SessionRefreshRequest { RefreshToken = token },
+          async (context, ct) =>
+          {
+              // The update locks the row until the unit ends, so a suspension waits for this refresh and then revokes it.
+              var active = await db.Accounts
+                  .Where(x => x.Id == context.Session.AccountId && x.Status == AccountStatus.Active)
+                  .ExecuteUpdateAsync(x => x.SetProperty(a => a.LastSeenAt, clock.GetUtcNow()), ct);
+
+              return active == 1
+                  ? SessionRefreshValidationResult.Allow()
+                  : SessionRefreshValidationResult.Reject("suspended");
+          },
+          ct
+      ), ct);
+
+  if (!refreshed.Succeeded)
+  {
+      return Results.Unauthorized();
+  }
+
+  var refreshedAccessToken = await accessTokenIssuer.IssueAsync(
+      new AccessTokenIssueRequest
+      {
+          Session = refreshed.Session!,
+          Realm = refreshed.Session!.Realm,
+          IsRefresh = true,
+      },
+      ct
+  );
+  ```
+
+  **Verify:** in a test, return `Reject(...)` from the guard, assert `FailureReason` is `ValidationRejected`, and assert the same refresh token still succeeds afterwards.
+
+  - The order is: verify the token, run registered validators, run the guard, lock the session, check it again, rotate it. Lock your rows before the session everywhere, for example update the account before `RevokeAllForSubjectAsync`, so two units cannot deadlock.
+  - The guard's `context.Session` was read without a lock. The guard can allow a refresh that then fails because the session expired, rotated, or moved to another tenant, account, or account type meanwhile, so check the result. A change to the session's metadata does not fail the refresh: check a key you depend on again in `refreshed.Session` before you commit.
+  - A refusal is a returned result, not an exception. `Reject(..., revokeSession: true)` revokes in the unit, so commit it.
+  - A second refresh of the same session waits until the unit ends, then follows the grace policy.
+  - What the guard wrote commits with the unit even when the refresh then fails. Roll back when `Succeeded` is `false` if that is wrong for you, except after `TokenReuseDetected` or a refusal that revokes the session.
+  - Registered validators run in a new service scope on their own connection. Do not change a row they read earlier in the same unit. The new scope carries no scoped state of the caller, and a validator's `revokeSession: true` is part of the unit, so a rollback undoes it.
+  - The unit must own its transaction (`RunAsync` or `BeginAsync`). `RefreshAsync` throws `InvalidOperationException` in a unit from `factory.Enlist(connection, transaction)` or a domain-event handler during a save, because a replay could not stay revoked if your transaction rolled back.
+- **A replay revokes the session even when you roll back.** A replayed token runs neither the validators nor the guard, and revokes the session in the unit. When the unit rolls back, a callback applies the revocation again on its own connection and then calls `OnReuseDetectedAsync`. A process that stops between the two loses that revocation until the token is replayed again. To avoid the gap, commit the unit after `TokenReuseDetected`.
+- **Approve an action with a TOTP code in the unit that performs it.** `unit.Totp.VerifyAsync` always records the code as used, so one code cannot approve two actions, even from two open units. If the unit rolls back, the user can submit the same code again until its time window ends, or the same recovery code.
+
+  ```csharp
+  // Outside the unit: a rollback must not give the attempt back.
+  var attempt = await limiter.AcquireAsync("transfer-totp", user.Id, quota, ct);
+  attempt.ThrowIfRejected();
+
+  var approved = await factory.RunAsync(db, async (unit, ct) =>
+  {
+      var verified = await unit.Totp.VerifyAsync(new TotpCredential { SubjectId = user.Id, Code = code }, cancellationToken: ct);
+
+      if (!verified.Succeeded)
+      {
+          return false;
+      }
+
+      transfer.Approve();
+      await db.SaveChangesAsync(ct);
+      return true;
+  }, ct);
+
+  if (approved)
+  {
+      await limiter.ResetAsync(attempt, ct);
+  }
+  ```
+
+  `limiter` is an `IAttemptLimiter` from [rate-limiting.md](rate-limiting.md). **Verify:** in a test, throw after the `unit.Totp.VerifyAsync` call and assert that the same code succeeds in a second unit, then assert that a third unit gets `CredentialVerificationFailureReason.ReplayDetected`.
+- **Show recovery codes only once the unit commits.** After a rollback, the codes `ConfirmSetupAsync` or `RegenerateRecoveryCodesAsync` returned do not exist.
+- **`unit.Totp` skips the ASP.NET Core Identity checks.** `AddIdentityVerifiers<TUser>` wraps only `ICredentialVerifier<T>`, so check lockout and `CanSignInAsync` yourself before the unit, and call `ResetAccessFailedCountAsync` after it commits. Count a failure with `AccessFailedAsync` after the unit ends: on the unit's `DbContext`, a rollback erases the count and the account never locks out. The returned `VerifiedSubject` has no Identity roles or claims, because `IIdentitySubjectMapper<TUser>` does not run.
+- **Keep the unit short.** The rows it wrote stay locked until it ends, and so does the authenticator row that `unit.Totp` checks a code against, even when the code is wrong. Checking a subject without an authenticator locks nothing. Do not call `IChallengeService`, `ISessionManager`, or `ITotpService` on a row the same live unit wrote: the call uses another connection, so it misses the change or waits for a unit that is waiting for it, until the command timeout.
 - **Revoking all sessions does not stop a concurrent sign-in.** A session another transaction creates after the revoke stays active. On a password change or suspension, also reject the old security stamp or status in an `ISessionRefreshValidator`.
-- **Lifecycle hooks run after the commit.** `ISessionLifecycleHook.OnIssuedAsync` and `OnRevokedAsync` run in a new service scope once the unit commits, and never after a rollback. A process that dies between the commit and the hook loses the call, so publish work that must happen through `unit.Outbox`. As with `ISessionManager`, revoking all sessions and updating a scope call no hook.
-- **Which unit joins.** With PostgreSQL and SQL Server: a unit with a live transaction on the database the store is configured for, whether from EF (`RunAsync(db, …)`) or raw ADO.NET (`BeginAsync(connection)`). With `UseInMemory`: a unit without a database (`BeginAsync()`), whose writes apply at the commit. Any other unit throws `InvalidOperationException` before a write, and stays usable.
-- **Replay.** Inside an owned `RunAsync` block the writes replay with the block. In an observed unit, such as a domain-event handler during a `HeadlessDbContext` save, the first write calls `IUnitOfWork.PreventRetry(reason)`.
-- **Custom stores.** A custom `IChallengeStore` or `ISessionStore` joins a unit by also implementing `IEnlistableChallengeStore` or `IEnlistableSessionStore`. `ValidateEnlistment` refuses an unusable unit, and each `*EnlistedAsync` member writes only on the unit's connection and transaction and never commits. Without the interface, calls on `unit.Challenges` and `unit.Sessions` throw `InvalidOperationException` naming it. Register an enlistable store as a singleton: with a scoped or transient `ISessionStore`, `ISessionManager` works and `unit.Sessions` throws `InvalidOperationException` naming the lifetime.
+- **Lifecycle hooks run after the commit.** `ISessionLifecycleHook.OnIssuedAsync`, `OnRotatedAsync`, and `OnRevokedAsync` run in a new service scope once the unit commits, and never after a rollback. `OnReuseDetectedAsync` also runs after a rollback, once the revocation is applied again, and after a commit that threw `UnitOfWorkInDoubtException`, once the revocation is found or applied. A process that dies between the commit and the hook loses the call, so publish work that must happen through `unit.Outbox`. As with `ISessionManager`, revoking all sessions and updating a scope call no hook.
+- **Which unit joins.** With PostgreSQL and SQL Server: a unit with a live transaction on the database the store is configured for, whether from EF (`RunAsync(db, …)`) or raw ADO.NET (`BeginAsync(connection)`). With `UseInMemory`: a unit without a database (`BeginAsync()`), whose writes apply at the commit. A revoke from outside does not wait for such a unit as it does on a database: it applies at once and wins over the unit's rotation. Any other unit throws `InvalidOperationException` before a write, and stays usable.
+- **Replay.** Inside an owned `RunAsync` block the writes replay with the block. In an observed unit, such as a domain-event handler during a `HeadlessDbContext` save, the first write calls `IUnitOfWork.PreventRetry(reason)`. A TOTP code refused before any write leaves the save replayable.
+- **Custom stores.** A custom `IChallengeStore`, `ISessionStore`, or `ITotpStore` joins a unit by also implementing `IEnlistableChallengeStore`, `IEnlistableSessionStore`, or `IEnlistableTotpStore`. `ValidateEnlistment` refuses an unusable unit, and each `*EnlistedAsync` member writes only on the unit's connection and transaction and never commits. Without the interface, calls on `unit.Challenges`, `unit.Sessions`, and `unit.Totp` throw `InvalidOperationException` naming it. Register an enlistable store as a singleton: with a scoped or transient `ISessionStore`, `ITotpStore`, or `IFieldEncryptor`, `ISessionManager` and `ITotpService` work, and `unit.Sessions` and `unit.Totp` throw `InvalidOperationException` naming the lifetime.
 
 ## Choosing a Provider
 
@@ -537,7 +617,7 @@ builder.Services.AddHeadlessAuthentication(auth =>
 });
 
 builder.Services
-    .AddAuthentication(AuthenticationConstants.Schemas.Bearer)
+    .AddAuthentication(AuthenticationConstants.Schemes.Bearer)
     .AddHeadlessJwtBearer();
 ```
 

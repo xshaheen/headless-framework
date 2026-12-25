@@ -187,14 +187,19 @@ internal static class JobsKeyedModelConfiguration
         var condition = column(nameof(TimeJobEntity.RunCondition));
         var workflow = column(nameof(TimeJobEntity.WorkflowId));
         var resultName = column(nameof(TimeJobEntity.ResultName));
-        // The peek and every claim filter to the not-yet-started rows and read them in (ExecutionTime, Id) order. Filtered
+        // The peek and every claim filter to the not-yet-started rows and read them in (ScheduledAt, Id) order. Filtered
         // to those rows, the index stays the size of the backlog instead of the whole history, and the scan reads it in
         // order and stops at its page instead of skipping past every finished row. Built here, from the final column
-        // names, because a consumer may rename Status after the Jobs configuration ran.
+        // names, because a consumer may rename Status after the Jobs configuration ran. Pass a stable model index name
+        // (distinct from the database name) so EF adds this beside the unfiltered (ScheduledAt, Id) due-time index on
+        // SQL Server instead of overwriting it.
         builder
-            .HasIndex(nameof(TimeJobEntity.ExecutionTime), nameof(TimeJobEntity.Id))
+            .HasIndex(
+                [nameof(TimeJobEntity.ScheduledAt), nameof(TimeJobEntity.Id)],
+                "IX_TimeJobs_ScheduledAt_Id_Claimable"
+            )
             .HasFilter($"{column(nameof(TimeJobEntity.Status))} IN ('Idle', 'Queued')")
-            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, tableName, "ExecutionTime", "Id", "Claimable"));
+            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, tableName, "ScheduledAt", "Id", "Claimable"));
         // A join's claim looks up the unfinished rows of its group by JoinId. Only branches carry one, so the filtered
         // index holds the fan-out rows alone and stays small however long the history grows. JoinId never changes
         // after enqueue, so the index is never rewritten by a status change.
@@ -255,6 +260,26 @@ internal static class JobsKeyedModelConfiguration
             )
             .HasFilter($"{executedAt} IS NOT NULL AND {parent} IS NULL AND {workflow} IS NULL AND {key} IS NULL")
             .HasDatabaseName(HeadlessStorageNaming.IndexName(style, tableName, "Retention"));
+        // The stalled sweep and the dashboard's lists and counts by status. The succeeded rows, most of the table, stay
+        // out, so a job that succeeds leaves the index instead of moving inside it. SQL Server uses the index only for a
+        // status it can read as a literal in the statement.
+        builder
+            .HasIndex(nameof(TimeJobEntity.Status), nameof(TimeJobEntity.ScheduledAt))
+            .HasFilter($"{column(nameof(TimeJobEntity.Status))} <> '{nameof(JobStatus.Succeeded)}'")
+            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, tableName, "Status", "ScheduledAt"));
+        // Failures group by cause per function: the dashboard counts and lists failed runs by this key. Only a failure has
+        // a fingerprint, so a job that never failed adds nothing.
+        var failureFingerprint = column(nameof(TimeJobEntity.FailureFingerprint));
+        builder
+            .HasIndex(
+                nameof(TimeJobEntity.Function),
+                nameof(TimeJobEntity.FailureFingerprint),
+                nameof(TimeJobEntity.Status)
+            )
+            .HasFilter($"{failureFingerprint} IS NOT NULL")
+            .HasDatabaseName(
+                HeadlessStorageNaming.IndexName(style, tableName, "Function", "FailureFingerprint", "Status")
+            );
         var tenantFilter = $"{key} IS NOT NULL AND {tenant} IS NOT NULL";
         var systemFilter = $"{key} IS NOT NULL AND {tenant} IS NULL";
         builder

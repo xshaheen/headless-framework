@@ -116,6 +116,11 @@ public sealed class PostgreSqlDialect : ISqlDialect
         return table;
     }
 
+    public string ReadWithoutHoldingLock(string table)
+    {
+        return table;
+    }
+
     public void AddDuration(DbCommand command, string parameter, TimeSpan duration)
     {
         command.Parameters.Add(

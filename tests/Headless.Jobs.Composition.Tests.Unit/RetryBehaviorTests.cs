@@ -4,6 +4,7 @@ using System.Collections.Frozen;
 using Headless.Jobs;
 using Headless.Jobs.Instrumentation;
 using Headless.Reliability;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -30,20 +31,24 @@ public sealed class RetryBehaviorTests : TestBase
 
     // End-to-end unit tests that call the public ExecuteTaskAsync with a CronJobOccurrence
     // so RunContextFunctionAsync + retry logic is exercised. Tests that count attempts pass a
-    // zero stored interval so retries run back-to-back: an empty interval array leaves pacing to
+    // zero stored delay so retries run back-to-back: an empty delay array leaves pacing to
     // the failure policy, whose fallback delay is 30 seconds per retry.
 
     [Fact]
-    public async Task execute_task_async_cron_job_occurrence_applies_retry_intervals_and_updates_retry_count()
+    public async Task execute_task_async_cron_job_occurrence_applies_retry_delays_and_updates_retry_count()
     {
         // given: cron occurrence -> RunContextFunctionAsync path. The fake clock drives the retry delays, so
-        // the 1..3s intervals pass by advancing time instead of waiting them out.
+        // the 1..3s delays pass by advancing time instead of waiting them out.
         var timeProvider = new FakeTimeProvider();
-        var sut = _CreateFixture([1, 2, 3], retries: 3, timeProvider: timeProvider);
+        var sut = _CreateFixture(
+            [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(3)],
+            retries: 3,
+            timeProvider: timeProvider
+        );
 
         var execution = sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
 
-        // Pump the clock until the run finishes: whenever the retry pipeline parks on a stored interval, the
+        // Pump the clock until the run finishes: whenever the retry pipeline parks on a stored delay, the
         // next advance fires it. The iteration bound only stops a run parked somewhere the fake clock cannot
         // reach; the WaitAsync then turns that into a clear failure instead of a hang.
         for (var i = 0; !execution.IsCompleted && i < 1_000; i++)
@@ -57,8 +62,8 @@ public sealed class RetryBehaviorTests : TestBase
         // then - initial + 3 retries = 4 attempts
         sut.Attempts.Select(a => a.RetryCount).Should().Equal(0, 1, 2, 3);
 
-        // Verify mapped retry intervals produced the expected spacing between attempts. The pump advances in
-        // 50ms steps, so each spacing is the stored interval rounded up to one step.
+        // Verify mapped retry delays produced the expected spacing between attempts. The pump advances in
+        // 50ms steps, so each spacing is the stored delay rounded up to one step.
         double[] timeDiffs =
         [
             (sut.Attempts[1].Timestamp - sut.Attempts[0].Timestamp).TotalSeconds,
@@ -75,9 +80,9 @@ public sealed class RetryBehaviorTests : TestBase
     }
 
     [Fact]
-    public async Task execute_task_async_cron_job_occurrence_uses_last_interval_when_retries_exceed_array_length()
+    public async Task execute_task_async_cron_job_occurrence_uses_last_delay_when_retries_exceed_array_length()
     {
-        var sut = _CreateFixture([0, 0], retries: 4);
+        var sut = _CreateFixture([TimeSpan.Zero, TimeSpan.Zero], retries: 4);
 
         await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
 
@@ -89,7 +94,11 @@ public sealed class RetryBehaviorTests : TestBase
     [Fact]
     public async Task execute_task_async_cron_job_occurrence_stops_retrying_when_function_succeeds()
     {
-        var sut = _CreateFixture([0, 0, 0, 0], retries: 4, succeedOnRetryCount: 2);
+        var sut = _CreateFixture(
+            [TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero],
+            retries: 4,
+            succeedOnRetryCount: 2
+        );
 
         await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
 
@@ -106,7 +115,7 @@ public sealed class RetryBehaviorTests : TestBase
         int expectedAttempts
     )
     {
-        var sut = _CreateFixture([0], retries, retryOptions: new JobsRetryOptions());
+        var sut = _CreateFixture([TimeSpan.Zero], retries, retryOptions: new JobsRetryOptions());
 
         await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
 
@@ -135,7 +144,7 @@ public sealed class RetryBehaviorTests : TestBase
         var expectedType = matchSubtype ? typeof(TaskCanceledException) : typeof(InvalidOperationException);
 
         var sut = _CreateFixture(
-            [0],
+            [TimeSpan.Zero],
             retries: 5,
             retryOptions: _ExhaustionRecordingOptions(exhausted),
             exceptionFactory: exceptionFactory,
@@ -182,7 +191,9 @@ public sealed class RetryBehaviorTests : TestBase
         };
 
         var sut = _CreateFixture(
-            string.Equals(failureKind, "timeout", StringComparison.Ordinal) ? [0, 0] : [0],
+            string.Equals(failureKind, "timeout", StringComparison.Ordinal)
+                ? [TimeSpan.Zero, TimeSpan.Zero]
+                : [TimeSpan.Zero],
             retries: retries,
             retryOptions: _ExhaustionRecordingOptions(exhausted),
             exceptionFactory: exceptionFactory
@@ -210,7 +221,7 @@ public sealed class RetryBehaviorTests : TestBase
     {
         var exhausted = new List<JobExhaustedContext>();
         var sut = _CreateFixture(
-            [0],
+            [TimeSpan.Zero],
             retries: 3,
             retryOptions: _ExhaustionRecordingOptions(exhausted),
             exceptionFactory: () => new TerminateExecutionException(requested, "stop here")
@@ -237,7 +248,7 @@ public sealed class RetryBehaviorTests : TestBase
             DefaultFailurePolicy = new FailurePolicyBuilder().FailOn<InvalidOperationException>().Build(),
         };
         var sut = _CreateFixture(
-            [0],
+            [TimeSpan.Zero],
             retries: 3,
             retryOptions: _ExhaustionRecordingOptions(exhausted),
             exceptionFactory: () => (Exception)Activator.CreateInstance(exceptionType, "failure")!,
@@ -261,7 +272,7 @@ public sealed class RetryBehaviorTests : TestBase
             new FailurePolicyBuilder().FailWhen(static _ => throw new FormatException("broken rule")).Build()
         );
         var sut = _CreateFixture(
-            [0],
+            [TimeSpan.Zero],
             retries: 3,
             retryOptions: _ExhaustionRecordingOptions(exhausted),
             exceptionFactory: static () => new TimeoutException("transient"),
@@ -280,7 +291,7 @@ public sealed class RetryBehaviorTests : TestBase
     [Fact]
     public async Task execute_task_async_persists_retry_count_before_the_next_attempt()
     {
-        var sut = _CreateFixture([0], retries: 1, retryOptions: new JobsRetryOptions());
+        var sut = _CreateFixture([TimeSpan.Zero], retries: 1, retryOptions: new JobsRetryOptions());
         var persistedBeforeSecondAttempt = false;
         sut.Manager.UpdateTickerAsync(default!, AbortToken)
             .ReturnsForAnyArgs(call =>
@@ -312,7 +323,7 @@ public sealed class RetryBehaviorTests : TestBase
             LeaseRenewalInterval = TimeSpan.FromMilliseconds(20),
         };
         var sut = _CreateFixture(
-            [30],
+            [TimeSpan.FromSeconds(30)],
             retries: 1,
             retryOptions: new JobsRetryOptions(),
             schedulerOptions: scheduler,
@@ -359,7 +370,7 @@ public sealed class RetryBehaviorTests : TestBase
     [Fact]
     public async Task execute_task_async_resumes_from_the_durable_retry_count_without_resetting_the_budget()
     {
-        var sut = _CreateFixture([0], retries: 2, retryOptions: new JobsRetryOptions());
+        var sut = _CreateFixture([TimeSpan.Zero], retries: 2, retryOptions: new JobsRetryOptions());
         sut.Context.RetryCount = 1;
 
         await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
@@ -373,11 +384,16 @@ public sealed class RetryBehaviorTests : TestBase
     {
         var exceptionHandler = Substitute.For<Headless.Jobs.IJobExceptionHandler>();
         var scopes = new List<RetryScopeMarker>();
-        var sut = _CreateFixture([0], retries: 1, retryOptions: new JobsRetryOptions(), configureServices: services =>
-        {
-            services.AddScoped<RetryScopeMarker>();
-            services.AddSingleton(exceptionHandler);
-        });
+        var sut = _CreateFixture(
+            [TimeSpan.Zero],
+            retries: 1,
+            retryOptions: new JobsRetryOptions(),
+            configureServices: services =>
+            {
+                services.AddScoped<RetryScopeMarker>();
+                services.AddSingleton(exceptionHandler);
+            }
+        );
         sut.Context.CachedDelegate = (provider, jobContext, _) =>
         {
             sut.Attempts.Add(new Attempt(_BaseUtc, jobContext.RetryCount));
@@ -403,7 +419,7 @@ public sealed class RetryBehaviorTests : TestBase
     public async Task execute_task_async_fails_the_run_when_a_completed_attempts_scope_dispose_throws_and_the_retry_fails()
     {
         var sut = _CreateFixture(
-            [0],
+            [TimeSpan.Zero],
             retries: 1,
             retryOptions: new JobsRetryOptions(),
             configureServices: static services => services.AddScoped<ThrowingOnDisposeService>()
@@ -489,7 +505,7 @@ public sealed class RetryBehaviorTests : TestBase
         var registry = catalog.Build([], [], configuration: null);
 
         var sut = _CreateFixture(
-            [0],
+            [TimeSpan.Zero],
             retries: 1,
             retryOptions: new JobsRetryOptions(),
             configureServices: static services => services.AddScoped<RetryScopeMarker>(),
@@ -532,7 +548,7 @@ public sealed class RetryBehaviorTests : TestBase
                 return Task.CompletedTask;
             },
         };
-        var sut = _CreateFixture([0], retries: 1, retryOptions: options);
+        var sut = _CreateFixture([TimeSpan.Zero], retries: 1, retryOptions: options);
         sut.Manager.UpdateTickerAsync(default!, AbortToken)
             .ReturnsForAnyArgs(call =>
             {
@@ -609,7 +625,7 @@ public sealed class RetryBehaviorTests : TestBase
             });
 
         var sut = _CreateFixture(
-            [0],
+            [TimeSpan.Zero],
             retries: 1,
             retryOptions: new JobsRetryOptions { OnExhaustedTimeout = TimeSpan.FromMilliseconds(20) },
             configureServices: services => services.AddSingleton(exceptionHandler),
@@ -632,7 +648,7 @@ public sealed class RetryBehaviorTests : TestBase
         var childOwned = false;
         var childInvoked = false;
         var sut = _CreateFixture(
-            [0],
+            [TimeSpan.Zero],
             retries: 0,
             type: JobType.TimeJob,
             status: JobStatus.Queued,
@@ -661,7 +677,7 @@ public sealed class RetryBehaviorTests : TestBase
                 ParentId = sut.Context.JobId,
                 FunctionName = "Child",
                 Type = JobType.TimeJob,
-                RetryIntervals = [0],
+                RetryDelays = [TimeSpan.Zero],
                 RunCondition = RunCondition.OnSuccess,
                 Status = JobStatus.Idle,
                 CachedDelegate = (_, _, _) =>
@@ -684,7 +700,7 @@ public sealed class RetryBehaviorTests : TestBase
     public async Task execute_task_async_observes_pre_registration_durable_cancellation_before_user_code()
     {
         var invoked = false;
-        var sut = _CreateFixture([0], retries: 0, type: JobType.TimeJob, cachedDelegate: (_, _, _) =>
+        var sut = _CreateFixture([TimeSpan.Zero], retries: 0, type: JobType.TimeJob, cachedDelegate: (_, _, _) =>
         {
             invoked = true;
             return Task.CompletedTask;
@@ -720,7 +736,7 @@ public sealed class RetryBehaviorTests : TestBase
         var invocations = 0;
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var sut = _CreateFixture(
-            [0],
+            [TimeSpan.Zero],
             retries: retries,
             retryOptions: _ExhaustionRecordingOptions(exhausted),
             configureServices: services => services.AddSingleton(exceptionHandler),
@@ -856,7 +872,7 @@ public sealed class RetryBehaviorTests : TestBase
     public async Task execute_task_async_aborts_on_initial_observation_failure_and_allows_later_recovery_execution()
     {
         var invoked = false;
-        var sut = _CreateFixture([0], retries: 0, type: JobType.TimeJob, cachedDelegate: (_, _, _) =>
+        var sut = _CreateFixture([TimeSpan.Zero], retries: 0, type: JobType.TimeJob, cachedDelegate: (_, _, _) =>
         {
             invoked = true;
             return Task.CompletedTask;
@@ -882,7 +898,7 @@ public sealed class RetryBehaviorTests : TestBase
             Type = sut.Context.Type,
             Status = JobStatus.InProgress,
             Retries = sut.Context.Retries,
-            RetryIntervals = sut.Context.RetryIntervals,
+            RetryDelays = sut.Context.RetryDelays,
             CachedDelegate = sut.Context.CachedDelegate,
         };
         await sut.Handler.ExecuteTaskAsync(recoveryContext, isDue: false, cancellationToken: AbortToken);
@@ -977,11 +993,12 @@ public sealed class RetryBehaviorTests : TestBase
         // #6/#463/#1: both a DB-outage throw and a hanging renewal whose per-cadence deadline elapses must trip
         // cancel-on-loss for the in-flight job without writing a terminal status.
         var sut = _CreateFixture(
-            [0],
+            [TimeSpan.Zero],
             retries: 0,
             schedulerOptions: new SchedulerOptionsBuilder
             {
-                LeaseDuration = TimeSpan.FromMinutes(5),
+                // Less than two cadences, so the first failed renewal leaves no confirmed lease to try again on.
+                LeaseDuration = TimeSpan.FromMilliseconds(150),
                 LeaseRenewalInterval = TimeSpan.FromMilliseconds(100),
             },
             functionName: "LongJob",
@@ -1019,7 +1036,7 @@ public sealed class RetryBehaviorTests : TestBase
         var timeProvider = new FakeTimeProvider();
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var sut = _CreateFixture(
-            [0],
+            [TimeSpan.Zero],
             retries: 0,
             schedulerOptions: new SchedulerOptionsBuilder
             {
@@ -1071,7 +1088,7 @@ public sealed class RetryBehaviorTests : TestBase
         var timeProvider = new FakeTimeProvider();
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var sut = _CreateFixture(
-            [0],
+            [TimeSpan.Zero],
             retries: 0,
             schedulerOptions: new SchedulerOptionsBuilder
             {
@@ -1125,6 +1142,239 @@ public sealed class RetryBehaviorTests : TestBase
     }
 
     [Fact]
+    public async Task should_keep_the_job_running_when_a_renewal_fails_while_the_last_confirmed_lease_is_safe()
+    {
+        // given: renewals 100 s apart on a 300 s lease; the first one inside the run fails, as a dropped connection does
+        var run = _StartRenewingJob(call => call == 2 ? throw new IOException("connection dropped") : _Confirmed);
+        await run.WaitUntilRunningAsync();
+
+        // when
+        await run.AdvanceToNextRenewalAsync();
+
+        // then: the failure at 100 s leaves 200 s of lease, so the job still runs and the next renewal confirms it
+        run.Execution.IsCompleted.Should().BeFalse();
+        run.Token.IsCancellationRequested.Should().BeFalse();
+        await run.AdvanceToNextRenewalAsync();
+        run.Token.IsCancellationRequested.Should().BeFalse();
+
+        run.Finish.SetResult();
+        await run.Execution.Bounded();
+        run.Sut.Context.LeaseLost.Should().BeFalse();
+        run.Sut.Context.Status.Should().Be(JobStatus.DueDone);
+    }
+
+    [Fact]
+    public async Task should_measure_the_lease_from_the_last_confirmed_renewal_when_renewals_fail_again()
+    {
+        // given: calls 2 and 4 fail; call 3 between them confirms the lease again
+        var run = _StartRenewingJob(call => call is 2 or 4 ? throw new IOException("connection dropped") : _Confirmed);
+        await run.WaitUntilRunningAsync();
+
+        // when: 100 s fails, 200 s confirms, 300 s fails
+        await run.AdvanceToNextRenewalAsync();
+        await run.AdvanceToNextRenewalAsync();
+        await run.AdvanceToNextRenewalAsync();
+
+        // then: the second failure is one interval after a confirmation, not three after the start
+        run.Token.IsCancellationRequested.Should().BeFalse();
+        run.Finish.SetResult();
+        await run.Execution.Bounded();
+        run.Sut.Context.LeaseLost.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_cancel_the_job_before_the_lease_can_lapse_when_every_renewal_fails()
+    {
+        // given
+        var run = _StartRenewingJob(call => call > 1 ? throw new IOException("store unreachable") : _Confirmed);
+        await run.WaitUntilRunningAsync();
+        await run.AdvanceToNextRenewalAsync();
+        run.Token.IsCancellationRequested.Should().BeFalse();
+
+        // when: the failure at 200 s, after which the next renewal would come as the 300 s lease lapses
+        run.Clock.Advance(run.RenewalInterval);
+
+        // then
+        await run.Execution.Bounded();
+        run.Clock.GetElapsedTime(run.StartedAt).Should().BeLessThan(run.LeaseDuration);
+        run.Token.IsCancellationRequested.Should().BeTrue();
+        run.Sut.Context.LeaseLossReason.Should().Be(JobsLeaseLossReason.RenewalFailed);
+        run.RenewalCalls.Should().Be(3);
+        await run.Sut.Manager.DidNotReceiveWithAnyArgs().UpdateTickerAsync(default!, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_cancel_the_job_when_the_store_reports_the_lease_lost_after_a_failed_renewal()
+    {
+        // given
+        var run = _StartRenewingJob(call =>
+            call switch
+            {
+                2 => throw new IOException("connection dropped"),
+                3 => Task.FromResult(JobLeaseRenewalResult.Lost),
+                _ => _Confirmed,
+            }
+        );
+        await run.WaitUntilRunningAsync();
+        await run.AdvanceToNextRenewalAsync();
+
+        // when
+        run.Clock.Advance(run.RenewalInterval);
+
+        // then
+        await run.Execution.Bounded();
+        run.Sut.Context.LeaseLossReason.Should().Be(JobsLeaseLossReason.RenewalUnmatched);
+    }
+
+    [Fact]
+    public async Task should_cancel_the_job_at_once_when_a_renewal_is_cancelled_by_the_store()
+    {
+        // given: a renewal the store gave up on is one that did not complete in time, not one that failed
+        var run = _StartRenewingJob(call => call == 2 ? throw new OperationCanceledException("timed out") : _Confirmed);
+        await run.WaitUntilRunningAsync();
+
+        // when
+        run.Clock.Advance(run.RenewalInterval);
+
+        // then
+        await run.Execution.Bounded();
+        run.Sut.Context.LeaseLossReason.Should().Be(JobsLeaseLossReason.RenewalTimedOut);
+        run.RenewalCalls.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_stop_waiting_for_a_silent_store_before_the_lease_lapses_when_the_last_renewal_failed()
+    {
+        // given: the error leaves 100 ms of lease at the next attempt, and that attempt never gets an answer. The answer
+        // is awaited on the system clock, so a wait of a whole 100 s interval would run past the limit of Bounded.
+        var silent = new TaskCompletionSource<JobLeaseRenewalResult>();
+        var run = _StartRenewingJob(
+            call =>
+                call switch
+                {
+                    2 => throw new IOException("connection dropped"),
+                    3 => silent.Task,
+                    _ => _Confirmed,
+                },
+            leaseDuration: TimeSpan.FromSeconds(200.1)
+        );
+        await run.WaitUntilRunningAsync();
+        await run.AdvanceToNextRenewalAsync();
+        run.Token.IsCancellationRequested.Should().BeFalse();
+
+        // when
+        run.Clock.Advance(run.RenewalInterval);
+
+        // then
+        await run.Execution.Bounded();
+        run.Sut.Context.LeaseLossReason.Should().Be(JobsLeaseLossReason.RenewalTimedOut);
+        silent.SetResult(JobLeaseRenewalResult.Active);
+    }
+
+    [Fact]
+    public async Task should_warn_once_per_window_when_renewals_fail_while_the_lease_is_safe()
+    {
+        // given: renewals 20 s apart, so two failures fall inside the one-minute window
+        var logger = new CapturingLogger<JobsExecutionTaskHandler>();
+        var run = _StartRenewingJob(
+            call => call is 2 or 3 ? throw new IOException("connection dropped") : _Confirmed,
+            leaseDuration: TimeSpan.FromSeconds(100),
+            renewalInterval: TimeSpan.FromSeconds(20),
+            logger: logger
+        );
+        await run.WaitUntilRunningAsync();
+
+        // when
+        await run.AdvanceToNextRenewalAsync();
+        await run.AdvanceToNextRenewalAsync();
+        run.Finish.SetResult();
+        await run.Execution.Bounded();
+
+        // then
+        logger.Entries.Count(x => x.EventId == 3141 && x.Level == LogLevel.Warning).Should().Be(1);
+        logger.Entries.Count(x => x.EventId == 3142 && x.Level == LogLevel.Debug).Should().Be(1);
+    }
+
+    private static readonly Task<JobLeaseRenewalResult> _Confirmed = Task.FromResult(JobLeaseRenewalResult.Active);
+
+    // A job that runs until its token is cancelled or the test finishes it, on a clock only the test moves. The first
+    // renewal call is the check before the handler starts.
+    private RenewingJob _StartRenewingJob(
+        Func<int, Task<JobLeaseRenewalResult>> answer,
+        TimeSpan? leaseDuration = null,
+        TimeSpan? renewalInterval = null,
+        ILogger<JobsExecutionTaskHandler>? logger = null
+    )
+    {
+        var run = new RenewingJob
+        {
+            LeaseDuration = leaseDuration ?? TimeSpan.FromSeconds(300),
+            RenewalInterval = renewalInterval ?? TimeSpan.FromSeconds(100),
+        };
+        run.Sut = _CreateFixture(
+            [TimeSpan.Zero],
+            retries: 0,
+            schedulerOptions: new SchedulerOptionsBuilder
+            {
+                LeaseDuration = run.LeaseDuration,
+                LeaseRenewalInterval = run.RenewalInterval,
+            },
+            timeProvider: run.Clock,
+            logger: logger,
+            functionName: "LongJob",
+            cachedDelegate: async (_, _, token) =>
+            {
+                run.Token = token;
+                run.Started.TrySetResult();
+                await run.Finish.Task.WaitAsync(token);
+            }
+        );
+        run.Sut.Manager.RenewLeaseAsync(default!, AbortToken).ReturnsForAnyArgs(_ => answer(++run.RenewalCalls));
+        run.StartedAt = run.Clock.GetTimestamp();
+        run.Execution = run.Sut.Handler.ExecuteTaskAsync(run.Sut.Context, isDue: true, cancellationToken: AbortToken);
+
+        return run;
+    }
+
+    private sealed class RenewingJob
+    {
+        public required TimeSpan LeaseDuration { get; init; }
+
+        public required TimeSpan RenewalInterval { get; init; }
+
+        public TimerSignalingFakeTimeProvider Clock { get; } = new();
+
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Finish { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Fixture Sut { get; set; } = null!;
+
+        public Task Execution { get; set; } = null!;
+
+        public long StartedAt { get; set; }
+
+        public CancellationToken Token { get; set; }
+
+        public int RenewalCalls { get; set; }
+
+        // The first renewal is only due once the loop has armed its wait, which it does beside the handler.
+        public async Task WaitUntilRunningAsync()
+        {
+            await Started.Task.Bounded();
+            await Clock.WhenTimerCreated(RenewalInterval).Bounded();
+        }
+
+        // Moves one cadence, then waits until the loop either arms the wait for the renewal after this one or gives up.
+        public async Task AdvanceToNextRenewalAsync()
+        {
+            var nextWait = Clock.WatchForTimer(RenewalInterval);
+            Clock.Advance(RenewalInterval);
+            await Task.WhenAny(nextWait, Execution).Bounded();
+        }
+    }
+
+    [Fact]
     public async Task execute_task_async_does_not_terminalize_when_delegate_ignores_lease_loss_cancellation()
     {
         var sut = _CreateFixture(
@@ -1173,7 +1423,7 @@ public sealed class RetryBehaviorTests : TestBase
         var logger = new CapturingLogger<JobsExecutionTaskHandler>();
         var invoked = false;
         var sut = _CreateFixture(
-            [0],
+            [TimeSpan.Zero],
             retries: 0,
             logger: logger,
             functionName: "LostBeforeStart",
@@ -1202,7 +1452,7 @@ public sealed class RetryBehaviorTests : TestBase
         var writes = new List<JobStatus>();
         var invoked = false;
         var sut = _CreateFixture(
-            [0],
+            [TimeSpan.Zero],
             retries: 0,
             ownerIdentity: Substitute.For<IJobsOwnerIdentity>(),
             type: JobType.TimeJob,
@@ -1239,7 +1489,7 @@ public sealed class RetryBehaviorTests : TestBase
         // A retry count that did not reach the store means this node can no longer vouch for the row: the run stops
         // as lease loss and the row stays non-terminal for reclaim, never Failed.
         var writes = new List<JobStatus>();
-        var sut = _CreateFixture([0], retries: 1);
+        var sut = _CreateFixture([TimeSpan.Zero], retries: 1);
         sut.Manager.UpdateTickerAsync(default!, AbortToken)
             .ReturnsForAnyArgs(call =>
             {
@@ -1313,7 +1563,7 @@ public sealed class RetryBehaviorTests : TestBase
         // recorded failure as real and re-trigger.
         var logger = new CapturingLogger<JobsExecutionTaskHandler>();
         var sut = _CreateFixture(
-            [0],
+            [TimeSpan.Zero],
             retries: 0,
             logger: logger,
             functionName: "QuickJob",
@@ -1371,7 +1621,7 @@ public sealed class RetryBehaviorTests : TestBase
     {
         var timeProvider = new FakeTimeProvider();
         var fixture = _CreateFixture(
-            [0],
+            [TimeSpan.Zero],
             retries: retries,
             retryOptions: retryOptions,
             schedulerOptions: new SchedulerOptionsBuilder
@@ -1395,7 +1645,7 @@ public sealed class RetryBehaviorTests : TestBase
     }
 
     private Fixture _CreateFixture(
-        int[]? retryIntervals = null,
+        TimeSpan[]? retryDelays = null,
         int retries = 0,
         int? succeedOnRetryCount = null,
         JobsRetryOptions? retryOptions = null,
@@ -1455,8 +1705,8 @@ public sealed class RetryBehaviorTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = functionName,
             Type = type,
-            ExecutionTime = _BaseUtc,
-            RetryIntervals = retryIntervals ?? [0],
+            ScheduledAt = _BaseUtc,
+            RetryDelays = retryDelays ?? [TimeSpan.Zero],
             Retries = retries,
             RetryCount = 0,
             Status = status,

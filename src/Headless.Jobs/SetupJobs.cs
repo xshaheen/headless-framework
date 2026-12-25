@@ -16,6 +16,7 @@ using Headless.Jobs.Provider;
 using Headless.Jobs.Temps;
 using Headless.MultiTenancy;
 using Headless.Reliability;
+using Headless.Serializer;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -119,6 +120,16 @@ public static class SetupJobs
         Ensure.True(
             schedulerOptionsBuilder.LeaseDuration > TimeSpan.Zero,
             "SchedulerOptionsBuilder.LeaseDuration must be greater than TimeSpan.Zero."
+        );
+        // A zero or negative wait makes the fallback loop spin on the store, or stops the host when the timer refuses it.
+        Ensure.True(
+            schedulerOptionsBuilder.FallbackIntervalChecker > TimeSpan.Zero,
+            "SchedulerOptionsBuilder.FallbackIntervalChecker must be greater than zero."
+        );
+        Ensure.True(
+            schedulerOptionsBuilder.DeadNodeReconcileInterval is not { } reconcileInterval
+                || reconcileInterval > TimeSpan.Zero,
+            "SchedulerOptionsBuilder.DeadNodeReconcileInterval must be greater than zero when it is set."
         );
         _ = schedulerOptionsBuilder.ResolveCancellationObservationInterval();
         Ensure.True(
@@ -265,13 +276,18 @@ public static class SetupJobs
 
         // Per-host request serialization settings (JSON options, GZip, decompression cap). Registered as a
         // singleton so components resolve THIS host's settings — never process-global state shared across hosts.
-        var requestSerializationOptions = new JobsRequestSerializationOptions
+        var requestJsonOptions = optionInstance.RequestJsonSerializerOptions;
+        var useGZipCompression = optionInstance.RequestGZipCompressionEnabled;
+        var maxDecompressedBytes = optionInstance.RequestGZipMaxDecompressedBytes;
+        services.AddSingleton(sp => new JobsRequestSerializationOptions
         {
-            SerializerOptions = optionInstance.RequestJsonSerializerOptions ?? JobsRequestJson.DefaultOptions,
-            UseGZipCompression = optionInstance.RequestGZipCompressionEnabled,
-            MaxDecompressedRequestBytes = optionInstance.RequestGZipMaxDecompressedBytes,
-        };
-        services.AddSingleton(requestSerializationOptions);
+            SerializerOptions = JobsRequestJson.WithEnumNaming(
+                requestJsonOptions ?? JobsRequestJson.DefaultOptions,
+                sp.GetService<EnumNaming>()
+            ),
+            UseGZipCompression = useGZipCompression,
+            MaxDecompressedRequestBytes = maxDecompressedBytes,
+        });
 
         // Persisted job/cron primary keys are stamped via IGuidGenerator (Version7 default) instead of random
         // Guid.NewGuid() so they stay index-friendly. Idempotent: TryAdd-based, so a host that already registered it wins.

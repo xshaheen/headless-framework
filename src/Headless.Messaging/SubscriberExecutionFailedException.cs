@@ -8,7 +8,7 @@ namespace Headless.Messaging;
 /// retry classifier unwraps this to inspect the real handler exception.
 /// </summary>
 [PublicAPI]
-public sealed class SubscriberExecutionFailedException(string message, Exception ex) : Exception(message, ex)
+public sealed class SubscriberExecutionFailedException(string message, Exception ex) : MessagingException(message, ex)
 {
     private readonly Exception _originException = ex;
 

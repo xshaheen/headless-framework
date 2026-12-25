@@ -3,7 +3,8 @@ name: "Integration"
 # Runs the integration suites a pull request reaches, on runners with Docker. This run is the integration proof of a pull
 # request, so the author does not repeat it locally. "Integration status" is its one result; it stays outside "CI status",
 # whose jobs must not wait for containers. The coverage job runs `make test-affected-integration`, which holds the changed
-# lines to the coverage floors. It is a report, so a miss or a slow run there never fails the status.
+# lines to the coverage floors, over only the suites that reference an edited package directly. It is a report, so a miss
+# or a slow run there never fails the status.
 #
 # scripts/integration-scope.py picks the suites and splits them into shards. The messaging suites have their own
 # workflow (messaging-integration.yml). Suites that need a cloud credential (Cloudflare R2, Azure Key Vault) skip those
@@ -64,15 +65,15 @@ jobs:
             grep -E '^(reason|count)=' selection.txt | sed 's/^/- /'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Only a package that owns an integration project is held to coverage from the integration suites.
+      # Only a package that owns an integration project is held to coverage from the integration suites. The checkout is
+      # the pull request merged into main, and HEAD^1 is the main it was merged into. The event's base commit can be
+      # older, and a diff against it also holds what other pull requests merged since.
       - name: "Check whether changed lines need integration coverage"
         id: coverage
         if: github.event_name == 'pull_request'
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          make --no-print-directory affected AFFECTED_BASE="$BASE" > affected.json
+          make --no-print-directory affected AFFECTED_BASE="$(git rev-parse HEAD^1)" AFFECTED_DIRECT_SUITES=true > affected.json
           jq -r '"needed=\(.integration_packages | length > 0)", "spa=\(.spa)"' affected.json >> "$GITHUB_OUTPUT"
 
   integration:
@@ -146,7 +147,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: false
-          # The changed lines diff against the base commit.
+          # The changed lines diff against the main this pull request was merged into.
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -203,11 +204,17 @@ jobs:
         if: needs.scope.outputs.spa == 'true' && steps.spa-cache.outputs.cache-hit != 'true'
         run: make -j4 --output-sync=target dashboards DASHBOARD_BUILD_SCRIPT=build-only
 
-      - name: "Run the affected suites with coverage"
+      # The shards run every reached suite; this job repeats only those that reference an edited package directly. It
+      # diffs against the same commit as the scope job's check.
+      - name: "Run the direct suites with coverage"
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
           BuildDashboardSpa: "false"
-        run: make test-affected-integration AFFECTED_BASE="$BASE" PROOF_REUSE=false
+        run: >-
+          make test-affected-integration
+          AFFECTED_BASE="$(git rev-parse HEAD^1)"
+          AFFECTED_DIRECT_SUITES=true
+          PROOF_REUSE=false
+          MSBUILD_ARGS="-p:RunAnalyzers=false -p:MinVerSkip=true -p:GenerateSBOM=false -p:EnableSourceLink=false -p:PublishRepositoryUrl=false"
 
       - name: "Publish the coverage summary"
         if: always()

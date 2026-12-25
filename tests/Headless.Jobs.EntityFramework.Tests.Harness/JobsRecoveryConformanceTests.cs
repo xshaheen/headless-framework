@@ -33,10 +33,10 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
             result.Should().NotBeNull();
             result!.CoalescedRun.Should().NotBeNull();
             result
-                .CoalescedRun!.ExecutionTime.Should()
-                .BeCloseTo(seeded.NextDueUtc, _Tolerance, "the run reports the earliest missed instant");
+                .CoalescedRun!.ScheduledAt.Should()
+                .BeCloseTo(seeded.NextDueAt, _Tolerance, "the run reports the earliest missed instant");
             result
-                .CoalescedRun.RecoveredFromUtc.Should()
+                .CoalescedRun.RecoveredFrom.Should()
                 .NotBeNull("the marker must be durable — the watermark has already moved past the backlog");
             result.CoalescedRun.IsRecoveryRun.Should().BeTrue();
 
@@ -48,7 +48,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
 
             var position = await fixture.ReadCronSchedulePositionAsync(cronId, ct);
             position
-                .ReconciledThroughUtc.Should()
+                .ReconciledThrough.Should()
                 .BeCloseTo(_RecoveryInstant(seeded), _Tolerance, "the backlog is never reconsidered");
         });
 
@@ -56,17 +56,17 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
     public virtual Task recovery_that_read_before_a_rebase_changes_nothing_after_it() =>
         _RunBacklogAsync("recovery-after-rebase", async (persistence, cronId, seeded, ct) =>
         {
-            var rebasedProjection = seeded.NextDueUtc.AddMinutes(30);
+            var rebasedProjection = seeded.NextDueAt.AddMinutes(30);
 
             var rebased = await persistence.AdvanceCronScheduleAsync(
                 new CronScheduleAdvance
                 {
                     CronJobId = cronId,
-                    ObservedReconciledThroughUtc = seeded.ReconciledThroughUtc,
-                    ObservedNextDueUtc = seeded.NextDueUtc,
+                    ObservedReconciledThrough = seeded.ReconciledThrough,
+                    ObservedNextDueAt = seeded.NextDueAt,
                     ExpectedScheduleRevision = 0L,
-                    ReconciledThroughUtc = seeded.ReconciledThroughUtc,
-                    NextDueUtc = rebasedProjection,
+                    ReconciledThrough = seeded.ReconciledThrough,
+                    NextDueAt = rebasedProjection,
                     EvaluationFingerprint = "fingerprint-rebased",
                 },
                 ct
@@ -81,8 +81,8 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
             result.Should().BeNull("the backlog was evaluated under rules the rebase already replaced");
             (await persistence.GetAllCronJobOccurrencesAsync(x => x.CronJobId == cronId, ct)).Should().BeEmpty();
             var position = await fixture.ReadCronSchedulePositionAsync(cronId, ct);
-            position.ReconciledThroughUtc.Should().BeCloseTo(seeded.ReconciledThroughUtc, _Tolerance);
-            position.NextDueUtc.Should().BeCloseTo(rebasedProjection, _Tolerance);
+            position.ReconciledThrough.Should().BeCloseTo(seeded.ReconciledThrough, _Tolerance);
+            position.NextDueAt.Should().BeCloseTo(rebasedProjection, _Tolerance);
             (await persistence.GetCronJobByIdAsync(cronId, ct))!
                 .EvaluationFingerprint.Should()
                 .Be("fingerprint-rebased");
@@ -116,7 +116,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
             (await persistence.GetAllCronJobOccurrencesAsync(x => x.CronJobId == cronId, ct)).Should().BeEmpty();
 
             var position = await fixture.ReadCronSchedulePositionAsync(cronId, ct);
-            position.ReconciledThroughUtc.Should().BeCloseTo(_RecoveryInstant(seeded), _Tolerance);
+            position.ReconciledThrough.Should().BeCloseTo(_RecoveryInstant(seeded), _Tolerance);
         });
 
     /// <summary>AE15: a queued occurrence repurposed by coalesce has its ownership revoked and carries the stamp.</summary>
@@ -128,7 +128,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
             var occurrenceId = await _SeedOccurrenceAsync(
                 cronId,
                 JobStatus.Queued,
-                seeded.NextDueUtc,
+                seeded.NextDueAt,
                 ownerId: "node-b@1",
                 activeLease: true,
                 cancellationToken: ct
@@ -150,7 +150,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
                     "the prior owner's writes fence on its live lease, so ending that lease is what makes the prior owner "
                         + "drop the row"
                 );
-            stored.RecoveredFromUtc.Should().NotBeNull();
+            stored.RecoveredFrom.Should().NotBeNull();
             stored.Status.Should().Be(JobStatus.Idle);
         });
 
@@ -163,26 +163,26 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
     public virtual Task coalesce_steps_past_an_occupied_earliest_instant_to_the_next_missed_instant() =>
         _RunBacklogAsync("recovery-step-past", async (persistence, cronId, seeded, ct) =>
         {
-            var secondMissed = seeded.NextDueUtc.AddHours(1);
+            var secondMissed = seeded.NextDueAt.AddHours(1);
 
             // The earliest missed instant already ran to completion (a resume-created row the fallback picked up).
             var finishedId = await _SeedOccurrenceAsync(
                 cronId,
                 JobStatus.Succeeded,
-                seeded.NextDueUtc,
+                seeded.NextDueAt,
                 cancellationToken: ct
             );
 
             var result = await persistence.ApplyCronRecoveryAsync(
-                _Request(cronId, seeded, MissedRunPolicy.Coalesce, [seeded.NextDueUtc, secondMissed]),
+                _Request(cronId, seeded, MissedRunPolicy.Coalesce, [seeded.NextDueAt, secondMissed]),
                 ct
             );
 
             result!.CoalescedRun.Should().NotBeNull("the later tick was genuinely missed even though the earliest ran");
-            result.CoalescedRun!.ExecutionTime.Should().BeCloseTo(secondMissed, _Tolerance);
-            result.CoalescedRun.RecoveredFromUtc.Should().NotBeNull();
+            result.CoalescedRun!.ScheduledAt.Should().BeCloseTo(secondMissed, _Tolerance);
+            result.CoalescedRun.RecoveredFrom.Should().NotBeNull();
             result
-                .CoalescedRun.RecoveredFromUtc!.Value.Should()
+                .CoalescedRun.RecoveredFrom!.Value.Should()
                 .BeCloseTo(secondMissed, _Tolerance, "the run stands for the first unaccounted instant");
 
             var rows = await persistence.GetAllCronJobOccurrencesAsync(x => x.CronJobId == cronId, ct);
@@ -194,24 +194,24 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
     public virtual Task saturated_coalesce_preserves_an_unexamined_idle_n_plus_one_for_the_next_pass() =>
         _RunBacklogAsync("recovery-saturated-prefix", async (persistence, cronId, seeded, ct) =>
         {
-            var second = seeded.NextDueUtc.AddHours(1);
-            var nPlusOne = seeded.NextDueUtc.AddHours(2);
-            _ = await _SeedOccurrenceAsync(cronId, JobStatus.Succeeded, seeded.NextDueUtc, cancellationToken: ct);
+            var second = seeded.NextDueAt.AddHours(1);
+            var nPlusOne = seeded.NextDueAt.AddHours(2);
+            _ = await _SeedOccurrenceAsync(cronId, JobStatus.Succeeded, seeded.NextDueAt, cancellationToken: ct);
             _ = await _SeedOccurrenceAsync(cronId, JobStatus.Succeeded, second, cancellationToken: ct);
             var nPlusOneId = await _SeedOccurrenceAsync(cronId, JobStatus.Idle, nPlusOne, cancellationToken: ct);
 
             var first = await persistence.ApplyCronRecoveryAsync(
-                _Request(cronId, seeded, MissedRunPolicy.Coalesce, [seeded.NextDueUtc, second]) with
+                _Request(cronId, seeded, MissedRunPolicy.Coalesce, [seeded.NextDueAt, second]) with
                 {
                     EvaluationSaturated = true,
-                    BoundedProgressThroughUtc = second,
-                    NextDueAfterBoundedProgressUtc = nPlusOne,
+                    BoundedProgressThrough = second,
+                    NextDueAfterBoundedProgress = nPlusOne,
                 },
                 ct
             );
 
             first!.CoalescedRun.Should().BeNull();
-            first.ReconciledThroughUtc.Should().BeCloseTo(second, _Tolerance);
+            first.ReconciledThrough.Should().BeCloseTo(second, _Tolerance);
             (await persistence.GetAllCronJobOccurrencesAsync(x => x.CronJobId == cronId, ct))
                 .Single(x => x.Id == nPlusOneId)
                 .Status.Should()
@@ -220,9 +220,9 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
             var secondPass = await persistence.ApplyCronRecoveryAsync(
                 _Request(cronId, seeded, MissedRunPolicy.Coalesce, [nPlusOne]) with
                 {
-                    ObservedReconciledThroughUtc = second,
-                    ObservedNextDueUtc = first.NextDueUtc,
-                    EarliestMissedUtc = nPlusOne,
+                    ObservedReconciledThrough = second,
+                    ObservedNextDueAt = first.NextDueAt,
+                    EarliestMissedAt = nPlusOne,
                 },
                 ct
             );
@@ -330,7 +330,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
             _ = await _SeedOccurrenceAsync(
                 cronId,
                 JobStatus.InProgress,
-                seeded.NextDueUtc,
+                seeded.NextDueAt,
                 ownerId: "node-b@1",
                 activeLease: true,
                 cancellationToken: ct
@@ -349,7 +349,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
 
             var position = await fixture.ReadCronSchedulePositionAsync(cronId, ct);
             position
-                .ReconciledThroughUtc.Should()
+                .ReconciledThrough.Should()
                 .BeCloseTo(_RecoveryInstant(seeded), _Tolerance, "the watermark still advances past it");
         });
 
@@ -359,7 +359,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
         _RunBacklogAsync("recovery-completed", async (persistence, cronId, seeded, ct) =>
         {
             // Terminal, so the filtered uniqueness index no longer covers it — only the recovery-side completed-occurrence check prevents a re-run.
-            _ = await _SeedOccurrenceAsync(cronId, JobStatus.Succeeded, seeded.NextDueUtc, cancellationToken: ct);
+            _ = await _SeedOccurrenceAsync(cronId, JobStatus.Succeeded, seeded.NextDueAt, cancellationToken: ct);
 
             var result = await persistence.ApplyCronRecoveryAsync(
                 _Request(cronId, seeded, MissedRunPolicy.Coalesce),
@@ -393,14 +393,14 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
                 };
 
                 var claimed = await persistence
-                    .QueueCronJobOccurrencesAsync((coalesced.ExecutionTime, [dispatch]), ct)
+                    .QueueCronJobOccurrencesAsync((coalesced.ScheduledAt, [dispatch]), ct)
                     .ToArrayAsync(ct);
 
                 var occurrence = claimed.Should().ContainSingle().Which;
                 occurrence.Id.Should().Be(coalesced.Id);
                 occurrence
-                    .RecoveredFromUtc.Should()
-                    .BeCloseTo(seeded.NextDueUtc, _Tolerance, "the direct claim projection must carry it");
+                    .RecoveredFrom.Should()
+                    .BeCloseTo(seeded.NextDueAt, _Tolerance, "the direct claim projection must carry it");
             },
             start: true
         );
@@ -421,9 +421,9 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
                 var occurrence = claimed.Should().ContainSingle().Which;
                 occurrence.Id.Should().Be(recovery!.CoalescedRun!.Id);
                 occurrence
-                    .RecoveredFromUtc.Should()
+                    .RecoveredFrom.Should()
                     .BeCloseTo(
-                        seeded.NextDueUtc,
+                        seeded.NextDueAt,
                         _Tolerance,
                         "the restart/fallback projection must carry the durable stamp"
                     );
@@ -490,7 +490,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
     private async Task<Guid> _SeedOccurrenceAsync(
         Guid cronId,
         JobStatus status,
-        DateTime executionTime,
+        DateTime scheduledAt,
         string? ownerId = null,
         bool activeLease = false,
         CancellationToken cancellationToken = default
@@ -504,7 +504,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
             ownerId,
             NodeDeathPolicy.Retry,
             activeLease ? FixedInstants.FarFutureUtc : null,
-            executionTime,
+            scheduledAt,
             cancellationToken
         );
         return id;
@@ -541,7 +541,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
                 {
                     CronJobId = candidate.CronJobId,
                     ExpectedScheduleRevision = candidate.ScheduleRevision,
-                    ObservedReconciledThroughUtc = candidate.ReconciledThroughUtc,
+                    ObservedReconciledThrough = candidate.ReconciledThrough,
                     ObservedEvaluationFingerprint = candidate.EvaluationFingerprint,
                     InitialDelay = TimeSpan.FromHours(1),
                     MaximumDelay = TimeSpan.FromHours(24),
@@ -558,8 +558,8 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
             Id = id,
             Function = $"fingerprint-{id:N}",
             Expression = "0 * * * * *",
-            ReconciledThroughUtc = DateTime.UnixEpoch,
-            NextDueUtc = DateTime.UnixEpoch.AddMinutes(1),
+            ReconciledThrough = DateTime.UnixEpoch,
+            NextDueAt = DateTime.UnixEpoch.AddMinutes(1),
             EvaluationFingerprint = "stale",
             OnMissedRun = MissedRunPolicy.Coalesce,
             MissedRunGraceSeconds = 60,
@@ -568,7 +568,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
             UpdatedAt = FixedInstants.LongPast,
         };
 
-    private static DateTime _RecoveryInstant(CronSchedulePosition seeded) => seeded.NextDueUtc.AddHours(2);
+    private static DateTime _RecoveryInstant(CronSchedulePosition seeded) => seeded.NextDueAt.AddHours(2);
 
     private static CronRecoveryRequest _Request(
         Guid cronJobId,
@@ -579,20 +579,20 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
         new()
         {
             CronJobId = cronJobId,
-            ObservedReconciledThroughUtc = seeded.ReconciledThroughUtc,
-            ObservedNextDueUtc = seeded.NextDueUtc,
+            ObservedReconciledThrough = seeded.ReconciledThrough,
+            ObservedNextDueAt = seeded.NextDueAt,
             ExpectedScheduleRevision = 0L,
-            RecoveredThroughUtc = _RecoveryInstant(seeded),
-            NextDueUtc = _RecoveryInstant(seeded).AddHours(1),
+            RecoveredThrough = _RecoveryInstant(seeded),
+            NextDueAt = _RecoveryInstant(seeded).AddHours(1),
             EvaluationFingerprint = "fingerprint-current",
-            BoundedProgressThroughUtc = _RecoveryInstant(seeded),
-            NextDueAfterBoundedProgressUtc = _RecoveryInstant(seeded).AddHours(1),
+            BoundedProgressThrough = _RecoveryInstant(seeded),
+            NextDueAfterBoundedProgress = _RecoveryInstant(seeded).AddHours(1),
             EvaluationSaturated = false,
             Policy = policy,
-            EarliestMissedUtc = seeded.NextDueUtc,
-            MissedInstantsUtc = missedInstants ?? [seeded.NextDueUtc],
+            EarliestMissedAt = seeded.NextDueAt,
+            MissedInstants = missedInstants ?? [seeded.NextDueAt],
             CoalescedOccurrenceId = Guid.NewGuid(),
             OnNodeDeath = NodeDeathPolicy.Retry,
-            OperationTimeUtc = FixedInstants.LongPast,
+            AuditAt = FixedInstants.LongPast,
         };
 }

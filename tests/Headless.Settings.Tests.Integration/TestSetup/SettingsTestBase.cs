@@ -46,7 +46,6 @@ public abstract class SettingsTestBase(SettingsTestFixture fixture) : TestBase
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton<IGuidGenerator>(new SequentialGuidGenerator(SequentialGuidType.Version7));
         services.AddSingleton<ICancellationTokenProvider>(DefaultCancellationTokenProvider.Instance);
-        services.AddSingleton(Substitute.For<ICurrentUser>());
         services.AddSingleton(Substitute.For<ICurrentTenant>());
         services.AddSingleton(Substitute.For<IHostIdentityAccessor>());
         services.AddHeadlessDomainEventDispatcher();

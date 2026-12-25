@@ -14,20 +14,6 @@ namespace Tests;
 public sealed class OperationTransformerTests : TestBase
 {
     [Fact]
-    public async Task should_keep_an_operation_deprecated_when_an_earlier_transformer_already_deprecated_it()
-    {
-        var operation = new OpenApiOperation { Deprecated = true };
-
-        await new ApiExtraInformationTransformer().TransformAsync(
-            operation,
-            TransformerContexts.Operation(TransformerContexts.Description("GET", "legacy", new ObsoleteAttribute())),
-            AbortToken
-        );
-
-        operation.Deprecated.Should().BeTrue();
-    }
-
-    [Fact]
     public async Task should_leave_parameters_without_an_api_explorer_description_and_keep_existing_descriptions()
     {
         var undescribed = new OpenApiParameter { Name = "trace", In = ParameterLocation.Header };

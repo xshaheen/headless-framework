@@ -107,12 +107,32 @@ public sealed partial class ShellSessionTests : TestBase
         signedIn.GetProperty("canOperate").GetBoolean().Should().BeTrue();
     }
 
+    [Fact]
+    public async Task should_open_a_module_to_a_caller_without_a_credential_when_the_host_chose_no_auth()
+    {
+        await using var app = await ShellTestHost.StartAsync(
+            dashboard => dashboard.WithNoAuth().AddModule<DiagEndpointModule, DiagModuleOptions>("diag"),
+            new ShellTestHostOptions { Time = _time },
+            AbortToken
+        );
+        using var client = ShellTestHost.Client(app);
+
+        using var module = await ShellTestHost.GetDiagAsync(client, cookie: null, AbortToken);
+        var info = await ShellTestHost.InfoAsync(client, cookie: null, AbortToken);
+
+        module.StatusCode.Should().Be(HttpStatusCode.OK);
+        info.GetProperty("mode").GetString().Should().Be("anonymous");
+        info.GetProperty("enabled").GetBoolean().Should().BeFalse();
+    }
+
     [Theory]
-    [InlineData(AuthMode.Host)]
-    [InlineData(AuthMode.Basic)]
-    [InlineData(AuthMode.ApiKey)]
-    [InlineData(AuthMode.None)]
-    public async Task should_answer_400_when_a_session_post_lacks_the_requested_with_header(AuthMode mode)
+    [InlineData(DashboardAuthenticationMode.Host)]
+    [InlineData(DashboardAuthenticationMode.Basic)]
+    [InlineData(DashboardAuthenticationMode.ApiKey)]
+    [InlineData(DashboardAuthenticationMode.Anonymous)]
+    public async Task should_answer_400_when_a_session_post_lacks_the_requested_with_header(
+        DashboardAuthenticationMode mode
+    )
     {
         await using var app = await ShellTestHost.StartAsync(
             dashboard => _ChooseMode(dashboard, mode).AddModule<DiagEndpointModule, DiagModuleOptions>("diag"),
@@ -139,7 +159,7 @@ public sealed partial class ShellSessionTests : TestBase
     {
         await using var app = await _StartHostModeAsync(
             configureServices: services =>
-                services.AddDashboardAuthentication(_LegacyName, auth => auth.Mode = AuthMode.Host),
+                services.AddDashboardAuthentication(_LegacyName, auth => auth.Mode = DashboardAuthenticationMode.Host),
             mapHost: host =>
             {
                 var legacy = host.MapGroup("/jobs");
@@ -226,13 +246,16 @@ public sealed partial class ShellSessionTests : TestBase
         );
     }
 
-    private static HeadlessDashboardSetupBuilder _ChooseMode(HeadlessDashboardSetupBuilder dashboard, AuthMode mode)
+    private static HeadlessDashboardSetupBuilder _ChooseMode(
+        HeadlessDashboardSetupBuilder dashboard,
+        DashboardAuthenticationMode mode
+    )
     {
         return mode switch
         {
-            AuthMode.Host => dashboard.WithHostAuthentication(),
-            AuthMode.Basic => dashboard.WithBasicAuth("ops", "secret"),
-            AuthMode.ApiKey => dashboard.WithApiKey("k1"),
+            DashboardAuthenticationMode.Host => dashboard.WithHostAuthentication(),
+            DashboardAuthenticationMode.Basic => dashboard.WithBasicAuth("ops", "secret"),
+            DashboardAuthenticationMode.ApiKey => dashboard.WithApiKey("k1"),
             _ => dashboard.WithNoAuth(),
         };
     }

@@ -38,7 +38,7 @@ internal sealed class PaymobCashInService(IPaymobCashInBroker broker, ILogger<Pa
                 IframeSrc: broker.CreateIframeSrc(iframeId: request.IframeSrc, token: paymentKey),
                 PaymentKey: paymentKey,
                 OrderId: orderId.ToString(CultureInfo.InvariantCulture),
-                Expiration: request.ExpirationSeconds
+                Expiration: TimeSpan.FromSeconds(request.ExpirationSeconds)
             )
         );
     }
@@ -94,7 +94,7 @@ internal sealed class PaymobCashInService(IPaymobCashInBroker broker, ILogger<Pa
             new PaymobWalletCashInResponse(
                 RedirectUrl: pay.Value.RedirectUrl,
                 OrderId: orderId.ToString(CultureInfo.InvariantCulture),
-                Expiration: request.ExpirationSeconds
+                Expiration: TimeSpan.FromSeconds(request.ExpirationSeconds)
             )
         );
     }
@@ -148,7 +148,7 @@ internal sealed class PaymobCashInService(IPaymobCashInBroker broker, ILogger<Pa
             new PaymobKioskCashInResponse(
                 BillingReference: pay.Value.Data.BillReference.ToString(CultureInfo.InvariantCulture),
                 OrderId: orderId.ToString(CultureInfo.InvariantCulture),
-                Expiration: request.ExpirationSeconds
+                Expiration: TimeSpan.FromSeconds(request.ExpirationSeconds)
             )
         );
     }
@@ -265,7 +265,7 @@ internal sealed class PaymobCashInService(IPaymobCashInBroker broker, ILogger<Pa
         PaymobCashInCustomerData customer,
         decimal amount,
         long integrationId,
-        int expiration,
+        int expirationSeconds,
         string? merchantOrderId,
         CancellationToken cancellationToken
     )
@@ -297,7 +297,7 @@ internal sealed class PaymobCashInService(IPaymobCashInBroker broker, ILogger<Pa
             billingData,
             amountCents,
             lockOrderWhenPaid: true,
-            expiration: expiration
+            expiration: TimeSpan.FromSeconds(expirationSeconds)
         );
 
         var key = await broker.RequestPaymentKeyAsync(keyRequest, cancellationToken).ConfigureAwait(false);
@@ -397,8 +397,8 @@ public interface IPaymobCashInService
     /// <param name="request">Card payment parameters including amount, customer data, and integration ID.</param>
     /// <param name="cancellationToken">Token to cancel the multi-step operation.</param>
     /// <returns>
-    /// A succeeded result with the iframe embed URL (<c>IframeSrc</c>), raw payment key, order ID, and expiration
-    /// in seconds, or a rejected result. This call moves no money, so it is never unknown.
+    /// A succeeded result with the iframe embed URL (<c>IframeSrc</c>), raw payment key, order ID, and how long
+    /// the key stays valid, or a rejected result. This call moves no money, so it is never unknown.
     /// </returns>
     Task<CashInResult<PaymobCardCashInResponse>> StartAsync(
         PaymobCardCashInRequest request,

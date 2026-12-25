@@ -47,9 +47,7 @@ public static class SetupMessagingSqlServerEntityFramework
 
             var options = new SqlServerEntityFrameworkMessagingOptions();
             configure(options);
-            setup.RegisterExtension(
-                new SqlServerEntityFrameworkOptionsExtension<TContext>(options, setup.Options.Version)
-            );
+            setup.RegisterExtension(new SqlServerEntityFrameworkOptionsExtension<TContext>(options));
 
             return setup;
         }
@@ -71,7 +69,7 @@ public static class SetupMessagingSqlServerEntityFramework
             var setup = SetupMessagingSqlServer.AddSqlServerOutboxCore(outbox, options =>
                 options.Configure<IServiceScopeFactory>(
                     (storageOptions, scopeFactory) =>
-                        new ConfigureSqlServerOptions<TContext>(scopeFactory).Configure(storageOptions)
+                        new ConfigureSqlServerMessagingOptions<TContext>(scopeFactory).Configure(storageOptions)
                 )
             );
 
@@ -83,8 +81,7 @@ public static class SetupMessagingSqlServerEntityFramework
     }
 
     private sealed class SqlServerEntityFrameworkOptionsExtension<TContext>(
-        SqlServerEntityFrameworkMessagingOptions options,
-        string version
+        SqlServerEntityFrameworkMessagingOptions options
     ) : IMessagesOptionsExtension
         where TContext : DbContext
     {
@@ -92,11 +89,9 @@ public static class SetupMessagingSqlServerEntityFramework
         {
             new SetupMessagingSqlServer.SqlServerMessagesOptionsExtension(
                 storageServices =>
-                    storageServices.Configure<SqlServerOptions, SqlServerOptionsValidator>(storageOptions =>
-                    {
-                        storageOptions.LeaseHolderMaxLength = options.LeaseHolderMaxLength;
-                        storageOptions.Version = version;
-                    }),
+                    storageServices.Configure<SqlServerMessagingOptions, SqlServerMessagingOptionsValidator>(
+                        storageOptions => storageOptions.LeaseHolderMaxLength = options.LeaseHolderMaxLength
+                    ),
                 // Known at registration, so composing the capability never resolves the storage options, which
                 // would build the application's DbContext.
                 isTransactionalInboxEnabled: _ => options.EnableTransactionalInbox,
@@ -113,7 +108,10 @@ public static class SetupMessagingSqlServerEntityFramework
                     : null
             ).AddServices(services);
 
-            services.AddSingleton<IConfigureOptions<SqlServerOptions>, ConfigureSqlServerOptions<TContext>>();
+            services.AddSingleton<
+                IConfigureOptions<SqlServerMessagingOptions>,
+                ConfigureSqlServerMessagingOptions<TContext>
+            >();
 
             if (options.EnableTransactionalInbox)
             {
@@ -203,11 +201,11 @@ public static class SetupMessagingSqlServerEntityFramework
         }
     }
 
-    private sealed class ConfigureSqlServerOptions<TContext>(IServiceScopeFactory serviceScopeFactory)
-        : IConfigureOptions<SqlServerOptions>
+    private sealed class ConfigureSqlServerMessagingOptions<TContext>(IServiceScopeFactory serviceScopeFactory)
+        : IConfigureOptions<SqlServerMessagingOptions>
         where TContext : DbContext
     {
-        public void Configure(SqlServerOptions options)
+        public void Configure(SqlServerMessagingOptions options)
         {
             if (
                 RuntimeTypeInspection.DeclaresFieldOfType<IBus>(typeof(TContext))

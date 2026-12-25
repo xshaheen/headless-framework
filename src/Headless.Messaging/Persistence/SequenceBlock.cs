@@ -3,7 +3,7 @@
 namespace Headless.Messaging.Persistence;
 
 /// <summary>
-/// An earlier unfinished received row of the same version, consumer, and key that a sequential consumer must wait for,
+/// An earlier unfinished received row of the same consumer and key that a sequential consumer must wait for,
 /// as <see cref="IDataStorage.GetSequenceBlockAsync"/> reports it.
 /// </summary>
 /// <param name="Wait">

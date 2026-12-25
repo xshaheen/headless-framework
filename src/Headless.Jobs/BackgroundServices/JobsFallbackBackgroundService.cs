@@ -261,10 +261,10 @@ internal sealed class JobsFallbackBackgroundService(
                 // Swallow unexpected exceptions so they don't bubble up and stop the host; wait a bit before retrying.
                 // The wait ends early without throwing when the loop token fires: a cancellation thrown from inside
                 // this catch would skip the arm above and fault ExecuteAsync, stopping the host on a membership loss.
+                // It also ends when the scheduler requests a pass: only this loop claims the rows the request is for,
+                // and a failed sweep is not due again before its own period, so the early pass goes straight to them.
                 logger.LogJobsFallbackTickFailed(exception, _fallbackJobPeriod);
-                await timeProvider
-                    .Delay(_fallbackJobPeriod, loopToken)
-                    .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                await _WaitForNextPassAsync(loopToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
         }
     }
@@ -323,8 +323,8 @@ internal sealed class JobsFallbackBackgroundService(
         }
     }
 
-    // The idle wait between passes: one period, or less when the scheduler's poll lands too late for its own peek and
-    // requests a pass for the rows that aged out of it.
+    // The wait between passes, after a failed one too: one period, or less when the scheduler's poll lands too late for
+    // its own peek and requests a pass for the rows that aged out of it.
     private Task _WaitForNextPassAsync(CancellationToken cancellationToken)
     {
         return wake is null
@@ -383,7 +383,8 @@ internal sealed class JobsFallbackBackgroundService(
 
     // Idempotency reservations are only reused when their own key returns, so with distinct keys the store would keep
     // every key ever used. Gated like the stall sweep: once per period, also while timed-out work drains, and stamped
-    // before the call so a failing sweep is not retried on the next spin.
+    // before the call so a failing sweep is not retried on the next spin. It recovers no work, so its failure is logged
+    // here instead of ending the pass before the timed-out work is re-dispatched.
     private async Task _DeleteExpiredReservationsAsync(CancellationToken cancellationToken)
     {
         if (
@@ -401,28 +402,40 @@ internal sealed class JobsFallbackBackgroundService(
             return;
         }
 
-        await internalJobsManager.DeleteExpiredIdempotencyReservationsAsync(cancellationToken).ConfigureAwait(false);
-        const int maxSignalSweepBatchesPerPass = 20;
-        for (var pass = 0; pass < maxSignalSweepBatchesPerPass; pass++)
+        try
         {
-            var sweep = await internalJobsManager.SweepExpiredSignalKeysAsync(cancellationToken).ConfigureAwait(false);
-            if (
-                sweep is null
-                || (
-                    sweep.ExpiredUnmatchedReplies.Count < JobValueLimits.DefaultSignalSweepBatchSize
-                    && sweep.DeletedTombstones < JobValueLimits.DefaultSignalSweepBatchSize
-                )
-            )
+            await internalJobsManager
+                .DeleteExpiredIdempotencyReservationsAsync(cancellationToken)
+                .ConfigureAwait(false);
+            const int maxSignalSweepBatchesPerPass = 20;
+            for (var pass = 0; pass < maxSignalSweepBatchesPerPass; pass++)
             {
-                break;
+                var sweep = await internalJobsManager
+                    .SweepExpiredSignalKeysAsync(cancellationToken)
+                    .ConfigureAwait(false);
+                if (
+                    sweep is null
+                    || (
+                        sweep.ExpiredUnmatchedReplies.Count < JobValueLimits.DefaultSignalSweepBatchSize
+                        && sweep.DeletedTombstones < JobValueLimits.DefaultSignalSweepBatchSize
+                    )
+                )
+                {
+                    break;
+                }
             }
+
+            _reservationDuty?.RecordProgress();
         }
-        _reservationDuty?.RecordProgress();
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogJobsExpiredKeySweepFailed(exception, _fallbackJobPeriod);
+        }
     }
 
     // Deletes finished runs past their retention window. Gated like the sweeps above, and bounded per pass so the first
-    // sweep over a long history cannot hold back the timed-out work behind it. Unlike them it recovers nothing, so its
-    // failure is logged here instead of ending the pass before that work is re-dispatched.
+    // sweep over a long history cannot hold back the timed-out work behind it. Like the expired-key sweep it recovers no
+    // work, so its failure is logged here instead of ending the pass before that work is re-dispatched.
     private async Task _PurgeFinishedJobsAsync(CancellationToken cancellationToken)
     {
         if (
@@ -527,7 +540,7 @@ internal sealed class JobsFallbackBackgroundService(
     // classifies Dead and the dead-owner bridge never sees it), or a dead identity pruned past its retention window.
     // Dead owners are included because the bridge reclaims each one once: a reclaim that ran before every row was
     // stamped, or a missed NodeLeft on Redis (which keeps Dead identities for RedisKnownNodeRetention, 7 days by
-    // default), would otherwise strand rows that long. Idle/Queued rows with a null ExecutionTime (non-timed chain
+    // default), would otherwise strand rows that long. Idle/Queued rows with a null ScheduledAt (non-timed chain
     // descendants) are matched by no other sweep in that state — this reconcile is their only recovery path, per the
     // coordination contract ("consumers must also periodically reconcile rows whose owner identity is not live").
     //
@@ -644,7 +657,7 @@ internal static partial class JobsFallbackBackgroundServiceLog
     [LoggerMessage(
         EventId = 3200,
         Level = LogLevel.Warning,
-        Message = "Jobs fallback tick failed; the service will retry after {FallbackPeriod}."
+        Message = "Jobs fallback tick failed; the service will retry within {FallbackPeriod}."
     )]
     internal static partial void LogJobsFallbackTickFailed(
         this ILogger logger,
@@ -727,4 +740,16 @@ internal static partial class JobsFallbackBackgroundServiceLog
         Message = "Deleted expired workflows past their retention window: {WorkflowCount} workflows."
     )]
     internal static partial void LogJobsWorkflowRetentionSwept(this ILogger logger, int workflowCount);
+
+    [LoggerMessage(
+        EventId = 3247,
+        Level = LogLevel.Warning,
+        Message = "The expired-key sweep failed; expired idempotency reservations and signal keys stay until it runs "
+            + "again in {FallbackPeriod}."
+    )]
+    internal static partial void LogJobsExpiredKeySweepFailed(
+        this ILogger logger,
+        Exception exception,
+        TimeSpan fallbackPeriod
+    );
 }

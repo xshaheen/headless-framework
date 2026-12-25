@@ -17,6 +17,7 @@ packages: Reliability.Abstractions
 
 - Derive a policy from `FailurePolicy`, give it a public parameterless constructor, and keep `Configure` deterministic. The runtime builds each policy once per handler identity and caches the result.
 - Keep `FailWhen` predicates fast and free of side effects. They run on every failure, possibly concurrently. A predicate that throws counts as a match, so the failure ends without retry.
+- End an expected failure at once: a missing row or a broken business rule fails the same way on every attempt. A thrown `Error` is retryable until a rule matches it. See [Expected failures](#expected-failures).
 - Let Messaging and Jobs execute the definition. Do not wrap a handler in your own retry loop: the attempts multiply.
 - Treat a handler's own cancellation as a failure. Messaging and Jobs retry an `OperationCanceledException` raised while the runtime's token is live, such as an `HttpClient` timeout or a `CancelAfter`, within the policy's budget. Declare `FailOn<OperationCanceledException>()` to end it at once; the rule also matches `TaskCanceledException`.
 - Once the runtime's own token is cancelled (host shutdown, a durable job cancel, lease loss), any `OperationCanceledException` that ends the attempt never reaches the policy, whatever token it carries. It is never retried, never writes `Failed`, and never fires the terminal callback (`OnTerminal` in Messaging, `OnExhausted` in Jobs).
@@ -44,6 +45,18 @@ A fail rule ends the failure at once and skips every remaining retry:
 
 An exception that no rule matches is retryable. Rules accumulate, and a repeated `FailOn<T>()` is ignored.
 
+#### Expected failures
+
+A handler that throws an `Error`, or calls `GetValueOrThrow()` on a failed result, throws an exception that implements `IHasError` ([thrown errors](extensions.md#thrown-errors)). Only a `ServiceUnavailableError` and a `TooManyRequestsError` can succeed later, so end the rest at once:
+
+```csharp
+policy
+    .Delayed(retries: 5, initialDelay: TimeSpan.FromSeconds(30), maxDelay: TimeSpan.FromMinutes(15))
+    .FailWhen(static ex => ex is IHasError { Error: not (ServiceUnavailableError or TooManyRequestsError) });
+```
+
+Keep a kind that another message or job may resolve retryable, such as a `NotFoundError` for a row an earlier event creates. `FailOn<ConflictException>()` ends one kind. `FailOn<ErrorException>()` also ends the two that can succeed later.
+
 ### Overrides
 
 `FailurePolicyOverrides` carries nullable `ImmediateRetries`, `DelayedRetries`, `DelayedInitialDelay`, and `DelayedMaxDelay`. `definition.With(overrides)` replaces only the supplied values, keeps the fail rules, and validates the combined result the way the builder does. Fail rules are code and cannot come from configuration.
@@ -52,7 +65,7 @@ In configuration, the `FailurePolicy` section of a consumer or job takes those f
 
 ## Messaging and Jobs
 
-One policy type works for a message consumer and for a job. Both runtimes resolve it the same way, end a failure in the same `Failed` state, and report it once through a terminal callback (`OnTerminal` in Messaging, `OnExhausted` in Jobs). They differ in where a delayed retry waits.
+One policy type works for a message consumer and for a job. Both runtimes resolve it the same way, end a failure in the same `Failed` state, and report it at most once through a terminal callback (`OnTerminal` in Messaging, `OnExhausted` in Jobs). A crash can lose the callback, so the stored `Failed` row is the record. They differ in where a delayed retry waits.
 
 ### Where to set a policy
 
@@ -68,7 +81,7 @@ One policy type works for a message consumer and for a job. Both runtimes resolv
 3. Otherwise the host's `DefaultFailurePolicy`, and without one the framework default.
 4. The `FailurePolicy` configuration section then overrides the numeric values of the winner (`ImmediateRetries`, `DelayedRetries`, `DelayedInitialDelay`, `DelayedMaxDelay`) and keeps its fail rules. An unknown key, an unparseable value, or an invalid combination fails startup with the configuration path.
 
-For a job, a scheduling call's `WithRetries` and `WithRetryIntervals` then override the stored retry count and intervals of that one run. Fail rules always come from the resolved policy. A Messaging publisher cannot choose a consumer's policy.
+For a job, a scheduling call's `WithRetries` and `WithRetryDelays` then override the stored retry count and delays of that one run. Fail rules always come from the resolved policy. A Messaging publisher cannot choose a consumer's policy.
 
 ### Runtime comparison
 
@@ -81,7 +94,7 @@ For a job, a scheduling call's `WithRetries` and `WithRetryIntervals` then overr
 | Framework default | 2 immediate retries, then 5 delayed retries from 30 seconds capped at 15 minutes | No retries |
 | Immediate retries | Back to back inside the first dispatch | Back to back inside the run |
 | Delayed retries | Persisted with `NextRetryAt` set from the database clock plus the jittered delay; the retry processor picks the row up | In process, under the job's lease, waiting the stored interval |
-| Exceptions that end a failure at once | Fail rules, plus `ArgumentException` (and subtypes), `NotSupportedException`, and `SubscriberNotFoundException` | Fail rules; `TerminateExecutionException` keeps its own meaning and never reaches the policy |
+| Exceptions that end a failure at once | Fail rules, plus `ArgumentException` (and subtypes), `NotSupportedException`, and `SubscriberNotFoundException` | Fail rules, plus a stored argument that cannot be deserialized; `TerminateExecutionException` keeps its own meaning and never reaches the policy |
 | Cancellation | After the consume token is cancelled (host shutdown), any cancellation writes nothing, whatever token it carries. One raised while the consume token is live, by the handler or the transactional inbox's commit work, is classified and retried like any other failure | After the run's token is cancelled, any cancellation is the executor's, whatever token it carries: durable cancel writes `Cancelled`, and host shutdown and lease loss write nothing. One the handler raises while the token is live is classified and retried like any other failure |
 | Terminal state | `Failed`, with no `NextRetryAt` | `Failed` |
 | Terminal callback | `MessagingOptions.RetryPolicy.OnTerminal` | `JobsRetryOptions.OnExhausted` |

@@ -58,7 +58,7 @@ internal sealed partial class RelationalDataStorage
                         await _LockSequenceKeyAsync(
                                 connection,
                                 transaction,
-                                Options.Version,
+                                MessagingKeys.StoredVersion,
                                 consumerIdentity,
                                 sequenceKey,
                                 ct
@@ -107,6 +107,7 @@ internal sealed partial class RelationalDataStorage
                                     _CorrelationType,
                                     StoredCorrelation.CausationId(message.Origin.Headers)
                                 );
+                                _BindFirstAttemptLease(command, message.FirstAttemptLease);
                             },
                             async (reader, token) =>
                                 await reader.ReadAsync(token).ConfigureAwait(false) && reader.GetBoolean(0)
@@ -119,6 +120,7 @@ internal sealed partial class RelationalDataStorage
 
                     if (admitted is { } winner)
                     {
+                        winner.Message.FirstAttemptLease = message.FirstAttemptLease;
                         if (message.SequenceKey is not null && OnAfterKeyedAdmissionInsertForTest is { } onAfterInsert)
                         {
                             await onAfterInsert(ct).ConfigureAwait(false);
@@ -194,6 +196,7 @@ internal sealed partial class RelationalDataStorage
                     _t.CorrelationId,
                     _t.CausationId,
                     _t.ChangedAt,
+                    .. _FirstAttemptLeaseColumns(),
                 ],
                 [
                     "@Id",
@@ -202,7 +205,7 @@ internal sealed partial class RelationalDataStorage
                     "@Content",
                     "@IntentType",
                     "0",
-                    "0",
+                    "@FirstAttempt",
                     SqlDialectTokens.Now,
                     "NULL",
                     _dialect.ShiftByDuration(SqlDialectTokens.Now, "Grace"),
@@ -217,7 +220,7 @@ internal sealed partial class RelationalDataStorage
                     "@Generation",
                     "@GenerationIncarnationId",
                     "@GenerationIncarnationId",
-                    "NULL",
+                    $"CASE WHEN @FirstAttempt = 1 THEN {_dialect.NewGuid()} END",
                     _t.False,
                     _t.True,
                     _t.True,
@@ -227,6 +230,7 @@ internal sealed partial class RelationalDataStorage
                     "@CorrelationId",
                     "@CausationId",
                     SqlDialectTokens.Now,
+                    .. _FirstAttemptLeaseValues(),
                 ],
                 _InboxGenerationColumns(),
                 InboxRootPredicate
@@ -261,12 +265,9 @@ internal sealed partial class RelationalDataStorage
               AND {_t.IsInboxRecord} = {_t.True};
             """;
 
-        await using var connection = _CreateConnection();
-
-        return await RelationalCommand
-            .ExecuteReaderAsync(
-                connection,
-                transaction: null,
+        return await _storage
+            .ReadAsync(
+                "messaging.read_inbox_admission",
                 sql,
                 CommandTimeoutSeconds,
                 command =>
@@ -386,13 +387,9 @@ internal sealed partial class RelationalDataStorage
     /// by trailing spaces as one row; the hash keeps every identity byte-exact on every engine. Each value is
     /// length-prefixed, as in the inbox key hash, so no two identities share a canonical form.
     /// </summary>
-    internal static byte[] CreateConsumerIdentityHash(
-        string version,
-        string messageId,
-        short intentType,
-        string consumerIdentity
-    )
+    internal static byte[] CreateConsumerIdentityHash(string messageId, short intentType, string consumerIdentity)
     {
+        const string version = MessagingKeys.StoredVersion;
         var canonical = string.Create(
             CultureInfo.InvariantCulture,
             $"{version.Length}:{version}{messageId.Length}:{messageId}{intentType}:{consumerIdentity.Length}:{consumerIdentity}"

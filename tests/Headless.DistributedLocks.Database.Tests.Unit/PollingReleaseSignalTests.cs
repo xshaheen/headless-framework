@@ -158,6 +158,7 @@ public sealed class PollingReleaseSignalTests : TestBase
         }
     }
 
+    // create-timer: counts live timers, which the shared clock does not expose
     private sealed class TrackingTimeProvider : TimeProvider
     {
         private readonly FakeTimeProvider _inner = new();

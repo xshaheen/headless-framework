@@ -17,6 +17,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -73,8 +74,13 @@ public sealed class TenantCatalogRewriterPostureTests : TestBase
             .WithMessage("*UseAuthorization()*");
     }
 
-    [Fact]
-    public async Task should_keep_the_mismatch_byte_identical_to_an_unknown_tenant_when_the_rewriter_wraps_authorization()
+    [Theory]
+    [InlineData("/tenant")]
+    // An endpoint that keeps its own bare statuses still must not tell which tenants exist.
+    [InlineData("/tenant/skip-status-pages")]
+    public async Task should_keep_the_mismatch_byte_identical_to_an_unknown_tenant_when_the_rewriter_wraps_authorization(
+        string path
+    )
     {
         // The correctly ordered host: the rewriter collapses the authorization-tier mismatch into the same
         // rejection an unknown identifier gets.
@@ -82,8 +88,8 @@ public sealed class TenantCatalogRewriterPostureTests : TestBase
         await app.StartAsync(AbortToken);
         using var client = HttpTenancyTestHarness.CreateClient(app);
 
-        using var mismatchResponse = await _SendAsync(client, identifier: "acme", secondarySchemeTenantId: "ten_999");
-        using var unknownResponse = await _SendAsync(client, identifier: "ghost", secondarySchemeTenantId: "ten_123");
+        using var mismatchResponse = await _SendAsync(client, "acme", "ten_999", path);
+        using var unknownResponse = await _SendAsync(client, "ghost", "ten_123", path);
 
         mismatchResponse.StatusCode.Should().Be(HttpStatusCode.NotFound);
         unknownResponse.StatusCode.Should().Be(HttpStatusCode.NotFound);
@@ -177,6 +183,8 @@ public sealed class TenantCatalogRewriterPostureTests : TestBase
         // The endpoint body is irrelevant here: every assertion is about a rejection that short-circuits
         // before it runs.
         app.MapGet("/tenant", () => Results.NoContent());
+        app.MapGet("/tenant/skip-status-pages", () => Results.NoContent())
+            .WithMetadata(new SkipStatusCodePagesAttribute());
 
         return app;
     }
@@ -184,10 +192,11 @@ public sealed class TenantCatalogRewriterPostureTests : TestBase
     private async Task<HttpResponseMessage> _SendAsync(
         HttpClient client,
         string identifier,
-        string secondarySchemeTenantId
+        string secondarySchemeTenantId,
+        string path = "/tenant"
     )
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, "/tenant");
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
         request.Headers.Add(_IdentifierHeader, identifier);
         request.Headers.Add(HttpTenancyTestHarness.UserHeader, "alice");
         request.Headers.Add(PostureSecondarySchemeHandler.TenantHeader, secondarySchemeTenantId);

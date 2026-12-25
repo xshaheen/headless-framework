@@ -260,7 +260,7 @@ public sealed class PaymobCallbackController(IPaymobCashInBroker broker) : Contr
 | `ApiKey` | Yes | | Merchant API key for the legacy auth token. |
 | `Hmac` | Yes | | Secret that verifies callback HMACs. |
 | `SecretKey` | Yes | | Secret key for the intention API. |
-| `ExpirationPeriod` | No | `3600` | Payment key lifetime, in seconds. Greater than 60. |
+| `PaymentKeyLifetime` | No | `01:00:00` | How long a payment key stays valid. More than one minute, in whole seconds. |
 | `TokenRefreshBuffer` | No | `00:55:00` | How long the auth token is cached. Greater than zero and under 60 minutes. |
 | `ApiBaseUrl` | No | `https://accept.paymobsolutions.com/api` | Legacy API base URL. |
 | `CreateIntentionUrl` | No | `https://accept.paymob.com/v1/intention/` | Intention endpoint. |
@@ -505,6 +505,7 @@ No options of its own. `PaymobCashInFeesCalculator` takes the fee rates in its c
   - `StartAsync(PaymobWalletCashInRequest)` returns `PaymobWalletCashInResponse` (`RedirectUrl`, `OrderId`, `Expiration`).
   - `StartAsync(PaymobKioskCashInRequest)` returns `PaymobKioskCashInResponse` (`BillingReference`, `OrderId`, `Expiration`).
   - `StartAsync(PaymobCardSavedTokenCashInRequest)` returns `PaymobCardSavedTokenCashInResponse`.
+  - `Expiration` is a `TimeSpan`: how long the payment key stays valid, from the request's `ExpirationSeconds`.
   - `StartAsync(CashInCreateIntentionRequest)` passes through to the broker.
   - `RefundAsync(PaymobRefundRequest)` and `VoidAsync(PaymobVoidRequest)`.
 - **Cash-in result.** `CashInResult<T>` has `Outcome`, `IsSucceeded`, `IsRejected`, `IsUnknown`, `Data`, `Error` (an `ErrorDescriptor`), and `OrderId`. A failure while creating the order or the payment key is `Rejected` with `cash_in:provider_connection_failed`: no money moved, so start again with a new merchant order id. Once the pay call is sent, a declined payment is `Rejected` with `cash_in:declined`, and an unknown one is `Unknown` with `cash_in:outcome_unknown` and the Paymob order in `OrderId`. A wallet or kiosk payment that Paymob accepted without a redirect URL or a bill reference is also `Unknown`, because the payment exists.

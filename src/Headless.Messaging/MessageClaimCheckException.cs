@@ -12,4 +12,4 @@ namespace Headless.Messaging;
 /// </remarks>
 [PublicAPI]
 public sealed class MessageClaimCheckException(string message, Exception? innerException = null)
-    : Exception(message, innerException);
+    : MessagingException(message, innerException);

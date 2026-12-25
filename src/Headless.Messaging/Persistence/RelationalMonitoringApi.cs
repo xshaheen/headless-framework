@@ -105,11 +105,9 @@ internal sealed class RelationalMonitoringApi(
                 (SELECT COUNT(*) FROM {_receivedTable} WHERE {known} AND {_t.NextRetryAt} IS NOT NULL);
             """;
 
-        await using var connection = _storage.CreateConnection();
-        return await RelationalCommand
-            .ExecuteReaderAsync(
-                connection,
-                transaction: null,
+        return await _storage
+            .ReadAsync(
+                "messaging.read_statistics",
                 sql,
                 CommandTimeoutSeconds,
                 bind: null,
@@ -155,7 +153,8 @@ internal sealed class RelationalMonitoringApi(
     private async ValueTask<BacklogView> _GetBacklogAsync(bool includeReceived, CancellationToken cancellationToken)
     {
         // The pending predicate names each non-terminal status instead of negating the terminal ones, so both engines
-        // can seek the (status, added) index rather than scan the succeeded rows that make up most of a table. A
+        // can seek the (status, added) index rather than scan the succeeded rows that make up most of a table. SQL
+        // Server does not derive that index's own filter from those names, so the statement repeats it. A
         // delayed or queued row holds its publish time in ExpiresAt: it counts only once that time has come, and
         // waits from then. The clock is the database's, read once for the whole statement.
         var published = _BacklogSubquery(_publishedTable);
@@ -163,11 +162,9 @@ internal sealed class RelationalMonitoringApi(
             ? $"SELECT p.backlog_count, p.oldest_at, r.backlog_count, r.oldest_at, {SqlDialectTokens.Now} FROM {published} AS p CROSS JOIN {_BacklogSubquery(_receivedTable)} AS r;"
             : $"SELECT p.backlog_count, p.oldest_at, {SqlDialectTokens.Now} FROM {published} AS p;";
 
-        await using var connection = _storage.CreateConnection();
-        return await RelationalCommand
-            .ExecuteReaderAsync(
-                connection,
-                transaction: null,
+        return await _storage
+            .ReadAsync(
+                "messaging.read_backlog",
                 _dialect.Render(new SqlClockedStatement(sql)),
                 CommandTimeoutSeconds,
                 bind: null,
@@ -212,9 +209,10 @@ internal sealed class RelationalMonitoringApi(
         const string delayed = nameof(StatusName.Delayed);
         const string queued = nameof(StatusName.Queued);
         const string failed = nameof(StatusName.Failed);
+        const string succeeded = nameof(StatusName.Succeeded);
         const string now = SqlDialectTokens.Now;
 
-        return $"(SELECT COUNT(*) AS backlog_count, MIN(CASE WHEN {_t.StatusName} IN ('{delayed}','{queued}') AND {_t.ExpiresAt} IS NOT NULL THEN {_t.ExpiresAt} ELSE {_t.Added} END) AS oldest_at FROM {_dialect.ReadWithoutWaiting(table)} WHERE {_t.IntentType} IN (0, 1) AND ({_t.StatusName} = '{scheduled}' OR ({_t.StatusName} IN ('{delayed}','{queued}') AND ({_t.ExpiresAt} IS NULL OR {_t.ExpiresAt} <= {now})) OR ({_t.StatusName} = '{failed}' AND {_t.NextRetryAt} IS NOT NULL)))";
+        return $"(SELECT COUNT(*) AS backlog_count, MIN(CASE WHEN {_t.StatusName} IN ('{delayed}','{queued}') AND {_t.ExpiresAt} IS NOT NULL THEN {_t.ExpiresAt} ELSE {_t.Added} END) AS oldest_at FROM {_dialect.ReadWithoutWaiting(table)} WHERE {_t.IntentType} IN (0, 1) AND {_t.StatusName} <> '{succeeded}' AND ({_t.StatusName} = '{scheduled}' OR ({_t.StatusName} IN ('{delayed}','{queued}') AND ({_t.ExpiresAt} IS NULL OR {_t.ExpiresAt} <= {now})) OR ({_t.StatusName} = '{failed}' AND {_t.NextRetryAt} IS NOT NULL)))";
     }
 
     // A row stamped a little after the clock read (the engine's precision, or a commit racing the read) is not older
@@ -238,12 +236,12 @@ internal sealed class RelationalMonitoringApi(
         // Only received rows belong to a consumer; the published table has no identity column.
         var consumerIdentity = publish ? $"NULL AS {_t.ConsumerIdentity}" : _t.ConsumerIdentity;
         var selectColumns =
-            $"{_t.Id},{_t.MessageId},{_t.Version},{_t.Name},{consumerIdentity},{_t.Content},{_t.IntentType},{_t.Retries},{_t.Added},{_t.ExpiresAt},{_t.StatusName},{_t.NextRetryAt},{_lockedUntil}";
+            $"{_t.Id},{_t.MessageId},{_t.Name},{consumerIdentity},{_t.Content},{_t.IntentType},{_t.Retries},{_t.Added},{_t.ExpiresAt},{_t.StatusName},{_t.NextRetryAt},{_lockedUntil}";
         var where = $"{_t.IntentType} IN (0, 1)";
 
-        if (query.StatusName is not null)
+        if (query.StatusName is { } statusName)
         {
-            where += $" AND {_t.StatusName} = @StatusName";
+            where += $" AND {RelationalMessageFilter.StatusIs(_t, statusName)}";
         }
 
         if (!string.IsNullOrEmpty(query.Name))
@@ -272,7 +270,6 @@ internal sealed class RelationalMonitoringApi(
 
         void bind(DbCommand command)
         {
-            _dialect.AddParameter(command, "StatusName", SqlColumnType.Text(50), query.StatusName?.ToString("G"));
             _dialect.AddParameter(command, "ConsumerIdentity", SqlColumnType.KeyText(200), query.ConsumerIdentity);
             _dialect.AddParameter(command, "Name", SqlColumnType.Text(200), query.Name);
             // Escaped so a literal %, _, [ or \\ in the user's search term matches literally instead of as a wildcard.
@@ -290,33 +287,26 @@ internal sealed class RelationalMonitoringApi(
             );
         }
 
-        await using var connection = _storage.CreateConnection();
-
         // Keep the total count in a separate query: COUNT(*) OVER() returns no count row when the page is past the
         // last row, which breaks pagination metadata even though matching rows still exist.
-        var totalCount = Convert.ToInt64(
-            await RelationalCommand
-                .ExecuteScalarAsync(
-                    connection,
-                    transaction: null,
-                    $"SELECT COUNT(*) FROM {tableName} WHERE {where};",
-                    CommandTimeoutSeconds,
-                    bind,
-                    cancellationToken
-                )
-                .ConfigureAwait(false),
-            CultureInfo.InvariantCulture
-        );
+        var totalCount = await _storage
+            .CountAsync(
+                "messaging.count_messages",
+                $"SELECT COUNT(*) FROM {tableName} WHERE {where};",
+                CommandTimeoutSeconds,
+                bind,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
 
         if (totalCount == 0)
         {
             return new([], currentPage, query.PageSize, 0);
         }
 
-        var items = await RelationalCommand
-            .ExecuteReaderAsync(
-                connection,
-                transaction: null,
+        var items = await _storage
+            .ReadAsync(
+                "messaging.list_messages",
                 $"SELECT {selectColumns} FROM {tableName} WHERE {where} ORDER BY {_t.Added} DESC {_dialect.Limit("Limit", "Offset")};",
                 CommandTimeoutSeconds,
                 command =>
@@ -335,17 +325,16 @@ internal sealed class RelationalMonitoringApi(
                         {
                             StorageId = reader.GetGuid(0),
                             MessageId = reader.GetString(1),
-                            Version = reader.GetString(2),
-                            Name = reader.GetString(3),
-                            ConsumerIdentity = await _StringAsync(reader, 4, token).ConfigureAwait(false),
-                            Content = await _StringAsync(reader, 5, token).ConfigureAwait(false),
-                            Lane = MessageLaneCompatibility.FromPersistedValue(reader.GetInt16(6)),
-                            Retries = reader.GetInt32(7),
-                            Added = await reader.GetFieldValueAsync<DateTimeOffset>(8, token).ConfigureAwait(false),
-                            ExpiresAt = await _InstantAsync(reader, 9, token).ConfigureAwait(false),
-                            StatusName = Enum.Parse<StatusName>(reader.GetString(10)),
-                            NextRetryAt = await _InstantAsync(reader, 11, token).ConfigureAwait(false),
-                            LockedUntil = await _InstantAsync(reader, 12, token).ConfigureAwait(false),
+                            Name = reader.GetString(2),
+                            ConsumerIdentity = await _StringAsync(reader, 3, token).ConfigureAwait(false),
+                            Content = await _StringAsync(reader, 4, token).ConfigureAwait(false),
+                            Lane = MessageLaneCompatibility.FromPersistedValue(reader.GetInt16(5)),
+                            Retries = reader.GetInt32(6),
+                            Added = await reader.GetFieldValueAsync<DateTimeOffset>(7, token).ConfigureAwait(false),
+                            ExpiresAt = await _InstantAsync(reader, 8, token).ConfigureAwait(false),
+                            StatusName = Enum.Parse<StatusName>(reader.GetString(9)),
+                            NextRetryAt = await _InstantAsync(reader, 10, token).ConfigureAwait(false),
+                            LockedUntil = await _InstantAsync(reader, 11, token).ConfigureAwait(false),
                         };
                         var delivery = DeliveryMetadata.ReadStoredEnvelope(serializer, message.Content);
                         message.RequestedDeliveryMode = delivery.RequestedDeliveryMode;
@@ -379,24 +368,18 @@ internal sealed class RelationalMonitoringApi(
         var pageSize = query.PageSize <= 0 ? 50 : Math.Min(query.PageSize, 200);
         var offset = (long)(currentPage - 1) * pageSize;
 
-        await using var connection = _storage.CreateConnection();
-        var totalCount = Convert.ToInt64(
-            await RelationalCommand
-                .ExecuteScalarAsync(
-                    connection,
-                    transaction: null,
-                    $"SELECT COUNT(*) FROM {tableName} WHERE {_t.IntentType} NOT IN (0, 1);",
-                    CommandTimeoutSeconds,
-                    bind: null,
-                    cancellationToken
-                )
-                .ConfigureAwait(false),
-            CultureInfo.InvariantCulture
-        );
-        var items = await RelationalCommand
-            .ExecuteReaderAsync(
-                connection,
-                transaction: null,
+        var totalCount = await _storage
+            .CountAsync(
+                "messaging.count_unknown_lane_messages",
+                $"SELECT COUNT(*) FROM {tableName} WHERE {_t.IntentType} NOT IN (0, 1);",
+                CommandTimeoutSeconds,
+                bind: null,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        var items = await _storage
+            .ReadAsync(
+                "messaging.list_unknown_lane_messages",
                 $"""
                 SELECT {_t.Id},{_t.IntentType},{_t.Name},{_t.StatusName},{_t.Added},{_t.NextRetryAt},{_lockedUntil}
                 FROM {tableName}
@@ -470,11 +453,9 @@ internal sealed class RelationalMonitoringApi(
             {_dialect.Limit("Limit")};
             """;
 
-        await using var connection = _storage.CreateConnection();
-        var rows = await RelationalCommand
-            .ExecuteReaderAsync(
-                connection,
-                transaction: null,
+        var rows = await _storage
+            .ReadAsync(
+                "messaging.list_messages",
                 sql,
                 CommandTimeoutSeconds,
                 command =>
@@ -531,7 +512,6 @@ internal sealed class RelationalMonitoringApi(
         }
 
         var table = received ? _receivedTable : _publishedTable;
-        var exceptionOrdinal = received ? 18 : 14;
         var sql = $"""
             SELECT {_MessageViewColumns(received)},
                 CASE WHEN {_t.StatusName} = '{nameof(StatusName.Failed)}' THEN {_t.ExceptionInfo} END
@@ -539,11 +519,9 @@ internal sealed class RelationalMonitoringApi(
             WHERE {_dialect.InList(_t.Id, "Ids", SqlColumnType.Guid)} AND {_t.IntentType} IN (0, 1);
             """;
 
-        await using var connection = _storage.CreateConnection();
-        return await RelationalCommand
-            .ExecuteReaderAsync(
-                connection,
-                transaction: null,
+        return await _storage
+            .ReadAsync(
+                "messaging.read_message_views",
                 sql,
                 CommandTimeoutSeconds,
                 command => _dialect.AddListParameter(command, "Ids", SqlColumnType.Guid, storageIds),
@@ -553,7 +531,9 @@ internal sealed class RelationalMonitoringApi(
                     while (await reader.ReadAsync(token).ConfigureAwait(false))
                     {
                         var view = await _ReadMessageViewAsync(reader, received, token).ConfigureAwait(false);
-                        var exceptionInfo = await _StringAsync(reader, exceptionOrdinal, token).ConfigureAwait(false);
+                        // The exception column follows the shared view columns, whose count depends on the direction.
+                        var exceptionInfo = await _StringAsync(reader, reader.FieldCount - 1, token)
+                            .ConfigureAwait(false);
                         views.Add(new StoredMessageView(view, exceptionInfo));
                     }
 
@@ -566,11 +546,11 @@ internal sealed class RelationalMonitoringApi(
 
     private string _MessageViewColumns(bool received)
     {
-        // A published row names its transport instead; both kinds read from ordinal 13.
+        // A published row names its transport instead; both kinds read from ordinal 12.
         var directionColumns = received
             ? $",{_t.ConsumerIdentity},{_t.TenantPresent},{_t.TenantId},{_t.IsHeld},{_t.GenerationIncarnationId}"
             : $",{_t.Transport}";
-        return $"{_t.Id},{_t.MessageId},{_t.Version},{_t.Name},{_t.IntentType},{_t.Retries},{_t.Added},{_t.ExpiresAt},{_t.StatusName},{_t.NextRetryAt},{_lockedUntil},{_t.ChangedAt},{_t.FailureFingerprint}{directionColumns}";
+        return $"{_t.Id},{_t.MessageId},{_t.Name},{_t.IntentType},{_t.Retries},{_t.Added},{_t.ExpiresAt},{_t.StatusName},{_t.NextRetryAt},{_lockedUntil},{_t.ChangedAt},{_t.FailureFingerprint}{directionColumns}";
     }
 
     private static async ValueTask<MessageView> _ReadMessageViewAsync(
@@ -583,33 +563,32 @@ internal sealed class RelationalMonitoringApi(
         {
             StorageId = reader.GetGuid(0),
             MessageId = reader.GetString(1),
-            Version = reader.GetString(2),
-            Name = reader.GetString(3),
-            Lane = MessageLaneCompatibility.FromPersistedValue(reader.GetInt16(4)),
-            Retries = reader.GetInt32(5),
-            Added = await reader.GetFieldValueAsync<DateTimeOffset>(6, cancellationToken).ConfigureAwait(false),
-            ExpiresAt = await _InstantAsync(reader, 7, cancellationToken).ConfigureAwait(false),
-            StatusName = Enum.Parse<StatusName>(reader.GetString(8)),
-            NextRetryAt = await _InstantAsync(reader, 9, cancellationToken).ConfigureAwait(false),
-            LockedUntil = await _InstantAsync(reader, 10, cancellationToken).ConfigureAwait(false),
+            Name = reader.GetString(2),
+            Lane = MessageLaneCompatibility.FromPersistedValue(reader.GetInt16(3)),
+            Retries = reader.GetInt32(4),
+            Added = await reader.GetFieldValueAsync<DateTimeOffset>(5, cancellationToken).ConfigureAwait(false),
+            ExpiresAt = await _InstantAsync(reader, 6, cancellationToken).ConfigureAwait(false),
+            StatusName = Enum.Parse<StatusName>(reader.GetString(7)),
+            NextRetryAt = await _InstantAsync(reader, 8, cancellationToken).ConfigureAwait(false),
+            LockedUntil = await _InstantAsync(reader, 9, cancellationToken).ConfigureAwait(false),
             ChangedAt = (
-                await reader.GetFieldValueAsync<DateTimeOffset>(11, cancellationToken).ConfigureAwait(false)
+                await reader.GetFieldValueAsync<DateTimeOffset>(10, cancellationToken).ConfigureAwait(false)
             ).ToUniversalTime(),
-            FailureFingerprint = await _StringAsync(reader, 12, cancellationToken).ConfigureAwait(false),
+            FailureFingerprint = await _StringAsync(reader, 11, cancellationToken).ConfigureAwait(false),
         };
 
         if (received)
         {
-            view.ConsumerIdentity = reader.GetString(13);
-            view.TenantId = reader.GetBoolean(14) ? reader.GetString(15) : null;
-            view.IsHeld = reader.GetBoolean(16);
-            view.IncarnationId = await reader.IsDBNullAsync(17, cancellationToken).ConfigureAwait(false)
+            view.ConsumerIdentity = reader.GetString(12);
+            view.TenantId = reader.GetBoolean(13) ? reader.GetString(14) : null;
+            view.IsHeld = reader.GetBoolean(15);
+            view.IncarnationId = await reader.IsDBNullAsync(16, cancellationToken).ConfigureAwait(false)
                 ? null
-                : reader.GetGuid(17);
+                : reader.GetGuid(16);
         }
         else
         {
-            view.TransportName = await _StringAsync(reader, 13, cancellationToken).ConfigureAwait(false);
+            view.TransportName = await _StringAsync(reader, 12, cancellationToken).ConfigureAwait(false);
         }
 
         return view;
@@ -630,18 +609,15 @@ internal sealed class RelationalMonitoringApi(
             return new MessageTraceResult { Published = [], Received = [] };
         }
 
-        await using var connection = _storage.CreateConnection();
-        var published = await _ReadTraceAsync(connection, received: false, query, cancellationToken)
-            .ConfigureAwait(false);
+        var published = await _ReadTraceAsync(received: false, query, cancellationToken).ConfigureAwait(false);
         IReadOnlyList<MessageTraceRow> receivedRows = holdsReceived
-            ? await _ReadTraceAsync(connection, received: true, query, cancellationToken).ConfigureAwait(false)
+            ? await _ReadTraceAsync(received: true, query, cancellationToken).ConfigureAwait(false)
             : [];
 
         return new MessageTraceResult { Published = published, Received = receivedRows };
     }
 
     private async Task<IReadOnlyList<MessageTraceRow>> _ReadTraceAsync(
-        DbConnection connection,
         bool received,
         MessageTraceQuery query,
         CancellationToken cancellationToken
@@ -661,10 +637,9 @@ internal sealed class RelationalMonitoringApi(
             {_dialect.Limit("Limit")};
             """;
 
-        return await RelationalCommand
-            .ExecuteReaderAsync(
-                connection,
-                transaction: null,
+        return await _storage
+            .ReadAsync(
+                "messaging.read_trace",
                 sql,
                 CommandTimeoutSeconds,
                 command =>
@@ -727,10 +702,9 @@ internal sealed class RelationalMonitoringApi(
         var table = query.MessageType == MessageType.Subscribe ? _receivedTable : _publishedTable;
         var (where, bind) = RelationalMessageFilter.Build(_t, _dialect, query);
 
-        await using var connection = _storage.CreateConnection();
         var matched = await CountCappedAsync(
-                _dialect,
-                connection,
+                _storage,
+                "messaging.count_messages",
                 _dialect.ReadWithoutWaiting(table),
                 where,
                 bind,
@@ -748,8 +722,8 @@ internal sealed class RelationalMonitoringApi(
     /// <paramref name="cap"/>.
     /// </summary>
     internal static async Task<long> CountCappedAsync(
-        ISqlDialect dialect,
-        DbConnection connection,
+        RelationalMessagingStorage storage,
+        string operation,
         string source,
         string where,
         Action<DbCommand>? bind,
@@ -760,25 +734,21 @@ internal sealed class RelationalMonitoringApi(
     {
         // ORDER BY (SELECT NULL) satisfies an engine whose row limit needs an order without asking for a sort.
         var sql =
-            $"SELECT COUNT(*) FROM (SELECT 1 AS hit FROM {source} WHERE {where} ORDER BY (SELECT NULL) {dialect.Limit("CountLimit")}) AS capped;";
+            $"SELECT COUNT(*) FROM (SELECT 1 AS hit FROM {source} WHERE {where} ORDER BY (SELECT NULL) {storage.Dialect.Limit("CountLimit")}) AS capped;";
 
-        return Convert.ToInt64(
-            await RelationalCommand
-                .ExecuteScalarAsync(
-                    connection,
-                    transaction: null,
-                    sql,
-                    commandTimeoutSeconds,
-                    command =>
-                    {
-                        bind?.Invoke(command);
-                        dialect.AddParameter(command, "CountLimit", SqlColumnType.Int32, cap + 1);
-                    },
-                    cancellationToken
-                )
-                .ConfigureAwait(false),
-            CultureInfo.InvariantCulture
-        );
+        return await storage
+            .CountAsync(
+                operation,
+                sql,
+                commandTimeoutSeconds,
+                command =>
+                {
+                    bind?.Invoke(command);
+                    storage.Dialect.AddParameter(command, "CountLimit", SqlColumnType.Int32, cap + 1);
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -821,11 +791,9 @@ internal sealed class RelationalMonitoringApi(
                 """;
         }
 
-        await using var connection = _storage.CreateConnection();
-        var groups = await RelationalCommand
-            .ExecuteReaderAsync(
-                connection,
-                transaction: null,
+        var groups = await _storage
+            .ReadAsync(
+                "messaging.read_failure_groups",
                 sql,
                 CommandTimeoutSeconds,
                 command =>
@@ -873,25 +841,25 @@ internal sealed class RelationalMonitoringApi(
     /// <summary>Returns the total count of published messages in the <c>Failed</c> state.</summary>
     public ValueTask<long> GetPublishedFailedCountAsync(CancellationToken cancellationToken = default)
     {
-        return _GetNumberOfMessageAsync(_publishedTable, nameof(StatusName.Failed), cancellationToken);
+        return _GetNumberOfMessageAsync(_publishedTable, StatusName.Failed, cancellationToken);
     }
 
     /// <summary>Returns the total count of published messages in the <c>Succeeded</c> state.</summary>
     public ValueTask<long> GetPublishedSucceededCountAsync(CancellationToken cancellationToken = default)
     {
-        return _GetNumberOfMessageAsync(_publishedTable, nameof(StatusName.Succeeded), cancellationToken);
+        return _GetNumberOfMessageAsync(_publishedTable, StatusName.Succeeded, cancellationToken);
     }
 
     /// <summary>Returns the total count of received messages in the <c>Failed</c> state.</summary>
     public ValueTask<long> GetReceivedFailedCountAsync(CancellationToken cancellationToken = default)
     {
-        return _GetNumberOfMessageAsync(_receivedTable, nameof(StatusName.Failed), cancellationToken);
+        return _GetNumberOfMessageAsync(_receivedTable, StatusName.Failed, cancellationToken);
     }
 
     /// <summary>Returns the total count of received messages in the <c>Succeeded</c> state.</summary>
     public ValueTask<long> GetReceivedSucceededCountAsync(CancellationToken cancellationToken = default)
     {
-        return _GetNumberOfMessageAsync(_receivedTable, nameof(StatusName.Succeeded), cancellationToken);
+        return _GetNumberOfMessageAsync(_receivedTable, StatusName.Succeeded, cancellationToken);
     }
 
     /// <summary>
@@ -904,7 +872,7 @@ internal sealed class RelationalMonitoringApi(
     )
     {
         var tableName = type == MessageType.Publish ? _publishedTable : _receivedTable;
-        return _GetHourlyTimelineAsync(tableName, nameof(StatusName.Succeeded), cancellationToken);
+        return _GetHourlyTimelineAsync(tableName, StatusName.Succeeded, cancellationToken);
     }
 
     /// <summary>
@@ -917,29 +885,24 @@ internal sealed class RelationalMonitoringApi(
     )
     {
         var tableName = type == MessageType.Publish ? _publishedTable : _receivedTable;
-        return _GetHourlyTimelineAsync(tableName, nameof(StatusName.Failed), cancellationToken);
+        return _GetHourlyTimelineAsync(tableName, StatusName.Failed, cancellationToken);
     }
 
     private async ValueTask<long> _GetNumberOfMessageAsync(
         string tableName,
-        string statusName,
+        StatusName statusName,
         CancellationToken cancellationToken
     )
     {
-        await using var connection = _storage.CreateConnection();
-        return Convert.ToInt64(
-            await RelationalCommand
-                .ExecuteScalarAsync(
-                    connection,
-                    transaction: null,
-                    $"SELECT COUNT(*) FROM {_dialect.ReadWithoutWaiting(tableName)} WHERE {_t.IntentType} IN (0, 1) AND {_t.StatusName} = @StatusName;",
-                    CommandTimeoutSeconds,
-                    command => _dialect.AddParameter(command, "StatusName", SqlColumnType.Text(50), statusName),
-                    cancellationToken
-                )
-                .ConfigureAwait(false),
-            CultureInfo.InvariantCulture
-        );
+        return await _storage
+            .CountAsync(
+                "messaging.count_messages",
+                $"SELECT COUNT(*) FROM {_dialect.ReadWithoutWaiting(tableName)} WHERE {_t.IntentType} IN (0, 1) AND {RelationalMessageFilter.StatusIs(_t, statusName)};",
+                CommandTimeoutSeconds,
+                bind: null,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
     }
 
     /// <summary>
@@ -949,7 +912,7 @@ internal sealed class RelationalMonitoringApi(
     /// </summary>
     private async ValueTask<IReadOnlyDictionary<DateTimeOffset, int>> _GetHourlyTimelineAsync(
         string tableName,
-        string statusName,
+        StatusName statusName,
         CancellationToken cancellationToken
     )
     {
@@ -973,18 +936,15 @@ internal sealed class RelationalMonitoringApi(
                 )
         );
         var sql =
-            $"SELECT {counts} FROM {_dialect.ReadWithoutWaiting(tableName)} WHERE {_t.IntentType} IN (0, 1) AND {_t.StatusName} = @StatusName AND {_t.Added} >= @B0 AND {_t.Added} < @B{_HourlyBuckets.ToString(CultureInfo.InvariantCulture)};";
+            $"SELECT {counts} FROM {_dialect.ReadWithoutWaiting(tableName)} WHERE {_t.IntentType} IN (0, 1) AND {RelationalMessageFilter.StatusIs(_t, statusName)} AND {_t.Added} >= @B0 AND {_t.Added} < @B{_HourlyBuckets.ToString(CultureInfo.InvariantCulture)};";
 
-        await using var connection = _storage.CreateConnection();
-        var values = await RelationalCommand
-            .ExecuteReaderAsync(
-                connection,
-                transaction: null,
+        var values = await _storage
+            .ReadAsync(
+                "messaging.read_hourly_timeline",
                 sql,
                 CommandTimeoutSeconds,
                 command =>
                 {
-                    _dialect.AddParameter(command, "StatusName", SqlColumnType.Text(50), statusName);
                     for (var i = 0; i <= _HourlyBuckets; i++)
                     {
                         _dialect.AddParameter(
@@ -1043,11 +1003,9 @@ internal sealed class RelationalMonitoringApi(
         var sql =
             $"SELECT {_t.Id},{_t.Content},{_t.IntentType},{_t.Added},{_t.ExpiresAt},{_t.Retries},{_t.ExceptionInfo},{_t.NextRetryAt},{string.Join(',', _t.LeaseColumns)},{_t.StatusName},{_t.FailureFingerprint}{transportColumn} FROM {_dialect.ReadWithoutWaiting(tableName)} WHERE {_dialect.InList(_t.Id, "Ids", SqlColumnType.Guid)} AND {_t.IntentType} IN (0, 1);";
 
-        await using var connection = _storage.CreateConnection();
-        return await RelationalCommand
-            .ExecuteReaderAsync(
-                connection,
-                transaction: null,
+        return await _storage
+            .ReadAsync(
+                "messaging.read_messages",
                 sql,
                 CommandTimeoutSeconds,
                 command => _dialect.AddListParameter(command, "Ids", SqlColumnType.Guid, storageIds),

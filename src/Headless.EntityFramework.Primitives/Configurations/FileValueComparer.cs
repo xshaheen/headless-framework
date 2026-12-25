@@ -1,34 +1,50 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
+using Headless.Serializer;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
-using File = Headless.Primitives.File;
-using Image = Headless.Primitives.Image;
 
 namespace Headless.EntityFramework;
 
 /// <summary>
-/// Structural comparer for a <see cref="File"/> column stored as JSON. Equality covers the members the JSON
+/// Structural comparer for a <see cref="StoredFile"/> column stored as JSON. Equality covers the members the JSON
 /// converter stores for the declared type, so it answers the same question as comparing the stored JSON, without
 /// serializing on every change-detection pass.
 /// </summary>
-internal sealed class FileValueComparer()
-    : ValueComparer<File?>(
-        (left, right) => HeadlessMediaComparison.AreEqual(left, right),
+internal sealed class FileValueComparer(JsonSerializerOptions options)
+    : ValueComparer<StoredFile?>(
+        (left, right) => HeadlessMediaComparison.AreEqual(left, right, options),
         value => HeadlessMediaComparison.GetHashCode(value),
-        value => HeadlessMediaComparison.SnapshotFile(value)
-    );
+        value => HeadlessMediaComparison.SnapshotFile(value, options)
+    ),
+        IStorageJsonValueComparer
+{
+    public FileValueComparer()
+        : this(JsonConstants.DefaultStorageJsonOptions) { }
 
-/// <summary>Structural comparer for an <see cref="Image"/> column stored as JSON; see <see cref="FileValueComparer"/>.</summary>
-internal sealed class ImageValueComparer()
-    : ValueComparer<Image?>(
-        (left, right) => HeadlessMediaComparison.AreEqual(left, right),
+    ValueComparer IStorageJsonValueComparer.WithEnumNaming(EnumNaming naming) =>
+        new FileValueComparer(naming.StorageJsonOptions);
+}
+
+/// <summary>Structural comparer for a <see cref="StoredImage"/> column stored as JSON; see <see cref="FileValueComparer"/>.</summary>
+internal sealed class ImageValueComparer(JsonSerializerOptions options)
+    : ValueComparer<StoredImage?>(
+        (left, right) => HeadlessMediaComparison.AreEqual(left, right, options),
         value => HeadlessMediaComparison.GetHashCode(value),
-        value => HeadlessMediaComparison.SnapshotImage(value)
-    );
+        value => HeadlessMediaComparison.SnapshotImage(value, options)
+    ),
+        IStorageJsonValueComparer
+{
+    public ImageValueComparer()
+        : this(JsonConstants.DefaultStorageJsonOptions) { }
+
+    ValueComparer IStorageJsonValueComparer.WithEnumNaming(EnumNaming naming) =>
+        new ImageValueComparer(naming.StorageJsonOptions);
+}
 
 internal static class HeadlessMediaComparison
 {
-    public static bool AreEqual(File? left, File? right)
+    public static bool AreEqual(StoredFile? left, StoredFile? right, JsonSerializerOptions options)
     {
         if (ReferenceEquals(left, right))
         {
@@ -51,12 +67,12 @@ internal static class HeadlessMediaComparison
             && left.Private == right.Private
             && string.Equals(left.Md5, right.Md5, StringComparison.Ordinal)
             && _AreEqual(left.Container, right.Container)
-            && HeadlessJsonValueEquality.AreEqual(left.Metadata, right.Metadata);
+            && HeadlessJsonValueEquality.AreEqual(left.Metadata, right.Metadata, options);
     }
 
-    public static bool AreEqual(Image? left, Image? right)
+    public static bool AreEqual(StoredImage? left, StoredImage? right, JsonSerializerOptions options)
     {
-        return AreEqual((File?)left, right)
+        return AreEqual((StoredFile?)left, right, options)
             && (
                 left is null
                 || (
@@ -67,7 +83,7 @@ internal static class HeadlessMediaComparison
             );
     }
 
-    public static int GetHashCode(File? value)
+    public static int GetHashCode(StoredFile? value)
     {
         return value is null
             ? 0
@@ -79,13 +95,13 @@ internal static class HeadlessMediaComparison
             );
     }
 
-    // The JSON comparer's snapshot was a round trip through the declared type, so a File snapshot is a File even when
-    // the property holds a derived instance: only File members are stored for a File column.
-    public static File? SnapshotFile(File? value)
+    // The JSON comparer's snapshot was a round trip through the declared type, so a StoredFile snapshot is a StoredFile
+    // even when the property holds a derived instance: only StoredFile members are stored for a StoredFile column.
+    public static StoredFile? SnapshotFile(StoredFile? value, JsonSerializerOptions options)
     {
         return value is null
             ? null
-            : new File
+            : new StoredFile
             {
                 Id = value.Id,
                 DisplayName = value.DisplayName,
@@ -97,15 +113,15 @@ internal static class HeadlessMediaComparison
                 Length = value.Length,
                 Private = value.Private,
                 Md5 = value.Md5,
-                Metadata = _Copy(value.Metadata),
+                Metadata = _Copy(value.Metadata, options),
             };
     }
 
-    public static Image? SnapshotImage(Image? value)
+    public static StoredImage? SnapshotImage(StoredImage? value, JsonSerializerOptions options)
     {
         return value is null
             ? null
-            : new Image
+            : new StoredImage
             {
                 Id = value.Id,
                 DisplayName = value.DisplayName,
@@ -117,7 +133,7 @@ internal static class HeadlessMediaComparison
                 Length = value.Length,
                 Private = value.Private,
                 Md5 = value.Md5,
-                Metadata = _Copy(value.Metadata),
+                Metadata = _Copy(value.Metadata, options),
                 Caption = value.Caption,
                 Width = value.Width,
                 Height = value.Height,
@@ -137,7 +153,10 @@ internal static class HeadlessMediaComparison
 
     private static string[] _Copy(string[]? values) => values is null ? null! : [.. values];
 
-    private static Dictionary<string, object?>? _Copy(Dictionary<string, object?>? metadata)
+    private static Dictionary<string, object?>? _Copy(
+        Dictionary<string, object?>? metadata,
+        JsonSerializerOptions options
+    )
     {
         if (metadata is null)
         {
@@ -148,7 +167,7 @@ internal static class HeadlessMediaComparison
 
         foreach (var (key, value) in metadata)
         {
-            copy[key] = HeadlessJsonValueEquality.Snapshot(value);
+            copy[key] = HeadlessJsonValueEquality.Snapshot(value, options);
         }
 
         return copy;

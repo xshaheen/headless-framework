@@ -578,11 +578,7 @@ public sealed partial class HybridCache
         Argument.IsPositive(pageSize);
         cancellationToken.ThrowIfCancellationRequested();
 
-        return _GetSetMembersAsync(
-            key,
-            (cache, ct) => cache.GetSetAsync<T>(key, pageIndex, pageSize, ct),
-            cancellationToken
-        );
+        return _GetSetMembersAsync(key, ct => l2Cache.GetSetAsync<T>(key, pageIndex, pageSize, ct), cancellationToken);
     }
 
     /// <inheritdoc />
@@ -595,36 +591,22 @@ public sealed partial class HybridCache
         Argument.IsNotNullOrEmpty(key);
         cancellationToken.ThrowIfCancellationRequested();
 
-        return _GetSetMembersAsync(key, (cache, ct) => cache.GetAllSetMembersAsync<T>(key, ct), cancellationToken);
+        return _GetSetMembersAsync(key, ct => l2Cache.GetAllSetMembersAsync<T>(key, ct), cancellationToken);
     }
 
-    // One read path for the paged and the full set read, so both tiers apply the same page bound and the same
-    // degrade contract.
+    // One read path for the paged and the full set read, so both apply the same degrade contract.
     private async ValueTask<CacheValue<ICollection<T>>> _GetSetMembersAsync<T>(
         string key,
-        Func<ICache, CancellationToken, ValueTask<CacheValue<ICollection<T>>>> read,
+        Func<CancellationToken, ValueTask<CacheValue<ICollection<T>>>> read,
         CancellationToken cancellationToken
     )
     {
-        var cacheValue = await read(LocalCache, cancellationToken).ConfigureAwait(false);
-        if (cacheValue.HasValue)
-        {
-            _logger.LogLocalCacheHit(key);
-            Interlocked.Increment(ref _localCacheHits);
-            return cacheValue;
-        }
-
-        _logger.LogLocalCacheMiss(key);
-
-        // Serve straight from L2 without seeding L1. InMemory stores sets as per-member dictionaries
-        // (SetAddAsync), so upserting the bare collection returned here would poison the key for the next local
-        // set read (InvalidCastException on read-back) — and a paged read returns one page, never the whole
-        // set, so a seed could also clobber the full set with a single page. Locally-written sets (Hybrid
-        // SetAddAsync writes both tiers) still hit L1 above; cold set reads stay L2-authoritative, which also
-        // makes this a single L2 round-trip (no companion GetExpirationAsync needed for a seed TTL).
+        // Sets live only in L2, so a set read neither checks L1 nor seeds it. A node never knows that it holds every
+        // member: its own SetAddAsync says nothing about the members L2 already had, and a paged read returns one
+        // page. A local copy would then answer as if it were the whole set.
         var l2Read = await _ReadFromL2Async(
                 key,
-                ct => read(l2Cache, ct),
+                read,
                 _SelectDistributedReadTimeout(hasLocalFallback: false, softCanDegradeToMiss: true),
                 DistributedCacheTimeoutKind.Soft,
                 cancellationToken

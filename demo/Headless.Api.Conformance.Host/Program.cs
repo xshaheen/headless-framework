@@ -5,6 +5,7 @@ using Headless.Api;
 using Headless.Api.ServiceDefaults;
 using Headless.Http;
 using Headless.Idempotency;
+using Mediator;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.RateLimiting;
 
@@ -35,6 +36,8 @@ builder.Services.AddHeadlessCors(options =>
 builder.Services.AddSingleton(settings);
 builder.Services.AddSingleton<TokenService>();
 builder.Services.AddSingleton<NoteStore>();
+builder.Services.AddSingleton<CustomerStore>();
+builder.Services.AddScoped<ISender, CustomerSender>();
 builder.Services.AddSingleton<FluentValidation.IValidator<ValidatedRequest>, ValidatedRequestValidator>();
 
 builder
@@ -66,6 +69,7 @@ builder.Services.AddHeadlessHttpIdempotency(options => options.InFlightLease = s
 var app = builder.Build();
 
 app.UseHeadless();
+app.UseRequestLocalization("en", "ar");
 app.UseRouting();
 app.UseCors(HeadlessCorsConstants.RestrictedCors);
 app.UseAuthentication();
@@ -74,10 +78,6 @@ app.UseAuthorization();
 app.UseHeadlessHttpIdempotency();
 app.MapHeadlessEndpoints();
 
-app.MapAuthEndpoints();
-app.MapNoteEndpoints();
-app.MapOrderEndpoints();
-app.MapUploadEndpoints();
-app.MapProblemEndpoints();
+app.MapEndpoints<Headless.Api.Conformance.Host.EndpointsModule>();
 
 await app.RunAsync();

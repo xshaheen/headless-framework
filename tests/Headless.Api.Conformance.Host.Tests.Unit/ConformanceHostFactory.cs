@@ -12,6 +12,9 @@ internal sealed class ConformanceHostFactory(string? accessTokenLifetime) : WebA
     {
         builder.UseEnvironment("Development");
 
+        // UseKestrel(0) writes its port after the app's own thread may already have started Kestrel, and that throws.
+        builder.UseUrls("http://127.0.0.1:0");
+
         if (accessTokenLifetime is not null)
         {
             builder.UseSetting("Conformance:AccessTokenLifetime", accessTokenLifetime);

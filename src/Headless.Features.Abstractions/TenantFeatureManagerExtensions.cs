@@ -53,31 +53,22 @@ public static class TenantFeatureManagerExtensions
         /// <param name="name">The feature name.</param>
         /// <param name="value">The value to store, or <see langword="null"/> to clear it.</param>
         /// <param name="tenantId">The tenant identifier used as the provider key.</param>
-        /// <param name="forceToSet">When <see langword="false"/> and <paramref name="value"/> matches the fallback value, the write is skipped.</param>
-        public Task SetForTenantAsync(string name, string? value, string tenantId, bool forceToSet = false)
+        public Task SetForTenantAsync(string name, string? value, string tenantId)
         {
-            return featureManager.SetAsync(name, value, FeatureValueProviderNames.Tenant, tenantId, forceToSet);
+            return featureManager.SetAsync(name, value, FeatureValueProviderNames.Tenant, tenantId);
         }
 
         /// <summary>Sets several feature values for the given tenant as one batch, announced in one <see cref="FeatureChangedMessage"/>.</summary>
         /// <param name="values">The values keyed by feature name. A <see langword="null"/> value clears that feature.</param>
         /// <param name="tenantId">The tenant identifier used as the provider key.</param>
-        /// <param name="forceToSet">When <see langword="false"/>, a value that matches its fallback value is cleared instead of stored.</param>
         /// <param name="cancellationToken">The abort token.</param>
         public Task SetAllForTenantAsync(
             IReadOnlyDictionary<string, string?> values,
             string tenantId,
-            bool forceToSet = false,
             CancellationToken cancellationToken = default
         )
         {
-            return featureManager.SetAsync(
-                values,
-                FeatureValueProviderNames.Tenant,
-                tenantId,
-                forceToSet,
-                cancellationToken
-            );
+            return featureManager.SetAsync(values, FeatureValueProviderNames.Tenant, tenantId, cancellationToken);
         }
 
         /// <summary>Deletes all feature values stored for the given tenant.</summary>
@@ -92,7 +83,7 @@ public static class TenantFeatureManagerExtensions
         /// <param name="name">The feature name.</param>
         /// <param name="tenantId">The tenant identifier to grant the feature to.</param>
         /// <exception cref="ArgumentNullException"><paramref name="name"/> is <see langword="null"/>.</exception>
-        /// <exception cref="Headless.ConflictException">The feature is not defined or the Tenant provider is read-only.</exception>
+        /// <exception cref="Headless.Primitives.ConflictException">The feature is not defined or the Tenant provider is read-only.</exception>
         public Task GrantToTenantAsync(string name, string tenantId)
         {
             return featureManager.GrantAsync(name, FeatureValueProviderNames.Tenant, tenantId);
@@ -103,7 +94,7 @@ public static class TenantFeatureManagerExtensions
         /// <param name="tenantId">The tenant identifier to grant the features to.</param>
         /// <param name="cancellationToken">The abort token.</param>
         /// <exception cref="ArgumentNullException"><paramref name="names"/> or any element of <paramref name="names"/> is <see langword="null"/>.</exception>
-        /// <exception cref="Headless.ConflictException">A feature is not defined or the Tenant provider is read-only.</exception>
+        /// <exception cref="Headless.Primitives.ConflictException">A feature is not defined or the Tenant provider is read-only.</exception>
         public Task GrantToTenantAsync(
             IReadOnlyCollection<string> names,
             string tenantId,
@@ -117,7 +108,7 @@ public static class TenantFeatureManagerExtensions
         /// <param name="name">The feature name.</param>
         /// <param name="tenantId">The tenant identifier to revoke the feature from.</param>
         /// <exception cref="ArgumentNullException"><paramref name="name"/> is <see langword="null"/>.</exception>
-        /// <exception cref="Headless.ConflictException">The feature is not defined or the Tenant provider is read-only.</exception>
+        /// <exception cref="Headless.Primitives.ConflictException">The feature is not defined or the Tenant provider is read-only.</exception>
         public Task RevokeFromTenantAsync(string name, string tenantId)
         {
             return featureManager.RevokeAsync(name, FeatureValueProviderNames.Tenant, tenantId);
@@ -128,7 +119,7 @@ public static class TenantFeatureManagerExtensions
         /// <param name="tenantId">The tenant identifier to revoke the features from.</param>
         /// <param name="cancellationToken">The abort token.</param>
         /// <exception cref="ArgumentNullException"><paramref name="names"/> or any element of <paramref name="names"/> is <see langword="null"/>.</exception>
-        /// <exception cref="Headless.ConflictException">A feature is not defined or the Tenant provider is read-only.</exception>
+        /// <exception cref="Headless.Primitives.ConflictException">A feature is not defined or the Tenant provider is read-only.</exception>
         public Task RevokeFromTenantAsync(
             IReadOnlyCollection<string> names,
             string tenantId,

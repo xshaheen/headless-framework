@@ -112,9 +112,9 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// implementation exists because a correct fallback cannot be atomic.
     /// <para>
     /// When <paramref name="seeder"/> is supplied and this call creates the job, call it with the same store instant
-    /// that decided the reservation's expiry, set the job's <c>ExecutionTime</c> from it as
+    /// that decided the reservation's expiry, set the job's <c>ScheduledAt</c> from it as
     /// <see cref="AddTimeJobsAsync(TTimeJob[],TimeJobDueTimeSeeder,CancellationToken)"/> describes, and report that
-    /// instant in <see cref="JobIdempotencyEnqueueResult.StoreUtcNow"/>. A dedup hit writes nothing and needs no seed.
+    /// instant in <see cref="JobIdempotencyEnqueueResult.StoreNow"/>. A dedup hit writes nothing and needs no seed.
     /// </para>
     /// </remarks>
     Task<JobIdempotencyEnqueueResult> AddIdempotentTimeJobAsync(
@@ -191,7 +191,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     );
 
     /// <summary>
-    /// Fallback claim sweep for time jobs the main scheduler path missed: claims acquirable rows whose execution
+    /// Fallback claim sweep for time jobs the main scheduler path missed: claims acquirable rows whose scheduled
     /// time is more than one second in the past, oldest first, in a capped batch. This is the safety net that
     /// recovers work stranded by a node that dropped out between reading and claiming.
     /// </summary>
@@ -236,7 +236,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <summary>
     /// Hands a claimed <c>InProgress</c> time job back to <c>Idle</c> without charging its retry budget, for a run the
     /// node chose not to start because the host is stopping gracefully or its pool accepts no work. Owner and lease
-    /// are cleared, and <c>RetryCount</c> and <c>ExecutionTime</c> keep their stored values, so the row is due again at
+    /// are cleared, and <c>RetryCount</c> and <c>ScheduledAt</c> keep their stored values, so the row is due again at
     /// once. A run the stop interrupted, including one waiting between retries, is settled by
     /// <see cref="SettleInterruptedTimeJobAsync"/> instead.
     /// </summary>
@@ -268,7 +268,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <param name="reason">The exception message (<c>MarkFailed</c>) or skip reason (<c>Skip</c>) to record.</param>
     /// <param name="retryAfter">
     /// Under <c>Retry</c>, the part of an in-process retry wait the job still owed when the stop caught it, never
-    /// negative, or <see langword="null"/> to keep the stored <c>ExecutionTime</c>; ignored by the terminal policies.
+    /// negative, or <see langword="null"/> to keep the stored <c>ScheduledAt</c>; ignored by the terminal policies.
     /// The store adds it to its own clock at the write, so the job becomes due after the remaining wait whatever the
     /// settling node's clock says. A store that has no clock of its own adds it to its <see cref="TimeProvider"/>.
     /// </param>
@@ -296,7 +296,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <summary>
     /// Hands a failed <c>InProgress</c> time job back to <c>Idle</c> to wait out a long retry delay in the store
     /// instead of in a worker: <c>RetryCount</c> becomes <paramref name="retryCount"/>, the attempt's lease is
-    /// released, and <c>ExecutionTime</c> becomes the store's instant plus <paramref name="retryAfter"/>, so the next claim
+    /// released, and <c>ScheduledAt</c> becomes the store's instant plus <paramref name="retryAfter"/>, so the next claim
     /// runs the retry when it is due. The row's <c>OnNodeDeath</c> policy plays no part: the run is not interrupted,
     /// it failed and has budget left.
     /// </summary>
@@ -373,14 +373,14 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// Reads — without claiming — the batch of acquirable time jobs due in the earliest pending one-second
     /// bucket. This is the scheduler's peek: it decides what to attempt next and how long to sleep, and the
     /// scheduler claims the result via <see cref="QueueTimeJobsAsync"/> only once the earliest job is due by the
-    /// returned <see cref="EarliestTimeJobs.StoreUtcNow"/>.
+    /// returned <see cref="EarliestTimeJobs.StoreNow"/>.
     /// </summary>
     /// <param name="cancellationToken">Token that aborts the query.</param>
     /// <returns>
-    /// The acquirable jobs whose execution time falls inside the earliest pending second, ordered by execution time,
+    /// The acquirable jobs whose scheduled time falls inside the earliest pending second, ordered by scheduled time,
     /// with the child hierarchy attached, together with the store instant the read observed;
     /// <see cref="EarliestTimeJobs.Jobs"/> is empty when nothing is due. A provider may return only a bounded page of
-    /// that second: the Entity Framework provider returns at most one claim candidate page, ordered by execution time
+    /// that second: the Entity Framework provider returns at most one claim candidate page, ordered by scheduled time
     /// and then by id. Jobs past the page stay due and a later peek returns them. No ownership or status is mutated, so
     /// two nodes can observe the same batch — the claim step arbitrates.
     /// </returns>
@@ -389,8 +389,8 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <see cref="QueueTimeJobsAsync"/>, which mutates them in place. Peek once per claim attempt; do not share the
     /// batch with another claimant or feed it to a second claim.
     /// <para>
-    /// <see cref="EarliestTimeJobs.StoreUtcNow"/> must be read in the same statement as the peek, matching
-    /// <see cref="CronDispatchCandidates.StoreUtcNow"/>: the caller derives its sleep from it, so a node-clock value
+    /// <see cref="EarliestTimeJobs.StoreNow"/> must be read in the same statement as the peek, matching
+    /// <see cref="CronDispatchCandidates.StoreNow"/>: the caller derives its sleep from it, so a node-clock value
     /// here makes a skewed node oversleep past a job the store already considers due. For the same reason the pending
     /// window must reach back at least one second on the store clock; it may reach further, to rows a node stamped
     /// with its own lagging clock, because the claim still arbitrates every row.
@@ -502,8 +502,8 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
 
     /// <summary>
     /// Atomically moves a <c>Failed</c>, <c>Cancelled</c>, or <c>Skipped</c> standalone time job back to <c>Idle</c>:
-    /// <c>RetryCount</c> 0, exception, skip reason, owner, lease, cancellation flag, and run audit cleared, and <c>ExecutionTime</c> set to the store's current
-    /// instant so the main peek claims it promptly. Stored <c>Retries</c> and <c>RetryIntervals</c> are kept.
+    /// <c>RetryCount</c> 0, exception, skip reason, owner, lease, cancellation flag, and run audit cleared, and <c>ScheduledAt</c> set to the store's current
+    /// instant so the main peek claims it promptly. Stored <c>Retries</c> and <c>RetryDelays</c> are kept.
     /// <c>TraceParent</c> is replaced with <paramref name="traceParent"/>, because the requeue is the new cause.
     /// </summary>
     /// <param name="jobId">Identifier of the time job to requeue.</param>
@@ -523,10 +523,10 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     );
 
     /// <summary>
-    /// Reconciles the <b>timed</b> chain descendants (<c>ExecutionTime != null</c>) of parents that have reached a
+    /// Reconciles the <b>timed</b> chain descendants (<c>ScheduledAt != null</c>) of parents that have reached a
     /// terminal state — the release/skip half of the timed-descendant gate that the claim paths enforce. For
     /// every idle timed child whose parent is terminal: when its <c>RunCondition</c> matches the parent's terminal
-    /// state it is <i>released</i> (a child whose execution time already passed is re-stamped to the store's now so the
+    /// state it is <i>released</i> (a child whose scheduled time already passed is re-stamped to the store's now so the
     /// staleness-filtered main peek claims it promptly); when it does not match it is stamped <c>Skipped</c> together
     /// with its whole subtree. Non-timed descendants are handled by the in-process executor, not here.
     /// </summary>
@@ -538,7 +538,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// </param>
     /// <param name="cancellationToken">Token that aborts the reconcile.</param>
     /// <returns>
-    /// The earliest execution time among the released children (so the caller can wake the scheduler for it via
+    /// The earliest scheduled time among the released children (so the caller can wake the scheduler for it via
     /// <c>IJobsHostScheduler.RestartIfNeeded</c> once the releasing write has committed), or <see langword="null"/>
     /// when nothing was released.
     /// </returns>
@@ -556,12 +556,12 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <summary>
     /// Releases the fan-out join under <paramref name="fanOutId"/> after one of its branches reached a terminal
     /// state: when the join is idle, its fan-out node matched its run condition, no branch of its group is still
-    /// waiting or running, and its execution time passed, re-stamp it to the store's now so the main peek claims it
+    /// waiting or running, and its scheduled time passed, re-stamp it to the store's now so the main peek claims it
     /// promptly. Touches no other row.
     /// </summary>
     /// <param name="fanOutId">Identifier of the fan-out node, the parent of the branch that finished.</param>
     /// <param name="cancellationToken">Token that aborts the release.</param>
-    /// <returns>The join's execution time when it is now claimable, or <see langword="null"/>.</returns>
+    /// <returns>The join's scheduled time when it is now claimable, or <see langword="null"/>.</returns>
     /// <remarks>
     /// The default runs <see cref="ApplyParentTerminalRunConditionsAsync"/> for the fan-out node, which is correct when
     /// that reconcile applies the join's group check to its release, but also re-stamps the node's other idle children.
@@ -627,8 +627,9 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// </param>
     /// <param name="cancellationToken">Token that aborts the batch.</param>
     /// <returns>
-    /// The ids of <paramref name="rows"/> that passed the fence and were stamped, in no guaranteed order. Empty when
-    /// none survived.
+    /// The ids of <paramref name="rows"/> that passed the fence, in no guaranteed order. Empty when none survived. A
+    /// replayed end (a terminal status, <c>Idle</c>, or a lock release from the generation that already ended the
+    /// claim that way) is included, and writes nothing.
     /// </returns>
     /// <remarks>
     /// This is also the claim-to-start recheck. When <paramref name="functionContext"/> carries an
@@ -732,12 +733,12 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// sweep: <c>Retry</c> → released to <c>Idle</c> (re-claimable), <c>MarkFailed</c> → <c>Failed</c>, <c>Skip</c> →
     /// <c>Skipped</c>. A healthy renewing job keeps a future lease and is never matched. Every transition ends the
     /// lapsed lease as abandoned in the same write, so the stalled attempt's late completion is refused. Returns the
-    /// rows moved, by transition. A released chain descendant with no execution time and a parent-terminal run
-    /// condition gets the store's now as its execution time, because no claim selects an untimed row once the claim
+    /// rows moved, by transition. A released chain descendant with no scheduled time and a parent-terminal run
+    /// condition gets the store's now as its scheduled time, because no claim selects an untimed row once the claim
     /// that would have run it in-tree is gone. Also settles any <c>Idle</c> untimed child of an already-terminal
     /// parent whose claim lapsed or was released (leaving live child claims and never-claimed
     /// <see cref="RowLeaseState.Idle" /> rows untouched, and without incrementing <see cref="JobReclaimCounts" />):
-    /// parent-terminal-gated children get the store's now as their execution time with any expired active lease
+    /// parent-terminal-gated children get the store's now as their scheduled time with any expired active lease
     /// abandoned, and ungated children are skipped with their subtrees.
     /// </summary>
     /// <param name="cancellationToken">Token that aborts the sweep.</param>
@@ -913,7 +914,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// invariant for materialization.
     /// </remarks>
     /// <exception cref="ArgumentException">
-    /// <see cref="CronScheduleMaterialization.ExecutionTimeUtc"/> does not equal the advance's reconciled instant.
+    /// <see cref="CronScheduleMaterialization.ScheduledAt"/> does not equal the advance's reconciled instant.
     /// </exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
     Task<CronScheduleMaterializationResult> MaterializeCronScheduleOccurrenceAsync(
@@ -936,7 +937,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// Unlike the ordinary advance this is expected to be one <b>transaction</b>, not one statement: the occurrence
     /// resolution and the watermark move must not interleave, or a crash between them leaves the backlog partly
     /// resolved with the watermark already past it. That is safe here specifically because
-    /// <see cref="CronRecoveryRequest.RecoveredThroughUtc"/> is a caller-supplied store instant rather than a live
+    /// <see cref="CronRecoveryRequest.RecoveredThrough"/> is a caller-supplied store instant rather than a live
     /// clock read, so no database-clock expression is frozen at transaction open.
     /// </para>
     /// <para>
@@ -950,10 +951,10 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// Bounded-prefix selection is part of the contract, not a provider detail. When
     /// <see cref="CronRecoveryRequest.Policy"/> is <see cref="MissedRunPolicy.Coalesce"/>,
     /// <see cref="CronRecoveryRequest.EvaluationSaturated"/> is <see langword="true"/>, and the coalesce walk over
-    /// <see cref="CronRecoveryRequest.MissedInstantsUtc"/> produces no run because every examined instant is already
-    /// accounted for, the provider MUST persist <see cref="CronRecoveryRequest.BoundedProgressThroughUtc"/> and
-    /// <see cref="CronRecoveryRequest.NextDueAfterBoundedProgressUtc"/> as the new watermark and projection, NOT
-    /// <see cref="CronRecoveryRequest.RecoveredThroughUtc"/> and <see cref="CronRecoveryRequest.NextDueUtc"/>. The
+    /// <see cref="CronRecoveryRequest.MissedInstants"/> produces no run because every examined instant is already
+    /// accounted for, the provider MUST persist <see cref="CronRecoveryRequest.BoundedProgressThrough"/> and
+    /// <see cref="CronRecoveryRequest.NextDueAfterBoundedProgress"/> as the new watermark and projection, NOT
+    /// <see cref="CronRecoveryRequest.RecoveredThrough"/> and <see cref="CronRecoveryRequest.NextDueAt"/>. The
     /// evaluation ceiling truncated the walk, so carrying the watermark to the full recovery instant would step past
     /// a tail this pass never examined and nothing would revisit it; stopping at the examined prefix leaves that tail
     /// for a later recovery pass. The <c>boundedPrefixOnly</c> branch of
@@ -1006,8 +1007,8 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <summary>
     /// Recovers the time jobs held by a node that coordination has declared dead, applying each row's
     /// <c>OnNodeDeath</c> policy: <c>Retry</c> → released to <c>Idle</c>, <c>MarkFailed</c> → <c>Failed</c>,
-    /// <c>Skip</c> → <c>Skipped</c>. A released chain descendant with no execution time and a parent-terminal run
-    /// condition gets the store's now as its execution time, as <see cref="ReclaimStalledTimeJobsAsync"/> does.
+    /// <c>Skip</c> → <c>Skipped</c>. A released chain descendant with no scheduled time and a parent-terminal run
+    /// condition gets the store's now as its scheduled time, as <see cref="ReclaimStalledTimeJobsAsync"/> does.
     /// </summary>
     /// <param name="instanceIdentifier">
     /// The dead node's <c>cluster/node@incarnation</c> owner identity. Only rows owned by exactly this identity are
@@ -1033,7 +1034,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// coordination liveness snapshot to recover rows whose owner identity can no longer be observed at all —
     /// a superseded incarnation (its successor's registration instantly removes it from every snapshot, so it
     /// is never classified <c>Dead</c>) or a dead identity already pruned past its retention window. Rows with
-    /// a <see langword="null"/> execution time (non-timed chain descendants) are matched by no other sweep in that state.
+    /// a <see langword="null"/> scheduled time (non-timed chain descendants) are matched by no other sweep in that state.
     /// </summary>
     /// <param name="cancellationToken">Token that aborts the query.</param>
     /// <returns>Distinct non-null owner identity strings; empty when nothing is stamped.</returns>
@@ -1100,7 +1101,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// concurrent scheduler are omitted.
     /// </returns>
     /// <remarks>
-    /// Creation is deduplicated at the storage level by <c>(ExecutionTime, CronJobId)</c> rather than by a coarse
+    /// Creation is deduplicated at the storage level by <c>(ScheduledAt, CronJobId)</c> rather than by a coarse
     /// distributed lock — storage dedup is the correctness boundary, and a lock would only serialize independent
     /// occurrences. The node-death policy is re-stamped from the definition on every claim so a policy change
     /// takes effect on re-queue instead of being pinned at row creation.
@@ -1113,7 +1114,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
 
     /// <summary>
     /// Fallback claim sweep for cron occurrences the main scheduler path missed: claims acquirable occurrences
-    /// whose execution time is more than one second in the past, oldest first, in a capped batch. The cron
+    /// whose scheduled time is more than one second in the past, oldest first, in a capped batch. The cron
     /// counterpart of <see cref="QueueTimedOutTimeJobsAsync"/>.
     /// </summary>
     /// <param name="cancellationToken">Token that aborts the sweep between rows.</param>
@@ -1176,7 +1177,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
 
     /// <summary>
     /// Hands a started cron occurrence back to <c>Idle</c> without charging its retry budget. The cron mirror of
-    /// <see cref="ReleaseInProgressTimeJobAsync"/>; the occurrence keeps its execution time, which identifies it.
+    /// <see cref="ReleaseInProgressTimeJobAsync"/>; the occurrence keeps its scheduled time, which identifies it.
     /// </summary>
     /// <param name="row">
     /// The claimed run. Only an <c>InProgress</c> row whose live lease is still this generation is released.
@@ -1232,7 +1233,8 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// </param>
     /// <param name="cancellationToken">Token that aborts the batch.</param>
     /// <returns>
-    /// The ids of <paramref name="rows"/> that passed the fence and were stamped, in no guaranteed order.
+    /// The ids of <paramref name="rows"/> that passed the fence, in no guaranteed order. A replayed end is included and
+    /// writes nothing, as in <see cref="UpdateTimeJobsWithUnifiedContextAsync"/>.
     /// </returns>
     /// <remarks>
     /// The cron mirror of <see cref="UpdateTimeJobsWithUnifiedContextAsync"/>, including the claim-owner fence and the
@@ -1324,7 +1326,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
 
     /// <summary>
     /// Atomically moves a <c>Failed</c>, <c>Cancelled</c>, or <c>Skipped</c> cron occurrence back to <c>Idle</c>:
-    /// <c>RetryCount</c> 0 and exception, owner, lease, and run audit cleared. <c>ExecutionTime</c> is kept because it
+    /// <c>RetryCount</c> 0 and exception, owner, lease, and run audit cleared. <c>ScheduledAt</c> is kept because it
     /// identifies the scheduled instant the occurrence stands for, so the fallback claim picks the row up. <c>TraceParent</c> is replaced with
     /// <paramref name="traceParent"/>, because the requeue is the new cause.
     /// </summary>
@@ -1388,7 +1390,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// filter runs before roots are selected, a predicate that matches only child rows yields nothing.
     /// </param>
     /// <param name="cancellationToken">Token that aborts the query.</param>
-    /// <returns>Matching root jobs ordered by execution time, most recent first; empty when nothing matches.</returns>
+    /// <returns>Matching root jobs ordered by scheduled time, most recent first; empty when nothing matches.</returns>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
     Task<TTimeJob[]> GetTimeJobsAsync(
         Expression<Func<TTimeJob, bool>>? predicate,
@@ -1403,8 +1405,8 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <param name="pageSize">Maximum number of root jobs on the page.</param>
     /// <param name="cancellationToken">Token that aborts the query.</param>
     /// <returns>
-    /// The requested page ordered by execution time, most recent first, then by <c>Id</c> so roots that share an
-    /// execution time keep one order across pages, with a total count that reflects matching <b>root</b> jobs only —
+    /// The requested page ordered by scheduled time, most recent first, then by <c>Id</c> so roots that share a
+    /// scheduled time keep one order across pages, with a total count that reflects matching <b>root</b> jobs only —
     /// child rows are never counted or paged independently.
     /// </returns>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
@@ -1446,7 +1448,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// This is the enqueue path for a job that runs now or after a delay;
     /// <see cref="AddTimeJobsAsync(TTimeJob[],CancellationToken)"/> remains the raw insert for jobs whose due times are
     /// already absolute. Read the store's clock once for the whole call, pass that instant to
-    /// <paramref name="seeder"/> for every root, and set the root's <c>ExecutionTime</c> to each non-null result before
+    /// <paramref name="seeder"/> for every root, and set the root's <c>ScheduledAt</c> to each non-null result before
     /// inserting. Descendants are not seeded.
     /// <para>
     /// <b>The anchor must be the store's CURRENT STATEMENT clock</b> — PostgreSQL <c>clock_timestamp()</c>, SQL Server
@@ -1536,13 +1538,13 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     );
 
     /// <summary>
-    /// Re-stamps a ready workflow completion row's <c>ExecutionTime</c> to the store's current instant (even when its
+    /// Re-stamps a ready workflow completion row's <c>ScheduledAt</c> to the store's current instant (even when its
     /// due time lies in the future) once no sibling workflow member is <c>Idle</c>, <c>Queued</c>, or
     /// <c>InProgress</c>, so the main peek claims it promptly.
     /// </summary>
     /// <param name="workflowId">Identifier of the workflow instance.</param>
     /// <param name="cancellationToken">Token that aborts the release.</param>
-    /// <returns>The completion row's re-stamped execution time when ready, or <see langword="null"/> otherwise.</returns>
+    /// <returns>The completion row's re-stamped scheduled time when ready, or <see langword="null"/> otherwise.</returns>
     Task<DateTime?> ReleaseWorkflowCompletionAsync(Guid workflowId, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -1557,7 +1559,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// Claims up to <paramref name="maxBatchSize"/> completion rows of running, undecided workflows whose deadline has
     /// elapsed on the store clock (zero slack, skipping the ordinary overdue window and regardless of unfinished
     /// members or the completion row's initial due time, while still respecting any stored retry backoff
-    /// <c>RetryCount &gt; 0 &amp;&amp; ExecutionTime &gt; storeNow</c>), ordered by <c>(DeadlineAt, Id)</c>.
+    /// <c>RetryCount &gt; 0 &amp;&amp; ScheduledAt &gt; storeNow</c>), ordered by <c>(DeadlineAt, Id)</c>.
     /// </summary>
     /// <param name="maxBatchSize">Maximum number of completion rows to claim in this pass; must be positive.</param>
     /// <param name="cancellationToken">Token that aborts the claim sweep.</param>
@@ -1885,7 +1887,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// </para>
     /// <para>
     /// A cron occurrence is deleted only when its instant is at or before its definition's
-    /// <see cref="CronJobEntity.ReconciledThroughUtc"/>, so the scheduler cannot materialize that instant again, and
+    /// <see cref="CronJobEntity.ReconciledThrough"/>, so the scheduler cannot materialize that instant again, and
     /// only while a later occurrence of the definition has started or finished, so its last run stays readable. Its
     /// window is the request's cron occurrence window for its status, or the general one when that is unset.
     /// </para>
@@ -1957,7 +1959,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <param name="cancellationToken">Token that aborts the query.</param>
     /// <returns>
     /// One entry per observed status; statuses with no rows are omitted, so callers that need a full status axis
-    /// zero-fill client-side. Entries are ordered by the most recent execution time carrying that status, most
+    /// zero-fill client-side. Entries are ordered by the most recent scheduled time carrying that status, most
     /// recent first, so a caller merging several sources' counts keeps a stable first-appearance order.
     /// </returns>
     /// <remarks>
@@ -1977,14 +1979,14 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
         [
             .. timeJobs
                 .GroupBy(x => x.Status)
-                .Select(group => (Status: group.Key, Count: group.Count(), LastSeen: group.Max(x => x.ExecutionTime)))
+                .Select(group => (Status: group.Key, Count: group.Count(), LastSeen: group.Max(x => x.ScheduledAt)))
                 .OrderByDescending(x => x.LastSeen ?? DateTime.MinValue)
                 .Select(x => (x.Status, x.Count)),
         ];
     }
 
     /// <summary>
-    /// Returns per-(day, status) counts of ROOT time jobs whose execution time falls inside the inclusive UTC date
+    /// Returns per-(day, status) counts of ROOT time jobs whose scheduled time falls inside the inclusive UTC date
     /// window, aggregated in storage — the dashboard's time-job graph read.
     /// </summary>
     /// <param name="startDate">First UTC calendar day included.</param>
@@ -1995,7 +1997,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// their own date axis. Counts are per calendar day in UTC.
     /// </returns>
     /// <remarks>
-    /// Counts ROOT jobs only and excludes rows with a <see langword="null"/> execution time (non-timed chain
+    /// Counts ROOT jobs only and excludes rows with a <see langword="null"/> scheduled time (non-timed chain
     /// descendants), matching the window the dashboard previously passed to <see cref="GetTimeJobsAsync"/>.
     /// Default interface method: the default projects through <see cref="GetTimeJobsAsync"/> and groups
     /// client-side; providers that can express a <c>GROUP BY</c> should override it.
@@ -2009,15 +2011,15 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     {
         var timeJobs = await GetTimeJobsAsync(
                 x =>
-                    (x.ExecutionTime != null)
-                    && x.ExecutionTime.Value.Date >= startDate
-                    && x.ExecutionTime.Value.Date <= endDate,
+                    (x.ScheduledAt != null)
+                    && x.ScheduledAt.Value.Date >= startDate
+                    && x.ScheduledAt.Value.Date <= endDate,
                 cancellationToken
             )
             .ConfigureAwait(false);
 
         return timeJobs
-            .GroupBy(x => new { x.ExecutionTime!.Value.Date, x.Status })
+            .GroupBy(x => new { x.ScheduledAt!.Value.Date, x.Status })
             .Select(group => (group.Key.Date, group.Key.Status, group.Count()))
             .ToList();
     }
@@ -2028,7 +2030,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// </summary>
     /// <param name="cancellationToken">Token that aborts the query.</param>
     /// <returns>
-    /// One entry per distinct non-null owner id, ordered by the most recent execution time among that owner's
+    /// One entry per distinct non-null owner id, ordered by the most recent scheduled time among that owner's
     /// counted rows, most recent first. Rows with no owner id are omitted.
     /// </returns>
     /// <remarks>
@@ -2052,7 +2054,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
             .. timeJobs
                 .Where(x => x.Lease.Holder != null)
                 .GroupBy(x => x.Lease.Holder!)
-                .Select(group => (OwnerId: group.Key, Count: group.Count(), LastSeen: group.Max(x => x.ExecutionTime)))
+                .Select(group => (OwnerId: group.Key, Count: group.Count(), LastSeen: group.Max(x => x.ScheduledAt)))
                 .OrderByDescending(x => x.LastSeen ?? DateTime.MinValue)
                 .Select(x => (x.OwnerId, x.Count)),
         ];
@@ -2077,12 +2079,12 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// paused.
     /// </summary>
     /// <param name="cronJobId">The cron-definition identifier.</param>
-    /// <param name="operationTimeUtc">The operation timestamp used for definition and occurrence audit fields.</param>
+    /// <param name="auditAt">The operation timestamp used for definition and occurrence audit fields.</param>
     /// <param name="cancellationToken">Cancels the atomic pause operation.</param>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
     Task<TCronJob?> PauseCronJobAsync(
         Guid cronJobId,
-        DateTimeOffset operationTimeUtc,
+        DateTimeOffset auditAt,
         CancellationToken cancellationToken = default
     );
 
@@ -2097,14 +2099,14 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// Creates the single first occurrence strictly after the supplied store-authoritative resume instant. The
     /// provider invokes it only after winning the revision/pause fence and inside the atomic transition.
     /// </param>
-    /// <param name="operationTimeUtc">The operation timestamp used for definition audit fields.</param>
+    /// <param name="auditAt">The operation timestamp used for definition audit fields.</param>
     /// <param name="cancellationToken">Cancels the atomic resume operation.</param>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
     Task<TCronJob?> ResumeCronJobAsync(
         Guid cronJobId,
         long expectedScheduleRevision,
         Func<DateTime, CronJobOccurrenceEntity<TCronJob>?> nextOccurrenceFactory,
-        DateTimeOffset operationTimeUtc,
+        DateTimeOffset auditAt,
         CancellationToken cancellationToken = default
     );
 
@@ -2117,12 +2119,12 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// The definitions, expected revisions, and optional factories that derive active schedule replacements from the
     /// exact store anchors supplied by the provider inside the transaction.
     /// </param>
-    /// <param name="operationTimeUtc">The operation timestamp shared by every accepted update.</param>
+    /// <param name="auditAt">The operation timestamp shared by every accepted update.</param>
     /// <param name="cancellationToken">Cancels the atomic batch operation.</param>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
     Task<TCronJob[]?> UpdateCronJobsAtomicallyAsync(
         CronJobAtomicUpdate<TCronJob>[] updates,
-        DateTimeOffset operationTimeUtc,
+        DateTimeOffset auditAt,
         CancellationToken cancellationToken = default
     );
 
@@ -2245,7 +2247,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <param name="cancellationToken">Token that aborts the query.</param>
     /// <returns>
     /// Matching occurrences, newest first; empty when nothing matches. The exact ordering key is provider-defined
-    /// — the relational provider orders by execution time and the in-memory provider by creation time — so callers
+    /// — the relational provider orders by scheduled time and the in-memory provider by creation time — so callers
     /// that depend on a precise order must sort the result themselves.
     /// </returns>
     /// <remarks>
@@ -2288,10 +2290,10 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     {
         var occurrences = await GetAllCronJobOccurrencesAsync(x => x.CronJobId == cronJobId, cancellationToken)
             .ConfigureAwait(false);
-        var range = CronOccurrenceGraphRangeSelector.Select(occurrences.Select(x => x.ExecutionTime), today);
+        var range = CronOccurrenceGraphRangeSelector.Select(occurrences.Select(x => x.ScheduledAt), today);
         var counts = occurrences
-            .Where(x => x.ExecutionTime.Date >= range.StartDate && x.ExecutionTime.Date <= range.EndDate)
-            .GroupBy(x => new { x.ExecutionTime.Date, x.Status })
+            .Where(x => x.ScheduledAt.Date >= range.StartDate && x.ScheduledAt.Date <= range.EndDate)
+            .GroupBy(x => new { x.ScheduledAt.Date, x.Status })
             .Select(group => new CronOccurrenceStatusCount
             {
                 Date = group.Key.Date,
@@ -2342,14 +2344,14 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     );
 
     /// <summary>
-    /// Inserts one on-demand "run this cron now" occurrence, stamping its <c>ExecutionTime</c> from the store's own
+    /// Inserts one on-demand "run this cron now" occurrence, stamping its <c>ScheduledAt</c> from the store's own
     /// clock in the same write.
     /// </summary>
     /// <param name="occurrence">
-    /// The occurrence to insert. Its incoming <c>ExecutionTime</c> is ignored; on return it carries the persisted one.
+    /// The occurrence to insert. Its incoming <c>ScheduledAt</c> is ignored; on return it carries the persisted one.
     /// </param>
     /// <param name="cancellationToken">Token that aborts the write.</param>
-    /// <returns>The <c>ExecutionTime</c> the occurrence was persisted with.</returns>
+    /// <returns>The <c>ScheduledAt</c> the occurrence was persisted with.</returns>
     /// <remarks>
     /// Claims decide due-ness on the store's clock, so an occurrence stamped from a node minutes ahead of the database
     /// would not be claimable until the database caught up whenever its immediate acquire loses (for example to a
@@ -2410,7 +2412,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <param name="cancellationToken">Token that aborts the query.</param>
     /// <returns>
     /// One entry per observed status; statuses with no rows are omitted. Entries are ordered by the most recent
-    /// execution time carrying that status, most recent first, so a caller merging several sources' counts keeps a
+    /// scheduled time carrying that status, most recent first, so a caller merging several sources' counts keeps a
     /// stable first-appearance order.
     /// </returns>
     /// <remarks>
@@ -2429,14 +2431,14 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
         [
             .. occurrences
                 .GroupBy(x => x.Status)
-                .Select(group => (Status: group.Key, Count: group.Count(), LastSeen: group.Max(x => x.ExecutionTime)))
+                .Select(group => (Status: group.Key, Count: group.Count(), LastSeen: group.Max(x => x.ScheduledAt)))
                 .OrderByDescending(x => x.LastSeen)
                 .Select(x => (x.Status, x.Count)),
         ];
     }
 
     /// <summary>
-    /// Returns per-(day, status) counts of cron occurrences whose execution time falls inside the inclusive UTC
+    /// Returns per-(day, status) counts of cron occurrences whose scheduled time falls inside the inclusive UTC
     /// date window, aggregated in storage — the dashboard's cron-occurrence graph read.
     /// </summary>
     /// <param name="startDate">First UTC calendar day included.</param>
@@ -2458,19 +2460,19 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     )
     {
         var occurrences = await GetAllCronJobOccurrencesAsync(
-                x => x.ExecutionTime.Date >= startDate && x.ExecutionTime.Date <= endDate,
+                x => x.ScheduledAt.Date >= startDate && x.ScheduledAt.Date <= endDate,
                 cancellationToken
             )
             .ConfigureAwait(false);
 
         return occurrences
-            .GroupBy(x => new { x.ExecutionTime.Date, x.Status })
+            .GroupBy(x => new { x.ScheduledAt.Date, x.Status })
             .Select(group => (group.Key.Date, group.Key.Status, group.Count()))
             .ToList();
     }
 
     /// <summary>
-    /// Returns per-(day, status) counts of one cron definition's occurrences whose execution time falls inside the
+    /// Returns per-(day, status) counts of one cron definition's occurrences whose scheduled time falls inside the
     /// inclusive UTC date window, aggregated in storage — the dashboard's per-definition graph read.
     /// </summary>
     /// <param name="cronJobId">The cron definition whose occurrences are counted.</param>
@@ -2494,13 +2496,13 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     )
     {
         var occurrences = await GetAllCronJobOccurrencesAsync(
-                x => x.CronJobId == cronJobId && x.ExecutionTime.Date >= startDate && x.ExecutionTime.Date <= endDate,
+                x => x.CronJobId == cronJobId && x.ScheduledAt.Date >= startDate && x.ScheduledAt.Date <= endDate,
                 cancellationToken
             )
             .ConfigureAwait(false);
 
         return occurrences
-            .GroupBy(x => new { x.ExecutionTime.Date, x.Status })
+            .GroupBy(x => new { x.ScheduledAt.Date, x.Status })
             .Select(group => (group.Key.Date, group.Key.Status, group.Count()))
             .ToList();
     }
@@ -2512,7 +2514,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// </summary>
     /// <param name="cancellationToken">Token that aborts the query.</param>
     /// <returns>
-    /// One entry per distinct non-null owner id, ordered by the most recent execution time among that owner's
+    /// One entry per distinct non-null owner id, ordered by the most recent scheduled time among that owner's
     /// counted rows, most recent first. Rows with no owner id are omitted. Grouping is by the owner id's exact
     /// string; owner identity is case-insensitive, so a caller merging several sources folds case-insensitively
     /// client-side (first source's casing wins).
@@ -2537,7 +2539,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
             .. occurrences
                 .Where(x => x.Lease.Holder != null)
                 .GroupBy(x => x.Lease.Holder!)
-                .Select(group => (OwnerId: group.Key, Count: group.Count(), LastSeen: group.Max(x => x.ExecutionTime)))
+                .Select(group => (OwnerId: group.Key, Count: group.Count(), LastSeen: group.Max(x => x.ScheduledAt)))
                 .OrderByDescending(x => x.LastSeen)
                 .Select(x => (x.OwnerId, x.Count)),
         ];

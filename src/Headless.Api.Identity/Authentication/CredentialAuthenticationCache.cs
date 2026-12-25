@@ -2,6 +2,7 @@
 
 using System.Buffers;
 using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
@@ -27,11 +28,14 @@ namespace Headless.Api.Identity;
 /// Like <c>UserAgentParser</c>, it owns private <see cref="MemoryCache"/> instances rather than the host's shared
 /// <c>IMemoryCache</c>: entries derive from request credentials, must not compete for the application's cache budget,
 /// and never cross a process boundary. Each scheme gets its own size-bounded cache, created on its first use with that
-/// scheme's <c>CredentialCacheMaxEntries</c>.
+/// scheme's <c>CredentialCacheMaxEntries</c>, and publishes its hits and misses under a name that ends in the scheme.
 /// </para>
 /// </remarks>
-internal sealed class CredentialAuthenticationCache(TimeProvider timeProvider) : IDisposable
+internal sealed class CredentialAuthenticationCache(TimeProvider timeProvider, IMeterFactory? meterFactory = null)
+    : IDisposable
 {
+    internal const string CacheNamePrefix = "Headless.Api.Identity.Credentials.";
+
     internal static readonly TimeSpan MaxDuration = TimeSpan.FromHours(1);
 
     private const int _StackallocThreshold = 256;
@@ -171,7 +175,15 @@ internal sealed class CredentialAuthenticationCache(TimeProvider timeProvider) :
             if (!_schemes.TryGetValue(scheme, out cache))
             {
                 cache = new MemoryCache(
-                    new MemoryCacheOptions { SizeLimit = options.CredentialCacheMaxEntries, Clock = _clock }
+                    new MemoryCacheOptions
+                    {
+                        Name = CacheNamePrefix + scheme,
+                        SizeLimit = options.CredentialCacheMaxEntries,
+                        Clock = _clock,
+                        TrackStatistics = true,
+                    },
+                    loggerFactory: null,
+                    meterFactory
                 );
                 _schemes[scheme] = cache;
             }

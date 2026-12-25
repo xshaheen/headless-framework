@@ -39,10 +39,7 @@ public sealed class FeatureChangedMessageContractTests : TestBase
                     setup.UseInMemoryStorage();
                     setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
                     setup.UseConventions(static conventions =>
-                        conventions
-                            .UseKebabCaseMessageNames()
-                            .WithMessageNamePrefix("app.")
-                            .WithMessageNameSuffix(".event")
+                        conventions.UseKebabCaseMessageNames().WithMessageNameSuffix(".event")
                     );
                 });
                 services.ConfigureMessaging(static messaging => messaging.AddModule<TestAssemblyMessagingModule>());
@@ -143,7 +140,6 @@ public sealed class FeatureChangedMessageContractTests : TestBase
                 "true",
                 FeatureValueProviderNames.Tenant,
                 "tenant-1",
-                forceToSet: true,
                 cancellationToken: AbortToken
             );
 
@@ -155,7 +151,6 @@ public sealed class FeatureChangedMessageContractTests : TestBase
                 new Dictionary<string, string?>(StringComparer.Ordinal) { ["App.Reports"] = "false" },
                 FeatureValueProviderNames.Tenant,
                 providerKey: "tenant-1",
-                forceToSet: true,
                 cancellationToken: AbortToken
             );
 
@@ -251,7 +246,6 @@ public sealed class FeatureChangedMessageContractTests : TestBase
                 "true",
                 FeatureValueProviderNames.Tenant,
                 "tenant-1",
-                forceToSet: true,
                 cancellationToken: AbortToken
             );
 

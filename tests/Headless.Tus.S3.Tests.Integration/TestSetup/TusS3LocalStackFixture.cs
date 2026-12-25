@@ -4,6 +4,7 @@ using Headless.Testing.Testcontainers;
 using Headless.Tus;
 using Microsoft.Extensions.Logging;
 using Testcontainers.LocalStack;
+using tusdotnet.Interfaces;
 
 namespace Tests.TestSetup;
 
@@ -23,9 +24,14 @@ public sealed class TusS3LocalStackFixture
         return new S3TestClient(Container.GetConnectionString(), "test", "test", "us-east-1", TusS3Provider.Aws);
     }
 
-    public Task<TusS3Store> CreateStoreAsync(ILoggerFactory loggerFactory, CancellationToken cancellationToken)
+    public Task<TusS3Store> CreateStoreAsync(
+        ILoggerFactory loggerFactory,
+        TimeProvider? timeProvider,
+        ITusFileIdProvider? fileIdProvider,
+        CancellationToken cancellationToken
+    )
     {
-        return _stores.CreateAsync(CreateClient(), loggerFactory, cancellationToken);
+        return _stores.CreateAsync(CreateClient(), loggerFactory, timeProvider, fileIdProvider, cancellationToken);
     }
 
     // A random host port (the container builder's default): a fixed binding collides when two worktrees run the suite.

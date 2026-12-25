@@ -105,7 +105,8 @@ internal sealed class ConsumeMiddlewarePipeline(
             {
                 // Zero-middleware fast path: with no ring to wrap there is no delegate chain to build and
                 // no completion flag to track — that flag only feeds the middleware error filters below.
-                await _InvokeInnerAsync(descriptor, consumeContext, provider).ConfigureAwait(false);
+                await _InvokeInnerAsync(descriptor, context.RuntimeHandler, consumeContext, provider)
+                    .ConfigureAwait(false);
                 consumeContext.MarkCompleted();
             }
             else
@@ -116,7 +117,8 @@ internal sealed class ConsumeMiddlewarePipeline(
 
                 Func<ValueTask> next = async () =>
                 {
-                    await _InvokeInnerAsync(descriptor, consumeContext, provider).ConfigureAwait(false);
+                    await _InvokeInnerAsync(descriptor, context.RuntimeHandler, consumeContext, provider)
+                        .ConfigureAwait(false);
 
                     innerRingCompleted.Value = true;
                     consumeContext.MarkCompleted();
@@ -170,6 +172,7 @@ internal sealed class ConsumeMiddlewarePipeline(
 
     private async ValueTask _InvokeInnerAsync(
         ConsumerExecutorDescriptor descriptor,
+        IRuntimeMessageHandlerInvoker? runtimeHandler,
         ConsumeContext consumeContext,
         IServiceProvider provider
     )
@@ -183,18 +186,20 @@ internal sealed class ConsumeMiddlewarePipeline(
             return;
         }
 
-        if (
-            descriptor.HandlerId is { Length: > 0 } handlerId
-            && runtimeRegistry.TryGetInvoker(
+        if (runtimeHandler is null && descriptor.HandlerId is { Length: > 0 } handlerId)
+        {
+            _ = runtimeRegistry.TryGetInvoker(
                 descriptor.MessageName,
                 descriptor.SubscriptionName,
                 handlerId,
                 descriptor.Lane,
-                out var runtimeInvoker
-            )
-        )
+                out runtimeHandler
+            );
+        }
+
+        if (runtimeHandler is not null)
         {
-            await runtimeInvoker
+            await runtimeHandler
                 .InvokeAsync(consumeContext, provider, consumeContext.CancellationToken)
                 .ConfigureAwait(false);
 

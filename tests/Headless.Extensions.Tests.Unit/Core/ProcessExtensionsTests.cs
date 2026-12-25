@@ -53,8 +53,7 @@ public sealed class ProcessExtensionsTests : TestBase
         }
 
         // then
-        first.Should().Be(new ProcessStreamedOutput(ProcessStreamedOutputType.StandardOutput, "ready"));
-        _AssertBackgroundChildWasKilled();
+        _AssertProcessTreeWasKilled(first);
     }
 
     [Fact]
@@ -65,17 +64,36 @@ public sealed class ProcessExtensionsTests : TestBase
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
 
         // when
+        ProcessStreamedOutput? first = null;
+
         var act = async () =>
         {
-            await foreach (var _ in psi.RunAndStreamAsync(cts.Token))
+            await foreach (var item in psi.RunAndStreamAsync(cts.Token))
             {
+                first = item;
                 await cts.CancelAsync();
             }
         };
 
         // then
         await act.Should().ThrowAsync<OperationCanceledException>();
-        _AssertBackgroundChildWasKilled();
+        _AssertProcessTreeWasKilled(first);
+    }
+
+    [Fact]
+    public async Task run_and_stream_does_not_start_the_process_when_already_canceled()
+    {
+        // given — starting this process would fail with "file not found"
+        var psi = new ProcessStartInfo { FileName = _marker, UseShellExecute = false };
+
+        // when
+        var act = async () =>
+        {
+            await foreach (var _ in psi.RunAndStreamAsync(new CancellationToken(canceled: true))) { }
+        };
+
+        // then
+        await act.Should().ThrowAsync<OperationCanceledException>();
     }
 
     /// <summary>
@@ -86,13 +104,18 @@ public sealed class ProcessExtensionsTests : TestBase
     /// </summary>
     private ProcessStartInfo _ShellWithBackgroundChild()
     {
-        // The child prints "ready" only after it has started its sleep, so the whole tree exists when the consumer
-        // stops, and no process is still being started while the tree is killed.
-        return _Shell("(sleep 60 & echo ready; wait; : > \"$1\") & wait", _marker);
+        // The child prints the shell's process id only after it has started its sleep, so the whole tree exists when
+        // the consumer stops, and no process is still being started while the tree is killed.
+        return _Shell("(sleep 60 & echo $$; wait; : > \"$1\") & wait", _marker);
     }
 
-    private void _AssertBackgroundChildWasKilled()
+    private void _AssertProcessTreeWasKilled(ProcessStreamedOutput? processId)
     {
+        processId!.Type.Should().Be(ProcessStreamedOutputType.StandardOutput);
+        var findShell = () => Process.GetProcessById(int.Parse(processId.Text, CultureInfo.InvariantCulture));
+
+        // The missing marker alone proves nothing: an enumeration that ends without a kill leaves the child asleep.
+        findShell.Should().Throw<ArgumentException>("the shell is gone once the enumeration has ended");
         File.Exists(_marker).Should().BeFalse("the whole process tree is killed, not only the shell");
     }
 

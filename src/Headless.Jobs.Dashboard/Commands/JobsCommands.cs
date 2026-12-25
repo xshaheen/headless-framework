@@ -2,6 +2,8 @@
 
 using Headless.Checks;
 using Headless.Dashboard;
+using Headless.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace Headless.Jobs;
 
@@ -23,15 +25,17 @@ internal sealed class JobsCommands(
     IJobsHostScheduler scheduler,
     JobsChangePublisher publisher,
     TimeProvider timeProvider,
-    JobsForwarding? forwarding = null
+    JobsForwarding? forwarding = null,
+    ILogger<JobsCommands>? logger = null,
+    ILogTextMasker? textMasker = null
 )
 {
     public const string ExpressionArgument = "expression";
     public const string TimeZoneArgument = "timeZoneId";
-    public const string ExecutionTimeArgument = "executionTime";
+    public const string ScheduledAtArgument = "scheduledAt";
     public const string RequestArgument = "request";
     public const string RetriesArgument = "retries";
-    public const string RetryIntervalsArgument = "retryIntervals";
+    public const string RetryDelaysArgument = "retryDelaySeconds";
     public const string ExpectedRevisionArgument = "expectedRevision";
     public const string CompensationJobIdArgument = "compensationJobId";
 
@@ -171,8 +175,8 @@ internal sealed class JobsCommands(
                 [
                     new()
                     {
-                        Name = ExecutionTimeArgument,
-                        Label = "Execution time",
+                        Name = ScheduledAtArgument,
+                        Label = "Scheduled at",
                         Kind = DashboardArgumentKind.DateTime,
                     },
                     new()
@@ -192,8 +196,8 @@ internal sealed class JobsCommands(
                     },
                     new()
                     {
-                        Name = RetryIntervalsArgument,
-                        Label = "Retry intervals (seconds)",
+                        Name = RetryDelaysArgument,
+                        Label = "Retry delays (seconds)",
                         Kind = DashboardArgumentKind.Json,
                         MaxLength = 2000,
                     },
@@ -211,8 +215,8 @@ internal sealed class JobsCommands(
                 [
                     new()
                     {
-                        Name = ExecutionTimeArgument,
-                        Label = "Execution time",
+                        Name = ScheduledAtArgument,
+                        Label = "Scheduled at",
                         Kind = DashboardArgumentKind.DateTime,
                         NotBeforeNow = true,
                     },
@@ -403,7 +407,7 @@ internal sealed class JobsCommands(
 
         foreach (var id in request.Ids)
         {
-            var (row, refused) = await _ApplyAsync(request, id, cancellationToken).ConfigureAwait(false);
+            var (row, refused) = await _TryApplyAsync(request, id, cancellationToken).ConfigureAwait(false);
 
             // A call on one object the rules refuse answers as a refusal: nothing changed, and the caller learns why.
             if (refused && request.Ids.Count == 1)
@@ -501,10 +505,28 @@ internal sealed class JobsCommands(
 
         foreach (var target in chunk.Targets)
         {
-            rows.Add(await _ApplyOperationAsync(kind, target, cancellationToken).ConfigureAwait(false));
+            rows.Add(await _TryApplyOperationAsync(kind, target, cancellationToken).ConfigureAwait(false));
         }
 
         return new DashboardOperationChunk { Rows = rows, NextCursor = chunk.Next?.ToString() };
+    }
+
+    private async Task<DashboardRowResult> _TryApplyOperationAsync(
+        JobOperationKind kind,
+        JobOperationTarget target,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            return await _ApplyOperationAsync(kind, target, cancellationToken).ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // One row's failure is reported on that row, so the Operation runs on and the operator log counts only that row as failed.
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+#pragma warning restore CA1031
+        {
+            return _Failure(target.Id.ToString(), exception);
+        }
     }
 
     private async Task<DashboardRowResult> _ApplyOperationAsync(
@@ -559,6 +581,26 @@ internal sealed class JobsCommands(
 
                 return _Done(id);
             }
+        }
+    }
+
+    private async Task<(DashboardRowResult Row, bool Refused)> _TryApplyAsync(
+        DashboardCommandRequest request,
+        string id,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            return await _ApplyAsync(request, id, cancellationToken).ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // One row's failure is reported on that row, so the rows before and after it keep their own outcome.
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+#pragma warning restore CA1031
+        {
+            // Not a refusal: the store may have written part of the change, so the call answers with the failure
+            // instead of claiming that nothing changed.
+            return (_Failure(id, exception), false);
         }
     }
 
@@ -1036,10 +1078,10 @@ internal sealed class JobsCommands(
         try
         {
             created = await _writer
-                .DuplicateTimeJobAsync(run.Id, _Instant(request.Arguments, ExecutionTimeArgument), cancellationToken)
+                .DuplicateTimeJobAsync(run.Id, _Instant(request.Arguments, ScheduledAtArgument), cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is ArgumentException or JobValidatorException)
+        catch (Exception exception) when (exception is ArgumentException or JobValidationException)
         {
             return (_Failed(id, exception.Message), true);
         }
@@ -1214,12 +1256,12 @@ internal sealed class JobsCommands(
     )
     {
         invalid = string.Empty;
-        int[]? intervals = null;
+        TimeSpan[]? delays = null;
 
-        if (_Text(arguments, RetryIntervalsArgument) is { } text && !_TryReadIntervals(text, out intervals))
+        if (_Text(arguments, RetryDelaysArgument) is { } text && !_TryReadDelays(text, out delays))
         {
             edit = new JobsDashboardTimeJobEdit();
-            invalid = "Retry intervals must be a JSON array of whole seconds, such as [30, 60, 300]";
+            invalid = "Retry delays must be a JSON array of seconds, such as [0.5, 30, 300]";
 
             return false;
         }
@@ -1228,7 +1270,7 @@ internal sealed class JobsCommands(
 
         edit = new JobsDashboardTimeJobEdit
         {
-            ExecutionTime = _Instant(arguments, ExecutionTimeArgument),
+            ScheduledAt = _Instant(arguments, ScheduledAtArgument),
             ReplacesRequest = request is not null,
             RequestJson = request,
             // The shell's whole-number check accepts 5.0 and bounds the value, but GetInt32 refuses any token with a
@@ -1239,16 +1281,16 @@ internal sealed class JobsCommands(
                 && retries.TryGetDecimal(out var count)
                     ? (int)count
                     : null,
-            RetryIntervals = intervals,
+            RetryDelays = delays,
         };
 
         return true;
     }
 
-    // The shell checked the text is JSON, not that it is a list of non-negative whole numbers.
-    private static bool _TryReadIntervals(string text, out int[]? intervals)
+    // The shell checked the text is JSON, not that it is a list of delays in seconds.
+    private static bool _TryReadDelays(string text, out TimeSpan[]? delays)
     {
-        intervals = null;
+        delays = null;
 
         try
         {
@@ -1259,19 +1301,23 @@ internal sealed class JobsCommands(
                 return false;
             }
 
-            var values = new List<int>(document.RootElement.GetArrayLength());
+            var values = new List<TimeSpan>(document.RootElement.GetArrayLength());
 
             foreach (var item in document.RootElement.EnumerateArray())
             {
-                if (item.ValueKind != JsonValueKind.Number || !item.TryGetInt32(out var seconds) || seconds < 0)
+                if (
+                    item.ValueKind != JsonValueKind.Number
+                    || !item.TryGetDouble(out var seconds)
+                    || seconds is < 0 or > JobsRequestRules.MaxRetryDelaySeconds
+                )
                 {
                     return false;
                 }
 
-                values.Add(seconds);
+                values.Add(TimeSpan.FromSeconds(seconds));
             }
 
-            intervals = [.. values];
+            delays = [.. values];
 
             return true;
         }
@@ -1687,6 +1733,14 @@ internal sealed class JobsCommands(
             Reason = reason,
         };
 
+    // A storage failure's message reaches the operator's browser, so it is masked like a log entry's.
+    private DashboardRowResult _Failure(string id, Exception exception)
+    {
+        logger?.LogJobsCommandFailed(exception, id);
+
+        return _Failed(id, textMasker?.Mask(exception.Message) ?? exception.Message);
+    }
+
     private static DashboardRowResult _Failed(string id, string reason) =>
         new()
         {
@@ -1712,4 +1766,15 @@ internal sealed class JobsCommands(
         string? Duplicate,
         string? ForceDelete
     );
+}
+
+internal static partial class JobsCommandsLogs
+{
+    [LoggerMessage(
+        EventId = 2040,
+        EventName = "JobsDashboardCommandFailed",
+        Level = LogLevel.Warning,
+        Message = "Jobs dashboard command failed on {RowId}; the row is reported failed."
+    )]
+    internal static partial void LogJobsCommandFailed(this ILogger logger, Exception exception, string rowId);
 }

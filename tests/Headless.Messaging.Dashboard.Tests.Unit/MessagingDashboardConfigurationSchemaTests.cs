@@ -19,12 +19,7 @@ public sealed class MessagingDashboardConfigurationSchemaTests : TestBase
     {
         MessagingDashboardOptions.SectionPath.Should().Be("Headless:Messaging:Dashboard");
 
-        var schemaPath = Path.Combine(
-            _FindRepoRoot(),
-            "src",
-            "Headless.Messaging.Dashboard",
-            "ConfigurationSchema.json"
-        );
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Messaging.Dashboard/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, AbortToken);
@@ -213,21 +208,5 @@ public sealed class MessagingDashboardConfigurationSchemaTests : TestBase
 
         // Direct construction without DI resolves EffectiveNodeName to Environment.MachineName.
         new MessagingDashboardOptions().EffectiveNodeName.Should().Be(Environment.MachineName);
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

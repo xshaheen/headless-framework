@@ -253,7 +253,17 @@ public sealed class AsyncOneTimeRunnerTests : TestBase
 
         runner.Dispose();
 
-        // then — dispose after a successful run must not throw
+        // a late caller finds the work done; it neither runs it again nor fails on the disposed runner
+        await runner.RunAsync(
+            () =>
+            {
+                counter++;
+                return Task.CompletedTask;
+            },
+            AbortToken
+        );
+
+        // then
         counter.Should().Be(1);
     }
 }

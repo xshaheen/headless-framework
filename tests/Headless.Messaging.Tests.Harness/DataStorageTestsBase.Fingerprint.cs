@@ -162,7 +162,7 @@ public abstract partial class DataStorageTestsBase
             )
         )
             .Should()
-            .BeTrue();
+            .Be(ReceivedExceptionStoreOutcome.Stored);
 
         // then
         var stored = (await ReadReceivedFailuresAsync(messageId, AbortToken)).Should().ContainSingle().Subject;
@@ -196,7 +196,7 @@ public abstract partial class DataStorageTestsBase
             )
         )
             .Should()
-            .BeTrue();
+            .Be(ReceivedExceptionStoreOutcome.Stored);
 
         // then
         var stored = (await ReadReceivedFailuresAsync(messageId, AbortToken)).Should().ContainSingle().Subject;
@@ -211,7 +211,7 @@ public abstract partial class DataStorageTestsBase
         var messageId = $"fingerprint-padded-{Guid.NewGuid():N}";
         var origin = CreateMessage(messageId);
 
-        async Task<bool> store(string consumerIdentity, string fingerprint) =>
+        async Task<ReceivedExceptionStoreOutcome> store(string consumerIdentity, string fingerprint) =>
             await storage.StoreReceivedExceptionMessageAsync(
                 "fingerprint-padded",
                 consumerIdentity,
@@ -228,8 +228,8 @@ public abstract partial class DataStorageTestsBase
             );
 
         // when
-        (await store("fingerprint-group", "v1:poison")).Should().BeTrue();
-        (await store("fingerprint-group ", "v1:deserialization")).Should().BeTrue();
+        (await store("fingerprint-group", "v1:poison")).Should().Be(ReceivedExceptionStoreOutcome.Stored);
+        (await store("fingerprint-group ", "v1:deserialization")).Should().Be(ReceivedExceptionStoreOutcome.Stored);
 
         // then: two rows, whose stored identities still differ byte for byte, each with its own failure
         var stored = await ReadReceivedFailuresAsync(messageId, AbortToken);

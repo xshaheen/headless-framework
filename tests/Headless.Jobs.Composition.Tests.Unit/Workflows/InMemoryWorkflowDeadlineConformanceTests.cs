@@ -94,7 +94,7 @@ public sealed class InMemoryWorkflowDeadlineConformanceTests : TestBase
             var scheduler = host.Services.GetRequiredService<IJobScheduler>();
             var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
             var peek = await store.GetNextWorkflowDeadlineAsync(AbortToken);
-            var storeNow = new DateTimeOffset(DateTime.SpecifyKind(peek.StoreUtcNow!.Value, DateTimeKind.Utc));
+            var storeNow = new DateTimeOffset(DateTime.SpecifyKind(peek.StoreNow!.Value, DateTimeKind.Utc));
 
             var wf = JobWorkflow
                 .Named("inmem-wake-nearer-deadline")

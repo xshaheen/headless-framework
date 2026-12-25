@@ -192,7 +192,7 @@ internal sealed class JobsSeeder(
         SchedulerOptionsBuilder schedulerOptions,
         string evaluationFingerprint,
         string contractVersion,
-        (int Retries, int[]? RetryIntervals) flattenedFailurePolicy
+        (int Retries, TimeSpan[]? RetryDelays) flattenedFailurePolicy
     )
     {
         var (onMissedRun, graceSeconds, onOverlap) = _ResolveCreationPolicies(function, registration, schedulerOptions);
@@ -213,7 +213,7 @@ internal sealed class JobsSeeder(
             contractVersion,
             registration.TimeZoneId,
             flattenedFailurePolicy.Retries,
-            flattenedFailurePolicy.RetryIntervals,
+            flattenedFailurePolicy.RetryDelays,
             culture,
             uiCulture
         );
@@ -284,7 +284,7 @@ internal sealed class JobsSeeder(
                 descriptor.ContractVersion,
                 options?.TimeZoneId,
                 resolved.Retries ?? 0,
-                resolved.RetryIntervals,
+                resolved.RetryDelays,
                 request,
                 options?.Description,
                 resolved.OnNodeDeath ?? NodeDeathPolicy.Retry,
@@ -314,7 +314,7 @@ internal sealed class JobsSeeder(
 
         if (!Enum.IsDefined(onMissedRun))
         {
-            throw new JobValidatorException(
+            throw new JobValidationException(
                 string.Create(
                     CultureInfo.InvariantCulture,
                     $"Missed-run policy value '{(int)onMissedRun}' is not defined for function '{function}'."
@@ -324,7 +324,7 @@ internal sealed class JobsSeeder(
 
         if (graceSeconds <= 0)
         {
-            throw new JobValidatorException(
+            throw new JobValidationException(
                 string.Create(
                     CultureInfo.InvariantCulture,
                     $"Missed-run grace must be greater than zero seconds for function '{function}' but was {graceSeconds}."
@@ -334,7 +334,7 @@ internal sealed class JobsSeeder(
 
         if (!Enum.IsDefined(onOverlap))
         {
-            throw new JobValidatorException(
+            throw new JobValidationException(
                 string.Create(
                     CultureInfo.InvariantCulture,
                     $"Overlap policy value '{(int)onOverlap}' is not defined for function '{function}'."

@@ -186,7 +186,7 @@ describe('jobs runs list', () => {
 
   it('counts no attempt for a run that was skipped or cancelled before a node picked it up', async () => {
     const skipped = run('Skipped', { function: 'a.skipped', executedAt: '2026-11-05T09:52:00Z' })
-    // The store stamps the cancel time as the execution time, so only the missing node says it never started.
+    // The store stamps the cancel time as the scheduled time, so only the missing node says it never started.
     const unstarted = run('Cancelled', { function: 'a.unstarted', executedAt: '2026-11-05T09:52:00Z', node: undefined })
     const stopped = run('Cancelled', { function: 'a.stopped', executedAt: '2026-11-05T09:52:00Z', node: 'node-a' })
     list({ runs: [skipped, unstarted, stopped] })
@@ -258,7 +258,7 @@ describe('jobs runs list', () => {
   it('reads a running run and a chain step without contradicting their status', async () => {
     const actor = user()
     const running = run('InProgress', { function: 'a.running', executedAt: undefined })
-    const step = run('Succeeded', { function: 'a.step', executionTime: undefined, parentId: running.id })
+    const step = run('Succeeded', { function: 'a.step', scheduledAt: undefined, parentId: running.id })
     list({ runs: [running, step] })
 
     await actor.click(await screen.findByRole('row', { name: /a\.running/ }))
@@ -363,6 +363,68 @@ describe('jobs runs list', () => {
     await actor.click(await screen.findByRole('row', { name: /a\.loud/ }))
     await actor.click(await within(panel(loud.id)).findByRole('tab', { name: 'Arguments' }))
     expect(within(panel(loud.id)).getByText('Needs payload permission')).toBeTruthy()
+  })
+
+  it('keeps the Arguments tab with the error and Retry when the payload read fails', async () => {
+    const loud = run('Succeeded', { function: 'a.loud' })
+    const actor = user()
+    let answer: () => unknown = () => {
+      throw new DashboardApiError(504, 'The payload read timed out.')
+    }
+    const view = list({ runs: [loud], extra: (request) => (request.path === 'payload' ? answer() : undefined) })
+    const reads = () => view.requests.filter((request) => request.path === 'payload').length
+
+    await actor.click(await screen.findByRole('row', { name: /a\.loud/ }))
+    await actor.click(await within(panel(loud.id)).findByRole('tab', { name: 'Arguments' }))
+    expect(await within(panel(loud.id)).findByText('The payload read timed out.')).toBeTruthy()
+    // Opening the tab shows the failed read; it does not start another.
+    expect(reads()).toBe(1)
+
+    // The tab stays selected while Retry reads again, then shows what the read answers.
+    let release: (value: unknown) => void = () => undefined
+    answer = () => new Promise((resolve) => (release = resolve))
+    await actor.click(within(panel(loud.id)).getByRole('button', { name: 'Retry' }))
+    expect(await within(panel(loud.id)).findByRole('status', { name: 'Loading the arguments' })).toBeTruthy()
+    expect(within(panel(loud.id)).getByRole('tab', { name: 'Arguments', selected: true })).toBeTruthy()
+
+    release({ content: '{"amount":12}', contentType: 'application/json' })
+    expect(await within(panel(loud.id)).findByText('12')).toBeTruthy()
+  })
+
+  it('shows the failed payload read of a run that had no arguments when it was last opened', async () => {
+    const quiet = run('Succeeded', { function: 'a.quiet' })
+    const other = run('Succeeded', { function: 'a.other' })
+    const actor = user()
+    let answer: () => unknown = () => {
+      throw new DashboardApiError(404, 'Not found')
+    }
+    const view = list({
+      runs: [quiet, other],
+      extra: (request) => (request.path === 'payload' && request.query?.id === quiet.id ? answer() : undefined),
+    })
+    const reads = () =>
+      view.requests.filter((request) => request.path === 'payload' && request.query?.id === quiet.id).length
+
+    await actor.click(await screen.findByRole('row', { name: /a\.quiet/ }))
+    await waitFor(() => expect(reads()).toBe(1))
+    expect(within(panel(quiet.id)).queryByRole('tab', { name: 'Arguments' })).toBeNull()
+
+    // An edit may have given it some since, so a failed read cannot say it still has none.
+    answer = () => {
+      throw new DashboardApiError(504, 'The payload read timed out.')
+    }
+    await actor.click(screen.getByRole('row', { name: /a\.other/ }))
+    await actor.click(screen.getByRole('row', { name: /a\.quiet/ }))
+    await actor.click(await within(panel(quiet.id)).findByRole('tab', { name: 'Arguments' }))
+    expect(await within(panel(quiet.id)).findByText('The payload read timed out.')).toBeTruthy()
+
+    let release: (value: unknown) => void = () => undefined
+    answer = () => new Promise((resolve) => (release = resolve))
+    await actor.click(within(panel(quiet.id)).getByRole('button', { name: 'Retry' }))
+    expect(await within(panel(quiet.id)).findByRole('status', { name: 'Loading the arguments' })).toBeTruthy()
+
+    release({ content: '{"amount":12}', contentType: 'application/json' })
+    expect(await within(panel(quiet.id)).findByText('12')).toBeTruthy()
   })
 
   it('shows a join its policy and where each branch of its group stands, and a branch its join', async () => {
@@ -905,6 +967,20 @@ describe('jobs runs list', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('This run no longer exists.')
   })
 
+  it('says a run opened by a link no longer exists once it is deleted', async () => {
+    const elsewhere = run('Succeeded', { function: 'a.elsewhere' })
+    const runs = [elsewhere]
+    const view = list({ runs }, `?status=Failed&open=${elsewhere.id}`)
+    await waitFor(() => expect(within(panel(elsewhere.id)).getAllByText('a.elsewhere').length).toBeGreaterThan(0))
+
+    runs.length = 0
+    act(() =>
+      view.stream.push('change', { ...change({ ...elsewhere, version: '9223372036854775807' }), projection: null }),
+    )
+
+    expect((await screen.findByRole('alert')).textContent).toBe('This run no longer exists.')
+  })
+
   it('shows Stale at once on a list opened after the module went stale', async () => {
     const view = open({ runs: [run('Failed')] }, { path: '' })
     await screen.findByRole('region', { name: 'Processing now' })
@@ -1390,31 +1466,31 @@ describe('jobs runs list reads', () => {
     await waitFor(() => expect(lastList(view)).not.toHaveProperty('from'))
   })
 
-  it('reads a run’s attempt out of its first try and retries, and its retry intervals', async () => {
-    const failed = run('Failed', { function: 'a.failed', retryCount: 2, retries: 3, retryIntervals: [30, 60] })
+  it('reads a run’s attempt out of its first try and retries, and its retry delays', async () => {
+    const failed = run('Failed', { function: 'a.failed', retryCount: 2, retries: 3, retryDelaySeconds: [0.25, 60] })
     const queued = run('Queued', { function: 'a.queued', retries: 1 })
     list({ runs: [failed, queued] })
 
     await user().click(await screen.findByRole('row', { name: /a\.failed/ }))
     await user().click(within(panel(failed.id)).getByRole('tab', { name: 'Overview' }))
     expect(field(panel(failed.id), 'Attempt')).toBe('Attempt 3 of 4')
-    expect(field(panel(failed.id), 'Retry intervals')).toBe('30 s, 60 s')
+    expect(field(panel(failed.id), 'Retry delays')).toBe('0.25 s, 60 s')
 
     await user().click(screen.getByRole('row', { name: /a\.queued/ }))
     expect(field(panel(queued.id), 'Attempt')).toBe('Not run yet, up to 2')
-    expect(within(panel(queued.id)).queryByText('Retry intervals', { selector: 'dt' })).toBeNull()
+    expect(within(panel(queued.id)).queryByText('Retry delays', { selector: 'dt' })).toBeNull()
   })
 })
 
 describe('jobs run actions', () => {
-  it('duplicates a finished run at the execution time chosen and opens the new run', async () => {
+  it('duplicates a finished run at the scheduled time chosen and opens the new run', async () => {
     localStorage.setItem('headless-dashboard:time-zone', 'UTC')
     const actor = user()
     const failed = run('Failed', { function: 'a.failed' })
     const copy = run('Idle', {
       id: 'd0000000-0000-0000-0000-0000000000d1',
       function: 'a.failed',
-      executionTime: '2026-11-06T10:00:00Z',
+      scheduledAt: '2026-11-06T10:00:00Z',
     })
     const rows = [failed]
     const view = list({
@@ -1446,7 +1522,7 @@ describe('jobs run actions', () => {
     expect(new URLSearchParams(view.location().search).get('open')).toBe(copy.id)
     expect(view.requests.find((request) => request.path === 'jobs/commands/jobs.duplicate')?.body).toMatchObject({
       ids: [failed.id],
-      arguments: { executionTime: '2026-11-06T10:00:00.000Z' },
+      arguments: { scheduledAt: '2026-11-06T10:00:00.000Z' },
       reason: 'retry with the fixed gateway',
     })
   })
@@ -1525,7 +1601,7 @@ describe('jobs run actions', () => {
 })
 
 describe('jobs create form', () => {
-  it('offers every run condition for a chain step and sends the one chosen with the retry intervals', async () => {
+  it('offers every run condition for a chain step and sends the one chosen with the retry delays', async () => {
     const actor = user()
     const view = list({
       extra: (request) =>
@@ -1538,7 +1614,7 @@ describe('jobs create form', () => {
     const form = await screen.findByRole('region', { name: 'Add chain' })
     await actor.selectOptions(within(form).getAllByRole('combobox', { name: 'Function' })[0]!, 'billing.charge')
     await actor.type(within(form).getByRole('textbox', { name: 'Retries' }), '{backspace}3')
-    await actor.type(within(form).getByRole('textbox', { name: /Retry intervals/ }), '30, 60 300')
+    await actor.type(within(form).getByRole('textbox', { name: /Retry delays/ }), '0.5, 60 300')
     await actor.click(within(form).getByRole('button', { name: 'Add step' }))
     await actor.selectOptions(within(form).getAllByRole('combobox', { name: 'Function' })[1]!, 'billing.refund')
 
@@ -1559,22 +1635,22 @@ describe('jobs create form', () => {
         function: 'billing.charge',
         children: [{ function: 'billing.refund', runCondition: 'OnFailureOrCancelled' }],
         retries: 3,
-        retryIntervals: [30, 60, 300],
+        retryDelaySeconds: [0.5, 60, 300],
       }),
     )
   })
 
-  it('refuses retry intervals that are not whole seconds, without sending the form', async () => {
+  it('refuses retry delays that are not seconds, without sending the form', async () => {
     const actor = user()
     const view = list({})
 
     await actor.click(await screen.findByRole('button', { name: 'Add time job' }))
     const form = await screen.findByRole('region', { name: 'Add time job' })
     await actor.selectOptions(within(form).getByRole('combobox', { name: 'Function' }), 'billing.charge')
-    await actor.type(within(form).getByRole('textbox', { name: /Retry intervals/ }), '30, soon')
+    await actor.type(within(form).getByRole('textbox', { name: /Retry delays/ }), '30, soon')
     await actor.click(within(form).getByRole('button', { name: 'Create job' }))
 
-    expect(await within(form).findByText('Retry intervals must be whole seconds, such as 30, 60, 300.')).toBeTruthy()
+    expect(await within(form).findByText('Retry delays must be numbers of seconds, such as 0.5, 30, 300.')).toBeTruthy()
     expect(view.requests.some((request) => request.path === 'jobs/time-jobs')).toBe(false)
   })
 
@@ -1652,8 +1728,8 @@ describe('jobs create form', () => {
       signalOccurrence: 'pay  001',
       waitArmedAt: '2026-11-05T10:00:00Z',
       waitDueAt: '2026-11-05T10:30:00Z',
-      // Retry backoff moved executionTime past the immutable wait deadline; Wait due must still show waitDueAt.
-      executionTime: '2026-11-05T12:00:00Z',
+      // Retry backoff moved scheduledAt past the immutable wait deadline; Wait due must still show waitDueAt.
+      scheduledAt: '2026-11-05T12:00:00Z',
       waitOutcome: 'Armed',
     })
     const actor = user()
@@ -1772,7 +1848,7 @@ describe('jobs create form', () => {
       signalOccurrence: 'pay-skipped',
       waitOutcome: 'Skipped',
       waitDueAt: undefined,
-      executionTime: undefined,
+      scheduledAt: undefined,
     })
     const actor = user()
     list({ runs: [skippedWait] })

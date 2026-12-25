@@ -198,11 +198,26 @@ internal static class StreamEndpoint
 
     private static async Task<TimeSpan?> _CloseAfterAsync(HttpContext context, TimeProvider timeProvider)
     {
-        var config = context.RequestServices.GetRequiredService<IOptionsMonitor<AuthConfig>>().Get(_AuthenticationName);
+        var config = context
+            .RequestServices.GetRequiredService<IOptionsMonitor<DashboardAuthenticationOptions>>()
+            .Get(_AuthenticationName);
 
-        if (config.Mode == AuthMode.None)
+        if (config.Mode == DashboardAuthenticationMode.Anonymous)
         {
             return null;
+        }
+
+        // No limit means an open dashboard, so a mode that admits nobody closes the stream at once instead.
+        if (
+            config.Mode
+            is not (
+                DashboardAuthenticationMode.Basic
+                or DashboardAuthenticationMode.ApiKey
+                or DashboardAuthenticationMode.Host
+            )
+        )
+        {
+            return TimeSpan.Zero;
         }
 
         var now = timeProvider.GetUtcNow();
@@ -215,7 +230,7 @@ internal static class StreamEndpoint
             closeAt = ticket.ExpiresUtc;
 
             if (
-                config.Mode == AuthMode.Host
+                config.Mode == DashboardAuthenticationMode.Host
                 && config.Host is { Revalidate: not null, RevalidationInterval: { } interval }
                 && DashboardHostSession.GetValidatedAt(ticket) is { } validatedAt
             )
@@ -226,7 +241,7 @@ internal static class StreamEndpoint
 
         // A script that sends the credential header holds no ticket; the bound still makes it reconnect and present
         // the credential again.
-        if (config.Mode is AuthMode.Basic or AuthMode.ApiKey)
+        if (config.Mode is DashboardAuthenticationMode.Basic or DashboardAuthenticationMode.ApiKey)
         {
             closeAt = _Earliest(closeAt, now + CredentialSessionBound);
         }

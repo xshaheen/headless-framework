@@ -24,7 +24,7 @@ public sealed class PostgreSqlCorrelationUpgradeTests(PostgreSqlTestFixture fixt
     {
         // given: a database at the steps the previous build shipped
         var schema = $"msg_upgrade_{Guid.NewGuid():N}"[..24];
-        var options = new PostgreSqlOptions { ConnectionString = fixture.ConnectionString };
+        var options = new PostgreSqlMessagingOptions { ConnectionString = fixture.ConnectionString };
         var current = TestMessagingSchema.Contribution(options, schema);
         var shipped = new SchemaContribution(
             current.Feature,
@@ -47,7 +47,6 @@ public sealed class PostgreSqlCorrelationUpgradeTests(PostgreSqlTestFixture fixt
         services.AddLogging();
         services.AddHeadlessMessaging(setup =>
         {
-            setup.Options.Version = "v1";
             setup.ConfigureStorage(storage => storage.Schema = schema);
             setup.UsePostgreSql(fixture.ConnectionString);
         });
@@ -72,7 +71,7 @@ public sealed class PostgreSqlCorrelationUpgradeTests(PostgreSqlTestFixture fixt
             (await start.Should().ThrowAsync<Exception>())
                 .Which.Message.Should()
                 .Contain(
-                    $"Steps {PostgreSqlMessagingSchemaContribution.CorrelationStepVersion}, {PostgreSqlMessagingSchemaContribution.SequenceIndexStepVersion} of Messaging"
+                    $"Steps {PostgreSqlMessagingSchemaContribution.CorrelationStepVersion}, {PostgreSqlMessagingSchemaContribution.SequenceIndexStepVersion}, {PostgreSqlMessagingSchemaContribution.TrimIndexesStepVersion}, {PostgreSqlMessagingSchemaContribution.ContentSearchRemovalStepVersion}, {PostgreSqlMessagingSchemaContribution.RetryPickupStepVersion} of Messaging"
                 );
 
             // when: provisioning runs
@@ -91,6 +90,21 @@ public sealed class PostgreSqlCorrelationUpgradeTests(PostgreSqlTestFixture fixt
                         schema,
                         "Messaging",
                         PostgreSqlMessagingSchemaContribution.SequenceIndexStepVersion
+                    ),
+                    new SchemaAppliedStep(
+                        schema,
+                        "Messaging",
+                        PostgreSqlMessagingSchemaContribution.TrimIndexesStepVersion
+                    ),
+                    new SchemaAppliedStep(
+                        schema,
+                        "Messaging",
+                        PostgreSqlMessagingSchemaContribution.ContentSearchRemovalStepVersion
+                    ),
+                    new SchemaAppliedStep(
+                        schema,
+                        "Messaging",
+                        PostgreSqlMessagingSchemaContribution.RetryPickupStepVersion
                     )
                 );
             (await _ReadHistoryAsync(schema)).Take(historyBefore.Count).Should().Equal(historyBefore);

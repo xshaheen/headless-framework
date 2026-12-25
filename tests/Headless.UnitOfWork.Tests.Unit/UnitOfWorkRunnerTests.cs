@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data;
+using System.Data.Common;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Headless.UnitOfWork.Internal;
@@ -18,6 +19,13 @@ namespace Tests;
 public sealed class UnitOfWorkRunnerTests : TestBase
 {
     private sealed class TransientFaultException() : Exception("Simulated transient failure.");
+
+    /// <summary>The shape Npgsql gives a timed-out command: a driver exception around a <see cref="TimeoutException" />.</summary>
+    private sealed class DriverTimeoutException()
+        : DbException("Exception while reading from stream", new TimeoutException("Timeout during reading attempt"))
+    {
+        public override bool IsTransient => true;
+    }
 
     [Fact]
     public async Task should_refuse_to_join_a_finished_observed_ado_transaction()
@@ -296,6 +304,47 @@ public sealed class UnitOfWorkRunnerTests : TestBase
     }
 
     [Fact]
+    public async Task should_not_replay_a_block_whose_command_ran_past_its_timeout()
+    {
+        var logger = new CapturingLogger<UnitOfWorkFactory>();
+        var run = new Run(logger);
+        var fault = new DriverTimeoutException();
+        var attempts = 0;
+
+        var act = () =>
+            run.ExecuteAsync(
+                (_, _) =>
+                {
+                    attempts++;
+
+                    // Wrapped, as EF reports a save whose command timed out.
+                    return Task.FromException<int>(new InvalidOperationException("The save failed.", fault));
+                },
+                new ReplayOnceStrategy(),
+                AbortToken
+            );
+
+        (await act.Should().ThrowAsync<InvalidOperationException>()).Which.InnerException.Should().BeSameAs(fault);
+        attempts.Should().Be(1, "a replay would only repeat the slow command");
+        run.Resources.Should().ContainSingle().Which.RollbackCalls.Should().Be(1);
+        logger
+            .Entries.Should()
+            .ContainSingle(entry => entry.EventId.Id == 14)
+            .Which.Message.Should()
+            .Contain("ran past its timeout");
+    }
+
+    [Fact]
+    public async Task should_replay_when_a_timeout_kept_the_unit_from_beginning()
+    {
+        var run = new Run { BeginFaults = 1, BeginFault = new DriverTimeoutException() };
+
+        var result = await run.ExecuteAsync(static (_, _) => Task.FromResult(42), new ReplayOnceStrategy(), AbortToken);
+
+        result.Should().Be(42, "no command of the block ran, so the replay repeats nothing");
+    }
+
+    [Fact]
     public async Task should_name_a_missing_reason_when_the_block_prevented_replay_without_one()
     {
         var logger = new CapturingLogger<UnitOfWorkFactory>();
@@ -449,6 +498,8 @@ public sealed class UnitOfWorkRunnerTests : TestBase
 
         public int BeginFaults { get; init; }
 
+        public Exception BeginFault { get; init; } = new TransientFaultException();
+
         public Exception? RollbackFault { get; init; }
 
         public Task<int> ExecuteAsync(
@@ -465,7 +516,7 @@ public sealed class UnitOfWorkRunnerTests : TestBase
                 {
                     if (beginFaults-- > 0)
                     {
-                        return ValueTask.FromException<IUnitOfWork>(new TransientFaultException());
+                        return ValueTask.FromException<IUnitOfWork>(BeginFault);
                     }
 
                     var resource = new FakeUnitOfWorkResource { RollbackFault = RollbackFault };

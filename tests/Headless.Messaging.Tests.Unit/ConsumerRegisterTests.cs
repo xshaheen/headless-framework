@@ -14,6 +14,7 @@ using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using Tests.RequestReply;
 
@@ -471,6 +472,42 @@ public sealed class ConsumerRegisterTests : TestBase
     }
 
     [Fact]
+    public async Task should_bound_the_wait_for_a_running_restart_by_the_backoff_clock_when_shutting_down()
+    {
+        // given: a restart that holds the gate and never ends
+        var backoffClock = new TimerSignalingFakeTimeProvider();
+        await using var provider = _CreateReadyConsumerProvider(configureServices: services =>
+            services.AddKeyedSingleton<TimeProvider>(MessagingOptions.BackoffClockServiceKey, backoffClock)
+        );
+        var register = (ConsumerRegister)provider.GetRequiredService<IConsumerRegister>();
+        var restartGate = ConsumerRegisterReflection.GetRestartGate(register);
+        await restartGate.WaitAsync(AbortToken);
+        var timeout = TimeSpan.FromMinutes(4);
+
+        // when
+        var budgetArmed = backoffClock.WatchForTimer(timeout);
+        var stopping = ((IProcessingServerShutdown)register).StopAsync(timeout).AsTask();
+
+        // then
+        try
+        {
+            await budgetArmed.Bounded();
+            stopping.IsCompleted.Should().BeFalse();
+            backoffClock.Advance(timeout);
+            await stopping.Bounded();
+        }
+        finally
+        {
+            restartGate.Release();
+        }
+
+        await Eventually.UntilAsync(
+            () => ConsumerRegisterReflection.GetState(register) == 4,
+            cancellationToken: AbortToken
+        );
+    }
+
+    [Fact]
     public async Task repeated_disposal_keeps_the_register_disposed()
     {
         // given
@@ -530,7 +567,7 @@ public sealed class ConsumerRegisterTests : TestBase
     {
         var fakeTime = new TimerSignalingFakeTimeProvider(DateTimeOffset.UnixEpoch);
         await using var provider = _CreateProvider(configureServices: services =>
-            services.AddSingleton<TimeProvider>(fakeTime)
+            services.AddKeyedSingleton<TimeProvider>(MessagingOptions.BackoffClockServiceKey, fakeTime)
         );
         var register = (ConsumerRegister)provider.GetRequiredService<IConsumerRegister>();
 
@@ -584,6 +621,32 @@ public sealed class ConsumerRegisterTests : TestBase
 
         handle.IsPaused.Should().BeTrue();
         await client.DidNotReceiveWithAnyArgs().ResumeAsync(AbortToken);
+    }
+
+    [Fact]
+    public async Task resume_does_not_hand_the_callers_ambient_state_to_the_client()
+    {
+        // given: a client whose resume starts deliveries, as RabbitMQ and Azure Service Bus do, so whatever it sees
+        // here every later delivery would run under
+        var ambient = new AsyncLocal<string?>();
+        var seenByClient = "not resumed";
+        var client = Substitute.For<IConsumerClient>();
+        client
+            .ResumeAsync(AbortToken)
+            .ReturnsForAnyArgs(_ =>
+            {
+                seenByClient = ambient.Value;
+                return ValueTask.CompletedTask;
+            });
+        var (register, handle) = await _CreateGateFixtureAsync(client);
+
+        // when
+        ambient.Value = "tenant-a";
+        await ConsumerRegisterReflection.ResumeAsync(register, handle, 1);
+
+        // then
+        seenByClient.Should().BeNull();
+        ambient.Value.Should().Be("tenant-a");
     }
 
     [Fact]
@@ -1387,7 +1450,7 @@ public sealed class ConsumerRegisterTests : TestBase
             "receive-dead-letter-throws",
             body: "{invalid"u8.ToArray(),
             nativeDeadLetter: true,
-            deadLetterThrows: true
+            deadLetterFailures: 1
         );
 
         run.Storage.ReceivedExceptionRows.Should().ContainSingle();
@@ -1396,7 +1459,7 @@ public sealed class ConsumerRegisterTests : TestBase
     }
 
     [Fact]
-    public async Task receive_poison_redelivery_already_recorded_terminal_is_committed_not_dead_lettered_again()
+    public async Task receive_poison_redelivery_already_recorded_failed_is_dead_lettered_again_not_committed()
     {
         await using var run = await _RunReceiveDeliveryAsync(
             "receive-dead-letter-redelivery",
@@ -1407,8 +1470,84 @@ public sealed class ConsumerRegisterTests : TestBase
 
         await run.RedeliverAsync(_ReadyTransport("receive-dead-letter-redelivery", "{invalid"u8.ToArray()));
 
+        run.Client.DeadLetters.Should().HaveCount(2);
+        run.Client.DeadLetters.Should().OnlyContain(copy => copy.Reason == "DeserializationFailed");
+        run.Client.CommitCount.Should().Be(0);
+        run.TerminalEvents.Should().ContainSingle("only the delivery that stored the failure reports it");
+    }
+
+    [Fact]
+    public async Task receive_rejected_request_is_answered_once_when_its_first_dead_letter_call_fails()
+    {
+        const string messageId = "receive-request-dead-letter-throws";
+        var headers = _RequestHeaders(_FixedNow.AddSeconds(30));
+        await using var run = await _RunReceiveDeliveryAsync(
+            messageId,
+            RecordingReceiveMiddleware.Rejecting("envelope-defect", new InvalidOperationException("bad envelope")),
+            publisherHeaders: headers,
+            lane: MessageLane.Queue,
+            queueResponder: true,
+            nativeDeadLetter: true,
+            deadLetterFailures: 1
+        );
+
+        // The delivery goes back to the broker, and its caller already has the fault: the redelivery sends none.
+        run.Client.RejectCount.Should().Be(1);
+        run.Client.DeadLetters.Should().BeEmpty();
+        _AssertFaultReply(run, headers, "request_rejected", expectedTenant: null);
+        run.TerminalEvents.Should().ContainSingle();
+
+        var redelivered = _WithHeaders(
+            headers,
+            (Headers.MessageId, messageId),
+            (Headers.MessageName, _ReadyMessageName)
+        );
+        await run.RedeliverAsync(new TransportMessage(redelivered, "{}"u8.ToArray()));
+
         run.Client.DeadLetters.Should().ContainSingle();
-        run.Client.CommitCount.Should().Be(1);
+        run.Client.RejectCount.Should().Be(1);
+        run.Client.CommitCount.Should().Be(0);
+        run.Replies.Sent.Should().ContainSingle();
+        run.TerminalEvents.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task receive_poison_reports_the_broker_failure_when_a_service_on_terminal_used_fails_to_dispose()
+    {
+        var circuitBreaker = _CircuitBreakerWithProbe();
+        await using var run = await _RunReceiveDeliveryAsync(
+            "receive-dead-letter-throws-and-dispose-throws",
+            RecordingReceiveMiddleware.Rejecting("envelope-defect", new InvalidOperationException("bad envelope")),
+            circuitBreaker: circuitBreaker,
+            configureServices: static services =>
+            {
+                services.AddScoped<FailingDisposal>();
+                services.PostConfigure<MessagingOptions>(static options =>
+                    options.RetryPolicy.OnTerminal = static (info, _) =>
+                    {
+                        info.ServiceProvider.GetRequiredService<FailingDisposal>();
+                        return Task.CompletedTask;
+                    }
+                );
+            },
+            nativeDeadLetter: true,
+            deadLetterFailures: 1
+        );
+
+        run.Client.RejectCount.Should().Be(1);
+        await circuitBreaker
+            .Received(1)
+            .ReportPreHandlerFailureAsync(
+                Arg.Any<string>(),
+                Arg.Is<Exception>(e => e.Message == "broker unavailable"),
+                1L,
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    private sealed class FailingDisposal : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync() => throw new InvalidOperationException("dispose failed");
     }
 
     [Fact]
@@ -1617,6 +1756,41 @@ public sealed class ConsumerRegisterTests : TestBase
     }
 
     [Fact]
+    public async Task inbox_admission_leases_the_row_for_the_attempt_that_follows_it()
+    {
+        await using var run = await _RunReceiveDeliveryAsync("admission-lease");
+
+        var policy = run.Provider.GetRequiredService<IOptions<MessagingOptions>>().Value.RetryPolicy;
+        run.Storage.Admissions.Should()
+            .ContainSingle()
+            .Which.Message.FirstAttemptLease!.Value.Duration.Should()
+            .Be(policy.InitialDispatchGrace);
+    }
+
+    public static TheoryData<string> ConsumersWhoseAttemptTakesItsOwnLease { get; } =
+    ["sequential", "rate-limited", "no immediate retry"];
+
+    [Theory]
+    [MemberData(nameof(ConsumersWhoseAttemptTakesItsOwnLease))]
+    public async Task inbox_admission_leaves_the_row_unleased_when_its_attempt_may_wait_or_has_no_spare(string consumer)
+    {
+        await using var run = await _RunReceiveDeliveryAsync("admission-no-lease", configureServices: services =>
+            services.ConfigureMessaging(messaging =>
+                messaging.Tune(BootstrapReadyConsumer.Identity, tuning =>
+                    _ = consumer switch
+                    {
+                        "sequential" => tuning.Sequential(),
+                        "rate-limited" => tuning.RateLimit(ConsumerRateLimit.FixedWindow(100, TimeSpan.FromSeconds(1))),
+                        _ => tuning.FailurePolicy(policy => policy.Immediate(0)),
+                    }
+                )
+            )
+        );
+
+        run.Storage.Admissions.Should().ContainSingle().Which.Message.FirstAttemptLease.Should().BeNull();
+    }
+
+    [Fact]
     public async Task inbox_admission_hands_the_delivery_back_with_a_delay_when_the_store_stays_down()
     {
         await using var run = await _RunReceiveDeliveryAsync(
@@ -1708,14 +1882,14 @@ public sealed class ConsumerRegisterTests : TestBase
         MessageLane lane = MessageLane.Bus,
         bool queueResponder = false,
         bool nativeDeadLetter = false,
-        bool deadLetterThrows = false,
+        int deadLetterFailures = 0,
         int admissionFailures = 0
     )
     {
         await using var client = new InboxConsumerClient
         {
             NativeDeadLetter = nativeDeadLetter,
-            DeadLetterThrows = deadLetterThrows,
+            DeadLetterFailures = deadLetterFailures,
         };
         var dispatcher = Substitute.For<IDispatcher>();
         List<Message> dispatchedOrigins = [];
@@ -2143,6 +2317,11 @@ public sealed class ConsumerRegisterTests : TestBase
         private static readonly FieldInfo _Handles = typeof(ConsumerRegister).GetField("_subscriptionHandles", _Flags)!;
 
         private static readonly FieldInfo _State = typeof(ConsumerRegister).GetField("_state", _Flags)!;
+
+        private static readonly FieldInfo _RestartGate = typeof(ConsumerRegister).GetField("_restartGate", _Flags)!;
+
+        internal static SemaphoreSlim GetRestartGate(ConsumerRegister register) =>
+            (SemaphoreSlim)_RestartGate.GetValue(register)!;
 
         private static readonly FieldInfo _PendingRefresh = typeof(ConsumerRegister).GetField(
             "_pendingTopologyRefresh",
@@ -2780,7 +2959,10 @@ public sealed class ConsumerRegisterTests : TestBase
         public int CommitCount => Volatile.Read(ref _commitCount);
         public int RejectCount => Volatile.Read(ref _rejectCount);
         public bool NativeDeadLetter { get; init; }
-        public bool DeadLetterThrows { get; init; }
+
+        /// <summary>Gets or sets how many of the next dead-letter calls throw.</summary>
+        public int DeadLetterFailures { get; set; }
+
         public List<(string Reason, string? Description)> DeadLetters { get; } = [];
         public ConcurrentQueue<TimeSpan> RedeliveryDelays { get; } = new();
 
@@ -2818,8 +3000,9 @@ public sealed class ConsumerRegisterTests : TestBase
                 return CommitAsync(sender, cancellationToken);
             }
 
-            if (DeadLetterThrows)
+            if (DeadLetterFailures > 0)
             {
+                DeadLetterFailures--;
                 throw new InvalidOperationException("broker unavailable");
             }
 

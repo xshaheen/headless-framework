@@ -3,6 +3,8 @@
 using System.Collections.Concurrent;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
+using Headless.Messaging.Processor;
+using Headless.Messaging.Transport;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using Tests.RequestReply;
@@ -171,7 +173,20 @@ public static class TransportBatchConsumeConformance
 
         // The fast tier moves its fake clock past the window. A real broker host is on the real clock, so the scenario
         // waits the window out there: the broker's timing is what a real-clock run proves, and the window is seconds.
-        clock?.Advance(_TimeWindow);
+        if (clock is not null)
+        {
+            // A message is stored before it joins its batch. Moving the clock between the two would close the batch
+            // without the last message and leave that one in a batch whose window never ends.
+            var dispatcher = (Dispatcher)provider.GetRequiredService<IDispatcher>();
+            await RequestReplyConformanceWait.UntilAsync(
+                () =>
+                    dispatcher.BatchBuffered(MessageLane.Queue, BatchConsumeConformanceModule.TimeIdentity)
+                    == timed.Length,
+                $"all {timed.Length} messages joined the time consumer's batch",
+                cancellationToken
+            );
+            clock.Advance(_TimeWindow);
+        }
 
         // then: the window closes one batch holding every message
         await RequestReplyConformanceWait.UntilAsync(

@@ -161,7 +161,7 @@ public sealed class EntityTagEndpointFilterTests : TestBase
     {
         var (context, _) = _CreateContext();
         var expected = EntityTag.FromUInt32(0x01020304);
-        var result = ApiResult<EntityTaggedResource>.Ok(new EntityTaggedResource(expected)).ToHttpResult();
+        var result = ((Result<EntityTaggedResource>)new EntityTaggedResource(expected)).ToHttpResult();
 
         _ = await new EntityTagResponseEndpointFilter().InvokeAsync(context, _ =>
             ValueTask.FromResult<object?>(result)

@@ -42,7 +42,7 @@
     <PackageVersion Include="MaxMind.GeoIP2" Version="6.2.0" />
     <PackageVersion Include="MimeKit.Core" Version="5.1.1" />
     <PackageVersion Include="Mediator.Abstractions" Version="3.0.2" />
-    <PackageVersion Include="MessagePack" Version="3.1.12" />
+    <PackageVersion Include="MessagePack" Version="3.1.13" />
     <PackageVersion Include="Meziantou.Extensions.Logging.Xunit.v3" Version="3.0.14" />
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="11.0.1" />
     <PackageVersion Include="Microsoft.AspNetCore.Authorization" Version="11.0.1" />
@@ -183,7 +183,8 @@
   <ItemGroup Label="Non-shipping package versions" Condition="'$(IsPackable)' == 'false'">
     <PackageVersion Include="AwesomeAssertions.Analyzers" Version="9.0.8" />
     <PackageVersion Include="AwesomeAssertions.Json" Version="9.0.0" />
-    <PackageVersion Include="BenchmarkDotNet" Version="0.15.8" />
+    <!-- A preview, because 0.15.8 does not recognize .NET 11 and stops every benchmark. Take 0.16.0 when it ships. -->
+    <PackageVersion Include="BenchmarkDotNet" Version="0.16.0-preview.2" />
     <PackageVersion Include="Dapper" Version="2.1.100" />
     <PackageVersion Include="Foundatio" Version="13.0.5" />
     <PackageVersion Include="Foundatio.Redis" Version="13.0.5" />

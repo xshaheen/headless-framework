@@ -29,6 +29,13 @@ public interface ITusConformanceBackend<TStore>
     /// share their storage, so a scenario must not assume it is the only writer.
     /// </summary>
     /// <param name="loggerFactory">The running test's logger factory, so store logs reach the test output.</param>
+    /// <param name="timeProvider">The store's clock, for a scenario that moves time, or null for the system clock.</param>
+    /// <param name="fileIdProvider">The id provider an application registered, or null for the store's own.</param>
     /// <param name="cancellationToken">Cancels provisioning.</param>
-    Task<TStore> CreateStoreAsync(ILoggerFactory loggerFactory, CancellationToken cancellationToken);
+    Task<TStore> CreateStoreAsync(
+        ILoggerFactory loggerFactory,
+        TimeProvider? timeProvider,
+        ITusFileIdProvider? fileIdProvider,
+        CancellationToken cancellationToken
+    );
 }

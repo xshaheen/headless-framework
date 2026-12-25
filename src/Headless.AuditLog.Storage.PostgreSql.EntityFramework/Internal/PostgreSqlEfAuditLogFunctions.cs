@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Globalization;
+using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 
 namespace Headless.AuditLog.PostgreSql.EntityFramework;
@@ -10,7 +11,8 @@ internal static class PostgreSqlEfAuditLogFunctions
 {
     /// <summary>
     /// Calls one of the audit log's database functions, named from the table the model maps
-    /// <see cref="AuditLogEntry"/> to, and returns its integer result.
+    /// <see cref="AuditLogEntry"/> to, and returns its integer result. The context's execution strategy repeats a
+    /// transient fault, but never a call that ran past its timeout.
     /// </summary>
     public static async Task<int> CallAsync(
         DbContext context,
@@ -30,10 +32,14 @@ internal static class PostgreSqlEfAuditLogFunctions
             arguments.Select(static (_, index) => string.Create(CultureInfo.InvariantCulture, $"{{{index}}}"))
         );
 
+        var sql = $"""SELECT {function}({placeholders}) AS "Value";""";
+
 #pragma warning disable EF1002 // False positive: the text holds the model's own quoted identifiers and parameter placeholders; every value is a parameter.
         var results = await context
-            .Database.SqlQueryRaw<int>($"""SELECT {function}({placeholders}) AS "Value";""", arguments)
-            .ToListAsync(cancellationToken)
+            .RunStatementAsync(
+                ct => context.Database.SqlQueryRaw<int>(sql, arguments).ToListAsync(ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
 #pragma warning restore EF1002
 

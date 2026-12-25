@@ -464,6 +464,32 @@ public sealed class FeatureValueStoreTests : TestBase
 
     #region SetAllAsync
 
+    [Theory]
+    [InlineData("")]
+    [InlineData(" ")]
+    public async Task should_store_a_blank_value(string blank)
+    {
+        // when
+        await _sut.SetAllAsync(
+            new Dictionary<string, string?>(StringComparer.Ordinal) { ["Theme"] = blank },
+            "Tenant",
+            "t1",
+            AbortToken
+        );
+
+        // then
+        await _repository
+            .Received(1)
+            .SaveAsync(
+                Arg.Is<IReadOnlyCollection<FeatureValueRecord>>(rows =>
+                    rows.Count == 1 && rows.Single().Value == blank
+                ),
+                Arg.Is<IReadOnlyCollection<FeatureValueRecord>>(rows => rows.Count == 0),
+                Arg.Is<IReadOnlyCollection<FeatureValueRecord>>(rows => rows.Count == 0),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
     [Fact]
     public async Task should_apply_a_batch_as_one_repository_change_set_and_refresh_the_cache()
     {
@@ -812,7 +838,7 @@ public sealed class FeatureValueStoreTests : TestBase
     }
 
     [Fact]
-    public async Task should_not_delete_or_invalidate_when_no_records_found()
+    public async Task should_cache_the_absence_without_deleting_when_no_records_found()
     {
         // given
         const string name = "TestFeature";
@@ -828,7 +854,82 @@ public sealed class FeatureValueStoreTests : TestBase
         await _repository
             .DidNotReceive()
             .DeleteAsync(Arg.Any<IReadOnlyCollection<FeatureValueRecord>>(), Arg.Any<CancellationToken>());
-        _cache.ReceivedCalls().Should().BeEmpty();
+        _InsertedValues()
+            .Should()
+            .Equal(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    [FeatureValueCacheItem.CalculateCacheKey(name, providerName, providerKey)] = null,
+                }
+            );
+        await _cache.DidNotReceiveWithAnyArgs().RemoveAllAsync(default!, AbortToken);
+    }
+
+    [Theory]
+    [InlineData("name")]
+    [InlineData("scope")]
+    public async Task should_clear_what_a_failed_delete_left_cached_when_the_retry_finds_no_row(string call)
+    {
+        // given an earlier delete that removed the row but could neither update nor remove its cache entry
+        var staleKey = FeatureValueCacheItem.CalculateCacheKey("Theme", "Tenant", "t1");
+        var emptyKey = FeatureValueCacheItem.CalculateCacheKey("Layout", "Tenant", "t1");
+        var stale = new FeatureValueCacheItem("Dark");
+        _definitionManager
+            .GetFeaturesAsync(AbortToken)
+            .Returns([new FeatureDefinition("Theme"), new FeatureDefinition("Layout")]);
+        _repository.FindAllAsync("Theme", "Tenant", "t1", AbortToken).Returns([]);
+        _repository.GetListAsync("Tenant", "t1", AbortToken).Returns([]);
+        _cache
+            .GetAllAsync<FeatureValueCacheItem>(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>())
+            .Returns(
+                new Dictionary<string, CacheValue<FeatureValueCacheItem>>(StringComparer.Ordinal)
+                {
+                    [staleKey] = new(stale, hasValue: true),
+                    [emptyKey] = new(new FeatureValueCacheItem(null), hasValue: true),
+                }
+            );
+        _cache
+            .TryReplaceIfEqualAsync(
+                Arg.Any<string>(),
+                Arg.Any<FeatureValueCacheItem?>(),
+                Arg.Any<FeatureValueCacheItem?>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(true);
+
+        // when
+        IReadOnlyList<string> removed = ["Theme"];
+
+        if (string.Equals(call, "name", StringComparison.Ordinal))
+        {
+            await _sut.DeleteAsync("Theme", "Tenant", "t1", AbortToken);
+        }
+        else
+        {
+            removed = await _sut.DeleteAsync("Tenant", "t1", AbortToken);
+        }
+
+        // then only the entry that still held a value is emptied, and its name is returned to be announced
+        removed.Should().Equal("Theme");
+        await _cache
+            .Received(1)
+            .TryReplaceIfEqualAsync(
+                staleKey,
+                stale,
+                Arg.Is<FeatureValueCacheItem?>(static item => item!.Value == null),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            );
+        await _cache
+            .DidNotReceive()
+            .TryReplaceIfEqualAsync(
+                emptyKey,
+                Arg.Any<FeatureValueCacheItem?>(),
+                Arg.Any<FeatureValueCacheItem?>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            );
     }
 
     [Fact]

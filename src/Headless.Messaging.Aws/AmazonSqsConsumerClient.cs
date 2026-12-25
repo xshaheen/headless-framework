@@ -34,6 +34,11 @@ internal sealed class AmazonSqsConsumerClient(
 
     private const string _MessageGroupIdAttribute = "MessageGroupId";
 
+    // Tell the shutdown drain's other work from the handlers, which are tracked without a tag, so its warning can name
+    // what outlived it.
+    private const string _ReceiveLoopWork = "receive loop";
+    private const string _LateReceiveWork = "late receive";
+
     // The longest visibility timeout SQS accepts: twelve hours.
     private const int _MaxVisibilityTimeoutSeconds = 43_200;
 
@@ -44,6 +49,10 @@ internal sealed class AmazonSqsConsumerClient(
     // Bounds handing unsettled messages back to the queue, so an unreachable broker cannot hold the host; what it
     // cannot release in time reappears once its visibility runs out.
     private static readonly TimeSpan _ReleaseTimeout = TimeSpan.FromSeconds(5);
+
+    // Bounds waiting for a cancelled receive that may still return messages. The core gives a client it rebuilds two
+    // seconds to stop, and the rebuild fails past that, so a receive that never ends must leave time for the close.
+    private static readonly TimeSpan _LateReceiveTimeout = TimeSpan.FromSeconds(1);
 
     private readonly Lock _connectionLock = new();
     private readonly Lock _queueUrlsLock = new();
@@ -256,7 +265,7 @@ internal sealed class AmazonSqsConsumerClient(
 
             receiveCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopReceiving.Token);
             _heartbeat ??= _RunHeartbeatAsync(_stopHeartbeat.Token);
-            _inFlightHandlers.Track(listening.Task);
+            _inFlightHandlers.Track(listening.Task, _ReceiveLoopWork);
         }
 
         try
@@ -532,14 +541,7 @@ internal sealed class AmazonSqsConsumerClient(
                     }
                     finally
                     {
-                        try
-                        {
-                            _inlineGate.Release();
-                        }
-                        catch (ObjectDisposedException)
-                        {
-                            // A handler that outlived the shutdown drain finishes after the gate is gone.
-                        }
+                        _inlineGate.Release();
                     }
                 }
             }
@@ -669,7 +671,7 @@ internal sealed class AmazonSqsConsumerClient(
                 }
                 finally
                 {
-                    _ReleaseGate(gate);
+                    gate.Release();
                 }
 
                 if (!received[index].IsCommitted)
@@ -700,18 +702,6 @@ internal sealed class AmazonSqsConsumerClient(
         for (var i = handedOver; i < group.Length; i++)
         {
             received[group[i]].HoldSeconds = holdSeconds;
-        }
-    }
-
-    private static void _ReleaseGate(SemaphoreSlim gate)
-    {
-        try
-        {
-            gate.Release();
-        }
-        catch (ObjectDisposedException)
-        {
-            // A handler that outlived the shutdown drain finishes after the gate is gone; nothing waits on it.
         }
     }
 
@@ -779,7 +769,55 @@ internal sealed class AmazonSqsConsumerClient(
                 ? ["SentTimestamp", _MessageGroupIdAttribute]
                 : ["SentTimestamp"],
         };
-        return await _sqsClient!.ReceiveMessageAsync(request, cancellationToken).ConfigureAwait(false);
+        var receive = _sqsClient!.ReceiveMessageAsync(request, cancellationToken);
+
+        try
+        {
+            // The token alone does not end the call. Once the response headers have arrived, the SDK reads the body
+            // without the token and only disposes the response on cancellation, and a cancellation that lands there
+            // can leave the read waiting for bytes that never come.
+            return await receive.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Tracked before listening ends, so shutdown's drain waits for it within the budget and the client is
+            // still open when the messages of a response that made it after all go back.
+            _inFlightHandlers.Track(_GiveBackLateReceiveAsync(queueUrl, receive, cancellationToken), _LateReceiveWork);
+
+            throw;
+        }
+    }
+
+    // Dispatching under the cancelled token hands nothing over: every message goes back, or stays tracked for shutdown's
+    // own release, by the same rules as a batch the stop interrupted.
+    private async Task _GiveBackLateReceiveAsync(
+        string queueUrl,
+        Task<ReceiveMessageResponse> receive,
+        CancellationToken cancelledToken
+    )
+    {
+        try
+        {
+            var response = await receive
+                .WaitAsync(_LateReceiveTimeout, _timeProvider, CancellationToken.None)
+                .ConfigureAwait(false);
+
+            if (response.Messages is { Count: > 0 } messages)
+            {
+                await _DispatchAsync(queueUrl, messages, cancelledToken).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The usual end: the receive was cancelled as asked, or its messages just went back.
+        }
+        catch (Exception ex)
+        {
+            // It failed or never ended. Listening is over, so there is nothing to retry; whatever the receive took
+            // reappears once its visibility runs out.
+            _logger.SqsLateReceiveFailed(ex, subscriptionName);
+            receive.Forget();
+        }
     }
 
     private ImmutableArray<string> _GetQueueUrlsSnapshot()
@@ -933,10 +971,6 @@ internal sealed class AmazonSqsConsumerClient(
             {
                 // Defensive: ignore over-release
             }
-            catch (ObjectDisposedException)
-            {
-                // A handler that outlived the shutdown drain finishes after the semaphore is gone; nothing waits on it.
-            }
         }
     }
 
@@ -982,8 +1016,17 @@ internal sealed class AmazonSqsConsumerClient(
         }
         catch (Exception ex)
         {
-            // Handler faults are already logged by _ObserveBackgroundHandler; disposal must never block or throw.
-            _logger.SqsShutdownDrainIncomplete(ex, subscriptionName, _inFlightHandlers.Count);
+            // Disposal must never block or throw.
+            var handlers = _CountRunning(tag: null);
+            var receiveLoops = _CountRunning(_ReceiveLoopWork);
+            var lateReceives = _CountRunning(_LateReceiveWork);
+
+            // With nothing left running, the drain only repeats how the work it waited for ended: a fault that
+            // _ObserveBackgroundHandler already logged, or a FIFO group that gave its messages back and was cancelled.
+            if (handlers + receiveLoops + lateReceives > 0)
+            {
+                _logger.SqsShutdownDrainIncomplete(ex, subscriptionName, handlers, receiveLoops, lateReceives);
+            }
         }
 
         // Giving the rest back takes SQS calls, which a slow endpoint can hold longer than the drain left.
@@ -996,6 +1039,11 @@ internal sealed class AmazonSqsConsumerClient(
         {
             _logger.SqsShutdownCloseIncomplete(subscriptionName);
         }
+    }
+
+    private int _CountRunning(object? tag)
+    {
+        return _inFlightHandlers.Snapshot(tracked => ReferenceEquals(tracked, tag)).Count(task => !task.IsCompleted);
     }
 
     private async Task _CloseAsync()
@@ -1013,11 +1061,13 @@ internal sealed class AmazonSqsConsumerClient(
 
         _sqsClient?.Dispose();
         _snsClient?.Dispose();
-        _semaphore.Dispose();
-        _inlineGate.Dispose();
         _stopReceiving.Dispose();
         _stopHeartbeat.Dispose();
         _visibilityGate.Dispose();
+
+        // The two handler gates are left to the garbage collector: a receive loop or a handler that outlived the drain
+        // still uses them, and a SemaphoreSlim holds nothing to free until its AvailableWaitHandle is read. A late loop
+        // then sees its cancelled token and ends as any stopped one does, instead of failing on a disposed gate.
     }
 
     // One loop per client extends every unsettled message in batches of ten, instead of a timer per message. Every
@@ -1116,9 +1166,11 @@ internal sealed class AmazonSqsConsumerClient(
             );
         }
 
-        var response = await _sqsClient!
-            .ChangeMessageVisibilityBatchAsync(queueUrl, entries, cancellationToken)
-            .ConfigureAwait(false);
+        // The SDK can leave this call running after its token is cancelled, as it can a receive. Shutdown awaits the
+        // heartbeat before it gives messages back, so a call it cannot end must not hold it.
+        var change = _sqsClient!.ChangeMessageVisibilityBatchAsync(queueUrl, entries, cancellationToken);
+        change.Forget();
+        var response = await change.WaitAsync(cancellationToken).ConfigureAwait(false);
 
         // The SDK leaves an empty result list null.
         return response.Failed ?? [];
@@ -1552,13 +1604,15 @@ internal static partial class AmazonSqsConsumerClientLog
     [LoggerMessage(
         EventId = 4208,
         Level = LogLevel.Warning,
-        Message = "SQS consumer for subscription {SubscriptionName} stopped with {HandlerCount} handlers still running after the shutdown drain; their messages are redelivered."
+        Message = "SQS consumer for subscription {SubscriptionName} stopped with work still running after the shutdown drain: {HandlerCount} handlers, {ReceiveLoopCount} receive loops, {LateReceiveCount} cancelled receives SQS has not ended. Their messages are redelivered."
     )]
     internal static partial void SqsShutdownDrainIncomplete(
         this ILogger logger,
         Exception exception,
         string subscriptionName,
-        int handlerCount
+        int handlerCount,
+        int receiveLoopCount,
+        int lateReceiveCount
     );
 
     [LoggerMessage(
@@ -1576,6 +1630,18 @@ internal static partial class AmazonSqsConsumerClientLog
         Message = "SQS consumer for subscription {SubscriptionName} failed to close after shutdown stopped waiting for it."
     )]
     internal static partial void SqsShutdownCloseFailed(
+        this ILogger logger,
+        Exception exception,
+        string subscriptionName
+    );
+
+    [LoggerMessage(
+        EventId = 4212,
+        EventName = "SqsLateReceiveFailed",
+        Level = LogLevel.Warning,
+        Message = "A receive for subscription {SubscriptionName} that was still running when listening stopped failed or did not end in time; any messages it took reappear once their visibility runs out."
+    )]
+    internal static partial void SqsLateReceiveFailed(
         this ILogger logger,
         Exception exception,
         string subscriptionName

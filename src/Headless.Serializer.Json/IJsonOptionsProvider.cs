@@ -26,18 +26,24 @@ public interface IJsonOptionsProvider
 /// client but not a round trip. A host that registers its own provider changes how its stored values are written; if
 /// that provider returns its HTTP options, stored property names follow them too.
 /// </remarks>
+/// <param name="enumNaming">
+/// The host's enum naming, applied to the application's enum values; <see langword="null"/> keeps the preset's camelCase.
+/// </param>
 [PublicAPI]
-public sealed class DefaultJsonOptionsProvider : IJsonOptionsProvider
+public sealed class DefaultJsonOptionsProvider(EnumNaming? enumNaming = null) : IJsonOptionsProvider
 {
+    private readonly JsonSerializerOptions _options = enumNaming?.StorageJsonOptions
+        ?? JsonConstants.DefaultStorageJsonOptions;
+
     /// <inheritdoc/>
     public JsonSerializerOptions GetSerializeOptions()
     {
-        return JsonConstants.DefaultStorageJsonOptions;
+        return _options;
     }
 
     /// <inheritdoc/>
     public JsonSerializerOptions GetDeserializeOptions()
     {
-        return JsonConstants.DefaultStorageJsonOptions;
+        return _options;
     }
 }

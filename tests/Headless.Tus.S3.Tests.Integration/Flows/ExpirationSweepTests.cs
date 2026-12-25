@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Net;
+using Amazon.S3;
 using Amazon.S3.Model;
 using Headless.Testing.Tests;
 using Headless.Tus;
@@ -48,6 +49,7 @@ public abstract class ExpirationSweepTestsBase(IS3TestBackend backend) : TestBas
     protected override async ValueTask DisposeAsyncCore()
     {
         _client.Gate.Disarm();
+        _client.Gate.FailWhen(null);
         _client.Dispose();
         await base.DisposeAsyncCore();
     }
@@ -229,6 +231,54 @@ public abstract class ExpirationSweepTestsBase(IS3TestBackend backend) : TestBas
     }
 
     [Fact]
+    public virtual async Task should_keep_an_upload_whose_deadline_moved_although_the_old_marker_was_left_behind()
+    {
+        // given - a finished upload whose deadline moved, in a process that stopped before it deleted the old marker
+        var clock = new FakeTimeProvider();
+        var store = _CreateStore(clock);
+        var replaced = clock.GetUtcNow().AddHours(1);
+        var deadline = clock.GetUtcNow().AddDays(1);
+        var fileId = await _CreateFinishedWithLeftoverMarkerAsync(store, replaced, deadline);
+        clock.Advance(TimeSpan.FromHours(2));
+
+        // when - a pass runs once the old marker is due
+        var removedEarly = await store.RemoveExpiredUploadsAsync(static (_, _) => ValueTask.CompletedTask, AbortToken);
+
+        // then - the record decides: the upload stays, and only the marker of its new deadline
+        removedEarly.Should().Be(0);
+        (await _raw.ReadFinishedObjectAsync(fileId, AbortToken)).Should().NotBeNull();
+        (await store.GetRetentionDeadlineAsync(fileId, AbortToken)).Should().Be(deadline);
+        (await _ListKeysAsync(_raw.Keys.ExpiringRoot)).Should().Equal(_raw.Keys.ExpiringMarker(fileId, deadline));
+
+        // when - a pass runs after the new deadline
+        clock.Advance(TimeSpan.FromDays(1));
+        var removedLate = await store.RemoveExpiredUploadsAsync(static (_, _) => ValueTask.CompletedTask, AbortToken);
+
+        // then
+        removedLate.Should().Be(1);
+        (await _ListKeysAsync(_options.NormalizedPrefix)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public virtual async Task should_keep_an_upload_without_a_deadline_although_a_marker_was_left_behind()
+    {
+        // given - a finished upload the application kept, in a process that stopped before it deleted the marker
+        var clock = new FakeTimeProvider();
+        var store = _CreateStore(clock);
+        var fileId = await _CreateFinishedWithLeftoverMarkerAsync(store, clock.GetUtcNow().AddHours(1), deadline: null);
+        clock.Advance(TimeSpan.FromHours(2));
+
+        // when
+        var removed = await store.RemoveExpiredUploadsAsync(static (_, _) => ValueTask.CompletedTask, AbortToken);
+
+        // then
+        removed.Should().Be(0);
+        (await _raw.ReadFinishedObjectAsync(fileId, AbortToken)).Should().NotBeNull();
+        (await store.GetRetentionDeadlineAsync(fileId, AbortToken)).Should().BeNull();
+        (await _ListKeysAsync(_raw.Keys.ExpiringRoot)).Should().BeEmpty();
+    }
+
+    [Fact]
     public virtual async Task should_never_move_an_absolute_expiry()
     {
         // given
@@ -343,6 +393,27 @@ public abstract class ExpirationSweepTestsBase(IS3TestBackend backend) : TestBas
 
         await using var stream = new MemoryStream(content);
         await store.AppendDataAsync(fileId, stream, AbortToken);
+
+        return fileId;
+    }
+
+    /// <summary>
+    /// Finishes an upload with the deadline <paramref name="replaced"/>, then changes it to
+    /// <paramref name="deadline"/> and stops once the record says so, before the old marker is deleted.
+    /// </summary>
+    private async Task<string> _CreateFinishedWithLeftoverMarkerAsync(
+        TusS3Store store,
+        DateTimeOffset replaced,
+        DateTimeOffset? deadline
+    )
+    {
+        var fileId = await _CreateIncompleteAsync(store, 300, Faker.Random.Bytes(300));
+        (await store.SetRetentionDeadlineAsync(fileId, replaced, AbortToken)).Should().BeTrue();
+        _client.Gate.FailWhen(static request => S3Operation.Of(request) is S3Operation.DeleteObject);
+        var stopped = () => store.SetRetentionDeadlineAsync(fileId, deadline, AbortToken);
+        await stopped.Should().ThrowAsync<AmazonS3Exception>();
+        _client.Gate.FailWhen(null);
+        (await _ListKeysAsync(_raw.Keys.ExpiringRoot)).Should().Contain(_raw.Keys.ExpiringMarker(fileId, replaced));
 
         return fileId;
     }

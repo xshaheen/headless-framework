@@ -147,8 +147,10 @@ public abstract class ConsumerClientTestsBase : TestBase
         var result = await consumer.FetchMessageNamesAsync(requestedTopics);
 
         // then
-        result.Should().NotBeNull();
-        result.Should().HaveCountGreaterThanOrEqualTo(0);
+        result
+            .Should()
+            .HaveCount(requestedTopics.Length, "the client subscribes to what it gets back, so no name may be lost")
+            .And.OnlyHaveUniqueItems();
     }
 
     [Fact]
@@ -182,8 +184,9 @@ public abstract class ConsumerClientTestsBase : TestBase
             AbortToken
         );
 
-        // Allow some time for listening to start
-        await Task.Delay(100, AbortToken);
+        // The client signals that it listens; WhenAny also ends the wait for a listener that stopped on its own.
+        var ready = consumer.WaitUntilReadyAsync(AbortToken).AsTask();
+        await Task.WhenAny(ready, listeningTask).Bounded();
 
         // when
         await cts.CancelAsync();

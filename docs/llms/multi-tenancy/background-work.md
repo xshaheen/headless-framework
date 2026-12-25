@@ -44,7 +44,7 @@ An explicit `JobOptions.TenantId` always wins over the ambient tenant, even when
 
 `RequireTenantOnEnqueue()` rejects a time-job enqueue that resolves no explicit and no ambient tenant with `Headless.MultiTenancy.MissingTenantContextException`, unless the job is a system job.
 
-Set `IsSystemJob = true` (on `JobOptions` or the entity) to schedule a deliberately tenantless job. It is rejected with `JobValidatorException` when an ambient tenant is present or when an explicit `TenantId` is also set, so tenant code cannot promote itself to system scope. The decision is logged at schedule time, and `IsSystemJob` is never stored.
+Set `IsSystemJob = true` (on `JobOptions` or the entity) to schedule a deliberately tenantless job. It is rejected with `JobValidationException` when an ambient tenant is present or when an explicit `TenantId` is also set, so tenant code cannot promote itself to system scope. The decision is logged at schedule time, and `IsSystemJob` is never stored.
 
 These checks always run, with or without the seam flags: tenant-scoped cron is rejected, the system-job conflicts are rejected, and a blank or over-length explicit tenant is rejected. The flags gate only ambient capture (`PropagateTenant`) and missing-tenant rejection (`RequireTenantOnEnqueue`).
 
@@ -66,7 +66,7 @@ using (currentTenant.Change(tenantId))
 
 #### Cron Fan-Out
 
-Cron definitions and occurrences are always system scope. Scheduling a cron definition with a non-null `TenantId` throws `JobValidatorException`. For recurring per-tenant work, list tenants in a system-scope cron handler and schedule one time job per tenant with an explicit `JobOptions.TenantId`. Key each enqueue by the cron occurrence: the handler can run again for the same occurrence (a retry, a crash re-run, or a requeue), and an unkeyed enqueue schedules every tenant's job a second time.
+Cron definitions and occurrences are always system scope. Scheduling a cron definition with a non-null `TenantId` throws `JobValidationException`. For recurring per-tenant work, list tenants in a system-scope cron handler and schedule one time job per tenant with an explicit `JobOptions.TenantId`. Key each enqueue by the cron occurrence: the handler can run again for the same occurrence (a retry, a crash re-run, or a requeue), and an unkeyed enqueue schedules every tenant's job a second time.
 
 ```csharp
 using Headless.Jobs;
@@ -161,7 +161,7 @@ builder.Services.AddHeadlessMessaging(options =>
 });
 ```
 
-`PropagateTenant()` adds `TenantPropagationPublishMiddleware` and `TenantPropagationConsumeMiddleware` to both messaging lanes. A Bus publish and a Queue enqueue stamp the ambient tenant. A Bus consumer, a Queue consumer, and a request-reply responder run inside the envelope tenant's scope, which ends on success and on failure. An explicit `PublishOptions.TenantId` or `QueueOptions.TenantId` is kept as set. A system message overrides propagation by setting `TenantId` explicitly or by publishing with no ambient tenant. Configure propagation only through this seam. Calling it more than once is safe. See [Tenant propagation](../messaging/middleware.md#tenant-propagation).
+`PropagateTenant()` adds `TenantPropagationPublishMiddleware` and `TenantPropagationConsumeMiddleware` to both messaging lanes. A Bus publish and a Queue enqueue stamp the ambient tenant. A Bus consumer, a Queue consumer, and a request-reply responder run inside the envelope tenant's scope, which ends on success and on failure. A message with no tenant runs with no tenant (`ICurrentTenant.Id` is `null`). An explicit `PublishOptions.TenantId` or `QueueOptions.TenantId` is kept as set. A system message overrides propagation by setting `TenantId` explicitly or by publishing with no ambient tenant. Configure propagation only through this seam. Calling it more than once is safe. See [Tenant propagation](../messaging/middleware.md#tenant-propagation).
 
 **Trust boundary.** The consume middleware trusts the envelope, and Headless assumes the bus is internal. For message names that external producers can publish, validate or sign the envelope before this middleware. Otherwise anyone who can publish to the bus can act as any tenant.
 

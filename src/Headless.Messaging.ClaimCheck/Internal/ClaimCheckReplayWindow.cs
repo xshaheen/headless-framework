@@ -7,7 +7,7 @@ namespace Headless.Messaging.ClaimCheck.Internal;
 
 /// <summary>
 /// The longest time after a publish that this host may still read a claimed body: the longest of the failed-message
-/// expiry and the inbox retention of this host's consumers, plus the longest delivery deadline of the claimed routes.
+/// retention and the inbox retention of this host's consumers, plus the longest delivery deadline of the claimed routes.
 /// </summary>
 /// <remarks>
 /// Only windows this host can see count. Consume retries, a broker's own retention, a dashboard resend, held inbox
@@ -39,7 +39,7 @@ internal sealed class ClaimCheckReplayWindow(
         // Every consumer counts, not only those of routes this host declares claimed: the publisher declares the
         // threshold, so a consumer-only host sees no claimed route yet still holds inbox rows that refer to bodies,
         // and its cleanup pass must not delete them first.
-        var stored = TimeSpan.FromSeconds(options.FailedMessageExpiredAfter);
+        var stored = options.FailedMessageRetention;
         foreach (var consumer in consumers.GetAll())
         {
             if (consumer.InboxRetention > stored)

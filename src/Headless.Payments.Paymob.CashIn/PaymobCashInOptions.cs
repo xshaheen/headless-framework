@@ -65,10 +65,10 @@ public sealed record PaymobCashInOptions
     public required string Hmac { get; set; }
 
     /// <summary>
-    /// Default expiration period for payment keys, in seconds. Must be greater than 60.
-    /// Defaults to <c>3600</c> (60 minutes).
+    /// How long a payment key stays valid when its request sets no expiration. Must be longer than one minute and a
+    /// whole number of seconds, because Paymob takes whole seconds. Defaults to one hour.
     /// </summary>
-    public int ExpirationPeriod { get; set; } = 3600;
+    public TimeSpan PaymentKeyLifetime { get; set; } = TimeSpan.FromHours(1);
 
     /// <summary>
     /// Controls how early the cached authentication token is refreshed before it expires.
@@ -90,7 +90,7 @@ public sealed record PaymobCashInOptions
         return $"{nameof(PaymobCashInOptions)} {{ ApiBaseUrl = {ApiBaseUrl}, "
             + $"CreateIntentionUrl = {CreateIntentionUrl}, RefundUrl = {RefundUrl}, "
             + $"VoidRefundUrl = {VoidRefundUrl}, IframeBaseUrl = {IframeBaseUrl}, "
-            + $"ApiKey = ***, Hmac = ***, ExpirationPeriod = {ExpirationPeriod.ToString(CultureInfo.InvariantCulture)}, "
+            + $"ApiKey = ***, Hmac = ***, PaymentKeyLifetime = {PaymentKeyLifetime}, "
             + $"TokenRefreshBuffer = {TokenRefreshBuffer}, SecretKey = *** }}";
     }
 }
@@ -106,7 +106,11 @@ internal sealed class PaymobCashInOptionsValidator : AbstractValidator<PaymobCas
         RuleFor(x => x.VoidRefundUrl).NotEmpty().HttpsOrLoopbackHttpUrl();
         RuleFor(x => x.ApiKey).NotEmpty();
         RuleFor(x => x.Hmac).NotEmpty();
-        RuleFor(x => x.ExpirationPeriod).GreaterThan(60);
+        RuleFor(x => x.PaymentKeyLifetime)
+            .GreaterThan(TimeSpan.FromMinutes(1))
+            .LessThanOrEqualTo(TimeSpan.FromSeconds(int.MaxValue))
+            .Must(static lifetime => lifetime.Ticks % TimeSpan.TicksPerSecond == 0)
+            .WithMessage("PaymentKeyLifetime must be a whole number of seconds");
         RuleFor(x => x.TokenRefreshBuffer)
             .GreaterThan(TimeSpan.Zero)
             .LessThan(TimeSpan.FromMinutes(60))

@@ -2,6 +2,7 @@
 
 using System.Globalization;
 using BenchmarkDotNet.Attributes;
+using Headless.Benchmarks;
 using Headless.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -30,8 +31,8 @@ public class NextBenchmarks
     private ServiceProvider _services = null!;
     private ISequenceGenerator _generator = null!;
 
-    [Params(SequencesProvider.PostgreSql, SequencesProvider.SqlServer)]
-    public SequencesProvider Provider { get; set; }
+    [Params(BenchmarkEngine.PostgreSql, BenchmarkEngine.SqlServer)]
+    public BenchmarkEngine Provider { get; set; }
 
     [Params(1, 50)]
     public int BlockSize { get; set; }
@@ -47,7 +48,7 @@ public class NextBenchmarks
         {
             setup.DefaultPolicy(new SequencePolicy { BlockSize = BlockSize });
 
-            if (Provider == SequencesProvider.PostgreSql)
+            if (Provider == BenchmarkEngine.PostgreSql)
             {
                 setup.UsePostgreSql(_database.ConnectionString);
             }

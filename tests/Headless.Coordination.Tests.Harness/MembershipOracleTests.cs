@@ -51,6 +51,7 @@ public static class MembershipDifferentialOracle
         await using var store = await MembershipOracleSession
             .StartAsync(fixture, new MembershipOracleScope(history), pruneOnEverySnapshot: true, cancellationToken)
             .ConfigureAwait(false);
+        // wall-clock: measures how long the real store took, against its own clock
         var clock = Stopwatch.StartNew();
 
         for (var step = 0; step < history.Ops.Count; step++)

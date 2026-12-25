@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using Headless.Checks;
 using Headless.MultiTenancy;
 using Headless.Primitives;
+using Headless.Serializer;
 
 namespace Headless.Blobs;
 
@@ -16,9 +17,13 @@ namespace Headless.Blobs;
 /// It wraps the store rather than scoping inside each provider so that one implementation covers every provider and
 /// every capability decorator (the signed-URL endpoint) underneath it.
 /// </remarks>
-internal class TenantScopedBlobStorage(IBlobStorage inner, TenantBlobScope scope) : IScopedBlobStorage
+internal class TenantScopedBlobStorage(IBlobStorage inner, TenantBlobScope scope)
+    : IScopedBlobStorage,
+        IStorageJsonOptionsSource
 {
     private int _disposed;
+
+    public JsonSerializerOptions StorageJsonOptions => StorageJson.For(Inner);
 
     protected IBlobStorage Inner { get; } = inner;
 
@@ -233,7 +238,7 @@ internal class TenantScopedBlobStorage(IBlobStorage inner, TenantBlobScope scope
         }
         catch (ArgumentException e)
         {
-            results.Add(new BlobBulkResult(container, path, Result<bool, Exception>.Fail(e)));
+            results.Add(BlobBulkResult.Failed(container, path, e));
 
             return false;
         }
@@ -512,8 +517,19 @@ internal readonly record struct ScopedContainer(string PhysicalContainer, string
     {
         var path = Strip(result.Path);
 
-        return result.Location is null
-            ? new BlobBulkResult(container, path, result.Result)
-            : new BlobBulkResult(new BlobLocation(container, path), result.Result);
+        if (result.Location is null)
+        {
+            // Only a failure lacks a validated location.
+            return BlobBulkResult.Failed(container, path, result.Exception!);
+        }
+
+        var location = new BlobLocation(container, path);
+
+        return result.Outcome switch
+        {
+            BlobBulkOutcome.Succeeded => BlobBulkResult.Succeeded(location),
+            BlobBulkOutcome.NotFound => BlobBulkResult.NotFound(location),
+            _ => BlobBulkResult.Failed(location, result.Exception!),
+        };
     }
 }

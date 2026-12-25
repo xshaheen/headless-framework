@@ -66,6 +66,80 @@ public sealed class ModelBuildingConventionsTests : TestBase
     }
 
     [Fact]
+    public void should_take_the_nullability_of_money_and_phone_columns_from_the_flag_or_the_property()
+    {
+        using var context = new OptionalComplexValueDbContext(
+            new DbContextOptionsBuilder<OptionalComplexValueDbContext>().UseSqlite("Data Source=:memory:").Options
+        );
+        var properties = context.Model.FindEntityType(typeof(OptionalComplexValueRow))!.GetComplexProperties().ToList();
+
+        properties
+            .Where(static property => property.IsNullable)
+            .Select(static property => property.Name)
+            .Should()
+            .BeEquivalentTo([
+                nameof(OptionalComplexValueRow.Discount),
+                nameof(OptionalComplexValueRow.NamedDiscount),
+                nameof(OptionalComplexValueRow.Refund),
+                nameof(OptionalComplexValueRow.Mobile),
+                nameof(OptionalComplexValueRow.NamedMobile),
+                nameof(OptionalComplexValueRow.Fax),
+            ]);
+        properties
+            .Where(static property => !property.IsNullable)
+            .Select(static property => property.Name)
+            .Should()
+            .BeEquivalentTo([nameof(OptionalComplexValueRow.Total), nameof(OptionalComplexValueRow.Office)]);
+        properties
+            .Should()
+            .OnlyContain(static property =>
+                property.ComplexType.GetProperties().All(column => column.IsColumnNullable() == property.IsNullable)
+            );
+    }
+
+    [Fact]
+    public async Task should_round_trip_a_missing_money_or_phone_mapped_as_optional()
+    {
+        // given - a row that sets only the required values
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(AbortToken);
+        await using var context = new OptionalComplexValueDbContext(
+            new DbContextOptionsBuilder<OptionalComplexValueDbContext>().UseSqlite(connection).Options
+        );
+        await context.Database.EnsureCreatedAsync(AbortToken);
+        context.Add(
+            new OptionalComplexValueRow
+            {
+                Id = 1,
+                Total = new Money(10, "USD"),
+                Office = new PhoneNumber(20, "1001"),
+            }
+        );
+        await context.SaveChangesAsync(AbortToken);
+        context.ChangeTracker.Clear();
+
+        // then - the optional values read back as null
+        var stored = await context.Set<OptionalComplexValueRow>().SingleAsync(AbortToken);
+        stored.Discount.Should().BeNull();
+        stored.NamedDiscount.Should().BeNull();
+        stored.Mobile.Should().BeNull();
+        stored.NamedMobile.Should().BeNull();
+
+        // when - they are set later
+        stored.Discount = new Money(2.5m, "USD");
+        stored.NamedMobile = new PhoneNumber(20, "1002");
+        await context.SaveChangesAsync(AbortToken);
+        context.ChangeTracker.Clear();
+
+        // then - only those two hold a value
+        stored = await context.Set<OptionalComplexValueRow>().SingleAsync(AbortToken);
+        stored.Discount.Should().Be(new Money(2.5m, "USD"));
+        stored.NamedDiscount.Should().BeNull();
+        stored.Mobile.Should().BeNull();
+        stored.NamedMobile.Should().Be(new PhoneNumber(20, "1002"));
+    }
+
+    [Fact]
     public async Task should_apply_query_filters_for_generic_and_untyped_builders()
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
@@ -194,9 +268,9 @@ public sealed class ModelBuildingConventionsTests : TestBase
         context.Entry(row).State.Should().Be(EntityState.Unchanged);
     }
 
-    private static Headless.Primitives.File _CreateFile()
+    private static StoredFile _CreateFile()
     {
-        return new Headless.Primitives.File
+        return new StoredFile
         {
             Id = "file-1",
             DisplayName = "report.pdf",
@@ -244,6 +318,58 @@ public sealed class ModelBuildingConventionsTests : TestBase
         public required PhoneNumber Phone { get; init; }
 
         public required PhoneNumber AlternatePhone { get; init; }
+    }
+
+    private sealed class OptionalComplexValueDbContext(DbContextOptions<OptionalComplexValueDbContext> options)
+        : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var entity = modelBuilder.Entity<OptionalComplexValueRow>();
+            entity.HasComplexMoney(static row => row.Discount, "DiscountAmount", "DiscountCurrency", isRequired: false);
+            entity.HasComplexMoney(
+                nameof(OptionalComplexValueRow.NamedDiscount),
+                "NamedDiscountAmount",
+                "NamedDiscountCurrency",
+                isRequired: false
+            );
+            entity.HasComplexMoney(static row => row.Refund, "RefundAmount", "RefundCurrency");
+            entity.HasComplexMoney(static row => row.Total, "TotalAmount", "TotalCurrency", isRequired: true);
+            entity.HasComplexPhoneNumber(static row => row.Mobile, isRequired: false, "MobileCode", "MobileNumber");
+            entity.HasComplexPhoneNumber(
+                nameof(OptionalComplexValueRow.NamedMobile),
+                isRequired: false,
+                "NamedMobileCode",
+                "NamedMobileNumber"
+            );
+            entity.HasComplexPhoneNumber(
+                static row => row.Fax,
+                codeColumnName: "FaxCode",
+                phoneColumnName: "FaxNumber"
+            );
+            entity.HasComplexPhoneNumber(static row => row.Office, isRequired: true, "OfficeCode", "OfficeNumber");
+        }
+    }
+
+    private sealed class OptionalComplexValueRow
+    {
+        public int Id { get; init; }
+
+        public Money? Discount { get; set; }
+
+        public Money? NamedDiscount { get; set; }
+
+        public Money? Refund { get; set; }
+
+        public Money? Total { get; set; }
+
+        public PhoneNumber? Mobile { get; set; }
+
+        public PhoneNumber? NamedMobile { get; set; }
+
+        public PhoneNumber? Fax { get; set; }
+
+        public PhoneNumber? Office { get; set; }
     }
 
     private sealed class FilterDbContext(DbContextOptions<FilterDbContext> options) : DbContext(options)
@@ -342,7 +468,7 @@ public sealed class ModelBuildingConventionsTests : TestBase
 
         public PrimitiveState State { get; init; }
 
-        public Headless.Primitives.File? Attachment { get; init; }
+        public StoredFile? Attachment { get; init; }
 
         public LocalizedText? Names { get; set; }
     }

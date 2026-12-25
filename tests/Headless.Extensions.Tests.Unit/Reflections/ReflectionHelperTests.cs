@@ -73,6 +73,19 @@ public sealed class ReflectionHelperTests
     }
 
     [Fact]
+    public void get_first_or_default_attribute_prefers_the_declared_attribute_over_the_supplied_default()
+    {
+        var member = typeof(AnnotatedClass).GetProperty(
+            nameof(AnnotatedClass.Tagged),
+            BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly
+        )!;
+
+        var result = member.GetFirstOrDefaultAttribute(defaultValue: new SampleAttribute("fallback"));
+
+        result!.Label.Should().Be("hello");
+    }
+
+    [Fact]
     public void get_first_or_default_attribute_respects_inherit_false()
     {
         // The attribute is only on the parent class member; with inherit:false the child override should not see it.
@@ -139,6 +152,23 @@ public sealed class ReflectionHelperTests
         result.Should().BeNull();
     }
 
+    [Theory]
+    [InlineData(typeof(ClassWithBothAttrs), nameof(ClassWithBothAttrs.Prop), "prop")]
+    [InlineData(typeof(AnnotatedClassWithTypeAttr), nameof(AnnotatedClassWithTypeAttr.Bare), "class")]
+    [InlineData(typeof(PlainClass), nameof(PlainClass.Value), "fallback")]
+    public void get_single_attribute_of_member_prefers_the_member_then_the_type_then_the_default(
+        Type type,
+        string propertyName,
+        string expected
+    )
+    {
+        var member = type.GetProperty(propertyName, BindingFlags.Public | BindingFlags.Instance)!;
+
+        var result = member.GetSingleAttributeOfMemberOrDeclaringTypeOrDefault(new SampleAttribute("fallback"));
+
+        result!.Label.Should().Be(expected);
+    }
+
     // ----- GetAttributesOfMemberOrDeclaringType -----
 
     [Fact]
@@ -169,6 +199,15 @@ public sealed class ReflectionHelperTests
         var results = member.GetAttributesOfMemberOrDeclaringType<SampleAttribute>().ToList();
 
         results.Should().ContainSingle();
+    }
+
+    [Fact]
+    public void get_attributes_of_member_or_declaring_type_accepts_a_member_without_a_declaring_type()
+    {
+        // A top-level type is a member too, and it has no declaring type.
+        var results = typeof(ReflectionHelperTests).GetAttributesOfMemberOrDeclaringType<SampleAttribute>();
+
+        results.Should().BeEmpty();
     }
 
     // ----- Test support types -----

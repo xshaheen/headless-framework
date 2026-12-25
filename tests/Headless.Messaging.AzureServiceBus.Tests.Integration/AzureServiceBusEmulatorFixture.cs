@@ -50,7 +50,7 @@ public sealed class AzureServiceBusEmulatorFixture : IAsyncLifetime
         "https://github.com/Azure/azure-service-bus-emulator-installer/blob/main/EMULATOR_EULA.txt";
 
     // Config.json declares this many queues; each session takes one of its own, so no test reads another's leftovers.
-    private const int _QueueCount = 24;
+    private const int _QueueCount = 25;
 
     // Config.json declares one more queue whose max delivery count is this, for the one scenario that spends it.
     private const int _DeliveryLimitQueueMaxDeliveryCount = 3;

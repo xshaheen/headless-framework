@@ -159,7 +159,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <returns>This builder for method chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
     /// <exception cref="ArgumentException">
-    /// The options set retries or retry intervals, contain invalid settings, or carry invocation metadata.
+    /// The options set retries or retry delays, contain invalid settings, or carry invocation metadata.
     /// </exception>
     public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureDefaults(JobOptions options)
     {
@@ -173,7 +173,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <returns>This builder for method chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure"/> is null.</exception>
     /// <exception cref="ArgumentException">
-    /// The authored policy sets retries or retry intervals, contains invalid settings, or carries invocation metadata.
+    /// The authored policy sets retries or retry delays, contains invalid settings, or carries invocation metadata.
     /// </exception>
     public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureDefaults(Action<JobOptionsBuilder> configure)
     {
@@ -192,7 +192,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <returns>This builder for method chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
     /// <exception cref="ArgumentException">
-    /// The options set retries or retry intervals, contain invalid settings, or carry invocation metadata.
+    /// The options set retries or retry delays, contain invalid settings, or carry invocation metadata.
     /// </exception>
     public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureJob<TRequest>(JobOptions options)
     {
@@ -210,7 +210,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <returns>This builder for method chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure"/> is null.</exception>
     /// <exception cref="ArgumentException">
-    /// The authored policy sets retries or retry intervals, contains invalid settings, or carries invocation metadata.
+    /// The authored policy sets retries or retry delays, contains invalid settings, or carries invocation metadata.
     /// </exception>
     public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureJob<TRequest>(Action<JobOptionsBuilder> configure)
     {
@@ -930,6 +930,12 @@ public sealed class SchedulerOptionsBuilder
     /// single missed renewal cannot lapse the lease. An explicit value must be positive and strictly less than
     /// <see cref="LeaseDuration"/>; see <see cref="ResolveLeaseRenewalInterval"/>.
     /// </summary>
+    /// <remarks>
+    /// A renewal the store fails with an error is tried again on the next cadence while the last confirmed lease still
+    /// covers it, so one dropped connection does not cancel the job. A value of half of <see cref="LeaseDuration"/> or
+    /// more leaves no room for that second try. A renewal that gets no answer within one cadence, or that the store
+    /// refuses, cancels the job at once.
+    /// </remarks>
     public TimeSpan? LeaseRenewalInterval { get; set; }
 
     /// <summary>
@@ -952,20 +958,20 @@ public sealed class SchedulerOptionsBuilder
     /// How often the fallback background service wakes up to poll for due jobs and reclaim stalled
     /// leases when no scheduler event triggered an earlier wake-up. Defaults to 30 seconds. Should be
     /// less than or equal to <see cref="LeaseDuration"/> so a stalled job is reclaimed within one
-    /// lease TTL.
+    /// lease TTL. Must be positive.
     /// </summary>
     public TimeSpan FallbackIntervalChecker { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>
     /// The timezone used when evaluating cron expressions that name no zone of their own and when interpreting
-    /// <c>Kind=Unspecified</c> execution times. Defaults to UTC. Must be an IANA time zone (or
+    /// <c>Kind=Unspecified</c> scheduled times. Defaults to UTC. Must be an IANA time zone (or
     /// <see cref="TimeZoneInfo.Utc"/>): <c>AddHeadlessJobs</c> throws <see cref="InvalidOperationException"/> for a
     /// Windows id, a custom zone, or a non-IANA <see cref="TimeZoneInfo.Local"/>, because only an IANA id names the
     /// same rules on every node.
     /// </summary>
     /// <remarks>
     /// Configure the same zone on every node. Nodes with different zones do not run a tick twice: the cron
-    /// compare-and-advance and the unique (CronJobId, ExecutionTime) index prevent duplicates. Instead, each tick's
+    /// compare-and-advance and the unique (CronJobId, ScheduledAt) index prevent duplicates. Instead, each tick's
     /// fire time follows the zone of whichever node advanced the schedule last, misfire classification can be wrong,
     /// and fingerprint sweeps keep rebasing each other's definitions that name no zone, flapping between nodes.
     /// </remarks>
@@ -979,7 +985,8 @@ public sealed class SchedulerOptionsBuilder
     /// <remarks>
     /// Defaults to <see langword="null"/>, which means half the coordination <c>DeadRetentionWindow</c> (15 seconds
     /// with default coordination options): relational providers keep a dead identity observable for only that window,
-    /// so a slower reconcile could miss it. An explicit value above that ceiling is clamped to it with a warning.
+    /// so a slower reconcile could miss it. An explicit value must be positive, and one above that ceiling is clamped to
+    /// it with a warning.
     /// </remarks>
     public TimeSpan? DeadNodeReconcileInterval { get; set; }
 

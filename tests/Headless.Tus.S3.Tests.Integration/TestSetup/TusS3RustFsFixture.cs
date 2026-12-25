@@ -3,6 +3,7 @@
 using Headless.Testing.Testcontainers;
 using Headless.Tus;
 using Microsoft.Extensions.Logging;
+using tusdotnet.Interfaces;
 
 namespace Tests.TestSetup;
 
@@ -22,9 +23,14 @@ public sealed class TusS3RustFsFixture
         return new S3TestClient(ConnectionString, AccessKey, SecretKey, "us-east-1", TusS3Provider.S3Compatible);
     }
 
-    public Task<TusS3Store> CreateStoreAsync(ILoggerFactory loggerFactory, CancellationToken cancellationToken)
+    public Task<TusS3Store> CreateStoreAsync(
+        ILoggerFactory loggerFactory,
+        TimeProvider? timeProvider,
+        ITusFileIdProvider? fileIdProvider,
+        CancellationToken cancellationToken
+    )
     {
-        return _stores.CreateAsync(CreateClient(), loggerFactory, cancellationToken);
+        return _stores.CreateAsync(CreateClient(), loggerFactory, timeProvider, fileIdProvider, cancellationToken);
     }
 
     protected override async ValueTask DisposeAsyncCore()

@@ -12,14 +12,12 @@ namespace Tests;
 
 public sealed class IdempotencyDashboardConfigurationSchemaTests
 {
-    private readonly string _repoRoot = _FindRepoRoot();
-
     [Fact]
     public async Task should_validate_idempotency_dashboard_schema_and_payloads()
     {
         IdempotencyDashboardOptions.SectionPath.Should().Be("Headless:Idempotency:Dashboard");
 
-        var schemaPath = Path.Combine(_repoRoot, "src", "Headless.Idempotency.Dashboard", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Idempotency.Dashboard/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -127,21 +125,5 @@ public sealed class IdempotencyDashboardConfigurationSchemaTests
             .Throw<OptionsValidationException>()
             .Which.Failures.Should()
             .Contain(static f => f.Contains("Headless:Idempotency:Dashboard:ViewPolicy", StringComparison.Ordinal));
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

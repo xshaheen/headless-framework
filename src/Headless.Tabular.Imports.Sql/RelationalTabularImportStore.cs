@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using Headless.Blobs;
 using Headless.Checks;
@@ -19,6 +21,9 @@ namespace Headless.Tabular.Storage;
 internal sealed class RelationalTabularImportStore : ITabularImportStore
 {
     private const string _EnlistOperation = "tabular import checkpoint";
+
+    // Three parameters per row plus the shared key stay under SQL Server's 2,100-parameter limit.
+    private const int _MaxRowResultsPerCommand = 500;
 
     private readonly RelationalTabularStorage _storage;
     private readonly ISqlDialect _dialect;
@@ -445,6 +450,62 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
         );
     }
 
+    public ValueTask<TabularImportRowResultPage> ListRowResultsAsync(
+        TabularImportRunKey key,
+        TabularImportRowResultQuery query,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var pageSize = Math.Clamp(query.PageSize, 1, 1_000);
+        var outcomeFilter = query.Outcome is null ? string.Empty : $" AND {_t.Outcome} = @Outcome";
+        var sql = $"""
+            SELECT {_t.RowNumber}, {_t.Outcome}, {_t.Code}
+            FROM {_dialect.ReadWithoutWaiting(_t.RowResultsTable)}
+            WHERE {_t.TenantId} = @TenantId AND {_t.ImportId} = @ImportId AND {_t.RowNumber} > @AfterRow{outcomeFilter}
+            ORDER BY {_t.RowNumber}
+            {_dialect.Limit("LimitPlusOne")};
+            """;
+
+        return _RunReadOnlyAsync(
+            "tabular.row-results",
+            async (connection, ct) =>
+            {
+                await using var command = _Command(sql, connection, transaction: null, key);
+                _dialect.AddParameter(command, "AfterRow", SqlColumnType.Int32, query.AfterRowNumber);
+                _dialect.AddParameter(command, "LimitPlusOne", SqlColumnType.Int32, pageSize + 1);
+                if (query.Outcome is { } outcome)
+                {
+                    _dialect.AddParameter(command, "Outcome", SqlColumnType.Int16, (short)outcome);
+                }
+
+                var items = new List<TabularImportRowResult>();
+                var hasMore = false;
+
+                await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                {
+                    if (items.Count == pageSize)
+                    {
+                        hasMore = true;
+                        break;
+                    }
+
+                    items.Add(
+                        new TabularImportRowResult
+                        {
+                            RowNumber = reader.GetInt32(0),
+                            Outcome = (TabularRowOutcome)reader.GetInt16(1),
+                            Code = await reader.IsDBNullAsync(2, ct).ConfigureAwait(false) ? null : reader.GetString(2),
+                        }
+                    );
+                }
+
+                return new TabularImportRowResultPage { Items = items, HasMore = hasMore };
+            },
+            cancellationToken
+        );
+    }
+
     public ValueTask<TabularImportStatusCounts> GetCountsAsync(
         string tenantId,
         string? importType,
@@ -843,6 +904,53 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
         {
             throw new TabularException(TabularImportsErrors.TabularImportLeaseConflict(checkpoint.ImportId));
         }
+
+        // The accepted checkpoint write holds the run row's lock, so no other worker inserts results for these rows.
+        for (var offset = 0; offset < checkpoint.RowResults.Count; offset += _MaxRowResultsPerCommand)
+        {
+            await using var insert = _RowResultsInsert(connection, transaction, key, checkpoint.RowResults, offset);
+            await insert.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private DbCommand _RowResultsInsert(
+        DbConnection connection,
+        DbTransaction transaction,
+        TabularImportRunKey key,
+        IReadOnlyList<TabularImportRowResult> results,
+        int offset
+    )
+    {
+        var count = Math.Min(_MaxRowResultsPerCommand, results.Count - offset);
+        var sql = new StringBuilder(
+            $"INSERT INTO {_t.RowResultsTable} ({_t.TenantId}, {_t.ImportId}, {_t.RowNumber}, {_t.Outcome}, {_t.Code}) VALUES "
+        );
+
+        for (var i = 0; i < count; i++)
+        {
+            sql.Append(
+                CultureInfo.InvariantCulture,
+                $"{(i == 0 ? "" : ", ")}(@TenantId, @ImportId, @Row{i}, @Outcome{i}, @Code{i})"
+            );
+        }
+
+        var command = _Command(sql.Append(';').ToString(), connection, transaction, key);
+
+        for (var i = 0; i < count; i++)
+        {
+            var result = results[offset + i];
+            var suffix = i.ToString(CultureInfo.InvariantCulture);
+            _dialect.AddParameter(command, "Row" + suffix, SqlColumnType.Int32, result.RowNumber);
+            _dialect.AddParameter(command, "Outcome" + suffix, SqlColumnType.Int16, (short)result.Outcome);
+            _dialect.AddParameter(
+                command,
+                "Code" + suffix,
+                SqlColumnType.Text(TabularImportFieldLimits.RowResultCodeMaxLength),
+                result.Code
+            );
+        }
+
+        return command;
     }
 
     public ValueTask<TabularImportRun> CompleteConfirmAsync(

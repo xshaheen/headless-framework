@@ -359,7 +359,10 @@ public sealed partial class PaymobCashInBrokerTests
                 await broker.CreateOrderAsync(CashInCreateOrderRequest.CreateOrder(1000), token)
             ),
             MoneyCall.RequestPaymentKey => _Unpack(
-                await broker.RequestPaymentKeyAsync(CashInTestData.PaymentKeyRequest(Faker, 3600), token)
+                await broker.RequestPaymentKeyAsync(
+                    CashInTestData.PaymentKeyRequest(Faker, TimeSpan.FromHours(1)),
+                    token
+                )
             ),
             MoneyCall.CreateIntention => _Unpack(await broker.CreateIntentionAsync(_IntentionRequest(), token)),
             MoneyCall.WalletPay => _Unpack(await broker.CreateWalletPayAsync(paymentKey, "01012345678", token)),

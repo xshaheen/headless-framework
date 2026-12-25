@@ -37,6 +37,40 @@ public sealed class DictionaryExtensionsTests
     }
 
     [Fact]
+    public void should_return_false_when_dictionary_equal_one_side_is_null()
+    {
+        // given
+        Dictionary<string, int>? missing = null;
+        var empty = new Dictionary<string, int>(StringComparer.Ordinal);
+
+        // when & then
+        empty.DictionaryEqual(missing!).Should().BeFalse();
+        missing!.DictionaryEqual(empty).Should().BeFalse();
+    }
+
+    [Fact]
+    public void should_use_the_value_comparer_when_dictionary_equal()
+    {
+        // given
+        var first = new Dictionary<string, string>(StringComparer.Ordinal) { { "key", "value" } };
+        var second = new Dictionary<string, string>(StringComparer.Ordinal) { { "key", "VALUE" } };
+
+        // when & then
+        first.DictionaryEqual(second).Should().BeFalse();
+        first.DictionaryEqual(second, StringComparer.OrdinalIgnoreCase).Should().BeTrue();
+    }
+
+    [Fact]
+    public void should_return_the_value_if_key_exists_when_get_or_default()
+    {
+        // given
+        var dictionary = new Dictionary<string, int>(StringComparer.Ordinal) { { "key", 42 } };
+
+        // when & then
+        dictionary.GetOrDefault("key").Should().Be(42);
+    }
+
+    [Fact]
     public void should_return_default_value_if_key_does_not_exist_when_get_or_default()
     {
         // given
@@ -96,10 +130,10 @@ public sealed class DictionaryExtensionsTests
     [Fact]
     public void should_copy_all_pairs_from_readonly_dictionary_when_add_dictionary()
     {
-        // given
+        // given - the added dictionary is the larger one
         var target = new Dictionary<string, int>(StringComparer.Ordinal) { { "a", 1 } };
         var other = new ReadOnlyDictionary<string, int>(
-            new Dictionary<string, int>(StringComparer.Ordinal) { { "b", 2 } }
+            new Dictionary<string, int>(StringComparer.Ordinal) { { "b", 2 }, { "c", 3 } }
         );
 
         // when
@@ -107,7 +141,8 @@ public sealed class DictionaryExtensionsTests
 
         // then
         result.Should().BeSameAs(target);
-        target.Should().HaveCount(2);
+        target.Should().HaveCount(3);
         target.Should().ContainKey("b").WhoseValue.Should().Be(2);
+        target.Should().ContainKey("c").WhoseValue.Should().Be(3);
     }
 }

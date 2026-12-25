@@ -65,6 +65,9 @@ internal sealed class HybridCacheRecoveryQueue : IDisposable
     /// <summary>Number of pending recovery items (test/diagnostic hook).</summary>
     internal int Count => _items.Count;
 
+    /// <summary>Whether nothing is pending, without the lock that counting takes.</summary>
+    internal bool IsEmpty => _items.IsEmpty;
+
     /// <summary>
     /// Whether a pending item exists for the given key. <see cref="HybridCache.HandleInvalidationAsync"/> uses
     /// it after the <see cref="OnIncomingInvalidation"/> conflict pass: a surviving item is local intent at
@@ -357,6 +360,14 @@ internal sealed class HybridCacheRecoveryQueue : IDisposable
             }
 
             var item = pair.Value;
+
+            // The enumerator reads one entry ahead, so it can hand out an item that a newer write dropped while the
+            // replay before it was running. The replay cannot always tell: a newer write may leave nothing in L1.
+            if (!_items.TryGetValue(pair.Key, out var current) || !ReferenceEquals(current, item))
+            {
+                continue;
+            }
+
             HybridCacheRecoveryReplayOutcome outcome;
 
             // Mark the in-flight item so a residual publish enqueued from inside its own replay (post-replay

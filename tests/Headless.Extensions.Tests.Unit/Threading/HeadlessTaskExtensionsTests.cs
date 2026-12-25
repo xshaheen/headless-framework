@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Time.Testing;
 
@@ -60,17 +61,35 @@ public sealed class HeadlessTaskExtensionsTests : TestBase
         actionExecuted.Should().BeTrue();
     }
 
-    [Fact]
-    public async Task should_throw_when_delay_is_negative()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-100)]
+    public async Task should_throw_when_delay_is_not_positive(int milliseconds)
     {
         // given
-        var delay = TimeSpan.FromMilliseconds(-100);
+        var delay = TimeSpan.FromMilliseconds(milliseconds);
 
         // when
         var action = async () => await Task.DelayedAsync(delay, _ => Task.CompletedTask, cancellationToken: AbortToken);
 
         // then
         await action.Should().ThrowAsync<ArgumentException>();
+    }
+
+    [Fact]
+    public void should_throw_to_the_caller_when_the_token_is_already_cancelled()
+    {
+        // given
+        var cancelled = new CancellationToken(canceled: true);
+
+        // when — the returned task is dropped, as a fire-and-forget caller does
+        var act = () =>
+        {
+            _ = Task.DelayedAsync(TimeSpan.FromHours(1), _ => Task.CompletedTask, cancellationToken: cancelled);
+        };
+
+        // then — the call itself throws, so the caller learns that nothing was scheduled
+        act.Should().Throw<OperationCanceledException>();
     }
 
     [Fact]
@@ -106,7 +125,7 @@ public sealed class HeadlessTaskExtensionsTests : TestBase
     {
         // given
         var fakeTime = new FakeTimeProvider();
-        var delay = TimeSpan.FromSeconds(10);
+        var delay = TimeSpan.FromHours(1);
         var actionExecuted = false;
 
         async Task action(CancellationToken _)
@@ -132,85 +151,27 @@ public sealed class HeadlessTaskExtensionsTests : TestBase
     }
 
     [Fact]
-    public async Task with_cancellation_returns_result_when_task_completes_before_cancellation()
+    public async Task forget_observes_the_fault_of_a_task_that_already_failed()
     {
-        // given
-        var tcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var cts = new CancellationTokenSource();
-        var wrapped = tcs.Task.WithCancellation(cts.Token);
+        await _AssertFaultIsObservedAsync(fault =>
+        {
+            Task.FromException(fault).Forget();
 
-        // when
-        tcs.SetResult(42);
-
-        // then
-        (await wrapped).Should().Be(42);
+            return Task.CompletedTask;
+        });
     }
 
     [Fact]
-    public async Task with_cancellation_throws_when_token_cancels_before_task_completes()
+    public async Task forget_observes_the_fault_of_a_task_that_fails_later()
     {
-        // given
-        var tcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var cts = new CancellationTokenSource();
-        var wrapped = tcs.Task.WithCancellation(cts.Token);
+        await _AssertFaultIsObservedAsync(fault =>
+        {
+            var tcs = new TaskCompletionSource();
+            tcs.Task.Forget();
+            tcs.SetException(fault);
 
-        // when
-        await cts.CancelAsync();
-
-        // then
-        var act = async () => await wrapped;
-        await act.Should().ThrowAsync<OperationCanceledException>();
-    }
-
-    [Fact]
-    public async Task with_cancellation_non_generic_throws_when_token_cancels_before_task_completes()
-    {
-        // given
-        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var cts = new CancellationTokenSource();
-        var wrapped = tcs.Task.WithCancellation(cts.Token);
-
-        // when
-        await cts.CancelAsync();
-
-        // then
-        var act = async () => await wrapped;
-        await act.Should().ThrowAsync<OperationCanceledException>();
-    }
-
-    [Fact]
-    public async Task with_cancellation_returns_same_task_when_token_cannot_be_cancelled()
-    {
-        // given
-        var tcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var task = tcs.Task;
-
-        // when — a non-cancellable token short-circuits to the same task instance (no wrapper allocation)
-        var wrapped = task.WithCancellation(CancellationToken.None);
-
-        // then
-        wrapped.Should().BeSameAs(task);
-        tcs.SetResult(7);
-        (await wrapped).Should().Be(7);
-    }
-
-    [Fact]
-    public async Task with_cancellation_observes_abandoned_task_fault_after_cancellation_wins()
-    {
-        // given
-        var tcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var cts = new CancellationTokenSource();
-        var wrapped = tcs.Task.WithCancellation(cts.Token);
-
-        // when — cancellation wins the race, abandoning the wrapped task
-        await cts.CancelAsync();
-        var act = async () => await wrapped;
-        await act.Should().ThrowAsync<OperationCanceledException>();
-
-        // then — faulting the abandoned task afterwards is observed (via Forget), not left to escalate
-        tcs.SetException(new InvalidOperationException("late fault"));
-        await Task.Yield();
-        tcs.Task.IsFaulted.Should().BeTrue();
+            return Task.CompletedTask;
+        });
     }
 
     [Fact]
@@ -318,5 +279,103 @@ public sealed class HeadlessTaskExtensionsTests : TestBase
 
         // then
         results.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task should_reject_a_non_positive_max_concurrency_when_when_all_bounded(int maxConcurrency)
+    {
+        // given
+        Func<Task<int>>[] operations = [() => Task.FromResult(1)];
+
+        // when
+        var act = async () => await Task.WhenAllBoundedAsync(operations, maxConcurrency).Bounded();
+
+        // then — a bound of zero would otherwise wait for a slot that never opens
+        await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
+    }
+
+    [Theory]
+    [InlineData(3)]
+    [InlineData(4)]
+    public async Task should_start_every_operation_at_once_when_when_all_bounded_has_room_for_all(int maxConcurrency)
+    {
+        // given
+        var gates = Enumerable
+            .Range(0, 3)
+            .Select(_ => new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously))
+            .ToArray();
+        var started = 0;
+        var operations = gates
+            .Select(
+                Func<Task<int>> (gate) =>
+                    () =>
+                    {
+                        started++;
+
+                        return gate.Task;
+                    }
+            )
+            .ToList();
+
+        // when
+        var run = Task.WhenAllBoundedAsync(operations, maxConcurrency);
+        var startedBeforeAnyFinished = started;
+
+        for (var i = gates.Length - 1; i >= 0; i--)
+        {
+            gates[i].SetResult(i);
+        }
+
+        // then
+        startedBeforeAnyFinished.Should().Be(3);
+        (await run).Should().Equal(0, 1, 2);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="abandonTask"/>, which must leave a task that failed with the given exception unreferenced,
+    /// and asserts that the runtime does not report that exception as unobserved.
+    /// </summary>
+    private static async Task _AssertFaultIsObservedAsync(Func<Exception, Task> abandonTask)
+    {
+        var abandoned = new InvalidOperationException("abandoned");
+        var control = new InvalidOperationException("control");
+        var unobserved = new ConcurrentQueue<Exception>();
+
+        // The event is process-wide, so other tests may add faults here; only the two exceptions above are asserted.
+        void collect(object? _, UnobservedTaskExceptionEventArgs e)
+        {
+            foreach (var exception in e.Exception.InnerExceptions)
+            {
+                unobserved.Enqueue(exception);
+            }
+        }
+
+        TaskScheduler.UnobservedTaskException += collect;
+
+        try
+        {
+            // On the pool, without a test synchronization context, so continuations of a faulted task run inline.
+            await Task.Run(() => abandonTask(abandoned), AbortToken);
+
+            // The control is never observed. Its report proves that the collection below reached abandoned tasks.
+            await Task.Run(
+                () =>
+                {
+                    _ = Task.FromException(control);
+                },
+                AbortToken
+            );
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= collect;
+        }
+
+        unobserved.Should().Contain(control).And.NotContain(abandoned);
     }
 }

@@ -109,7 +109,7 @@ When the handler succeeds but writing `Succeeded` throws, for example during a s
 
 ### Terminal failure
 
-A message the policy gives up on is stored as `Failed` with no `NextRetryAt`. There is no separate dead-letter status. It stays until `FailedMessageExpiredAfter` (15 days by default, counted from the terminal write) expires. An operator re-executes it from the Messaging dashboard. A re-executed request runs as a plain Queue message and answers no caller (see [Deadlines](request-reply.md#deadlines-timeouts-and-clock-skew)).
+A message the policy gives up on is stored as `Failed` with no `NextRetryAt`. There is no separate dead-letter status. It stays until `FailedMessageRetention` (15 days by default, counted from the terminal write) expires. An operator re-executes it from the Messaging dashboard. A re-executed request runs as a plain Queue message and answers no caller (see [Deadlines](request-reply.md#deadlines-timeouts-and-clock-skew)).
 
 `RetryPolicy.OnTerminal` fires once per terminal consume outcome, only on the node whose terminal write wins:
 
@@ -117,9 +117,9 @@ A message the policy gives up on is stored as `Failed` with no `NextRetryAt`. Th
 - a fail rule or the built-in permanent set matches (`PermanentFailure`);
 - the payload fails to deserialize at execution (`PermanentFailure`);
 - a [claimed](claim-check.md#consume-behavior) body is gone or does not match its reference (`PermanentFailure`, fingerprint `v1:claim-check-missing`); a store that cannot be reached is retried instead;
-- the stored message's consumer is no longer registered (`PermanentFailure`);
+- no host attached the stored message's [runtime subscription](operations.md#messages-waiting-for-a-runtime-subscription) within `MissingSubscriptionTimeout` (`PermanentFailure`);
 - the delivery deadline, or a request's response deadline, passed before the attempt (`DeliveryDeadlineExpired`);
-- the message is poisoned on arrival (`PermanentFailure`, no storage id). The transport message is dead-lettered with a reason code where the transport supports it (Azure Service Bus, RabbitMQ with a dead-letter exchange, NATS JetStream `AckTerminate`) and committed elsewhere. The poison row is the record the dashboard shows and re-executes.
+- the message is poisoned on arrival (`PermanentFailure`, no storage id). The transport message is dead-lettered with a reason code where the transport supports it (Azure Service Bus, RabbitMQ with a dead-letter exchange, NATS JetStream `AckTerminate`) and committed elsewhere. A redelivery of the message is dead-lettered again without a second `OnTerminal` call, so a crash or a failed dead-letter call loses no copy, and the destination can hold more than one. The poison row is the record the dashboard shows and re-executes.
 
 ### Batch consumer failures
 
@@ -145,12 +145,12 @@ A [batch consumer](consumers.md#batch-consumers) is judged per message. These ru
 
 `RetryPolicy.RetryStrategy` and `RetryPolicy.MaxPersistedRetries` govern publishing only.
 
-- `RetryStrategy` is a Polly `RetryStrategyOptions`. Its `MaxRetryAttempts` excludes the original execution and controls inline retries. Each attempt is reserved before it runs, so a process crash and recovery do not reset the current inline burst.
+- `RetryStrategy` is a Polly `RetryStrategyOptions`. Its `MaxRetryAttempts` excludes the original execution and controls inline retries. Each attempt is reserved before it runs, so a process crash and recovery do not reset the current inline burst. The first attempt can be reserved [when the row is stored](storage.md#storage-clock-and-leases), so a host that stops before the first send also spends one.
 - Once the inline budget is spent, Messaging stores `NextRetryAt`, and the retry processor performs up to `MaxPersistedRetries` (default 15) pickups, each with a fresh inline burst. Total attempts are `(RetryStrategy.MaxRetryAttempts + 1) × (MaxPersistedRetries + 1)`. With the defaults (2 and 15) a publish gets 48 attempts.
 - A row already past a lowered cap is claimed, written `Failed` without another send, and fires `OnTerminal` once with `RetriesExhausted`.
 - A publish the broker refuses for good ends `Failed` after one send, with no retry scheduled, and fires `OnTerminal` once with `PermanentFailure` and the transport's reason as `Exception`. This holds whatever `RetryStrategy.ShouldHandle` says, so a custom strategy cannot spend the budget on a send that can never succeed. The messages beside it keep flowing. The [permanent set](#permanent-publish-refusals) lists what each transport reports. A stored lane no registered transport serves ends with `NoTransport`.
 - A publish the transport does not confirm within `MessagingOptions.TransportPublishTimeout` is a failed attempt with a `TimeoutException`, retried like any transient failure. The broker may still have taken it, so delivery stays at-least-once. The timeout runs on the back-off clock, not the registered `TimeProvider` (see [Headless.Messaging.Testing](test-harness.md#headlessmessagingtesting)).
-- Host shutdown stops a publish only before the sender hands it to the transport. Such a publish is not an attempt: it writes no state, and pickup resumes the row after restart.
+- Stopping or disposing the host stops a publish only before the sender hands it to the transport, including one waiting for its next in-process retry. Such a publish is not an attempt: it writes no state, and pickup resumes the row after restart.
 - A publish already handed to the transport keeps waiting for the broker's confirm while the host stops, so a publish the broker took is recorded as sent instead of being sent again. The wait ends at `TransportPublishTimeout`. A timeout during shutdown writes no state either, and the row is picked up again once its lease runs out. The lease keeps renewing until the confirm arrives or the timeout fires.
 - Keep `TransportPublishTimeout` below `ShutdownTimeout`, and both below the host's shutdown timeout (`HostOptions.ShutdownTimeout`) and the orchestrator's termination grace. A host that stops waiting first abandons the confirm wait, and the row is resent after restart.
 - When the broker accepted a publish but the success write matches no row, the sender logs why: EventId 69 `PublishSucceededButStorageTerminal` (Information, row already terminal), 4121 `PublishSucceededButLeaseLost` (Warning), or 4122 `PublishSucceededButStorageRowMissing` (Warning). The consumer still receives the message.
@@ -205,7 +205,7 @@ A size refusal names `ClaimCheck(thresholdBytes)` in its message: enable [claim 
 | `MessageTerminalReason` | Publish | Consume |
 | --- | --- | --- |
 | `RetriesExhausted` (0) | The publish budget is spent, or a row is already past a lowered cap | The failure policy budget is spent, or a request's remaining retries cannot finish before its deadline |
-| `PermanentFailure` (1) | The transport refused the send for good, or the retry classification calls the failure non-retryable | A fail rule or the built-in permanent set matches, the payload fails to deserialize, the consumer is no longer registered, a responder returns null, or the message is poisoned on arrival |
+| `PermanentFailure` (1) | The transport refused the send for good, or the retry classification calls the failure non-retryable | A fail rule or the built-in permanent set matches, the payload fails to deserialize, no host attached the runtime subscription within `MissingSubscriptionTimeout`, a responder returns null, or the message is poisoned on arrival |
 | `DeliveryDeadlineExpired` (2) | The row's `DeliverWithin` deadline passed before the relay sent it | The row's delivery deadline, or a request's response deadline, passed before an attempt ran |
 | `NoTransport` (3) | No registered transport serves the row's lane | Not applicable |
 
@@ -407,10 +407,13 @@ builder.Services.AddHeadlessMessaging(setup => { /* ... */ })
 
 ### Lock names and isolation
 
-- `messaging.publish-retry-bus-{version}`, `messaging.publish-retry-queue-{version}`, `messaging.receive-retry-bus-{version}`, `messaging.receive-retry-queue-{version}`.
-- `messaging.publish-retry-{lane}-{version}-outbox-{key}` for an [additional outbox](storage.md#additional-outboxes), where `{key}` is a 16-hex-digit hash of the outbox's provider, data source, and database.
-- `{version}` is `MessagingOptions.Version`. Two services that share one lock store must set distinct `Version` values, or matching loops collide and starve each other.
-- The names carry no `Headless:Prefix` of their own. A Redis or in-memory lock from `Headless.DistributedLocks` already starts its key with the prefix ([Isolation prefix](../utilities.md#isolation-prefix)), so environments with different prefixes do not need distinct `Version` values on such a store. A PostgreSQL or SQL Server lock is not prefixed; there, environments that share the database still need distinct `Version` values.
+- `messaging.publish-retry-bus-{key}`, `messaging.publish-retry-queue-{key}`, `messaging.receive-retry-bus-{key}`, `messaging.receive-retry-queue-{key}` for the primary storage.
+- `messaging.publish-retry-{lane}-outbox-{key}` for an [additional outbox](storage.md#additional-outboxes), with the key of that outbox's database. It differs from the name the service whose primary storage is that database uses, so neither blocks the other.
+- On PostgreSQL and SQL Server storage, `{key}` is a 16-hex-digit hash of the provider, hosts, database, and schema. Replicas of one service build the same key, whatever their other connection settings are, and services with their own database or schema build different ones. What two services that share a database or a lock store set is in [Host options](../messaging.md#host-options).
+- Two replicas that spell the host differently (`db` and `db.internal`) build different keys, so both poll. Row leases still keep each message on one host.
+- `localhost` and the loopback addresses count as one host name. Two machines that each run a database of the same name and schema on `localhost`, and share a lock store, build the same key and take turns.
+- On any other storage, and when the connection string names no host or no database, each host builds a key of its own at startup, so its retry locks serialize nothing across replicas.
+- The names carry no `Headless:Prefix` of their own. A Redis or in-memory lock from `Headless.DistributedLocks` starts its key with the prefix ([Isolation prefix](../utilities.md#isolation-prefix)). A PostgreSQL or SQL Server lock does not.
 - Every retry lock is try-once (no wait), leased for that loop's current polling interval, and auto-extended. Contention skips only that loop's cycle. Releasing one sends no lock-release broadcast.
 - When a held retry lock's lease is lost (EventId 79), no new pickup starts under it. A dispatch already in flight is not canceled: its own row lease still governs it.
 

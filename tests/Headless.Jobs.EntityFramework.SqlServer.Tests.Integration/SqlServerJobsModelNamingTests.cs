@@ -26,8 +26,8 @@ public sealed class SqlServerJobsModelNamingTests : TestBase
         var entity = _Model.FindEntityType(typeof(TimeJobEntity))!;
 
         entity.GetTableName().Should().Be("TimeJobs");
-        entity.ColumnName(nameof(TimeJobEntity.ExecutionTime)).Should().Be("ExecutionTime");
-        entity.ColumnName(nameof(TimeJobEntity.AuthoredExecutionTime)).Should().Be("AuthoredExecutionTime");
+        entity.ColumnName(nameof(TimeJobEntity.ScheduledAt)).Should().Be("ScheduledAt");
+        entity.ColumnName(nameof(TimeJobEntity.AuthoredScheduledAt)).Should().Be("AuthoredScheduledAt");
         entity.LeaseColumnName(nameof(RowLeaseSnapshot.ExpiresAt)).Should().Be("LeaseExpiresAt");
         entity.FindPrimaryKey()!.GetName().Should().Be("PK_TimeJobs");
         entity.GetForeignKeys().Single().GetConstraintName().Should().Be("FK_TimeJobs_TimeJobs_ParentId");
@@ -40,11 +40,20 @@ public sealed class SqlServerJobsModelNamingTests : TestBase
                 "IX_TimeJobs_WorkflowId_ResultName",
                 "IX_TimeJobs_ActiveLease",
                 "IX_TimeJobs_Retention",
-                "IX_TimeJobs_Status_ExecutionTime",
-                "IX_TimeJobs_TenantId_Status_ExecutionTime",
+                "IX_TimeJobs_Status_ScheduledAt",
+                "IX_TimeJobs_ScheduledAt_Id",
+                "IX_TimeJobs_Function_FailureFingerprint_Status",
                 "UX_TimeJobs_KeyGeneration_Tenant",
                 "UX_TimeJobs_CurrentKey_System",
             ]);
+        entity
+            .GetIndexes()
+            .Single(index =>
+                string.Equals(index.GetDatabaseName(), "IX_TimeJobs_ScheduledAt_Id", StringComparison.Ordinal)
+            )
+            .Properties.Select(static p => p.Name)
+            .Should()
+            .Equal(nameof(TimeJobEntity.ScheduledAt), nameof(TimeJobEntity.Id));
     }
 
     [Fact]
@@ -79,7 +88,7 @@ public sealed class SqlServerJobsModelNamingTests : TestBase
             .Single(index =>
                 string.Equals(
                     index.GetDatabaseName(),
-                    "UQ_CronJobOccurrences_CronJobId_ExecutionTime",
+                    "UQ_CronJobOccurrences_CronJobId_ScheduledAt",
                     StringComparison.Ordinal
                 )
             )
@@ -172,12 +181,13 @@ public sealed class SqlServerJobsModelNamingTests : TestBase
                 .Single(index => string.Equals(index.GetDatabaseName(), indexName, StringComparison.Ordinal))
                 .GetFilter();
 
-        filterOf("IX_CronJobOccurrences_ExecutionTime_Id_Claimable")
+        filterOf("IX_CronJobOccurrences_ScheduledAt_Id_Claimable")
             .Should()
             .Be("[occurrence_status] IN ('Idle', 'Queued')");
-        filterOf("UQ_CronJobOccurrences_CronJobId_ExecutionTime")
+        filterOf("UQ_CronJobOccurrences_CronJobId_ScheduledAt")
             .Should()
             .Be("[occurrence_status] IN ('Idle', 'Queued', 'InProgress')");
+        filterOf("IX_CronJobOccurrences_Status_ScheduledAt").Should().Be("[occurrence_status] <> 'Succeeded'");
     }
 
     [Fact]

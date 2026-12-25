@@ -14,8 +14,8 @@ internal sealed record JobsTimeJobBody
 {
     public string? Function { get; init; }
 
-    /// <summary>The due time. Without an offset it is a wall-clock time in <see cref="TimeZoneId"/>, else UTC.</summary>
-    public DateTime? ExecutionTime { get; init; }
+    /// <summary>The due time. Without an offset it is a wall-clock time in <see cref="TimeZoneId"/>, else the scheduler's zone.</summary>
+    public DateTime? ScheduledAt { get; init; }
 
     public string? TimeZoneId { get; init; }
 
@@ -25,15 +25,19 @@ internal sealed record JobsTimeJobBody
 
     public int Retries { get; init; }
 
-    public int[]? RetryIntervals { get; init; }
+    public double[]? RetryDelaySeconds { get; init; }
 
     public RunCondition? RunCondition { get; init; }
 
     public IReadOnlyList<JobsTimeJobBody>? Children { get; init; }
+
+    /// <summary>The fields of the body that name no property. The validator refuses each one.</summary>
+    [JsonExtensionData]
+    public IDictionary<string, JsonElement>? UnknownFields { get; set; }
 }
 
 /// <summary>
-/// The checks a time job body passes before any store read: each step names a function, its retries and intervals are
+/// The checks a time job body passes before any store read: each step names a function, its retries and retry delays are
 /// in range, and its request fits. Whether the function is registered and the zone is known are checked against the
 /// host after this.
 /// </summary>
@@ -43,8 +47,9 @@ internal sealed class JobsTimeJobBodyValidator : AbstractValidator<JobsTimeJobBo
     {
         RuleFor(body => body.Function).NotEmpty().WithMessage("Choose a function.");
         RuleFor(body => body.Retries).JobsRetries();
-        RuleForEach(body => body.RetryIntervals).JobsRetryInterval();
+        RuleForEach(body => body.RetryDelaySeconds).JobsRetryDelay();
         RuleFor(body => body.Request).JobsRequest();
+        RuleFor(body => body.UnknownFields).JobsNoUnknownFields();
         // A chain step is a time job of its own, so its fields are named by their path: children[0].function.
         RuleForEach(body => body.Children)
             .NotNull()
@@ -68,7 +73,11 @@ internal sealed record JobsCronJobBody
 
     public int Retries { get; init; }
 
-    public int[]? RetryIntervals { get; init; }
+    public double[]? RetryDelaySeconds { get; init; }
+
+    /// <summary>The fields of the body that name no property. The validator refuses each one.</summary>
+    [JsonExtensionData]
+    public IDictionary<string, JsonElement>? UnknownFields { get; set; }
 }
 
 /// <summary>
@@ -82,8 +91,9 @@ internal sealed class JobsCronJobBodyValidator : AbstractValidator<JobsCronJobBo
         RuleFor(body => body.Function).NotEmpty().WithMessage("Choose a function.");
         RuleFor(body => body.Expression).NotEmpty().WithMessage("Enter a cron expression.");
         RuleFor(body => body.Retries).JobsRetries();
-        RuleForEach(body => body.RetryIntervals).JobsRetryInterval();
+        RuleForEach(body => body.RetryDelaySeconds).JobsRetryDelay();
         RuleFor(body => body.Request).JobsRequest();
+        RuleFor(body => body.UnknownFields).JobsNoUnknownFields();
     }
 }
 
@@ -131,17 +141,16 @@ internal sealed record JobsRunListQuery
     public IReadOnlyList<JobStatus> ReadStatuses() =>
         [.. (Status ?? []).Select(static value => DashboardValidation.ParseEnum<JobStatus>(value)!.Value)];
 
-    /// <summary>The sort key, the execution time unless asked otherwise. Read after validation.</summary>
-    public JobRunSortKey ReadSort() =>
-        DashboardValidation.ParseEnum<JobRunSortKey>(Sort) ?? JobRunSortKey.ExecutionTime;
+    /// <summary>The sort key, the scheduled time unless asked otherwise. Read after validation.</summary>
+    public JobRunSortKey ReadSort() => DashboardValidation.ParseEnum<JobRunSortKey>(Sort) ?? JobRunSortKey.ScheduledAt;
 
     /// <summary>
-    /// The direction. The list opens on the latest runs, so the execution time reads descending unless asked otherwise;
+    /// The direction. The list opens on the latest runs, so the scheduled time reads descending unless asked otherwise;
     /// a text sort key reads A to Z. Read after validation.
     /// </summary>
     public ListSortDirection ReadDirection() =>
         DashboardValidation.ParseEnum<ListSortDirection>(Direction)
-        ?? (ReadSort() == JobRunSortKey.ExecutionTime ? ListSortDirection.Descending : ListSortDirection.Ascending);
+        ?? (ReadSort() == JobRunSortKey.ScheduledAt ? ListSortDirection.Descending : ListSortDirection.Ascending);
 
     /// <summary>The cursor of the page before, or <see langword="null"/> for the first page. Read after validation.</summary>
     public JobRunCursor? ReadCursor() => JobRunCursor.TryParse(After, out var cursor) ? cursor : null;
@@ -178,7 +187,7 @@ internal sealed class JobsRunListQueryValidator : AbstractValidator<JobsRunListQ
         RuleFor(query => query.Sort)
             .Must(JobsRequestRules.IsEnumOrEmpty<JobRunSortKey>)
             .WithErrorCode(DashboardValidation.EnumRule)
-            .WithMessage("sort must be executionTime, function, or status.");
+            .WithMessage("sort must be scheduledAt, function, or status.");
         RuleFor(query => query.Direction)
             .Must(JobsRequestRules.IsEnumOrEmpty<ListSortDirection>)
             .WithErrorCode(DashboardValidation.EnumRule)
@@ -299,8 +308,8 @@ internal sealed record JobsRunScope
             CronJobId = CronJobId,
             CorrelationId = string.IsNullOrEmpty(CorrelationId) ? null : CorrelationId,
             FailureFingerprint = string.IsNullOrEmpty(Fingerprint) ? null : Fingerprint,
-            ExecutionFrom = From is { } from ? DateTime.SpecifyKind(from, DateTimeKind.Utc) : null,
-            ExecutionBefore = Before is { } before ? DateTime.SpecifyKind(before, DateTimeKind.Utc) : null,
+            ScheduledFrom = From is { } from ? DateTime.SpecifyKind(from, DateTimeKind.Utc) : null,
+            ScheduledBefore = Before is { } before ? DateTime.SpecifyKind(before, DateTimeKind.Utc) : null,
             ActionableFailuresOnly = ActionableOnly,
             Text = string.IsNullOrEmpty(Search) ? null : Search,
         };
@@ -312,6 +321,12 @@ internal sealed record JobsRunScope
 /// </summary>
 internal static class JobsRequestRules
 {
+    /// <summary>
+    /// The longest retry delay a request accepts, so a number no <see cref="TimeSpan"/> can hold is refused as a field
+    /// error instead of failing the request.
+    /// </summary>
+    public const int MaxRetryDelaySeconds = int.MaxValue;
+
     public static bool IsEnumOrEmpty<TEnum>(string? value)
         where TEnum : struct, Enum =>
         string.IsNullOrEmpty(value) || DashboardValidation.ParseEnum<TEnum>(value) is not null;
@@ -324,10 +339,16 @@ internal static class JobsRequestRules
             .WithErrorCode(DashboardValidation.MaximumRule)
             .WithMessage($"Retries cannot be more than {JobsCommands.MaxRetries}.");
 
-    public static IRuleBuilderOptions<T, int> JobsRetryInterval<T>(this IRuleBuilder<T, int> rule) =>
+    public static IRuleBuilderOptions<T, double> JobsRetryDelay<T>(this IRuleBuilder<T, double> rule) =>
         rule.GreaterThanOrEqualTo(0)
             .WithErrorCode(DashboardValidation.MinimumRule)
-            .WithMessage("Each retry interval is a number of seconds, zero or more.");
+            .WithMessage("Each retry delay is a number of seconds, zero or more.")
+            .LessThanOrEqualTo(MaxRetryDelaySeconds)
+            .WithErrorCode(DashboardValidation.MaximumRule)
+            .WithMessage($"Each retry delay is at most {MaxRetryDelaySeconds} seconds.");
+
+    /// <summary>Turns the validated seconds of a request body into the delays a job stores.</summary>
+    public static TimeSpan[]? ToRetryDelays(double[]? seconds) => seconds?.Select(TimeSpan.FromSeconds).ToArray();
 
     public static IRuleBuilderOptions<T, JsonElement?> JobsRequest<T>(this IRuleBuilder<T, JsonElement?> rule) =>
         rule.Must(static request =>
@@ -336,4 +357,36 @@ internal static class JobsRequestRules
             )
             .WithErrorCode(DashboardValidation.MaxLengthRule)
             .WithMessage($"The request must be at most {JobsCommands.MaxRequestLength} characters of JSON.");
+
+    /// <summary>
+    /// Refuses each field the body does not take, by its own path (<c>children[0].dueAt</c>). Ignoring one is unsafe: a
+    /// misspelled <c>scheduledAt</c> reads as no time, which means the job runs at once.
+    /// </summary>
+    public static IRuleBuilderOptionsConditions<T, IDictionary<string, JsonElement>?> JobsNoUnknownFields<T>(
+        this IRuleBuilder<T, IDictionary<string, JsonElement>?> rule
+    ) =>
+        rule.Custom(
+            static (fields, context) =>
+            {
+                if (fields is null)
+                {
+                    return;
+                }
+
+                // The property only collects the fields, so its own name, the path's last segment, gives way to theirs.
+                var step = context.PropertyPath[
+                    ..(context.PropertyPath.LastIndexOf('.', StringComparison.Ordinal) + 1)
+                ];
+
+                foreach (var name in fields.Keys)
+                {
+                    context.AddFailure(
+                        new ValidationFailure(step + name, $"'{name}' is not a field of this body.")
+                        {
+                            ErrorCode = DashboardValidation.InvalidRule,
+                        }
+                    );
+                }
+            }
+        );
 }

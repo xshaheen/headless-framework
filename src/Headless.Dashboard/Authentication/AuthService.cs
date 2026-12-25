@@ -8,7 +8,7 @@ using Microsoft.Extensions.Logging;
 namespace Headless.Dashboard;
 
 /// <summary>
-/// Authenticates requests using one of four modes: None, Basic, ApiKey, or Host.
+/// Authenticates requests using one of four modes: Anonymous, Basic, ApiKey, or Host.
 /// </summary>
 /// <remarks>
 /// The service does not re-validate <paramref name="config"/>. Credential completeness is enforced
@@ -19,7 +19,7 @@ namespace Headless.Dashboard;
 /// <param name="config">The authentication configuration, including mode and credentials.</param>
 /// <param name="logger">The logger used to record authentication errors.</param>
 [PublicAPI]
-public sealed class AuthService(AuthConfig config, ILogger<AuthService> logger) : IAuthService
+public sealed class AuthService(DashboardAuthenticationOptions config, ILogger<AuthService> logger) : IAuthService
 {
     // Config is immutable for the service lifetime, so the expected credential bytes are encoded once instead
     // of per authenticated request (FixedTimeEquals needs byte[] on both sides).
@@ -40,7 +40,7 @@ public sealed class AuthService(AuthConfig config, ILogger<AuthService> logger) 
             }
 
             // Authentication performed by host application
-            if (config.Mode == AuthMode.Host)
+            if (config.Mode == DashboardAuthenticationMode.Host)
             {
                 return await _AuthenticateHostAsync(context);
             }
@@ -55,8 +55,8 @@ public sealed class AuthService(AuthConfig config, ILogger<AuthService> logger) 
             // Authenticate based on mode
             return config.Mode switch
             {
-                AuthMode.Basic => await _AuthenticateBasicAsync(authHeader),
-                AuthMode.ApiKey => await _AuthenticateApiKeyAsync(authHeader),
+                DashboardAuthenticationMode.Basic => await _AuthenticateBasicAsync(authHeader),
+                DashboardAuthenticationMode.ApiKey => await _AuthenticateApiKeyAsync(authHeader),
                 _ => AuthResult.Failure("Invalid authentication mode"),
             };
         }

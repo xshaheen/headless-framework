@@ -15,6 +15,7 @@ using Headless.Messaging.Transactions;
 using Headless.Messaging.Transport;
 using Headless.MultiTenancy;
 using Headless.Reliability;
+using Headless.Serializer;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -51,7 +52,7 @@ public static class SetupMessaging
     /// {
     ///     // Configure infrastructure
     ///     setup.Options.RetryPolicy.MaxPersistedRetries = 15;
-    ///     setup.Options.SucceedMessageExpiredAfter = 24 * 3600;
+    ///     setup.Options.SucceededMessageRetention = TimeSpan.FromDays(1);
     ///     setup.UseSqlServer("connection_string");
     ///     setup.UseRabbitMq(rabbit =>
     ///     {
@@ -360,6 +361,12 @@ public static class SetupMessaging
         // Don't re-register setupAction as it contains consumer registration logic that
         // requires Services/Registry to be initialized - which only happens in AddHeadlessMessaging.
         services.Configure<MessagingOptions, MessagingOptionsValidator>(options.CopyTo);
+        // After the copy, which carries any enum converter the application chose for its messages; that one stays.
+        services
+            .AddOptions<MessagingOptions>()
+            .Configure<IServiceProvider>(
+                static (messaging, sp) => sp.GetService<EnumNaming>()?.ApplyToStorage(messaging.JsonSerializerOptions)
+            );
 
         // Register and validate circuit breaker and retry processor options via DI pipeline
         services.Configure<CircuitBreakerOptions, CircuitBreakerOptionsValidator>(cb =>

@@ -112,7 +112,7 @@ public sealed class CrashRetryBudgetProviderTests : TestBase
             Status = status,
             Lease = TestLeases.Held(owner, lockedUntil),
             OnNodeDeath = NodeDeathPolicy.Retry,
-            ExecutionTime = _Now.UtcDateTime.AddMinutes(-2),
+            ScheduledAt = _Now.UtcDateTime.AddMinutes(-2),
         };
     }
 
@@ -128,7 +128,7 @@ public sealed class CrashRetryBudgetProviderTests : TestBase
             Status = status,
             Lease = TestLeases.Held(owner, lockedUntil),
             OnNodeDeath = NodeDeathPolicy.Retry,
-            ExecutionTime = _Now.UtcDateTime.AddMinutes(-1),
+            ScheduledAt = _Now.UtcDateTime.AddMinutes(-1),
             CronJobId = Guid.NewGuid(),
             CronJob = new FakeCronJob { Function = "fn", Expression = "* * * * *" },
         };

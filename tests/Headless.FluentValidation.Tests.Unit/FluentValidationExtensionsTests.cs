@@ -129,6 +129,23 @@ public sealed class FluentValidationExtensionsTests
     }
 
     [Fact]
+    public void should_put_failures_whose_names_differ_only_by_casing_under_one_field()
+    {
+        var failures = new[]
+        {
+            new ErrorDescriptor("name:required", "Required.").ToValidationFailure("Name"),
+            new ErrorDescriptor("quantity:range", "Out of range.").ToValidationFailure("Lines[0].Quantity"),
+            new ErrorDescriptor("name:short", "Too short.").ToValidationFailure("name"),
+        };
+
+        var converted = failures.ToErrorDescriptors();
+
+        converted.Should().HaveCount(2);
+        converted["name"].Select(error => error.Code).Should().Equal("name:required", "name:short");
+        converted["lines[0].quantity"].Should().ContainSingle();
+    }
+
+    [Fact]
     public void should_keep_null_param_value_when_descriptor_param_is_null()
     {
         var descriptor = new ErrorDescriptor("order:no_coupon", "No coupon applies.", ("couponCode", null));

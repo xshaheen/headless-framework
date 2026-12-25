@@ -5,9 +5,11 @@ using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.RabbitMq;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 using RabbitMQ.Client.Exceptions;
@@ -168,7 +170,7 @@ public sealed class RabbitMqConsumerClientTests : TestBase
         // Competing queue arguments that must not reach a per-process queue.
         var options = _CreateOptions(args =>
         {
-            args.MessageTTL = 864000000;
+            args.MessageLifetime = TimeSpan.FromDays(10);
             args.QueueMode = "lazy";
             args.QueueType = "quorum";
         });
@@ -393,7 +395,9 @@ public sealed class RabbitMqConsumerClientTests : TestBase
     [Fact]
     public async Task should_declare_queue_with_custom_ttl()
     {
-        await using var client = _CreateClient(options: _CreateOptions(args => args.MessageTTL = 3600000));
+        await using var client = _CreateClient(
+            options: _CreateOptions(args => args.MessageLifetime = TimeSpan.FromHours(1))
+        );
 
         await client.ConnectAsync(AbortToken);
 
@@ -951,6 +955,67 @@ public sealed class RabbitMqConsumerClientTests : TestBase
         logs.Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task should_bound_the_shutdown_drain_by_the_backoff_clock_when_the_app_clock_is_frozen()
+    {
+        // given: a handler that never finishes, on a host whose app clock nobody advances
+        _channel.IsOpen.Returns(true);
+        _channel.IsClosed.Returns(false);
+        var backoffClock = new TimerSignalingFakeTimeProvider(DateTimeOffset.UnixEpoch);
+        await using var services = new ServiceCollection()
+            .AddSingleton<TimeProvider>(new FakeTimeProvider())
+            .AddKeyedSingleton<TimeProvider>(MessagingOptions.BackoffClockServiceKey, backoffClock)
+            .BuildServiceProvider();
+        await using var client = _CreateClient(concurrency: 2, serviceProvider: services);
+        var handlerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseHandler = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.AttachCallbacks(
+            async (_, _) =>
+            {
+                handlerStarted.TrySetResult();
+                await releaseHandler.Task;
+            },
+            _ => { }
+        );
+        using var cts = new CancellationTokenSource();
+        var listening = client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask();
+        await client.WaitUntilReadyAsync(AbortToken).Bounded();
+        var consumer = _GetRegisteredConsumer<RabbitMqBasicConsumer>();
+        await consumer.HandleBasicDeliverAsync(
+            "consumerTag",
+            42ul,
+            false,
+            "exchange",
+            "bus.orders",
+            _CreateDeliveryProperties(),
+            "body"u8.ToArray(),
+            AbortToken
+        );
+        await handlerStarted.Task.Bounded();
+        await cts.CancelAsync();
+        await listening;
+
+        // when: only the back-off clock moves
+        var timeout = TimeSpan.FromSeconds(5);
+        var budgetArmed = backoffClock.WatchForTimer(timeout);
+        var shutdown = client.ShutdownAsync(timeout, AbortToken).AsTask();
+        await budgetArmed.Bounded();
+        var completedInsideTheBudget = shutdown.IsCompleted;
+        backoffClock.Advance(timeout);
+
+        // then
+        try
+        {
+            await shutdown.Bounded();
+        }
+        finally
+        {
+            releaseHandler.TrySetResult();
+        }
+
+        completedInsideTheBudget.Should().BeFalse("the handler still runs inside the shutdown budget");
+    }
+
     [Theory]
     [InlineData(MessageLane.Queue)]
     [InlineData(MessageLane.Bus)]
@@ -1019,14 +1084,15 @@ public sealed class RabbitMqConsumerClientTests : TestBase
         RabbitMqConsumerConfig? consumerConfig = null,
         MessageLane lane = MessageLane.Bus,
         Func<RabbitMqConsumerLifecycleCheckpoint, ValueTask>? lifecycleCheckpointAsync = null,
-        ConsumerSubscriptionKind kind = ConsumerSubscriptionKind.Competing
+        ConsumerSubscriptionKind kind = ConsumerSubscriptionKind.Competing,
+        IServiceProvider? serviceProvider = null
     ) =>
         new(
             subscriptionName,
             concurrency,
             _pool,
             options ?? _options,
-            _serviceProvider,
+            serviceProvider ?? _serviceProvider,
             provisionsTopology,
             consumerConfig,
             lane,

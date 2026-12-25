@@ -1,9 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using Headless.Jobs;
 using Headless.Reliability;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -14,42 +14,60 @@ public sealed class JobsRetryPipelineTests : TestBase
     private const string _FunctionName = "Fn";
 
     [Fact]
-    public async Task should_wait_each_stored_interval_and_reuse_the_last_one()
+    public async Task should_wait_each_stored_delay_and_reuse_the_last_one()
     {
-        var run = await _RunToExhaustionAsync(FailurePolicyDefinition.None, retries: 3, retryIntervals: [5, 10]);
+        var run = await _RunToExhaustionAsync(
+            FailurePolicyDefinition.None,
+            retries: 3,
+            retryDelays: [TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10)]
+        );
 
         run.Attempts.Should().Equal(0, 1, 2, 3);
         run.Delays.Should().Equal(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10));
     }
 
     [Fact]
-    public async Task should_prefer_stored_intervals_over_the_policy_delays()
+    public async Task should_wait_a_stored_sub_second_delay_exactly()
+    {
+        TimeSpan[] delays = [TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(2)];
+
+        var run = await _RunToExhaustionAsync(FailurePolicyDefinition.None, retries: 2, retryDelays: delays);
+
+        run.Delays.Should().Equal(delays);
+    }
+
+    [Fact]
+    public async Task should_prefer_stored_delays_over_the_policy_delays()
     {
         var policy = new FailurePolicyBuilder().Delayed(2, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(10)).Build();
 
-        var run = await _RunToExhaustionAsync(policy, retries: 2, retryIntervals: [3]);
+        var run = await _RunToExhaustionAsync(policy, retries: 2, retryDelays: [TimeSpan.FromSeconds(3)]);
 
         run.Delays.Should().Equal(TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(3));
     }
 
     [Fact]
-    public async Task should_clamp_a_negative_stored_interval_to_zero()
+    public async Task should_clamp_a_negative_stored_delay_to_zero()
     {
-        var run = await _RunToExhaustionAsync(FailurePolicyDefinition.None, retries: 1, retryIntervals: [-5]);
+        var run = await _RunToExhaustionAsync(
+            FailurePolicyDefinition.None,
+            retries: 1,
+            retryDelays: [TimeSpan.FromSeconds(-5)]
+        );
 
         run.Attempts.Should().Equal(0, 1);
         run.Delays.Should().BeEmpty();
     }
 
     [Fact]
-    public async Task should_wait_the_policy_delays_when_the_row_stores_no_intervals()
+    public async Task should_wait_the_policy_delays_when_the_row_stores_no_delays()
     {
         var policy = new FailurePolicyBuilder()
             .Immediate(1)
             .Delayed(2, TimeSpan.FromSeconds(10), TimeSpan.FromHours(1))
             .Build();
 
-        var run = await _RunToExhaustionAsync(policy, retries: 3, retryIntervals: null);
+        var run = await _RunToExhaustionAsync(policy, retries: 3, retryDelays: null);
 
         // The first retry is immediate, so only the two delayed retries wait: 10s then 20s, each within the
         // policy's jitter band.
@@ -60,9 +78,13 @@ public sealed class JobsRetryPipelineTests : TestBase
     }
 
     [Fact]
-    public async Task should_cap_a_stored_interval_at_the_max_delay_limit()
+    public async Task should_cap_a_stored_delay_at_the_max_delay_limit()
     {
-        var run = await _RunToExhaustionAsync(FailurePolicyDefinition.None, retries: 1, retryIntervals: [200_000]);
+        var run = await _RunToExhaustionAsync(
+            FailurePolicyDefinition.None,
+            retries: 1,
+            retryDelays: [TimeSpan.FromSeconds(200_000)]
+        );
 
         run.Delays.Should().Equal(FailurePolicyDefinition.MaxDelayLimit);
     }
@@ -72,7 +94,7 @@ public sealed class JobsRetryPipelineTests : TestBase
     {
         var policy = new FailurePolicyBuilder().Immediate(2).Build();
 
-        var run = await _RunToExhaustionAsync(policy, retries: 2, retryIntervals: []);
+        var run = await _RunToExhaustionAsync(policy, retries: 2, retryDelays: []);
 
         run.Attempts.Should().Equal(0, 1, 2);
         run.Delays.Should().BeEmpty();
@@ -83,7 +105,7 @@ public sealed class JobsRetryPipelineTests : TestBase
     {
         var policy = new FailurePolicyBuilder().Immediate(1).Build();
 
-        var run = await _RunToExhaustionAsync(policy, retries: 3, retryIntervals: null);
+        var run = await _RunToExhaustionAsync(policy, retries: 3, retryDelays: null);
 
         // The first retry is the policy's immediate one; the two retries past it have no policy delay to wait.
         run.Attempts.Should().Equal(0, 1, 2, 3);
@@ -98,7 +120,7 @@ public sealed class JobsRetryPipelineTests : TestBase
             .Delayed(1, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10))
             .Build();
 
-        var run = await _RunToExhaustionAsync(policy, retries: 2, retryIntervals: null, retryCount: 1);
+        var run = await _RunToExhaustionAsync(policy, retries: 2, retryDelays: null, retryCount: 1);
 
         // The process resumed after the immediate retry was spent, so its one remaining retry is the delayed one.
         run.Attempts.Should().Equal(1, 2);
@@ -110,7 +132,7 @@ public sealed class JobsRetryPipelineTests : TestBase
     {
         var policy = new FailurePolicyBuilder().Immediate(5).Build();
 
-        var run = await _RunToExhaustionAsync(policy, retries: 1, retryIntervals: null);
+        var run = await _RunToExhaustionAsync(policy, retries: 1, retryDelays: null);
 
         run.Attempts.Should().Equal(0, 1);
         run.RetryCounts.Should().Equal(1);
@@ -121,7 +143,7 @@ public sealed class JobsRetryPipelineTests : TestBase
     {
         var policy = new FailurePolicyBuilder().FailOn<TimeoutException>().Build();
 
-        var run = await _RunToExhaustionAsync(policy, retries: 3, retryIntervals: null);
+        var run = await _RunToExhaustionAsync(policy, retries: 3, retryDelays: null);
 
         run.Attempts.Should().Equal(0);
         run.RetryCounts.Should().BeEmpty();
@@ -137,7 +159,7 @@ public sealed class JobsRetryPipelineTests : TestBase
         var run = await _RunToExhaustionAsync<OperationCanceledException>(
             FailurePolicyDefinition.None,
             retries: 3,
-            retryIntervals: null,
+            retryDelays: null,
             failure: () => new OperationCanceledException(handlerTimeout.Token)
         );
 
@@ -153,7 +175,7 @@ public sealed class JobsRetryPipelineTests : TestBase
         var run = await _RunToExhaustionAsync<TaskCanceledException>(
             policy,
             retries: 3,
-            retryIntervals: null,
+            retryDelays: null,
             failure: static () => new TaskCanceledException("handler timeout")
         );
 
@@ -169,7 +191,7 @@ public sealed class JobsRetryPipelineTests : TestBase
         var run = await _RunToExhaustionAsync<OperationCanceledException>(
             FailurePolicyDefinition.None,
             retries: 3,
-            retryIntervals: null,
+            retryDelays: null,
             failure: () =>
             {
                 execution.Cancel();
@@ -188,7 +210,7 @@ public sealed class JobsRetryPipelineTests : TestBase
         var run = await _RunToExhaustionAsync<TerminateExecutionException>(
             FailurePolicyDefinition.None,
             retries: 3,
-            retryIntervals: null,
+            retryDelays: null,
             failure: static () => new TerminateExecutionException(JobStatus.Skipped, "stop")
         );
 
@@ -198,7 +220,11 @@ public sealed class JobsRetryPipelineTests : TestBase
     [Fact]
     public async Task should_hand_back_a_retry_whose_delay_exceeds_the_threshold_when_the_run_can_defer()
     {
-        var (deferral, attempts, delays) = await _RunDeferrableAsync(retries: 3, retryIntervals: [60], retryCount: 1);
+        var (deferral, attempts, delays) = await _RunDeferrableAsync(
+            retries: 3,
+            retryDelays: [TimeSpan.FromSeconds(60)],
+            retryCount: 1
+        );
 
         // The second attempt failed (durable count 1 -> 2 spent), and its 60s wait is the caller's to schedule.
         attempts.Should().Equal(1);
@@ -212,9 +238,12 @@ public sealed class JobsRetryPipelineTests : TestBase
     [Fact]
     public async Task should_wait_in_process_for_a_retry_within_the_threshold_even_when_the_run_can_defer()
     {
-        var (deferral, attempts, delays) = await _RunDeferrableAsync(retries: 2, retryIntervals: [0, 1, 60]);
+        var (deferral, attempts, delays) = await _RunDeferrableAsync(
+            retries: 2,
+            retryDelays: [TimeSpan.Zero, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(60)]
+        );
 
-        // 0s and 1s stay in process; the third interval is never reached because the budget is spent.
+        // 0s and 1s stay in process; the third delay is never reached because the budget is spent.
         deferral.Should().BeNull();
         attempts.Should().Equal(0, 1, 2);
         delays.Should().Equal(JobsRetryPipeline.DeferThreshold);
@@ -223,7 +252,11 @@ public sealed class JobsRetryPipelineTests : TestBase
     [Fact]
     public async Task should_not_defer_when_the_budget_is_spent()
     {
-        var (deferral, attempts, _) = await _RunDeferrableAsync(retries: 1, retryIntervals: [60], retryCount: 1);
+        var (deferral, attempts, _) = await _RunDeferrableAsync(
+            retries: 1,
+            retryDelays: [TimeSpan.FromSeconds(60)],
+            retryCount: 1
+        );
 
         deferral.Should().BeNull();
         attempts.Should().Equal(1);
@@ -232,7 +265,11 @@ public sealed class JobsRetryPipelineTests : TestBase
     [Fact]
     public async Task should_wait_in_process_for_a_long_delay_when_the_run_cannot_defer()
     {
-        var run = await _RunToExhaustionAsync(FailurePolicyDefinition.None, retries: 1, retryIntervals: [60]);
+        var run = await _RunToExhaustionAsync(
+            FailurePolicyDefinition.None,
+            retries: 1,
+            retryDelays: [TimeSpan.FromSeconds(60)]
+        );
 
         run.Delays.Should().Equal(TimeSpan.FromSeconds(60));
     }
@@ -243,16 +280,17 @@ public sealed class JobsRetryPipelineTests : TestBase
         JobsRetryDeferral? Deferral,
         List<int> Attempts,
         List<TimeSpan> Delays
-    )> _RunDeferrableAsync(int retries, int[] retryIntervals, int retryCount = 0)
+    )> _RunDeferrableAsync(int retries, TimeSpan[] retryDelays, int retryCount = 0)
     {
         var (pipeline, timeProvider) = _CreatePipeline(FailurePolicyDefinition.None);
-        var job = _CreateJob(retries, retryIntervals, retryCount);
+        var job = _CreateJob(retries, retryDelays, retryCount);
         var attempts = new List<int>();
+        var delays = new List<TimeSpan>();
         JobsRetryDeferral? deferral = null;
 
         try
         {
-            deferral = await pipeline.ExecuteAsync(
+            var run = pipeline.ExecuteAsync(
                 job,
                 canDefer: true,
                 (attemptRetryCount, _) =>
@@ -267,16 +305,18 @@ public sealed class JobsRetryPipelineTests : TestBase
                 },
                 AbortToken
             );
+            await _FireWaitsAsync(run, timeProvider, delays);
+            deferral = await run;
         }
         catch (TimeoutException)
         {
             // The run ended in process on its last failure.
         }
 
-        return (deferral, attempts, [.. timeProvider.Delays.Where(d => d > TimeSpan.Zero)]);
+        return (deferral, attempts, delays);
     }
 
-    private static (JobsRetryPipeline Pipeline, DelayRecordingTimeProvider TimeProvider) _CreatePipeline(
+    private static (JobsRetryPipeline Pipeline, TimerSignalingFakeTimeProvider TimeProvider) _CreatePipeline(
         FailurePolicyDefinition policy
     )
     {
@@ -287,11 +327,11 @@ public sealed class JobsRetryPipelineTests : TestBase
                 [_FunctionName] = policy,
             }.ToFrozenDictionary(StringComparer.Ordinal),
         };
-        var timeProvider = new DelayRecordingTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         return (new JobsRetryPipeline(registry, timeProvider, NullLogger.Instance), timeProvider);
     }
 
-    private static JobExecutionState _CreateJob(int retries, int[]? retryIntervals, int retryCount) =>
+    private static JobExecutionState _CreateJob(int retries, TimeSpan[]? retryDelays, int retryCount) =>
         new()
         {
             JobId = Guid.NewGuid(),
@@ -299,20 +339,20 @@ public sealed class JobsRetryPipelineTests : TestBase
             Type = JobType.TimeJob,
             Retries = retries,
             RetryCount = retryCount,
-            RetryIntervals = retryIntervals,
+            RetryDelays = retryDelays,
         };
 
     private static Task<PipelineRun> _RunToExhaustionAsync(
         FailurePolicyDefinition policy,
         int retries,
-        int[]? retryIntervals,
+        TimeSpan[]? retryDelays,
         int retryCount = 0
     )
     {
         return _RunToExhaustionAsync<TimeoutException>(
             policy,
             retries,
-            retryIntervals,
+            retryDelays,
             static () => new TimeoutException("transient"),
             retryCount
         );
@@ -321,7 +361,7 @@ public sealed class JobsRetryPipelineTests : TestBase
     private static async Task<PipelineRun> _RunToExhaustionAsync<TException>(
         FailurePolicyDefinition policy,
         int retries,
-        int[]? retryIntervals,
+        TimeSpan[]? retryDelays,
         Func<Exception> failure,
         int retryCount = 0,
         CancellationToken? executionToken = null
@@ -329,12 +369,14 @@ public sealed class JobsRetryPipelineTests : TestBase
         where TException : Exception
     {
         var (pipeline, timeProvider) = _CreatePipeline(policy);
-        var job = _CreateJob(retries, retryIntervals, retryCount);
+        var job = _CreateJob(retries, retryDelays, retryCount);
         var attempts = new List<int>();
         var retryCounts = new List<int>();
+        var delays = new List<TimeSpan>();
 
-        var action = async () =>
-            await pipeline.ExecuteAsync(
+        var action = () =>
+        {
+            var run = pipeline.ExecuteAsync(
                 job,
                 canDefer: false,
                 (attemptRetryCount, _) =>
@@ -351,25 +393,26 @@ public sealed class JobsRetryPipelineTests : TestBase
                 },
                 executionToken ?? AbortToken
             );
+            return _FireWaitsAsync(run, timeProvider, delays);
+        };
 
         await action.Should().ThrowAsync<TException>();
 
-        return new PipelineRun(attempts, retryCounts, [.. timeProvider.Delays.Where(d => d > TimeSpan.Zero)]);
+        return new PipelineRun(attempts, retryCounts, delays);
     }
 
     private sealed record PipelineRun(List<int> Attempts, List<int> RetryCounts, List<TimeSpan> Delays);
 
-    // Records every delay the pipeline asks for and fires it at once, so the tests read the exact computed schedule
-    // without waiting for it.
-    private sealed class DelayRecordingTimeProvider : TimeProvider
+    /// <summary>Awaits <paramref name="run"/>, moving the clock past each wait the pipeline arms and recording it.</summary>
+    private static async Task _FireWaitsAsync(Task run, TimerSignalingFakeTimeProvider clock, List<TimeSpan> delays)
     {
-        public ConcurrentQueue<TimeSpan> Delays { get; } = new();
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        for (var armed = 1; await Task.WhenAny(run, clock.WhenTimersCreated(armed)).Bounded() != run; armed++)
         {
-            Delays.Enqueue(dueTime);
-
-            return System.CreateTimer(callback, state, TimeSpan.Zero, period);
+            var delay = await clock.WaitForTimerAsync(AbortToken);
+            delays.Add(delay);
+            clock.Advance(delay);
         }
+
+        await run;
     }
 }

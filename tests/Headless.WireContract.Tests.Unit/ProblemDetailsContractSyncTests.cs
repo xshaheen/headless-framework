@@ -4,19 +4,19 @@ using System.Reflection;
 using System.Text.RegularExpressions;
 using Headless;
 using Headless.Api;
+using Headless.DistributedLocks;
 using Headless.MultiTenancy;
 using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Http;
-using File = System.IO.File;
 using ValidationException = FluentValidation.ValidationException;
 
 namespace Tests;
 
 /// <summary>
-/// Keeps <see cref="HeadlessProblemDetailsOptions"/>, <c>HeadlessApiExceptionHandler</c>,
-/// <c>ApiResultErrorProblemDetails</c>, and the built-in <see cref="ApiResultError"/> hierarchy in lockstep so adding
-/// a framework error or exception mapping in one place cannot silently drift from the others.
+/// Keeps <see cref="HeadlessProblemDetailsOptions"/> and <c>HeadlessApiExceptionHandler</c> in lockstep, so an exception
+/// the framework starts to handle cannot stay mappable by an application. The error kinds need no such test: the
+/// compiler checks them, because <see cref="Error"/> is closed and only a <see cref="CustomError"/> can be mapped.
 /// </summary>
 public sealed partial class ProblemDetailsContractSyncTests : TestBase
 {
@@ -24,8 +24,9 @@ public sealed partial class ProblemDetailsContractSyncTests : TestBase
     [
         typeof(Exception).Assembly,
         typeof(ConflictException).Assembly,
-        typeof(PreconditionFailedException).Assembly,
+        typeof(IfMatchRequiredException).Assembly,
         typeof(MissingTenantContextException).Assembly,
+        typeof(LockAcquisitionTimeoutException).Assembly,
         typeof(ValidationException).Assembly,
         typeof(BadHttpRequestException).Assembly,
         typeof(HeadlessProblemDetailsOptions).Assembly,
@@ -38,69 +39,16 @@ public sealed partial class ProblemDetailsContractSyncTests : TestBase
     private static readonly HashSet<string> _AuditedWhenGuards =
     [
         with(StringComparer.Ordinal),
-        "_IsCancellationException",
+        "httpContext.RequestAborted.IsCancellationRequested && _IsCancellationException",
+        // A VersionMismatchException that sent no If-Match tag falls through to the IHasError case.
+        "_SentIfMatchTag",
         "_IsDbUpdateConcurrencyException",
         "_IsUniqueConstraintViolation",
         "_IsTransactionConflict",
-        "_IsLockAcquisitionTimeout",
         "FormLimitExceeded.Is",
         "MalformedForm.Is",
         "problemMappings.Value.TryGetMapping",
     ];
-
-    [Fact]
-    public void should_reject_mapping_every_builtin_api_result_error_subtype()
-    {
-        var builtinErrors = typeof(ApiResultError)
-            .Assembly.GetExportedTypes()
-            .Where(type => type is { IsAbstract: false, IsClass: true } && type.IsAssignableTo(typeof(ApiResultError)))
-            .OrderBy(type => type.Name, StringComparer.Ordinal)
-            .ToList();
-
-        builtinErrors.Should().NotBeEmpty();
-
-        var options = new HeadlessProblemDetailsOptions();
-        var mapError = typeof(HeadlessProblemDetailsOptions).GetMethod(
-            nameof(HeadlessProblemDetailsOptions.MapError),
-            BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly
-        )!;
-
-        foreach (var errorType in builtinErrors)
-        {
-            var invoke = () => mapError.MakeGenericMethod(errorType).Invoke(options, [StatusCodes.Status400BadRequest]);
-
-            invoke
-                .Should()
-                .Throw<TargetInvocationException>(
-                    $"built-in {errorType.Name} must be rejected by HeadlessProblemDetailsOptions.MapError<T>"
-                )
-                .WithInnerException<InvalidOperationException>();
-        }
-
-        // Verify ApiResultErrorProblemDetails handles every built-in error type in both Create and GetStatusCode.
-        var mapperPath = RepositoryFiles.FullPath("src/Headless.Api/ApiResultErrorProblemDetails.cs");
-        var mapperSource = File.ReadAllText(mapperPath);
-        var getStatusCodeIndex = mapperSource.IndexOf("public static int? GetStatusCode(", StringComparison.Ordinal);
-        getStatusCodeIndex.Should().BePositive();
-        var createSection = mapperSource[..getStatusCodeIndex];
-        var getStatusCodeSection = mapperSource[getStatusCodeIndex..];
-
-        foreach (var errorType in builtinErrors)
-        {
-            createSection
-                .Should()
-                .Contain(
-                    $"case {errorType.Name}",
-                    $"ApiResultErrorProblemDetails.Create must explicitly handle built-in {errorType.Name}"
-                );
-            getStatusCodeSection
-                .Should()
-                .Contain(
-                    errorType.Name,
-                    $"ApiResultErrorProblemDetails.GetStatusCode must explicitly handle built-in {errorType.Name}"
-                );
-        }
-    }
 
     [Fact]
     public void should_reject_mapping_every_exception_handled_by_framework_exception_handler()
@@ -145,27 +93,37 @@ public sealed partial class ProblemDetailsContractSyncTests : TestBase
                 continue;
             }
 
-            var typeName = match.Groups["type"].Value;
-            var exceptionType = _ResolveExceptionType(typeName);
-            unconditionalTypes.Add(exceptionType);
+            foreach (var exceptionType in _ResolveExceptionTypes(match.Groups["type"].Value))
+            {
+                unconditionalTypes.Add(exceptionType);
 
-            var invoke = () =>
-                mapException.MakeGenericMethod(exceptionType).Invoke(options, [StatusCodes.Status400BadRequest, null]);
+                var invoke = () =>
+                    mapException
+                        .MakeGenericMethod(exceptionType)
+                        .Invoke(options, [StatusCodes.Status400BadRequest, null]);
 
-            invoke
-                .Should()
-                .Throw<TargetInvocationException>(
-                    $"framework-handled {exceptionType.Name} must be rejected by HeadlessProblemDetailsOptions.MapException<T>"
-                )
-                .WithInnerException<InvalidOperationException>();
+                invoke
+                    .Should()
+                    .Throw<TargetInvocationException>(
+                        $"framework-handled {exceptionType.Name} must be rejected by HeadlessProblemDetailsOptions.MapException<T>"
+                    )
+                    .WithInnerException<InvalidOperationException>();
+            }
         }
 
         unconditionalTypes
             .Should()
             .Contain(
                 [
+                    typeof(ErrorException),
+                    typeof(NotFoundException),
+                    typeof(ValidationFailedException),
+                    typeof(ForbiddenException),
+                    typeof(UnauthorizedException),
                     typeof(ConflictException),
                     typeof(VersionMismatchException),
+                    typeof(MissingTenantContextException),
+                    typeof(LockAcquisitionTimeoutException),
                     typeof(PreconditionFailedException),
                     typeof(IfMatchRequiredException),
                     typeof(IfMatchInvalidException),
@@ -182,19 +140,24 @@ public sealed partial class ProblemDetailsContractSyncTests : TestBase
         mapTce.Should().Throw<InvalidOperationException>();
     }
 
-    private static Type _ResolveExceptionType(string typeName)
+    private static List<Type> _ResolveExceptionTypes(string typeName)
     {
-        var matches = _ExceptionAssemblies
+        var exceptionTypes = _ExceptionAssemblies
             .Distinct()
             .SelectMany(assembly => assembly.GetExportedTypes())
+            .Where(type => type.IsAssignableTo(typeof(Exception)));
+
+        // The one case on an interface handles every exception type that carries an error.
+        if (string.Equals(typeName, nameof(IHasError), StringComparison.Ordinal))
+        {
+            return [.. exceptionTypes.Where(type => type.IsAssignableTo(typeof(IHasError)))];
+        }
+
+        var matches = exceptionTypes
             .Where(type =>
-                type.IsAssignableTo(typeof(Exception))
-                && (
-                    string.Equals(type.Name, typeName, StringComparison.Ordinal)
-                    || string.Equals(type.FullName, typeName, StringComparison.Ordinal)
-                )
+                string.Equals(type.Name, typeName, StringComparison.Ordinal)
+                || string.Equals(type.FullName, typeName, StringComparison.Ordinal)
             )
-            .Distinct()
             .ToList();
 
         matches
@@ -203,7 +166,7 @@ public sealed partial class ProblemDetailsContractSyncTests : TestBase
                 $"exception type '{typeName}' from HeadlessApiExceptionHandler must resolve uniquely in the loaded framework assemblies"
             );
 
-        return matches[0];
+        return matches;
     }
 
     [GeneratedRegex(

@@ -16,7 +16,7 @@ public sealed class ApiKeyAuthenticationSchemeOptions
         ICredentialCacheOptions
 {
     /// <summary>Default scheme name used when none is specified during registration.</summary>
-    public const string DefaultScheme = AuthenticationConstants.Schemas.ApiKey;
+    public const string DefaultScheme = AuthenticationConstants.Schemes.ApiKey;
 
     /// <summary>Default query-string parameter name (<c>"api_key"</c>).</summary>
     public const string ParamName = "api_key";
@@ -32,8 +32,8 @@ public sealed class ApiKeyAuthenticationSchemeOptions
     /// (parameter name controlled by <see cref="ApiKeyParamName"/>).
     /// <para>
     /// <strong>Security note:</strong> query-string values are recorded in server access logs,
-    /// CDN/proxy logs, and <c>Referer</c> headers sent by browsers, which can unintentionally
-    /// expose the key. Enable this only for clients that cannot set HTTP headers (e.g. browser
+    /// CDN/proxy logs, <c>Referer</c> headers sent by browsers, and request spans that nothing redacts,
+    /// which can unintentionally expose the key. Enable this only for clients that cannot set HTTP headers (e.g. browser
     /// <c>&lt;img&gt;</c> or webhook callers). Header-based auth is the secure default.
     /// </para>
     /// </summary>

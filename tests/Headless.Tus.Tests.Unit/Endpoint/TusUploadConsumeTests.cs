@@ -1,12 +1,14 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Net;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.Tus;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Time.Testing;
+using Microsoft.Extensions.Logging;
+using tusdotnet.Stores;
 
 namespace Tests.Endpoint;
 
@@ -19,11 +21,14 @@ public sealed class TusUploadConsumeTests : TestBase
     private const string _Consume = "/consume";
     private static readonly TimeSpan _Retention = TimeSpan.FromHours(6);
 
-    private readonly FakeTimeProvider _clock = new();
+    private static readonly TimeSpan _ClaimDuration = new TusConsumeOptions().ClaimDuration;
+
+    private readonly TimerSignalingFakeTimeProvider _clock = new();
+    private readonly RecordingLoggerProvider _log = new("Headless.Tus");
     private Func<ITusUploads, string, CancellationToken, Task> _call = static (_, _, _) => Task.CompletedTask;
 
     [Fact]
-    public async Task should_return_the_value_and_restore_the_deadline_when_the_callback_keeps_the_upload()
+    public async Task should_return_the_value_and_leave_the_deadline_when_the_callback_keeps_the_upload()
     {
         // given
         await using var host = await _StartAsync();
@@ -38,7 +43,8 @@ public sealed class TusUploadConsumeTests : TestBase
                 fileId,
                 async (_, _, callbackToken) =>
                 {
-                    (await _DeadlineAsync(host, fileId, callbackToken)).Should().BeNull();
+                    // A consumer that dies here must leave the upload with its deadline.
+                    (await _DeadlineAsync(host, fileId, callbackToken)).Should().Be(deadline);
 
                     return TusConsumeDecision.Keep("quota");
                 },
@@ -147,7 +153,7 @@ public sealed class TusUploadConsumeTests : TestBase
     }
 
     [Fact]
-    public async Task should_restore_the_deadline_of_a_kept_upload_when_the_caller_cancels_during_the_callback()
+    public async Task should_keep_the_upload_free_to_consume_when_the_caller_cancels_during_the_callback()
     {
         // given
         await using var host = await _StartAsync();
@@ -172,16 +178,359 @@ public sealed class TusUploadConsumeTests : TestBase
         // then
         kept.Outcome.Should().Be(TusConsumeOutcome.Kept);
         (await _DeadlineAsync(host, TusEndpointTestHost.FileIdOf(location), AbortToken)).Should().Be(deadline);
+        _StoreOf(host).IsClaimed(TusEndpointTestHost.FileIdOf(location)).Should().BeFalse();
     }
 
     [Fact]
-    public async Task should_report_both_failures_when_the_callback_throws_and_the_deadline_cannot_be_restored()
+    public async Task should_keep_the_claim_through_a_callback_that_runs_three_times_its_duration()
+    {
+        // given - an upload whose deadline passes at the first renewal, while its consumer works
+        await using var host = await _StartAsync();
+        var location = await _UploadAsync(host, Faker.Random.Bytes(300));
+        _clock.Advance(_Retention - (_ClaimDuration / 3));
+        var sweeps = new List<int>();
+
+        // when - the callback takes three claim durations, and a pass runs at each renewal
+        var consumed = await _RunAsync(host, location, (uploads, fileId, token) =>
+            uploads.TryConsumeAsync(
+                fileId,
+                async (_, _, callbackToken) =>
+                {
+                    await _clock.WaitForTimerAsync(_ClaimDuration / 3, callbackToken);
+
+                    for (var renewal = 0; renewal < 9; renewal++)
+                    {
+                        await _AdvanceOneRenewalAsync(callbackToken);
+                        sweeps.Add(await _SweepAsync(host));
+                    }
+
+                    callbackToken.IsCancellationRequested.Should().BeFalse();
+
+                    return TusConsumeDecision.Remove(1);
+                },
+                token
+            )
+        );
+
+        // then
+        sweeps.Should().HaveCount(9).And.OnlyContain(static removed => removed == 0);
+        consumed.Outcome.Should().Be(TusConsumeOutcome.Removed);
+        (await _ExistsAsync(host, location)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_let_an_upload_be_found_but_not_consumed_while_its_consumer_works()
+    {
+        // given - an upload without a deadline, so only the claim guards it
+        await using var host = await _StartAsync();
+        var location = await _UploadAsync(host, Faker.Random.Bytes(300));
+        var calls = 0;
+        TusUpload? found = null;
+        TusConsumeResult<int>? second = null;
+
+        // when - the callback looks the same upload up and tries to consume it again
+        var first = await _RunAsync(host, location, (uploads, fileId, token) =>
+            uploads.TryConsumeAsync(
+                fileId,
+                async (upload, _, callbackToken) =>
+                {
+                    calls++;
+                    await upload.KeepAsync(callbackToken);
+                    found = await uploads.FindAsync(fileId, callbackToken);
+                    second = await uploads.TryConsumeAsync(
+                        fileId,
+                        (_, _, _) =>
+                        {
+                            calls++;
+
+                            return Task.FromResult(TusConsumeDecision.Remove(2));
+                        },
+                        callbackToken
+                    );
+
+                    return TusConsumeDecision.Remove(1);
+                },
+                token
+            )
+        );
+
+        // then - the file lock is free, and the claim alone refuses the second consumer
+        found.Should().NotBeNull();
+        second!.Value.Outcome.Should().Be(TusConsumeOutcome.Unavailable);
+        first.Outcome.Should().Be(TusConsumeOutcome.Removed);
+        calls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_let_the_next_consumer_in_after_a_consumer_that_never_settled()
+    {
+        // given - a consumer that died: its claim is in the store and nothing renews it
+        await using var host = await _StartAsync();
+        var location = await _UploadAsync(host, Faker.Random.Bytes(300));
+        var fileId = TusEndpointTestHost.FileIdOf(location);
+        (await _StoreOf(host).TryClaimAsync(fileId, Guid.NewGuid(), _ClaimDuration, AbortToken)).Should().BeTrue();
+
+        Task<bool> consumeAsync() =>
+            _RunAsync(host, location, (uploads, id, token) =>
+                uploads.TryConsumeAsync(id, static (_, _, _) => Task.CompletedTask, token)
+            );
+
+        // when - a retry arrives before the claim expires, and another after
+        var early = await consumeAsync();
+        _clock.Advance(_ClaimDuration);
+        var late = await consumeAsync();
+
+        // then
+        early.Should().BeFalse();
+        late.Should().BeTrue();
+        (await _ExistsAsync(host, location)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_cancel_the_callback_and_report_the_loss_when_a_renewal_is_refused()
     {
         // given
         await using var host = await _StartAsync();
         var location = await _UploadAsync(host, Faker.Random.Bytes(300));
-        var refused = new InvalidDataException("transient");
-        var storageDown = new IOException("storage is down");
+        var deadline = _clock.GetUtcNow() + _Retention;
+
+        // when - another consumer takes the upload over, and the callback waits on its token
+        var act = () =>
+            _RunAsync(host, location, (uploads, fileId, token) =>
+                uploads.TryConsumeAsync(
+                    fileId,
+                    async (_, _, callbackToken) =>
+                    {
+                        _StoreOf(host).TakeOver(fileId);
+                        await _LoseClaimAsync(callbackToken);
+                        callbackToken.ThrowIfCancellationRequested();
+
+                        return TusConsumeDecision.Remove(1);
+                    },
+                    token
+                )
+            );
+
+        // then - the caller learns why, and the successor's upload is untouched
+        var lost = (await act.Should().ThrowAsync<TusUploadClaimLostException>()).Which;
+        lost.FileId.Should().Be(TusEndpointTestHost.FileIdOf(location));
+        lost.InnerException.Should().BeAssignableTo<OperationCanceledException>();
+        (await _ExistsAsync(host, location)).Should().BeTrue();
+        _StoreOf(host).IsClaimed(lost.FileId).Should().BeTrue();
+        (await _DeadlineAsync(host, lost.FileId, AbortToken)).Should().Be(deadline);
+        _log.Entries.Should().ContainSingle(static entry => entry.EventId.Id == 3335);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_report_the_loss_when_what_the_callback_registered_on_its_token_throws(bool keep)
+    {
+        // given - a callback whose own registration on the token throws once the loss cancels it
+        await using var host = await _StartAsync();
+        var location = await _UploadAsync(host, Faker.Random.Bytes(300));
+        var broken = new InvalidOperationException("the application's cancellation handler is broken");
+
+        // when - the callback goes on and returns its decision
+        var act = () =>
+            _RunAsync(host, location, (uploads, fileId, token) =>
+                uploads.TryConsumeAsync(
+                    fileId,
+                    async (_, _, callbackToken) =>
+                    {
+#pragma warning disable MA0147, AsyncFixer03 // The registration lives as long as the token on purpose, and it throws on purpose.
+                        _ = callbackToken.Register(() => throw broken);
+#pragma warning restore MA0147, AsyncFixer03
+                        _StoreOf(host).TakeOver(fileId);
+                        await _LoseClaimAsync(callbackToken);
+
+                        return keep ? TusConsumeDecision.Keep(1) : TusConsumeDecision.Remove(1);
+                    },
+                    token
+                )
+            );
+
+        // then - the caller learns of the loss, not of the handler
+        await act.Should().ThrowAsync<TusUploadClaimLostException>();
+        (await _ExistsAsync(host, location)).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_report_the_loss_when_the_claim_is_gone_by_the_time_the_callback_returns(bool keep)
+    {
+        // given
+        await using var host = await _StartAsync();
+        var location = await _UploadAsync(host, Faker.Random.Bytes(300));
+
+        // when - another consumer takes the upload over, and no renewal has noticed yet
+        var act = () =>
+            _RunAsync(host, location, (uploads, fileId, token) =>
+                uploads.TryConsumeAsync(
+                    fileId,
+                    (_, _, _) =>
+                    {
+                        _StoreOf(host).TakeOver(fileId);
+
+                        return Task.FromResult(keep ? TusConsumeDecision.Keep(1) : TusConsumeDecision.Remove(1));
+                    },
+                    token
+                )
+            );
+
+        // then - the settling call finds the loss
+        await act.Should().ThrowAsync<TusUploadClaimLostException>();
+        (await _ExistsAsync(host, location)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_report_removed_when_the_callback_deleted_the_upload_and_returned_keep()
+    {
+        // given
+        await using var host = await _StartAsync();
+        var location = await _UploadAsync(host, Faker.Random.Bytes(300));
+
+        // when
+        var result = await _RunAsync(host, location, (uploads, fileId, token) =>
+            uploads.TryConsumeAsync(
+                fileId,
+                async (upload, _, callbackToken) =>
+                {
+                    await upload.DeleteAsync(callbackToken);
+                    await upload.DeleteAsync(callbackToken);
+
+                    return TusConsumeDecision.Keep("kept");
+                },
+                token
+            )
+        );
+
+        // then
+        result.Outcome.Should().Be(TusConsumeOutcome.Removed);
+        result.Value.Should().Be("kept");
+        (await _ExistsAsync(host, location)).Should().BeFalse();
+        _log.Entries.Should().NotContain(static entry => entry.EventId.Id == 3335);
+    }
+
+    [Fact]
+    public async Task should_remove_the_upload_after_the_callback_when_its_own_delete_failed()
+    {
+        // given - a store that is down while the callback deletes the upload
+        await using var host = await _StartAsync();
+        var location = await _UploadAsync(host, Faker.Random.Bytes(300));
+
+        // when - the callback goes on without the delete
+        var result = await _RunAsync(host, location, (uploads, fileId, token) =>
+            uploads.TryConsumeAsync(
+                fileId,
+                async (upload, _, callbackToken) =>
+                {
+                    _StoreOf(host).FailRemove = new IOException("storage is down");
+                    var delete = () => upload.DeleteAsync(callbackToken);
+                    await delete.Should().ThrowAsync<IOException>();
+                    _StoreOf(host).FailRemove = null;
+
+                    return TusConsumeDecision.Keep(1);
+                },
+                token
+            )
+        );
+
+        // then - the callback decided on the removal, and nothing renews the claim any more, so it is carried out
+        result.Outcome.Should().Be(TusConsumeOutcome.Removed);
+        (await _ExistsAsync(host, location)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_clear_the_deadline_and_the_claim_when_the_callback_keeps_the_upload_for_good()
+    {
+        // given
+        await using var host = await _StartAsync();
+        var location = await _UploadAsync(host, Faker.Random.Bytes(300));
+        var fileId = TusEndpointTestHost.FileIdOf(location);
+        TusUpload? given = null;
+
+        // when
+        var result = await _RunAsync(host, location, (uploads, id, token) =>
+            uploads.TryConsumeAsync(
+                id,
+                async (upload, _, callbackToken) =>
+                {
+                    given = upload;
+                    await upload.KeepAsync(callbackToken);
+                    (await _DeadlineAsync(host, id, callbackToken)).Should().BeNull();
+                    _StoreOf(host).IsClaimed(id).Should().BeTrue();
+
+                    return TusConsumeDecision.Keep(1);
+                },
+                token
+            )
+        );
+
+        // then
+        result.Outcome.Should().Be(TusConsumeOutcome.Kept);
+        (await _DeadlineAsync(host, fileId, AbortToken)).Should().BeNull();
+        _StoreOf(host).IsClaimed(fileId).Should().BeFalse();
+
+        // and the upload the application holds on to still works once the claim is gone
+        await given!.KeepAsync(AbortToken);
+        await given.DeleteAsync(AbortToken);
+        (await _ExistsAsync(host, location)).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_refuse_to_keep_or_delete_an_upload_whose_claim_was_lost(bool noticed)
+    {
+        // given
+        await using var host = await _StartAsync();
+        var location = await _UploadAsync(host, Faker.Random.Bytes(300));
+        var deadline = _clock.GetUtcNow() + _Retention;
+
+        // when - another consumer takes the upload over, and the callback changes it, before or after a renewal
+        // notices
+        var act = () =>
+            _RunAsync(host, location, (uploads, fileId, token) =>
+                uploads.TryConsumeAsync(
+                    fileId,
+                    async (upload, _, callbackToken) =>
+                    {
+                        _StoreOf(host).TakeOver(fileId);
+
+                        if (noticed)
+                        {
+                            await _LoseClaimAsync(callbackToken);
+                        }
+
+                        var keep = () => upload.KeepAsync(CancellationToken.None);
+                        await keep.Should().ThrowAsync<TusUploadClaimLostException>();
+                        var delete = () => upload.DeleteAsync(CancellationToken.None);
+                        await delete.Should().ThrowAsync<TusUploadClaimLostException>();
+
+                        return TusConsumeDecision.Keep(1);
+                    },
+                    token
+                )
+            );
+
+        // then - neither call reached the successor's upload
+        await act.Should().ThrowAsync<TusUploadClaimLostException>();
+        (await _ExistsAsync(host, location)).Should().BeTrue();
+        (await _DeadlineAsync(host, TusEndpointTestHost.FileIdOf(location), AbortToken)).Should().Be(deadline);
+        _log.Entries.Should().ContainSingle(static entry => entry.EventId.Id == 3335);
+    }
+
+    [Fact]
+    public async Task should_release_the_claim_and_propagate_when_the_claim_was_stored_but_its_call_failed()
+    {
+        // given - a store whose answer to the claim is lost
+        await using var host = await _StartAsync();
+        var location = await _UploadAsync(host, Faker.Random.Bytes(300));
+        var failure = new IOException("the response was lost");
+        _StoreOf(host).FailAfterClaim = failure;
+        var calls = 0;
 
         // when
         var act = () =>
@@ -190,7 +539,68 @@ public sealed class TusUploadConsumeTests : TestBase
                     fileId,
                     (_, _, _) =>
                     {
-                        ((RetainingDiskStore)host.Store).FailSet = storageDown;
+                        calls++;
+
+                        return Task.CompletedTask;
+                    },
+                    token
+                )
+            );
+
+        // then - the next consumer does not wait for a claim nobody holds
+        (await act.Should().ThrowAsync<IOException>()).Which.Should().BeSameAs(failure);
+        calls.Should().Be(0);
+        _StoreOf(host).IsClaimed(TusEndpointTestHost.FileIdOf(location)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_return_the_value_and_log_when_the_claim_of_a_kept_upload_cannot_be_released()
+    {
+        // given
+        await using var host = await _StartAsync();
+        var location = await _UploadAsync(host, Faker.Random.Bytes(300));
+        var deadline = _clock.GetUtcNow() + _Retention;
+
+        // when - the store goes down while the callback runs
+        var kept = await _RunAsync(host, location, (uploads, fileId, token) =>
+            uploads.TryConsumeAsync(
+                fileId,
+                (_, _, _) =>
+                {
+                    _StoreOf(host).FailRelease = new IOException("storage is down");
+
+                    return Task.FromResult(TusConsumeDecision.Keep("quota"));
+                },
+                token
+            )
+        );
+
+        // then - the claim ends by itself, and the deadline was never at risk
+        kept.Outcome.Should().Be(TusConsumeOutcome.Kept);
+        kept.Value.Should().Be("quota");
+        (await _DeadlineAsync(host, TusEndpointTestHost.FileIdOf(location), AbortToken)).Should().Be(deadline);
+        _log.Entries.Should()
+            .ContainSingle(static entry => entry.EventId.Id == 3337)
+            .Which.Level.Should()
+            .Be(LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task should_propagate_what_the_callback_threw_when_the_claim_cannot_be_released()
+    {
+        // given
+        await using var host = await _StartAsync();
+        var location = await _UploadAsync(host, Faker.Random.Bytes(300));
+        var refused = new InvalidDataException("transient");
+
+        // when
+        var act = () =>
+            _RunAsync(host, location, (uploads, fileId, token) =>
+                uploads.TryConsumeAsync(
+                    fileId,
+                    (_, _, _) =>
+                    {
+                        _StoreOf(host).FailRelease = new IOException("storage is down");
 
                         return Task.FromException<TusConsumeDecision<int>>(refused);
                     },
@@ -199,37 +609,84 @@ public sealed class TusUploadConsumeTests : TestBase
             );
 
         // then
-        var thrown = (await act.Should().ThrowAsync<AggregateException>()).Which;
-        thrown.InnerExceptions.Should().Equal(refused, storageDown);
-        (await _ExistsAsync(host, location)).Should().BeTrue();
+        (await act.Should().ThrowAsync<InvalidDataException>()).Which.Should().BeSameAs(refused);
     }
 
     [Fact]
-    public async Task should_throw_when_the_deadline_of_a_kept_upload_cannot_be_restored()
+    public async Task should_refuse_to_consume_from_a_store_that_expires_finished_uploads_and_has_no_claims()
+    {
+        // given - a store whose cleanup could remove the upload under the callback
+        await using var host = await _StartAsync(static directory => new UnclaimableDiskStore(directory));
+        var location = await _UploadAsync(host, Faker.Random.Bytes(300));
+
+        // when
+        var act = () =>
+            _RunAsync(host, location, (uploads, fileId, token) =>
+                uploads.TryConsumeAsync(fileId, static (_, _, _) => Task.CompletedTask, token)
+            );
+
+        // then
+        await act.Should().ThrowAsync<NotSupportedException>().WithMessage("*ITusUploadClaimStore*");
+        (await _ExistsAsync(host, location)).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(false, TusConsumeOutcome.Kept)]
+    [InlineData(true, TusConsumeOutcome.Removed)]
+    public async Task should_consume_under_the_file_lock_from_a_store_without_deadlines_or_claims(
+        bool deleteInCallback,
+        TusConsumeOutcome expected
+    )
+    {
+        // given - tusdotnet's own store, which never removes a finished upload
+        await using var host = await _StartAsync(static directory => new TusDiskStore(directory), retention: null);
+        var location = await _UploadAsync(host, Faker.Random.Bytes(300));
+        TusUpload? found = null;
+
+        // when
+        var result = await _RunAsync(host, location, (uploads, fileId, token) =>
+            uploads.TryConsumeAsync(
+                fileId,
+                async (upload, _, callbackToken) =>
+                {
+                    found = await uploads.FindAsync(fileId, callbackToken);
+
+                    if (deleteInCallback)
+                    {
+                        await upload.DeleteAsync(callbackToken);
+                    }
+
+                    return TusConsumeDecision.Keep(1);
+                },
+                token
+            )
+        );
+
+        // then - the lock is held around the callback, so a lookup finds nothing meanwhile
+        found.Should().BeNull();
+        result.Outcome.Should().Be(expected);
+        (await _ExistsAsync(host, location)).Should().Be(!deleteInCallback);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(2 * 24 * 60 * 60)]
+    public async Task should_refuse_a_claim_duration_out_of_range(int seconds)
     {
         // given
         await using var host = await _StartAsync();
         var location = await _UploadAsync(host, Faker.Random.Bytes(300));
-        var failure = new IOException("storage is down");
+        var options = new TusConsumeOptions { ClaimDuration = TimeSpan.FromSeconds(seconds) };
 
-        // when - the store goes down while the callback runs
+        // when
         var act = () =>
             _RunAsync(host, location, (uploads, fileId, token) =>
-                uploads.TryConsumeAsync(
-                    fileId,
-                    (_, _, _) =>
-                    {
-                        ((RetainingDiskStore)host.Store).FailSet = failure;
-
-                        return Task.FromResult(TusConsumeDecision.Keep(1));
-                    },
-                    token
-                )
+                uploads.TryConsumeAsync(fileId, static (_, _, _) => Task.CompletedTask, options, token)
             );
 
-        // then - an upload that nothing would ever remove is not reported as kept
-        (await act.Should().ThrowAsync<IOException>()).Which.Should().BeSameAs(failure);
-        (await _ExistsAsync(host, location)).Should().BeTrue();
+        // then
+        await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
     }
 
     [Fact]
@@ -272,20 +729,52 @@ public sealed class TusUploadConsumeTests : TestBase
         return TusConsumeDecision.Remove(bytes);
     }
 
-    private Task<TusEndpointTestHost> _StartAsync()
+    private static RetainingDiskStore _StoreOf(TusEndpointTestHost host) => (RetainingDiskStore)host.Store;
+
+    private static Task<int> _SweepAsync(TusEndpointTestHost host) =>
+        _StoreOf(host).RemoveExpiredUploadsAsync(static (_, _) => ValueTask.CompletedTask, AbortToken);
+
+    /// <summary>Lets the claim's next renewal run, and returns once the one after it is scheduled.</summary>
+    private async Task _AdvanceOneRenewalAsync(CancellationToken cancellationToken)
+    {
+        _clock.Advance(_ClaimDuration / 3);
+        await _clock.WaitForTimerAsync(_ClaimDuration / 3, cancellationToken);
+    }
+
+    /// <summary>Lets the claim's next renewal run and find the claim gone, which cancels the callback's token.</summary>
+    private async Task _LoseClaimAsync(CancellationToken callbackToken)
+    {
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var registration = callbackToken.Register(cancelled.SetResult);
+        await _clock.WaitForTimerAsync(_ClaimDuration / 3, AbortToken);
+        _clock.Advance(_ClaimDuration / 3);
+        await cancelled.Task.Bounded();
+    }
+
+    private Task<TusEndpointTestHost> _StartAsync() =>
+        _StartAsync(directory => new RetainingDiskStore(directory, _clock), _Retention);
+
+    private Task<TusEndpointTestHost> _StartAsync(Func<string, TusDiskStore> createStore) =>
+        _StartAsync(createStore, _Retention);
+
+    private Task<TusEndpointTestHost> _StartAsync(Func<string, TusDiskStore> createStore, TimeSpan? retention)
     {
         var setup = new TusEndpointTestHostSetup
         {
-            CreateStore = directory => new RetainingDiskStore(directory, _clock),
-            ConfigureServices = services => services.AddSingleton<TimeProvider>(_clock),
-            ConfigureTus = static (tus, store) =>
+            CreateStore = createStore,
+            ConfigureServices = services =>
+            {
+                services.AddSingleton<TimeProvider>(_clock);
+                services.AddSingleton<ILoggerProvider>(_log);
+            },
+            ConfigureTus = (tus, store) =>
                 tus.UseStore(store)
                     // The pass is not this class's subject, and a fake clock never starts one.
                     .ConfigureExpiredUploadsCleanup(static options => options.Enabled = false)
-                    .AddUploadEndpoint(static options =>
+                    .AddUploadEndpoint(options =>
                     {
                         options.MaxSize = TusEndpointTestHost.DefaultMaxSize;
-                        options.FinishedUploadRetention = _Retention;
+                        options.FinishedUploadRetention = retention;
                     }),
             Map = endpoints =>
             {

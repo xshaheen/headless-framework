@@ -4,6 +4,7 @@ using System.Data.Common;
 using Headless;
 using Headless.DistributedLocks;
 using Headless.Permissions;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;

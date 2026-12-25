@@ -232,7 +232,13 @@ internal sealed class TabularImportPipeline(
             ?? throw new TabularException(TabularImportsErrors.TabularImportBlobMissing(importId));
 
         var culture = _ResolveCulture(run.CultureName);
-        var readOptions = _BuildReadOptions(stored.ReadOptions, culture, resolver.CurrentFormatOptions.Limits);
+        var includeCellValues = request?.IncludeCellValues ?? false;
+        var readOptions = _BuildReadOptions(
+            stored.ReadOptions,
+            culture,
+            resolver.CurrentFormatOptions.Limits,
+            includeCellValues
+        );
         var maxErrors = request?.MaxErrors ?? options.DefaultMaxPreviewErrors;
         var maxSampleRows = Math.Max(0, request?.MaxSampleRows ?? 50);
 
@@ -248,6 +254,7 @@ internal sealed class TabularImportPipeline(
                 options.ChunkSize,
                 maxErrors,
                 maxSampleRows,
+                includeCellValues,
                 scope.ServiceProvider,
                 cancellationToken
             )
@@ -476,7 +483,12 @@ internal sealed class TabularImportPipeline(
                 ?? throw new TabularException(TabularImportsErrors.TabularImportBlobMissing(importId));
 
             var culture = _ResolveCulture(run.CultureName);
-            var readOptions = _BuildReadOptions(stored.ReadOptions, culture, resolver.CurrentFormatOptions.Limits);
+            var readOptions = _BuildReadOptions(
+                stored.ReadOptions,
+                culture,
+                resolver.CurrentFormatOptions.Limits,
+                includeCellValues: false
+            );
 
             await using var rowReader = await reader
                 .OpenAsync(download.Stream, run.Format, readOptions, cancellationToken)
@@ -592,7 +604,8 @@ internal sealed class TabularImportPipeline(
     private static TabularReadOptions _BuildReadOptions(
         TabularImportStoredOptions stored,
         CultureInfo culture,
-        TabularLimitsOptions limits
+        TabularLimitsOptions limits,
+        bool includeCellValues
     ) =>
         new()
         {
@@ -604,6 +617,7 @@ internal sealed class TabularImportPipeline(
             HasHeaderRow = stored.HasHeaderRow,
             TrimWhitespace = stored.TrimWhitespace,
             Limits = limits,
+            IncludeCellValues = includeCellValues,
         };
 }
 

@@ -245,6 +245,18 @@ public sealed class NestedStreamTests : TestBase
     }
 
     [Fact]
+    public void seek_before_the_slice_start_throws_when_the_underlying_stream_could_go_there()
+    {
+        _underlyingStream.Position = 3;
+        _stream = _underlyingStream.ReadSlice(5);
+
+        var act = () => _stream.Seek(-1, SeekOrigin.Begin);
+
+        act.Should().Throw<IOException>();
+        _underlyingStream.Position.Should().Be(3);
+    }
+
+    [Fact]
     public void seek_end()
     {
         _stream.Position.Should().Be(0);
@@ -303,7 +315,7 @@ public sealed class NestedStreamTests : TestBase
     [Fact]
     public async Task write_async_throws()
     {
-        var act = () => _stream.WriteAsync(new byte[1], 0, 1, AbortToken).WithCancellation(TimeoutToken);
+        var act = () => _stream.WriteAsync(new byte[1], 0, 1, AbortToken).WaitAsync(TimeoutToken);
         await act.Should().ThrowAsync<NotSupportedException>();
 
         await _stream.DisposeAsync();
@@ -323,7 +335,7 @@ public sealed class NestedStreamTests : TestBase
     [Fact]
     public async Task read_async_empty_returns_zero()
     {
-        (await _stream.ReadAsync([], 0, 0, CancellationToken.None).WithCancellation(TimeoutToken)).Should().Be(0);
+        (await _stream.ReadAsync([], 0, 0, CancellationToken.None).WaitAsync(TimeoutToken)).Should().Be(0);
     }
 
     [Fact]
@@ -334,7 +346,7 @@ public sealed class NestedStreamTests : TestBase
 
         var buffer = new byte[_underlyingStream.Length];
 
-        (await _stream.ReadAsync(buffer, 0, buffer.Length, TimeoutToken).WithCancellation(TimeoutToken)).Should().Be(0);
+        (await _stream.ReadAsync(buffer, 0, buffer.Length, TimeoutToken).WaitAsync(TimeoutToken)).Should().Be(0);
     }
 
     [Fact]
@@ -342,15 +354,11 @@ public sealed class NestedStreamTests : TestBase
     {
         var buffer = new byte[_underlyingStream.Length];
 
-        var bytesRead = await _stream.ReadAsync(buffer, 0, buffer.Length, TimeoutToken).WithCancellation(TimeoutToken);
+        var bytesRead = await _stream.ReadAsync(buffer, 0, buffer.Length, TimeoutToken).WaitAsync(TimeoutToken);
 
         bytesRead.Should().Be(_DefaultNestedLength);
 
-        (
-            await _stream
-                .ReadAsync(buffer, bytesRead, buffer.Length - bytesRead, TimeoutToken)
-                .WithCancellation(TimeoutToken)
-        )
+        (await _stream.ReadAsync(buffer, bytesRead, buffer.Length - bytesRead, TimeoutToken).WaitAsync(TimeoutToken))
             .Should()
             .Be(0);
 
@@ -393,6 +401,14 @@ public sealed class NestedStreamTests : TestBase
     }
 
     [Fact]
+    public void read_array_beyond_end_of_stream_returns_zero()
+    {
+        _stream.Seek(1, SeekOrigin.End);
+
+        _stream.Read(new byte[5], 0, 5).Should().Be(0);
+    }
+
+    [Fact]
     public void read_empty_returns_zero()
     {
         _stream.Read([], 0, 0).Should().Be(0);
@@ -403,7 +419,7 @@ public sealed class NestedStreamTests : TestBase
     {
         _stream = _underlyingStream.ReadSlice(0);
 
-        (await _stream.ReadAsync(new byte[1], 0, 1, TimeoutToken).WithCancellation(TimeoutToken)).Should().Be(0);
+        (await _stream.ReadAsync(new byte[1], 0, 1, TimeoutToken).WaitAsync(TimeoutToken)).Should().Be(0);
     }
 
     [Fact]
@@ -487,5 +503,17 @@ public sealed class NestedStreamTests : TestBase
 
         var act = () => _stream.ReadAsync([], 0, 0, AbortToken);
         await act.Should().ThrowAsync<ObjectDisposedException>();
+    }
+
+    [Fact]
+    public async Task span_and_memory_reads_throw_if_disposed()
+    {
+        await _stream.DisposeAsync();
+
+        var readSpan = () => _stream.Read(new byte[1].AsSpan());
+        var readMemory = async () => await _stream.ReadAsync(new byte[1].AsMemory(), AbortToken);
+
+        readSpan.Should().Throw<ObjectDisposedException>();
+        await readMemory.Should().ThrowAsync<ObjectDisposedException>();
     }
 }

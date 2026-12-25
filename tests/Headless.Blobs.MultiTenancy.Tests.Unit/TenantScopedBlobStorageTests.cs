@@ -159,7 +159,7 @@ public sealed class TenantScopedBlobStorageTests : TestBase
         IReadOnlyCollection<BlobUploadRequest>? forwarded = null;
         _inner
             .BulkUploadAsync("avatars", Arg.Do<IReadOnlyCollection<BlobUploadRequest>>(r => forwarded = r), AbortToken)
-            .Returns([new BlobBulkResult(new BlobLocation("avatars", "acme/1.png"), Result<bool, Exception>.Ok(true))]);
+            .Returns([BlobBulkResult.Succeeded(new BlobLocation("avatars", "acme/1.png"))]);
 
         var results = await _AsTenantAsync(s =>
             s.BulkUploadAsync(
@@ -172,13 +172,13 @@ public sealed class TenantScopedBlobStorageTests : TestBase
 
         forwarded!.Select(r => r.Path).Should().Equal("acme/1.png");
         results.Should().HaveCount(2);
-        var uploaded = results.Single(r => r.Result.IsSuccess);
+        var uploaded = results.Single(r => r.Outcome is BlobBulkOutcome.Succeeded);
         uploaded.Location.Should().Be(new BlobLocation("avatars", "1.png"));
         uploaded.Path.Should().Be("1.png");
-        var rejected = results.Single(r => r.Result.IsFailure);
+        var rejected = results.Single(r => r.IsFailed);
         rejected.Path.Should().Be("../escape.png");
         rejected.Location.Should().BeNull();
-        rejected.Result.Error.Should().BeOfType<ArgumentException>();
+        rejected.Exception.Should().BeOfType<ArgumentException>();
     }
 
     [Fact]
@@ -187,13 +187,13 @@ public sealed class TenantScopedBlobStorageTests : TestBase
         IReadOnlyCollection<string>? forwarded = null;
         _inner
             .BulkDeleteAsync("avatars", Arg.Do<IReadOnlyCollection<string>>(p => forwarded = p), AbortToken)
-            .Returns([new BlobBulkResult("avatars", "acme/1.png", Result<bool, Exception>.Ok(false))]);
+            .Returns([BlobBulkResult.NotFound(new BlobLocation("avatars", "acme/1.png"))]);
 
         var results = await _AsTenantAsync(s => s.BulkDeleteAsync("avatars", ["1.png", " "], AbortToken).AsTask());
 
         forwarded.Should().Equal("acme/1.png");
-        results.Should().ContainSingle(r => r.Path == "1.png" && r.Result.IsSuccess && !r.Result.Value);
-        results.Should().ContainSingle(r => r.Path == " " && r.Result.IsFailure);
+        results.Should().ContainSingle(r => r.Path == "1.png" && r.Outcome == BlobBulkOutcome.NotFound);
+        results.Should().ContainSingle(r => r.Path == " " && r.IsFailed);
     }
 
     [Fact]
@@ -201,7 +201,7 @@ public sealed class TenantScopedBlobStorageTests : TestBase
     {
         var results = await _AsTenantAsync(s => s.BulkDeleteAsync("avatars", ["../a"], AbortToken).AsTask());
 
-        results.Should().ContainSingle(r => r.Result.IsFailure);
+        results.Should().ContainSingle(r => r.IsFailed);
         await _inner.DidNotReceiveWithAnyArgs().BulkDeleteAsync(default!, default!, AbortToken);
     }
 
@@ -355,9 +355,7 @@ public sealed class TenantScopedBlobStorageTests : TestBase
     {
         _inner
             .BulkDeleteAsync("app-acme", Arg.Any<IReadOnlyCollection<string>>(), AbortToken)
-            .Returns([
-                new BlobBulkResult(new BlobLocation("app-acme", "avatars/1.png"), Result<bool, Exception>.Ok(true)),
-            ]);
+            .Returns([BlobBulkResult.Succeeded(new BlobLocation("app-acme", "avatars/1.png"))]);
 
         var results = await _AsTenantAsync(
             s => s.BulkDeleteAsync("avatars", ["1.png"], AbortToken).AsTask(),

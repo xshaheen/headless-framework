@@ -165,6 +165,13 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
     public bool IsScopeLeased { get; private set; }
 
     /// <summary>
+    /// <see langword="true"/> while a built-in store saves on this context and the application configured a retrying
+    /// execution strategy. A save then always runs in a transaction of the pipeline, because only that path refuses to
+    /// repeat a command that ran past its timeout. The application's own saves keep what its strategy does.
+    /// </summary>
+    public bool RequiresSaveTransaction { get; set; }
+
+    /// <summary>
     /// <see langword="true"/> while the context's own dispose must do nothing: a scope's lease holds the instance (see
     /// <see cref="IsScopeLeased"/>), or the context is ending the scope it owns, which disposes the context again when
     /// the scope resolved it.
@@ -463,7 +470,10 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
 
     public void ConfigureConventions(ModelConfigurationBuilder builder)
     {
-        builder.AddBuildingBlocksPrimitivesConvertersMappings();
+        var enumNaming = _db.GetService<IDbContextOptions>()
+            .FindExtension<EnumNamingDbContextOptionsExtension>()
+            ?.Naming;
+
         builder.Conventions.Add(_ => new HeadlessLocalizedTextModelConvention(_db.Database.ProviderName));
         // The entity mapping runs first: the tenant convention validates the finished mapping of each root.
         builder.Conventions.Add(services => new HeadlessEntityModelConvention(
@@ -471,5 +481,7 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
                 ?? NullLogger<HeadlessEntityModelConvention>.Instance
         ));
         builder.Conventions.Add(_ => new HeadlessTenantModelConvention(_db));
+        // Last, because the enum naming it adds applies to the properties the entity mapping adds.
+        builder.AddBuildingBlocksPrimitivesConvertersMappings(enumNaming);
     }
 }

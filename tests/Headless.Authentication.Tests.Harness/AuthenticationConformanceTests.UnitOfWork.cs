@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using Headless.Authentication;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -193,6 +194,563 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
         );
         refreshed.Succeeded.Should().BeTrue();
         refreshed.Session!.SessionId.Should().Be(committed.Session.SessionId);
+    }
+
+    [Fact]
+    public async Task should_refresh_a_session_only_when_the_unit_commits()
+    {
+        var log = new HookLog();
+        await using var host = await _CreateRefreshHostAsync(log);
+        await using var services = host.Services.CreateAsyncScope();
+        var sessions = services.ServiceProvider.GetRequiredService<ISessionManager>();
+        var issued = await sessions.IssueAsync(_MakeSession(host, "refresh-user"), AbortToken);
+        var sessionId = issued.Session.SessionId;
+        var request = new SessionRefreshRequest
+        {
+            RefreshToken = issued.RefreshToken,
+            MetadataUpdates = new Dictionary<string, string>(StringComparer.Ordinal) { ["store"] = "7" },
+        };
+        log.Entries.Clear();
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            var rolledBack = await scope.Unit.Sessions.RefreshAsync(request, _LogGuard(log), AbortToken);
+            rolledBack.Succeeded.Should().BeTrue();
+            rolledBack.Session!.Generation.Should().Be(2);
+            await scope.Unit.RollbackAsync();
+        }
+
+        (await sessions.GetAsync(sessionId, AbortToken))!.Generation.Should().Be(1);
+        log.Entries.Should().Equal($"validator {sessionId}", $"guard {sessionId}");
+        log.Entries.Clear();
+
+        UnitOfWorkSessionRefreshResult refreshed;
+        await using (var scope = await _BeginAsync(host))
+        {
+            refreshed = await scope.Unit.Sessions.RefreshAsync(request, _LogGuard(log), AbortToken);
+            log.Entries.Should().Equal($"validator {sessionId}", $"guard {sessionId}");
+            await scope.CommitAsync(AbortToken);
+        }
+
+        refreshed.Succeeded.Should().BeTrue();
+        refreshed.ReusedWithinGrace.Should().BeFalse();
+        refreshed.FailureReason.Should().BeNull();
+        log.Entries.Should().Equal($"validator {sessionId}", $"guard {sessionId}", $"rotated {sessionId}");
+        var stored = await sessions.GetAsync(sessionId, AbortToken);
+        stored!.Generation.Should().Be(2);
+        stored.Metadata.Should().ContainKey("store").WhoseValue.Should().Be("7");
+        var next = await sessions.RefreshAsync(
+            new SessionRefreshRequest { RefreshToken = refreshed.RefreshToken! },
+            AbortToken
+        );
+        next.Succeeded.Should().BeTrue();
+        next.Session!.Generation.Should().Be(3);
+    }
+
+    [Fact]
+    public async Task should_keep_the_refresh_token_usable_when_the_guard_refuses()
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        var sessions = services.ServiceProvider.GetRequiredService<ISessionManager>();
+        var issued = await sessions.IssueAsync(_MakeSession(host, "guarded-user"), AbortToken);
+        var request = new SessionRefreshRequest { RefreshToken = issued.RefreshToken };
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            var refused = await scope.Unit.Sessions.RefreshAsync(
+                request,
+                static (_, _) => Task.FromResult(SessionRefreshValidationResult.Reject("suspended")),
+                AbortToken
+            );
+            refused.Succeeded.Should().BeFalse();
+            refused.FailureReason.Should().Be(SessionRefreshFailureReason.ValidationRejected);
+            refused.RejectionDetail.Should().Be("suspended");
+            refused.RefreshToken.Should().BeNull();
+            refused.Session!.SubjectId.Should().Be("guarded-user");
+            await scope.CommitAsync(AbortToken);
+        }
+
+        var allowed = await sessions.RefreshAsync(request, AbortToken);
+        allowed.Succeeded.Should().BeTrue();
+        allowed.ReusedWithinGrace.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_revoke_for_a_guard_only_when_the_unit_commits()
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        var sessions = services.ServiceProvider.GetRequiredService<ISessionManager>();
+        var issued = await sessions.IssueAsync(_MakeSession(host, "banned-user"), AbortToken);
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            await _RefuseAsync(scope.Unit);
+            await scope.Unit.RollbackAsync();
+        }
+
+        (await sessions.IsActiveAsync(issued.Session.SessionId, AbortToken)).Should().BeTrue();
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            await _RefuseAsync(scope.Unit);
+            await scope.CommitAsync(AbortToken);
+        }
+
+        var stored = await sessions.GetAsync(issued.Session.SessionId, AbortToken);
+        stored!.RevocationReason.Should().Be(SessionRevocationReason.AdminRevoked);
+        stored.RevocationDetail.Should().Be("banned");
+
+        async Task _RefuseAsync(IUnitOfWork unit)
+        {
+            var refused = await unit.Sessions.RefreshAsync(
+                new SessionRefreshRequest { RefreshToken = issued.RefreshToken },
+                static (_, _) =>
+                    Task.FromResult(
+                        SessionRefreshValidationResult.Reject(
+                            "banned",
+                            revokeSession: true,
+                            SessionRevocationReason.AdminRevoked
+                        )
+                    ),
+                AbortToken
+            );
+            refused.FailureReason.Should().Be(SessionRefreshFailureReason.ValidationRejected);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_revoke_on_an_enlisted_replay_whatever_the_unit_does(bool commit)
+    {
+        var log = new HookLog();
+        await using var host = await _CreateRefreshHostAsync(log);
+        await using var services = host.Services.CreateAsyncScope();
+        var sessions = services.ServiceProvider.GetRequiredService<ISessionManager>();
+        var issued = await sessions.IssueAsync(_MakeSession(host, "replay-user"), AbortToken);
+        var sessionId = issued.Session.SessionId;
+        var request = new SessionRefreshRequest { RefreshToken = issued.RefreshToken };
+        (await sessions.RefreshAsync(request, AbortToken)).Succeeded.Should().BeTrue();
+        await host.AdvanceAsync(TimeSpan.FromMinutes(1), AbortToken);
+        log.Entries.Clear();
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            var replayed = await scope.Unit.Sessions.RefreshAsync(request, _LogGuard(log), AbortToken);
+            replayed.FailureReason.Should().Be(SessionRefreshFailureReason.TokenReuseDetected);
+            replayed.Session!.SessionId.Should().Be(sessionId);
+
+            // Neither the validator nor the guard ran, so neither could hide the replay behind its own refusal.
+            log.Entries.Should().BeEmpty();
+
+            if (commit)
+            {
+                await scope.CommitAsync(AbortToken);
+            }
+            else
+            {
+                await scope.Unit.RollbackAsync();
+            }
+        }
+
+        var stored = await sessions.GetAsync(sessionId, AbortToken);
+        stored!.RevocationReason.Should().Be(SessionRevocationReason.TokenReuse);
+        log.Entries.Should().Equal($"reuse {sessionId}");
+    }
+
+    [Fact]
+    public async Task should_report_a_replay_once_when_the_commit_lands_but_its_outcome_is_unknown()
+    {
+        var log = new HookLog();
+        await using var host = await _CreateRefreshHostAsync(log);
+        await using var services = host.Services.CreateAsyncScope();
+        var sessions = services.ServiceProvider.GetRequiredService<ISessionManager>();
+        var issued = await sessions.IssueAsync(_MakeSession(host, "in-doubt-user"), AbortToken);
+        var sessionId = issued.Session.SessionId;
+        var request = new SessionRefreshRequest { RefreshToken = issued.RefreshToken };
+        (await sessions.RefreshAsync(request, AbortToken)).Succeeded.Should().BeTrue();
+        await host.AdvanceAsync(TimeSpan.FromMinutes(1), AbortToken);
+        log.Entries.Clear();
+        var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
+
+        // The observed unit only supplies the provider's transaction; the unit under test owns it.
+        await using (var source = await Fixture.EnlistObservedUnitAsync(factory, AbortToken))
+        {
+            IUnitOfWorkResource resource = source.Unit.Resource is IRelationalUnitOfWorkResource relational
+                ? new InDoubtRelationalResource(relational)
+                : new InDoubtResource();
+            await using var unit = await factory.BeginAsync(_ => ValueTask.FromResult(resource), AbortToken);
+            (await unit.Sessions.RefreshAsync(request, cancellationToken: AbortToken))
+                .FailureReason.Should()
+                .Be(SessionRefreshFailureReason.TokenReuseDetected);
+
+            var complete = () => unit.CompleteAsync(AbortToken).AsTask();
+            await complete.Should().ThrowAsync<UnitOfWorkInDoubtException>();
+        }
+
+        var stored = await sessions.GetAsync(sessionId, AbortToken);
+        stored!.RevocationReason.Should().Be(SessionRevocationReason.TokenReuse);
+        log.Entries.Should().Equal($"reuse {sessionId}");
+    }
+
+    [Fact]
+    public async Task should_not_revoke_when_the_rotation_behind_a_replay_rolls_back_too()
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        var sessions = services.ServiceProvider.GetRequiredService<ISessionManager>();
+        var issued = await sessions.IssueAsync(_MakeSession(host, "same-unit-user"), AbortToken);
+        var request = new SessionRefreshRequest
+        {
+            RefreshToken = issued.RefreshToken,
+            CustomGraceWindow = TimeSpan.Zero,
+        };
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            (await scope.Unit.Sessions.RefreshAsync(request, cancellationToken: AbortToken))
+                .Succeeded.Should()
+                .BeTrue();
+            (await scope.Unit.Sessions.RefreshAsync(request, cancellationToken: AbortToken))
+                .FailureReason.Should()
+                .Be(SessionRefreshFailureReason.TokenReuseDetected);
+            await scope.Unit.RollbackAsync();
+        }
+
+        (await sessions.IsActiveAsync(issued.Session.SessionId, AbortToken)).Should().BeTrue();
+        (await sessions.RefreshAsync(request, AbortToken)).Session!.Generation.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_rotate_one_refresh_token_once_across_two_open_units()
+    {
+        await using var host = await CreateHostAsync(configureSessions: s =>
+        {
+            s.GraceWindow = TimeSpan.FromMinutes(5);
+            s.GracePolicy = SessionGracePolicy.Conflict;
+        });
+        await using var services = host.Services.CreateAsyncScope();
+        var sessions = services.ServiceProvider.GetRequiredService<ISessionManager>();
+        var issued = await sessions.IssueAsync(_MakeSession(host, "race-user"), AbortToken);
+        var request = new SessionRefreshRequest { RefreshToken = issued.RefreshToken };
+
+        await using var first = await _BeginAsync(host);
+        await using var second = await _BeginAsync(host);
+        (await first.Unit.Sessions.RefreshAsync(request, cancellationToken: AbortToken)).Succeeded.Should().BeTrue();
+
+        var racing = second.Unit.Sessions.RefreshAsync(request, cancellationToken: AbortToken);
+        racing.IsCompleted.Should().BeFalse();
+        await first.CommitAsync(AbortToken);
+        var loser = await racing;
+        await second.CommitAsync(AbortToken);
+
+        loser.FailureReason.Should().Be(SessionRefreshFailureReason.ConcurrentRefreshConflict);
+        (await sessions.GetAsync(issued.Session.SessionId, AbortToken))!.Generation.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_not_revoke_on_rollback_when_the_token_is_within_grace_of_the_committed_session()
+    {
+        var log = new HookLog();
+        await using var host = await CreateHostAsync(
+            configureSessions: s => s.GraceWindow = TimeSpan.FromMinutes(5),
+            configureServices: services => services.AddSingleton(log)
+        );
+        await using var services = host.Services.CreateAsyncScope();
+        var sessions = services.ServiceProvider.GetRequiredService<ISessionManager>();
+        var issued = await sessions.IssueAsync(_MakeSession(host, "grace-user"), AbortToken);
+        var oldToken = new SessionRefreshRequest { RefreshToken = issued.RefreshToken };
+        var current = await sessions.RefreshAsync(oldToken, AbortToken);
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            var rotated = await scope.Unit.Sessions.RefreshAsync(
+                new SessionRefreshRequest { RefreshToken = current.RefreshToken! },
+                cancellationToken: AbortToken
+            );
+            rotated.Succeeded.Should().BeTrue();
+
+            // Two generations old only because of the rotation this unit is about to roll back.
+            (await scope.Unit.Sessions.RefreshAsync(oldToken, cancellationToken: AbortToken))
+                .FailureReason.Should()
+                .Be(SessionRefreshFailureReason.TokenReuseDetected);
+            await scope.Unit.RollbackAsync();
+        }
+
+        (await sessions.IsActiveAsync(issued.Session.SessionId, AbortToken)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_not_rotate_a_session_whose_scope_changed_after_the_guard_read_it()
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        var sessions = services.ServiceProvider.GetRequiredService<ISessionManager>();
+        var issued = await sessions.IssueAsync(_MakeSession(host, "switching-user"), AbortToken);
+        var sessionId = issued.Session.SessionId;
+        var request = new SessionRefreshRequest { RefreshToken = issued.RefreshToken };
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            var refused = await scope.Unit.Sessions.RefreshAsync(
+                request,
+                async (_, ct) =>
+                {
+                    await sessions.UpdateScopeAsync(
+                        new SessionScopeUpdateRequest
+                        {
+                            SessionId = sessionId,
+                            UpdateAccountId = true,
+                            AccountId = "other-account",
+                        },
+                        ct
+                    );
+
+                    return SessionRefreshValidationResult.Allow();
+                },
+                AbortToken
+            );
+            refused.FailureReason.Should().Be(SessionRefreshFailureReason.ConcurrentRefreshConflict);
+            refused.RefreshToken.Should().BeNull();
+            await scope.CommitAsync(AbortToken);
+        }
+
+        (await sessions.GetAsync(sessionId, AbortToken))!.Generation.Should().Be(1);
+        var retried = await sessions.RefreshAsync(request, AbortToken);
+        retried.Succeeded.Should().BeTrue();
+        retried.Session!.AccountId.Should().Be("other-account");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_run_the_guard_before_reissuing_a_token_within_grace(bool allow)
+    {
+        await using var host = await CreateHostAsync(configureSessions: s =>
+        {
+            s.GraceWindow = TimeSpan.FromMinutes(5);
+            s.GracePolicy = SessionGracePolicy.Reissue;
+        });
+        await using var services = host.Services.CreateAsyncScope();
+        var sessions = services.ServiceProvider.GetRequiredService<ISessionManager>();
+        var issued = await sessions.IssueAsync(_MakeSession(host, "reissue-user"), AbortToken);
+        var request = new SessionRefreshRequest { RefreshToken = issued.RefreshToken };
+        (await sessions.RefreshAsync(request, AbortToken)).Succeeded.Should().BeTrue();
+
+        await using var scope = await _BeginAsync(host);
+        var result = await scope.Unit.Sessions.RefreshAsync(
+            request,
+            (_, _) =>
+                Task.FromResult(
+                    allow ? SessionRefreshValidationResult.Allow() : SessionRefreshValidationResult.Reject("suspended")
+                ),
+            AbortToken
+        );
+        await scope.CommitAsync(AbortToken);
+
+        result.Succeeded.Should().Be(allow);
+        result.ReusedWithinGrace.Should().Be(allow);
+        result.FailureReason.Should().Be(allow ? null : SessionRefreshFailureReason.ValidationRejected);
+    }
+
+    [Fact]
+    public async Task should_refuse_an_enlisted_refresh_like_the_manager_does()
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        var sessions = services.ServiceProvider.GetRequiredService<ISessionManager>();
+        var issued = await sessions.IssueAsync(_MakeSession(host, "refused-user"), AbortToken);
+        var revoked = await sessions.IssueAsync(_MakeSession(host, "ended-user"), AbortToken);
+        await sessions.RevokeAsync(revoked.Session.SessionId, cancellationToken: AbortToken);
+        var tampered = issued.RefreshToken.Replace(".1.", ".2.", StringComparison.Ordinal);
+        var unknown = issued.RefreshToken.Replace(
+            issued.Session.SessionId.ToString("N"),
+            Guid.NewGuid().ToString("N"),
+            StringComparison.Ordinal
+        );
+
+        await using var scope = await _BeginAsync(host);
+        (await _RefreshAsync("garbage")).Should().Be(SessionRefreshFailureReason.InvalidToken);
+        (await _RefreshAsync(tampered)).Should().Be(SessionRefreshFailureReason.InvalidToken);
+        (await _RefreshAsync(issued.RefreshToken, "admin")).Should().Be(SessionRefreshFailureReason.InvalidToken);
+        (await _RefreshAsync(unknown)).Should().Be(SessionRefreshFailureReason.NotFound);
+        (await _RefreshAsync(revoked.RefreshToken)).Should().Be(SessionRefreshFailureReason.Revoked);
+
+        async Task<SessionRefreshFailureReason?> _RefreshAsync(string token, string? realm = null) =>
+            (
+                await scope.Unit.Sessions.RefreshAsync(
+                    new SessionRefreshRequest { RefreshToken = token, Realm = realm },
+                    static (_, _) => throw new InvalidOperationException("The guard must not run."),
+                    AbortToken
+                )
+            ).FailureReason;
+    }
+
+    [Fact]
+    public async Task should_refuse_an_enlisted_rotation_the_locked_session_does_not_permit()
+    {
+        await using var host = await CreateHostAsync();
+        var store = (IEnlistableSessionStore)host.Services.GetRequiredService<ISessionStore>();
+        var fixedLifetime = await _CreateAsync(allowRefresh: false);
+        var expired = await _CreateAsync(lifetime: TimeSpan.FromMinutes(1));
+        var orphan = await _CreateAsync(
+            impersonation: new SessionImpersonation
+            {
+                ImpersonatorSessionId = Guid.NewGuid(),
+                ImpersonatorSubjectId = "admin-1",
+                Reason = "support",
+                ActorChain = new ActorClaim { SubjectId = "admin-1", SessionId = Guid.NewGuid() },
+            }
+        );
+        await host.AdvanceAsync(TimeSpan.FromMinutes(2), AbortToken);
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            (await _RotateAsync(scope.Unit, Guid.NewGuid())).Should().Be(SessionRefreshFailureReason.NotFound);
+            (await _RotateAsync(scope.Unit, fixedLifetime)).Should().Be(SessionRefreshFailureReason.RefreshNotAllowed);
+            (await _RotateAsync(scope.Unit, expired)).Should().Be(SessionRefreshFailureReason.AbsoluteExpired);
+            (await _RotateAsync(scope.Unit, orphan)).Should().Be(SessionRefreshFailureReason.ParentSessionInactive);
+            await scope.CommitAsync(AbortToken);
+        }
+
+        (await store.GetAsync(orphan, AbortToken))!
+            .Session.RevocationReason.Should()
+            .Be(SessionRevocationReason.ParentSessionRevoked);
+        (await store.GetAsync(expired, AbortToken))!.Session.Generation.Should().Be(1);
+
+        async Task<Guid> _CreateAsync(
+            bool allowRefresh = true,
+            TimeSpan? lifetime = null,
+            SessionImpersonation? impersonation = null
+        )
+        {
+            var stored = await store.CreateAsync(
+                new SessionStoreCreateRequest
+                {
+                    SessionId = Guid.NewGuid(),
+                    SubjectId = "store-user",
+                    LifetimeClass = SessionLifetimeClass.Standard,
+                    AllowRefresh = allowRefresh,
+                    SessionSalt = new byte[32],
+                    KeyId = "v1",
+                    IdleLifetime = lifetime ?? TimeSpan.FromHours(1),
+                    AbsoluteLifetime = lifetime ?? TimeSpan.FromHours(1),
+                    FactorProofs = [],
+                    Impersonation = impersonation,
+                },
+                AbortToken
+            );
+
+            return stored.Session.SessionId;
+        }
+
+        async Task<SessionRefreshFailureReason?> _RotateAsync(IUnitOfWork unit, Guid sessionId)
+        {
+            var rotated = await store.RotateEnlistedAsync(
+                unit,
+                new SessionStoreRotateRequest
+                {
+                    SessionId = sessionId,
+                    PresentedGeneration = 1,
+                    IdleLifetime = TimeSpan.FromHours(1),
+                    GraceWindow = TimeSpan.Zero,
+                    GracePolicy = SessionGracePolicy.Conflict,
+                },
+                AbortToken
+            );
+            rotated.Succeeded.Should().BeFalse();
+
+            return rotated.FailureReason;
+        }
+    }
+
+    [Fact]
+    public async Task should_change_factor_proofs_only_when_the_unit_commits()
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        var sessions = services.ServiceProvider.GetRequiredService<ISessionManager>();
+        var sessionId = (await sessions.IssueAsync(_MakeSession(host, "factor-user"), AbortToken)).Session.SessionId;
+        var before = (await sessions.GetAsync(sessionId, AbortToken))!.FactorProofs.Select(p => p.Method).ToArray();
+        var proof = new AuthenticationMethodProof
+        {
+            Method = AuthenticationMethodNames.Totp,
+            AssuranceLevel = AssuranceLevel.Aal2,
+            ProvedAt = host.TimeProvider.GetUtcNow(),
+        };
+        var stepUp = new SessionStepUpRequest { SessionId = sessionId, Proofs = [proof] };
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            (await scope.Unit.Sessions.StepUpAsync(stepUp, AbortToken))!
+                .FactorProofs.Should()
+                .Contain(p => p.Method == AuthenticationMethodNames.Totp);
+            await scope.Unit.RollbackAsync();
+        }
+
+        (await _MethodsAsync()).Should().Equal(before);
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            (await scope.Unit.Sessions.StepUpAsync(stepUp with { Realm = "admin" }, AbortToken)).Should().BeNull();
+            (await scope.Unit.Sessions.StepUpAsync(stepUp, AbortToken)).Should().NotBeNull();
+            await scope.CommitAsync(AbortToken);
+        }
+
+        (await _MethodsAsync()).Should().BeEquivalentTo([.. before, AuthenticationMethodNames.Totp]);
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            (await scope.Unit.Sessions.ReplaceFactorProofsAsync(sessionId, [], AbortToken))!
+                .FactorProofs.Should()
+                .BeEmpty();
+            await scope.Unit.RollbackAsync();
+        }
+
+        (await _MethodsAsync()).Should().Contain(AuthenticationMethodNames.Totp);
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            (await scope.Unit.Sessions.ReplaceFactorProofsAsync(Guid.NewGuid(), [proof], AbortToken)).Should().BeNull();
+            await scope.Unit.Sessions.ReplaceFactorProofsAsync(sessionId, [proof], AbortToken);
+            await scope.CommitAsync(AbortToken);
+        }
+
+        (await _MethodsAsync()).Should().Equal(AuthenticationMethodNames.Totp);
+
+        async Task<string[]> _MethodsAsync() =>
+            [.. (await sessions.GetAsync(sessionId, AbortToken))!.FactorProofs.Select(p => p.Method)];
+    }
+
+    [Fact]
+    public async Task should_detect_a_replay_that_a_validator_would_refuse()
+    {
+        var log = new HookLog();
+        await using var host = await _CreateRefreshHostAsync(log);
+        await using var services = host.Services.CreateAsyncScope();
+        var sessions = services.ServiceProvider.GetRequiredService<ISessionManager>();
+        var issued = await sessions.IssueAsync(_MakeSession(host, "suspended-user"), AbortToken);
+        var request = new SessionRefreshRequest { RefreshToken = issued.RefreshToken };
+        var rotated = await sessions.RefreshAsync(request, AbortToken);
+        log.Refuse = true;
+
+        // Within the grace window the token is still the client's own, so the validator decides.
+        (await sessions.RefreshAsync(request, AbortToken))
+            .FailureReason.Should()
+            .Be(SessionRefreshFailureReason.ValidationRejected);
+
+        await host.AdvanceAsync(TimeSpan.FromMinutes(1), AbortToken);
+        log.Entries.Clear();
+        (await sessions.RefreshAsync(request, AbortToken))
+            .FailureReason.Should()
+            .Be(SessionRefreshFailureReason.TokenReuseDetected);
+
+        log.Entries.Should().Equal($"reuse {issued.Session.SessionId}");
+        (await sessions.RefreshAsync(new SessionRefreshRequest { RefreshToken = rotated.RefreshToken! }, AbortToken))
+            .FailureReason.Should()
+            .Be(SessionRefreshFailureReason.Revoked);
     }
 
     [Fact]
@@ -425,6 +983,346 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
     }
 
     [Fact]
+    public async Task should_confirm_a_totp_setup_only_when_the_unit_commits()
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        var totp = services.ServiceProvider.GetRequiredService<ITotpService>();
+        var recovery = services.ServiceProvider.GetRequiredService<ICredentialVerifier<RecoveryCodeCredential>>();
+        const string subjectId = "totp-unit-confirm";
+        var setup = await totp.BeginSetupAsync(_MakeSetup(subjectId), AbortToken);
+        var code = _CodeNow(host, setup.SharedKey);
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            (await scope.Unit.Totp.ConfirmSetupAsync(subjectId, code, AbortToken)).Succeeded.Should().BeTrue();
+
+            // The unit sees its own confirmation.
+            (await scope.Unit.Totp.ConfirmSetupAsync(subjectId, code, AbortToken))
+                .FailureReason.Should()
+                .Be(TotpConfirmFailureReason.AlreadyConfirmed);
+            await scope.Unit.RollbackAsync();
+        }
+
+        var pending = await totp.GetStatusAsync(subjectId, AbortToken);
+        pending.IsEnrolled.Should().BeFalse();
+        pending.HasPendingSetup.Should().BeTrue();
+
+        TotpConfirmResult confirmed;
+        await using (var scope = await _BeginAsync(host))
+        {
+            confirmed = await scope.Unit.Totp.ConfirmSetupAsync(subjectId, code, AbortToken);
+            await scope.CommitAsync(AbortToken);
+        }
+
+        var status = await totp.GetStatusAsync(subjectId, AbortToken);
+        status.IsEnrolled.Should().BeTrue();
+        status.RemainingRecoveryCodes.Should().Be(confirmed.RecoveryCodes.Count).And.Be(10);
+        (await _UseRecoveryCodeAsync(recovery, subjectId, confirmed.RecoveryCodes[0])).Succeeded.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_record_a_totp_code_as_used_only_when_the_unit_commits()
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        var verifier = services.ServiceProvider.GetRequiredService<ICredentialVerifier<TotpCredential>>();
+        const string subjectId = "totp-unit-verify";
+        var (sharedKey, _) = await _EnrollAsync(host, services.ServiceProvider, subjectId);
+        var credential = new TotpCredential { SubjectId = subjectId, Code = _CodeNow(host, sharedKey) };
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            var used = await scope.Unit.Totp.VerifyAsync(credential, cancellationToken: AbortToken);
+            used.Succeeded.Should().BeTrue();
+            used.Subject!.TenantId.Should().Be("t1");
+            used.Subject.Proofs.Should().ContainSingle(x => x.Method == AuthenticationMethodNames.Totp);
+
+            // The same code cannot approve two actions in one unit.
+            (await scope.Unit.Totp.VerifyAsync(credential, cancellationToken: AbortToken))
+                .FailureReason.Should()
+                .Be(CredentialVerificationFailureReason.ReplayDetected);
+            await scope.Unit.RollbackAsync();
+        }
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            (await scope.Unit.Totp.VerifyAsync(credential, cancellationToken: AbortToken)).Succeeded.Should().BeTrue();
+            await scope.CommitAsync(AbortToken);
+        }
+
+        (await verifier.VerifyAsync(credential, new CredentialVerificationContext(), AbortToken))
+            .FailureReason.Should()
+            .Be(CredentialVerificationFailureReason.ReplayDetected);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_let_a_waiting_unit_use_a_totp_code_only_after_a_rollback(bool firstCommits)
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        const string subjectId = "totp-unit-race";
+        var (sharedKey, _) = await _EnrollAsync(host, services.ServiceProvider, subjectId);
+        var credential = new TotpCredential { SubjectId = subjectId, Code = _CodeNow(host, sharedKey) };
+
+        await using var first = await _BeginAsync(host);
+        await using var second = await _BeginAsync(host);
+        (await first.Unit.Totp.VerifyAsync(credential, cancellationToken: AbortToken)).Succeeded.Should().BeTrue();
+
+        // The first unit still holds the row, so its outcome decides this call.
+        var waiting = second.Unit.Totp.VerifyAsync(credential, cancellationToken: AbortToken);
+        waiting.IsCompleted.Should().BeFalse();
+        await _EndAsync(first, firstCommits);
+
+        var result = await waiting;
+        result.Succeeded.Should().Be(!firstCommits);
+        result.FailureReason.Should().Be(firstCommits ? CredentialVerificationFailureReason.ReplayDetected : null);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_let_a_waiting_unit_use_a_recovery_code_only_after_a_rollback(bool firstCommits)
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        const string subjectId = "totp-unit-recovery-race";
+        var (_, recoveryCodes) = await _EnrollAsync(host, services.ServiceProvider, subjectId);
+        var credential = new RecoveryCodeCredential { SubjectId = subjectId, Code = recoveryCodes[0] };
+
+        await using var first = await _BeginAsync(host);
+        await using var second = await _BeginAsync(host);
+        (await first.Unit.Totp.VerifyAsync(credential, cancellationToken: AbortToken)).Succeeded.Should().BeTrue();
+
+        var waiting = second.Unit.Totp.VerifyAsync(credential, cancellationToken: AbortToken);
+        waiting.IsCompleted.Should().BeFalse();
+        await _EndAsync(first, firstCommits);
+
+        (await waiting).Succeeded.Should().Be(!firstCommits);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_hold_an_authenticator_until_the_unit_ends_even_after_a_wrong_code(bool recoveryCode)
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        var totp = services.ServiceProvider.GetRequiredService<ITotpService>();
+        const string subjectId = "totp-unit-wrong-code";
+        var (sharedKey, _) = await _EnrollAsync(host, services.ServiceProvider, subjectId);
+        var code = _CodeNow(host, sharedKey);
+
+        await using var scope = await _BeginAsync(host);
+        var wrong = recoveryCode
+            ? await scope.Unit.Totp.VerifyAsync(
+                new RecoveryCodeCredential { SubjectId = subjectId, Code = "AAAA-AAAA-AAAA-AAAA" },
+                cancellationToken: AbortToken
+            )
+            : await scope.Unit.Totp.VerifyAsync(
+                new TotpCredential { SubjectId = subjectId, Code = _WrongCode(host, sharedKey) },
+                cancellationToken: AbortToken
+            );
+        wrong.FailureReason.Should().Be(CredentialVerificationFailureReason.InvalidCredentials);
+
+        // Without the unit's lock the authenticator would be gone before the unit tries the right code.
+        var disabling = totp.DisableAsync(subjectId, AbortToken);
+        disabling.IsCompleted.Should().BeFalse();
+        var right = new TotpCredential { SubjectId = subjectId, Code = code };
+        (await scope.Unit.Totp.VerifyAsync(right, cancellationToken: AbortToken)).Succeeded.Should().BeTrue();
+        await scope.CommitAsync(AbortToken);
+
+        (await disabling).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_not_make_other_subjects_wait_for_a_unit_that_checked_a_subject_without_totp()
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        var totp = services.ServiceProvider.GetRequiredService<ITotpService>();
+
+        // The keys are neighbors: an engine that locks the gap of an absent key also locks the next row and refuses
+        // inserts between them.
+        const string missing = "totp-unit-gap-1";
+        const string newcomer = "totp-unit-gap-2";
+        const string enrolled = "totp-unit-gap-3";
+        await _EnrollAsync(host, services.ServiceProvider, enrolled);
+
+        Func<TestUnit, Task>[] checks =
+        [
+            async scope =>
+                (
+                    await scope.Unit.Totp.VerifyAsync(
+                        new TotpCredential { SubjectId = missing, Code = "123456" },
+                        cancellationToken: AbortToken
+                    )
+                )
+                    .Succeeded.Should()
+                    .BeFalse(),
+            async scope =>
+                (
+                    await scope.Unit.Totp.VerifyAsync(
+                        new RecoveryCodeCredential { SubjectId = missing, Code = "AAAA-AAAA-AAAA-AAAA" },
+                        cancellationToken: AbortToken
+                    )
+                )
+                    .Succeeded.Should()
+                    .BeFalse(),
+            async scope => (await scope.Unit.Totp.RegenerateRecoveryCodesAsync(missing, AbortToken)).Should().BeNull(),
+            async scope => (await scope.Unit.Totp.DisableAsync(missing, AbortToken)).Should().BeFalse(),
+        ];
+
+        foreach (var check in checks)
+        {
+            await using var scope = await _BeginAsync(host);
+            await check(scope);
+
+            // A wait here lasts until the unit ends, which is after these calls: it surfaces as a command timeout.
+            await totp.BeginSetupAsync(_MakeSetup(newcomer), AbortToken);
+            (await totp.RegenerateRecoveryCodesAsync(enrolled, AbortToken)).Should().HaveCount(10);
+            (await totp.DisableAsync(newcomer, AbortToken)).Should().BeTrue();
+        }
+    }
+
+    [Fact]
+    public async Task should_keep_an_observed_unit_replayable_until_totp_writes()
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        const string subjectId = "totp-unit-observed";
+        var (sharedKey, _) = await _EnrollAsync(host, services.ServiceProvider, subjectId);
+        var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
+        await using var observed = await Fixture.EnlistObservedUnitAsync(factory, AbortToken);
+        var totp = observed.Unit.Totp;
+
+        var invalid = () => totp.DisableAsync(" ", AbortToken);
+        await invalid.Should().ThrowAsync<ArgumentException>();
+        var malformed = new TotpCredential { SubjectId = subjectId, Code = "not-a-code" };
+        (await totp.VerifyAsync(malformed, cancellationToken: AbortToken)).Succeeded.Should().BeFalse();
+        observed.Unit.IsRetryPrevented.Should().BeFalse();
+
+        var valid = new TotpCredential { SubjectId = subjectId, Code = _CodeNow(host, sharedKey) };
+        (await totp.VerifyAsync(valid, cancellationToken: AbortToken)).Succeeded.Should().BeTrue();
+        observed.Unit.IsRetryPrevented.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_refuse_invalid_totp_store_arguments_before_an_enlisted_write()
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        const string subjectId = "totp-unit-arguments";
+        await _EnrollAsync(host, services.ServiceProvider, subjectId);
+        var store = (IEnlistableTotpStore)host.Services.GetRequiredService<ITotpStore>();
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            var unit = scope.Unit;
+            Func<Task>[] calls =
+            [
+                async () => await store.ReplaceRecoveryCodesEnlistedAsync(unit, subjectId, null!, AbortToken),
+                async () =>
+                    await store.TryConfirmEnlistedAsync(
+                        unit,
+                        subjectId,
+                        Guid.NewGuid(),
+                        1,
+                        null!,
+                        TimeSpan.FromMinutes(1),
+                        AbortToken
+                    ),
+                async () => await store.TryAdvanceStepEnlistedAsync(unit, subjectId, Guid.Empty, 1, AbortToken),
+                async () => await store.TryConsumeRecoveryCodeEnlistedAsync(unit, " ", new byte[32], AbortToken),
+                async () => await store.GetEnlistedAsync(unit, " ", AbortToken),
+                async () => await store.DisableEnlistedAsync(unit, " ", AbortToken),
+            ];
+
+            foreach (var call in calls)
+            {
+                await call.Should().ThrowAsync<ArgumentException>();
+            }
+
+            await scope.CommitAsync(AbortToken);
+        }
+
+        (await store.CountRecoveryCodesAsync(subjectId, AbortToken)).Should().Be(10);
+    }
+
+    [Fact]
+    public async Task should_consume_a_recovery_code_only_when_the_unit_commits()
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        var totp = services.ServiceProvider.GetRequiredService<ITotpService>();
+        const string subjectId = "totp-unit-recovery";
+        var (_, recoveryCodes) = await _EnrollAsync(host, services.ServiceProvider, subjectId);
+        var credential = new RecoveryCodeCredential { SubjectId = subjectId, Code = recoveryCodes[0] };
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            (await scope.Unit.Totp.VerifyAsync(credential, cancellationToken: AbortToken)).Succeeded.Should().BeTrue();
+            (await scope.Unit.Totp.VerifyAsync(credential, cancellationToken: AbortToken)).Succeeded.Should().BeFalse();
+            await scope.Unit.RollbackAsync();
+        }
+
+        (await totp.GetStatusAsync(subjectId, AbortToken)).RemainingRecoveryCodes.Should().Be(10);
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            var used = await scope.Unit.Totp.VerifyAsync(credential, cancellationToken: AbortToken);
+            used.Subject!.Proofs.Should().ContainSingle(x => x.Method == AuthenticationMethodNames.RecoveryCode);
+            await scope.CommitAsync(AbortToken);
+        }
+
+        (await totp.GetStatusAsync(subjectId, AbortToken)).RemainingRecoveryCodes.Should().Be(9);
+    }
+
+    [Fact]
+    public async Task should_regenerate_recovery_codes_and_disable_totp_only_when_the_unit_commits()
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        var totp = services.ServiceProvider.GetRequiredService<ITotpService>();
+        var recovery = services.ServiceProvider.GetRequiredService<ICredentialVerifier<RecoveryCodeCredential>>();
+        const string subjectId = "totp-unit-disable";
+        var (_, oldCodes) = await _EnrollAsync(host, services.ServiceProvider, subjectId);
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            (await scope.Unit.Totp.RegenerateRecoveryCodesAsync(subjectId, AbortToken)).Should().HaveCount(10);
+            (await scope.Unit.Totp.DisableAsync(subjectId, AbortToken)).Should().BeTrue();
+
+            // The unit sees its own delete.
+            (await scope.Unit.Totp.DisableAsync(subjectId, AbortToken)).Should().BeFalse();
+            (await scope.Unit.Totp.RegenerateRecoveryCodesAsync(subjectId, AbortToken)).Should().BeNull();
+            await scope.Unit.RollbackAsync();
+        }
+
+        (await _UseRecoveryCodeAsync(recovery, subjectId, oldCodes[0])).Succeeded.Should().BeTrue();
+
+        IReadOnlyList<string>? newCodes;
+        await using (var scope = await _BeginAsync(host))
+        {
+            newCodes = await scope.Unit.Totp.RegenerateRecoveryCodesAsync(subjectId, AbortToken);
+            await scope.CommitAsync(AbortToken);
+        }
+
+        (await _UseRecoveryCodeAsync(recovery, subjectId, oldCodes[1])).Succeeded.Should().BeFalse();
+        (await _UseRecoveryCodeAsync(recovery, subjectId, newCodes![0])).Succeeded.Should().BeTrue();
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            (await scope.Unit.Totp.DisableAsync(subjectId, AbortToken)).Should().BeTrue();
+            await scope.CommitAsync(AbortToken);
+        }
+
+        (await totp.GetStatusAsync(subjectId, AbortToken)).IsEnrolled.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task should_refuse_a_unit_the_store_cannot_join()
     {
         await using var host = await CreateHostAsync();
@@ -434,10 +1332,12 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
         var issueChallenge = () => scope.Unit.Challenges.IssueAsync(_MakeOtp("wrong@example.com"), AbortToken);
         var revokeSessions = () =>
             scope.Unit.Sessions.RevokeAllForSubjectAsync("wrong-user", cancellationToken: AbortToken);
+        var disableTotp = () => scope.Unit.Totp.DisableAsync("wrong-user", AbortToken);
 
         // The message names the package whose configuration the unit does not match.
         await issueChallenge.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Headless.Authentication.*");
         await revokeSessions.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Headless.Authentication.*");
+        await disableTotp.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Headless.Authentication.*");
         scope.Unit.IsRetryPrevented.Should().BeFalse();
     }
 
@@ -448,13 +1348,16 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
         await using var scope = await _BeginAsync(host);
         var challenges = scope.Unit.Challenges;
         var sessions = scope.Unit.Sessions;
+        var totp = scope.Unit.Totp;
         await scope.CommitAsync(AbortToken);
 
         var issueChallenge = () => challenges.IssueAsync(_MakeOtp("late@example.com"), AbortToken);
         var issueSession = () => sessions.IssueAsync(_MakeSession(host, "late-user"), AbortToken);
+        var disableTotp = () => totp.DisableAsync("late-user", AbortToken);
 
         await issueChallenge.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Completed*");
         await issueSession.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Completed*");
+        await disableTotp.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Completed*");
     }
 
     [Fact]
@@ -479,6 +1382,26 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
     }
 
     [Fact]
+    public async Task should_refuse_to_refresh_in_an_observed_unit()
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        var sessions = services.ServiceProvider.GetRequiredService<ISessionManager>();
+        var issued = await sessions.IssueAsync(_MakeSession(host, "observed-user"), AbortToken);
+        var request = new SessionRefreshRequest { RefreshToken = issued.RefreshToken };
+        var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
+
+        await using (var observed = await Fixture.EnlistObservedUnitAsync(factory, AbortToken))
+        {
+            var refresh = () => observed.Unit.Sessions.RefreshAsync(request, cancellationToken: AbortToken);
+            await refresh.Should().ThrowAsync<InvalidOperationException>().WithMessage("*owns its transaction*");
+            observed.Unit.IsRetryPrevented.Should().BeFalse();
+        }
+
+        (await sessions.RefreshAsync(request, AbortToken)).Succeeded.Should().BeTrue();
+    }
+
+    [Fact]
     public async Task should_validate_an_enlisted_request_like_the_service_does()
     {
         await using var host = await CreateHostAsync();
@@ -486,9 +1409,97 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
 
         var issueChallenge = () => scope.Unit.Challenges.IssueAsync(_MakeOtp(" padded "), AbortToken);
         var issueSession = () => scope.Unit.Sessions.IssueAsync(_MakeSession(host, " padded "), AbortToken);
+        var disableTotp = () => scope.Unit.Totp.DisableAsync(" ", AbortToken);
 
         await issueChallenge.Should().ThrowAsync<ArgumentException>();
         await issueSession.Should().ThrowAsync<ArgumentException>();
+        await disableTotp.Should().ThrowAsync<ArgumentException>();
+    }
+
+    private Task<TestHostScope> _CreateRefreshHostAsync(HookLog log) =>
+        CreateHostAsync(
+            configureSessions: s => s.GraceWindow = TimeSpan.FromSeconds(10),
+            configureExtra: auth =>
+            {
+                auth.AddRefreshValidator<LoggingRefreshValidator>();
+                auth.AddLifecycleHook<LoggingLifecycleHook>();
+            },
+            configureServices: services => services.AddSingleton(log)
+        );
+
+    private static Func<
+        SessionRefreshValidationContext,
+        CancellationToken,
+        Task<SessionRefreshValidationResult>
+    > _LogGuard(HookLog log) =>
+        (context, _) =>
+        {
+            log.Entries.Add($"guard {context.Session.SessionId}");
+            return Task.FromResult(SessionRefreshValidationResult.Allow());
+        };
+
+    private static async Task<(string SharedKey, IReadOnlyList<string> RecoveryCodes)> _EnrollAsync(
+        TestHostScope host,
+        IServiceProvider services,
+        string subjectId
+    )
+    {
+        var totp = services.GetRequiredService<ITotpService>();
+        var setup = await totp.BeginSetupAsync(_MakeSetup(subjectId), AbortToken);
+        var confirmed = await totp.ConfirmSetupAsync(subjectId, _CodeNow(host, setup.SharedKey), AbortToken);
+        confirmed.Succeeded.Should().BeTrue();
+
+        // Confirming used the current time step, so move on for the next code to be acceptable.
+        await host.AdvanceAsync(TimeSpan.FromMinutes(1), AbortToken);
+
+        return (setup.SharedKey, confirmed.RecoveryCodes);
+    }
+
+    private static TotpSetupRequest _MakeSetup(string subjectId) =>
+        new()
+        {
+            SubjectId = subjectId,
+            AccountLabel = "unit@example.com",
+            TenantId = "t1",
+        };
+
+    private static string _CodeNow(TestHostScope host, string sharedKey) =>
+        TotpAlgorithm.ComputeCode(sharedKey, host.TimeProvider.GetUtcNow());
+
+    private static string _WrongCode(TestHostScope host, string sharedKey)
+    {
+        var now = host.TimeProvider.GetUtcNow();
+        string[] accepted =
+        [
+            TotpAlgorithm.ComputeCode(sharedKey, now.AddSeconds(-30)),
+            TotpAlgorithm.ComputeCode(sharedKey, now),
+            TotpAlgorithm.ComputeCode(sharedKey, now.AddSeconds(30)),
+        ];
+
+        return new[] { "000000", "111111", "222222", "333333" }.First(code => !accepted.Contains(code));
+    }
+
+    private static Task<CredentialVerificationResult> _UseRecoveryCodeAsync(
+        ICredentialVerifier<RecoveryCodeCredential> verifier,
+        string subjectId,
+        string code
+    ) =>
+        verifier.VerifyAsync(
+            new RecoveryCodeCredential { SubjectId = subjectId, Code = code },
+            new CredentialVerificationContext(),
+            AbortToken
+        );
+
+    private static async Task _EndAsync(TestUnit scope, bool commit)
+    {
+        if (commit)
+        {
+            await scope.CommitAsync(AbortToken);
+        }
+        else
+        {
+            await scope.Unit.RollbackAsync();
+        }
     }
 
     private Task<TestUnit> _BeginAsync(TestHostScope host) =>
@@ -511,9 +1522,56 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
     private static SessionIssueRequest _MakeSession(TestHostScope host, string subjectId) =>
         new() { Subject = _MakeSubject(subjectId, "t1", host.TimeProvider.GetUtcNow()) };
 
+    private class InDoubtResource : IUnitOfWorkResource
+    {
+        public bool IsOwned => true;
+
+        public bool IsTransactionCompleted { get; private set; }
+
+        public async ValueTask CommitAsync(CancellationToken cancellationToken)
+        {
+            await CommitCoreAsync(cancellationToken);
+            IsTransactionCompleted = true;
+
+            throw new UnitOfWorkInDoubtException("The connection dropped before the commit was acknowledged.");
+        }
+
+        public ValueTask RollbackAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+
+        protected virtual Task CommitCoreAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    private sealed class InDoubtRelationalResource(IRelationalUnitOfWorkResource inner)
+        : InDoubtResource,
+            IRelationalUnitOfWorkResource
+    {
+        public DbConnection Connection => inner.Connection;
+
+        public DbTransaction Transaction => inner.Transaction;
+
+        protected override Task CommitCoreAsync(CancellationToken cancellationToken) =>
+            Transaction.CommitAsync(cancellationToken);
+    }
+
     private sealed class HookLog
     {
         public List<string> Entries { get; } = [];
+
+        public bool Refuse { get; set; }
+    }
+
+    private sealed class LoggingRefreshValidator(HookLog log) : ISessionRefreshValidator
+    {
+        public Task<SessionRefreshValidationResult> ValidateAsync(
+            SessionRefreshValidationContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            log.Entries.Add($"validator {context.Session.SessionId}");
+            return Task.FromResult(
+                log.Refuse ? SessionRefreshValidationResult.Reject() : SessionRefreshValidationResult.Allow()
+            );
+        }
     }
 
     private sealed class LoggingLifecycleHook(HookLog log) : ISessionLifecycleHook
@@ -524,14 +1582,17 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
             return Task.CompletedTask;
         }
 
-        public Task OnRotatedAsync(
-            SessionRecord session,
-            bool reusedWithinGrace,
-            CancellationToken cancellationToken
-        ) => Task.CompletedTask;
+        public Task OnRotatedAsync(SessionRecord session, bool reusedWithinGrace, CancellationToken cancellationToken)
+        {
+            log.Entries.Add($"rotated {session.SessionId}");
+            return Task.CompletedTask;
+        }
 
-        public Task OnReuseDetectedAsync(SessionRecord session, CancellationToken cancellationToken) =>
-            Task.CompletedTask;
+        public Task OnReuseDetectedAsync(SessionRecord session, CancellationToken cancellationToken)
+        {
+            log.Entries.Add($"reuse {session.SessionId}");
+            return Task.CompletedTask;
+        }
 
         public Task OnRevokedAsync(
             Guid sessionId,

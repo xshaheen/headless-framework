@@ -43,7 +43,10 @@ internal static class SqlAutonomousTelemetry
     /// <summary>The last attempt failed with a transient fault before its commit; no attempt is left.</summary>
     internal const string OutcomeRetriesExhausted = "retries_exhausted";
 
-    /// <summary>An attempt failed before its commit with a fault the classifier does not call transient.</summary>
+    /// <summary>
+    /// An attempt failed before its commit with a fault the classifier does not call transient, or with a command that
+    /// ran past its timeout.
+    /// </summary>
     internal const string OutcomeNonTransient = "non_transient";
 
     /// <summary>An attempt failed after it marked its commit as started; the fault surfaced unchanged, never retried.</summary>
@@ -220,9 +223,7 @@ internal static class SqlAutonomousTelemetry
                 return OutcomeCanceled;
             }
 
-            return RelationalTransientFaults.IsTransient(fault, cancellationToken)
-                ? OutcomeRetriesExhausted
-                : OutcomeNonTransient;
+            return _current?.MayRetry(fault, cancellationToken) == true ? OutcomeRetriesExhausted : OutcomeNonTransient;
         }
 
         /// <summary>Ends the span and records the call's duration and attempt count.</summary>

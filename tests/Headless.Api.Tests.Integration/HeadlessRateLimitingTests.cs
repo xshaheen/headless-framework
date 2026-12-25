@@ -49,7 +49,7 @@ public sealed class HeadlessRateLimitingTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(ApiResultErrorCodes.RateLimitExceeded);
+            .Be(CommonErrorCodes.RateLimitExceeded);
     }
 
     [Fact]
@@ -82,7 +82,38 @@ public sealed class HeadlessRateLimitingTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(ApiResultErrorCodes.RateLimitExceeded);
+            .Be(CommonErrorCodes.RateLimitExceeded);
+    }
+
+    [Fact]
+    public async Task should_send_the_wait_a_sliding_window_publishes_as_retry_after()
+    {
+        // given
+        await using var limiter = PartitionedRateLimiter.Create<HttpContext, string>(_ =>
+            RateLimitPartition.GetSlidingWindowLimiter("all", _ => new SlidingWindowRateLimiterOptions
+            {
+                PermitLimit = 1,
+                Window = TimeSpan.FromMinutes(1),
+                SegmentsPerWindow = 4,
+                QueueLimit = 0,
+            })
+        );
+        await using var app = await _CreateAppAsync(limiter);
+        using var client = _CreateClient(app);
+        using var admitted = await client.GetAsync("/data", AbortToken);
+
+        // when
+        using var rejected = await client.GetAsync("/data", AbortToken);
+
+        // then - the one permit comes back when the whole window has passed, so the one-second fallback, or the
+        // 15 seconds of one segment, would send the caller back too early
+        admitted.StatusCode.Should().Be(HttpStatusCode.OK);
+        rejected.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+        var retryAfter = rejected.Headers.RetryAfter!.Delta!.Value;
+        retryAfter.Should().BeGreaterThan(TimeSpan.FromSeconds(15)).And.BeLessThanOrEqualTo(TimeSpan.FromMinutes(1));
+
+        using var body = JsonDocument.Parse(await rejected.Content.ReadAsStringAsync(AbortToken));
+        body.RootElement.GetProperty("retryAfter").GetInt32().Should().Be((int)retryAfter.TotalSeconds);
     }
 
     [Fact]

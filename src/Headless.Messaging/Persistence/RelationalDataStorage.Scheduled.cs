@@ -20,7 +20,7 @@ internal sealed partial class RelationalDataStorage
     private string ScheduledEligibility =>
         $"{_terminalGuard} AND {_t.InlineAttempts}=0 AND {_t.Retries}=0 AND {_t.NextRetryAt} IS NULL";
 
-    /// <summary>The scheduled publishes of this service version still waiting for their due time.</summary>
+    /// <summary>The scheduled publishes still waiting for their due time.</summary>
     private string ScheduledPending =>
         $"{_t.Version}=@Version AND {_t.StatusName} IN ('{nameof(StatusName.Delayed)}','{nameof(StatusName.Queued)}') AND {_t.InlineAttempts}=0 AND {_t.Retries}=0 AND {_t.NextRetryAt} IS NULL AND {_t.ExpiresAt} IS NOT NULL AND {_t.IntentType} IN (0, 1)";
 
@@ -84,25 +84,19 @@ internal sealed partial class RelationalDataStorage
         var pageSize = Math.Clamp(query.PageSize, 1, 200);
         var (where, bind) = _ScheduledFilter(query);
 
-        await using var connection = _CreateConnection();
-        var total = Convert.ToInt64(
-            await RelationalCommand
-                .ExecuteScalarAsync(
-                    connection,
-                    transaction: null,
-                    $"SELECT COUNT(*) FROM {_publishedTable} WHERE {where};",
-                    CommandTimeoutSeconds,
-                    bind,
-                    cancellationToken
-                )
-                .ConfigureAwait(false),
-            CultureInfo.InvariantCulture
-        );
+        var total = await _storage
+            .CountAsync(
+                "messaging.count_scheduled",
+                $"SELECT COUNT(*) FROM {_publishedTable} WHERE {where};",
+                CommandTimeoutSeconds,
+                bind,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
 
-        var items = await RelationalCommand
-            .ExecuteReaderAsync(
-                connection,
-                transaction: null,
+        var items = await _storage
+            .ReadAsync(
+                "messaging.list_scheduled",
                 _dialect.Render(
                     new SqlClockedStatement(
                         $"""
@@ -163,11 +157,10 @@ internal sealed partial class RelationalDataStorage
         Argument.IsPositive(cap);
 
         var (where, bind) = _ScheduledFilter(query);
-        await using var connection = _CreateConnection();
         var matched = await RelationalMonitoringApi
             .CountCappedAsync(
-                _dialect,
-                connection,
+                _storage,
+                "messaging.count_scheduled",
                 _publishedTable,
                 where,
                 bind,
@@ -471,7 +464,6 @@ internal sealed partial class RelationalDataStorage
                             reader.GetInt32(3),
                             reader.IsDBNull(4) ? null : reader.GetFieldValue<DateTimeOffset>(4),
                             HasLiveLease: false,
-                            Options.Version,
                             reader.GetString(0),
                             reader.IsDBNull(6) ? null : reader.GetFieldValue<DateTimeOffset>(6)
                         ),

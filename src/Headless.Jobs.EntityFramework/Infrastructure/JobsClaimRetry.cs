@@ -13,7 +13,8 @@ namespace Headless.Jobs.Infrastructure;
 /// <see cref="SqlAutonomousTransaction.RetryAsync{T}" /> applies to every autonomous store call. Each attempt opens
 /// its own <see cref="JobsClaimTransaction{TDbContext}" />, so a retry starts clean and keeps the root/descendant and
 /// definition/occurrence atomicity boundaries; claims never run inside a caller's transaction, so retrying one is
-/// safe. A fault from the commit is never retried: the claim may already be durable. The read that loads the claimed
+/// safe. A fault from the commit is never retried, because the claim may already be durable, and neither is a statement
+/// that ran past its timeout. The read that loads the claimed
 /// rows after the commit runs through the same retry as its own scope.
 /// </summary>
 internal static partial class JobsClaimRetry

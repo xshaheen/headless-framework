@@ -50,6 +50,13 @@ public sealed class ToObjectExtensionsTests
             { -2.675d, -2.675m },
             { 1e20d, 100000000000000000000m },
             { 1e-7d, 0.0000001m },
+            { 0d, 0m },
+            { 9.99d, 9.99m },
+            { 0.1d + 0.2d, 0.30000000000000004m },
+            { 123456.123456d, 123456.123456m },
+            { 1234567.1234567d, 1234567.1234567m },
+            { 999999999999999d, 999999999999999m },
+            { 9007199254740992d, 9007199254740992m },
         };
 
     [Theory]
@@ -58,6 +65,24 @@ public sealed class ToObjectExtensionsTests
     {
         input.To<decimal>().Should().Be(expected);
         input.To<decimal?>().Should().Be(expected);
+    }
+
+    [Fact]
+    public void to_decimal_from_any_double_returns_the_digits_and_scale_its_text_spells()
+    {
+        var random = new Random(1945);
+
+        for (var i = 0; i < 20_000; i++)
+        {
+            // Half are rounded to a few places, as money is; the other half keep every digit.
+            var number = (random.NextDouble() - 0.5) * Math.Pow(10, random.Next(0, 18));
+            number = i % 2 == 0 ? Math.Round(number, random.Next(0, 8), MidpointRounding.ToEven) : number;
+            var text = number.ToString(CultureInfo.InvariantCulture);
+            var expected = decimal.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture);
+
+            // The bits hold the sign and the scale, which decimal equality ignores.
+            decimal.GetBits(number.To<decimal>()).Should().Equal(decimal.GetBits(expected), "the text is {0}", text);
+        }
     }
 
     [Theory]

@@ -336,7 +336,7 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
             Lease = TestLeases.Held(_Owner, lapsed ? _Now.UtcDateTime.AddMinutes(-1) : _Now.UtcDateTime.AddMinutes(5)),
             OnNodeDeath = policy,
             Retries = 3,
-            ExecutionTime = _Now.UtcDateTime.AddMinutes(-2),
+            ScheduledAt = _Now.UtcDateTime.AddMinutes(-2),
         };
         await store.AddTimeJobsAsync([job], AbortToken);
 
@@ -361,7 +361,7 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
             Status = JobStatus.InProgress,
             Lease = TestLeases.Held(_Owner, lapsed ? _Now.UtcDateTime.AddMinutes(-1) : _Now.UtcDateTime.AddMinutes(5)),
             OnNodeDeath = policy,
-            ExecutionTime = _Now.UtcDateTime.AddMinutes(-1),
+            ScheduledAt = _Now.UtcDateTime.AddMinutes(-1),
             CronJobId = cronJob.Id,
             CronJob = cronJob,
         };

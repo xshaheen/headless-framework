@@ -74,6 +74,7 @@ public sealed partial class TusAzureStore : ITusRequestSnapshotStore
 
     private readonly TusAzureStoreOptions _options;
     private readonly TusTenantScope? _tenantScope;
+    private readonly TusUploadLifetimeScope? _lifetimeScope;
     private readonly ITusAzureBlobHttpHeadersProvider _blobHttpHeadersProvider;
     private readonly ITusFileIdProvider _fileIdProvider;
     private readonly ILoggerFactory _loggerFactory;
@@ -129,6 +130,7 @@ public sealed partial class TusAzureStore : ITusRequestSnapshotStore
             blobServiceClient,
             options,
             tenantScope: null,
+            lifetimeScope: null,
             blobHttpHeadersProvider,
             fileIdProvider,
             loggerFactory,
@@ -138,12 +140,14 @@ public sealed partial class TusAzureStore : ITusRequestSnapshotStore
 
     /// <summary>
     /// Initializes the store <c>UseAzure</c> registers, which asks <paramref name="tenantScope"/> on every call
-    /// which tenant's uploads the call is about.
+    /// which tenant's uploads the call is about, and <paramref name="lifetimeScope"/> how long the endpoint serving
+    /// it keeps an upload.
     /// </summary>
     internal TusAzureStore(
         BlobServiceClient blobServiceClient,
         TusAzureStoreOptions options,
         TusTenantScope? tenantScope,
+        TusUploadLifetimeScope? lifetimeScope,
         ITusAzureBlobHttpHeadersProvider? blobHttpHeadersProvider,
         ITusFileIdProvider? fileIdProvider,
         ILoggerFactory? loggerFactory,
@@ -158,6 +162,7 @@ public sealed partial class TusAzureStore : ITusRequestSnapshotStore
 
         _options = options;
         _tenantScope = tenantScope;
+        _lifetimeScope = lifetimeScope;
         _blobHttpHeadersProvider = blobHttpHeadersProvider ?? new DefaultTusAzureBlobHttpHeadersProvider();
         _loggerFactory = loggerFactory ?? NullLoggerFactory.Instance;
         _timeProvider = timeProvider ?? TimeProvider.System;
@@ -262,6 +267,51 @@ public sealed partial class TusAzureStore : ITusRequestSnapshotStore
     private static BlobRequestConditions _IfUnchanged(TusAzureFile file)
     {
         return new BlobRequestConditions { IfMatch = file.ETag };
+    }
+
+    /// <summary>
+    /// Whether the store generates the upload ids itself. Those never repeat, whereas an id provider the application
+    /// wrote can hand out an id twice.
+    /// </summary>
+    private bool GeneratesOwnIds => ReferenceEquals(_fileIdProvider, _DefaultFileIdProvider);
+
+    /// <summary>
+    /// Runs the write that creates an upload's blob, under the condition that no blob has its name, and returns the
+    /// blob's ETag. The condition keeps a repeated id from replacing the upload that has it.
+    /// </summary>
+    /// <remarks>
+    /// The SDK sends a write again when the connection broke before the answer. If the first send had landed, storage
+    /// refuses the second one. Under an id the store generated, the blob that is there can only be this upload's own,
+    /// so the creation goes on with it; under an id of the application it can be another upload's, so the refusal
+    /// stands. The condition holds for the store's own ids too, because a first send can also arrive after the second
+    /// one and would then empty an upload that already has content.
+    /// </remarks>
+    /// <exception cref="RequestFailedException">
+    /// The id came from the application's id provider and already has a blob (409 or 412).
+    /// </exception>
+    private async Task<ETag> _CreateBlobAsync(
+        BlobBaseClient client,
+        Func<BlobRequestConditions, Task<Response<BlobContentInfo>>> write,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            var created = await write(new BlobRequestConditions { IfNoneMatch = ETag.All }).ConfigureAwait(false);
+
+            return created.Value.ETag;
+        }
+        catch (RequestFailedException e)
+            when (GeneratesOwnIds
+                && (e.ErrorCode == BlobErrorCode.BlobAlreadyExists || e.ErrorCode == BlobErrorCode.ConditionNotMet)
+            )
+        {
+            var properties = await client
+                .GetPropertiesAsync(cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+
+            return properties.Value.ETag;
+        }
     }
 
     private static async Task<List<BlobBlock>> _GetCommittedBlocksAsync(BlockBlobClient client, CancellationToken token)

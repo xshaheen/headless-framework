@@ -1,13 +1,16 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Jobs.Infrastructure;
 using Headless.Sql;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 
 namespace Tests;
@@ -31,13 +34,13 @@ public sealed class PostgreSqlClaimStrategyTests(PostgreSqlJobsCoordinationFixtu
             {
                 Id = Guid.NewGuid(),
                 Function = "locked",
-                ExecutionTime = FixedInstants.LongPastUtc,
+                ScheduledAt = FixedInstants.LongPastUtc,
             };
             var available = new TimeJobEntity
             {
                 Id = Guid.NewGuid(),
                 Function = "available",
-                ExecutionTime = FixedInstants.LongPastUtc.AddMinutes(1),
+                ScheduledAt = FixedInstants.LongPastUtc.AddMinutes(1),
             };
             await persistence.AddTimeJobsAsync([locked, available], ct);
 
@@ -81,7 +84,7 @@ public sealed class PostgreSqlClaimStrategyTests(PostgreSqlJobsCoordinationFixtu
             {
                 Id = Guid.NewGuid(),
                 Function = "mapped",
-                ExecutionTime = FixedInstants.LongPastUtc,
+                ScheduledAt = FixedInstants.LongPastUtc,
             };
             await persistence.AddTimeJobsAsync([job], ct);
 
@@ -115,7 +118,7 @@ public sealed class PostgreSqlClaimStrategyTests(PostgreSqlJobsCoordinationFixtu
                             Function = "previous-mapped-cron",
                             ContractVersion = "mapped-v1",
                             Request = [7, 8],
-                            ExecutionTime = FixedInstants.LongPastUtc,
+                            ScheduledAt = FixedInstants.LongPastUtc,
                         }
                     );
                 await db.SaveChangesAsync(ct);
@@ -175,7 +178,7 @@ public sealed class PostgreSqlClaimStrategyTests(PostgreSqlJobsCoordinationFixtu
             {
                 Id = Guid.NewGuid(),
                 Function = "rollback-root",
-                ExecutionTime = FixedInstants.LongPastUtc,
+                ScheduledAt = FixedInstants.LongPastUtc,
                 Children = [child],
             };
             await persistence.AddTimeJobsAsync([root], ct);
@@ -273,7 +276,7 @@ internal sealed class PostgreSqlMappedJobsDbContext(DbContextOptions<PostgreSqlM
             entity.ComplexProperty(x => x.Lease).Property(x => x.ExpiresAt).HasColumnName("lease_until");
             entity.Property(x => x.OnNodeDeath).HasColumnName("death_policy");
             entity.Property(x => x.UpdatedAt).HasColumnName("updated_on");
-            entity.Property(x => x.ExecutionTime).HasColumnName("run_on");
+            entity.Property(x => x.ScheduledAt).HasColumnName("run_on");
             entity.Property(x => x.ParentId).HasColumnName("parent_key");
         });
         modelBuilder.Entity<CronJobOccurrenceEntity<CronJobEntity>>(entity =>
@@ -287,11 +290,11 @@ internal sealed class PostgreSqlMappedJobsDbContext(DbContextOptions<PostgreSqlM
             entity.Property(x => x.CausationId).HasColumnName("causation_key");
             entity.Property(x => x.Status).HasColumnName("occurrence_status");
             entity.ComplexProperty(x => x.Lease).Property(x => x.Holder).HasColumnName("occurrence_owner");
-            entity.Property(x => x.ExecutionTime).HasColumnName("occurrence_time");
+            entity.Property(x => x.ScheduledAt).HasColumnName("occurrence_time");
             entity.Property(x => x.CronJobId).HasColumnName("cron_key");
             entity.ComplexProperty(x => x.Lease).Property(x => x.ExpiresAt).HasColumnName("occurrence_lease");
             entity.Property(x => x.OnNodeDeath).HasColumnName("occurrence_policy");
-            entity.Property(x => x.ElapsedTime).HasColumnName("elapsed_ms");
+            entity.Property(x => x.ElapsedMilliseconds).HasColumnName("elapsed_ms");
             entity.Property(x => x.RetryCount).HasColumnName("retry_count");
             entity.Property(x => x.CreatedAt).HasColumnName("created_on");
             entity.Property(x => x.UpdatedAt).HasColumnName("updated_on");
@@ -314,4 +317,117 @@ public abstract class PostgreSqlClaimRetryConformanceTestsBase<TFixture>(TFixtur
 
     protected override bool IsInjectedFailure(Exception exception) =>
         exception is PostgresException { SqlState: PostgresErrorCodes.DeadlockDetected };
+
+    [Fact]
+    public async Task a_claim_statement_that_ran_past_its_timeout_is_not_repeated()
+    {
+        var ct = AbortToken;
+        await using var host = await Fixture.StartHostAsync("claim-timeout", start: false, cancellationToken: ct);
+        var factory = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
+        var attempts = 0;
+
+        var claim = () =>
+            JobsClaimRetry.RunAsync(
+                "jobs.test_timeout",
+                factory,
+                async (attempt, token) =>
+                {
+                    attempts++;
+                    await using var claimTransaction = await JobsClaimTransaction<JobsDbContext>.CreateAsync(
+                        factory,
+                        attempt,
+                        token
+                    );
+                    await using var command = claimTransaction.DbContext.Database.GetDbConnection().CreateCommand();
+                    command.Transaction = claimTransaction.Transaction.GetDbTransaction();
+                    command.CommandText = "SELECT 1 FROM pg_sleep(30);";
+                    command.CommandTimeout = 1;
+
+                    return await command.ExecuteScalarAsync(token);
+                },
+                TimeProvider.System,
+                NullLogger.Instance,
+                ct
+            );
+
+        (await claim.Should().ThrowAsync<NpgsqlException>()).Which.InnerException.Should().BeOfType<TimeoutException>();
+        attempts.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task loading_claimed_rows_does_not_repeat_a_load_that_ran_past_its_timeout(bool cron)
+    {
+        var ct = AbortToken;
+        // Only a load selects the culture, so the statements that grant the claim pass through.
+        var fault = new CommandTimeoutInterceptor(_CommandTimeout, "culture");
+        await using var host = await Fixture.StartHostAsync(
+            "load-timeout",
+            waitForStampOwner: true,
+            stopBackgroundRecovery: true,
+            useNativeClaims: true,
+            interceptor: fault,
+            cancellationToken: ct
+        );
+        var id = cron ? await SeedOccurrenceAsync(host.Persistence, ct) : await SeedTimeJobAsync(host.Persistence, ct);
+        fault.Arm();
+
+        Func<Task> load = cron
+            ? async () => await host.Persistence.AcquireImmediateCronOccurrencesAsync([id], ct)
+            : async () => await host.Persistence.AcquireImmediateTimeJobsAsync([id], ct);
+
+        await load.Should().ThrowAsync<NpgsqlException>();
+        fault.Commands.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task loading_fallback_claimed_rows_does_not_repeat_a_load_that_ran_past_its_timeout(bool cron)
+    {
+        var ct = AbortToken;
+        var fault = new CommandTimeoutInterceptor(_CommandTimeout, "culture");
+        await using var host = await Fixture.StartHostAsync(
+            "fallback-load-timeout",
+            waitForStampOwner: true,
+            stopBackgroundRecovery: true,
+            useNativeClaims: true,
+            interceptor: fault,
+            cancellationToken: ct
+        );
+        _ = cron ? await SeedOccurrenceAsync(host.Persistence, ct) : await SeedTimeJobAsync(host.Persistence, ct);
+        fault.Arm();
+
+        Func<Task> claim = cron
+            ? async () => await host.Persistence.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct)
+            : async () => await host.Persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct);
+
+        await claim.Should().ThrowAsync<NpgsqlException>();
+        fault.Commands.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task a_store_write_that_ran_past_its_timeout_is_not_replayed()
+    {
+        var ct = AbortToken;
+        var fault = new CommandTimeoutInterceptor(_CommandTimeout, "UPDATE");
+        await using var host = await Fixture.StartHostAsync(
+            "store-timeout",
+            start: false,
+            interceptor: fault,
+            cancellationToken: ct
+        );
+        var id = await SeedTimeJobAsync(host.Persistence, ct);
+        fault.Arm();
+
+        var cancel = () => host.Persistence.RequestTimeJobCancellationAsync(id, ct);
+
+        await cancel.Should().ThrowAsync<NpgsqlException>();
+        fault.Commands.Should().Be(1);
+        (await host.Persistence.GetTimeJobByIdAsync(id, ct))!.Status.Should().Be(JobStatus.Idle);
+    }
+
+    private static NpgsqlException _CommandTimeout(TimeoutException timeout) =>
+        new("Exception while reading from stream", timeout);
 }

@@ -7,6 +7,7 @@ using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using Headless.Checks;
+using Headless.Primitives;
 
 namespace Headless;
 
@@ -30,6 +31,10 @@ namespace Headless;
 /// a state-machine trace never shows it. A method that blocks on that task (<c>GetAwaiter().GetResult()</c>) is a real
 /// caller and stays, whatever it returns. The result is the SHA-256 of those lines, truncated to 16 hex characters. The
 /// message never takes part, because it carries the ids that would split one cause into many groups.
+/// </para>
+/// <para>
+/// An exception that carries an <see cref="Error"/> adds the error's <see cref="Error.Code"/> to the type, because one
+/// type then covers many failures: two conflicts one method throws are two causes when their codes differ.
 /// </para>
 /// <para>
 /// Compute the fingerprint where the exception is live, at the point that records the failure. Stored exception text
@@ -64,6 +69,12 @@ public static class FailureFingerprint
 
         var innermost = _Unwrap(exception);
         var input = new StringBuilder(innermost.GetType().FullName ?? innermost.GetType().Name);
+
+        if (innermost is IHasError { Error.Code: var code })
+        {
+            input.Append('\n').Append(code);
+        }
+
         var taken = 0;
         MethodBase? callee = null;
         MethodBase? plumbingBelow = null;

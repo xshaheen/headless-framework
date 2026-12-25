@@ -82,7 +82,7 @@ public abstract class ClaimRaceScenarioTests<TFixture>(TFixture fixture) : TestB
                     Id = Guid.NewGuid(),
                     Function = ClaimChaosJobsModule.Function,
                     Description = "seeded",
-                    ExecutionTime = start + (spread * i / rowCount),
+                    ScheduledAt = start + (spread * i / rowCount),
                     Retries = 0,
                 })
                 .ToList();

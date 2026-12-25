@@ -156,6 +156,8 @@ builder.Services.AddHeadlessNotifications(setup =>
         setup.UseInMemory();
     }
 
+    setup.UseMessagingDelivery();
+    setup.UseRecipientResolver<SandboxNotificationRecipientResolver>();
     setup.UseRenderer<SandboxNotificationRenderer>();
     setup.UsePreferenceProvider<SandboxNotificationPreferenceProvider>();
 });

@@ -63,7 +63,6 @@ public sealed class HybridCacheDistributedResilienceTests : HybridCacheTestBase
     public async Task should_apply_l2_hard_timeout_when_no_l1_fallback_exists()
     {
         // given
-        var timeProvider = new TimerSignalingTimeProvider(FakeTime);
         var softTimeout = TimeSpan.FromMilliseconds(50);
         var hardTimeout = TimeSpan.FromSeconds(3);
         var (cache, _, l2, _) = CreateGatedCache(
@@ -71,14 +70,13 @@ public sealed class HybridCacheDistributedResilienceTests : HybridCacheTestBase
             {
                 DistributedCacheSoftTimeout = softTimeout,
                 DistributedCacheHardTimeout = hardTimeout,
-            },
-            timeProvider: timeProvider
+            }
         );
         l2.ReadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         var key = Faker.Random.AlphaNumeric(10);
         var factoryCalls = 0;
-        var hardTimerArmed = timeProvider.WatchForTimer(hardTimeout);
+        var hardTimerArmed = FakeTime.WatchForTimer(hardTimeout);
         var task = cache
             .GetOrAddAsync<int>(
                 key,
@@ -214,6 +212,37 @@ public sealed class HybridCacheDistributedResilienceTests : HybridCacheTestBase
         else
         {
             (await cache.GetAsync<int>(Faker.Random.AlphaNumeric(10), AbortToken)).HasValue.Should().BeFalse();
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_handle_l2_read_exception_on_set_reads_according_to_rethrow_policy(bool rethrow)
+    {
+        // given - a set this node wrote itself, which it must not answer from a copy of its own
+        var (cache, _, l2, _) = CreateGatedCache(
+            new HybridCacheOptions { ReThrowDistributedCacheExceptions = rethrow },
+            timeProvider: TimeProvider.System
+        );
+        var key = Faker.Random.AlphaNumeric(10);
+        await cache.SetAddAsync<string>(key, ["a"], TimeSpan.FromMinutes(5), AbortToken);
+        l2.ReadFault = new InvalidOperationException("l2 read down");
+
+        // when
+        var readPage = async () => await cache.GetSetAsync<string>(key, cancellationToken: AbortToken);
+        var readAll = async () => await cache.GetAllSetMembersAsync<string>(key, AbortToken);
+
+        // then
+        if (rethrow)
+        {
+            await readPage.Should().ThrowAsync<InvalidOperationException>().WithMessage("l2 read down");
+            await readAll.Should().ThrowAsync<InvalidOperationException>().WithMessage("l2 read down");
+        }
+        else
+        {
+            (await readPage()).HasValue.Should().BeFalse();
+            (await readAll()).HasValue.Should().BeFalse();
         }
     }
 

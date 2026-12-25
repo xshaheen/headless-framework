@@ -36,7 +36,7 @@ public interface IFeatureManager
     /// <param name="cancellationToken">The abort token.</param>
     /// <returns>A <see cref="FeatureValue"/> containing the resolved value and the provider that supplied it.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="name"/> is <see langword="null"/>.</exception>
-    /// <exception cref="Headless.ConflictException">
+    /// <exception cref="Headless.Primitives.ConflictException">
     /// The feature is not defined, the specified provider is not registered, or the provider is read-only
     /// and <paramref name="fallback"/> is <see langword="false"/>.
     /// </exception>
@@ -70,7 +70,7 @@ public interface IFeatureManager
     /// <param name="cancellationToken">The abort token.</param>
     /// <returns>A read-only list of <see cref="FeatureValue"/> instances — one per registered feature.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="providerName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="Headless.ConflictException">The specified provider is not registered.</exception>
+    /// <exception cref="Headless.Primitives.ConflictException">The specified provider is not registered.</exception>
     Task<IReadOnlyList<FeatureValue>> GetAllAsync(
         string providerName,
         string? providerKey = null,
@@ -96,16 +96,15 @@ public interface IFeatureManager
 
     /// <summary>Sets the value of a feature for the given provider and key.</summary>
     /// <param name="name">The feature name.</param>
-    /// <param name="value">The value to store, or <see langword="null"/> to clear it.</param>
+    /// <param name="value">
+    /// The value to store, also when it equals the inherited value. <see langword="null"/> clears the stored value, so
+    /// the scope inherits again.
+    /// </param>
     /// <param name="providerName">The provider to write the value to.</param>
     /// <param name="providerKey">Provider-specific key (e.g., tenant ID or edition ID).</param>
-    /// <param name="forceToSet">
-    /// When <see langword="false"/> and <paramref name="value"/> matches the fallback value, the write is skipped.
-    /// When <see langword="true"/>, the value is always written.
-    /// </param>
     /// <param name="cancellationToken">The abort token.</param>
     /// <exception cref="ArgumentNullException"><paramref name="name"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="Headless.ConflictException">
+    /// <exception cref="Headless.Primitives.ConflictException">
     /// The feature is not defined, the specified provider is not registered, or the provider is read-only.
     /// </exception>
     Task SetAsync(
@@ -113,7 +112,6 @@ public interface IFeatureManager
         string? value,
         string providerName,
         string? providerKey,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     );
 
@@ -122,15 +120,12 @@ public interface IFeatureManager
     /// <see cref="FeatureChangedMessage"/>.
     /// </summary>
     /// <param name="values">
-    /// The values keyed by feature name. A <see langword="null"/> value clears that feature. An empty dictionary
-    /// writes nothing and announces nothing.
+    /// The values keyed by feature name. Each value is stored as given, also when it equals the inherited value. A
+    /// <see langword="null"/> value clears that feature, so the scope inherits again. An empty dictionary writes nothing
+    /// and announces nothing.
     /// </param>
     /// <param name="providerName">The provider to write the values to.</param>
     /// <param name="providerKey">Provider-specific key (e.g., tenant ID or edition ID).</param>
-    /// <param name="forceToSet">
-    /// When <see langword="false"/>, a value that matches its fallback value is cleared instead of stored.
-    /// When <see langword="true"/>, every value is written as given.
-    /// </param>
     /// <param name="cancellationToken">The abort token.</param>
     /// <remarks>
     /// Every name, the provider, and its writability are checked before anything is written, so a rejected batch
@@ -139,7 +134,7 @@ public interface IFeatureManager
     /// <c>IFeatureValueProvider.SetAllAsync</c> writes one value at a time and gives no such guarantee.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="values"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="Headless.ConflictException">
+    /// <exception cref="Headless.Primitives.ConflictException">
     /// A feature in <paramref name="values"/> is not defined, the specified provider is not registered, or the
     /// provider is read-only.
     /// </exception>
@@ -147,7 +142,6 @@ public interface IFeatureManager
         IReadOnlyDictionary<string, string?> values,
         string providerName,
         string? providerKey,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     );
 
@@ -179,7 +173,7 @@ public interface IFeatureManager
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="names"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="names"/> is empty.</exception>
-    /// <exception cref="Headless.ConflictException">
+    /// <exception cref="Headless.Primitives.ConflictException">
     /// A feature is not defined or does not allow the provider, or the provider is not registered or is read-only.
     /// </exception>
     /// <exception cref="NotSupportedException">
@@ -198,16 +192,12 @@ public interface IFeatureManager
     /// still matches that version in the same scope.
     /// </summary>
     /// <param name="values">
-    /// The new values keyed by feature name, for exactly the names the version was read for. A <see langword="null"/>
-    /// value clears that feature.
+    /// The new values keyed by feature name, for exactly the names the version was read for. Each value is stored as
+    /// given, also when it equals the inherited value. A <see langword="null"/> value clears that feature.
     /// </param>
     /// <param name="providerName">The provider that will store the values.</param>
     /// <param name="providerKey">The provider-specific key, as passed to <see cref="GetVersionedAsync"/>.</param>
     /// <param name="version">The <see cref="VersionedFeatureValues.Version"/> the caller read.</param>
-    /// <param name="forceToSet">
-    /// When <see langword="true"/>, stores each value even when it equals the value the next provider would supply;
-    /// otherwise such a value is cleared instead so the feature keeps inheriting it.
-    /// </param>
     /// <param name="cancellationToken">The abort token.</param>
     /// <remarks>
     /// The check and the write run in one serializable transaction. Of two saves that change the same group from one
@@ -216,13 +206,13 @@ public interface IFeatureManager
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="values"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="values"/> is empty, or <paramref name="version"/> is empty or white space.</exception>
-    /// <exception cref="Headless.VersionMismatchException">
-    /// The group changed after <paramref name="version"/> was read (subclass of <see cref="Headless.ConflictException"/>
+    /// <exception cref="Headless.Primitives.VersionMismatchException">
+    /// The group changed after <paramref name="version"/> was read (subclass of <see cref="Headless.Primitives.ConflictException"/>
     /// with error code <c>g:feature_version_mismatch</c>, also raised when the names differ from the ones read). The
     /// Headless API exception handler maps this to 412 (<c>g:precondition_failed</c>) when the endpoint accepted an
     /// <c>If-Match</c> tag, and to 409 otherwise.
     /// </exception>
-    /// <exception cref="Headless.ConflictException">
+    /// <exception cref="Headless.Primitives.ConflictException">
     /// A feature is not defined or does not allow the provider, or the provider is not registered or is read-only.
     /// </exception>
     /// <exception cref="NotSupportedException">
@@ -233,14 +223,26 @@ public interface IFeatureManager
         string providerName,
         string? providerKey,
         string version,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     );
 
     /// <summary>Deletes all feature values for the given provider and key.</summary>
-    /// <remarks>A provider name that is not registered, or whose provider is read-only, deletes nothing.</remarks>
+    /// <remarks>
+    /// Every writable provider registered under <paramref name="providerName"/> deletes its own values. A read-only
+    /// provider deletes nothing. For a name no provider is registered under, the values left in the feature store are
+    /// deleted, so an application can clean up after a provider it retired.
+    /// </remarks>
     /// <param name="providerName">The provider whose values should be deleted.</param>
-    /// <param name="providerKey">The provider-specific key identifying the scope to clear (e.g., a tenant ID).</param>
+    /// <param name="providerKey">
+    /// The provider-specific key identifying the scope to clear (e.g., a tenant ID). It never defaults to the ambient
+    /// tenant or edition.
+    /// </param>
     /// <param name="cancellationToken">The abort token.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="providerName"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="providerKey"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="providerName"/> or <paramref name="providerKey"/> starts or ends with white space, or contains a
+    /// NUL character or an unpaired UTF-16 surrogate.
+    /// </exception>
     Task DeleteAsync(string providerName, string providerKey, CancellationToken cancellationToken = default);
 }

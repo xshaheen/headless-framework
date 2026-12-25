@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
 using Headless.RateLimiting;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
@@ -204,9 +205,9 @@ public sealed class AttemptLimiterConfigurationTests : TestBase
         rejected.Remaining.Should().Be(0);
         rejected.ResetToken.Should().BeNull();
         act.Should()
-            .ThrowExactly<Headless.TooManyRequestsException>()
-            .Which.RetryAfter.Should()
-            .Be(TimeSpan.FromSeconds(30));
+            .ThrowExactly<TooManyRequestsException>()
+            .Which.Error.Should()
+            .Be(Error.TooManyRequests(TimeSpan.FromSeconds(30)));
     }
 
     [Theory]

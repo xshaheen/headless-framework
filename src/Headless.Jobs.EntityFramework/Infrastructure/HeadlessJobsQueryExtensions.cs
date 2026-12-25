@@ -71,15 +71,23 @@ public static class HeadlessJobsQueryExtensions
 
     /// <summary>
     /// Excludes workflow members currently inside an incompatibility backoff window so an incompatible host does not
-    /// spin on rows another host can run, while keeping non-backed-off and standalone rows eligible.
+    /// spin on rows another host can run, while keeping non-backed-off and standalone rows eligible. With no
+    /// <paramref name="storeNow"/>, the statement compares against the database clock itself.
     /// </summary>
+    /// <remarks>
+    /// The inline clock is <c>DateTimeOffset.UtcNow</c>, not <c>DateTime.UtcNow</c>: SQL Server translates the first to
+    /// <c>SYSUTCDATETIME()</c> and the second to <c>GETUTCDATE()</c>, which rounds to 3.33 ms and could end a window
+    /// early. PostgreSQL translates both to <c>now()</c>.
+    /// </remarks>
     internal static IQueryable<TTimeJob> WhereNotIncompatibleBackedOff<TTimeJob>(
         this IQueryable<TTimeJob> q,
-        DateTimeOffset storeNow
+        DateTimeOffset? storeNow
     )
         where TTimeJob : TimeJobEntity<TTimeJob>
     {
-        return q.Where(e => e.IncompatibleBackoffUntil == null || e.IncompatibleBackoffUntil <= storeNow);
+        return storeNow is { } now
+            ? q.Where(e => e.IncompatibleBackoffUntil == null || e.IncompatibleBackoffUntil <= now)
+            : q.Where(e => e.IncompatibleBackoffUntil == null || e.IncompatibleBackoffUntil <= DateTimeOffset.UtcNow);
     }
 
     /// <summary>
@@ -208,8 +216,8 @@ public static class HeadlessJobsQueryExtensions
     internal static IQueryable<TCronJob> WhereScheduleAdvanceFenceHolds<TCronJob>(
         this IQueryable<TCronJob> q,
         Guid cronJobId,
-        DateTime observedReconciledThroughUtc,
-        DateTime observedNextDueUtc,
+        DateTime observedReconciledThrough,
+        DateTime observedNextDueAt,
         long expectedScheduleRevision
     )
         where TCronJob : CronJobEntity
@@ -218,8 +226,8 @@ public static class HeadlessJobsQueryExtensions
             e.Id == cronJobId
             && !e.IsPaused
             && e.ScheduleRevision == expectedScheduleRevision
-            && e.ReconciledThroughUtc == observedReconciledThroughUtc
-            && e.NextDueUtc == observedNextDueUtc
+            && e.ReconciledThrough == observedReconciledThrough
+            && e.NextDueAt == observedNextDueAt
         );
     }
 
@@ -235,13 +243,13 @@ public static class HeadlessJobsQueryExtensions
     internal static IQueryable<TCronJob> WhereProjectionIsDueUsingDatabaseClock<TCronJob>(this IQueryable<TCronJob> q)
         where TCronJob : CronJobEntity
     {
-        return q.Where(e => e.NextDueUtc <= DateTime.UtcNow);
+        return q.Where(e => e.NextDueAt <= DateTime.UtcNow);
     }
 
     /// <summary>
     /// Timed-descendant claim gate: keeps a timed chain descendant (<c>ParentId != null</c> AND
-    /// <c>ExecutionTime != null</c>) with a parent-terminal-gated <c>RunCondition</c> out of the claim until its parent
-    /// reached the MATCHING terminal state. Rows with no parent, no execution time, or a non-gated run condition
+    /// <c>ScheduledAt != null</c>) with a parent-terminal-gated <c>RunCondition</c> out of the claim until its parent
+    /// reached the MATCHING terminal state. Rows with no parent, no scheduled time, or a non-gated run condition
     /// (<c>InProgress</c> / <see langword="null"/>) pass untouched. The parent lookup is a correlated subquery over
     /// <paramref name="allJobs"/> (the same <c>DbSet</c>), so EF evaluates the whole predicate inside the atomic claim
     /// on the database — never a pre-evaluated local. Mirrors the in-memory <c>_ParentGateAllowsClaim</c> and the
@@ -255,7 +263,7 @@ public static class HeadlessJobsQueryExtensions
     {
         return q.Where(e =>
             e.ParentId == null
-            || (e.ExecutionTime == null && e.RunCondition != RunCondition.OnDecision)
+            || (e.ScheduledAt == null && e.RunCondition != RunCondition.OnDecision)
             || (
                 e.RunCondition != RunCondition.OnSuccess
                 && e.RunCondition != RunCondition.OnFailure
@@ -353,13 +361,18 @@ public static class HeadlessJobsQueryExtensions
 
     /// <summary>
     /// Workflow deadline gate: excludes forward workflow members (excluding undo jobs and the internal completion row)
-    /// once their owning workflow's <c>DeadlineAt</c> has elapsed at or before <paramref name="storeNow"/>.
+    /// once their owning workflow's <c>DeadlineAt</c> has elapsed at or before <paramref name="storeNow"/>,
+    /// or by the statement's own database clock when it is <see langword="null"/>.
     /// Translates on PostgreSQL, SQL Server, and SQLite.
     /// </summary>
+    /// <remarks>
+    /// The inline clock is <c>DateTimeOffset.UtcNow</c> for the reason
+    /// <see cref="WhereNotIncompatibleBackedOff{TTimeJob}(IQueryable{TTimeJob},DateTimeOffset?)"/> gives.
+    /// </remarks>
     internal static IQueryable<TTimeJob> WhereWorkflowDeadlineNotExpired<TTimeJob>(
         this IQueryable<TTimeJob> q,
         DbContext dbContext,
-        DateTimeOffset storeNow
+        DateTimeOffset? storeNow
     )
         where TTimeJob : TimeJobEntity<TTimeJob>
     {
@@ -369,11 +382,15 @@ public static class HeadlessJobsQueryExtensions
         }
 
         var instances = dbContext.Set<JobWorkflowInstanceEntity>();
+        var expired = storeNow is { } now
+            ? instances.Where(wi => wi.DeadlineAt != null && wi.DeadlineAt <= now)
+            : instances.Where(wi => wi.DeadlineAt != null && wi.DeadlineAt <= DateTimeOffset.UtcNow);
+
         return q.Where(e =>
             e.WorkflowId == null
             || e.CompensationForStepId != null
             || e.Function == JobContract.WorkflowCompletionFunction
-            || !instances.Any(wi => wi.Id == e.WorkflowId && wi.DeadlineAt != null && wi.DeadlineAt <= storeNow)
+            || !expired.Any(wi => wi.Id == e.WorkflowId)
         );
     }
 

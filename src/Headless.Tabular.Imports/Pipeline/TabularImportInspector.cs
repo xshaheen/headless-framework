@@ -29,6 +29,16 @@ internal sealed class TabularImportInspector(ITabularImportStore store, TabularR
         return store.ListAsync(tenantId, effective, cancellationToken);
     }
 
+    public ValueTask<TabularImportRowResultPage> ListRowResultsAsync(
+        string importId,
+        TabularImportRowResultQuery? query = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var key = resolver.ResolveKey(importId);
+        return store.ListRowResultsAsync(key, query ?? new TabularImportRowResultQuery(), cancellationToken);
+    }
+
     public ValueTask<TabularImportStatusCounts> GetCountsAsync(
         string? importType = null,
         CancellationToken cancellationToken = default

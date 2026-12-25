@@ -308,7 +308,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
                 _SignalOnCommit(context, postCommit, JobChangeKind.TimeJob, [.. result.ChangedJobIds]);
             }
             else if (
-                result.EarliestWakeUtc is not null
+                result.EarliestWakeAt is not null
                 || result.ReplacedExpiredReply is not null
                 || result.DiscardedVersionMismatches.Count > 0
             )
@@ -387,7 +387,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
             );
         }
 
-        if (result.EarliestWakeUtc is { } wake)
+        if (result.EarliestWakeAt is { } wake)
         {
             _jobsHostScheduler.RestartIfNeeded(wake);
         }
@@ -465,7 +465,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
 
             if (!_functionRegistry.Functions.ContainsKey(root.Function))
             {
-                throw new JobValidatorException($"Cannot find a registered job with identity {root.Function}");
+                throw new JobValidationException($"Cannot find a registered job with identity {root.Function}");
             }
 
             _EnsureValidRetries(root);
@@ -478,8 +478,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>
 
             var dueTimes = new RelativeDueTimes();
             _ResolveRootDueTime(root, TimeSpan.Zero, dueTimes);
-            _NormalizeDescendantExecutionTimes(root);
-            _FreezeAuthoredExecutionTimes(root);
+            _NormalizeDescendantScheduledTimes(root);
+            _FreezeAuthoredScheduledTimes(root);
             _LinkJoinGroups(root, TimeSpan.Zero, dueTimes);
 
             var instance = new JobWorkflowInstanceEntity
@@ -530,10 +530,10 @@ internal partial class JobsManager<TTimeJob, TCronJob>
                 Retries = 0,
                 CreatedAt = now,
                 UpdatedAt = now,
-                ExecutionTime = root.ExecutionTime,
+                ScheduledAt = root.ScheduledAt,
             };
 
-            if (completionJob.ExecutionTime is null)
+            if (completionJob.ScheduledAt is null)
             {
                 dueTimes.Add(completionJob.Id, TimeSpan.Zero);
             }
@@ -644,16 +644,16 @@ internal partial class JobsManager<TTimeJob, TCronJob>
         }
     }
 
-    private static void _FreezeAuthoredExecutionTimes(TTimeJob root)
+    private static void _FreezeAuthoredScheduledTimes(TTimeJob root)
     {
         var pending = new Stack<TTimeJob>();
         pending.Push(root);
 
         while (pending.TryPop(out var node))
         {
-            if (node.ExecutionTime is { } authored)
+            if (node.ScheduledAt is { } authored)
             {
-                node.AuthoredExecutionTime ??= DateTime.SpecifyKind(authored, DateTimeKind.Utc);
+                node.AuthoredScheduledAt ??= DateTime.SpecifyKind(authored, DateTimeKind.Utc);
             }
 
             foreach (var child in node.Children)
@@ -689,7 +689,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
 
         if (errors.Count != 0)
         {
-            throw new JobValidatorException(errors);
+            throw new JobValidationException(errors);
         }
     }
 
@@ -732,14 +732,14 @@ internal partial class JobsManager<TTimeJob, TCronJob>
 
             if (JobContract.IsWorkflowCompletionFunction(node.Function))
             {
-                throw new JobValidatorException(
+                throw new JobValidationException(
                     $"Job function '{JobContract.WorkflowCompletionFunction}' is reserved for internal workflow completion and cannot be enqueued directly."
                 );
             }
 
             if (!allowStepMetadata && JobContract.IsWorkflowWaitFunction(node.Function))
             {
-                throw new JobValidatorException(
+                throw new JobValidationException(
                     $"Job function '{JobContract.WorkflowWaitFunction}' is reserved for internal workflow waits and cannot be enqueued directly."
                 );
             }
@@ -754,13 +754,13 @@ internal partial class JobsManager<TTimeJob, TCronJob>
                     node.SelectedDecisionPath,
                     node.DecisionPath,
                     node.DeclaredDecisionPaths,
-                    static message => new JobValidatorException(message),
+                    static message => new JobValidationException(message),
                     node.SignalName,
                     node.SignalVersion,
                     node.SignalOccurrence,
                     node.WaitTimeoutTicks,
                     node.WaitArmedAt,
-                    node.ExecutionTime,
+                    node.ScheduledAt,
                     node.JoinId,
                     node.JoinPolicy
                 );

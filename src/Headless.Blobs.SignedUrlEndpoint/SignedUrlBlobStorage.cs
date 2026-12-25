@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Serializer;
 using Microsoft.Net.Http.Headers;
 
 namespace Headless.Blobs;
@@ -15,9 +16,12 @@ namespace Headless.Blobs;
 /// </remarks>
 internal class SignedUrlBlobStorage(IBlobStorage inner, string? store, BlobSignedUrlSigner signer)
     : IBlobStorage,
-        IPresignedUrlBlobStorage
+        IPresignedUrlBlobStorage,
+        IStorageJsonOptionsSource
 {
     private bool _disposed;
+
+    public JsonSerializerOptions StorageJsonOptions => StorageJson.For(inner);
 
     public bool RequiresContainerProvisioning => inner.RequiresContainerProvisioning;
 

@@ -70,7 +70,7 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
 
         var act = () => manager.AddAsync(root, AbortToken);
 
-        await act.Should().ThrowAsync<JobValidatorException>();
+        await act.Should().ThrowAsync<JobValidationException>();
     }
 
     [Fact]
@@ -111,7 +111,7 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
 
         var act = () => manager.AddAsync(root, AbortToken);
 
-        await act.Should().ThrowAsync<JobValidatorException>();
+        await act.Should().ThrowAsync<JobValidationException>();
     }
 
     [Fact]
@@ -123,22 +123,22 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
 
         var act = () => manager.AddAsync(root, AbortToken);
 
-        await act.Should().ThrowAsync<JobValidatorException>();
+        await act.Should().ThrowAsync<JobValidationException>();
     }
 
     [Fact]
     public async Task a_batch_aggregates_tenant_validation_and_function_errors_together()
     {
         // #278: a batch that mixes an unknown-function failure with a mid-loop tenant-validation failure must
-        // surface BOTH in the aggregated JobValidatorException, not just the one that threw first.
+        // surface BOTH in the aggregated JobValidationException, not just the one that threw first.
         var (manager, _) = _CreateManager(ambient: null);
-        var unknownFunction = new TimeJobEntity { Function = "unknown-fn", ExecutionTime = _NotDueAt };
+        var unknownFunction = new TimeJobEntity { Function = "unknown-fn", ScheduledAt = _NotDueAt };
         var blankChild = _Job(tenantId: "   ");
         var tenantFailure = _Job(tenantId: "t1", children: [blankChild]);
 
         var act = () => manager.AddBatchAsync([unknownFunction, tenantFailure], AbortToken);
 
-        var exception = (await act.Should().ThrowAsync<JobValidatorException>()).Which;
+        var exception = (await act.Should().ThrowAsync<JobValidationException>()).Which;
         exception.Errors.Should().HaveCount(2);
         exception.Errors.Should().Contain(e => e.Contains("unknown-fn", StringComparison.Ordinal));
         exception.Errors.Should().Contain(e => e.Contains("blank", StringComparison.OrdinalIgnoreCase));
@@ -153,11 +153,11 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
         var (manager, _) = _CreateManager(ambient: null);
         var inheritedChild = _Job(); // unset tenant — inherits the root's "t1" during resolution
         var validRoot = _Job(tenantId: "t1", children: [inheritedChild]);
-        var unknownFunction = new TimeJobEntity { Function = "unknown-fn", ExecutionTime = _NotDueAt };
+        var unknownFunction = new TimeJobEntity { Function = "unknown-fn", ScheduledAt = _NotDueAt };
 
         var act = () => manager.AddBatchAsync([validRoot, unknownFunction], AbortToken);
 
-        await act.Should().ThrowAsync<JobValidatorException>();
+        await act.Should().ThrowAsync<JobValidationException>();
         inheritedChild.TenantId.Should().BeNull();
         validRoot.TenantId.Should().Be("t1");
     }
@@ -174,7 +174,7 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
 
         var act = () => manager.AddAsync(root, AbortToken);
 
-        await act.Should().ThrowAsync<JobValidatorException>();
+        await act.Should().ThrowAsync<JobValidationException>();
         inheritedChild.TenantId.Should().BeNull();
         root.TenantId.Should().Be("t1");
     }
@@ -191,7 +191,7 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
 
         var act = () => manager.AddBatchAsync([root], AbortToken);
 
-        await act.Should().ThrowAsync<JobValidatorException>();
+        await act.Should().ThrowAsync<JobValidationException>();
     }
 
     [Fact]
@@ -216,7 +216,7 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
 
         var act = () => manager.AddAsync(root, AbortToken);
 
-        await act.Should().ThrowAsync<JobValidatorException>();
+        await act.Should().ThrowAsync<JobValidationException>();
         crossChild.TenantId.Should().Be("t2", "the failed add restores the caller entity's original values");
     }
 
@@ -237,7 +237,7 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
         var result = await cronManager.UpdateAsync(cron, AbortToken);
 
         result.IsSucceeded.Should().BeFalse();
-        result.Exception.Should().BeOfType<JobValidatorException>();
+        result.Exception.Should().BeOfType<JobValidationException>();
         await persistence
             .DidNotReceive()
             .UpdateCronJobsAtomicallyAsync(
@@ -285,7 +285,7 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
         var result = await manager.UpdateAsync(update, AbortToken);
 
         result.IsSucceeded.Should().BeFalse();
-        result.Exception.Should().BeOfType<JobValidatorException>();
+        result.Exception.Should().BeOfType<JobValidationException>();
         await persistence.DidNotReceive().UpdateTimeJobsAsync(Arg.Any<TimeJobEntity[]>(), Arg.Any<CancellationToken>());
     }
 
@@ -313,7 +313,7 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
         return new TimeJobEntity
         {
             Function = _Function,
-            ExecutionTime = _NotDueAt,
+            ScheduledAt = _NotDueAt,
             TenantId = tenantId,
             IsSystemJob = isSystemJob,
             Children = children ?? [],

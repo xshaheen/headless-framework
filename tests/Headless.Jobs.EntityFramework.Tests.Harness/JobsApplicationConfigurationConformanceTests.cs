@@ -90,7 +90,7 @@ public abstract class JobsApplicationConfigurationConformanceTests<TFixture>(TFi
                 );
         }
 
-        (await _WaitForTimeJobStatusAsync(jobId, JobStatus.Succeeded)).Should().Be((int)JobStatus.Succeeded);
+        (await _WaitForTerminalStatusAsync(jobId)).Should().BeOneOf(JobsScenarioReads.Success);
     }
 
     // A raw-connection unit owns the transaction, so the enlisted Jobs write joins it rather than running under the
@@ -286,12 +286,12 @@ public abstract class JobsApplicationConfigurationConformanceTests<TFixture>(TFi
         }
     }
 
-    private Task<int> _WaitForTimeJobStatusAsync(Guid jobId, JobStatus expected) =>
+    private Task<JobStatus> _WaitForTerminalStatusAsync(Guid jobId) =>
         // The background scheduler completes the job on its own loop, so the test observes the row until it reaches
-        // the expected status or the budget runs out and the last status is reported.
+        // a terminal status or the budget runs out and the last status is reported.
         Eventually.UntilAsync(
-            async cancellationToken => (await fixture.ReadTimeJobAsync(jobId, cancellationToken)).Status,
-            status => status == (int)expected,
+            async cancellationToken => (JobStatus)(await fixture.ReadTimeJobAsync(jobId, cancellationToken)).Status,
+            JobsScenarioReads.IsTerminal,
             TimeSpan.FromSeconds(30),
             TimeSpan.FromMilliseconds(100),
             cancellationToken: AbortToken
@@ -350,7 +350,7 @@ public abstract class JobsApplicationConfigurationConformanceTests<TFixture>(TFi
         if (commit)
         {
             var job = await readContext.Set<TimeJobEntity>().SingleAsync(x => x.Id == scheduledId, AbortToken);
-            job.ExecutionTime.Should().BeCloseTo(dueAt.UtcDateTime, TimeSpan.FromMicroseconds(1));
+            job.ScheduledAt.Should().BeCloseTo(dueAt.UtcDateTime, TimeSpan.FromMicroseconds(1));
         }
     }
 

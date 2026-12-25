@@ -22,7 +22,7 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
 
         services.AddDashboardAuthentication(_Name, cfg =>
         {
-            cfg.Mode = AuthMode.ApiKey;
+            cfg.Mode = DashboardAuthenticationMode.ApiKey;
             cfg.ApiKey = "secret";
         });
 
@@ -31,7 +31,7 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
 
         var authService = scope.ServiceProvider.GetRequiredKeyedService<IAuthService>(_Name);
         authService.Should().BeOfType<AuthService>();
-        authService.GetAuthInfo().Mode.Should().Be(AuthMode.ApiKey);
+        authService.GetAuthInfo().Mode.Should().Be(DashboardAuthenticationMode.ApiKey);
         scope.ServiceProvider.GetService<IAuthService>().Should().BeNull();
     }
 
@@ -40,10 +40,10 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddDashboardAuthentication(_Name, cfg => cfg.Mode = AuthMode.None);
+        services.AddDashboardAuthentication(_Name, cfg => cfg.Mode = DashboardAuthenticationMode.Anonymous);
         services.AddDashboardAuthentication(_OtherName, cfg =>
         {
-            cfg.Mode = AuthMode.Basic;
+            cfg.Mode = DashboardAuthenticationMode.Basic;
             cfg.BasicCredentials = "admin:pass".ToBase64();
         });
 
@@ -52,8 +52,8 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
         var first = scope.ServiceProvider.GetRequiredKeyedService<IAuthService>(_Name);
         var second = scope.ServiceProvider.GetRequiredKeyedService<IAuthService>(_OtherName);
 
-        first.GetAuthInfo().Mode.Should().Be(AuthMode.None);
-        second.GetAuthInfo().Mode.Should().Be(AuthMode.Basic);
+        first.GetAuthInfo().Mode.Should().Be(DashboardAuthenticationMode.Anonymous);
+        second.GetAuthInfo().Mode.Should().Be(DashboardAuthenticationMode.Basic);
         (await first.AuthenticateAsync(new DefaultHttpContext(), AbortToken)).IsAuthenticated.Should().BeTrue();
         (await second.AuthenticateAsync(new DefaultHttpContext(), AbortToken)).IsAuthenticated.Should().BeFalse();
     }
@@ -66,7 +66,7 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
         services.AddLogging();
         services.AddKeyedSingleton(_Name, replacement);
 
-        services.AddDashboardAuthentication(_Name, cfg => cfg.Mode = AuthMode.None);
+        services.AddDashboardAuthentication(_Name, cfg => cfg.Mode = DashboardAuthenticationMode.Anonymous);
 
         using var provider = services.BuildServiceProvider();
         provider.GetRequiredKeyedService<IAuthService>(_Name).Should().BeSameAs(replacement);
@@ -86,10 +86,14 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
         services.AddDashboardAuthentication(_Name, configuration);
 
         using var provider = services.BuildServiceProvider();
-        var config = provider.GetRequiredService<IOptionsMonitor<AuthConfig>>().Get(_Name);
-        config.Mode.Should().Be(AuthMode.ApiKey);
+        var config = provider.GetRequiredService<IOptionsMonitor<DashboardAuthenticationOptions>>().Get(_Name);
+        config.Mode.Should().Be(DashboardAuthenticationMode.ApiKey);
         config.ApiKey.Should().Be("secret");
-        provider.GetRequiredService<IOptionsMonitor<AuthConfig>>().Get(_OtherName).Mode.Should().Be(AuthMode.None);
+        provider
+            .GetRequiredService<IOptionsMonitor<DashboardAuthenticationOptions>>()
+            .Get(_OtherName)
+            .Mode.Should()
+            .BeNull();
     }
 
     [Fact]
@@ -101,12 +105,16 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
 
         services.AddDashboardAuthentication(_Name, (cfg, sp) =>
         {
-            cfg.Mode = AuthMode.ApiKey;
+            cfg.Mode = DashboardAuthenticationMode.ApiKey;
             cfg.ApiKey = sp.GetRequiredService<ApiKeySource>().Key;
         });
 
         using var provider = services.BuildServiceProvider();
-        provider.GetRequiredService<IOptionsMonitor<AuthConfig>>().Get(_Name).ApiKey.Should().Be("from-services");
+        provider
+            .GetRequiredService<IOptionsMonitor<DashboardAuthenticationOptions>>()
+            .Get(_Name)
+            .ApiKey.Should()
+            .Be("from-services");
     }
 
     [Theory]
@@ -124,7 +132,7 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
     [Fact]
     public void add_dashboard_authentication_throws_for_basic_mode_without_credentials()
     {
-        var act = () => _ResolveConfig(cfg => cfg.Mode = AuthMode.Basic);
+        var act = () => _ResolveConfig(cfg => cfg.Mode = DashboardAuthenticationMode.Basic);
 
         act.Should().Throw<OptionsValidationException>().WithMessage("*BasicCredentials*");
     }
@@ -132,7 +140,7 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
     [Fact]
     public void add_dashboard_authentication_throws_for_api_key_mode_without_key()
     {
-        var act = () => _ResolveConfig(cfg => cfg.Mode = AuthMode.ApiKey);
+        var act = () => _ResolveConfig(cfg => cfg.Mode = DashboardAuthenticationMode.ApiKey);
 
         act.Should().Throw<OptionsValidationException>().WithMessage("*ApiKey*");
     }
@@ -154,9 +162,9 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
     }
 
     [Theory]
-    [InlineData(AuthMode.None)]
-    [InlineData(AuthMode.Host)]
-    public void add_dashboard_authentication_passes_for_credentialless_modes(AuthMode mode)
+    [InlineData(DashboardAuthenticationMode.Anonymous)]
+    [InlineData(DashboardAuthenticationMode.Host)]
+    public void add_dashboard_authentication_passes_for_credentialless_modes(DashboardAuthenticationMode mode)
     {
         var act = () => _ResolveConfig(cfg => cfg.Mode = mode);
 
@@ -169,7 +177,7 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
         var act = () =>
             _ResolveConfig(cfg =>
             {
-                cfg.Mode = AuthMode.Basic;
+                cfg.Mode = DashboardAuthenticationMode.Basic;
                 cfg.BasicCredentials = Convert.ToBase64String(Encoding.UTF8.GetBytes("admin:pass"));
             });
 
@@ -221,7 +229,7 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
         var act = () =>
             _ResolveConfig(cfg =>
             {
-                cfg.Mode = AuthMode.Host;
+                cfg.Mode = DashboardAuthenticationMode.Host;
                 configure(cfg.Host);
             });
 
@@ -234,7 +242,7 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
         var act = () =>
             _ResolveConfig(cfg =>
             {
-                cfg.Mode = AuthMode.Host;
+                cfg.Mode = DashboardAuthenticationMode.Host;
                 cfg.Host.SessionIdleTimeout = TimeSpan.FromMinutes(10);
                 cfg.Host.SessionLifetime = TimeSpan.FromMinutes(10);
                 cfg.Host.RevalidationInterval = TimeSpan.FromMinutes(5);
@@ -252,14 +260,14 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
         var act = () =>
             _ResolveConfig(cfg =>
             {
-                cfg.Mode = AuthMode.None;
+                cfg.Mode = DashboardAuthenticationMode.Anonymous;
                 cfg.Host.SessionIdleTimeout = TimeSpan.Zero;
             });
 
         act.Should().NotThrow();
     }
 
-    private static void _ResolveConfig(Action<AuthConfig> setupAction)
+    private static void _ResolveConfig(Action<DashboardAuthenticationOptions> setupAction)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -268,8 +276,8 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
         using var provider = services.BuildServiceProvider();
         using var scope = provider.CreateScope();
 
-        // Resolving the keyed auth service reads the named AuthConfig, which runs the FluentValidation options
-        // pipeline: the single validation point for every construction path.
+        // Resolving the keyed auth service reads the named DashboardAuthenticationOptions, which runs the
+        // FluentValidation options pipeline: the single validation point for every construction path.
         scope.ServiceProvider.GetRequiredKeyedService<IAuthService>(_Name);
     }
 

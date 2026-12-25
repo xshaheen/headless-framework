@@ -257,7 +257,7 @@ public sealed class JobSignalTests : TestBase
                 WorkflowId = malformedWfId,
                 Function = SignalTestModule.FunctionName,
                 Status = JobStatus.Idle,
-                ExecutionTime = now,
+                ScheduledAt = now,
                 Children =
                 [
                     new TimeJobEntity
@@ -304,7 +304,7 @@ public sealed class JobSignalTests : TestBase
                 WorkflowId = fanOutWaitWfId,
                 Function = SignalTestModule.FunctionName,
                 Status = JobStatus.Idle,
-                ExecutionTime = now,
+                ScheduledAt = now,
                 Children =
                 [
                     new TimeJobEntity
@@ -349,7 +349,7 @@ public sealed class JobSignalTests : TestBase
 
             // 3. Zero-slack wait claim on InMemory via QueueTimeJobsAsync & AcquireImmediateTimeJobsAsync:
             //    with FakeTimeProvider, an ordinary job due 600ms ahead (inside 1s due slack) IS claimed, while an
-            //    armed wait at the exact same future due time AND an unarmed wait (ExecutionTime == null) are NOT.
+            //    armed wait at the exact same future due time AND an unarmed wait (ScheduledAt == null) are NOT.
             var scheduler = host.Services.GetRequiredService<IJobScheduler>();
             var zsCorr = Guid.NewGuid().ToString("N");
             var zsBuilder = JobWorkflow.Named("mem-zero-slack").Start(new SignalStepArgs(zsCorr, "start"));
@@ -373,7 +373,7 @@ public sealed class JobSignalTests : TestBase
             );
             var controlId = await scheduler.ScheduleAsync(
                 new SignalStepArgs(zsCorr, "control"),
-                new DateTimeOffset(futureWait.ExecutionTime!.Value, TimeSpan.Zero),
+                new DateTimeOffset(futureWait.ScheduledAt!.Value, TimeSpan.Zero),
                 AbortToken
             );
             var controlRow = (await store.GetTimeJobByIdAsync(controlId, AbortToken))!;
@@ -471,7 +471,7 @@ public sealed class JobSignalTests : TestBase
         {
             var implicitAct = () =>
                 scheduler.SignalAsync(_Payment, "blank-ambient-implicit", new PaymentPayload("t1", 1m), AbortToken);
-            await implicitAct.Should().ThrowAsync<JobValidatorException>();
+            await implicitAct.Should().ThrowAsync<JobValidationException>();
 
             var explicitAct = () =>
                 scheduler.SignalAsync(
@@ -481,7 +481,7 @@ public sealed class JobSignalTests : TestBase
                     new JobSignalOptions { TenantId = "tenant-a" },
                     AbortToken
                 );
-            await explicitAct.Should().ThrowAsync<JobValidatorException>();
+            await explicitAct.Should().ThrowAsync<JobValidationException>();
         }
 
         (await store.GetUnmatchedSignalRepliesAsync(10, AbortToken))
@@ -836,7 +836,7 @@ public sealed class JobSignalTests : TestBase
                 WorkflowId = wfId,
                 Function = SignalTestModule.FunctionName,
                 Status = JobStatus.Idle,
-                ExecutionTime = now.UtcDateTime,
+                ScheduledAt = now.UtcDateTime,
                 CreatedAt = now,
                 UpdatedAt = now,
                 Children =
@@ -890,7 +890,7 @@ public sealed class JobSignalTests : TestBase
                 WorkflowId = wfNoWaitId,
                 Function = SignalTestModule.FunctionName,
                 Status = JobStatus.Idle,
-                ExecutionTime = now.UtcDateTime,
+                ScheduledAt = now.UtcDateTime,
                 CreatedAt = now,
                 UpdatedAt = now,
             },

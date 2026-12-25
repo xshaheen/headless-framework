@@ -96,6 +96,17 @@ internal sealed class Dispatcher
     }
 
     /// <summary>
+    /// The messages of a batch consumer on this host that joined a batch which has not started; zero when it holds none,
+    /// and <see langword="null"/> while the dispatcher is not running. A message is stored before it joins its batch, so
+    /// a test on a frozen clock waits for this count, not for the stored row, before it moves the clock past the
+    /// maximum wait.
+    /// </summary>
+    internal int? BatchBuffered(MessageLane lane, string consumerIdentity)
+    {
+        return Volatile.Read(ref _batcher)?.BufferedOf(CircuitBreakerKeys.For(lane, consumerIdentity));
+    }
+
+    /// <summary>
     /// Closes every batch the batch consumers are still gathering and hands it to its consumer without waiting for the
     /// clock, so a test on a frozen clock never waits out a maximum wait.
     /// </summary>
@@ -107,6 +118,12 @@ internal sealed class Dispatcher
     {
         return Volatile.Read(ref _batcher)?.FlushAsync() ?? Task.CompletedTask;
     }
+
+    // The sent rows the default send loop may still be marking when it starts the next send. A host that dies leaves at
+    // most this many sent rows unmarked, and the relay sends those again. Each one holds a storage connection, so the
+    // window stays small: on PostgreSQL and SQL Server it gave about three times the throughput of waiting for each
+    // mark, and 64 gave no more.
+    private const int _MarkingWindow = 8;
 
     // How long a committed publish (or one unit-of-work flush) may wait for room in a full publish channel. Long
     // enough to ride out a burst the sender is about to drain, short enough that a saturated host adds a small,
@@ -124,6 +141,23 @@ internal sealed class Dispatcher
 
     private CancellationTokenSource TasksCts =>
         _tasksCts ?? throw new InvalidOperationException("Dispatcher is not started.");
+
+    // Ends a publish waiting for its next in-process retry when the dispatcher stops. A send started from a caller's own
+    // thread can read it before the dispatcher starts or after its shutdown disposed the source.
+    private CancellationToken RunToken
+    {
+        get
+        {
+            try
+            {
+                return _tasksCts?.Token ?? CancellationToken.None;
+            }
+            catch (ObjectDisposedException)
+            {
+                return _DispatcherStoppedToken;
+            }
+        }
+    }
 
     private Channel<PublishedDispatchWork> PublishedChannel
     {
@@ -160,8 +194,8 @@ internal sealed class Dispatcher
         _scopeFactory = scopeFactory;
         _hostApplicationLifetime = hostApplicationLifetime;
         _methodMatcherCache = methodMatcherCache;
-        // The bound on a lease call waits out a store that stopped answering, and the committed capacity wait a sender
-        // that fell behind, so both run apart from the app clock.
+        // The bound on a lease call waits out a store that stopped answering, the committed capacity wait a sender that
+        // fell behind, and the shutdown budget work that does not finish, so all of them run apart from the app clock.
         _backoffClock = serviceProvider is null ? TimeProvider.System : BackoffClock.Resolve(serviceProvider);
         _circuitBreaker = serviceProvider?.GetService<ICircuitBreakerStateManager>();
         _batchExecutor = serviceProvider?.GetService<IConsumeBatchExecutor>();
@@ -750,7 +784,7 @@ internal sealed class Dispatcher
 
         try
         {
-            await shutdownTask.WaitAsync(timeout, _timeProvider, CancellationToken.None).ConfigureAwait(false);
+            await shutdownTask.WaitAsync(timeout, _backoffClock, CancellationToken.None).ConfigureAwait(false);
         }
         catch (TimeoutException ex)
         {
@@ -1171,18 +1205,24 @@ internal sealed class Dispatcher
 
     private async Task _SendScheduledMessageDirectlyAsync(MediumMessage message)
     {
+        var stoppingToken = RunToken;
         try
         {
             await using var dispatchScope = _scopeFactory.CreateAsyncScope();
-            var result = await _sender.SendAsync(message, dispatchScope.ServiceProvider).ConfigureAwait(false);
-            if (!result.Succeeded && !_IsDeliverByDrop(result))
+            var result = await _sender
+                .SendAsync(message, dispatchScope.ServiceProvider, stoppingToken)
+                .ConfigureAwait(false);
+            if (!result.Succeeded && !_IsDeliverByDrop(result) && !_IsStopped(result.Exception, stoppingToken))
             {
                 _logger.DelayedMessageSendFailed(message.StorageId);
             }
         }
         catch (Exception ex)
         {
-            _logger.ScheduledMessageSendError(ex, message.StorageId);
+            if (!_IsStopped(ex, stoppingToken))
+            {
+                _logger.ScheduledMessageSendError(ex, message.StorageId);
+            }
         }
     }
 
@@ -1190,33 +1230,13 @@ internal sealed class Dispatcher
 
     #region Background Workers - Sending
 
+    // Both modes send on a sliding window. In parallel mode the window bounds whole sends, so one slow send holds only
+    // its own slot instead of every other send of its batch. In the default mode the next send starts once the broker
+    // accepted the previous one, which keeps the send order, and the window bounds the sent rows still being marked.
+    // Waiting for each mark instead would cap the host at one message per durable commit.
     private async Task _SendingAsync()
     {
-        try
-        {
-            if (_enableParallelSend)
-            {
-                await _SendWindowedAsync().ConfigureAwait(false);
-
-                return;
-            }
-
-            while (await PublishedChannel.Reader.WaitToReadAsync(TasksCts.Token).ConfigureAwait(false))
-            {
-                await _SendBatchSequentialAsync().ConfigureAwait(false);
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            // Expected during shutdown
-        }
-    }
-
-    // A sliding window rather than read-a-batch-then-await-all: one slow send would otherwise hold every other
-    // slot in its batch idle, which caps throughput at roughly width / slow-send-latency for a transport with a tail.
-    private async Task _SendWindowedAsync()
-    {
-        var width = _CalculateBatchSize();
+        var width = _enableParallelSend ? _CalculateBatchSize() : _MarkingWindow;
         using var window = new SemaphoreSlim(width, width);
 
         try
@@ -1240,9 +1260,23 @@ internal sealed class Dispatcher
                 }
 
 #pragma warning disable CA2025 // False positive: the finally block re-acquires every slot, so no send outlives the semaphore.
-                _ = _SendInWindowAsync(work, window);
+                if (_enableParallelSend)
+                {
+                    _ = _SendInWindowAsync(work, window);
+                    continue;
+                }
+
+                var accepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                work.Message.BrokerAccepted = accepted;
+
+                // A send the broker never accepts ends without the signal, once its immediate retries are spent.
+                _ = await Task.WhenAny(accepted.Task, _SendInWindowAsync(work, window)).ConfigureAwait(false);
 #pragma warning restore CA2025
             }
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected during shutdown
         }
         finally
         {
@@ -1266,14 +1300,6 @@ internal sealed class Dispatcher
         }
     }
 
-    private async Task _SendBatchSequentialAsync()
-    {
-        while (!TasksCts.Token.IsCancellationRequested && PublishedChannel.Reader.TryRead(out var work))
-        {
-            await _SendMessageAsync(work).ConfigureAwait(false);
-        }
-    }
-
     private async Task _SendMessageAsync(PublishedDispatchWork work)
     {
         var (message, retryAttempt, _) = work;
@@ -1283,22 +1309,26 @@ internal sealed class Dispatcher
         }
 
         RetryExecutionState? executionState = retryAttempt is null ? null : new RetryExecutionState();
+        var stoppingToken = RunToken;
         try
         {
             await using var dispatchScope = _scopeFactory.CreateAsyncScope();
             var result = executionState is null
-                ? await _sender.SendAsync(message, dispatchScope.ServiceProvider).ConfigureAwait(false)
+                ? await _sender.SendAsync(message, dispatchScope.ServiceProvider, stoppingToken).ConfigureAwait(false)
                 : await _sender
-                    .SendRetryAsync(message, dispatchScope.ServiceProvider, executionState)
+                    .SendRetryAsync(message, dispatchScope.ServiceProvider, executionState, stoppingToken)
                     .ConfigureAwait(false);
-            if (!result.Succeeded && !_IsDeliverByDrop(result))
+            if (!result.Succeeded && !_IsDeliverByDrop(result) && !_IsStopped(result.Exception, stoppingToken))
             {
                 _logger.MessagePublishException(result.Exception, message.Origin.Id, result.ToString());
             }
         }
         catch (Exception ex)
         {
-            _logger.TransportSendError(ex, message.StorageId);
+            if (!_IsStopped(ex, stoppingToken))
+            {
+                _logger.TransportSendError(ex, message.StorageId);
+            }
         }
         finally
         {
@@ -1311,15 +1341,16 @@ internal sealed class Dispatcher
 
     private async Task _SendMessageDirectlyAsync(MediumMessage message, RetryExecutionState? executionState = null)
     {
+        var stoppingToken = RunToken;
         try
         {
             await using var dispatchScope = _scopeFactory.CreateAsyncScope();
             var result = executionState is null
-                ? await _sender.SendAsync(message, dispatchScope.ServiceProvider).ConfigureAwait(false)
+                ? await _sender.SendAsync(message, dispatchScope.ServiceProvider, stoppingToken).ConfigureAwait(false)
                 : await _sender
-                    .SendRetryAsync(message, dispatchScope.ServiceProvider, executionState)
+                    .SendRetryAsync(message, dispatchScope.ServiceProvider, executionState, stoppingToken)
                     .ConfigureAwait(false);
-            if (!result.Succeeded && !_IsDeliverByDrop(result))
+            if (!result.Succeeded && !_IsDeliverByDrop(result) && !_IsStopped(result.Exception, stoppingToken))
             {
                 _logger.MessagePublishException(result.Exception, message.Origin.Id, result.ToString());
             }
@@ -1330,12 +1361,29 @@ internal sealed class Dispatcher
             // construction, or transport itself must not propagate to the channel-reader loop. The
             // outer EnqueueToPublish catches OCEs only — non-OCE exceptions previously escaped
             // through this method and unwound to the caller.
-            _logger.TransportSendError(ex, message.StorageId);
+            if (!_IsStopped(ex, stoppingToken))
+            {
+                _logger.TransportSendError(ex, message.StorageId);
+            }
         }
     }
 
     // A row past its delivery deadline is a designed drop the sender already logged and counted, not a publish failure.
     private static bool _IsDeliverByDrop(OperateResult result) => result.Exception is MessageDeliverByExceededException;
+
+    // A publish that the dispatcher's or the host's stop cut off wrote nothing and stays due for persisted retry, so it is
+    // not a failure to report either.
+    private bool _IsStopped(Exception? exception, CancellationToken stoppingToken)
+    {
+        return exception is not null
+            && (
+                RetryHelper.IsCancellation(exception, stoppingToken)
+                || RetryHelper.IsCancellation(
+                    exception,
+                    _hostApplicationLifetime?.ApplicationStopping ?? CancellationToken.None
+                )
+            );
+    }
 
     #endregion
 
@@ -1852,7 +1900,7 @@ internal sealed class Dispatcher
     {
         using var drainCts =
             timeout > TimeSpan.Zero
-                ? new CancellationTokenSource(timeout, _timeProvider)
+                ? new CancellationTokenSource(timeout, _backoffClock)
                 : new CancellationTokenSource();
         if (timeout <= TimeSpan.Zero)
         {

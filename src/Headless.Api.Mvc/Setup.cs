@@ -17,6 +17,8 @@ public static class SetupMvc
     ///   <item>MVC behavior options: enables 406 Not Acceptable for unsupported MIME types, clears the
     ///         default model-validator providers, and shapes the automatic <c>[ApiController]</c> 400 for a value
     ///         that cannot be bound.</item>
+    ///   <item>Request binding shared with Minimal API: enums outside the body bind by the host's <c>EnumNaming</c>
+    ///         when it has one, and a Minimal API endpoint refuses a content type only after authorization.</item>
     /// </list>
     /// </summary>
     /// <param name="services">The service collection to configure.</param>
@@ -25,6 +27,7 @@ public static class SetupMvc
     {
         services.ConfigureOptions<ConfigureMvcJsonOptions>();
         services.ConfigureOptions<ConfigureMvcApiOptions>();
+        services.AddRequestBinding();
 
         return services;
     }
@@ -37,8 +40,7 @@ public static class SetupMvc
     /// <returns><paramref name="builder"/> for chaining.</returns>
     public static WebApplicationBuilder ConfigureHeadlessMvc(this WebApplicationBuilder builder)
     {
-        builder.Services.ConfigureOptions<ConfigureMvcJsonOptions>();
-        builder.Services.ConfigureOptions<ConfigureMvcApiOptions>();
+        builder.Services.ConfigureHeadlessMvc();
 
         return builder;
     }

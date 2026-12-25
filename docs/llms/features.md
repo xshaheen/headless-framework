@@ -48,10 +48,10 @@ builder.Services.AddHeadlessFeatures(setup => setup.UseEntityFramework<AppDbCont
 - Run the `seed` verb to save definitions to the database. Do not call `IDynamicFeatureDefinitionStore.SaveAsync` yourself. See [Definition seeding](#definition-seeding).
 - Write through `IFeatureManager` or `unit.Features`. Both update the value cache. A write through raw SQL, a direct `DbContext`, or the PostgreSQL or SQL Server repository leaves the cache stale until it expires.
 - To commit a feature value with your other writes, write on the unit you hold: `unit.Features.SetForTenantAsync(...)`. The injected `IFeatureManager` never joins a unit. See [Writing feature values inside a unit of work](#writing-feature-values-inside-a-unit-of-work).
-- `SetAsync` with `forceToSet: false` (the default) stores nothing when the value equals what the next lower provider supplies. Pass `forceToSet: true` to persist the value anyway. `GrantAsync` and `RevokeAsync` always force.
+- A write stores the value you pass, also when it equals the inherited one, and the scope then stops following later changes to the inherited value. To make a tenant or an edition inherit, write `null`, not a copy of the inherited value. See [Writing values](#writing-values).
 - To write several features atomically, call `SetAsync(values, providerName, providerKey)` with an `IReadOnlyDictionary<string, string?>`. See [Writing values](#writing-values).
 - For an edit form that must not overwrite another admin's save, read with `GetVersionedAsync(names, providerName, providerKey)` and save with `SetVersionedAsync(values, providerName, providerKey, version)`. A stale save throws `VersionMismatchException` (a subclass of `ConflictException`) with `g:feature_version_mismatch` (`FeatureErrors.Codes.FeatureVersionMismatch`, namespace `Headless.Features.Resources`). Over HTTP, the Headless API exception handler maps it to 412 `g:precondition_failed` when the endpoint accepted an `If-Match` tag, and to 409 `g:feature_version_mismatch` otherwise. See [Editing a group with optimistic concurrency](#editing-a-group-with-optimistic-concurrency).
-- `DeleteAsync(providerName, providerKey)` removes every value each writable provider stores for one provider key in a single batch (including values whose definition no longer exists), for example every override of a deleted tenant. It skips read-only providers.
+- `DeleteAsync(providerName, providerKey)` removes every value each writable provider stores for one provider key in a single batch (including values whose definition no longer exists), for example every override of a deleted tenant. It skips read-only providers. For a name no provider is registered under, the values left in the feature store are deleted, so you can clean up after a provider you removed. Always pass the key: `null` throws `ArgumentNullException` and never means the current tenant or edition. A key with leading or trailing white space, a NUL character, or an unpaired UTF-16 surrogate throws `ArgumentException`.
 - `FeatureDefinition.Providers` limits which providers may hold a value. An empty list allows all. A write through another provider throws `ConflictException` with error code `g:feature_provider_not_allowed` (`FeatureErrors.Codes.FeatureProviderNotAllowed`), and reads ignore a value another provider holds. A feature limited to `Edition` cannot be overridden by a tenant value.
 - Gate HTTP endpoints with `[RequiresFeature("Name")]`, `.WithMetadata(new RequiresFeatureAttribute("Name"))`, or `.RequireAuthorization(policy => policy.RequireFeatures("Name"))`. A disabled feature returns 403 (401 for an anonymous caller). `IFeatureManager.EnsureEnabledAsync` in application code throws `ConflictException` instead, returned as 409. See [Gating HTTP endpoints](#gating-http-endpoints).
 - Never combine `[AllowAnonymous]` with a feature gate. `[AllowAnonymous]` skips all authorization, feature requirements included.
@@ -101,7 +101,7 @@ Place a custom provider with one of two calls. Both work whether they run before
 
 The `Edition` provider reads the edition of the ambient tenant. It takes the edition claim (`UserClaimTypes.EditionId`) from the current principal only when that principal belongs to the tenant: its `tenant_id` claim matches `ICurrentTenant.Id` or is absent, and the manager has not switched to another tenant for the call.
 
-Otherwise, and whenever no principal exists (a job or a message consumer restores the tenant, not the principal), the provider calls your `ITenantEditionResolver`, if you registered one:
+Otherwise, and whenever no principal exists (a job or a message consumer restores the tenant, not the principal, and a worker host registers no `ICurrentPrincipalAccessor`), the provider calls your `ITenantEditionResolver`, if you registered one:
 
 ```csharp
 builder.Services.AddSingleton<ITenantEditionResolver, MyEditionResolver>();
@@ -109,7 +109,7 @@ builder.Services.AddSingleton<ITenantEditionResolver, MyEditionResolver>();
 
 `ITenantEditionResolver.GetEditionIdAsync(tenantId, cancellationToken)` maps a tenant id to its edition id. Without a resolver, those reads see no edition value. The framework calls the resolver when a requested feature still needs an edition value. Cache its answer if resolving the edition requires I/O.
 
-Writes follow the same rule. `SetForTenantAsync` clears a value that equals what the tenant inherits. When the manager cannot tell the edition of the tenant being written (no matching principal and no resolver), it stores the value as written instead of comparing it with the caller's edition. A host administrator's downgrade is therefore never dropped as a no-op. `GetForTenantAsync(name, tenantId)` and `GetAllForTenantAsync(tenantId)` with fallback read the edition of `tenantId`, not the caller's.
+`GetForTenantAsync(name, tenantId)` and `GetAllForTenantAsync(tenantId)` with fallback read the edition of `tenantId`, not the caller's. A write for a named tenant stores the value it receives and never asks for that tenant's edition.
 
 ### Static and dynamic definition stores
 
@@ -124,14 +124,16 @@ Resolved values are cached in the registered `ICache`, or in the named cache `Fe
 - `IFeatureManager` writes and deletes update the affected cache entries. A distributed or hybrid cache propagates the change to other nodes through `CacheInvalidationMessage`, so the window between nodes is the cache backplane's.
 - A write through `unit.Features` updates the cache only after its unit commits. A rolled-back unit leaves the cache unchanged.
 - When a `unit.Features` write, a `SetVersionedAsync` save, a delete's extra provider scopes, or a direct EF `IFeatureValueRecordRepository` write cannot update the cache after the commit, the written entries are removed, so the next read loads the committed value from storage. It logs the fault as warning `FailedToInvalidateFeatureCacheAfterCommit` and never throws, because the write is durable. When the removal fails too, it logs error `FailedToRemoveFeatureCacheAfterFailedSync`, and the old value stays cached until the entry expires (5 hours).
-- When any other `IFeatureManager` write (a set without a version, or a delete's requested provider scope) cannot update the cache, the call throws the cache or storage fault, although the value is already stored. The written entries are removed first, so the next read loads the stored value. Retrying the call is safe. When the removal fails too, it logs error `FailedToRemoveFeatureCacheAfterFailedSync`, and the old value stays cached until the entry expires.
+- When any other `IFeatureManager` write (a set without a version, or a delete's requested provider scope) cannot update the cache, the call throws the cache or storage fault, although the value is already stored. The written entries are removed first, so the next read loads the stored value. A delete that throws this way has already published its `FeatureChangedMessage`. When the removal fails too, it logs error `FailedToRemoveFeatureCacheAfterFailedSync`, and the old value stays cached until the entry expires or until a retry clears it.
+- Retry a delete that threw until it succeeds. The retry clears the deleted values the first call left cached, also when another writer has added a value to the scope in between, and `DeleteAsync(providerName, providerKey)` announces the names it cleared. It keeps throwing while the shared tier of a hybrid cache cannot be reached. The one exception is a scope delete on another instance: it trusts each name its local tier already holds as empty and does not check that name's shared entry, so retry on the instance that threw. When a fault hides the entries from a scope delete, or another caller reads the scope while the delete runs, it also announces defined names that may have held no value.
+- A retried `DeleteAsync(providerName, providerKey)` clears only names that still have a definition. A deleted value whose definition is gone stays cached until the entry expires. It is served only if the definition returns before then, or to a direct `IFeatureValueStore` read. Clear it with `IFeatureValueStore.DeleteAsync(name, providerName, providerKey)`. The first call's `FeatureChangedMessage` lists the names.
 - A direct write to the EF `IFeatureValueRecordRepository` also updates the cache.
 - A write through raw SQL, a direct `DbContext`, or the PostgreSQL or SQL Server repository leaves the cache stale.
 - Concurrent writers and readers leave the last committed value cached. Each store write costs one extra repository read to guarantee this.
 
 ### Reacting to a change
 
-`IFeatureManager` publishes one `FeatureChangedMessage` over `IBus` after each successful `SetAsync` or `DeleteAsync`. It lists every feature name the call changed, with `ProviderName` and `ProviderKey` for the scope. Use it to refresh state you copied out of the feature manager instead of polling.
+`IFeatureManager` publishes one `FeatureChangedMessage` over `IBus` after each successful `SetAsync` or `DeleteAsync`, and after a `DeleteAsync` that removed values and then threw. It lists every feature name the call changed, with `ProviderName` and `ProviderKey` for the scope. Use it to refresh state you copied out of the feature manager instead of polling.
 
 - **Consume on every instance.** The state lives in each process, so use an [every-instance consumer](messaging/consumers.md#every-instance-bus-delivery). Delivery is at most once, so also reload in `OnSubscriptionEstablishedAsync`.
 - **Wire contract.** The message name is `headless.features.changed` on `MessageLanes.Bus`, contract version `1` (`FeatureChangedMessage.MessageName`). `AddHeadlessFeatures` declares it, so your consumer needs no `Message<T>` declaration. Naming conventions (`UseConventions`) do not rename it. Only `MessagingOptions.MessageNamePrefix` applies.
@@ -184,9 +186,10 @@ public sealed class ReloadTenantFeatures(TenantFeatureCache cache) : IConsume<Fe
 
 ### Writing values
 
-`SetAsync(name, value, providerName, providerKey, forceToSet)` writes one value. `SetAsync(values, providerName, providerKey, forceToSet)` writes a batch from an `IReadOnlyDictionary<string, string?>` keyed by feature name. The single-name call is the one-entry batch.
+`SetAsync(name, value, providerName, providerKey)` writes one value. `SetAsync(values, providerName, providerKey)` writes a batch from an `IReadOnlyDictionary<string, string?>` keyed by feature name. The single-name call is the one-entry batch.
 
-- A `null` value clears that feature's row under the exact provider key the provider resolves. It does not clear the feature under other keys.
+- A write stores the value it receives, also when the value equals what the scope inherits. The scope then keeps that value when the default or its edition changes. An empty string is a value and does not clear. With `SetAsync`, write only the values a user changed, because writing back every value a form displayed fixes all of them at that scope. A versioned save takes every name you read, with `null` for a name the scope does not set ([Editing a group with optimistic concurrency](#editing-a-group-with-optimistic-concurrency)).
+- A `null` value makes the scope inherit again: it clears that feature's row under the exact provider key the provider resolves. It does not clear the feature under other keys.
 - Every name, the provider, and its writability are checked before anything is written. An undefined name or a read-only provider rejects the whole batch with `ConflictException` and changes nothing.
 - The built-in stores write the batch in one transaction. A failed write leaves every value unchanged. A successful one publishes a single `FeatureChangedMessage` listing every name.
 - An empty dictionary writes and publishes nothing.
@@ -215,7 +218,7 @@ app.MapPut("/editions/{editionId}/features/reporting", async (string editionId, 
 
     // Every name of the group, so an omitted name clears its value instead of failing the version check.
     var values = reporting.ToDictionary(name => name, name => body.GetValueOrDefault(name), StringComparer.Ordinal);
-    var savedVersion = await features.SetVersionedAsync(values, FeatureValueProviderNames.Edition, editionId, version, forceToSet: true, cancellationToken: ct);
+    var savedVersion = await features.SetVersionedAsync(values, FeatureValueProviderNames.Edition, editionId, version, ct);
     response.Headers.ETag = EntityTag.CreateStrong(savedVersion).HeaderValue;
 
     return Results.NoContent();
@@ -223,12 +226,12 @@ app.MapPut("/editions/{editionId}/features/reporting", async (string editionId, 
 .RequireIfMatch();
 ```
 
-**Verify:** in a test, call `GetVersionedAsync`, write one of the names with `SetForEditionAsync`, then call `SetVersionedAsync` with the version you read. It throws `VersionMismatchException` (assignable to `ConflictException`) whose `Errors[0].Code` is `g:feature_version_mismatch`, and the other write's value is still stored. Over HTTP, a stale save on a `.RequireIfMatch()` endpoint answers 412 `g:precondition_failed`; on an endpoint without `RequireIfMatch`, it answers 409 `g:feature_version_mismatch`.
+**Verify:** in a test, call `GetVersionedAsync`, write one of the names with `SetForEditionAsync`, then call `SetVersionedAsync` with the version you read. It throws `VersionMismatchException` (assignable to `ConflictException`) whose `Error.Code` is `g:feature_version_mismatch`, and the other write's value is still stored. Over HTTP, a stale save on a `.RequireIfMatch()` endpoint answers 412 `g:precondition_failed`; on an endpoint without `RequireIfMatch`, it answers 409 `g:feature_version_mismatch`.
 
 - **The group.** The version covers the names you pass, in one provider scope (`providerName` and the key the provider resolves). Two forms over different names do not block each other.
 - **Same names on save.** Save exactly the names you read. Another name set has another version, so a save with fewer or more names throws `g:feature_version_mismatch`.
 - **Stored representation.** The version covers the current local rows, not write history. An unchanged save writes nothing and returns the same token. An absent → set → cleared sequence can reuse its original token.
-- **Scope-local editing.** `GetVersionedAsync` defaults to `fallback: false`, so it returns only what the scope stores. Use `forceToSet: true` on saves as above. The save then preserves explicit local values even when they equal an inherited value. Do not pass `fallback: true` for an edit form: the version never covers inherited values, so a form that saves an inherited value back unchanged stores it as a local override, even after the inherited value changed, and no version mismatch reports it. If you display inherited values, read them separately and never submit them as local values.
+- **Scope-local editing.** `GetVersionedAsync` defaults to `fallback: false`, so it returns only what the scope stores. A save stores every non-null value it receives, also one that equals the inherited value. Do not pass `fallback: true` for an edit form: a form that saves an inherited value back unchanged stores it as a local override, and the scope stops following the inherited value. The version never covers inherited values, so no version mismatch reports it. If you display inherited values, read them separately and never submit them as local values.
 - **Read from storage.** `GetVersionedAsync` reads the scope's values from the database, not the cache.
 - **Atomicity.** The check and the write run in one serializable transaction. Of two saves that change the same group from one version, at most one succeeds. A serialization, deadlock, or unique-violation failure, including one reported at commit, triggers a fresh storage read. A changed version produces a version conflict. An unchanged version permits another attempt, up to three attempts. When the third attempt also conflicts, the save throws the same `VersionMismatchException`, so the client re-reads and retries instead of receiving a 500. A lost commit reply never triggers replay. If storage confirms the intended representation, the save returns its version. Otherwise, the original failure propagates.
 - **Returned version.** `SetVersionedAsync` returns the resulting token computed inside its transaction. Return that token as the PUT response's ETag, rather than issuing a later GET that could observe another writer. A cache-maintenance failure after a confirmed commit does not reject the save. The store removes the affected entries and logs the fault, as [Value caching](#value-caching) describes.
@@ -251,11 +254,11 @@ await factory.RunAsync(db, async (unit, ct) =>
 
 - **Which unit joins.** Any unit with a live relational transaction on the database the storage uses: an EF unit (`BeginAsync(db)`, `RunAsync(db, …)`) or a raw ADO.NET unit (`BeginAsync(connection)`), on all three stores. A unit on another database, a unit with no resource, or a completed unit throws `InvalidOperationException` before any write, and the unit stays usable. `unit.Features` also throws `InvalidOperationException` when `AddHeadlessFeatures` was not called.
 - **EF with a retrying execution strategy.** A context with `EnableRetryOnFailure` joins only from inside `RunAsync(db, …)`. From a raw ADO.NET unit it throws `InvalidOperationException` naming `RunAsync(db, …)`.
-- **Inherited values.** The no-op comparison with the next provider reads inside the unit's transaction, so it sees values the same unit already wrote.
-- **Deleting a scope.** `unit.Features.DeleteAsync` deletes every value each writable provider stores for the key, including values whose definition no longer exists.
+- **Deleting a scope.** `unit.Features.DeleteAsync` deletes every value each writable provider stores for the key, including values whose definition no longer exists. It treats the key and an unregistered provider name as `IFeatureManager.DeleteAsync` does.
 - **One attempt.** An enlisted batch is not retried on a concurrent-writer collision. The failed statement aborts the unit's transaction, and the unit's owner decides whether to run the unit again.
 - **After commit.** The cache update and `FeatureChangedMessage` run after the unit commits. A rolled-back unit does neither.
 - **Replay.** Inside an owned `RunAsync` block, the writes replay with the block. Inside an observed unit (a domain-event handler in the `HeadlessDbContext` save pipeline), the first write calls `IUnitOfWork.PreventRetry()`.
+- **Custom providers.** `unit.Features` refuses an `IFeatureValueProvider` that does not also implement `IEnlistableFeatureValueProvider`. See [Custom value providers](#custom-value-providers).
 - **Replacing `IFeatureManager`.** `unit.Features` keeps using the framework's implementation.
 
 **Verify:** in a test, throw after `unit.Features.SetForTenantAsync(...)` inside `RunAsync` and assert `GetForTenantAsync` still returns the old value.
@@ -492,15 +495,15 @@ Widen the column before, or with, the code that writes longer values. Narrowing 
 
 Implement `IFeatureValueReadProvider` (read-only) or `IFeatureValueProvider` (read-write) and register it with `services.AddFeatureValueProvider<T>()` (highest priority) or `services.AddFeatureValueProviderBelow<T, THigher>()` (directly below `THigher`), as [Resolution order](#resolution-order) describes. `AddFeatureValueProvider<T>()` is idempotent by type.
 
-- Implement `IFeatureValueReadProvider.GetAllAsync`. Every multi-name read (`GetAllAsync(featureNames)`, `GetAllAsync(providerName, …)`, multi-name `IsEnabledAsync` and `EnsureEnabledAsync`, and batched fallback comparisons) asks each provider once with the whole batch through it. Without it, the provider's features disappear from bulk results.
+- Implement `IFeatureValueReadProvider.GetAllAsync`. Every multi-name read (`GetAllAsync(featureNames)`, `GetAllAsync(providerName, …)`, and multi-name `IsEnabledAsync` and `EnsureEnabledAsync`) asks each provider once with the whole batch through it. Without it, the provider's features disappear from bulk results.
 - `IFeatureValueProvider.SetAllAsync` defaults to one `SetAsync` or `ClearAsync` per entry; override it when your source can apply a batch atomically. Implement `IFeatureValueProvider.DeleteAllAsync` to delete every value stored under a provider key in one operation.
-- To join a unit of work, override `GetAllEnlistedAsync` (and `GetOrDefaultEnlistedAsync`, both defaulting to their ordinary reads), `SetAllEnlistedAsync`, and `DeleteAllEnlistedAsync` (both default to throwing `NotSupportedException`). A custom `IFeatureValueRecordRepository` likewise implements `GetListEnlistedAsync` and `SaveEnlistedAsync`.
+- To join a unit of work, also implement `IEnlistableFeatureValueProvider` (`SetAllEnlistedAsync` and `DeleteAllEnlistedAsync`). `StoreFeatureValueProvider` already does. Without it, a write or delete through `unit.Features` throws `NotSupportedException` naming the provider and the interface, and writes nothing in the unit. `GetAllEnlistedAsync` and `GetOrDefaultEnlistedAsync` are optional reads on a unit's transaction, and default to the ordinary reads. A write does not call them, so override them only for your own callers. A custom `IFeatureValueRecordRepository` likewise implements `GetListEnlistedAsync` and `SaveEnlistedAsync`.
 
 ### Client-visible features
 
 `IClientVisibleFeaturesReader.GetAsync(PrincipalContext, …)` returns the effective value of every feature whose definition sets `IsVisibleToClients`, keyed by name. Use it to build the configuration your front end receives. Headless ships no endpoint. See the client-config recipe in [Permissions](permissions.md).
 
-It resolves for the principal and tenant in the `PrincipalContext`, not the ambient ones, and restores the ambient ones afterwards. Pass `TenantId: null` for the host. That makes it safe in a login or token-refresh response, where the new principal is not yet ambient.
+It resolves for the principal and tenant in the `PrincipalContext`, not the ambient ones, and restores the ambient ones afterwards. Pass `TenantId: null` for the host. That makes it safe in a login or token-refresh response, where the new principal is not yet ambient. In a host without an `ICurrentPrincipalAccessor`, the principal's edition claim is not read, and the edition comes from your `ITenantEditionResolver`.
 
 ### Gating HTTP endpoints
 
@@ -616,6 +619,7 @@ If you use `HeadlessDbContext`, register a dispatcher with `builder.Services.Add
 ### Runtime behavior
 
 - Reads use a fresh context from `IDbContextFactory<TContext>` with `AsNoTracking()`. Writes commit through their own context, so they do not enlist in your outer transaction. Use `unit.Features` for that.
+- **`EnableRetryOnFailure`.** The store retries a transient fault as your context's strategy says, except a command that ran past its timeout: that exception reaches you after one attempt, although Npgsql calls it transient. Raise the command timeout if a feature read or write needs longer. Your own queries on the same context keep EF Core's behavior.
 - `CreatedAt` and `UpdatedAt` on each value row are stamped by the Headless audit save-processor on `SaveChanges`.
 - Value uniqueness uses two filtered unique indexes, `(Name, ProviderName, ProviderKey)` where `ProviderKey` is not null and `(Name, ProviderName)` where it is null, so values without a key stay unique on databases that treat NULLs as distinct (PostgreSQL, SQLite).
 

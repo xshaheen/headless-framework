@@ -22,6 +22,8 @@ case "${GITHUB_EVENT_NAME:-}" in
     else
       while IFS= read -r -d '' path; do
         case "$path" in
+          # Only the static checks read these, and the `scripts` job runs those on every change.
+          eng/test-discipline-baseline.txt | eng/namespace-baseline.txt) ;;
           docs/* | .github/ISSUE_TEMPLATE/* | .github/*.md) documents+=("$path") ;;
           src/Headless.Dashboard/wwwroot/* | src/Headless.DevInbox.Dashboard/* | src/Headless.Jobs.Dashboard/* | src/Headless.Messaging.Dashboard/* | src/Headless.Notifications.Dashboard/* | src/Headless.RateLimiting.Dashboard/* | src/Headless.Cluster.Dashboard/* | src/Headless.Idempotency.Dashboard/* | src/Headless.Leases.Dashboard/* | src/Headless.Sequences.Dashboard/*)
             dotnet=true

@@ -1,10 +1,13 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Sms;
-
 namespace Headless.Notifications;
 
 /// <summary>Describes one logical notification event to fan out across recipients and channels.</summary>
+/// <remarks>
+/// Carries identifiers only. Dispatch stores no address and no template data: the application loads both at send
+/// time, from <see cref="EventId"/> and the recipient identifier, in its <see cref="INotificationRecipientResolver"/>
+/// and <see cref="INotificationRenderer"/>.
+/// </remarks>
 [PublicAPI]
 public sealed record NotificationRequest
 {
@@ -24,17 +27,10 @@ public sealed record NotificationRequest
     public required IReadOnlyList<NotificationRecipient> Recipients { get; init; }
 
     /// <summary>
-    /// Gets the optional candidate channels to evaluate. When <see langword="null"/> or empty, the configured
-    /// <see cref="INotificationChannelPolicy"/> determines the candidate channels from the recipient.
+    /// Gets the candidate channels to evaluate. When <see langword="null"/> or empty, a custom
+    /// <see cref="INotificationChannelPolicy"/> chooses them; the default policy requires at least one.
     /// </summary>
     public IReadOnlyList<string>? Channels { get; init; }
-
-    /// <summary>
-    /// Gets optional typed template parameters serialized at dispatch time and passed to
-    /// <see cref="INotificationRenderer"/> at send time. Never place secrets (OTPs, reset tokens) here when they
-    /// should not be stored in the messaging outbox; pass a reference and resolve them at send time instead.
-    /// </summary>
-    public object? Parameters { get; init; }
 
     /// <summary>
     /// Gets an optional BCP-47 culture override (for example <c>ar-EG</c> or <c>en-US</c>) that wins over both
@@ -54,7 +50,7 @@ public sealed record NotificationRequest
     /// </summary>
     public string? TenantId { get; init; }
 
-    /// <summary>Gets an optional correlation identifier propagated onto enqueued delivery messages.</summary>
+    /// <summary>Gets an optional correlation identifier propagated onto the enqueued deliveries.</summary>
     public string? CorrelationId { get; init; }
 
     /// <summary>
@@ -62,7 +58,10 @@ public sealed record NotificationRequest
     /// </summary>
     public DateTimeOffset? ExpiresAt { get; init; }
 
-    /// <summary>Gets optional application-specific metadata passed to policy evaluation and rendering.</summary>
+    /// <summary>
+    /// Gets optional application-specific metadata passed to the dispatch-time policy and to
+    /// <see cref="INotificationSendObserver"/>. It is not stored and is absent at send time.
+    /// </summary>
     public IReadOnlyDictionary<string, string>? Metadata { get; init; }
 }
 
@@ -86,7 +85,7 @@ public sealed record NotificationLedgerKey
     public required string RecipientId { get; init; }
 }
 
-/// <summary>Describes one recipient of a logical notification.</summary>
+/// <summary>Identifies one recipient of a logical notification. The address is resolved at send time.</summary>
 [PublicAPI]
 public sealed record NotificationRecipient
 {
@@ -99,19 +98,10 @@ public sealed record NotificationRecipient
     /// <summary>Gets the recipient's optional preferred locale tag (for example <c>en-US</c> or <c>ar-EG</c>).</summary>
     public string? Locale { get; init; }
 
-    /// <summary>Gets the recipient's optional email address for the <see cref="NotificationChannels.Email"/> channel.</summary>
-    public string? Email { get; init; }
-
-    /// <summary>Gets the recipient's optional display name.</summary>
-    public string? DisplayName { get; init; }
-
-    /// <summary>Gets the recipient's optional SMS destination for the <see cref="NotificationChannels.Sms"/> channel.</summary>
-    public SmsRequestDestination? Phone { get; init; }
-
-    /// <summary>Gets the recipient's optional push client identifier (device token or Web Push subscription JSON).</summary>
-    public string? PushToken { get; init; }
-
-    /// <summary>Gets optional application-specific routing attributes.</summary>
+    /// <summary>
+    /// Gets optional application-specific attributes for the dispatch-time policy and locale resolver. They are not
+    /// stored and are absent at send time.
+    /// </summary>
     public IReadOnlyDictionary<string, string>? Metadata { get; init; }
 }
 
@@ -121,13 +111,13 @@ public sealed record NotificationRecipient
 public enum NotificationDispatchOutcome
 #pragma warning restore CA1008
 {
-    /// <summary>A new <see cref="NotificationSendStatus.Pending"/> ledger row was created and a delivery message enqueued.</summary>
+    /// <summary>A new <see cref="NotificationSendStatus.Pending"/> ledger row was created and its delivery enqueued.</summary>
     Enqueued = 1,
 
     /// <summary>The channel policy denied delivery and recorded a <see cref="NotificationSendStatus.Denied"/> ledger row.</summary>
     Denied = 2,
 
-    /// <summary>A ledger row already existed for this key; no new row was inserted and no message was enqueued.</summary>
+    /// <summary>A ledger row already existed for this key; no new row was inserted and nothing was enqueued.</summary>
     Duplicate = 3,
 }
 

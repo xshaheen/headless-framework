@@ -92,8 +92,8 @@ internal sealed class ConsumerBatcher
     /// Lets go of the claims of rows put back, so they fall due at once; <see cref="IDataStorage.ReleaseReceiveLeasesAsync"/>.
     /// </param>
     /// <param name="policy">The retry policy that sets the pickup grace and the keeper's cadence.</param>
-    /// <param name="clock">The app clock the batch windows, the keeper, and the shutdown deadline run on.</param>
-    /// <param name="backoffClock">The clock that bounds each store call.</param>
+    /// <param name="clock">The app clock the batch windows and the keeper run on.</param>
+    /// <param name="backoffClock">The clock that bounds each store call and the shutdown deadline.</param>
     /// <param name="circuitBreaker">The host's circuit breaker, or <see langword="null"/> when it has none.</param>
     /// <param name="logger">The logger.</param>
 #pragma warning disable IDE0290 // Fix makes the code worse: a primary constructor would hold ten parameters the class mostly passes on.
@@ -333,6 +333,23 @@ internal sealed class ConsumerBatcher
     }
 
     /// <summary>
+    /// The messages of the consumer with circuit key <paramref name="circuitKey"/> that joined a batch which has not
+    /// started, still gathering or waiting for a slot; zero when it holds none.
+    /// </summary>
+    public int BufferedOf(string circuitKey)
+    {
+        if (!_consumers.TryGetValue(circuitKey, out var consumer))
+        {
+            return 0;
+        }
+
+        lock (consumer.Sync)
+        {
+            return consumer.Buffered;
+        }
+    }
+
+    /// <summary>
     /// Closes every open batch at once, as if its wait had passed, and hands it to a free slot without the clock moving;
     /// a test on a frozen clock uses it instead of advancing past the maximum wait.
     /// </summary>
@@ -400,9 +417,9 @@ internal sealed class ConsumerBatcher
             _Start(starts);
         }
 
-        // The deadline's timer is armed here and disposed when the stop ends, so a stopped host leaves no wait on its
-        // clock. It cancels the batches' token off the timer's thread, so no executor continuation runs on it.
-        using var deadlineTimer = timeout > TimeSpan.Zero ? new CancellationTokenSource(timeout, _clock) : null;
+        // The deadline's timer is armed here and disposed when the stop ends, so a stopped host leaves no wait on the
+        // back-off clock. It cancels the batches' token off the timer's thread, so no executor continuation runs on it.
+        using var deadlineTimer = timeout > TimeSpan.Zero ? new CancellationTokenSource(timeout, _backoffClock) : null;
         if (deadlineTimer is null)
         {
             await _abort.CancelAsync().ConfigureAwait(false);

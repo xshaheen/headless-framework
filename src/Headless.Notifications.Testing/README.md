@@ -1,6 +1,6 @@
 # Headless.Notifications.Testing
 
-Testing harness for `Headless.Notifications`: observe and assert what was dispatched per recipient and channel, inspect send-ledger states, wait on send completion without polling delays, and supply inline renderers in tests.
+Testing harness for `Headless.Notifications`: observe and assert what was dispatched per recipient and channel, inspect send-ledger states, wait on send completion without polling delays, and supply inline renderers and recipient resolvers in tests.
 
 ## Why use this package
 

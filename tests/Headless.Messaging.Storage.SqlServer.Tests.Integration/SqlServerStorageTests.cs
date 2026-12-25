@@ -59,7 +59,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
     private IStorageTableNames? _tableNames;
     private IDataStorage? _storage;
     private IMessageSerializer? _serializer;
-    private IOptions<SqlServerOptions>? _sqlServerOptions;
+    private IOptions<SqlServerMessagingOptions>? _sqlServerOptions;
     private IOptions<MessagingOptions>? _messagingOptions;
 
     /// <inheritdoc />
@@ -177,7 +177,6 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
                 MessageId = $"unsupported-lane-{id:N}",
                 CorrelationId = correlationId,
                 ConsumerIdentityHash = RelationalDataStorage.CreateConsumerIdentityHash(
-                    "v1",
                     $"unsupported-lane-{id:N}",
                     rawLane,
                     "unsupported-lane-consumer"
@@ -211,7 +210,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
 
     private RelationalDataStorage _CreateStorage(
         TimeProvider timeProvider,
-        SqlServerOptions? storageOptions = null,
+        SqlServerMessagingOptions? storageOptions = null,
         IOptions<MessagingOptions>? messagingOptions = null
     )
     {
@@ -243,22 +242,25 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
             CommandTimeout = 5,
         }.ConnectionString;
 
-        return _CreateStorage(TimeProvider.System, new SqlServerOptions { ConnectionString = connectionString });
+        return _CreateStorage(
+            TimeProvider.System,
+            new SqlServerMessagingOptions { ConnectionString = connectionString }
+        );
     }
 
     /// <summary>
     /// Resolves the connection settings the storage under test is built on. The EF Core leaf reads them from a context
     /// registration instead.
     /// </summary>
-    protected virtual IOptions<SqlServerOptions> ResolveStorageOptions() =>
-        Options.Create(new SqlServerOptions { ConnectionString = fixture.ConnectionString });
+    protected virtual IOptions<SqlServerMessagingOptions> ResolveStorageOptions() =>
+        Options.Create(new SqlServerMessagingOptions { ConnectionString = fixture.ConnectionString });
 
     /// <summary>Gets the database the suite runs against.</summary>
     protected SqlServerTestFixture Fixture => fixture;
 
     /// <inheritdoc />
     protected override IDataStorage CreateStorageWithRetryBatchSize(int retryBatchSize) =>
-        _CreateStorage(new MessagingOptions { Version = "v1", RetryBatchSize = retryBatchSize });
+        _CreateStorage(new MessagingOptions { RetryBatchSize = retryBatchSize });
 
     /// <inheritdoc />
     protected override Task<int> CountReceivedMessagesByIdentityAsync(
@@ -305,9 +307,8 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
         services.AddLogging();
         services.Configure<MessagingOptions>(x =>
         {
-            x.Version = "v1";
             x.RetryPolicy.MaxPersistedRetries = 4;
-            x.FailedMessageExpiredAfter = 3600;
+            x.FailedMessageRetention = TimeSpan.FromHours(1);
             x.UseStorageLock = true;
         });
         services.AddSingleton<IMessageSerializer, JsonUtf8Serializer>();
@@ -357,7 +358,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
         indexCount.Should().Be(2);
         constraintCount.Should().Be(2);
         receiptColumnCount.Should().Be(9);
-        steps.Should().Equal("1", "2", "3", "4");
+        steps.Should().Equal("1", "2", "3", "4", "5", "6");
     }
 
     [Fact]
@@ -405,12 +406,6 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
             new { Id = admitted.Message.StorageId }
         );
         persisted.Should().Be((0, 1, 1));
-    }
-
-    [Fact]
-    public override Task should_store_and_find_rows_under_a_version_containing_sql_metacharacters()
-    {
-        return base.should_store_and_find_rows_under_a_version_containing_sql_metacharacters();
     }
 
     [Theory]
@@ -623,8 +618,8 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
     [InlineData("MessagingReceived")]
     public async Task should_skip_unknown_lane_without_starving_concurrent_lane_claims(string tableName)
     {
-        var busStorage = _CreateStorage(new MessagingOptions { Version = "v1", RetryBatchSize = 1 });
-        var queueStorage = _CreateStorage(new MessagingOptions { Version = "v1", RetryBatchSize = 1 });
+        var busStorage = _CreateStorage(new MessagingOptions { RetryBatchSize = 1 });
+        var queueStorage = _CreateStorage(new MessagingOptions { RetryBatchSize = 1 });
         var serializer = GetSerializer();
         var now = TimeProvider.GetUtcNow();
         var published = tableName is "MessagingPublished";
@@ -733,7 +728,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
     [Fact]
     public async Task should_preserve_unknown_lanes_during_expiry_and_delayed_maintenance()
     {
-        var storage = _CreateStorage(new MessagingOptions { Version = "v1", SchedulerBatchSize = 2 });
+        var storage = _CreateStorage(new MessagingOptions { SchedulerBatchSize = 2 });
         var serializer = GetSerializer();
         var now = TimeProvider.GetUtcNow();
         var unknownExpiredId = Guid.NewGuid();
@@ -933,7 +928,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
     [Fact]
     public async Task should_apply_scheduler_batch_size_across_delayed_and_queued_branches()
     {
-        var storage = _CreateStorage(new MessagingOptions { Version = "v1", SchedulerBatchSize = 1 });
+        var storage = _CreateStorage(new MessagingOptions { SchedulerBatchSize = 1 });
         var serializer = GetSerializer();
         var now = await GetDatabaseUtcNowOrSkipAsync();
         var delayedId = Guid.NewGuid();
@@ -980,8 +975,8 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
     [Fact]
     public async Task should_not_lock_scheduler_candidates_beyond_batch_size()
     {
-        var firstStorage = _CreateStorage(new MessagingOptions { Version = "v1", SchedulerBatchSize = 1 });
-        var secondStorage = _CreateStorage(new MessagingOptions { Version = "v1", SchedulerBatchSize = 1 });
+        var firstStorage = _CreateStorage(new MessagingOptions { SchedulerBatchSize = 1 });
+        var secondStorage = _CreateStorage(new MessagingOptions { SchedulerBatchSize = 1 });
         var serializer = GetSerializer();
         var now = await GetDatabaseUtcNowOrSkipAsync();
 
@@ -1050,7 +1045,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
     [Fact]
     public async Task should_pick_oldest_retry_rows_with_configured_batch_size()
     {
-        var storage = _CreateStorage(new MessagingOptions { Version = "v1", RetryBatchSize = 2 });
+        var storage = _CreateStorage(new MessagingOptions { RetryBatchSize = 2 });
         var serializer = GetSerializer();
         var now = await GetDatabaseUtcNowOrSkipAsync();
         var oldestId = Guid.NewGuid();
@@ -1115,9 +1110,9 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
             await master.ExecuteAsync(
                 $"ALTER DATABASE [{databaseName}] SET READ_COMMITTED_SNAPSHOT {(readCommittedSnapshotEnabled ? "ON" : "OFF")} WITH ROLLBACK IMMEDIATE;"
             );
-            var messagingOptions = new MessagingOptions { Version = "v1", RetryBatchSize = 1 };
+            var messagingOptions = new MessagingOptions { RetryBatchSize = 1 };
             var sqlServerOptions = Options.Create(
-                new SqlServerOptions { ConnectionString = databaseBuilder.ConnectionString }
+                new SqlServerMessagingOptions { ConnectionString = databaseBuilder.ConnectionString }
             );
             await TestMessagingSchema.ApplyAsync(sqlServerOptions.Value, cancellationToken: AbortToken);
             var storage = _CreateStorage(messagingOptions, databaseBuilder.ConnectionString);
@@ -1162,8 +1157,8 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
     [Theory]
     [InlineData(
         "MessagingReceived",
-        "IX_MessagingReceived_Version_NextRetryAt",
-        "Version,IntentType,NextRetryAt",
+        "IX_MessagingReceived_RetryPickup",
+        "Version,IntentType,IsInboxOrphaned,NextRetryAt",
         "NextRetryAt",
         "IS NOT NULL"
     )]
@@ -1285,11 +1280,11 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
     {
         _EnsureInitialized();
         messagingOptions.RetryPolicy.MaxPersistedRetries = 4;
-        messagingOptions.FailedMessageExpiredAfter = 3600;
+        messagingOptions.FailedMessageRetention = TimeSpan.FromHours(1);
 
         return _CreateStorage(
             TimeProvider.System,
-            new SqlServerOptions { ConnectionString = connectionString ?? fixture.ConnectionString },
+            new SqlServerMessagingOptions { ConnectionString = connectionString ?? fixture.ConnectionString },
             Options.Create(messagingOptions)
         );
     }
@@ -1330,7 +1325,6 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
                 StatusName = statusName.ToString("G"),
                 MessageId = messageId,
                 ConsumerIdentityHash = RelationalDataStorage.CreateConsumerIdentityHash(
-                    "v1",
                     messageId,
                     rawLane,
                     "healthy-group"

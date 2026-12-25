@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
-    "Headless.Dashboard.AuthConfig": {
+    "Headless.Dashboard.DashboardAuthenticationOptions": {
       "type": "object",
       "description": "Configures authentication for dashboards.",
       "properties": {
@@ -21,7 +21,7 @@
         },
         "Host": {
           "type": "object",
-          "description": "Gets or sets the settings that apply under AuthMode.Host: the view and operate policies, the sign-in challenge scheme, and the session's cookie and lifetime. Other modes ignore them.",
+          "description": "Gets or sets the settings that apply under DashboardAuthenticationMode.Host: the view and operate policies, the sign-in challenge scheme, and the session's cookie and lifetime. Other modes ignore them.",
           "properties": {
             "ChallengeScheme": {
               "type": [
@@ -82,15 +82,18 @@
           "additionalProperties": false
         },
         "Mode": {
-          "type": "string",
+          "type": [
+            "string",
+            "null"
+          ],
           "enum": [
-            "None",
+            "Anonymous",
             "Basic",
             "ApiKey",
-            "Host"
+            "Host",
+            null
           ],
-          "description": "Gets or sets the authentication mode.",
-          "default": "None"
+          "description": "Gets or sets the authentication mode. Required: it has no default, and a host that sets none does not start."
         }
       },
       "additionalProperties": false
@@ -124,7 +127,7 @@
                 },
                 "Host": {
                   "type": "object",
-                  "description": "Gets or sets the settings that apply under AuthMode.Host: the view and operate policies, the sign-in challenge scheme, and the session's cookie and lifetime. Other modes ignore them.",
+                  "description": "Gets or sets the settings that apply under DashboardAuthenticationMode.Host: the view and operate policies, the sign-in challenge scheme, and the session's cookie and lifetime. Other modes ignore them.",
                   "properties": {
                     "ChallengeScheme": {
                       "type": [
@@ -185,19 +188,22 @@
                   "additionalProperties": false
                 },
                 "Mode": {
-                  "type": "string",
+                  "type": [
+                    "string",
+                    "null"
+                  ],
                   "enum": [
-                    "None",
+                    "Anonymous",
                     "Basic",
                     "ApiKey",
-                    "Host"
+                    "Host",
+                    null
                   ],
-                  "description": "Gets or sets the authentication mode.",
-                  "default": "None"
+                  "description": "Gets or sets the authentication mode. Required: it has no default, and a host that sets none does not start."
                 }
               },
               "additionalProperties": {
-                "$ref": "#/definitions/Headless.Dashboard.AuthConfig"
+                "$ref": "#/definitions/Headless.Dashboard.DashboardAuthenticationOptions"
               }
             },
             "Forwarding": {

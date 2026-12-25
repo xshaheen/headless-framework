@@ -25,7 +25,7 @@ public static class AuthenticationBuilderExtensions
     /// </param>
     /// <param name="configureOptions">Optional delegate to configure <see cref="BasicAuthenticationOptions"/>.</param>
     /// <returns>The <paramref name="builder"/> for chaining.</returns>
-    public static AuthenticationBuilder AddBasicSchema<TUser, TUserId>(
+    public static AuthenticationBuilder AddBasicScheme<TUser, TUserId>(
         this AuthenticationBuilder builder,
         string? authenticationScheme = null,
         string? displayName = null,

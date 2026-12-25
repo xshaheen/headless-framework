@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -7,6 +8,10 @@ using Microsoft.Extensions.Options;
 namespace Headless.Api;
 
 /// <summary>Registers the DeviceDetector.NET-backed <see cref="IUserAgentParser"/>.</summary>
+/// <remarks>
+/// Every overload also registers a background warm-up that loads the device database once the host has started. It
+/// does not hold readiness, and it does nothing when the application replaces the parser.
+/// </remarks>
 [PublicAPI]
 public static class SetupUserAgent
 {
@@ -69,6 +74,7 @@ public static class SetupUserAgent
         {
             // Replaces the identify-nothing fallback AddHeadless registers, whichever of the two calls runs first.
             services.AddOrReplaceSingleton<IUserAgentParser, UserAgentParser>();
+            services.AddWarmup<UserAgentParserWarmup>();
 
             return services;
         }

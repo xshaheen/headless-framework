@@ -6,8 +6,8 @@ using Headless.Primitives;
 namespace Headless.Api;
 
 /// <summary>
-/// Maps an application's own exceptions and <see cref="ApiResultError"/> types to problem-details responses, so
-/// <see cref="HeadlessApiExceptionHandler"/>, the <c>ApiResult</c> conversions, and the OpenAPI document all give
+/// Maps an application's own exceptions and <see cref="CustomError"/> types to problem-details responses, so
+/// <see cref="HeadlessApiExceptionHandler"/>, the <c>Result&lt;T&gt;</c> conversions, and the OpenAPI document all give
 /// them the same status. Configure it through <c>AddHeadlessProblemDetails(problems =&gt; ...)</c>.
 /// </summary>
 /// <remarks>
@@ -18,26 +18,14 @@ namespace Headless.Api;
 /// </para>
 /// <para>
 /// A mapping applies to the registered type and every type derived from it; the most derived registration wins, and
-/// registering a type again replaces its mapping. The framework's own failures keep their mappings: registering a
-/// type the framework already maps, or one derived from it, throws.
+/// registering a type again replaces its mapping. The framework's own failures keep their mappings: registering an
+/// exception type the framework already maps, or one derived from it, throws, and the framework's error kinds do not
+/// derive from <see cref="CustomError"/>.
 /// </para>
 /// </remarks>
 [PublicAPI]
 public sealed class HeadlessProblemDetailsOptions
 {
-    private static readonly Type[] _FrameworkErrors =
-    [
-        typeof(NotFoundError),
-        typeof(ValidationError),
-        typeof(ForbiddenError),
-        typeof(UnauthorizedError),
-        typeof(ConflictError),
-        typeof(PreconditionFailedError),
-        typeof(TooManyRequestsError),
-        typeof(ServiceUnavailableError),
-        typeof(AggregateError),
-    ];
-
     private readonly Dictionary<Type, ProblemMapping> _exceptions = [];
     private readonly Dictionary<Type, int> _errors = [];
 
@@ -80,27 +68,18 @@ public sealed class HeadlessProblemDetailsOptions
 
     /// <summary>
     /// Answers <typeparamref name="TError"/>, and every error derived from it, with <paramref name="statusCode"/>
-    /// instead of the default 409. The body carries the error's <see cref="ApiResultError.ToErrorDescriptor"/>.
+    /// instead of the default 409. The body carries the error's <see cref="Error.ToErrorDescriptor"/>.
     /// </summary>
     /// <typeparam name="TError">The error type to map.</typeparam>
     /// <param name="statusCode">The response status, from 400 to 599.</param>
     /// <returns>These options, for chaining.</returns>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="statusCode"/> is outside 400 to 599.</exception>
-    /// <exception cref="InvalidOperationException">The framework already maps <typeparamref name="TError"/>.</exception>
     public HeadlessProblemDetailsOptions MapError<TError>(int statusCode)
-        where TError : ApiResultError
+        where TError : CustomError
     {
         _EnsureErrorStatus(statusCode);
 
-        var type = typeof(TError);
-        if (Array.Exists(_FrameworkErrors, known => known.IsAssignableFrom(type)))
-        {
-            throw new InvalidOperationException(
-                $"'{type.FullName}' is an error the framework already maps, so a mapping for it would never apply."
-            );
-        }
-
-        _errors[type] = statusCode;
+        _errors[typeof(TError)] = statusCode;
 
         return this;
     }
@@ -123,7 +102,7 @@ public sealed class HeadlessProblemDetailsOptions
         return false;
     }
 
-    internal bool TryGetStatusCode(ApiResultError error, out int statusCode)
+    internal bool TryGetStatusCode(CustomError error, out int statusCode)
     {
         for (var type = error.GetType(); type is not null; type = type.BaseType)
         {

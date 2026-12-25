@@ -107,7 +107,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     var idleParam = set.Parameter(nameof(TimeJobEntity.Status), JobStatus.Idle);
                     var queuedParam = set.Parameter(nameof(TimeJobEntity.Status), JobStatus.Queued);
                     var retryCol = set.Column(nameof(TimeJobEntity.RetryCount));
-                    var execCol = set.Column(nameof(TimeJobEntity.ExecutionTime));
+                    var execCol = set.Column(nameof(TimeJobEntity.ScheduledAt));
                     var wfCol = set.Column(nameof(TimeJobEntity.WorkflowId));
                     var fnCol = set.Column(nameof(TimeJobEntity.Function));
                     var completionParam = set.Parameter(
@@ -120,7 +120,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     if (string.Equals(provider, JobsSqlDialects.Sqlite, StringComparison.Ordinal))
                     {
                         var sqliteNow = await GetStoreUtcNowAsync(dbContext, ct).ConfigureAwait(false);
-                        execNowSql = set.Parameter(nameof(TimeJobEntity.ExecutionTime), sqliteNow.UtcDateTime);
+                        execNowSql = set.Parameter(nameof(TimeJobEntity.ScheduledAt), sqliteNow.UtcDateTime);
                         wfNowSql = set.Parameter<JobWorkflowInstanceEntity>(
                             dbContext,
                             nameof(JobWorkflowInstanceEntity.DeadlineAt),
@@ -129,7 +129,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     }
                     else
                     {
-                        execNowSql = set.DatabaseNowSql(nameof(TimeJobEntity.ExecutionTime));
+                        execNowSql = set.DatabaseNowSql(nameof(TimeJobEntity.ScheduledAt));
                         wfNowSql = SqlDialectTokens.Now;
                     }
                     var wfHint = string.Equals(
@@ -493,14 +493,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                       AND (t.{tj.Status} = '{nameof(JobStatus.Idle)}'
                            OR (t.{tj.Status} = '{nameof(JobStatus.Queued)}'
                                AND NOT (t.{tj.Lease.State} = {_ActiveLeaseStateLiteral} AND t.{tj.Lease.ExpiresAt} > (SELECT now FROM clock))))
-                      AND (t.{tj.RetryCount} = 0 OR t.{tj.ExecutionTime} IS NULL OR t.{tj.ExecutionTime} <= (SELECT now FROM clock))
+                      AND (t.{tj.RetryCount} = 0 OR t.{tj.ScheduledAt} IS NULL OR t.{tj.ScheduledAt} <= (SELECT now FROM clock))
                     ORDER BY wf.{wf.DeadlineAt}, wf.{wf.Id}
                     LIMIT 1
                 ),
                 backed_off AS (
-                    SELECT MIN(GREATEST(sub.deadline_at, sub.execution_time)) AS due
+                    SELECT MIN(GREATEST(sub.deadline_at, sub.scheduled_at)) AS due
                     FROM (
-                        SELECT wf2.{wf.DeadlineAt} AS deadline_at, t2.{tj.ExecutionTime} AS execution_time
+                        SELECT wf2.{wf.DeadlineAt} AS deadline_at, t2.{tj.ScheduledAt} AS scheduled_at
                         FROM {wf.Table} AS wf2
                         INNER JOIN {tj.Table} AS t2
                             ON t2.{tj.WorkflowId} = wf2.{wf.Id}
@@ -514,8 +514,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                OR (t2.{tj.Status} = '{nameof(JobStatus.Queued)}'
                                    AND NOT (t2.{tj.Lease.State} = {_ActiveLeaseStateLiteral} AND t2.{tj.Lease.ExpiresAt} > (SELECT now FROM clock))))
                           AND t2.{tj.RetryCount} > 0
-                          AND t2.{tj.ExecutionTime} IS NOT NULL
-                          AND t2.{tj.ExecutionTime} > (SELECT now FROM clock)
+                          AND t2.{tj.ScheduledAt} IS NOT NULL
+                          AND t2.{tj.ScheduledAt} > (SELECT now FROM clock)
                         ORDER BY wf2.{wf.DeadlineAt}, wf2.{wf.Id}
                         LIMIT {scanLimit}
                     ) AS sub
@@ -590,20 +590,20 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                   AND (t.{tj.Status} = '{nameof(JobStatus.Idle)}'
                        OR (t.{tj.Status} = '{nameof(JobStatus.Queued)}'
                            AND NOT (t.{tj.Lease.State} = {_ActiveLeaseStateLiteral} AND t.{tj.Lease.ExpiresAt} > @now)))
-                  AND (t.{tj.RetryCount} = 0 OR t.{tj.ExecutionTime} IS NULL OR t.{tj.ExecutionTime} <= @nowUtc)
+                  AND (t.{tj.RetryCount} = 0 OR t.{tj.ScheduledAt} IS NULL OR t.{tj.ScheduledAt} <= @nowUtc)
                 ORDER BY wf.{wf.DeadlineAt}, wf.{wf.Id};
 
                 IF @readyDue IS NULL OR @readyDue > @now
                 BEGIN
                     SELECT @backedOffDue = MIN(
                         CASE
-                            WHEN TODATETIMEOFFSET(sub.execution_time, 0) > sub.deadline_at
-                                THEN TODATETIMEOFFSET(sub.execution_time, 0)
+                            WHEN TODATETIMEOFFSET(sub.scheduled_at, 0) > sub.deadline_at
+                                THEN TODATETIMEOFFSET(sub.scheduled_at, 0)
                             ELSE sub.deadline_at
                         END
                     )
                     FROM (
-                        SELECT TOP ({scanLimit}) wf2.{wf.DeadlineAt} AS deadline_at, t2.{tj.ExecutionTime} AS execution_time
+                        SELECT TOP ({scanLimit}) wf2.{wf.DeadlineAt} AS deadline_at, t2.{tj.ScheduledAt} AS scheduled_at
                         FROM {wf.Table} AS wf2 WITH (READPAST)
                         INNER LOOP JOIN {tj.Table} AS t2 {byWorkflow}
                             ON t2.{tj.WorkflowId} = wf2.{wf.Id}
@@ -616,8 +616,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                OR (t2.{tj.Status} = '{nameof(JobStatus.Queued)}'
                                    AND NOT (t2.{tj.Lease.State} = {_ActiveLeaseStateLiteral} AND t2.{tj.Lease.ExpiresAt} > @now)))
                           AND t2.{tj.RetryCount} > 0
-                          AND t2.{tj.ExecutionTime} IS NOT NULL
-                          AND t2.{tj.ExecutionTime} > @nowUtc
+                          AND t2.{tj.ScheduledAt} IS NOT NULL
+                          AND t2.{tj.ScheduledAt} > @nowUtc
                         ORDER BY wf2.{wf.DeadlineAt}, wf2.{wf.Id}
                     ) AS sub;
                 END
@@ -671,7 +671,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 && wf.DeadlineAt != null
                 && comp.Function == JobContract.WorkflowCompletionFunction
                 && comp.Status == JobStatus.Idle
-                && (comp.RetryCount == 0 || comp.ExecutionTime == null || comp.ExecutionTime <= nowUtc)
+                && (comp.RetryCount == 0 || comp.ScheduledAt == null || comp.ScheduledAt <= nowUtc)
             orderby wf.DeadlineAt, wf.Id
             select wf.DeadlineAt
         )
@@ -690,7 +690,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     && (readyDue == null || wf.DeadlineAt < readyDue)
                     && comp.Function == JobContract.WorkflowCompletionFunction
                     && comp.Status == JobStatus.Queued
-                    && (comp.RetryCount == 0 || comp.ExecutionTime == null || comp.ExecutionTime <= nowUtc)
+                    && (comp.RetryCount == 0 || comp.ScheduledAt == null || comp.ScheduledAt <= nowUtc)
                 orderby wf.DeadlineAt, wf.Id
                 select new
                 {
@@ -729,13 +729,13 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 && comp.Function == JobContract.WorkflowCompletionFunction
                 && (comp.Status == JobStatus.Idle || comp.Status == JobStatus.Queued)
                 && comp.RetryCount > 0
-                && comp.ExecutionTime != null
-                && comp.ExecutionTime > nowUtc
+                && comp.ScheduledAt != null
+                && comp.ScheduledAt > nowUtc
             orderby wf.DeadlineAt, wf.Id
             select new
             {
                 DeadlineAt = wf.DeadlineAt!.Value,
-                ExecutionTime = comp.ExecutionTime!.Value,
+                ScheduledAt = comp.ScheduledAt!.Value,
                 comp.Status,
                 LeaseState = comp.Lease.State,
                 LeaseExpiresAt = comp.Lease.ExpiresAt,
@@ -753,7 +753,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 continue;
             }
 
-            var execOffset = new DateTimeOffset(DateTime.SpecifyKind(row.ExecutionTime, DateTimeKind.Utc));
+            var execOffset = new DateTimeOffset(DateTime.SpecifyKind(row.ScheduledAt, DateTimeKind.Utc));
             var effective = execOffset > row.DeadlineAt ? execOffset : row.DeadlineAt;
             if (backedOffDue is null || effective < backedOffDue.Value)
             {
@@ -774,8 +774,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         {
             return new WorkflowDeadlinePeek
             {
-                StoreUtcNow = now.UtcDateTime,
-                NextWakeUtc = now.UtcDateTime,
+                StoreNow = now.UtcDateTime,
+                NextWakeAt = now.UtcDateTime,
                 HasDueExpired = true,
             };
         }
@@ -788,8 +788,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         return new WorkflowDeadlinePeek
         {
-            StoreUtcNow = now.UtcDateTime,
-            NextWakeUtc = earliest?.UtcDateTime,
+            StoreNow = now.UtcDateTime,
+            NextWakeAt = earliest?.UtcDateTime,
             HasDueExpired = false,
         };
     }
@@ -821,7 +821,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
               AND (t.{tj.Status} = '{nameof(JobStatus.Idle)}'
                    OR (t.{tj.Status} = '{nameof(JobStatus.Queued)}'
                        AND NOT (t.{tj.Lease.State} = {_ActiveLeaseStateLiteral} AND t.{tj.Lease.ExpiresAt} > (SELECT now FROM clock))))
-              AND (t.{tj.RetryCount} = 0 OR t.{tj.ExecutionTime} IS NULL OR t.{tj.ExecutionTime} <= (SELECT now FROM clock))
+              AND (t.{tj.RetryCount} = 0 OR t.{tj.ScheduledAt} IS NULL OR t.{tj.ScheduledAt} <= (SELECT now FROM clock))
             ORDER BY wf.{wf.DeadlineAt}, wf.{wf.Id}
             LIMIT @limit
             FOR UPDATE OF t SKIP LOCKED;
@@ -868,7 +868,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
               AND (t.{tj.Status} = '{nameof(JobStatus.Idle)}'
                    OR (t.{tj.Status} = '{nameof(JobStatus.Queued)}'
                        AND NOT (t.{tj.Lease.State} = {_ActiveLeaseStateLiteral} AND t.{tj.Lease.ExpiresAt} > @now)))
-              AND (t.{tj.RetryCount} = 0 OR t.{tj.ExecutionTime} IS NULL OR t.{tj.ExecutionTime} <= @nowUtc)
+              AND (t.{tj.RetryCount} = 0 OR t.{tj.ScheduledAt} IS NULL OR t.{tj.ScheduledAt} <= @nowUtc)
             ORDER BY wf.{wf.DeadlineAt}, wf.{wf.Id};
             """;
 #pragma warning restore CA2100
@@ -906,7 +906,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 && wf.DeadlineAt <= now
                 && comp.Function == JobContract.WorkflowCompletionFunction
                 && comp.Status == JobStatus.Idle
-                && (comp.RetryCount == 0 || comp.ExecutionTime == null || comp.ExecutionTime <= nowUtc)
+                && (comp.RetryCount == 0 || comp.ScheduledAt == null || comp.ScheduledAt <= nowUtc)
             orderby wf.DeadlineAt, wf.Id
             select new
             {
@@ -930,7 +930,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 && wf.DeadlineAt <= now
                 && comp.Function == JobContract.WorkflowCompletionFunction
                 && comp.Status == JobStatus.Queued
-                && (comp.RetryCount == 0 || comp.ExecutionTime == null || comp.ExecutionTime <= nowUtc)
+                && (comp.RetryCount == 0 || comp.ScheduledAt == null || comp.ScheduledAt <= nowUtc)
             orderby wf.DeadlineAt, wf.Id
             select new
             {

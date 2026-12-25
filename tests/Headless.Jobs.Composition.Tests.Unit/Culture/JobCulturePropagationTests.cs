@@ -174,7 +174,7 @@ public sealed class JobCulturePropagationTests : TestBase
 
         var act = () => _InvokeScheduleAsync(job, propagate: false);
 
-        await act.Should().ThrowAsync<JobValidatorException>();
+        await act.Should().ThrowAsync<JobValidationException>();
     }
 
     [Fact]
@@ -188,7 +188,7 @@ public sealed class JobCulturePropagationTests : TestBase
 
         var act = () => _InvokeScheduleAsync(job, propagate: false);
 
-        await act.Should().ThrowAsync<JobValidatorException>();
+        await act.Should().ThrowAsync<JobValidationException>();
     }
 
     [Fact]
@@ -367,9 +367,9 @@ public sealed class JobCulturePropagationTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = "failing-culture-fn",
             Type = JobType.TimeJob,
-            ExecutionTime = new DateTime(2026, 7, 26, 12, 0, 0, DateTimeKind.Utc),
+            ScheduledAt = new DateTime(2026, 7, 26, 12, 0, 0, DateTimeKind.Utc),
             Retries = 0,
-            RetryIntervals = [0],
+            RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,
             Culture = "fr-FR",
             UICulture = "ar-EG",
@@ -419,12 +419,12 @@ public sealed class JobCulturePropagationTests : TestBase
         var invalidRoot = new TimeJobEntity
         {
             Function = "unknown-fn",
-            ExecutionTime = new DateTime(2026, 7, 26, 13, 0, 0, DateTimeKind.Utc),
+            ScheduledAt = new DateTime(2026, 7, 26, 13, 0, 0, DateTimeKind.Utc),
         };
 
         var act = () => manager.AddBatchAsync([validRoot, invalidRoot], AbortToken);
 
-        await act.Should().ThrowAsync<JobValidatorException>();
+        await act.Should().ThrowAsync<JobValidationException>();
         rollbackChild.Culture.Should().BeNull();
         rollbackChild.UICulture.Should().BeNull();
     }
@@ -465,7 +465,7 @@ public sealed class JobCulturePropagationTests : TestBase
         var invalidResult = await cronManager.UpdateAsync(invalidCron, AbortToken);
 
         invalidResult.IsSucceeded.Should().BeFalse();
-        invalidResult.Exception.Should().BeOfType<JobValidatorException>();
+        invalidResult.Exception.Should().BeOfType<JobValidationException>();
         await persistence
             .DidNotReceive()
             .UpdateCronJobsAtomicallyAsync(
@@ -581,8 +581,8 @@ public sealed class JobCulturePropagationTests : TestBase
         // Advance schedule position and attach a pending occurrence; a culture-only seed edit must keep both intact.
         var reconciledAt = new DateTime(2026, 7, 26, 12, 0, 0, DateTimeKind.Utc);
         var nextDue = new DateTime(2026, 7, 26, 12, 5, 0, DateTimeKind.Utc);
-        stored.ReconciledThroughUtc = reconciledAt;
-        stored.NextDueUtc = nextDue;
+        stored.ReconciledThrough = reconciledAt;
+        stored.NextDueAt = nextDue;
         await provider.UpdateCronJobsAsync([stored], AbortToken);
         var revisionBefore = (await provider.GetCronJobByIdAsync(initial.Id, AbortToken))!.ScheduleRevision;
 
@@ -590,7 +590,7 @@ public sealed class JobCulturePropagationTests : TestBase
         {
             Id = Guid.NewGuid(),
             CronJobId = initial.Id,
-            ExecutionTime = nextDue,
+            ScheduledAt = nextDue,
             Status = JobStatus.Idle,
             Culture = stored.Culture,
             UICulture = stored.UICulture,
@@ -617,8 +617,8 @@ public sealed class JobCulturePropagationTests : TestBase
         refreshed.Culture.Should().Be("de-DE");
         refreshed.UICulture.Should().Be("de-DE");
         refreshed.ScheduleRevision.Should().Be(revisionBefore);
-        refreshed.ReconciledThroughUtc.Should().Be(reconciledAt);
-        refreshed.NextDueUtc.Should().Be(nextDue);
+        refreshed.ReconciledThrough.Should().Be(reconciledAt);
+        refreshed.NextDueAt.Should().Be(nextDue);
         var occurrenceAfter = (
             await provider.GetAllCronJobOccurrencesAsync(x => x.Id == pendingOccurrence.Id, AbortToken)
         ).Single();
@@ -707,7 +707,7 @@ public sealed class JobCulturePropagationTests : TestBase
             JobId = claimed.Id,
             FunctionName = claimed.Function,
             Type = JobType.TimeJob,
-            ExecutionTime = claimed.ExecutionTime ?? now.UtcDateTime,
+            ScheduledAt = claimed.ScheduledAt ?? now.UtcDateTime,
             Status = claimed.Status,
             ClaimOwner = claimed.Lease.Holder,
             ClaimGeneration = claimed.Lease.Generation,
@@ -763,7 +763,7 @@ public sealed class JobCulturePropagationTests : TestBase
         var entity = new TimeJobEntity
         {
             Function = "culture.wired",
-            ExecutionTime = fakeTime.GetUtcNow().AddMinutes(10).UtcDateTime,
+            ScheduledAt = fakeTime.GetUtcNow().AddMinutes(10).UtcDateTime,
             Culture = "fr-FR",
             UICulture = "ar-EG",
         };
@@ -817,18 +817,18 @@ public sealed class JobCulturePropagationTests : TestBase
                 new TimeJobEntity
                 {
                     Function = "culture.wired",
-                    ExecutionTime = fakeTime.GetUtcNow().AddMinutes(10).UtcDateTime,
+                    ScheduledAt = fakeTime.GetUtcNow().AddMinutes(10).UtcDateTime,
                 },
                 AbortToken
             );
-        await addTime.Should().ThrowAsync<JobValidatorException>();
+        await addTime.Should().ThrowAsync<JobValidationException>();
 
         var addCron = () =>
             cronManager.AddAsync(
                 new CronJobEntity { Function = "culture.wired", Expression = "0 */5 * * * *" },
                 AbortToken
             );
-        await addCron.Should().ThrowAsync<JobValidatorException>();
+        await addCron.Should().ThrowAsync<JobValidationException>();
     }
 
     [Fact]
@@ -891,7 +891,7 @@ public sealed class JobCulturePropagationTests : TestBase
 
         var invalidUnd = _Job(culture: "und");
         var act = () => _InvokeScheduleAsync(invalidUnd, propagate: true);
-        await act.Should().ThrowAsync<JobValidatorException>();
+        await act.Should().ThrowAsync<JobValidationException>();
     }
 
     private sealed class CorruptingCultureScheduleMiddleware : IJobScheduleMiddleware
@@ -995,7 +995,7 @@ public sealed class JobCulturePropagationTests : TestBase
         return new TimeJobEntity
         {
             Function = _Function,
-            ExecutionTime = new DateTime(2026, 7, 26, 13, 0, 0, DateTimeKind.Utc),
+            ScheduledAt = new DateTime(2026, 7, 26, 13, 0, 0, DateTimeKind.Utc),
             Culture = culture,
             UICulture = uiCulture,
             Children = children ?? [],

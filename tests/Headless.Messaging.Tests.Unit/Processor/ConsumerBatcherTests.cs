@@ -116,6 +116,28 @@ public sealed class ConsumerBatcherTests : TestBase
     }
 
     [Fact]
+    public async Task should_count_the_messages_of_one_consumer_that_wait_in_a_batch()
+    {
+        // given
+        var sut = _CreateSut();
+        var consumer = _Descriptor(maxSize: 5, maxWait: TimeSpan.FromSeconds(2));
+        sut.BufferedOf(consumer.CircuitBreakerKey).Should().Be(0, "nothing arrived yet");
+
+        // when: two messages gather in batches of two tenants
+        await sut.EnqueueAsync(_Message("m-1", tenantId: "acme"), consumer, AbortToken);
+        await sut.EnqueueAsync(_Message("m-2", tenantId: "globex"), consumer, AbortToken);
+
+        // then: both count for their consumer only, until their batches start
+        sut.BufferedOf(consumer.CircuitBreakerKey).Should().Be(2);
+        sut.BufferedOf(CircuitBreakerKeys.For(consumer.Lane, "orders.other")).Should().Be(0);
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        await _executor.NextAsync();
+        await _executor.NextAsync();
+        sut.BufferedOf(consumer.CircuitBreakerKey).Should().Be(0);
+        await _StopAsync(sut);
+    }
+
+    [Fact]
     public async Task should_not_close_before_the_wait_nor_extend_it_for_a_message_arriving_just_before_it_ends()
     {
         // given
@@ -324,6 +346,31 @@ public sealed class ConsumerBatcherTests : TestBase
             .ContainSingle(deferral => deferral.StorageIds.SequenceEqual(running.Select(m => m.StorageId)))
             .Which.Delay.Should()
             .Be(TimeSpan.Zero);
+    }
+
+    [Fact]
+    public async Task should_end_the_stop_at_its_deadline_when_the_app_clock_is_frozen()
+    {
+        // given: a batch that runs until it is cancelled, on an app clock nobody advances
+        var backoffClock = new TimerSignalingFakeTimeProvider();
+        var sut = _CreateSut(backoffClock);
+        var consumer = _Descriptor(maxSize: 1);
+        _executor.Behavior = static (_, cancellationToken) =>
+            new(new TaskCompletionSource().Task.WaitAsync(cancellationToken));
+        await sut.EnqueueAsync(_Message("a-1"), consumer, AbortToken);
+        await _executor.NextAsync();
+
+        // when
+        var deadline = TimeSpan.FromSeconds(5);
+        var deadlineArmed = backoffClock.WatchForTimer(deadline);
+        var stopping = sut.StopAsync(deadline);
+        await deadlineArmed.Bounded();
+        var stoppedEarly = stopping.IsCompleted;
+        backoffClock.Advance(deadline);
+
+        // then
+        await stopping.Bounded();
+        stoppedEarly.Should().BeFalse("the batch still runs inside the deadline");
     }
 
     [Fact]
@@ -786,7 +833,7 @@ public sealed class ConsumerBatcherTests : TestBase
         result.Should().Be(expected);
     }
 
-    private ConsumerBatcher _CreateSut()
+    private ConsumerBatcher _CreateSut(TimeProvider? backoffClock = null)
     {
         return new ConsumerBatcher(
             _executor,
@@ -796,7 +843,7 @@ public sealed class ConsumerBatcherTests : TestBase
             _ReleaseAsync,
             _Policy,
             _clock,
-            TimeProvider.System,
+            backoffClock ?? _clock,
             _circuitBreaker,
             NullLogger.Instance
         );

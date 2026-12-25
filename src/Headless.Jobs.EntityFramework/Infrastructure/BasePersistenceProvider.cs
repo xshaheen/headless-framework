@@ -8,6 +8,7 @@ using Headless.Checks;
 using Headless.Fencing;
 using Headless.Jobs.Internal;
 using Headless.Sql;
+using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -822,11 +823,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         // lock: it only steers the peek, and the claim still enforces the limit.
         string[] saturated = ClusterConcurrency.HasLimits
             ? await dbContext
-                .Database.CreateExecutionStrategy()
-                .ExecuteAsync(
-                    dbContext,
-                    (context, ct) =>
-                        JobsClusterClaim.SaturatedAsync<TTimeJob, TCronJob>(context, ClusterConcurrency, ct),
+                .RunStatementAsync(
+                    ct => JobsClusterClaim.SaturatedAsync<TTimeJob, TCronJob>(dbContext, ClusterConcurrency, ct),
                     cancellationToken
                 )
                 .ConfigureAwait(false)
@@ -838,7 +836,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             peekable = peekable.Where(x => !saturated.Contains(x.Function));
         }
 
-        // Rows older than one second belong to the fallback sweep, whose bound is ExecutionTime <= db now - 1s. The
+        // Rows older than one second belong to the fallback sweep, whose bound is ScheduledAt <= db now - 1s. The
         // window starts at the earlier of that bound on the database clock (DateTime.UtcNow is provider-translated) and
         // the same bound on this node's clock. The database bound keeps a node that leads the store from sleeping
         // through due rows until the sweep. The node bound covers the stamps that still come from a node clock: an
@@ -846,19 +844,19 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         // clock, which falls back to the host clock. Without it, such a row whose immediate acquire failed would wait
         // for the sweep instead of the scheduler that immediate dispatch woke for it. Where the two windows overlap
         // the sweep, the claim's compare-and-swap still lets only one of them take the row. The earlier bound is
-        // written as one lower bound rather than an OR of two, so the store can start its ordered execution-time index
+        // written as one lower bound rather than an OR of two, so the store can start its ordered scheduled-time index
         // scan at the window instead of filtering every older row on the way there.
-        var storeNow = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
+        DateTimeOffset? hostNow = JobsStoreClock.IsTranslated(dbContext) ? null : TimeProvider.GetUtcNow();
         var nodeWindowStart = TimeProvider.GetUtcNow().UtcDateTime.AddSeconds(-1);
         var baseQuery = peekable
-            .Where(x => x.ExecutionTime != null)
+            .Where(x => x.ScheduledAt != null)
             .Where(x =>
-                x.ExecutionTime
+                x.ScheduledAt
                 >= (DateTime.UtcNow.AddSeconds(-1) < nodeWindowStart ? DateTime.UtcNow.AddSeconds(-1) : nodeWindowStart)
             )
             .WhereRunnable(RunFilter)
-            .WhereNotIncompatibleBackedOff(storeNow)
-            .WhereWorkflowDeadlineNotExpired(dbContext, storeNow)
+            .WhereNotIncompatibleBackedOff(hostNow)
+            .WhereWorkflowDeadlineNotExpired(dbContext, hostNow)
             .WhereCanPeekUsingDatabaseClock()
             // A timed descendant surfaces here as its own candidate (excluded from the in-tree walk); the
             // parent gate keeps it out of the peek until its parent reached its matching terminal state.
@@ -868,46 +866,46 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         // Find the earliest job within our window. The store instant rides along on the same statement — no extra round
         // trip, matching GetEarliestCronDispatchCandidatesAsync — because the caller derives its sleep from the
-        // difference between the two: measuring an execution time the STORE will arbitrate against THIS node's clock
+        // difference between the two: measuring a scheduled time the STORE will arbitrate against THIS node's clock
         // makes a lagging node oversleep by exactly its skew (#818).
         var candidateQuery = baseQuery
-            .OrderBy(x => x.ExecutionTime)
-            .Select(x => new { x.ExecutionTime, StoreUtcNow = DateTime.UtcNow });
+            .OrderBy(x => x.ScheduledAt)
+            .Select(x => new { x.ScheduledAt, StoreNow = DateTime.UtcNow });
 
         // Through the context's execution strategy, matching HeadlessSaveChangesPipeline and the unit-of-work
         // RunAsync block: a SQL Server deadlock victim (1205) on this read is transient, and
         // without a strategy it propagates straight into the scheduler loop. This deliberately honours whatever the
-        // consumer configured (EnableRetryOnFailure and friends) rather than inventing an always-on retry here — under
+        // consumer configured (EnableRetryOnFailure and friends), except that a statement which ran past its timeout is
+        // never repeated, rather than inventing an always-on retry here — under
         // the default non-retrying strategy it is a pass-through, which is the right trade for a read whose failure
         // costs one delayed poll. The claim path keeps its own deadlock pipeline because a deadlock there is
         // correctness-relevant, not just a missed poll.
         var earliest = await dbContext
-            .Database.CreateExecutionStrategy()
-            .ExecuteAsync(candidateQuery, static (query, ct) => query.FirstOrDefaultAsync(ct), cancellationToken)
+            .RunStatementAsync(ct => candidateQuery.FirstOrDefaultAsync(ct), cancellationToken)
             .ConfigureAwait(false);
 
-        var minExecutionTime = earliest?.ExecutionTime;
+        var minScheduledAt = earliest?.ScheduledAt;
 
-        if (minExecutionTime == null)
+        if (minScheduledAt == null)
         {
             return EarliestTimeJobs.None;
         }
 
-        // Round the minimum execution time down to its second
+        // Round the minimum scheduled time down to its second
         var minSecond = new DateTime(
-            minExecutionTime.Value.Year,
-            minExecutionTime.Value.Month,
-            minExecutionTime.Value.Day,
-            minExecutionTime.Value.Hour,
-            minExecutionTime.Value.Minute,
-            minExecutionTime.Value.Second,
+            minScheduledAt.Value.Year,
+            minScheduledAt.Value.Month,
+            minScheduledAt.Value.Day,
+            minScheduledAt.Value.Hour,
+            minScheduledAt.Value.Minute,
+            minScheduledAt.Value.Second,
             DateTimeKind.Utc
         );
 
         // Read within that complete second, capped at one candidate page: the native claims discard everything past
-        // that page anyway, and the (ExecutionTime, Id) order makes the page the same rows they would keep. Rows past
+        // that page anyway, and the (ScheduledAt, Id) order makes the page the same rows they would keep. Rows past
         // the cap stay due, so the next peek returns them.
-        var maxExecutionTime = minSecond.AddSeconds(1);
+        var maxScheduledAt = minSecond.AddSeconds(1);
 
         // Load the flat roots, then rebuild the non-timed in-tree subtree to MaxChainDepth in memory (a
         // recursive .Select projection is not EF-translatable) instead of a fixed-depth nested projection.
@@ -916,21 +914,16 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         // Safe to retry because it is a pure read - a projection load plus an AsNoTracking descendant attach, with no
         // SaveChanges, no ExecuteUpdate/Delete, and no transaction of its own.
         var windowedQuery = baseQuery
-            .Where(x => x.ExecutionTime >= minSecond && x.ExecutionTime < maxExecutionTime)
-            .OrderBy(x => x.ExecutionTime)
+            .Where(x => x.ScheduledAt >= minSecond && x.ScheduledAt < maxScheduledAt)
+            .OrderBy(x => x.ScheduledAt)
             .ThenBy(x => x.Id)
             .Take(JobsClaimStrategyDefaults.MaxCandidatePageSize);
 
         var jobs = await dbContext
-            .Database.CreateExecutionStrategy()
-            .ExecuteAsync(
-                windowedQuery,
-                (query, ct) => _LoadWithDescendantsAsync(query, dbContext, ct),
-                cancellationToken
-            )
+            .RunStatementAsync(ct => _LoadWithDescendantsAsync(windowedQuery, dbContext, ct), cancellationToken)
             .ConfigureAwait(false);
 
-        return new EarliestTimeJobs { StoreUtcNow = earliest!.StoreUtcNow, Jobs = jobs };
+        return new EarliestTimeJobs { StoreNow = earliest!.StoreNow, Jobs = jobs };
     }
 
     // Projects a prepared time-job query to flat roots and rebuilds their non-timed in-tree subtree to
@@ -1388,47 +1381,49 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         CancellationToken cancellationToken
     )
     {
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
-        var jobs = dbContext.Set<TTimeJob>();
-
-        // One autocommit statement whose predicate carries every eligibility rule, so a concurrent requeue, a keyed
-        // supersede, or a claim can only make it match no row. ExecutionTime is re-stamped to the database clock in
-        // the same statement: the main peek ignores rows older than a second, and the store is the clock it compares.
-        var target = jobs.Where(x => x.Id == jobId).Where(JobRequeueRules.RequeueableTimeJob(jobs));
-
         // An Operation's compare-and-set: a row written since its scope read, a requeued run that failed again
         // included, matches no row.
-        if (expectedChangedAt is { } expected)
-        {
-            var marker = DateTime.SpecifyKind(expected, DateTimeKind.Utc);
-            target = target.Where(x => x.ChangedAt == marker);
-        }
+        var compareMarker = expectedChangedAt is not null;
+        var marker = expectedChangedAt is { } expected ? DateTime.SpecifyKind(expected, DateTimeKind.Utc) : default;
 
-        var affected = await target
-            .ExecuteUpdateAsync(
-                setters =>
-                    setters
-                        .SetChangedAt()
-                        .SetProperty(x => x.Status, JobStatus.Idle)
-                        .SetProperty(x => x.RetryCount, 0)
-                        .SetProperty(x => x.ExceptionMessage, _ => null)
-                        .SetProperty(x => x.FailureFingerprint, _ => null)
-                        .SetProperty(x => x.SkippedReason, _ => null)
-                        .SetProperty(x => x.SelectedDecisionPath, _ => null)
-                        .EndLease(RowLeaseState.Revoked)
-                        .SetProperty(x => x.ExecutedAt, _ => null)
-                        .SetProperty(x => x.ElapsedTime, 0L)
-                        // A requeue is a new run, so the old run's progress would misreport it.
-                        .SetProperty(x => x.ProgressPercent, _ => null)
-                        .SetProperty(x => x.ProgressMessage, _ => null)
-                        .SetProperty(x => x.ProgressUpdatedAt, _ => null)
-                        .SetProperty(x => x.CancelRequested, valueExpression: false)
-                        .SetProperty(x => x.ExecutionTime, _ => DateTime.UtcNow)
-                        // The requeue is the new cause, so the rerun links to the requeue request.
-                        .SetProperty(x => x.TraceParent, traceParent)
-                        .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
+        // One autocommit statement whose predicate carries every eligibility rule, so a concurrent requeue, a keyed
+        // supersede, or a claim can only make it match no row. ScheduledAt is re-stamped to the database clock in
+        // the same statement: the main peek ignores rows older than a second, and the store is the clock it compares.
+        var affected = await ExecuteWriteWithDeadlockRetryAsync(
+                (dbContext, ct) =>
+                {
+                    var jobs = dbContext.Set<TTimeJob>();
+                    var target = jobs.Where(x => x.Id == jobId).Where(JobRequeueRules.RequeueableTimeJob(jobs));
+                    if (compareMarker)
+                    {
+                        target = target.Where(x => x.ChangedAt == marker);
+                    }
+
+                    return target.ExecuteUpdateAsync(
+                        setters =>
+                            setters
+                                .SetChangedAt()
+                                .SetProperty(x => x.Status, JobStatus.Idle)
+                                .SetProperty(x => x.RetryCount, 0)
+                                .SetProperty(x => x.ExceptionMessage, _ => null)
+                                .SetProperty(x => x.FailureFingerprint, _ => null)
+                                .SetProperty(x => x.SkippedReason, _ => null)
+                                .SetProperty(x => x.SelectedDecisionPath, _ => null)
+                                .EndLease(RowLeaseState.Revoked)
+                                .SetProperty(x => x.ExecutedAt, _ => null)
+                                .SetProperty(x => x.ElapsedMilliseconds, 0L)
+                                // A requeue is a new run, so the old run's progress would misreport it.
+                                .SetProperty(x => x.ProgressPercent, _ => null)
+                                .SetProperty(x => x.ProgressMessage, _ => null)
+                                .SetProperty(x => x.ProgressUpdatedAt, _ => null)
+                                .SetProperty(x => x.CancelRequested, valueExpression: false)
+                                .SetProperty(x => x.ScheduledAt, _ => DateTime.UtcNow)
+                                // The requeue is the new cause, so the rerun links to the requeue request.
+                                .SetProperty(x => x.TraceParent, traceParent)
+                                .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
+                        ct
+                    );
+                },
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -1439,17 +1434,26 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         }
 
         // Nothing moved; read the row back only to name the refusal.
-        var row = await jobs.AsNoTracking()
-            .WhereVisibleTimeJob()
-            .Where(x => x.Id == jobId)
-            .Select(x => new
-            {
-                x.Status,
-                IsChainMember = x.WorkflowId != null || x.ParentId != null || jobs.Any(child => child.ParentId == x.Id),
-                x.BusinessKey,
-                x.IsCurrentGeneration,
-            })
-            .SingleOrDefaultAsync(cancellationToken)
+        var row = await ExecuteReadWithDeadlockRetryAsync(
+                (dbContext, ct) =>
+                {
+                    var jobs = dbContext.Set<TTimeJob>();
+                    return jobs.AsNoTracking()
+                        .WhereVisibleTimeJob()
+                        .Where(x => x.Id == jobId)
+                        .Select(x => new
+                        {
+                            x.Status,
+                            IsChainMember = x.WorkflowId != null
+                                || x.ParentId != null
+                                || jobs.Any(child => child.ParentId == x.Id),
+                            x.BusinessKey,
+                            x.IsCurrentGeneration,
+                        })
+                        .SingleOrDefaultAsync(ct);
+                },
+                cancellationToken
+            )
             .ConfigureAwait(false);
 
         if (row is null)
@@ -1521,7 +1525,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 x.ParentId != null
                 && ((IEnumerable<Guid>)parentIds).Contains(x.ParentId.Value)
                 && x.Status == JobStatus.Idle
-                && x.ExecutionTime == null
+                && x.ScheduledAt == null
                 && x.Function != JobContract.WorkflowWaitFunction
             )
             .Where(x =>
@@ -1533,7 +1537,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 setters =>
                     setters
                         .SetChangedAt()
-                        .SetProperty(x => x.ExecutionTime, _ => DateTime.UtcNow)
+                        .SetProperty(x => x.ScheduledAt, _ => DateTime.UtcNow)
                         .EndLease(RowLeaseState.Revoked)
                         .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
                 cancellationToken
@@ -1545,7 +1549,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 x.ParentId != null
                 && ((IEnumerable<Guid>)parentIds).Contains(x.ParentId.Value)
                 && x.Status == JobStatus.Idle
-                && x.ExecutionTime == null
+                && x.ScheduledAt == null
             )
             .Where(x =>
                 x.RunCondition == null
@@ -1639,7 +1643,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             x.ParentId != null
             && endedIds.Contains(x.ParentId.Value)
             && x.Status == JobStatus.Idle
-            && x.ExecutionTime == null
+            && x.ScheduledAt == null
             && x.Function != JobContract.WorkflowWaitFunction
         );
 
@@ -1656,7 +1660,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 setters =>
                     setters
                         .SetChangedAt()
-                        .SetProperty(x => x.ExecutionTime, _ => DateTime.UtcNow)
+                        .SetProperty(x => x.ScheduledAt, _ => DateTime.UtcNow)
                         .EndLease(RowLeaseState.Revoked)
                         .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
                 CancellationToken.None
@@ -1739,7 +1743,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         var stranded = jobs.Where(
                 JobsLeaseExpressions.Expand<TTimeJob>(x =>
                     x.Status == JobStatus.Idle
-                    && x.ExecutionTime == null
+                    && x.ScheduledAt == null
                     && x.ParentId != null
                     && x.Function != JobContract.WorkflowWaitFunction
                     && x.Lease.State != RowLeaseState.Idle
@@ -1773,14 +1777,14 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 setters =>
                     setters
                         .SetChangedAt()
-                        .SetProperty(x => x.ExecutionTime, _ => DateTime.UtcNow)
+                        .SetProperty(x => x.ScheduledAt, _ => DateTime.UtcNow)
                         .SetProperty(
                             x => x.EligibleAt,
                             x =>
                                 x.WorkflowId != null
                                 && x.Function != JobContract.WorkflowCompletionFunction
                                 && x.Function != JobContract.WorkflowWaitFunction
-                                    ? (DateTimeOffset?)strandedNow
+                                    ? x.EligibleAt ?? strandedNow
                                     : x.EligibleAt
                         )
                         .EndLease(RowLeaseState.Abandoned)
@@ -2009,7 +2013,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 if (excludeUngatedTimed)
                 {
                     query = query.Where(x =>
-                        x.ExecutionTime == null || (x.RunCondition != null && x.RunCondition != RunCondition.InProgress)
+                        x.ScheduledAt == null || (x.RunCondition != null && x.RunCondition != RunCondition.InProgress)
                     );
                 }
 
@@ -2116,7 +2120,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             query = guardKind switch
             {
                 SkipIdleGuardKind.StrandedUntimedUngated => query.Where(x =>
-                    x.ExecutionTime == null
+                    x.ScheduledAt == null
                     && x.ParentId != null
                     && x.Lease.State != RowLeaseState.Idle
                     && (x.RunCondition == null || x.RunCondition == RunCondition.InProgress)
@@ -2137,9 +2141,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 ),
                 SkipIdleGuardKind.SkippedParentGatedOrUntimedDescendant => query.Where(x =>
                     x.ParentId != null
-                    && (
-                        x.ExecutionTime == null || (x.RunCondition != null && x.RunCondition != RunCondition.InProgress)
-                    )
+                    && (x.ScheduledAt == null || (x.RunCondition != null && x.RunCondition != RunCondition.InProgress))
                     && jobs.Any(parent => parent.Id == x.ParentId && parent.Status == JobStatus.Skipped)
                 ),
                 SkipIdleGuardKind.ParentTerminalRunConditionMismatched => query
@@ -2217,7 +2219,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         return guardKind switch
         {
-            SkipIdleGuardKind.StrandedUntimedUngated => $" AND {mapping.ExecutionTime} IS NULL"
+            SkipIdleGuardKind.StrandedUntimedUngated => $" AND {mapping.ScheduledAt} IS NULL"
                 + $" AND {mapping.ParentId} IS NOT NULL"
                 + $" AND {mapping.Lease.State} <> {idleLeaseState}"
                 + $" AND ({mapping.RunCondition} IS NULL OR {mapping.RunCondition} = '{inProgress}')"
@@ -2225,7 +2227,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             SkipIdleGuardKind.SkippedParentDescendant => $" AND {mapping.ParentId} IS NOT NULL"
                 + $" AND {parentStatusIn($"'{skipped}'")}",
             SkipIdleGuardKind.SkippedParentGatedOrUntimedDescendant => $" AND {mapping.ParentId} IS NOT NULL"
-                + $" AND ({mapping.ExecutionTime} IS NULL OR ({mapping.RunCondition} IS NOT NULL AND {mapping.RunCondition} <> '{inProgress}'))"
+                + $" AND ({mapping.ScheduledAt} IS NULL OR ({mapping.RunCondition} IS NOT NULL AND {mapping.RunCondition} <> '{inProgress}'))"
                 + $" AND {parentStatusIn($"'{skipped}'")}",
             SkipIdleGuardKind.ParentTerminalRunConditionMismatched => $" AND {mapping.ParentId} IS NOT NULL"
                 + $" AND EXISTS (SELECT 1 FROM (SELECT {mapping.Id} AS {parentIdAlias}, {mapping.Status} AS {parentStatusAlias}, {mapping.SelectedDecisionPath} AS {parentDecisionAlias} FROM {mapping.Table}{parentTableHint}) AS skip_parent"
@@ -2255,22 +2257,17 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     )
     {
         var mapping = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
-        var entity = dbContext.Model.FindEntityType(typeof(TTimeJob))!;
-        var tableName = entity.GetTableName()!;
-        var store = StoreObjectIdentifier.Table(tableName, entity.GetSchema());
-        var sqlHelper = dbContext.GetService<ISqlGenerationHelper>();
-        var idTypeMapping = entity.FindProperty(nameof(TimeJobEntity.Id))!.GetRelationalTypeMapping()!;
-        var executedAt = sqlHelper.DelimitIdentifier(
-            entity.FindProperty(nameof(TimeJobEntity.ExecutedAt))!.GetColumnName(store)!
-        );
-        var skippedReason = sqlHelper.DelimitIdentifier(
-            entity.FindProperty(nameof(TimeJobEntity.SkippedReason))!.GetColumnName(store)!
-        );
+        var table = JobsEntityTable.For<TTimeJob>(dbContext);
+        var idTypeMapping = table.Property(nameof(TimeJobEntity.Id)).Mapping;
+        var executedAt = table.Column(nameof(TimeJobEntity.ExecutedAt));
+        var skippedReason = table.Column(nameof(TimeJobEntity.SkippedReason));
 
         var isPostgres = string.Equals(provider, JobsSqlDialects.PostgreSql, StringComparison.Ordinal);
         var isSqlite = string.Equals(provider, JobsSqlDialects.Sqlite, StringComparison.Ordinal);
         var isSqlServer = !isPostgres && !isSqlite;
         var activeState = ((int)RowLeaseState.Active).ToString(CultureInfo.InvariantCulture);
+        // Abandoning a lapsed lease counts a takeover; every other end resets the count, as EndLease does.
+        var endedTakeoverCount = endLeaseState == RowLeaseState.Abandoned ? $"{mapping.Lease.TakeoverCount} + 1" : "0";
         var guardSql = _BuildSkipIdleGuardSql(mapping, guardKind, isSqlServer);
         var connection = JobsLeaseRows.Connection(dbContext);
         var transaction = JobsLeaseRows.Transaction(dbContext);
@@ -2313,7 +2310,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     SET {mapping.Status} = 'Skipped',
                         {executedAt} = clock_timestamp(),
                         {mapping.Lease.State} = CASE WHEN {mapping.Lease.State} = {activeState} THEN @endLeaseState ELSE {mapping.Lease.State} END,
-                        {mapping.Lease.TakeoverCount} = CASE WHEN {mapping.Lease.State} = {activeState} THEN 0 ELSE {mapping.Lease.TakeoverCount} END,
+                        {mapping.Lease.TakeoverCount} = CASE WHEN {mapping.Lease.State} = {activeState} THEN {endedTakeoverCount} ELSE {mapping.Lease.TakeoverCount} END,
                         {skippedReason} = @reason,
                         {mapping.UpdatedAt} = clock_timestamp(),
                         {mapping.ChangedAt} = GREATEST(clock_timestamp(), {mapping.ChangedAt} + INTERVAL '1 microsecond')
@@ -2336,7 +2333,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     SET {mapping.Status} = 'Skipped',
                         {executedAt} = {sqliteDateTimeOffsetNow},
                         {mapping.Lease.State} = CASE WHEN {mapping.Lease.State} = {activeState} THEN @endLeaseState ELSE {mapping.Lease.State} END,
-                        {mapping.Lease.TakeoverCount} = CASE WHEN {mapping.Lease.State} = {activeState} THEN 0 ELSE {mapping.Lease.TakeoverCount} END,
+                        {mapping.Lease.TakeoverCount} = CASE WHEN {mapping.Lease.State} = {activeState} THEN {endedTakeoverCount} ELSE {mapping.Lease.TakeoverCount} END,
                         {skippedReason} = @reason,
                         {mapping.UpdatedAt} = {sqliteDateTimeOffsetNow},
                         {mapping.ChangedAt} = {sqliteChangedAtNow}
@@ -2357,7 +2354,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     SET {mapping.Status} = 'Skipped',
                         {executedAt} = TODATETIMEOFFSET(SYSUTCDATETIME(), 0),
                         {mapping.Lease.State} = CASE WHEN {mapping.Lease.State} = {activeState} THEN @endLeaseState ELSE {mapping.Lease.State} END,
-                        {mapping.Lease.TakeoverCount} = CASE WHEN {mapping.Lease.State} = {activeState} THEN 0 ELSE {mapping.Lease.TakeoverCount} END,
+                        {mapping.Lease.TakeoverCount} = CASE WHEN {mapping.Lease.State} = {activeState} THEN {endedTakeoverCount} ELSE {mapping.Lease.TakeoverCount} END,
                         {skippedReason} = @reason,
                         {mapping.UpdatedAt} = TODATETIMEOFFSET(SYSUTCDATETIME(), 0),
                         {mapping.ChangedAt} = CASE WHEN DATEADD(nanosecond, 100, {mapping.ChangedAt}) > SYSUTCDATETIME()
@@ -2411,7 +2408,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                 && (
                                     (
                                         x.Status == JobStatus.Idle
-                                        && (x.ExecutionTime != null || x.Function == JobContract.WorkflowWaitFunction)
+                                        && (x.ScheduledAt != null || x.Function == JobContract.WorkflowWaitFunction)
                                         && (
                                             x.RunCondition == RunCondition.OnSuccess
                                             || x.RunCondition == RunCondition.OnFailure
@@ -2506,28 +2503,38 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         // One statement, so the group check and the re-stamp see the same rows. DateTime.UtcNow translates to the
         // database clock.
         var joinNow = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
-        await join.Where(x => x.ExecutionTime <= DateTime.UtcNow)
-            .ExecuteUpdateAsync(
-                setters =>
-                    setters
-                        .SetChangedAt()
-                        .SetProperty(x => x.ExecutionTime, _ => DateTime.UtcNow)
-                        .SetProperty(
-                            x => x.EligibleAt,
-                            x => x.WorkflowId != null ? (DateTimeOffset?)joinNow : x.EligibleAt
-                        )
-                        .EndLease(RowLeaseState.Revoked)
-                        .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
+        await dbContext
+            .RunStatementAsync(
+                ct =>
+                    join.Where(x => x.ScheduledAt <= DateTime.UtcNow)
+                        .ExecuteUpdateAsync(
+                            setters =>
+                                setters
+                                    .SetChangedAt()
+                                    .SetProperty(x => x.ScheduledAt, _ => DateTime.UtcNow)
+                                    .SetProperty(
+                                        x => x.EligibleAt,
+                                        x => x.WorkflowId != null ? x.EligibleAt ?? joinNow : x.EligibleAt
+                                    )
+                                    .EndLease(RowLeaseState.Revoked)
+                                    .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
+                            ct
+                        ),
                 cancellationToken
             )
             .ConfigureAwait(false);
 
-        var futureJoin = await join.AsNoTracking()
-            .Where(x => x.WorkflowId != null && x.EligibleAt == null && x.ExecutionTime != null)
-            .Select(x => new { x.Id, x.ExecutionTime })
-            .FirstOrDefaultAsync(cancellationToken)
+        var futureJoin = await dbContext
+            .RunStatementAsync(
+                ct =>
+                    join.AsNoTracking()
+                        .Where(x => x.WorkflowId != null && x.EligibleAt == null && x.ScheduledAt != null)
+                        .Select(x => new { x.Id, x.ScheduledAt })
+                        .FirstOrDefaultAsync(ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
-        if (futureJoin is { ExecutionTime: { } futureJoinDue })
+        if (futureJoin is { ScheduledAt: { } futureJoinDue })
         {
             var eligibleAt = new DateTimeOffset(DateTime.SpecifyKind(futureJoinDue, DateTimeKind.Utc));
             if (eligibleAt < joinNow)
@@ -2535,16 +2542,23 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 eligibleAt = joinNow;
             }
 
-            await jobs.Where(x => x.Id == futureJoin.Id && x.Status == JobStatus.Idle && x.EligibleAt == null)
-                .WhereClaimableUnderParentTerminalGate(jobs)
-                .WhereJoinGroupComplete(jobs)
-                .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.EligibleAt, eligibleAt), cancellationToken)
+            await dbContext
+                .RunStatementAsync(
+                    ct =>
+                        jobs.Where(x => x.Id == futureJoin.Id && x.Status == JobStatus.Idle && x.EligibleAt == null)
+                            .WhereClaimableUnderParentTerminalGate(jobs)
+                            .WhereJoinGroupComplete(jobs)
+                            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.EligibleAt, eligibleAt), ct),
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
         }
 
-        return await join.AsNoTracking()
-            .Select(x => x.ExecutionTime)
-            .FirstOrDefaultAsync(cancellationToken)
+        return await dbContext
+            .RunStatementAsync(
+                ct => join.AsNoTracking().Select(x => x.ScheduledAt).FirstOrDefaultAsync(ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 
@@ -2577,14 +2591,13 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             return 0;
         }
 
-        return await JobsStoreTransaction
-            .ExecuteAsync<TDbContext, int>(
-                DbContextFactory,
-                async (attempt, _) =>
+        return await ExecuteTransactionWithDeadlockRetryAsync(
+                async (attempt, markCommitStarted, _) =>
                 {
                     var skipped = await _SkipStrandedTimedChildrenBoundedAsync(attempt.DbContext, cancellationToken)
                         .ConfigureAwait(false);
 
+                    markCommitStarted();
                     await attempt.CommitAsync(cancellationToken).ConfigureAwait(false);
 
                     return skipped;
@@ -2622,7 +2635,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                     && ((IEnumerable<Guid>)parentChunk).Contains(x.ParentId.Value)
                                     && x.Status == JobStatus.Idle
                                     && (
-                                        x.ExecutionTime == null
+                                        x.ScheduledAt == null
                                         || (x.RunCondition != null && x.RunCondition != RunCondition.InProgress)
                                     )
                                 )
@@ -2684,9 +2697,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 JobsLeaseExpressions.Expand<TTimeJob>(x =>
                     x.Status == JobStatus.Idle
                     && x.ParentId != null
-                    && (
-                        x.ExecutionTime == null || (x.RunCondition != null && x.RunCondition != RunCondition.InProgress)
-                    )
+                    && (x.ScheduledAt == null || (x.RunCondition != null && x.RunCondition != RunCondition.InProgress))
                     && !JobsLeaseExpressions.IsLive(x.Lease)
                 )
             )
@@ -2786,7 +2797,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                     setters =>
                                         setters
                                             .SetChangedAt()
-                                            .SetProperty(x => x.ExecutionTime, _ => DateTime.UtcNow)
+                                            .SetProperty(x => x.ScheduledAt, _ => DateTime.UtcNow)
                                             .EndLease(RowLeaseState.Revoked)
                                             .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
                                     ct
@@ -2827,7 +2838,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         DbContextFactory,
                         (attempt, ct) =>
                         {
-                            dialect = JobsSqlDialects.Resolve(attempt.DbContext);
+                            dialect = JobsSqlDialects.ResolveForRetry(attempt.DbContext);
                             return body(attempt, () => commitStarted = true, ct);
                         },
                         cancellationToken
@@ -2839,7 +2850,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     && retry + 1 < MaxDeadlockRetryAttempts
                     && !cancellationToken.IsCancellationRequested
                     && dialect is not null
-                    && IsDeadlock(dialect, ex)
+                    && IsRetryableDeadlock(dialect, ex)
                 )
             {
                 // Backoff waits real time (TimeProvider.System, never the fakeable app TimeProvider) so a frozen test
@@ -2858,9 +2869,24 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         CancellationToken cancellationToken
     ) =>
         _ExecuteAutonomousWithDeadlockRetryAsync(
-            read,
+            // The whole read is one attempt of the context's strategy, so a retry the application configured repeats it
+            // from the start, and never after a query that ran past its timeout.
+            (dbContext, token) => dbContext.RunStatementAsync(ct => read(dbContext, ct), token),
             maxDuration: null,
             includeSerializationConflict: true,
+            cancellationToken
+        );
+
+    // One autocommit statement leaves nothing behind when it loses a deadlock, so a fresh context can send it again.
+    // Inside a caller's transaction the deadlock ended that whole transaction, so the error reaches the caller.
+    protected Task<TResult> ExecuteWriteWithDeadlockRetryAsync<TResult>(
+        Func<TDbContext, CancellationToken, Task<TResult>> write,
+        CancellationToken cancellationToken
+    ) =>
+        _ExecuteAutonomousWithDeadlockRetryAsync(
+            (dbContext, token) => dbContext.RunStatementAsync(ct => write(dbContext, ct), token),
+            maxDuration: null,
+            includeSerializationConflict: false,
             cancellationToken
         );
 
@@ -2916,7 +2942,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         .ConfigureAwait(false);
 
                     inCallerTransaction = inCallerTransaction || _HasCallerTransaction(dbContext);
-                    dialect = JobsSqlDialects.Resolve(dbContext);
+                    dialect = JobsSqlDialects.ResolveForRetry(dbContext);
 
                     return await operation(dbContext, attemptToken).ConfigureAwait(false);
                 }
@@ -2933,11 +2959,10 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 }
                 catch (Exception ex)
                     when (!inCallerTransaction
-                        && ex is not RetryLimitExceededException
                         && retry + 1 < MaxDeadlockRetryAttempts
                         && !cancellationToken.IsCancellationRequested
                         && dialect is not null
-                        && IsDeadlock(dialect, ex, includeSerializationConflict)
+                        && IsRetryableDeadlock(dialect, ex, includeSerializationConflict)
                     )
                 {
                     var delay = TimeSpan.FromMilliseconds(10 * (retry + 1));
@@ -2978,12 +3003,19 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             && enlistment.EnlistedTransaction is not null
         );
 
-    protected static bool IsDeadlock(
+    // Whether the store may run the attempt again. The application's own strategy already retried a deadlock that arrives
+    // inside its RetryLimitExceededException, and another round here would multiply the attempts it was configured for.
+    protected static bool IsRetryableDeadlock(
         ISqlDialect dialect,
         Exception exception,
         bool includeSerializationConflict = false
     )
     {
+        if (exception is RetryLimitExceededException)
+        {
+            return false;
+        }
+
         for (var current = exception; current is not null; current = current.InnerException)
         {
             if (current is DbException dbEx)
@@ -3007,7 +3039,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     // sibling poll queries. Because every selected row leaves the candidate set once skipped, a large stranded backlog
     // drains monotonically across sweeps, and matching future children (which this path never touches) can never fill
     // the page and starve it. Only the SELECTION is bounded: the subtree cascade below is deliberately UNCAPPED — it
-    // skips ANY idle descendant, while the candidate predicate requires ExecutionTime != null, so a half-finished
+    // skips ANY idle descendant, while the candidate predicate requires ScheduledAt != null, so a half-finished
     // cascade would strand non-timed descendants under a Skipped ancestor with no path that ever re-selects them.
     // The per-parent reconcile (ApplyParentTerminalRunConditionsAsync) stays exhaustive and unbounded; this
     // bound is the all-parents sweep's alone.
@@ -3027,7 +3059,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 || !jobs.Any(parent => parent.Id == x.ParentId && parent.Status == JobStatus.Skipped)
             )
             .WhereParentTerminalRunConditionMismatched(jobs)
-            .OrderBy(x => x.ExecutionTime)
+            .OrderBy(x => x.ScheduledAt)
             .ThenBy(x => x.Id)
             .Take(JobsClaimStrategyDefaults.MaxClaimBatchSize)
             .Select(x => new { x.Id, x.RunCondition })
@@ -3119,14 +3151,14 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         return skipped;
     }
 
-    // Base predicate for the timed-child reconcile: an IDLE, scheduled (ExecutionTime != null) or unarmed workflow
+    // Base predicate for the timed-child reconcile: an IDLE, scheduled (ScheduledAt != null) or unarmed workflow
     // wait, parented child whose run condition is parent-terminal-gated. Shared by the reconcile and its
     // pre-transaction probe so the two agree on candidate membership.
     private static IQueryable<TTimeJob> _TimedChildReconcileCandidates(DbSet<TTimeJob> jobs)
     {
         return jobs.Where(x =>
             x.Status == JobStatus.Idle
-            && (x.ExecutionTime != null || x.Function == JobContract.WorkflowWaitFunction)
+            && (x.ScheduledAt != null || x.Function == JobContract.WorkflowWaitFunction)
             && x.ParentId != null
             && (
                 x.RunCondition == RunCondition.OnSuccess
@@ -3139,14 +3171,14 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         );
     }
 
-    // The set-based release/skip reconcile. For every IDLE timed child (ExecutionTime != null) with a
+    // The set-based release/skip reconcile. For every IDLE timed child (ScheduledAt != null) with a
     // parent-terminal-gated run condition whose parent has reached a terminal state: a MATCHING run condition releases
     // (a past-due child is re-stamped to the database clock now so the staleness-filtered main peek claims it
     // promptly); a NON-matching one is skipped with its whole subtree. parentId constrains to one parent (per-parent,
     // from the executor/cancellation); null reconciles all terminal parents. This is the RELEASE-and-skip path and is
     // intentionally UNBOUNDED — a terminalizing parent's children must all be reconciled, or the parent's subtree is
     // left half-settled. The all-parents SKIP-ONLY safety net is bounded separately (SkipStrandedTimedChildrenBounded).
-    // Returns the earliest execution time among matching children (for RestartIfNeeded) and the number of
+    // Returns the earliest scheduled time among matching children (for RestartIfNeeded) and the number of
     // rows skipped. DB-clock discipline: DateTime.UtcNow is inside the ExecuteUpdate expression tree (translated to the
     // server clock), never a pre-evaluated local.
     private async Task<(DateTime? Earliest, int Skipped)> _ReconcileParentTerminalTimedChildrenAsync(
@@ -3194,7 +3226,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             {
                 x.Id,
                 x.Function,
-                x.ExecutionTime,
+                x.ScheduledAt,
             })
             .ToArrayAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -3299,7 +3331,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             return (succeededWaitWake, skipped);
         }
 
-        // RELEASE the matching children whose execution time already passed: re-stamp to the database clock now so the
+        // RELEASE the matching children whose scheduled time already passed: re-stamp to the database clock now so the
         // staleness-filtered main peek claims them promptly instead of the slow fallback. Future-dated matching
         // children keep their scheduled time (the gate already makes them claimable then). Armed waits keep their
         // exact due time (parentTerminalAt + timeout) without re-stamping.
@@ -3308,7 +3340,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         // cannot strand the join with null EligibleAt. Existing EligibleAt values are always preserved so fallback
         // reconciles never reset a workflow member's dispatch-grace clock.
         var releasable = candidates
-            .Where(x => ((IEnumerable<Guid>)matchingChildIds).Contains(x.Id) && x.ExecutionTime != null)
+            .Where(x => ((IEnumerable<Guid>)matchingChildIds).Contains(x.Id) && x.ScheduledAt != null)
             .WhereClaimableUnderParentTerminalGate(jobs);
         releasable = parentId is null
             ? releasable.Where(x => x.JoinId == null).WhereJoinGroupComplete(jobs)
@@ -3316,7 +3348,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         var releaseNow = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
         var pastDue = releasable.Where(x =>
-            x.ExecutionTime <= DateTime.UtcNow && x.Function != JobContract.WorkflowWaitFunction
+            x.ScheduledAt <= DateTime.UtcNow && x.Function != JobContract.WorkflowWaitFunction
         );
         if (parentId is null)
         {
@@ -3327,7 +3359,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             // drops the fraction of ChangedAt, so that bound reaches one second further back.
             var peekWindowStart = releaseNow.UtcDateTime.AddSeconds(-1);
             var changedBefore = peekWindowStart.AddSeconds(-1);
-            pastDue = pastDue.Where(x => x.ExecutionTime <= peekWindowStart || x.ChangedAt <= changedBefore);
+            pastDue = pastDue.Where(x => x.ScheduledAt <= peekWindowStart || x.ChangedAt <= changedBefore);
         }
 
         await pastDue
@@ -3335,7 +3367,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 setters =>
                     setters
                         .SetChangedAt()
-                        .SetProperty(x => x.ExecutionTime, _ => DateTime.UtcNow)
+                        .SetProperty(x => x.ScheduledAt, _ => DateTime.UtcNow)
                         .SetProperty(
                             x => x.EligibleAt,
                             x =>
@@ -3351,23 +3383,23 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             )
             .ConfigureAwait(false);
 
-        // Future-dated workflow members keep their scheduled ExecutionTime, and take EligibleAt = ExecutionTime so
+        // Future-dated workflow members keep their ScheduledAt, and take EligibleAt = ScheduledAt so
         // dispatch grace counts from when they actually became claimable.
         var futureReleasable = await releasable
             .AsNoTracking()
             .Where(x =>
                 x.WorkflowId != null
                 && x.EligibleAt == null
-                && x.ExecutionTime != null
+                && x.ScheduledAt != null
                 && x.Function != JobContract.WorkflowWaitFunction
                 && x.Function != JobContract.WorkflowCompletionFunction
             )
-            .Select(x => new { x.Id, x.ExecutionTime })
+            .Select(x => new { x.Id, x.ScheduledAt })
             .ToArrayAsync(cancellationToken)
             .ConfigureAwait(false);
         foreach (var futureRow in futureReleasable)
         {
-            var eligibleAt = new DateTimeOffset(DateTime.SpecifyKind(futureRow.ExecutionTime!.Value, DateTimeKind.Utc));
+            var eligibleAt = new DateTimeOffset(DateTime.SpecifyKind(futureRow.ScheduledAt!.Value, DateTimeKind.Utc));
             if (eligibleAt < releaseNow)
             {
                 eligibleAt = releaseNow;
@@ -3381,7 +3413,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         // Recover missing EligibleAt on timed fan-out branches during all-parent reconciliation if a worker crashed
         // after committing the fan-out parent and before its release callback ran. Preserve existing stamps and leave
-        // ExecutionTime untouched so fan-out scheduling semantics stay intact.
+        // ScheduledAt untouched so fan-out scheduling semantics stay intact.
         if (parentId is null)
         {
             var strandedBranches = await candidates
@@ -3391,19 +3423,19 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     && x.JoinId != null
                     && x.WorkflowId != null
                     && x.EligibleAt == null
-                    && x.ExecutionTime != null
+                    && x.ScheduledAt != null
                     && x.Function != JobContract.WorkflowWaitFunction
                     && x.Function != JobContract.WorkflowCompletionFunction
                 )
                 .WhereJoinGroupComplete(jobs)
-                .Select(x => new { x.Id, x.ExecutionTime })
+                .Select(x => new { x.Id, x.ScheduledAt })
                 .ToArrayAsync(cancellationToken)
                 .ConfigureAwait(false);
 
             foreach (var branchRow in strandedBranches)
             {
                 var eligibleAt = new DateTimeOffset(
-                    DateTime.SpecifyKind(branchRow.ExecutionTime!.Value, DateTimeKind.Utc)
+                    DateTime.SpecifyKind(branchRow.ScheduledAt!.Value, DateTimeKind.Utc)
                 );
                 if (eligibleAt < releaseNow)
                 {
@@ -3423,7 +3455,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         // Arm any matching unarmed workflow wait rows AND close any deferred closing-skipped rows in ONE
         // ordinal-ordered Level 4 pass (after all Level 2 and Level 3 locks).
         var unarmedWaitIds = matchingChildren
-            .Where(static x => x.ExecutionTime is null && JobContract.IsWorkflowWaitFunction(x.Function))
+            .Where(static x => x.ScheduledAt is null && JobContract.IsWorkflowWaitFunction(x.Function))
             .Select(static x => x.Id)
             .ToArray();
         DateTime? armedWaitEarliest = null;
@@ -3449,11 +3481,11 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             await OnPrunedRowsSkippedAsync(dbContext, deferredSkipped, cancellationToken).ConfigureAwait(false);
         }
 
-        // Earliest execution time among matching children (past-due ones now re-stamped to ~now) → RestartIfNeeded hint.
+        // Earliest scheduled time among matching children (past-due ones now re-stamped to ~now) → RestartIfNeeded hint.
         var earliest = await releasable
             .AsNoTracking()
-            .OrderBy(x => x.ExecutionTime)
-            .Select(x => x.ExecutionTime)
+            .OrderBy(x => x.ScheduledAt)
+            .Select(x => x.ScheduledAt)
             .FirstOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);
 
@@ -3514,7 +3546,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     x.Id,
                     x.Function,
                     x.Status,
-                    x.ExecutionTime,
+                    x.ScheduledAt,
                 })
                 .ToArrayAsync(cancellationToken)
                 .ConfigureAwait(false);
@@ -3528,7 +3560,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 }
                 else if (
                     child.Status == JobStatus.Idle
-                    && child.ExecutionTime is { } due
+                    && child.ScheduledAt is { } due
                     && (earliest is null || due < earliest)
                 )
                 {
@@ -3562,13 +3594,13 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 && ((IEnumerable<Guid>)workflowIds).Contains(x.WorkflowId.Value)
                 && x.Function == JobContract.WorkflowCompletionFunction
                 && x.Status == JobStatus.Idle
-                && (x.ExecutionTime == null || x.ExecutionTime > DateTime.UtcNow)
+                && (x.ScheduledAt == null || x.ScheduledAt > DateTime.UtcNow)
             )
             .ExecuteUpdateAsync(
                 setters =>
                     setters
                         .SetChangedAt()
-                        .SetProperty(x => x.ExecutionTime, _ => DateTime.UtcNow)
+                        .SetProperty(x => x.ScheduledAt, _ => DateTime.UtcNow)
                         .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
                 cancellationToken
             );
@@ -3587,13 +3619,13 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 && x.WorkflowId == workflowId
                 && x.Function == JobContract.WorkflowCompletionFunction
                 && x.Status == JobStatus.Idle
-                && (x.ExecutionTime == null || x.ExecutionTime > DateTime.UtcNow)
+                && (x.ScheduledAt == null || x.ScheduledAt > DateTime.UtcNow)
             )
             .ExecuteUpdateAsync(
                 setters =>
                     setters
                         .SetChangedAt()
-                        .SetProperty(x => x.ExecutionTime, _ => DateTime.UtcNow)
+                        .SetProperty(x => x.ScheduledAt, _ => DateTime.UtcNow)
                         .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
                 cancellationToken
             );
@@ -3620,10 +3652,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         // while the transaction is open is simply missed on this tick and reclaimed on the next (this sweep is
         // idempotent by design). Do not "fix" this by removing the transaction: that reintroduces the half-reclaimed
         // node the transaction exists to prevent.
-        return await JobsStoreTransaction
-            .ExecuteAsync<TDbContext, JobReclaimCounts>(
-                DbContextFactory,
-                async (attempt, _) =>
+        return await ExecuteTransactionWithDeadlockRetryAsync(
+                async (attempt, markCommitStarted, _) =>
                 {
                     var dbContext = attempt.DbContext;
 
@@ -3659,6 +3689,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                 setter
                                     .SetChangedAt()
                                     .SetProperty(x => x.Status, JobStatus.Cancelled)
+                                    .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
                                     .EndLease(RowLeaseState.Revoked)
                                     .SetProperty(x => x.ExecutedAt, deadNodeNow)
                                     .SetProperty(x => x.UpdatedAt, deadNodeNow),
@@ -3692,6 +3723,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                     setter
                                         .SetChangedAt()
                                         .SetProperty(x => x.Status, JobStatus.Cancelled)
+                                        .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
                                         .EndLease(RowLeaseState.Revoked)
                                         .SetProperty(x => x.ExecutedAt, deadNodeNow)
                                         .SetProperty(x => x.UpdatedAt, deadNodeNow),
@@ -3905,6 +3937,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                             .ConfigureAwait(false);
                     }
 
+                    markCommitStarted();
                     await attempt.CommitAsync(CancellationToken.None).ConfigureAwait(false);
 
                     return new JobReclaimCounts
@@ -3947,38 +3980,120 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);
 
+        // The connection goes back to the pool before the load below, which opens its own context.
+        var (granted, claimedByRoot) = await JobsHeldConnection
+            .RunAsync(
+                dbContext,
+                ct => _GrantImmediateTimeJobsAsync(dbContext, ids, status, owner, ct),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        if (granted.Count == 0)
+        {
+            return [];
+        }
+
+        var acquiredRootIds = granted.Select(x => x.Id).ToArray();
+        var claimedDescendants = claimedByRoot.Values.Any(static claimed => claimed.Count > 1);
+
+        // Return the acquired jobs for immediate execution, with the non-timed in-tree subtree to MaxChainDepth
+        // (flat root load + in-memory rebuild replaces a fixed-depth nested projection). The grant is durable, so a load
+        // that fails strands these rows under this node's lease; it only reads, so a transient fault runs it again.
+        var acquired = await JobsClaimRetry
+            .RunAsync(
+                JobsClaimRetry.LoadImmediateTimeJobs,
+                DbContextFactory,
+                async (attempt, ct) =>
+                {
+                    await using var loadContext = await DbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+                    // Opened here, not by the query, so a query that ran past its timeout is told from a failed open.
+                    await loadContext.Database.OpenConnectionAsync(ct).ConfigureAwait(false);
+                    attempt.MarkConnectionOpened();
+
+                    var roots = loadContext
+                        .Set<TTimeJob>()
+                        .AsNoTracking()
+                        .Where(x => ((IEnumerable<Guid>)acquiredRootIds).Contains(x.Id));
+
+                    // Only claimed nodes may run, so roots the walk leased nothing under need no descendant read.
+                    return claimedDescendants
+                        ? await _LoadWithDescendantsAsync(roots, loadContext, ct).ConfigureAwait(false)
+                        : await roots
+                            .Select(MappingExtensions.ForFlatTimeJob<TTimeJob>())
+                            .ToArrayAsync(ct)
+                            .ConfigureAwait(false);
+                },
+                TimeProvider,
+                Logger,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        var grantsById = granted.ToDictionary(x => x.Id);
+
+        // The hydrated tree may include nodes the lease walk stopped at; execute strictly the claimed set.
+        foreach (var root in acquired)
+        {
+            if (claimedByRoot.TryGetValue(root.Id, out var claimed))
+            {
+                TimeJobSubtreeOperations.PruneToClaimedSet(root, [.. claimed.Keys]);
+                JobsLeaseGrant.StampClaimedTree(root, claimed, grantsById[root.Id].ExpiresAt, owner);
+            }
+        }
+
+        return acquired;
+    }
+
+    private async Task<(
+        List<JobsGrantedRow> Granted,
+        Dictionary<Guid, Dictionary<Guid, long>> ClaimedByRoot
+    )> _GrantImmediateTimeJobsAsync(
+        TDbContext dbContext,
+        Guid[] ids,
+        JobStatus status,
+        string owner,
+        CancellationToken cancellationToken
+    )
+    {
         var jobs = dbContext.Set<TTimeJob>();
-        var storeNow = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
+        DateTimeOffset? hostNow = JobsStoreClock.IsTranslated(dbContext) ? null : TimeProvider.GetUtcNow();
 
         // The EF predicates pick the candidates; the grant re-checks each one on the row it updates through the
         // version token the candidate was read at, so a row edited, rescheduled, or claimed since is left alone.
-        var candidates = await jobs.AsNoTracking()
-            .Where(x => ((IEnumerable<Guid>)ids).Contains(x.Id))
-            // The caller judged these rows due on its own clock; the store's clock decides, so a node that runs ahead
-            // cannot start a scheduled job early through enqueue. Wait timeouts require an armed due time and zero
-            // early slack so unarmed waits are never claimed and signals arriving right before due still win.
-            .Where(x =>
-                x.Function == JobContract.WorkflowWaitFunction
-                    ? x.ExecutionTime != null && x.ExecutionTime <= DateTime.UtcNow
-                    : x.ExecutionTime == null || x.ExecutionTime <= DateTime.UtcNow.AddSeconds(JobsDueSlack.Seconds)
+        var candidates = await dbContext
+            .RunStatementAsync(
+                ct =>
+                    jobs.AsNoTracking()
+                        .Where(x => ((IEnumerable<Guid>)ids).Contains(x.Id))
+                        // The caller judged these rows due on its own clock; the store's clock decides, so a node that runs ahead
+                        // cannot start a scheduled job early through enqueue. Wait timeouts require an armed due time and zero
+                        // early slack so unarmed waits are never claimed and signals arriving right before due still win.
+                        .Where(x =>
+                            x.Function == JobContract.WorkflowWaitFunction
+                                ? x.ScheduledAt != null && x.ScheduledAt <= DateTime.UtcNow
+                                : x.ScheduledAt == null
+                                    || x.ScheduledAt <= DateTime.UtcNow.AddSeconds(JobsDueSlack.Seconds)
+                        )
+                        .WhereRunnable(RunFilter)
+                        .WhereNotClusterLimited(ClusterConcurrency)
+                        .WhereNotIncompatibleBackedOff(hostNow)
+                        .WhereWorkflowDeadlineNotExpired(dbContext, hostNow)
+                        .WhereCanAcquireUsingDatabaseClock(owner)
+                        // Gate the immediate-acquire path too — a timed descendant is claimable only once its parent
+                        // reached its matching terminal state. Roots (ParentId == null) pass trivially.
+                        .WhereClaimableUnderParentTerminalGate(jobs)
+                        .WhereJoinGroupComplete(jobs)
+                        .WhereWorkflowCompletionReady(jobs)
+                        .Select(x => new { x.Id, x.UpdatedAt })
+                        .ToArrayAsync(ct),
+                cancellationToken
             )
-            .WhereRunnable(RunFilter)
-            .WhereNotClusterLimited(ClusterConcurrency)
-            .WhereNotIncompatibleBackedOff(storeNow)
-            .WhereWorkflowDeadlineNotExpired(dbContext, storeNow)
-            .WhereCanAcquireUsingDatabaseClock(owner)
-            // Gate the immediate-acquire path too — a timed descendant is claimable only once its parent
-            // reached its matching terminal state. Roots (ParentId == null) pass trivially.
-            .WhereClaimableUnderParentTerminalGate(jobs)
-            .WhereJoinGroupComplete(jobs)
-            .WhereWorkflowCompletionReady(jobs)
-            .Select(x => new { x.Id, x.UpdatedAt })
-            .ToArrayAsync(cancellationToken)
             .ConfigureAwait(false);
 
         if (candidates.Length == 0)
         {
-            return [];
+            return ([], []);
         }
 
         // LEASE-DEADLINE WRITE — stays AUTOCOMMIT, so the database clock that stamps the expiry is the statement's,
@@ -4033,7 +4148,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         if (granted.Count == 0)
         {
-            return [];
+            return ([], []);
         }
 
         // Lease every acquired root's non-timed subtree BEFORE returning it for execution. The executor runs a chain by
@@ -4052,48 +4167,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             )
             .ConfigureAwait(false);
 
-        var acquiredRootIds = granted.Select(x => x.Id).ToArray();
-
-        // Return the acquired jobs for immediate execution, with the non-timed in-tree subtree to MaxChainDepth
-        // (flat root load + in-memory rebuild replaces a fixed-depth nested projection). The grant is durable, so a load
-        // that fails strands these rows under this node's lease; it only reads, so a transient fault runs it again.
-        var acquired = await JobsClaimRetry
-            .RunAsync(
-                JobsClaimRetry.LoadImmediateTimeJobs,
-                DbContextFactory,
-                async (_, ct) =>
-                {
-                    await using var loadContext = await DbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-
-                    return await _LoadWithDescendantsAsync(
-                            loadContext
-                                .Set<TTimeJob>()
-                                .AsNoTracking()
-                                .Where(x => ((IEnumerable<Guid>)acquiredRootIds).Contains(x.Id)),
-                            loadContext,
-                            ct
-                        )
-                        .ConfigureAwait(false);
-                },
-                TimeProvider,
-                Logger,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-
-        var grantsById = granted.ToDictionary(x => x.Id);
-
-        // The hydrated tree may include nodes the lease walk stopped at; execute strictly the claimed set.
-        foreach (var root in acquired)
-        {
-            if (claimedByRoot.TryGetValue(root.Id, out var claimed))
-            {
-                TimeJobSubtreeOperations.PruneToClaimedSet(root, [.. claimed.Keys]);
-                JobsLeaseGrant.StampClaimedTree(root, claimed, grantsById[root.Id].ExpiresAt, owner);
-            }
-        }
-
-        return acquired;
+        return (granted, claimedByRoot);
     }
 
     public async Task<bool> UpdateTimeJobProgressAsync(
@@ -4239,10 +4313,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         // #316 clock-skew: lease-expiry is decided by the DB clock, never the reclaiming node's TimeProvider.
 
-        return await JobsStoreTransaction
-            .ExecuteAsync<TDbContext, JobReclaimCounts>(
-                DbContextFactory,
-                async (attempt, _) =>
+        return await ExecuteTransactionWithDeadlockRetryAsync(
+                async (attempt, markCommitStarted, _) =>
                 {
                     var dbContext = attempt.DbContext;
 
@@ -4400,6 +4472,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     await _BringEndedWorkflowCompletionsForwardAsync(dbContext, ended, CancellationToken.None)
                         .ConfigureAwait(false);
 
+                    markCommitStarted();
                     await attempt.CommitAsync(CancellationToken.None).ConfigureAwait(false);
 
                     return new JobReclaimCounts
@@ -4450,7 +4523,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 LeaseGeneration = x.Lease.Generation,
                 x.RetryCount,
                 x.Retries,
-                x.RetryIntervals,
+                x.RetryDelays,
                 x.AttemptStartedAt,
                 x.CompensationAttemptTimeoutTicks,
             })
@@ -4542,15 +4615,9 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             }
             else
             {
-                var delay = TimeSpan.Zero;
-                if (candidate.RetryIntervals is { Length: > 0 } intervals)
-                {
-                    var index = Math.Clamp(nextRetryCount - 1, 0, intervals.Length - 1);
-                    if (intervals[index] > 0)
-                    {
-                        delay = TimeSpan.FromSeconds(intervals[index]);
-                    }
-                }
+                var delay = candidate.RetryDelays is { Length: > 0 } delays
+                    ? JobRetryDelayRules.GetDelay(delays, nextRetryCount - 1)
+                    : TimeSpan.Zero;
 
                 var nextDue = storeNow.Add(delay);
                 var updated = await targetQuery
@@ -4562,7 +4629,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                 .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
                                 .SetProperty(x => x.IncompatibleBackoffUntil, (DateTimeOffset?)null)
                                 .SetProperty(x => x.RetryCount, nextRetryCount)
-                                .SetProperty(x => x.ExecutionTime, nextDue.UtcDateTime)
+                                .SetProperty(x => x.ScheduledAt, nextDue.UtcDateTime)
                                 .SetProperty(x => x.EligibleAt, nextDue)
                                 .SetProperty(x => x.ExceptionMessage, _CompensationAttemptTimedOutReason)
                                 .SetProperty(
@@ -4846,11 +4913,11 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                     // under the new expression: anchored at the store instant, no interval replayed,
                                     // the edit effective on the next wake — matching the runtime edit path's observable
                                     // contract.
-                                    cron.ReconciledThroughUtc = default;
-                                    cron.NextDueUtc = default;
+                                    cron.ReconciledThrough = default;
+                                    cron.NextDueAt = default;
                                     cron.EvaluationFingerprint = entry.EvaluationFingerprint;
                                     cron.FingerprintFailureCount = 0;
-                                    cron.FingerprintRetryAfterUtc = null;
+                                    cron.FingerprintRetryAfter = null;
                                     changedDefinitionIds.Add(cron.Id);
                                 }
                                 else if (JobsSeedDrift.CultureDiffers(cron, entry))
@@ -4892,7 +4959,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                 MissedRunGraceSeconds = entry.MissedRunGraceSeconds,
                                 OnOverlap = entry.OnOverlap,
                                 Retries = entry.Retries,
-                                RetryIntervals = entry.RetryIntervals?.ToArray(),
+                                RetryDelays = entry.RetryDelays?.ToArray(),
                                 OnNodeDeath = entry.OnNodeDeath,
                                 Description = entry.Description,
                                 EvaluationFingerprint = entry.EvaluationFingerprint,
@@ -5128,7 +5195,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         .ConfigureAwait(false);
                 var eligible = stale
                     .Where(x => highWatermark == null || x.Id.CompareTo(highWatermark.Value) <= 0)
-                    .Where(x => x.FingerprintRetryAfterUtc == null || x.FingerprintRetryAfterUtc <= DateTime.UtcNow);
+                    .Where(x => x.FingerprintRetryAfter == null || x.FingerprintRetryAfter <= DateTime.UtcNow);
                 var projected = eligible.Select(x => new
                 {
                     x.Id,
@@ -5136,17 +5203,17 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     x.Expression,
                     x.TimeZoneId,
                     x.ScheduleRevision,
-                    x.ReconciledThroughUtc,
-                    x.NextDueUtc,
+                    x.ReconciledThrough,
+                    x.NextDueAt,
                     x.Retries,
-                    x.RetryIntervals,
+                    x.RetryDelays,
                     x.OnNodeDeath,
                     x.MissedRunGraceSeconds,
                     x.OnMissedRun,
                     x.EvaluationFingerprint,
                     x.FingerprintFailureCount,
-                    x.FingerprintRetryAfterUtc,
-                    StoreUtcNow = DateTime.UtcNow,
+                    x.FingerprintRetryAfter,
+                    StoreNow = DateTime.UtcNow,
                 });
                 var forward = request.AfterId is null
                     ? projected
@@ -5182,14 +5249,14 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     wrappedPage = remaining > 0;
                 }
 
-                var storeUtcNow =
+                var storeNow =
                     rows.Length > 0
-                        ? rows[0].StoreUtcNow
+                        ? rows[0].StoreNow
                         : await stale.Select(_ => DateTime.UtcNow).FirstOrDefaultAsync(ct).ConfigureAwait(false);
 
                 return new CronFingerprintSweepPage
                 {
-                    StoreUtcNow = storeUtcNow,
+                    StoreNow = storeNow,
                     SnapshotHighWatermarkId = highWatermark,
                     HasMore = hasMore,
                     Wrapped = wrappedPage,
@@ -5202,16 +5269,16 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                             Expression = x.Expression,
                             TimeZoneId = x.TimeZoneId,
                             ScheduleRevision = x.ScheduleRevision,
-                            ReconciledThroughUtc = x.ReconciledThroughUtc,
-                            NextDueUtc = x.NextDueUtc,
+                            ReconciledThrough = x.ReconciledThrough,
+                            NextDueAt = x.NextDueAt,
                             Retries = x.Retries,
-                            RetryIntervals = x.RetryIntervals,
+                            RetryDelays = x.RetryDelays,
                             OnNodeDeath = x.OnNodeDeath,
                             MissedRunGraceSeconds = x.MissedRunGraceSeconds,
                             OnMissedRun = x.OnMissedRun,
                             EvaluationFingerprint = x.EvaluationFingerprint,
                             FingerprintFailureCount = x.FingerprintFailureCount,
-                            FingerprintRetryAfterUtc = x.FingerprintRetryAfterUtc,
+                            FingerprintRetryAfter = x.FingerprintRetryAfter,
                         }),
                     ],
                 };
@@ -5232,17 +5299,22 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);
         var definitions = dbContext.Set<TCronJob>();
-        var current = await definitions
-            .AsNoTracking()
-            .Where(x =>
-                x.Id == request.CronJobId
-                && !x.IsPaused
-                && x.ScheduleRevision == request.ExpectedScheduleRevision
-                && x.ReconciledThroughUtc == request.ObservedReconciledThroughUtc
-                && x.EvaluationFingerprint == request.ObservedEvaluationFingerprint
+        var current = await dbContext
+            .RunStatementAsync(
+                ct =>
+                    definitions
+                        .AsNoTracking()
+                        .Where(x =>
+                            x.Id == request.CronJobId
+                            && !x.IsPaused
+                            && x.ScheduleRevision == request.ExpectedScheduleRevision
+                            && x.ReconciledThrough == request.ObservedReconciledThrough
+                            && x.EvaluationFingerprint == request.ObservedEvaluationFingerprint
+                        )
+                        .Select(x => new { x.FingerprintFailureCount, StoreNow = DateTime.UtcNow })
+                        .SingleOrDefaultAsync(ct),
+                cancellationToken
             )
-            .Select(x => new { x.FingerprintFailureCount, StoreUtcNow = DateTime.UtcNow })
-            .SingleOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);
 
         if (current is null)
@@ -5253,22 +5325,27 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         var nextFailureCount = checked(current.FingerprintFailureCount + 1);
         var multiplier = Math.Pow(2, Math.Min(nextFailureCount - 1, 30));
         var delayTicks = (long)Math.Min(request.MaximumDelay.Ticks, request.InitialDelay.Ticks * multiplier);
-        var retryAfterUtc = current.StoreUtcNow.AddTicks(delayTicks);
-        var affected = await definitions
-            .Where(x =>
-                x.Id == request.CronJobId
-                && !x.IsPaused
-                && x.ScheduleRevision == request.ExpectedScheduleRevision
-                && x.ReconciledThroughUtc == request.ObservedReconciledThroughUtc
-                && x.EvaluationFingerprint == request.ObservedEvaluationFingerprint
-                && x.FingerprintFailureCount == current.FingerprintFailureCount
-            )
-            .ExecuteUpdateAsync(
-                setter =>
-                    setter
-                        .SetChangedAt()
-                        .SetProperty(x => x.FingerprintFailureCount, nextFailureCount)
-                        .SetProperty(x => x.FingerprintRetryAfterUtc, retryAfterUtc),
+        var retryAfter = current.StoreNow.AddTicks(delayTicks);
+        var affected = await dbContext
+            .RunStatementAsync(
+                ct =>
+                    definitions
+                        .Where(x =>
+                            x.Id == request.CronJobId
+                            && !x.IsPaused
+                            && x.ScheduleRevision == request.ExpectedScheduleRevision
+                            && x.ReconciledThrough == request.ObservedReconciledThrough
+                            && x.EvaluationFingerprint == request.ObservedEvaluationFingerprint
+                            && x.FingerprintFailureCount == current.FingerprintFailureCount
+                        )
+                        .ExecuteUpdateAsync(
+                            setter =>
+                                setter
+                                    .SetChangedAt()
+                                    .SetProperty(x => x.FingerprintFailureCount, nextFailureCount)
+                                    .SetProperty(x => x.FingerprintRetryAfter, retryAfter),
+                            ct
+                        ),
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -5294,15 +5371,15 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     var dbContext = attempt.DbContext;
 
                     var definitions = dbContext.Set<TCronJob>();
-                    var initialRecoveredThroughUtc = request.RecoveredThroughUtc;
-                    var initialNextDueUtc = request.NextDueUtc;
+                    var initialRecoveredThrough = request.RecoveredThrough;
+                    var initialNextDueAt = request.NextDueAt;
                     var fingerprint = request.EvaluationFingerprint;
 
                     var advanced = await definitions
                         .WhereScheduleAdvanceFenceHolds(
                             request.CronJobId,
-                            request.ObservedReconciledThroughUtc,
-                            request.ObservedNextDueUtc,
+                            request.ObservedReconciledThrough,
+                            request.ObservedNextDueAt,
                             request.ExpectedScheduleRevision
                         )
                         .ExecuteUpdateAsync(
@@ -5310,8 +5387,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                             {
                                 setter
                                     .SetChangedAt()
-                                    .SetProperty(x => x.ReconciledThroughUtc, initialRecoveredThroughUtc)
-                                    .SetProperty(x => x.NextDueUtc, initialNextDueUtc);
+                                    .SetProperty(x => x.ReconciledThrough, initialRecoveredThrough)
+                                    .SetProperty(x => x.NextDueAt, initialNextDueAt);
                                 setter.SetCronEvaluationFingerprint(fingerprint);
                             },
                             cancellationToken
@@ -5328,8 +5405,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     var occurrences = dbContext.Set<CronJobOccurrenceEntity<TCronJob>>();
                     var cronJobId = request.CronJobId;
                     var window = CronRecoveryPlanner.GetInspectionWindow(request);
-                    var windowStart = window.StartExclusiveUtc;
-                    var windowEnd = window.EndInclusiveUtc;
+                    var windowStart = window.StartExclusive;
+                    var windowEnd = window.EndInclusive;
 
                     // Every row in the missed window, whatever its state: the non-terminal ones are the policy's to
                     // resolve, and the terminal ones still matter because a terminal row occupying the earliest missed
@@ -5343,7 +5420,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     var inWindow = await occurrences
                         .AsNoTracking()
                         .Where(x =>
-                            x.CronJobId == cronJobId && x.ExecutionTime > windowStart && x.ExecutionTime <= windowEnd
+                            x.CronJobId == cronJobId && x.ScheduledAt > windowStart && x.ScheduledAt <= windowEnd
                         )
                         .Select(CronOccurrenceAccounting.InstantViewSelector<TCronJob>())
                         .ToArrayAsync(cancellationToken)
@@ -5357,7 +5434,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
                     foreach (var step in plan.RunSteps)
                     {
-                        var stepInstant = step.ExecutionTimeUtc;
+                        var stepInstant = step.ScheduledAt;
 
                         if (step.Kind is CronRecoveryRunStepKind.Create)
                         {
@@ -5366,11 +5443,11 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                 Id = step.OccurrenceId,
                                 CronJobId = cronJobId,
                                 Status = JobStatus.Idle,
-                                ExecutionTime = stepInstant,
-                                RecoveredFromUtc = stepInstant,
+                                ScheduledAt = stepInstant,
+                                RecoveredFrom = stepInstant,
                                 OnNodeDeath = request.OnNodeDeath,
-                                CreatedAt = request.OperationTimeUtc,
-                                UpdatedAt = request.OperationTimeUtc,
+                                CreatedAt = request.AuditAt,
+                                UpdatedAt = request.AuditAt,
                             };
 
                             var definition = await dbContext
@@ -5407,8 +5484,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                         .SetChangedAt()
                                         .SetProperty(x => x.Status, JobStatus.Idle)
                                         .EndLease(RowLeaseState.Revoked)
-                                        .SetProperty(x => x.RecoveredFromUtc, stepInstant)
-                                        .SetProperty(x => x.UpdatedAt, request.OperationTimeUtc),
+                                        .SetProperty(x => x.RecoveredFrom, stepInstant)
+                                        .SetProperty(x => x.UpdatedAt, request.AuditAt),
                                 cancellationToken
                             )
                             .ConfigureAwait(false);
@@ -5432,14 +5509,14 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     // window that is — the full recovery span, or only a saturated page's examined prefix — is the
                     // planner's call, not this provider's.
                     var resolution = coalescedRun is null ? plan.WhenNoRunEstablished : plan.WhenRunEstablished;
-                    var resolutionStart = resolution.RetireFromExclusiveUtc;
-                    var resolutionEnd = resolution.RetireThroughInclusiveUtc;
+                    var resolutionStart = resolution.RetireFromExclusive;
+                    var resolutionEnd = resolution.RetireThroughInclusive;
                     var toSkip = await occurrences
                         .AsNoTracking()
                         .Where(x =>
                             x.CronJobId == cronJobId
-                            && x.ExecutionTime > resolutionStart
-                            && x.ExecutionTime <= resolutionEnd
+                            && x.ScheduledAt > resolutionStart
+                            && x.ScheduledAt <= resolutionEnd
                             && x.Id != preservedOccurrenceId
                             && (x.Status == JobStatus.Idle || x.Status == JobStatus.Queued)
                         )
@@ -5463,8 +5540,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                         .SetChangedAt()
                                         .SetProperty(x => x.Status, JobStatus.Skipped)
                                         .EndLease(RowLeaseState.Revoked)
-                                        .SetProperty(x => x.ExecutedAt, request.OperationTimeUtc)
-                                        .SetProperty(x => x.UpdatedAt, request.OperationTimeUtc)
+                                        .SetProperty(x => x.ExecutedAt, request.AuditAt)
+                                        .SetProperty(x => x.UpdatedAt, request.AuditAt)
                                         .SetProperty(
                                             x => x.SkippedReason,
                                             "Cron occurrence missed and resolved by recovery"
@@ -5507,8 +5584,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                         setter
                                             .SetChangedAt()
                                             .SetProperty(x => x.Status, JobStatus.Skipped)
-                                            .SetProperty(x => x.ExecutedAt, request.OperationTimeUtc)
-                                            .SetProperty(x => x.UpdatedAt, request.OperationTimeUtc)
+                                            .SetProperty(x => x.ExecutedAt, request.AuditAt)
+                                            .SetProperty(x => x.UpdatedAt, request.AuditAt)
                                             .SetProperty(x => x.SkippedReason, CronOverlapRule.SkippedReason)
                                             // The run stood in for the backlog, so skipping it still accounts for its
                                             // instant: a later recovery must not replay what this one resolved.
@@ -5525,13 +5602,13 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         }
                     }
 
-                    var finalRecoveredThroughUtc = resolution.ReconciledThroughUtc;
-                    var finalNextDueUtc = resolution.NextDueUtc;
+                    var finalRecoveredThrough = resolution.ReconciledThrough;
+                    var finalNextDueAt = resolution.NextDueAt;
 
                     // The fence above already wrote the full-recovery position, which is what WhenRunEstablished asks
                     // for. Only a resolution that differs from it — a saturated page confined to its examined prefix —
                     // needs a second write.
-                    if (finalRecoveredThroughUtc != initialRecoveredThroughUtc || finalNextDueUtc != initialNextDueUtc)
+                    if (finalRecoveredThrough != initialRecoveredThrough || finalNextDueAt != initialNextDueAt)
                     {
                         await definitions
                             .Where(x => x.Id == cronJobId)
@@ -5539,8 +5616,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                 setter =>
                                     setter
                                         .SetChangedAt()
-                                        .SetProperty(x => x.ReconciledThroughUtc, finalRecoveredThroughUtc)
-                                        .SetProperty(x => x.NextDueUtc, finalNextDueUtc),
+                                        .SetProperty(x => x.ReconciledThrough, finalRecoveredThrough)
+                                        .SetProperty(x => x.NextDueAt, finalNextDueAt),
                                 cancellationToken
                             )
                             .ConfigureAwait(false);
@@ -5553,8 +5630,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         CoalescedRun = coalescedRun,
                         SkippedOccurrenceCount = skippedCount,
                         OverlapSkippedRun = overlapSkippedRun,
-                        ReconciledThroughUtc = finalRecoveredThroughUtc,
-                        NextDueUtc = finalNextDueUtc,
+                        ReconciledThrough = finalRecoveredThrough,
+                        NextDueAt = finalNextDueAt,
                     };
                 },
                 cancellationToken
@@ -5574,32 +5651,32 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 var selectable = dbContext
                     .Set<TCronJob>()
                     .AsNoTracking()
-                    .Where(x => !x.IsPaused && x.FingerprintRetryAfterUtc == null)
+                    .Where(x => !x.IsPaused && x.FingerprintRetryAfter == null)
                     .WhereDefinitionRunnable(RunFilter);
 
                 if (after is { } cursor)
                 {
-                    var cursorNextDueUtc = cursor.NextDueUtc;
+                    var cursorNextDueAt = cursor.NextDueAt;
                     var cursorId = cursor.CronJobId;
 
-                    // Seeks on the SAME (NextDueUtc, Id) ordering the scan is sorted by, so a resumed read continues
+                    // Seeks on the SAME (NextDueAt, Id) ordering the scan is sorted by, so a resumed read continues
                     // exactly where the previous one stopped and the range scan is still indexed. Applied here — BEFORE
                     // Take — is the whole point: filtering the truncated page instead would let a page of definitions
                     // the caller cannot use hide every healthy definition behind it, forever (#830). Guid ordering is
                     // the database's, matching the ORDER BY, so the two agree even where that ordering differs from the
                     // CLR's.
                     selectable = selectable.Where(x =>
-                        x.NextDueUtc > cursorNextDueUtc
-                        || (x.NextDueUtc == cursorNextDueUtc && x.Id.CompareTo(cursorId) > 0)
+                        x.NextDueAt > cursorNextDueAt
+                        || (x.NextDueAt == cursorNextDueAt && x.Id.CompareTo(cursorId) > 0)
                     );
                 }
 
-                // One indexed range scan over (IsPaused, NextDueUtc). The store instant rides along in the same
+                // One indexed range scan over (IsPaused, NextDueAt). The store instant rides along in the same
                 // statement, so the caller's due-ness comparison is made against the server's clock rather than this
                 // node's, with no extra round trip. Uncached by construction — the schedule position moves on every
                 // advance.
                 var rows = await selectable
-                    .OrderBy(x => x.NextDueUtc)
+                    .OrderBy(x => x.NextDueAt)
                     .ThenBy(x => x.Id)
                     .Take(limit)
                     .Select(x => new
@@ -5609,15 +5686,15 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         x.Expression,
                         x.TimeZoneId,
                         x.ScheduleRevision,
-                        x.ReconciledThroughUtc,
-                        x.NextDueUtc,
+                        x.ReconciledThrough,
+                        x.NextDueAt,
                         x.Retries,
-                        x.RetryIntervals,
+                        x.RetryDelays,
                         x.OnNodeDeath,
                         x.MissedRunGraceSeconds,
                         x.OnMissedRun,
                         x.EvaluationFingerprint,
-                        StoreUtcNow = DateTime.UtcNow,
+                        StoreNow = DateTime.UtcNow,
                     })
                     .ToArrayAsync(ct)
                     .ConfigureAwait(false);
@@ -5629,7 +5706,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
                 return new CronDispatchCandidates
                 {
-                    StoreUtcNow = rows[0].StoreUtcNow,
+                    StoreNow = rows[0].StoreNow,
                     Candidates =
                     [
                         .. rows.Select(x => new CronDispatchCandidate
@@ -5639,10 +5716,10 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                             Expression = x.Expression,
                             TimeZoneId = x.TimeZoneId,
                             ScheduleRevision = x.ScheduleRevision,
-                            ReconciledThroughUtc = x.ReconciledThroughUtc,
-                            NextDueUtc = x.NextDueUtc,
+                            ReconciledThrough = x.ReconciledThrough,
+                            NextDueAt = x.NextDueAt,
                             Retries = x.Retries,
-                            RetryIntervals = x.RetryIntervals,
+                            RetryDelays = x.RetryDelays,
                             OnNodeDeath = x.OnNodeDeath,
                             MissedRunGraceSeconds = x.MissedRunGraceSeconds,
                             OnMissedRun = x.OnMissedRun,
@@ -5667,8 +5744,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         var fenced = definitions.WhereScheduleAdvanceFenceHolds(
             advance.CronJobId,
-            advance.ObservedReconciledThroughUtc,
-            advance.ObservedNextDueUtc,
+            advance.ObservedReconciledThrough,
+            advance.ObservedNextDueAt,
             advance.ExpectedScheduleRevision
         );
 
@@ -5688,8 +5765,11 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         // occurrence work that accompanies an advance is provided by self-healing rather than by this statement: a
         // crash in between leaves a watermark with no occurrence, and the next wake re-derives the projection from the
         // persisted watermark and materializes it, idempotently against the filtered uniqueness index.
-        var affected = await fenced
-            .ExecuteUpdateAsync(setter => setter.SetCronSchedulePosition(advance), cancellationToken)
+        var affected = await dbContext
+            .RunStatementAsync(
+                ct => fenced.ExecuteUpdateAsync(setter => setter.SetCronSchedulePosition(advance), ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
 
         if (affected == 0)
@@ -5701,16 +5781,21 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         // store decided: both providers truncate to their column precision. DateTime.UtcNow in this projection is
         // translated to server time, which is how the store's clock reaches the caller without a scalar clock query
         // and without hijacking UpdatedAt — that column is observational time and stays on the injected TimeProvider.
-        var committed = await definitions
-            .AsNoTracking()
-            .Where(x => x.Id == advance.CronJobId)
-            .Select(x => new
-            {
-                x.ReconciledThroughUtc,
-                x.NextDueUtc,
-                StoreUtcNow = DateTime.UtcNow,
-            })
-            .SingleOrDefaultAsync(cancellationToken)
+        var committed = await dbContext
+            .RunStatementAsync(
+                ct =>
+                    definitions
+                        .AsNoTracking()
+                        .Where(x => x.Id == advance.CronJobId)
+                        .Select(x => new
+                        {
+                            x.ReconciledThrough,
+                            x.NextDueAt,
+                            StoreNow = DateTime.UtcNow,
+                        })
+                        .SingleOrDefaultAsync(ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
 
         // The definition can be deleted between the advance and this read-back. That is the same "this advance no
@@ -5727,9 +5812,9 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         // why it exists. Any future field added to that projection must revisit this.
         return new CronScheduleAdvanceResult
         {
-            ReconciledThroughUtc = committed.ReconciledThroughUtc,
-            NextDueUtc = committed.NextDueUtc,
-            StoreUtcNow = committed.StoreUtcNow,
+            ReconciledThrough = committed.ReconciledThrough,
+            NextDueAt = committed.NextDueAt,
+            StoreNow = committed.StoreNow,
         };
     }
 
@@ -5742,12 +5827,12 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         var advance = materialization.Advance;
 
         Argument.IsTrue(
-            materialization.ExecutionTimeUtc == advance.ReconciledThroughUtc,
+            materialization.ScheduledAt == advance.ReconciledThrough,
             "The occurrence instant must equal the schedule position's reconciled-through instant.",
             nameof(materialization)
         );
         Argument.IsTrue(
-            materialization.ExecutionTimeUtc == advance.ObservedNextDueUtc,
+            materialization.ScheduledAt == advance.ObservedNextDueAt,
             "The occurrence instant must equal the observed projection it materializes.",
             nameof(materialization)
         );
@@ -5764,11 +5849,11 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         .AsNoTracking()
                         .WhereScheduleAdvanceFenceHolds(
                             advance.CronJobId,
-                            advance.ObservedReconciledThroughUtc,
-                            advance.ObservedNextDueUtc,
+                            advance.ObservedReconciledThrough,
+                            advance.ObservedNextDueAt,
                             advance.ExpectedScheduleRevision
                         )
-                        .Select(x => new { IsDue = x.NextDueUtc <= DateTime.UtcNow, StoreUtcNow = DateTime.UtcNow })
+                        .Select(x => new { IsDue = x.NextDueAt <= DateTime.UtcNow, StoreNow = DateTime.UtcNow })
                         .SingleOrDefaultAsync(ct),
                 cancellationToken
             )
@@ -5800,8 +5885,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
                     var fenced = definitions.WhereScheduleAdvanceFenceHolds(
                         advance.CronJobId,
-                        advance.ObservedReconciledThroughUtc,
-                        advance.ObservedNextDueUtc,
+                        advance.ObservedReconciledThrough,
+                        advance.ObservedNextDueAt,
                         advance.ExpectedScheduleRevision
                     );
 
@@ -5833,9 +5918,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     // instead of throwing.
                     var rowsAtInstant = await occurrences
                         .AsNoTracking()
-                        .Where(x =>
-                            x.CronJobId == advance.CronJobId && x.ExecutionTime == materialization.ExecutionTimeUtc
-                        )
+                        .Where(x => x.CronJobId == advance.CronJobId && x.ScheduledAt == materialization.ScheduledAt)
                         .Select(CronOccurrenceAccounting.InstantViewSelector<TCronJob>())
                         .ToArrayAsync(cancellationToken)
                         .ConfigureAwait(false);
@@ -5873,7 +5956,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         {
                             Id = GuidGenerator.Create(),
                             CronJobId = advance.CronJobId,
-                            ExecutionTime = materialization.ExecutionTimeUtc,
+                            ScheduledAt = materialization.ScheduledAt,
                             Status = skipForOverlap ? JobStatus.Skipped : JobStatus.Idle,
                             OnNodeDeath = committedDefinition.OnNodeDeath,
                             CreatedAt = now,
@@ -5953,9 +6036,9 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         Outcome = outcome,
                         SchedulePosition = new CronScheduleAdvanceResult
                         {
-                            ReconciledThroughUtc = committedDefinition.ReconciledThroughUtc,
-                            NextDueUtc = committedDefinition.NextDueUtc,
-                            StoreUtcNow = eligibility.StoreUtcNow,
+                            ReconciledThrough = committedDefinition.ReconciledThrough,
+                            NextDueAt = committedDefinition.NextDueAt,
+                            StoreNow = eligibility.StoreNow,
                         },
                         OccurrenceId = occurrenceId,
                         OccurrenceCreatedAt = occurrenceCreatedAt,
@@ -6078,10 +6161,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         // See ReleaseDeadNodeTimeJobResourcesAsync: strict WhereOwnedBy, one transaction so a crash between the
         // writes can't leave a half-reclaimed row, and CancellationToken.None for the reclaim writes.
-        return await JobsStoreTransaction
-            .ExecuteAsync<TDbContext, JobReclaimCounts>(
-                DbContextFactory,
-                async (attempt, _) =>
+        return await ExecuteTransactionWithDeadlockRetryAsync(
+                async (attempt, markCommitStarted, _) =>
                 {
                     var dbContext = attempt.DbContext;
 
@@ -6183,6 +6264,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         )
                         .ConfigureAwait(false);
 
+                    markCommitStarted();
                     await attempt.CommitAsync(CancellationToken.None).ConfigureAwait(false);
 
                     return new JobReclaimCounts
@@ -6261,10 +6343,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         // #316 clock-skew: lease-expiry is decided by the DB clock, never the reclaiming node's TimeProvider.
 
-        return await JobsStoreTransaction
-            .ExecuteAsync<TDbContext, JobReclaimCounts>(
-                DbContextFactory,
-                async (attempt, _) =>
+        return await ExecuteTransactionWithDeadlockRetryAsync(
+                async (attempt, markCommitStarted, _) =>
                 {
                     var dbContext = attempt.DbContext;
 
@@ -6339,6 +6419,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         )
                         .ConfigureAwait(false);
 
+                    markCommitStarted();
                     await attempt.CommitAsync(CancellationToken.None).ConfigureAwait(false);
 
                     return new JobReclaimCounts
@@ -6513,7 +6594,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     }
 
     // Cron-occurrence creation is intentionally NOT guarded by a coarse 'jobs.cron-occurrence-creation'
-    // distributed lock. First creation is deduplicated by (ExecutionTime, CronJobId); requeues of known occurrences
+    // distributed lock. First creation is deduplicated by (ScheduledAt, CronJobId); requeues of known occurrences
     // update by id. Storage-level dedup is the correctness boundary here. A coarse lock would only serialize
     // independent occurrences for no benefit. Revisit only if evidence shows storage dedup is insufficient.
     public IAsyncEnumerable<CronJobOccurrenceEntity<TCronJob>> QueueCronJobOccurrencesAsync(
@@ -6551,10 +6632,10 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     // already bound the scan.
                     .Where(x => ids.Length == 0 || ((IEnumerable<Guid>)ids).Contains(x.CronJobId))
                     .Where(x => !x.CronJob.IsPaused)
-                    .Where(x => x.ExecutionTime >= mainSchedulerThreshold) // Only items within the 1-second main scheduler window
+                    .Where(x => x.ScheduledAt >= mainSchedulerThreshold) // Only items within the 1-second main scheduler window
                     .WhereRunnable(RunFilter)
                     .WhereCanPeekUsingDatabaseClock()
-                    .OrderBy(x => x.ExecutionTime)
+                    .OrderBy(x => x.ScheduledAt)
                     .Select(
                         MappingExtensions.ForLatestQueuedCronJobOccurrence<
                             CronJobOccurrenceEntity<TCronJob>,

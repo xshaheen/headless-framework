@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Globalization;
 using DotNet.Testcontainers.Containers;
 using Headless.Messaging;
 using Headless.Messaging.RabbitMq;
@@ -26,52 +25,11 @@ namespace Tests;
 [CollectionDefinition]
 public sealed class RabbitMqFixture : HeadlessRabbitMqFixture, ICollectionFixture<RabbitMqFixture>
 {
-    // A rabbitmqctl process occasionally stalls at startup and never reaches the node, and a container exec waits for
-    // the process with no bound of its own, so an unbounded call holds the module until the runner's hang timeout.
-    private static readonly TimeSpan _RabbitMqCtlTimeout = TimeSpan.FromSeconds(30);
-
-    // A stalled read-only list_* call is asked again, since asking again cannot change broker state. A command that
-    // changes state gets one attempt, so a stall fails it.
-    private const int _ReadOnlyAttempts = 3;
-
     private IConnection? _connection;
 
-    /// <summary>
-    /// Runs <c>rabbitmqctl</c> in the broker container, failing with <see cref="TimeoutException"/> when the call
-    /// stalls instead of waiting for it forever.
-    /// </summary>
-    public async Task<ExecResult> RabbitMqCtlAsync(IList<string> arguments, CancellationToken cancellationToken)
-    {
-        var attempts =
-            arguments.Count > 0 && arguments[0].StartsWith("list_", StringComparison.Ordinal) ? _ReadOnlyAttempts : 1;
-        var perAttempt = _RabbitMqCtlTimeout / attempts;
-
-        for (var attempt = 1; ; attempt++)
-        {
-            using var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            bounded.CancelAfter(perAttempt);
-
-            try
-            {
-                return await Container.ExecAsync(["rabbitmqctl", .. arguments], bounded.Token);
-            }
-            catch (OperationCanceledException e) when (!cancellationToken.IsCancellationRequested)
-            {
-                if (attempt < attempts)
-                {
-                    continue;
-                }
-
-                throw new TimeoutException(
-                    string.Create(
-                        CultureInfo.InvariantCulture,
-                        $"rabbitmqctl {string.Join(' ', arguments)} did not finish within {_RabbitMqCtlTimeout} ({attempts} attempt(s))."
-                    ),
-                    e
-                );
-            }
-        }
-    }
+    /// <summary>Runs <c>rabbitmqctl</c> in the broker container, bounded and repeated once when it hangs.</summary>
+    public Task<ExecResult> RabbitMqCtlAsync(IList<string> arguments, CancellationToken cancellationToken) =>
+        RabbitMqCtl.ExecAsync(Container, arguments, cancellationToken);
 
     /// <summary>
     /// Deletes <paramref name="queueName"/> the way an operator does, from the broker node rather than an AMQP
@@ -333,7 +291,6 @@ public sealed class RabbitMqFixture : HeadlessRabbitMqFixture, ICollectionFixtur
         destination ??= $"conf-{Guid.NewGuid():N}";
         group ??= $"group-{Guid.NewGuid():N}";
         var services = new ServiceCollection().BuildServiceProvider();
-        var messagingOptions = Options.Create(new MessagingOptions { Version = "v1" });
         var rabbitOptions = Options.Create(
             new RabbitMqMessagingOptions
             {
@@ -353,11 +310,7 @@ public sealed class RabbitMqFixture : HeadlessRabbitMqFixture, ICollectionFixtur
 
         _Apply(options, rabbitOptions.Value);
 
-        var pool = new ConnectionChannelPool(
-            NullLogger<ConnectionChannelPool>.Instance,
-            messagingOptions,
-            rabbitOptions
-        );
+        var pool = new ConnectionChannelPool(NullLogger<ConnectionChannelPool>.Instance, rabbitOptions);
         var producer = new RabbitMqTransport(NullLogger<RabbitMqTransport>.Instance, pool, lane);
         IConsumerClient? consumer = null;
 
@@ -455,7 +408,7 @@ public sealed class RabbitMqFixture : HeadlessRabbitMqFixture, ICollectionFixtur
 
         if (options.TimeToLive is { } timeToLive)
         {
-            queueArguments.MessageTTL = (int)timeToLive.TotalMilliseconds;
+            queueArguments.MessageLifetime = timeToLive;
         }
     }
 

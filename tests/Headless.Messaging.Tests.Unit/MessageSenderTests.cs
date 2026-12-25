@@ -384,10 +384,10 @@ public sealed class MessageSenderTests : TestBase
         public MessageSender Sender => field ??= _BuildSender();
 
         public Task<OperateResult> SendAsync(MediumMessage message, IServiceProvider? scope = null) =>
-            scope is null ? Sender.SendAsync(message) : Sender.SendAsync(message, scope);
+            scope is null ? Sender.SendAsync(message) : Sender.SendAsync(message, scope, CancellationToken.None);
 
         public Task<OperateResult> SendRetryAsync(MediumMessage message, RetryExecutionState state) =>
-            Sender.SendRetryAsync(message, _EmptyScope, state);
+            Sender.SendRetryAsync(message, _EmptyScope, state, CancellationToken.None);
 
         public void OnSend(OperateResult result) =>
             Transport.SendAsync(TransportMessage, Arg.Any<CancellationToken>()).Returns(result);
@@ -692,6 +692,49 @@ public sealed class MessageSenderTests : TestBase
     }
 
     [Fact]
+    public async Task should_signal_the_brokers_acceptance_before_the_row_is_marked_as_sent()
+    {
+        var h = _Harness();
+        var message = _CreateMediumMessage();
+        message.BrokerAccepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var acceptedAtMark = false;
+        h.Storage.ChangePublishRetryStateAsync(
+                default!,
+                default,
+                default,
+                default,
+                default,
+                default,
+                default,
+                CancellationToken.None
+            )
+            .ReturnsForAnyArgs(_ =>
+            {
+                acceptedAtMark = message.BrokerAccepted.Task.IsCompletedSuccessfully;
+                return ValueTask.FromResult(true);
+            });
+
+        var result = await h.SendAsync(message);
+
+        result.Succeeded.Should().BeTrue();
+        acceptedAtMark.Should().BeTrue("the dispatcher starts the next send while this row is being marked");
+    }
+
+    [Fact]
+    public async Task should_not_signal_acceptance_when_the_broker_refuses_every_attempt()
+    {
+        var h = _Harness(retryStrategy: TestRetryStrategies.ZeroDelay(2), maxPersistedRetries: 0);
+        h.OnSend(OperateResult.Failed(new MessageSendFailedException("topic not found")));
+        var message = _CreateMediumMessage();
+        message.BrokerAccepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var result = await h.SendAsync(message);
+
+        result.Succeeded.Should().BeFalse();
+        message.BrokerAccepted.Task.IsCompleted.Should().BeFalse("the dispatcher waits for the whole send instead");
+    }
+
+    [Fact]
     public async Task should_serialize_again_when_the_prepared_transport_no_longer_matches_the_origin()
     {
         await using var transport = new CapturingTransport();
@@ -723,7 +766,7 @@ public sealed class MessageSenderTests : TestBase
         {
             reachableAtEachSend.Add(h.Connectivity.IsReachable);
             return reachableAtEachSend.Count <= 3
-                ? OperateResult.BrokerUnreachable(new PublisherSentFailedException("connection refused"))
+                ? OperateResult.BrokerUnreachable(new MessageSendFailedException("connection refused"))
                 : OperateResult.Success;
         });
 
@@ -738,7 +781,7 @@ public sealed class MessageSenderTests : TestBase
     public async Task should_stay_reachable_when_the_broker_refuses_every_send()
     {
         var h = _Harness(retryStrategy: TestRetryStrategies.ZeroDelay(3), maxPersistedRetries: 0);
-        h.OnSend(OperateResult.Failed(new PublisherSentFailedException("topic not found")));
+        h.OnSend(OperateResult.Failed(new MessageSendFailedException("topic not found")));
 
         var result = await h.SendAsync(_CreateMediumMessage());
 
@@ -910,12 +953,12 @@ public sealed class MessageSenderTests : TestBase
         // ReSharper disable once NotResolvedInText
         h.OnSend(OperateResult.Failed(new ArgumentNullException("param")));
         var message = _CreateMediumMessage();
-        message.Added = clock.GetUtcNow().AddSeconds(-2L * h.Options.FailedMessageExpiredAfter);
+        message.Added = clock.GetUtcNow().Add(-2 * h.Options.FailedMessageRetention);
 
         var result = await h.SendAsync(message);
 
         result.Succeeded.Should().BeFalse();
-        message.ExpiresAt.Should().Be(clock.GetUtcNow().AddSeconds(h.Options.FailedMessageExpiredAfter));
+        message.ExpiresAt.Should().Be(clock.GetUtcNow().AddDays(15));
     }
 
     // -------------------------------------------------------------------------
@@ -1336,6 +1379,169 @@ public sealed class MessageSenderTests : TestBase
             );
         await h.Storage.DidNotReceiveWithAnyArgs().LeasePublishAsync(default!, default, AbortToken);
         await h.Storage.DidNotReceiveWithAnyArgs().ReservePublishAttemptAsync(default!, default, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_send_without_a_lease_write_when_the_insert_took_the_lease()
+    {
+        // given
+        var clock = new FakeTimeProvider(_ReferenceNow);
+        var h = _Harness(retryStrategy: TestRetryStrategies.ZeroDelay(2), timeProvider: clock);
+        var message = _CreateFirstLeasedMessage(clock);
+
+        // when
+        var result = await h.SendAsync(message);
+
+        // then: the outcome is the only write, fenced on the attempt the insert reserved
+        result.Succeeded.Should().BeTrue();
+        _LeaseCalls(h).Should().BeEmpty();
+        await h.VerifyRetryStateChangeAsync(StatusName.Succeeded, message: message, expectedInlineAttempts: 1);
+    }
+
+    [Fact]
+    public async Task should_extend_the_inserts_lease_before_the_send_when_the_row_waited_for_its_turn()
+    {
+        // given: a third of the short lease has passed
+        var clock = new FakeTimeProvider(_ReferenceNow);
+        var h = _Harness(retryStrategy: TestRetryStrategies.ZeroDelay(2), timeProvider: clock);
+        h.Storage.RenewPublishLeaseAsync(default!, default, AbortToken).ReturnsForAnyArgs(ValueTask.FromResult(true));
+        var message = _CreateFirstLeasedMessage(clock);
+        clock.Advance(TimeSpan.FromSeconds(10));
+
+        // when
+        var result = await h.SendAsync(message);
+
+        // then
+        result.Succeeded.Should().BeTrue();
+        _LeaseCalls(h).Should().Equal(nameof(IDataStorage.RenewPublishLeaseAsync));
+        await h
+            .Storage.Received(1)
+            .RenewPublishLeaseAsync(message, h.Options.RetryPolicy.DispatchTimeout, Arg.Any<CancellationToken>());
+        message.InlineAttempts.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_send_only_when_it_can_take_the_row_again_after_the_inserts_lease_lapsed(bool taken)
+    {
+        // given: the renewal finds the lease lapsed, and another node may have taken the row since
+        var clock = new FakeTimeProvider(_ReferenceNow);
+        var h = _Harness(retryStrategy: TestRetryStrategies.ZeroDelay(2), timeProvider: clock);
+        h.Storage.RenewPublishLeaseAsync(default!, default, AbortToken).ReturnsForAnyArgs(ValueTask.FromResult(false));
+        h.Storage.LeasePublishAndReserveAttemptAsync(default!, default, default, AbortToken)
+            .ReturnsForAnyArgs(ValueTask.FromResult(taken));
+        var message = _CreateFirstLeasedMessage(clock);
+        clock.Advance(TimeSpan.FromSeconds(31));
+
+        // when
+        await h.SendAsync(message);
+
+        // then: the attempt the insert reserved is not counted twice, and a row lost to another node is left alone
+        await h
+            .Storage.Received(1)
+            .LeasePublishAndReserveAttemptAsync(
+                message,
+                h.Options.RetryPolicy.DispatchTimeout,
+                1,
+                Arg.Any<CancellationToken>()
+            );
+        message.InlineAttempts.Should().Be(1);
+        _CountSendCalls(h.Transport).Should().Be(taken ? 1 : 0);
+        if (!taken)
+        {
+            h.ShouldNotHaveWrittenState();
+        }
+    }
+
+    [Theory]
+    [InlineData(2, false)]
+    [InlineData(15, true)]
+    public async Task should_extend_the_inserts_lease_before_an_inline_delay_that_would_outlast_it(
+        int delaySeconds,
+        bool renews
+    )
+    {
+        // given
+        var delay = TimeSpan.FromSeconds(delaySeconds);
+        var clock = new TimerSignalingFakeTimeProvider(_ReferenceNow);
+        var h = _Harness(retryStrategy: TestRetryStrategies.FixedDelay(1, delay), timeProvider: clock);
+        h.Storage.RenewPublishLeaseAsync(default!, default, AbortToken).ReturnsForAnyArgs(ValueTask.FromResult(true));
+        var attempts = 0;
+        h.OnSend(() => ++attempts == 1 ? OperateResult.Failed(new TimeoutException("boom")) : OperateResult.Success);
+
+        // when
+        var sending = h.SendAsync(_CreateFirstLeasedMessage(clock));
+        await clock.WhenTimerCreated(delay).Bounded();
+        var callsBeforeTheDelay = _LeaseCalls(h);
+        clock.Advance(delay);
+        var result = await sending.Bounded();
+
+        // then: the second attempt reserves its own attempt number, which needs a live lease
+        string[] expectedBeforeTheDelay = renews ? [nameof(IDataStorage.RenewPublishLeaseAsync)] : [];
+        result.Succeeded.Should().BeTrue();
+        attempts.Should().Be(2);
+        callsBeforeTheDelay.Should().Equal(expectedBeforeTheDelay);
+        _LeaseCalls(h).Skip(callsBeforeTheDelay.Count).Should().Equal(nameof(IDataStorage.ReservePublishAttemptAsync));
+    }
+
+    [Fact]
+    public async Task should_renew_early_when_a_slow_send_runs_under_the_inserts_lease()
+    {
+        // given: a send that lasts until its lease is renewed, on a policy that renews a full lease every 100 seconds
+        var clock = new TimerSignalingFakeTimeProvider(_ReferenceNow);
+        var h = _Harness(
+            retryStrategy: TestRetryStrategies.ZeroDelay(2),
+            dispatchTimeout: TimeSpan.FromMinutes(5),
+            leaseRenewalInterval: TimeSpan.FromSeconds(100),
+            timeProvider: clock
+        );
+        var renewed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Storage.RenewPublishLeaseAsync(default!, default, AbortToken)
+            .ReturnsForAnyArgs(_ =>
+            {
+                renewed.TrySetResult();
+                return ValueTask.FromResult(true);
+            });
+        h.OnSend(async _ =>
+        {
+            await renewed.Task.Bounded();
+            return OperateResult.Success;
+        });
+
+        // when: ten seconds pass, a third of the insert's lease
+        var sending = h.SendAsync(_CreateFirstLeasedMessage(clock));
+        await clock.WhenTimerCreated(TimeSpan.FromSeconds(10)).Bounded();
+        clock.Advance(TimeSpan.FromSeconds(10));
+        var result = await sending.Bounded();
+
+        // then
+        result.Succeeded.Should().BeTrue();
+        _LeaseCalls(h).Should().Equal(nameof(IDataStorage.RenewPublishLeaseAsync));
+    }
+
+    /// <summary>A row as its insert leaves it when it took the lease of the first send.</summary>
+    private static MediumMessage _CreateFirstLeasedMessage(TimeProvider clock)
+    {
+        var message = _CreateMediumMessage(activeLease: true, inlineAttempts: 1);
+        message.FirstAttemptLease = new FirstAttemptLease(clock.GetTimestamp(), TimeSpan.FromSeconds(30));
+
+        return message;
+    }
+
+    private static List<string> _LeaseCalls(SenderTestHarness harness)
+    {
+        return
+        [
+            .. harness
+                .Storage.ReceivedCalls()
+                .Select(call => call.GetMethodInfo().Name)
+                .Where(name =>
+                    name.StartsWith("Lease", StringComparison.Ordinal)
+                    || name.StartsWith("Renew", StringComparison.Ordinal)
+                    || name.StartsWith("Reserve", StringComparison.Ordinal)
+                ),
+        ];
     }
 
     [Fact]

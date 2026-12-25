@@ -115,17 +115,17 @@ internal sealed class HeadlessTenantModelConvention(DbContext db) : IModelFinali
                     continue;
                 }
 
-                // EF Core indexes can list complex-type paths; the tenant column is appended only to an index whose
-                // members are all scalar properties of this entity.
-                if (index.Properties.Any(static p => p is not IMutableProperty))
+                // The tenant column can only join columns of the entity's own table: EF Core rejects an index on a whole
+                // complex property, and one that mixes members stored in a JSON column with ordinary columns.
+                if (index.Properties.FirstOrDefault(static p => !_IsTableColumn(p)) is { } unsupported)
                 {
                     throw new InvalidOperationException(
-                        $"Tenant-scoped index '{index.Name ?? index.GetDatabaseName()}' must list only scalar properties of '{entity.Name}'."
+                        $"Tenant-scoped index on '{entity.Name}' lists '{unsupported.Name}', which is not a column of the entity's table. List scalar properties, or scalar members of complex properties that are not stored as JSON."
                     );
                 }
 
                 _ValidateIndexAnnotations(index, tenant.Name);
-                IMutableProperty[] properties = [.. index.Properties.Cast<IMutableProperty>(), tenant];
+                IMutablePropertyBase[] properties = [.. index.Properties, tenant];
                 if (index.Name is null && entity.FindIndex(properties) is not null)
                 {
                     throw new InvalidOperationException(
@@ -134,7 +134,11 @@ internal sealed class HeadlessTenantModelConvention(DbContext db) : IModelFinali
                 }
 
                 var name = index.Name;
-                var databaseName = index.GetDatabaseName();
+                // Without the table, EF Core leaves the complex property out of the default name, so the same member of two
+                // complex properties would get one name.
+                var databaseName = index.GetDatabaseName(
+                    StoreObjectIdentifier.Create(entity, StoreObjectType.Table)!.Value
+                );
                 var filter = index.GetFilter();
                 var annotations = index.GetAnnotations().ToArray();
                 var directions = index.IsDescending;
@@ -162,6 +166,11 @@ internal sealed class HeadlessTenantModelConvention(DbContext db) : IModelFinali
                 scoped.SetFilter(filter);
             }
         }
+    }
+
+    private static bool _IsTableColumn(IMutablePropertyBase member)
+    {
+        return member is IMutableProperty && !member.DeclaringType.IsMappedToJson();
     }
 
     private static void _ValidateIndexAnnotations(IMutableIndex index, string tenantName)

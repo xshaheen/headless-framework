@@ -22,7 +22,8 @@ public sealed class SqlServerTransientFaultTests(SqlServerTestFixture fixture) :
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
         await using var command = connection.CreateCommand();
-        command.CommandText = "WAITFOR DELAY '00:00:05'";
+        // The server can end one WAITFOR early, so the loop leaves the client's timeout as the only way out.
+        command.CommandText = "WHILE 1 = 1 WAITFOR DELAY '00:00:05'";
         command.CommandTimeout = 1;
 
         // when
@@ -57,5 +58,43 @@ public sealed class SqlServerTransientFaultTests(SqlServerTestFixture fixture) :
 
         // then
         RelationalTransientFaults.IsTransient(refused, CancellationToken.None).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_treat_a_failed_session_recovery_as_transient()
+    {
+        // given: an open connection whose server then goes away behind a proxy that still accepts connections and
+        // closes each one gracefully, so no I/O error lies beneath the driver's own exception
+        await using var relay = new ClosingSqlServerRelay(fixture.ConnectionString);
+        var builder = new SqlConnectionStringBuilder(fixture.ConnectionString)
+        {
+            DataSource = relay.DataSource,
+            Pooling = false,
+            ConnectRetryCount = 1,
+            ConnectRetryInterval = 1,
+        };
+        await using var connection = new SqlConnection(builder.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT 1";
+        await command.ExecuteScalarAsync(AbortToken);
+        await relay.CloseConnectionsAsync();
+
+        // real-wait: SqlClient checks the link before a command only once 5 ms have passed since the server's last answer.
+        await Task.Delay(TimeSpan.FromMilliseconds(100), AbortToken);
+
+        // when: the next command finds the link broken, and the driver fails to recover the session
+        var failure = (
+            await FluentActions
+                .Invoking(() => command.ExecuteScalarAsync(AbortToken))
+                .Should()
+                .ThrowAsync<SqlException>()
+        ).Which;
+
+        // then: the driver reports a statement-level error, and only its last connection attempt tells of the outage
+        failure.Number.Should().Be(0);
+        failure.Class.Should().Be(11);
+        failure.InnerException.Should().BeOfType<SqlException>().Which.InnerException.Should().BeNull();
+        RelationalTransientFaults.IsTransient(failure, CancellationToken.None).Should().BeTrue();
     }
 }

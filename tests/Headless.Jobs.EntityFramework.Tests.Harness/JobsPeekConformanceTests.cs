@@ -3,6 +3,7 @@
 using Headless.Jobs;
 using Headless.Testing;
 using Headless.Testing.Tests;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
@@ -36,7 +37,7 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
         );
         var id = Guid.NewGuid();
         await fixture.SeedTimeJobAsync(id, "peek-skew", (int)JobStatus.Idle, null, ct);
-        await _SetExecutionTimeOnStoreClockAsync([id], offsetSeconds: 2, ct);
+        await _SetScheduledAtOnStoreClockAsync([id], offsetSeconds: 2, ct);
 
         var peek = await host.Persistence.GetEarliestTimeJobsAsync(ct);
 
@@ -103,12 +104,76 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
         var futureId = Guid.NewGuid();
         await fixture.SeedTimeJobAsync(dueId, "acquire-lead", (int)JobStatus.Idle, null, ct);
         await fixture.SeedTimeJobAsync(futureId, "acquire-lead", (int)JobStatus.Idle, null, ct);
-        await _SetExecutionTimeOnStoreClockAsync([dueId], offsetSeconds: -1, ct);
-        await _SetExecutionTimeOnStoreClockAsync([futureId], offsetSeconds: 30, ct);
+        await _SetScheduledAtOnStoreClockAsync([dueId], offsetSeconds: -1, ct);
+        await _SetScheduledAtOnStoreClockAsync([futureId], offsetSeconds: 30, ct);
 
         var acquired = await host.Persistence.AcquireImmediateTimeJobsAsync([dueId, futureId], ct);
 
         acquired.Select(x => x.Id).Should().Equal(dueId);
+    }
+
+    /// <summary>
+    /// The incompatibility backoff ends on the store clock, for the peek and for the immediate acquire. A leading node
+    /// that judged it on its own clock would spin on a row another host has to run.
+    /// </summary>
+    [Fact]
+    public virtual async Task peek_and_immediate_acquire_end_an_incompatibility_backoff_on_the_store_clock()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync(
+            "backoff-lead",
+            timeProvider: await fixture.CreateSkewedNodeClockAsync(TimeSpan.FromMinutes(10), ct),
+            cancellationToken: ct
+        );
+        var endedId = Guid.NewGuid();
+        var backedOffId = Guid.NewGuid();
+        await fixture.SeedTimeJobAsync(endedId, "backoff-lead", (int)JobStatus.Idle, null, ct);
+        await fixture.SeedTimeJobAsync(backedOffId, "backoff-lead", (int)JobStatus.Idle, null, ct);
+        await _SetBackoffOnStoreClockAsync(endedId, offsetSeconds: -1, ct);
+        await _SetBackoffOnStoreClockAsync(backedOffId, offsetSeconds: 300, ct);
+
+        // One statement, so both rows share one execution instant and fall in the same peek window.
+        await _SetScheduledAtOnStoreClockAsync([endedId, backedOffId], offsetSeconds: 2, ct);
+        var peek = await host.Persistence.GetEarliestTimeJobsAsync(ct);
+        await _SetScheduledAtOnStoreClockAsync([endedId, backedOffId], offsetSeconds: -1, ct);
+        var acquired = await host.Persistence.AcquireImmediateTimeJobsAsync([endedId, backedOffId], ct);
+
+        peek.Jobs.Select(x => x.Id).Should().Equal(endedId);
+        acquired.Select(x => x.Id).Should().Equal(endedId);
+    }
+
+    /// <summary>
+    /// A workflow's deadline passes on the store clock, for the peek and for the immediate acquire. A leading node must
+    /// not withhold a workflow that still has time, and a lagging node must not start a step after the deadline.
+    /// </summary>
+    [Theory]
+    [InlineData(600)]
+    [InlineData(-600)]
+    public virtual async Task peek_and_immediate_acquire_end_a_workflow_deadline_on_the_store_clock(int nodeSkewSeconds)
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync(
+            "deadline-skew",
+            timeProvider: await fixture.CreateSkewedNodeClockAsync(TimeSpan.FromSeconds(nodeSkewSeconds), ct),
+            configureJobs: static jobs => jobs.AddModule<CompensationTestModule>(),
+            cancellationToken: ct
+        );
+        var openId = await _EnqueueWorkflowAsync(host, "deadline-open", ct);
+        var expiredId = await _EnqueueWorkflowAsync(host, "deadline-expired", ct);
+        var storeNow = new DateTimeOffset(
+            DateTime.SpecifyKind(await fixture.ReadStoreUtcNowAsync(ct), DateTimeKind.Utc)
+        );
+        await _SetWorkflowDeadlineAsync(host, openId, storeNow.AddSeconds(300), ct);
+        await _SetWorkflowDeadlineAsync(host, expiredId, storeNow.AddSeconds(-1), ct);
+
+        // One statement, so both rows share one execution instant and fall in the same peek window.
+        await _SetScheduledAtOnStoreClockAsync([openId, expiredId], offsetSeconds: 2, ct);
+        var peek = await host.Persistence.GetEarliestTimeJobsAsync(ct);
+        await _SetScheduledAtOnStoreClockAsync([openId, expiredId], offsetSeconds: -1, ct);
+        var acquired = await host.Persistence.AcquireImmediateTimeJobsAsync([openId, expiredId], ct);
+
+        peek.Jobs.Select(x => x.Id).Should().Equal(openId);
+        acquired.Select(x => x.Id).Should().Equal(openId);
     }
 
     /// <summary>A row this node already holds is skipped by peek, while a row with a lapsed foreign lease is returned.</summary>
@@ -126,8 +191,8 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
         await _SetLeaseExpiryOnStoreClockAsync(heldId, offsetSeconds: 300, ct);
         await _SetLeaseExpiryOnStoreClockAsync(lapsedId, offsetSeconds: -60, ct);
 
-        // One statement, so both rows share one execution instant and fall in the same peek window.
-        await _SetExecutionTimeOnStoreClockAsync([heldId, lapsedId], offsetSeconds: 2, ct);
+        // One statement, so both rows share one scheduled instant and fall in the same peek window.
+        await _SetScheduledAtOnStoreClockAsync([heldId, lapsedId], offsetSeconds: 2, ct);
 
         var peek = await host.Persistence.GetEarliestTimeJobsAsync(ct);
 
@@ -163,7 +228,7 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
             owner,
             NodeDeathPolicy.Retry,
             lockedUntil: now.AddMinutes(5),
-            executionTime: now.AddSeconds(30),
+            scheduledAt: now.AddSeconds(30),
             ct
         );
         await fixture.SeedCronOccurrenceAsync(
@@ -173,7 +238,7 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
             "foreign@1",
             NodeDeathPolicy.Retry,
             lockedUntil: now.AddMinutes(-5),
-            executionTime: now.AddSeconds(31),
+            scheduledAt: now.AddSeconds(31),
             ct
         );
 
@@ -183,16 +248,50 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
         peek.Id.Should().Be(lapsedId);
     }
 
-    private Task _SetExecutionTimeOnStoreClockAsync(Guid[] ids, int offsetSeconds, CancellationToken ct)
+    private Task _SetScheduledAtOnStoreClockAsync(Guid[] ids, int offsetSeconds, CancellationToken ct)
     {
         var parameters = ids.Select((_, index) => $"@id{index}").ToArray();
         return fixture.ExecuteSqlAsync(
-            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ExecutionTime\" = {fixture.UtcNowOffsetSqlExpression(offsetSeconds)} "
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ScheduledAt\" = {fixture.UtcNowOffsetSqlExpression(offsetSeconds)} "
                 + $"WHERE \"Id\" IN ({string.Join(", ", parameters)});",
             ct,
             [.. ids.Select((id, index) => (parameters[index], (object?)id))]
         );
     }
+
+    /// <summary>Enqueues a one-step workflow; its first step's row carries the workflow's id.</summary>
+    private static Task<Guid> _EnqueueWorkflowAsync(StartedJobsHost host, string name, CancellationToken ct) =>
+        host.Scheduler.EnqueueAsync(
+            JobWorkflow
+                .Named(name)
+                .Deadline(TimeSpan.FromHours(1))
+                .Start(new CompStepArgs(name, "s1", "ok"), new JobOptions { Retries = 0 })
+                .Build(),
+            ct
+        );
+
+    private static async Task _SetWorkflowDeadlineAsync(
+        StartedJobsHost host,
+        Guid workflowId,
+        DateTimeOffset deadlineAt,
+        CancellationToken ct
+    )
+    {
+        var factory = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
+        await using var context = await factory.CreateDbContextAsync(ct);
+        var updated = await context
+            .Set<JobWorkflowInstanceEntity>()
+            .Where(x => x.Id == workflowId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.DeadlineAt, deadlineAt), ct);
+        updated.Should().Be(1);
+    }
+
+    private Task _SetBackoffOnStoreClockAsync(Guid id, int offsetSeconds, CancellationToken ct) =>
+        fixture.ExecuteSqlAsync(
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"IncompatibleBackoffUntil\" = {fixture.UtcNowOffsetSqlExpression(offsetSeconds)} WHERE \"Id\" = @id;",
+            ct,
+            ("@id", id)
+        );
 
     private Task _SetLeaseExpiryOnStoreClockAsync(Guid id, int offsetSeconds, CancellationToken ct) =>
         fixture.ExecuteSqlAsync(

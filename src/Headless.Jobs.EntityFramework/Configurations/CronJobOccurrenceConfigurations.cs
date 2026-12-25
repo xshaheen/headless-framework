@@ -64,9 +64,9 @@ public class CronJobOccurrenceConfigurations<TCronJob>(
         // The lease is a fenced row; see TimeJobConfigurations.
         builder.HasRowLease(x => x.Lease, JobsStorageNaming.LeaseColumns(style));
 
-        builder.Property(x => x.ExecutionTime).HasConversion(utcDateTimeConverter);
+        builder.Property(x => x.ScheduledAt).HasConversion(utcDateTimeConverter);
 
-        builder.Property(x => x.RecoveredFromUtc).HasConversion(nullableUtcDateTimeConverter);
+        builder.Property(x => x.RecoveredFrom).HasConversion(nullableUtcDateTimeConverter);
 
         // Persist enums by name (not ordinal) — see TimeJobConfigurations.
         builder.Property(x => x.Status).HasConversion<string>().HasMaxLength(32);
@@ -76,26 +76,24 @@ public class CronJobOccurrenceConfigurations<TCronJob>(
         // unrecognized value can never throw on the read path — see CronOccurrenceAccounting.
         builder.Property(x => x.Disposition).HasConversion<string>().HasMaxLength(32);
 
-        // Derived from RecoveredFromUtc so the two cannot disagree; never a column.
+        // Derived from RecoveredFrom so the two cannot disagree; never a column.
         builder.Ignore(x => x.IsRecoveryRun);
 
         // The dashboard's last-run read numbers each definition's finished occurrences newest first, by
-        // (ExecutionTime DESC, Id DESC). Keyed in that order, the index hands the window its rows already sorted, and
+        // (ScheduledAt DESC, Id DESC). Keyed in that order, the index hands the window its rows already sorted, and
         // the trailing Status and ExecutedAt let the read filter and project without a lookup per row. The unique
-        // (CronJobId, ExecutionTime) index cannot serve it: it holds only live rows. Leading with CronJobId, it also
+        // (CronJobId, ScheduledAt) index cannot serve it: it holds only live rows. Leading with CronJobId, it also
         // serves the foreign key's cascade.
         builder
-            .HasIndex("CronJobId", "ExecutionTime", "Id", "Status", "ExecutedAt")
+            .HasIndex("CronJobId", "ScheduledAt", "Id", "Status", "ExecutedAt")
             .IsDescending(false, true, true, false, false)
-            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "CronJobId", "ExecutionTime", "Id"));
+            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "CronJobId", "ScheduledAt", "Id"));
 
+        // The occurrence list pages on (ScheduledAt DESC, Id DESC), and a time range seeks its days. The trailing Status
+        // lets the counts per status and per day read the index alone.
         builder
-            .HasIndex("ExecutionTime")
-            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "ExecutionTime"));
-
-        builder
-            .HasIndex("Status", "ExecutionTime")
-            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "Status", "ExecutionTime"));
+            .HasIndex("ScheduledAt", "Id", "Status")
+            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "ScheduledAt", "Id"));
 
         // Declared over the default column name so a model that skips finalization still has them; every finalizing path
         // restates them from the final column name, which a consumer may have changed since.
@@ -103,7 +101,8 @@ public class CronJobOccurrenceConfigurations<TCronJob>(
             builder,
             style,
             JobsStorageNaming.QuotedColumn(style, nameof(CronJobOccurrenceEntity<>.Status)),
-            JobsStorageNaming.QuotedColumn(style, nameof(CronJobOccurrenceEntity<>.ExecutedAt))
+            JobsStorageNaming.QuotedColumn(style, nameof(CronJobOccurrenceEntity<>.ExecutedAt)),
+            JobsStorageNaming.QuotedColumn(style, nameof(CronJobOccurrenceEntity<>.FailureFingerprint))
         );
 
         builder
@@ -113,11 +112,7 @@ public class CronJobOccurrenceConfigurations<TCronJob>(
             .OnDelete(DeleteBehavior.Cascade)
             .HasConstraintName(JobsStorageNaming.Name(style, "FK", table, JobsStorageNaming.CronJobs, "CronJobId"));
 
-        // Failures group by cause per function: the dashboard counts and lists failed runs by this key.
         builder.Property(x => x.FailureFingerprint).HasMaxLength(JobFailureFingerprints.MaxLength);
-        builder
-            .HasIndex("Function", "FailureFingerprint", "Status")
-            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "Function", "FailureFingerprint", "Status"));
 
         // The dashboard's run list sorted by function pages on (Function, Id), so each page seeks instead of sorting.
         builder

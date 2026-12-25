@@ -30,11 +30,11 @@ public static class SetupMessagingPostgreSql
     extension(MessagingSetupBuilder setup)
     {
         /// <summary>
-        /// Configures PostgreSQL storage, binding <see cref="PostgreSqlOptions"/> from the
-        /// <see cref="PostgreSqlOptions.SectionPath"/> (<c>Headless:Messaging:Storage:PostgreSql</c>) configuration
-        /// section when <see cref="IConfiguration"/> is registered and falling back to the connection registered by
-        /// <c>AddPostgreSqlSql</c> when neither <see cref="PostgreSqlOptions.ConnectionString"/> nor
-        /// <see cref="PostgreSqlOptions.DataSource"/> is set.
+        /// Configures PostgreSQL storage, binding <see cref="PostgreSqlMessagingOptions"/> from the
+        /// <see cref="PostgreSqlMessagingOptions.SectionPath"/> (<c>Headless:Messaging:Storage:PostgreSql</c>)
+        /// configuration section when <see cref="IConfiguration"/> is registered and falling back to the connection
+        /// registered by <c>AddPostgreSqlSql</c> when neither <see cref="PostgreSqlMessagingOptions.ConnectionString"/>
+        /// nor <see cref="PostgreSqlMessagingOptions.DataSource"/> is set.
         /// </summary>
         /// <returns>The setup builder for chaining.</returns>
         /// <remarks>
@@ -45,16 +45,14 @@ public static class SetupMessagingPostgreSql
         {
             return _AddPostgreSqlStorageCore(setup, services =>
                 services
-                    .AddOptions<PostgreSqlOptions, PostgreSqlOptionsValidator>()
+                    .AddOptions<PostgreSqlMessagingOptions, PostgreSqlMessagingOptionsValidator>()
                     .Configure<IServiceProvider>(
                         (options, serviceProvider) =>
                         {
                             serviceProvider
                                 .GetService<IConfiguration>()
-                                ?.GetSection(PostgreSqlOptions.SectionPath)
+                                ?.GetSection(PostgreSqlMessagingOptions.SectionPath)
                                 .Bind(options);
-
-                            options.Version = setup.Options.Version;
                         }
                     )
                     .PostConfigure<IServiceProvider>(
@@ -66,7 +64,7 @@ public static class SetupMessagingPostgreSql
                             }
                         }
                     )
-                    .TrackConfigurationSection(PostgreSqlOptions.SectionPath)
+                    .TrackConfigurationSection(PostgreSqlMessagingOptions.SectionPath)
             );
         }
 
@@ -81,7 +79,9 @@ public static class SetupMessagingPostgreSql
         }
 
         /// <summary>Configures PostgreSQL message storage from a configuration section.</summary>
-        /// <param name="configuration">Configuration containing <see cref="PostgreSqlOptions"/> values.</param>
+        /// <param name="configuration">
+        /// Configuration containing <see cref="PostgreSqlMessagingOptions"/> values.
+        /// </param>
         /// <returns>The setup builder for chaining.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="configuration"/> is null.</exception>
         public MessagingSetupBuilder UsePostgreSql(IConfiguration configuration)
@@ -89,35 +89,34 @@ public static class SetupMessagingPostgreSql
             Argument.IsNotNull(configuration);
             return _AddPostgreSqlStorageCore(setup, services =>
                 services
-                    .AddOptions<PostgreSqlOptions, PostgreSqlOptionsValidator>()
+                    .AddOptions<PostgreSqlMessagingOptions, PostgreSqlMessagingOptionsValidator>()
                     .BindSection(configuration)
-                    .Configure(options => options.Version = setup.Options.Version)
             );
         }
 
         /// <summary>Configures PostgreSQL message storage with an options action.</summary>
-        /// <param name="configure">Action that configures <see cref="PostgreSqlOptions"/>.</param>
+        /// <param name="configure">Action that configures <see cref="PostgreSqlMessagingOptions"/>.</param>
         /// <returns>The setup builder for chaining.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="configure"/> is null.</exception>
-        public MessagingSetupBuilder UsePostgreSql(Action<PostgreSqlOptions> configure)
+        public MessagingSetupBuilder UsePostgreSql(Action<PostgreSqlMessagingOptions> configure)
         {
             Argument.IsNotNull(configure);
-            configure += options => options.Version = setup.Options.Version;
             return _AddPostgreSqlStorageCore(setup, services =>
-                services.Configure<PostgreSqlOptions, PostgreSqlOptionsValidator>(configure)
+                services.Configure<PostgreSqlMessagingOptions, PostgreSqlMessagingOptionsValidator>(configure)
             );
         }
 
         /// <summary>Configures PostgreSQL message storage with access to the service provider.</summary>
-        /// <param name="configure">Action that configures <see cref="PostgreSqlOptions"/> using resolved services.</param>
+        /// <param name="configure">
+        /// Action that configures <see cref="PostgreSqlMessagingOptions"/> using resolved services.
+        /// </param>
         /// <returns>The setup builder for chaining.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="configure"/> is null.</exception>
-        public MessagingSetupBuilder UsePostgreSql(Action<PostgreSqlOptions, IServiceProvider> configure)
+        public MessagingSetupBuilder UsePostgreSql(Action<PostgreSqlMessagingOptions, IServiceProvider> configure)
         {
             Argument.IsNotNull(configure);
-            configure += (options, _) => options.Version = setup.Options.Version;
             return _AddPostgreSqlStorageCore(setup, services =>
-                services.Configure<PostgreSqlOptions, PostgreSqlOptionsValidator>(configure)
+                services.Configure<PostgreSqlMessagingOptions, PostgreSqlMessagingOptionsValidator>(configure)
             );
         }
     }
@@ -125,15 +124,16 @@ public static class SetupMessagingPostgreSql
     extension(OutboxStorageBuilder outbox)
     {
         /// <summary>
-        /// Stores this additional outbox's published rows in PostgreSQL, binding <see cref="PostgreSqlOptions"/> from
-        /// the <c>Headless:Messaging:Storage:PostgreSql:{name}</c> configuration section. Named outboxes read only
-        /// their own sub-section and never inherit values from the default section.
+        /// Stores this additional outbox's published rows in PostgreSQL, binding
+        /// <see cref="PostgreSqlMessagingOptions"/> from the <c>Headless:Messaging:Storage:PostgreSql:{name}</c>
+        /// configuration section. Named outboxes read only their own sub-section and never inherit values from the
+        /// default section.
         /// </summary>
         /// <returns>The messaging setup builder, for chaining.</returns>
         /// <exception cref="InvalidOperationException">This outbox already has a storage.</exception>
         public MessagingSetupBuilder UsePostgreSql()
         {
-            var sectionPath = ConfigurationPath.Combine(PostgreSqlOptions.SectionPath, outbox.Name);
+            var sectionPath = ConfigurationPath.Combine(PostgreSqlMessagingOptions.SectionPath, outbox.Name);
             return AddPostgreSqlOutboxCore(outbox, options => options.BindSection(sectionPath));
         }
 
@@ -149,7 +149,9 @@ public static class SetupMessagingPostgreSql
         }
 
         /// <summary>Stores this additional outbox's published rows in PostgreSQL, configured from a section.</summary>
-        /// <param name="configuration">Configuration containing <see cref="PostgreSqlOptions"/> values.</param>
+        /// <param name="configuration">
+        /// Configuration containing <see cref="PostgreSqlMessagingOptions"/> values.
+        /// </param>
         /// <returns>The messaging setup builder, for chaining.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="configuration"/> is null.</exception>
         /// <exception cref="InvalidOperationException">This outbox already has a storage.</exception>
@@ -160,22 +162,24 @@ public static class SetupMessagingPostgreSql
         }
 
         /// <summary>Stores this additional outbox's published rows in PostgreSQL, configured by a delegate.</summary>
-        /// <param name="configure">Action that configures <see cref="PostgreSqlOptions"/>.</param>
+        /// <param name="configure">Action that configures <see cref="PostgreSqlMessagingOptions"/>.</param>
         /// <returns>The messaging setup builder, for chaining.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="configure"/> is null.</exception>
         /// <exception cref="InvalidOperationException">This outbox already has a storage.</exception>
-        public MessagingSetupBuilder UsePostgreSql(Action<PostgreSqlOptions> configure)
+        public MessagingSetupBuilder UsePostgreSql(Action<PostgreSqlMessagingOptions> configure)
         {
             Argument.IsNotNull(configure);
             return AddPostgreSqlOutboxCore(outbox, options => options.Configure(configure));
         }
 
         /// <summary>Stores this additional outbox's published rows in PostgreSQL, configured with resolved services.</summary>
-        /// <param name="configure">Action that configures <see cref="PostgreSqlOptions"/> using resolved services.</param>
+        /// <param name="configure">
+        /// Action that configures <see cref="PostgreSqlMessagingOptions"/> using resolved services.
+        /// </param>
         /// <returns>The messaging setup builder, for chaining.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="configure"/> is null.</exception>
         /// <exception cref="InvalidOperationException">This outbox already has a storage.</exception>
-        public MessagingSetupBuilder UsePostgreSql(Action<PostgreSqlOptions, IServiceProvider> configure)
+        public MessagingSetupBuilder UsePostgreSql(Action<PostgreSqlMessagingOptions, IServiceProvider> configure)
         {
             Argument.IsNotNull(configure);
             return AddPostgreSqlOutboxCore(outbox, options => options.Configure<IServiceProvider>(configure));
@@ -183,12 +187,12 @@ public static class SetupMessagingPostgreSql
     }
 
     /// <summary>
-    /// Registers an additional PostgreSQL outbox whose <see cref="PostgreSqlOptions"/> live under the builder's own
-    /// options name. The EF-context outbox reuses it with options read from the context.
+    /// Registers an additional PostgreSQL outbox whose <see cref="PostgreSqlMessagingOptions"/> live under the
+    /// builder's own options name. The EF-context outbox reuses it with options read from the context.
     /// </summary>
     internal static MessagingSetupBuilder AddPostgreSqlOutboxCore(
         OutboxStorageBuilder outbox,
-        Action<OptionsBuilder<PostgreSqlOptions>> configureOptions
+        Action<OptionsBuilder<PostgreSqlMessagingOptions>> configureOptions
     )
     {
         var optionsName = outbox.OptionsName;
@@ -196,7 +200,7 @@ public static class SetupMessagingPostgreSql
         var setup = outbox.UseStorage(serviceProvider =>
         {
             var options = Options.Create(
-                serviceProvider.GetRequiredService<IOptionsMonitor<PostgreSqlOptions>>().Get(optionsName)
+                serviceProvider.GetRequiredService<IOptionsMonitor<PostgreSqlMessagingOptions>>().Get(optionsName)
             );
             var storageOptions = serviceProvider.GetRequiredService<IOptions<MessagingStorageOptions>>();
             var tableNames = new RelationalStorageTableNames(PostgreSqlDialect.Instance, storageOptions);
@@ -221,14 +225,15 @@ public static class SetupMessagingPostgreSql
         // The schema is feature-owned and shared by every outbox, so an outbox on PostgreSQL validates it against
         // PostgreSQL's rules even when the primary storage is another provider.
         setup.Services.AddOptions<MessagingStorageOptions, PostgreSqlMessagingStorageOptionsValidator>();
-        var optionsBuilder = setup.Services.AddOptions<PostgreSqlOptions, PostgreSqlOptionsValidator>(optionsName);
+        var optionsBuilder = setup.Services.AddOptions<PostgreSqlMessagingOptions, PostgreSqlMessagingOptionsValidator>(
+            optionsName
+        );
         configureOptions(optionsBuilder);
-        optionsBuilder.Configure(options => options.Version = setup.Options.Version);
         // The host's deploy script describes every database the host writes to, so it carries the outbox's steps too;
         // the host's runner only exports them, because the outbox's own runner applies them.
         setup.Services.AddHeadlessSchemaContribution(serviceProvider =>
             PostgreSqlMessagingSchemaContribution.CreateOutbox(
-                serviceProvider.GetRequiredService<IOptionsMonitor<PostgreSqlOptions>>().Get(optionsName),
+                serviceProvider.GetRequiredService<IOptionsMonitor<PostgreSqlMessagingOptions>>().Get(optionsName),
                 serviceProvider.GetRequiredService<IOptions<MessagingStorageOptions>>().Value,
                 exportOnly: true
             )
@@ -236,7 +241,8 @@ public static class SetupMessagingPostgreSql
         PostgreSqlMessagingStorageHealthCheck.Add(
             setup.Services,
             PostgreSqlMessagingStorageHealthCheck.OutboxCheckName(outboxName),
-            serviceProvider => serviceProvider.GetRequiredService<IOptionsMonitor<PostgreSqlOptions>>().Get(optionsName)
+            serviceProvider =>
+                serviceProvider.GetRequiredService<IOptionsMonitor<PostgreSqlMessagingOptions>>().Get(optionsName)
         );
 
         return setup;
@@ -252,7 +258,7 @@ public static class SetupMessagingPostgreSql
                 configureOptions,
                 // Bound from configuration or a delegate, so the switch is known only once the provider is built.
                 isTransactionalInboxEnabled: sp =>
-                    sp.GetRequiredService<IOptions<PostgreSqlOptions>>().Value.EnableTransactionalInbox,
+                    sp.GetRequiredService<IOptions<PostgreSqlMessagingOptions>>().Value.EnableTransactionalInbox,
                 inboxRunnerFactory: _CreateInboxRunner
             )
         );
@@ -262,13 +268,13 @@ public static class SetupMessagingPostgreSql
     private static AdoNetInboxTransactionRunner _CreateInboxRunner(IServiceProvider serviceProvider) =>
         AdoNetInboxTransactionRunner.Create(
             serviceProvider,
-            serviceProvider.GetRequiredService<IOptions<PostgreSqlOptions>>().Value.CreateConnection,
+            serviceProvider.GetRequiredService<IOptions<PostgreSqlMessagingOptions>>().Value.CreateConnection,
             static (unitOfWorkFactory, connection, transaction) =>
                 unitOfWorkFactory.Enlist((NpgsqlConnection)connection, (NpgsqlTransaction)transaction)
         );
 
     /// <summary>Registers the PostgreSQL storage; the raw and EF-context paths differ only in how the inbox runs.</summary>
-    /// <param name="configureOptions">Registers <see cref="PostgreSqlOptions"/>.</param>
+    /// <param name="configureOptions">Registers <see cref="PostgreSqlMessagingOptions"/>.</param>
     /// <param name="isTransactionalInboxEnabled">Whether the storage declares the <c>Transactional</c> inbox guarantee.</param>
     /// <param name="inboxRunnerFactory">The attempt runner, or <see langword="null"/> when the path registers none.</param>
     internal sealed class PostgreSqlMessagesOptionsExtension(
@@ -307,7 +313,7 @@ public static class SetupMessagingPostgreSql
             services.AddSingleton(sp =>
                 RelationalDataStorage.Create(
                     sp,
-                    sp.GetRequiredService<IOptions<PostgreSqlOptions>>().Value.ToStorage(),
+                    sp.GetRequiredService<IOptions<PostgreSqlMessagingOptions>>().Value.ToStorage(),
                     sp.GetRequiredService<IStorageTableNames>(),
                     SequentialGuidType.Version7
                 )
@@ -318,14 +324,14 @@ public static class SetupMessagingPostgreSql
             // messaging bootstrapper starts; the provider runs no DDL of its own.
             services.AddHeadlessSchemaContribution(sp =>
                 PostgreSqlMessagingSchemaContribution.Create(
-                    sp.GetRequiredService<IOptions<PostgreSqlOptions>>().Value,
+                    sp.GetRequiredService<IOptions<PostgreSqlMessagingOptions>>().Value,
                     sp.GetRequiredService<IOptions<MessagingStorageOptions>>().Value
                 )
             );
             PostgreSqlMessagingStorageHealthCheck.Add(
                 services,
                 PostgreSqlMessagingStorageHealthCheck.PrimaryCheckName,
-                sp => sp.GetRequiredService<IOptions<PostgreSqlOptions>>().Value
+                sp => sp.GetRequiredService<IOptions<PostgreSqlMessagingOptions>>().Value
             );
         }
     }

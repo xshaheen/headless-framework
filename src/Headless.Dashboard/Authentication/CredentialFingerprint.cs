@@ -29,7 +29,11 @@ internal static class CredentialFingerprint
     /// Creates the fingerprint of the credential <paramref name="auth"/> configures, or <see langword="null"/> when its
     /// mode signs in with no credential of the dashboard's own.
     /// </summary>
-    internal static string? Create(IDataProtectionProvider provider, string authenticationName, AuthConfig auth)
+    internal static string? Create(
+        IDataProtectionProvider provider,
+        string authenticationName,
+        DashboardAuthenticationOptions auth
+    )
     {
         var hash = _Hash(auth);
         if (hash is null)
@@ -42,13 +46,14 @@ internal static class CredentialFingerprint
 
     /// <summary>
     /// Whether the session <paramref name="principal"/> still matches the credential <paramref name="auth"/> configures:
-    /// under Basic or API key, it must carry the fingerprint of the current credential; under any other mode, it must
-    /// carry none, so a session issued for a credential does not outlive a switch to another mode.
+    /// under Basic or API key, it must carry the fingerprint of the current credential; under anonymous and host modes, it
+    /// must carry none, so a session issued for a credential does not outlive a switch to another mode. No session
+    /// matches an unset or undefined mode, or a credential mode with no credential.
     /// </summary>
     internal static bool IsCurrent(
         IDataProtectionProvider provider,
         string authenticationName,
-        AuthConfig auth,
+        DashboardAuthenticationOptions auth,
         ClaimsPrincipal principal
     )
     {
@@ -57,7 +62,8 @@ internal static class CredentialFingerprint
 
         if (expected is null)
         {
-            return fingerprint is null;
+            return auth.Mode is DashboardAuthenticationMode.Anonymous or DashboardAuthenticationMode.Host
+                && fingerprint is null;
         }
 
         if (string.IsNullOrEmpty(fingerprint))
@@ -77,12 +83,12 @@ internal static class CredentialFingerprint
         }
     }
 
-    private static byte[]? _Hash(AuthConfig auth)
+    private static byte[]? _Hash(DashboardAuthenticationOptions auth)
     {
         var credential = auth.Mode switch
         {
-            AuthMode.Basic => auth.BasicCredentials,
-            AuthMode.ApiKey => auth.ApiKey,
+            DashboardAuthenticationMode.Basic => auth.BasicCredentials,
+            DashboardAuthenticationMode.ApiKey => auth.ApiKey,
             _ => null,
         };
 

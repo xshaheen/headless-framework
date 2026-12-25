@@ -81,7 +81,7 @@ public sealed class SaveChangesOrConflictTests : TestBase
             );
 
         var ex = (await act.Should().ThrowAsync<ConflictException>()).Which;
-        ex.Errors.Should().ContainSingle().Which.Code.Should().Be("items:duplicate");
+        ex.Error.Code.Should().Be("items:duplicate");
         captured.Should().NotBeNull();
         captured!.Kind.Should().Be(ConstraintViolationKind.Unique);
         captured.ConstraintName.Should().BeNull();
@@ -126,7 +126,7 @@ public sealed class SaveChangesOrConflictTests : TestBase
             );
 
         var ex = (await act.Should().ThrowAsync<ConflictException>()).Which;
-        ex.Errors.Should().ContainSingle().Which.Code.Should().Be("items:invalid_quantity");
+        ex.Error.Code.Should().Be("items:invalid_quantity");
         captured.Should().NotBeNull();
         captured!.Kind.Should().Be(ConstraintViolationKind.Check);
         captured.Entries.Should().ContainSingle();
@@ -165,7 +165,7 @@ public sealed class SaveChangesOrConflictTests : TestBase
             );
 
         var conflict = (await named.Should().ThrowAsync<ConflictException>()).Which;
-        conflict.Errors.Should().ContainSingle().Which.Code.Should().Be("items:window_taken");
+        conflict.Error.Code.Should().Be("items:window_taken");
         await dynamic.Should().ThrowAsync<DbUpdateException>();
         captured.Should().NotBeNull();
         captured!.Kind.Should().Be(ConstraintViolationKind.Exclusion);

@@ -79,6 +79,12 @@ internal sealed class FakeResponder : IQueueTransport
     /// </summary>
     public bool StallAfterSend { get; set; }
 
+    /// <summary>
+    /// Answers each send after the request reached the broker, so a test can hold the confirm and choose how the send
+    /// ends; a send succeeds at once when the test sets nothing.
+    /// </summary>
+    public Func<Task<OperateResult>>? Confirm { get; set; }
+
     public BrokerAddress BrokerAddress => new("FakeResponder", "localhost");
 
     public async Task<OperateResult> SendAsync(TransportMessage message, CancellationToken cancellationToken = default)
@@ -101,7 +107,7 @@ internal sealed class FakeResponder : IQueueTransport
             await OnRequest(message);
         }
 
-        return OperateResult.Success;
+        return Confirm is null ? OperateResult.Success : await Confirm();
     }
 
     /// <summary>Waits for the next request that leaves the caller.</summary>

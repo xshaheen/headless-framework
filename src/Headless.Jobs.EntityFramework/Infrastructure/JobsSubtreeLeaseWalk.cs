@@ -3,6 +3,7 @@
 using System.Data;
 using Headless.Fencing;
 using Headless.Sql;
+using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 
 namespace Headless.Jobs.Infrastructure;
@@ -50,8 +51,14 @@ internal static class JobsSubtreeLeaseWalk
         var table = JobsLeaseRows.TimeJobs<TTimeJob>(context);
         var columns = JobsLeaseGrant.Columns<TTimeJob>(context);
         var indexes = JobsRowSet.For<TTimeJob>(context);
-        var jobsByParent = _Seeking<TTimeJob>(context, columns.Table, indexes.Index(nameof(TimeJobEntity.ParentId)));
-        var jobsById = _Seeking<TTimeJob>(context, columns.Table, indexes.KeyIndex);
+        // Discovery runs after the roots' leases are granted, so a read that waits for rows of another tree spends those
+        // leases while it waits.
+        var jobsByParent = JobsSqlDialects.Seeking<TTimeJob>(
+            context,
+            columns.Table,
+            indexes.Index(nameof(TimeJobEntity.ParentId))
+        );
+        var jobsById = JobsSqlDialects.Seeking<TTimeJob>(context, columns.Table, indexes.KeyIndex);
         var claimedByRoot = new Dictionary<Guid, Dictionary<Guid, long>>(roots.Count);
         var rootGenerations = new Dictionary<Guid, long>(roots.Count);
 
@@ -80,7 +87,7 @@ internal static class JobsSubtreeLeaseWalk
             var childrenQuery = jobsByParent.Where(x =>
                 ((IEnumerable<Guid>)parentIds).Contains(x.ParentId!.Value)
                 && x.Status == JobStatus.Idle
-                && x.ExecutionTime == null
+                && x.ScheduledAt == null
                 && x.Function != JobContract.WorkflowWaitFunction
             );
 
@@ -95,9 +102,11 @@ internal static class JobsSubtreeLeaseWalk
                     .Select(x => x.child);
             }
 
-            var children = await childrenQuery
-                .Select(x => new { x.Id, x.ParentId })
-                .ToArrayAsync(cancellationToken)
+            var children = await context
+                .RunStatementAsync(
+                    ct => childrenQuery.Select(x => new { x.Id, x.ParentId }).ToArrayAsync(ct),
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
 
             if (children.Length == 0)
@@ -144,7 +153,7 @@ internal static class JobsSubtreeLeaseWalk
                 );
                 var condition =
                     $"{status} = {set.Parameter(nameof(TimeJobEntity.Status), JobStatus.Idle)}"
-                    + $" AND {set.Column(nameof(TimeJobEntity.ExecutionTime))} IS NULL"
+                    + $" AND {set.Column(nameof(TimeJobEntity.ScheduledAt))} IS NULL"
                     + $" AND {set.Column(nameof(TimeJobEntity.Function))} <> {set.Parameter(nameof(TimeJobEntity.Function), JobContract.WorkflowWaitFunction)}"
                     + $" AND {set.InIds(nameof(TimeJobEntity.ParentId), parentIdsByRoot[rootId])}"
                     + $" AND {JobsLeaseGrant.CurrentFence(columns, "jobs_root", rootParameter, generationParameter)}";
@@ -187,25 +196,6 @@ internal static class JobsSubtreeLeaseWalk
         }
 
         return claimedByRoot;
-    }
-
-    /// <summary>
-    /// The jobs table, pinned on SQL Server to a seek on <paramref name="index"/>. Discovery runs after the roots' leases
-    /// are granted, so a read that waits for rows of another tree spends those leases while it waits.
-    /// </summary>
-    private static IQueryable<TTimeJob> _Seeking<TTimeJob>(DbContext context, string table, string? index)
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    {
-        var jobs = context.Set<TTimeJob>();
-
-        if (index is null || JobsSqlDialects.UsesReturning(context))
-        {
-            return jobs.AsNoTracking();
-        }
-
-        var sql = $"SELECT * FROM {table} {JobsSqlDialects.SqlServerSeekHint(index)}";
-
-        return jobs.FromSqlRaw(sql).AsNoTracking();
     }
 
     /// <summary>
@@ -258,7 +248,7 @@ internal static class JobsSubtreeLeaseWalk
                 var where =
                     $"{set.InIds(nameof(TimeJobEntity.ParentId), frontier)}"
                     + $" AND {set.Column(nameof(TimeJobEntity.Status))} = {set.Parameter(nameof(TimeJobEntity.Status), JobStatus.Idle)}"
-                    + $" AND {set.Column(nameof(TimeJobEntity.ExecutionTime))} IS NULL"
+                    + $" AND {set.Column(nameof(TimeJobEntity.ScheduledAt))} IS NULL"
                     + $" AND {set.Column(nameof(TimeJobEntity.Function))} <> {set.Parameter(nameof(TimeJobEntity.Function), JobContract.WorkflowWaitFunction)}"
                     + rootNotWait
                     + $" AND {JobsLeaseGrant.HeldLive(columns, holderParameter)}"

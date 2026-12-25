@@ -186,7 +186,7 @@ public sealed class ForwardingNodeTests : TestBase
     {
         // given: two instances of node B, one with a port and tags, and one whose address is not callable
         _discoveryA.Set(
-            new Node
+            new DashboardNode
             {
                 Id = "node-b-1",
                 Name = "node-b",
@@ -194,7 +194,7 @@ public sealed class ForwardingNodeTests : TestBase
                 Port = 8443,
                 Tags = "zone=eu-1, canary ,,",
             },
-            new Node
+            new DashboardNode
             {
                 Id = "node-b-2",
                 Name = "node-b",
@@ -202,7 +202,7 @@ public sealed class ForwardingNodeTests : TestBase
                 Port = 0,
                 Tags = string.Empty,
             },
-            new Node
+            new DashboardNode
             {
                 Id = "node-b-3",
                 Name = "node-b",

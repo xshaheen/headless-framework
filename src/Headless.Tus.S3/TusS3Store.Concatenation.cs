@@ -30,9 +30,14 @@ public sealed partial class TusS3Store
     /// written in one request, and an empty one as an empty object.
     /// </para>
     /// <para>
-    /// The completed record is written last, so a build that fails or is interrupted leaves no upload a client can
-    /// see; a failed build aborts its multipart upload, and a build whose record write fails deletes the finished
-    /// object it wrote. The partial uploads are kept.
+    /// The build owns a state object from before its first write until its completed record exists, as an upload in
+    /// progress does, so a build whose process stops is found by the cleanup: <see cref="RemoveExpiredFilesAsync"/>
+    /// removes it once it is 24 hours old, and tells nobody, because no client ever received its id. A build that
+    /// fails in a running process removes what it wrote at once. The partial uploads are kept either way.
+    /// </para>
+    /// <para>
+    /// Cancelling stops the build while it reads and copies the partials. Once those bytes are stored the build runs
+    /// to its end, so a caller that gives up then never leaves a finished object without its record.
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="partialFiles"/> is <see langword="null"/>.</exception>
@@ -41,6 +46,14 @@ public sealed partial class TusS3Store
     /// A partial id is invalid, the upload does not exist or is not a partial upload, a partial is incomplete or its
     /// finished object is missing, the metadata is malformed, or the summed length needs parts larger than
     /// <see cref="TusS3StoreOptions.MaxPartSize"/>.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// The file id provider returned the id of an upload that is already finished.
+    /// </exception>
+    /// <exception cref="AmazonS3Exception">
+    /// Storage refused a request, the cleanup removed the build because it ran for more than 24 hours, or the
+    /// application's file id provider returned the id of an upload in progress (412 or 409): another upload, or this
+    /// one when the connection broke after its first write and the SDK sent that write again.
     /// </exception>
     public async Task<string> CreateFinalFileAsync(
         string[] partialFiles,
@@ -53,8 +66,8 @@ public sealed partial class TusS3Store
         // The partial uploads and the final upload belong to one tenant: the request's.
         var keys = _Keys();
 
-        // Set once the finished object exists, so a failure after it knows there is an object no record points at.
-        string? writtenFileId = null;
+        // Set once this build owns a state object, so a failure after it knows there is something to remove.
+        string? ownedFileId = null;
 
         try
         {
@@ -63,8 +76,33 @@ public sealed partial class TusS3Store
             var lengths = await _LoadPartialLengthsAsync(keys, partialFiles, cancellationToken).ConfigureAwait(false);
             var length = lengths.Sum();
             var partSize = TusS3PartSize.ForUpload(length, _options);
-            var fileId = TusS3Keys.EnsureValid(await _fileIdProvider.CreateId(metadata).ConfigureAwait(false));
+            var fileId = await _CreateFileIdAsync(keys, metadata, cancellationToken).ConfigureAwait(false);
             var plan = TusS3ConcatPlan.Create(lengths, partSize);
+
+            var state = new TusS3UploadState
+            {
+                // Completing, not active: every byte is already stored in the partials, and no append may touch it.
+                Status = TusS3UploadStatus.Completing,
+                PreFinalOffset = 0,
+                PartSize = partSize,
+                UploadLength = length,
+                Metadata = metadata,
+                Concat = new TusS3ConcatInfo(TusS3ConcatKind.Final, partialFiles),
+                // No client re-sends a build whose answer it never got, so only this expiry ends one that stopped.
+                ExpiresAtBeforeCompleting = TusUploadLifetime.After(
+                    _timeProvider.GetUtcNow(),
+                    _InterruptedCreationExpiration
+                ),
+            };
+
+            // From here on every write goes without the caller's token: a write that is cancelled may still have
+            // landed, and the build could then not tell what it has to remove. The token still stops the reads and
+            // the part copies, which is where the time goes.
+            cancellationToken.ThrowIfCancellationRequested();
+            var upload = await _stateStore
+                .CreateAsync(keys, fileId, state, GeneratesOwnIds, CancellationToken.None)
+                .ConfigureAwait(false);
+            ownedFileId = fileId;
 
             if (plan.Count <= 1)
             {
@@ -73,22 +111,19 @@ public sealed partial class TusS3Store
             }
             else
             {
-                await _BuildFinalMultipartUploadAsync(keys, fileId, partialFiles, metadata, plan, cancellationToken)
+                upload = await _BuildFinalMultipartUploadAsync(
+                        keys,
+                        fileId,
+                        partialFiles,
+                        upload,
+                        plan,
+                        cancellationToken
+                    )
                     .ConfigureAwait(false);
             }
 
-            writtenFileId = fileId;
-
-            var record = new TusS3CompletedRecord
-            {
-                UploadLength = length,
-                Metadata = metadata,
-                Concat = new TusS3ConcatInfo(TusS3ConcatKind.Final, partialFiles),
-            };
-
-            // Last, and only if absent: until this record exists the final upload is invisible, so a build that dies
-            // before here never surfaces as an upload whose object is half-built.
-            await _stateStore.CreateCompletedRecordAsync(keys, fileId, record, cancellationToken).ConfigureAwait(false);
+            // A final upload has no removal deadline until the application sets one.
+            await _RecordFinishedObjectAsync(keys, fileId, upload, lifetime: null).ConfigureAwait(false);
 
             _logger.LogS3FinalFileCreated(
                 fileId,
@@ -104,36 +139,45 @@ public sealed partial class TusS3Store
         {
             _logger.LogS3FinalFileCreateFailed(e, string.Join(", ", partialFiles));
 
-            // A 412 on the record means another upload already owns the id, and the object may be that upload's.
-            if (
-                writtenFileId is not null
-                && e is not AmazonS3Exception { StatusCode: HttpStatusCode.PreconditionFailed }
-            )
+            if (ownedFileId is not null)
             {
-                await _DeleteUnrecordedFinalObjectAsync(keys, writtenFileId).ConfigureAwait(false);
+                await _RemoveFailedBuildAsync(keys, ownedFileId).ConfigureAwait(false);
             }
 
             throw;
         }
     }
 
-    // No client can reach a final upload without its record, so its object would only cost storage forever: nothing
-    // lists finished objects, and the sweep keeps every object outside the working sets.
-    private async Task _DeleteUnrecordedFinalObjectAsync(TusS3Keys keys, string fileId)
+    /// <summary>
+    /// Removes what a failed build wrote, the way the cleanup would once the build's state expires. Whatever this
+    /// leaves, the cleanup finds through that state.
+    /// </summary>
+    private async Task _RemoveFailedBuildAsync(TusS3Keys keys, string fileId)
     {
         try
         {
-            await _s3.DeleteObjectAsync(
-                    new DeleteObjectRequest { BucketName = _options.Bucket, Key = keys.FinishedObject(fileId) },
-                    CancellationToken.None
-                )
+            var upload = await _stateStore
+                .ReadIncompleteAsync(keys, fileId, CancellationToken.None)
+                .ConfigureAwait(false);
+
+            // No state: the build was recorded to its end and only the answer was lost, or a pass removed it.
+            if (upload?.State is null)
+            {
+                return;
+            }
+
+            await _RemoveAbandonedUploadAsync(keys, fileId, upload, beforeRemove: null, CancellationToken.None)
                 .ConfigureAwait(false);
         }
-#pragma warning disable CA1031 // The build already failed with its own exception, which the caller rethrows; a failed delete only leaves an unreachable object.
+#pragma warning disable CA1031 // The build already failed with its own exception, which the caller rethrows; the cleanup finishes the removal.
         catch (Exception e)
 #pragma warning restore CA1031
         {
-            _logger.LogS3FinalObjectDeleteFailed(e, fileId);
+            _logger.LogS3FinalFileRemoveFailed(e, fileId);
+        }
+        finally
+        {
+            _stateStore.Forget(keys, fileId);
         }
     }
 
@@ -194,7 +238,7 @@ public sealed partial class TusS3Store
     {
         if (plan.Count == 0)
         {
-            await _PutFinishedObjectAsync(keys, fileId, metadata, [], 0, cancellationToken).ConfigureAwait(false);
+            await _PutFinishedObjectAsync(keys, fileId, metadata, [], 0).ConfigureAwait(false);
 
             return;
         }
@@ -205,8 +249,8 @@ public sealed partial class TusS3Store
         try
         {
             await _ReadConcatSourcesAsync(keys, partialFiles, part, buffer, cancellationToken).ConfigureAwait(false);
-            await _PutFinishedObjectAsync(keys, fileId, metadata, buffer, (int)part.Length, cancellationToken)
-                .ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            await _PutFinishedObjectAsync(keys, fileId, metadata, buffer, (int)part.Length).ConfigureAwait(false);
         }
         finally
         {
@@ -216,61 +260,71 @@ public sealed partial class TusS3Store
 
     /// <summary>Copies or uploads every part of a final upload larger than one part, then completes it.</summary>
     /// <remarks>
-    /// The build runs on the request token: no lock covers it and the client has no answer until it ends, so a client
-    /// that gives up should stop it. The abort after a failure runs without one, so it still happens then.
+    /// The parts are copied on the request token: no lock covers the build and the client has no answer until it ends,
+    /// so a client that gives up should stop it.
     /// </remarks>
-    private async Task _BuildFinalMultipartUploadAsync(
+    /// <returns>the build's state as last written, which records the multipart upload</returns>
+    private async Task<TusS3LoadedUpload> _BuildFinalMultipartUploadAsync(
         TusS3Keys keys,
         string fileId,
         string[] partialFiles,
-        string? metadata,
+        TusS3LoadedUpload upload,
         IReadOnlyList<TusS3ConcatPart> plan,
         CancellationToken cancellationToken
     )
     {
-        var uploadId = await _CreateMultipartUploadAsync(keys, fileId, metadata, cancellationToken)
+        var state = upload.State!;
+        var uploadId = await _CreateMultipartUploadAsync(keys, fileId, state.Metadata, CancellationToken.None)
             .ConfigureAwait(false);
+
+        state.MultipartUploadId = uploadId;
+        state.MultipartUploadCreatedAt = _timeProvider.GetUtcNow();
 
         try
         {
-            var etags = new PartETag[plan.Count];
-            var parallelOptions = new ParallelOptions
-            {
-                // Copies hold no memory, but streamed parts each hold one part buffer, so the same bound as a PATCH's
-                // part uploads keeps the request's memory to the configured number of parts.
-                MaxDegreeOfParallelism = _options.MaxConcurrentPartUploads,
-                CancellationToken = cancellationToken,
-            };
-
-            await Parallel
-                .ForEachAsync(plan, parallelOptions, async (part, token) =>
-                {
-                    var etag = part.IsCopy
-                        ? await _CopyFinalPartAsync(keys, fileId, uploadId, partialFiles, part, token)
-                            .ConfigureAwait(false)
-                        : await _StreamFinalPartAsync(keys, fileId, uploadId, partialFiles, part, token)
-                            .ConfigureAwait(false);
-
-                    etags[part.Number - 1] = new PartETag(part.Number, etag);
-                })
-                .ConfigureAwait(false);
-
-            var request = new CompleteMultipartUploadRequest
-            {
-                BucketName = _options.Bucket,
-                Key = keys.FinishedObject(fileId),
-                UploadId = uploadId,
-                PartETags = [.. etags],
-            };
-
-            await _s3.CompleteMultipartUploadAsync(request, cancellationToken).ConfigureAwait(false);
+            // Before the first part, so whoever removes the build can abort the parts it holds.
+            upload = await _stateStore.UpdateAsync(keys, fileId, upload, CancellationToken.None).ConfigureAwait(false);
         }
         catch
         {
-            await _AbortFinalMultipartUploadAsync(keys, fileId, uploadId).ConfigureAwait(false);
+            await _AbortUnrecordedFinalUploadAsync(keys, fileId, uploadId).ConfigureAwait(false);
 
             throw;
         }
+
+        var etags = new PartETag[plan.Count];
+        var parallelOptions = new ParallelOptions
+        {
+            // Copies hold no memory, but streamed parts each hold one part buffer, so the same bound as a PATCH's
+            // part uploads keeps the request's memory to the configured number of parts.
+            MaxDegreeOfParallelism = _options.MaxConcurrentPartUploads,
+            CancellationToken = cancellationToken,
+        };
+
+        await Parallel
+            .ForEachAsync(plan, parallelOptions, async (part, token) =>
+            {
+                var etag = part.IsCopy
+                    ? await _CopyFinalPartAsync(keys, fileId, uploadId, partialFiles, part, token).ConfigureAwait(false)
+                    : await _StreamFinalPartAsync(keys, fileId, uploadId, partialFiles, part, token)
+                        .ConfigureAwait(false);
+
+                etags[part.Number - 1] = new PartETag(part.Number, etag);
+            })
+            .ConfigureAwait(false);
+
+        var request = new CompleteMultipartUploadRequest
+        {
+            BucketName = _options.Bucket,
+            Key = keys.FinishedObject(fileId),
+            UploadId = uploadId,
+            PartETags = [.. etags],
+        };
+
+        cancellationToken.ThrowIfCancellationRequested();
+        await _s3.CompleteMultipartUploadAsync(request, CancellationToken.None).ConfigureAwait(false);
+
+        return upload;
     }
 
     private async Task<string> _CopyFinalPartAsync(
@@ -395,22 +449,15 @@ public sealed partial class TusS3Store
             .ConfigureAwait(false);
     }
 
-    private async Task _AbortFinalMultipartUploadAsync(TusS3Keys keys, string fileId, string uploadId)
+    // Nothing but this build knows the multipart upload when the write that records it failed.
+    private async Task _AbortUnrecordedFinalUploadAsync(TusS3Keys keys, string fileId, string uploadId)
     {
         try
         {
-            await _s3.AbortMultipartUploadAsync(
-                    new AbortMultipartUploadRequest
-                    {
-                        BucketName = _options.Bucket,
-                        Key = keys.FinishedObject(fileId),
-                        UploadId = uploadId,
-                    },
-                    CancellationToken.None
-                )
+            await _AbortMultipartUploadIfExistsAsync(keys, fileId, uploadId, CancellationToken.None)
                 .ConfigureAwait(false);
         }
-#pragma warning disable CA1031 // The build already failed with its own exception, which the caller rethrows; a failed abort only leaves parts for the provider's abort rule.
+#pragma warning disable CA1031 // The build already failed with its own exception, which the caller rethrows; a failed abort leaves an empty multipart upload.
         catch (Exception e)
 #pragma warning restore CA1031
         {
@@ -454,7 +501,7 @@ internal static partial class TusS3StoreConcatenationLog
         EventId = 3257,
         EventName = "S3FinalFileAbortFailed",
         Level = LogLevel.Warning,
-        Message = "Failed to abort the multipart upload {UploadId} of final file {FileId}; its parts stay billed until the provider aborts it under a bucket lifecycle rule"
+        Message = "Failed to abort the multipart upload {UploadId} of final file {FileId}; it holds no parts and stays until the provider aborts it under a bucket lifecycle rule"
     )]
     internal static partial void LogS3FinalFileAbortFailed(
         this ILogger logger,
@@ -465,9 +512,9 @@ internal static partial class TusS3StoreConcatenationLog
 
     [LoggerMessage(
         EventId = 3258,
-        EventName = "S3FinalObjectDeleteFailed",
+        EventName = "S3FinalFileRemoveFailed",
         Level = LogLevel.Warning,
-        Message = "Failed to delete the finished object of final file {FileId} after its completed record was not written; the object stays in the bucket with no upload pointing at it"
+        Message = "Failed to remove what the failed build of final file {FileId} wrote; the expired-upload cleanup removes it once the build is 24 hours old"
     )]
-    internal static partial void LogS3FinalObjectDeleteFailed(this ILogger logger, Exception e, string fileId);
+    internal static partial void LogS3FinalFileRemoveFailed(this ILogger logger, Exception e, string fileId);
 }

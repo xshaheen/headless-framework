@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Primitives;
 using Headless.Serializer;
 
 namespace Headless.Features;
@@ -164,13 +165,13 @@ public static class FeatureManagerExtensions
 
             return string.IsNullOrEmpty(value.Value)
                 ? default
-                : JsonSerializer.Deserialize<T>(value.Value, JsonConstants.DefaultStorageJsonOptions);
+                : JsonSerializer.Deserialize<T>(value.Value, StorageJson.For(featureManager));
         }
 
-        /// <summary>Throws <see cref="Headless.ConflictException"/> when the feature with <paramref name="featureName"/> is not enabled.</summary>
+        /// <summary>Throws <see cref="Headless.Primitives.ConflictException"/> when the feature with <paramref name="featureName"/> is not enabled.</summary>
         /// <param name="featureName">The feature that must be enabled.</param>
         /// <param name="cancellationToken">The abort token.</param>
-        /// <exception cref="Headless.ConflictException">The feature is currently unavailable or disabled.</exception>
+        /// <exception cref="Headless.Primitives.ConflictException">The feature is currently unavailable or disabled.</exception>
         /// <exception cref="InvalidOperationException">The stored feature value is not a valid boolean string.</exception>
         public async Task EnsureEnabledAsync(string featureName, CancellationToken cancellationToken = default)
         {
@@ -184,11 +185,11 @@ public static class FeatureManagerExtensions
                 .WithParam("Type", "Single")
                 .WithParam("FeatureNames", new[] { featureName });
 
-            throw new ConflictException(error);
+            throw Error.Conflict(error);
         }
 
         /// <summary>
-        /// Throws <see cref="Headless.ConflictException"/> when the given features do not satisfy
+        /// Throws <see cref="Headless.Primitives.ConflictException"/> when the given features do not satisfy
         /// the <paramref name="requiresAll"/> policy.
         /// </summary>
         /// <param name="requiresAll">
@@ -197,7 +198,7 @@ public static class FeatureManagerExtensions
         /// </param>
         /// <param name="featureNames">The feature names to evaluate. An empty or <see langword="null"/> array is treated as satisfied (no exception).</param>
         /// <param name="cancellationToken">The abort token.</param>
-        /// <exception cref="Headless.ConflictException">The required feature(s) are currently unavailable or disabled.</exception>
+        /// <exception cref="Headless.Primitives.ConflictException">The required feature(s) are currently unavailable or disabled.</exception>
         /// <exception cref="InvalidOperationException">A stored feature value is not a valid boolean string.</exception>
         public async Task EnsureEnabledAsync(
             bool requiresAll,
@@ -237,7 +238,7 @@ public static class FeatureManagerExtensions
                             .WithParam("Type", "And")
                             .WithParam("FeatureNames", featureNames);
 
-                        throw new ConflictException(error);
+                        throw Error.Conflict(error);
                     }
                 }
                 else if (isEnabled)
@@ -256,16 +257,16 @@ public static class FeatureManagerExtensions
                 .WithParam("Type", "Or")
                 .WithParam("FeatureNames", featureNames);
 
-            throw new ConflictException(orError);
+            throw Error.Conflict(orError);
         }
 
-        /// <summary>Grants a feature by setting its value to <c>"true"</c> for the given provider and key, forcing the write even when the value matches the fallback.</summary>
+        /// <summary>Grants a feature by setting its value to <c>"true"</c> for the given provider and key.</summary>
         /// <param name="name">The feature name.</param>
         /// <param name="providerName">The provider to write the value to.</param>
         /// <param name="providerKey">The provider-specific key (e.g., tenant ID or edition ID).</param>
         /// <param name="cancellationToken">The abort token.</param>
         /// <exception cref="ArgumentNullException"><paramref name="name"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
-        /// <exception cref="Headless.ConflictException">The feature is not defined, the provider is not registered, or the provider is read-only.</exception>
+        /// <exception cref="Headless.Primitives.ConflictException">The feature is not defined, the provider is not registered, or the provider is read-only.</exception>
         public Task GrantAsync(
             string name,
             string providerName,
@@ -273,23 +274,16 @@ public static class FeatureManagerExtensions
             CancellationToken cancellationToken = default
         )
         {
-            return featureManager.SetAsync(
-                name,
-                "true",
-                providerName,
-                providerKey,
-                forceToSet: true,
-                cancellationToken
-            );
+            return featureManager.SetAsync(name, "true", providerName, providerKey, cancellationToken);
         }
 
-        /// <summary>Grants several features as one batch by setting each value to <c>"true"</c> for the given provider and key, forcing every write even when it matches the fallback.</summary>
+        /// <summary>Grants several features as one batch by setting each value to <c>"true"</c> for the given provider and key.</summary>
         /// <param name="names">The feature names to grant. Duplicate names fold into one entry.</param>
         /// <param name="providerName">The provider to write the values to.</param>
         /// <param name="providerKey">The provider-specific key (e.g., tenant ID or edition ID).</param>
         /// <param name="cancellationToken">The abort token.</param>
         /// <exception cref="ArgumentNullException"><paramref name="names"/>, any element of <paramref name="names"/>, or <paramref name="providerName"/> is <see langword="null"/>.</exception>
-        /// <exception cref="Headless.ConflictException">A feature is not defined, the provider is not registered, or the provider is read-only.</exception>
+        /// <exception cref="Headless.Primitives.ConflictException">A feature is not defined, the provider is not registered, or the provider is read-only.</exception>
         public Task GrantAsync(
             IReadOnlyCollection<string> names,
             string providerName,
@@ -307,16 +301,16 @@ public static class FeatureManagerExtensions
                 values[name] = "true";
             }
 
-            return featureManager.SetAsync(values, providerName, providerKey, forceToSet: true, cancellationToken);
+            return featureManager.SetAsync(values, providerName, providerKey, cancellationToken);
         }
 
-        /// <summary>Revokes a feature by setting its value to <c>"false"</c> for the given provider and key, forcing the write even when the value matches the fallback.</summary>
+        /// <summary>Revokes a feature by setting its value to <c>"false"</c> for the given provider and key.</summary>
         /// <param name="name">The feature name.</param>
         /// <param name="providerName">The provider to write the value to.</param>
         /// <param name="providerKey">The provider-specific key (e.g., tenant ID or edition ID).</param>
         /// <param name="cancellationToken">The abort token.</param>
         /// <exception cref="ArgumentNullException"><paramref name="name"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
-        /// <exception cref="Headless.ConflictException">The feature is not defined, the provider is not registered, or the provider is read-only.</exception>
+        /// <exception cref="Headless.Primitives.ConflictException">The feature is not defined, the provider is not registered, or the provider is read-only.</exception>
         public Task RevokeAsync(
             string name,
             string providerName,
@@ -324,23 +318,16 @@ public static class FeatureManagerExtensions
             CancellationToken cancellationToken = default
         )
         {
-            return featureManager.SetAsync(
-                name,
-                "false",
-                providerName,
-                providerKey,
-                forceToSet: true,
-                cancellationToken
-            );
+            return featureManager.SetAsync(name, "false", providerName, providerKey, cancellationToken);
         }
 
-        /// <summary>Revokes several features as one batch by setting each value to <c>"false"</c> for the given provider and key, forcing every write even when it matches the fallback.</summary>
+        /// <summary>Revokes several features as one batch by setting each value to <c>"false"</c> for the given provider and key.</summary>
         /// <param name="names">The feature names to revoke. Duplicate names fold into one entry.</param>
         /// <param name="providerName">The provider to write the values to.</param>
         /// <param name="providerKey">The provider-specific key (e.g., tenant ID or edition ID).</param>
         /// <param name="cancellationToken">The abort token.</param>
         /// <exception cref="ArgumentNullException"><paramref name="names"/>, any element of <paramref name="names"/>, or <paramref name="providerName"/> is <see langword="null"/>.</exception>
-        /// <exception cref="Headless.ConflictException">A feature is not defined, the provider is not registered, or the provider is read-only.</exception>
+        /// <exception cref="Headless.Primitives.ConflictException">A feature is not defined, the provider is not registered, or the provider is read-only.</exception>
         public Task RevokeAsync(
             IReadOnlyCollection<string> names,
             string providerName,
@@ -358,7 +345,7 @@ public static class FeatureManagerExtensions
                 values[name] = "false";
             }
 
-            return featureManager.SetAsync(values, providerName, providerKey, forceToSet: true, cancellationToken);
+            return featureManager.SetAsync(values, providerName, providerKey, cancellationToken);
         }
     }
 }

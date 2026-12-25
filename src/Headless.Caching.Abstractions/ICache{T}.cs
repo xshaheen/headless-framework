@@ -35,9 +35,10 @@ public interface ICache<T>
     /// <param name="cancellationToken">A token to monitor for cancellation requests.</param>
     /// <returns>The cached or newly created value wrapped in <see cref="CacheValue{T}"/>.</returns>
     /// <exception cref="ArgumentOutOfRangeException">
-    /// Thrown when <see cref="CacheEntryOptions.Duration"/> is not positive, or when fail-safe is enabled and
-    /// <see cref="CacheEntryOptions.FailSafeMaxDuration"/> or
-    /// <see cref="CacheEntryOptions.FailSafeThrottleDuration"/> is not positive.
+    /// Thrown when the entry options are invalid, for example a timeout that is not positive, or, when fail-safe is
+    /// enabled, a <see cref="CacheEntryOptions.FailSafeMaxDuration"/> or
+    /// <see cref="CacheEntryOptions.FailSafeThrottleDuration"/> that is not positive. A non-positive
+    /// <see cref="CacheEntryOptions.Duration"/> does not throw; it expires the entry immediately.
     /// </exception>
     ValueTask<CacheValue<T>> GetOrAddAsync(
         string key,
@@ -61,7 +62,8 @@ public interface ICache<T>
     /// <returns>The cached, extended, or newly created value wrapped in <see cref="CacheValue{T}"/>.</returns>
     /// <exception cref="ArgumentOutOfRangeException">
     /// Thrown when the entry options (including an adaptive replacement set by the factory) are invalid, for
-    /// example a non-positive <see cref="CacheEntryOptions.Duration"/>.
+    /// example a timeout that is not positive. A non-positive <see cref="CacheEntryOptions.Duration"/> does not
+    /// throw; it expires the entry immediately.
     /// </exception>
     ValueTask<CacheValue<T>> GetOrAddAsync(
         string key,
@@ -226,6 +228,10 @@ public interface ICache<T>
     );
 
     /// <summary>Removes all cached items for the specified cache keys. Returns the number removed.</summary>
+    /// <remarks>
+    /// A provider that cannot remove some of the keys still tries the others, then throws the first failure, so a
+    /// returned count always means every key is gone.
+    /// </remarks>
     ValueTask<int> RemoveAllAsync(IEnumerable<string> cacheKeys, CancellationToken cancellationToken = default);
 
     /// <summary>

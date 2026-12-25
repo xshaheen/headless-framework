@@ -659,6 +659,32 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
     }
 
     [Fact]
+    public async Task should_report_hits_and_misses_under_each_schemes_own_name()
+    {
+        // given
+        await using var provider = _BuildProvider(_Duration);
+        using var requests = new MemoryCacheRequestReader(provider);
+        await _WarmApiKeyAsync(provider, _ApiKey);
+        await _WarmBasicAsync(provider, _Password);
+
+        // when
+        await _AuthenticateApiKeyAsync(provider, _ApiKey);
+        await _AuthenticateApiKeyAsync(provider, _ApiKey);
+        await _AuthenticateApiKeyAsync(provider, _OtherApiKey);
+        await _AuthenticateBasicAsync(provider, _Password);
+
+        // then - the request that creates a scheme's cache looks nothing up in it, so it counts as neither
+        requests
+            .Read(CredentialAuthenticationCache.CacheNamePrefix + ApiKeyAuthenticationSchemeOptions.DefaultScheme)
+            .Should()
+            .Be(new MemoryCacheRequests(Hits: 2, Misses: 1));
+        requests
+            .Read(CredentialAuthenticationCache.CacheNamePrefix + BasicAuthenticationOptions.DefaultScheme)
+            .Should()
+            .Be(new MemoryCacheRequests(Hits: 1, Misses: 0));
+    }
+
+    [Fact]
     public void should_key_by_scheme_and_credential_and_never_by_the_raw_secret()
     {
         // given
@@ -768,7 +794,7 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
                 options.CredentialCacheDuration = cacheDuration;
                 options.CredentialCacheMaxEntries = maxEntries;
             })
-            .AddBasicSchema<CacheUser, string>(configureOptions: options =>
+            .AddBasicScheme<CacheUser, string>(configureOptions: options =>
             {
                 options.CredentialCacheDuration = cacheDuration;
                 options.CredentialCacheMaxEntries = maxEntries;

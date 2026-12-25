@@ -31,12 +31,9 @@ public sealed class UnitOfWorkFeatures
     /// <param name="value">The value; <see langword="null" /> clears the value for the scope.</param>
     /// <param name="providerName">The value provider name, for example <c>"Edition"</c> or <c>"Tenant"</c>.</param>
     /// <param name="providerKey">The provider-specific key, such as a tenant or edition id.</param>
-    /// <param name="forceToSet">
-    /// <see langword="true" /> to store the value even when it equals the inherited fallback value.
-    /// </param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
-    /// <exception cref="ConflictException">The feature is not defined, or the provider is not registered or is read-only.</exception>
+    /// <exception cref="Headless.Primitives.ConflictException">The feature is not defined, or the provider is not registered or is read-only.</exception>
     /// <exception cref="InvalidOperationException">The unit cannot host the write.</exception>
     /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
     public Task SetAsync(
@@ -44,56 +41,47 @@ public sealed class UnitOfWorkFeatures
         string? value,
         string providerName,
         string? providerKey,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     )
     {
         var values = new Dictionary<string, string?>(StringComparer.Ordinal) { [name] = value };
 
-        return _features.SetAsync(_unitOfWork, values, providerName, providerKey, forceToSet, cancellationToken);
+        return _features.SetAsync(_unitOfWork, values, providerName, providerKey, cancellationToken);
     }
 
     /// <summary>Writes several feature values for one provider scope inside the bound unit's transaction.</summary>
     /// <param name="values">The feature names and values; a <see langword="null" /> value clears the value.</param>
     /// <param name="providerName">The value provider name.</param>
     /// <param name="providerKey">The provider-specific key.</param>
-    /// <param name="forceToSet">
-    /// <see langword="true" /> to store a value even when it equals the inherited fallback value.
-    /// </param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the writes ran inside the unit's transaction.</returns>
-    /// <exception cref="ConflictException">A feature is not defined, or the provider is not registered or is read-only.</exception>
+    /// <exception cref="Headless.Primitives.ConflictException">A feature is not defined, or the provider is not registered or is read-only.</exception>
     /// <exception cref="InvalidOperationException">The unit cannot host the write.</exception>
     /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
     public Task SetAsync(
         IReadOnlyDictionary<string, string?> values,
         string providerName,
         string? providerKey,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     )
     {
-        return _features.SetAsync(_unitOfWork, values, providerName, providerKey, forceToSet, cancellationToken);
+        return _features.SetAsync(_unitOfWork, values, providerName, providerKey, cancellationToken);
     }
 
     /// <summary>Writes a feature value for a tenant inside the bound unit's transaction.</summary>
     /// <param name="name">The feature name.</param>
     /// <param name="value">The value; <see langword="null" /> clears the tenant's value.</param>
     /// <param name="tenantId">The tenant id.</param>
-    /// <param name="forceToSet">
-    /// <see langword="true" /> to store the value even when it equals the inherited fallback value.
-    /// </param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
     public Task SetForTenantAsync(
         string name,
         string? value,
         string tenantId,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     )
     {
-        return SetAsync(name, value, FeatureValueProviderNames.Tenant, tenantId, forceToSet, cancellationToken);
+        return SetAsync(name, value, FeatureValueProviderNames.Tenant, tenantId, cancellationToken);
     }
 
     /// <summary>Enables a feature for a tenant inside the bound unit's transaction, storing <c>"true"</c>.</summary>
@@ -103,7 +91,7 @@ public sealed class UnitOfWorkFeatures
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
     public Task GrantToTenantAsync(string name, string tenantId, CancellationToken cancellationToken = default)
     {
-        return SetAsync(name, "true", FeatureValueProviderNames.Tenant, tenantId, forceToSet: true, cancellationToken);
+        return SetAsync(name, "true", FeatureValueProviderNames.Tenant, tenantId, cancellationToken);
     }
 
     /// <summary>Disables a feature for a tenant inside the bound unit's transaction, storing <c>"false"</c>.</summary>
@@ -113,27 +101,23 @@ public sealed class UnitOfWorkFeatures
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
     public Task RevokeFromTenantAsync(string name, string tenantId, CancellationToken cancellationToken = default)
     {
-        return SetAsync(name, "false", FeatureValueProviderNames.Tenant, tenantId, forceToSet: true, cancellationToken);
+        return SetAsync(name, "false", FeatureValueProviderNames.Tenant, tenantId, cancellationToken);
     }
 
     /// <summary>Writes a feature value for an edition inside the bound unit's transaction.</summary>
     /// <param name="name">The feature name.</param>
     /// <param name="value">The value; <see langword="null" /> clears the edition's value.</param>
     /// <param name="editionId">The edition id.</param>
-    /// <param name="forceToSet">
-    /// <see langword="true" /> to store the value even when it equals the inherited fallback value.
-    /// </param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
     public Task SetForEditionAsync(
         string name,
         string? value,
         string editionId,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     )
     {
-        return SetAsync(name, value, FeatureValueProviderNames.Edition, editionId, forceToSet, cancellationToken);
+        return SetAsync(name, value, FeatureValueProviderNames.Edition, editionId, cancellationToken);
     }
 
     /// <summary>Deletes every value stored for one provider scope inside the bound unit's transaction.</summary>
@@ -141,6 +125,11 @@ public sealed class UnitOfWorkFeatures
     /// <param name="providerKey">The provider-specific key.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the delete ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="providerName" /> or <paramref name="providerKey" /> is <see langword="null" />.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="providerName" /> or <paramref name="providerKey" /> starts or ends with white space, or contains a
+    /// NUL character or an unpaired UTF-16 surrogate.
+    /// </exception>
     /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>
     /// <exception cref="NotSupportedException">A writable provider or the configured storage cannot write inside a unit of work.</exception>
     public Task DeleteAsync(string providerName, string providerKey, CancellationToken cancellationToken = default)

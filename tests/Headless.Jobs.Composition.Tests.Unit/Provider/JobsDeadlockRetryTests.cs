@@ -6,6 +6,7 @@ using System.Transactions;
 using Headless;
 using Headless.Coordination;
 using Headless.Fencing;
+using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Jobs.Infrastructure;
 using Headless.Sql;
@@ -498,6 +499,226 @@ public sealed class JobsDeadlockRetryTests : TestBase
         attempts.Should().Be(1, "the store must not multiply retries after EF's execution strategy already exhausted");
     }
 
+    [Theory]
+    [InlineData("requeue time job")]
+    [InlineData("requeue cron occurrence")]
+    [InlineData("pause definition")]
+    [InlineData("resume definition")]
+    [InlineData("edit definition")]
+    [InlineData("delete definition")]
+    [InlineData("delete idle definition")]
+    [InlineData("delete occurrence")]
+    [InlineData("delete unchanged occurrence")]
+    public async Task should_retry_operator_write_that_loses_a_deadlock(string write)
+    {
+        await using var harness = await _SqliteHarness.CreateAsync(AbortToken);
+        var (jobId, cronId, occurrenceId) = await harness.SeedFailedRunsAsync(
+            isPaused: string.Equals(write, "resume definition", StringComparison.Ordinal),
+            AbortToken
+        );
+        var attempts = 0;
+        harness.OnNonQueryExecuting = () =>
+        {
+            if (Interlocked.Increment(ref attempts) == 1)
+            {
+                throw new _FakeDeadlockException();
+            }
+        };
+
+        var applied = await _RunOperatorWriteAsync(harness, write, jobId, cronId, occurrenceId).Bounded();
+
+        applied.Should().BeTrue();
+        attempts.Should().BeGreaterThan(1, "the write runs again after the deadlock");
+    }
+
+    [Theory]
+    [InlineData("stalled time jobs")]
+    [InlineData("stalled occurrences")]
+    [InlineData("dead node time jobs")]
+    [InlineData("dead node occurrences")]
+    public async Task should_retry_reclaim_pass_that_loses_a_deadlock(string pass)
+    {
+        await using var harness = await _SqliteHarness.CreateAsync(AbortToken);
+        var owner = harness.Owner.DisplayOwner;
+        var (jobId, occurrenceId) = (Guid.NewGuid(), Guid.NewGuid());
+        await harness.SeedRunningTimeJobAsync(jobId, owner, AbortToken);
+        await harness.SeedRunningCronOccurrenceAsync(Guid.NewGuid(), occurrenceId, owner, AbortToken);
+        await harness.ExpireLeasesAsync(AbortToken);
+        var attempts = 0;
+        harness.OnNonQueryExecuting = () =>
+        {
+            if (Interlocked.Increment(ref attempts) == 1)
+            {
+                throw new _FakeDeadlockException();
+            }
+        };
+
+        var counts = await (
+            pass switch
+            {
+                "stalled time jobs" => harness.Store.ReclaimStalledTimeJobsAsync(AbortToken),
+                "stalled occurrences" => harness.Store.ReclaimStalledCronJobOccurrencesAsync(AbortToken),
+                "dead node time jobs" => harness.Store.ReleaseDeadNodeTimeJobResourcesAsync(owner, AbortToken),
+                "dead node occurrences" => harness.Store.ReleaseDeadNodeOccurrenceResourcesAsync(owner, AbortToken),
+                _ => throw new ArgumentOutOfRangeException(nameof(pass), pass, "Unknown reclaim pass."),
+            }
+        ).Bounded();
+
+        counts.Released.Should().Be(1);
+        attempts.Should().BeGreaterThan(1, "the whole pass runs again after the deadlock");
+    }
+
+    [Fact]
+    public async Task should_not_retry_time_job_requeue_inside_ambient_transaction_scope()
+    {
+        await using var harness = await _SqliteHarness.CreateAsync(AbortToken);
+        var (jobId, _, _) = await harness.SeedFailedRunsAsync(isPaused: false, AbortToken);
+        var attempts = 0;
+        harness.OnConnectionOpening = () =>
+        {
+            Interlocked.Increment(ref attempts);
+            throw new _FakeDeadlockException();
+        };
+
+        using var scope = new TransactionScope(
+            TransactionScopeOption.Required,
+            TransactionScopeAsyncFlowOption.Enabled
+        );
+
+        var act = () => harness.Store.RequeueTimeJobAsync(jobId, traceParent: null, AbortToken);
+
+        await act.Should().ThrowAsync<_FakeDeadlockException>();
+        attempts.Should().Be(1, "the deadlock ended the caller's transaction, so only the caller can run it again");
+    }
+
+    [Fact]
+    public async Task should_not_retry_transaction_after_execution_strategy_exhausts_its_retry_limit()
+    {
+        await using var harness = await _SqliteHarness.CreateAsync(AbortToken);
+        var (_, _, occurrenceId) = await harness.SeedFailedRunsAsync(isPaused: false, AbortToken);
+        var attempts = 0;
+        harness.OnNonQueryExecuting = () =>
+        {
+            Interlocked.Increment(ref attempts);
+            throw new RetryLimitExceededException("strategy exhausted", new _FakeDeadlockException());
+        };
+
+        var act = () => harness.Store.RequeueCronJobOccurrenceAsync(occurrenceId, traceParent: null, AbortToken);
+
+        await act.Should().ThrowAsync<RetryLimitExceededException>();
+        attempts.Should().Be(1, "the store must not multiply retries after EF's execution strategy already exhausted");
+    }
+
+    [Theory]
+    [InlineData("workflow dispatch grace sweep")]
+    [InlineData("signal wait timeout")]
+    [InlineData("time job tree delete")]
+    public async Task should_not_retry_own_loop_after_execution_strategy_exhausts_its_retry_limit(string write)
+    {
+        await using var harness = await _SqliteHarness.CreateAsync(AbortToken);
+        var (jobId, _, _) = await harness.SeedFailedRunsAsync(isPaused: false, AbortToken);
+        var attempts = 0;
+        harness.OnReaderExecuting = () =>
+        {
+            Interlocked.Increment(ref attempts);
+            // Busy is transient to the tree delete, and the harness dialect reads the message as a deadlock.
+            throw new RetryLimitExceededException("strategy exhausted", new SqliteException("simulated_deadlock", 5));
+        };
+
+        Func<Task> act = write switch
+        {
+            "workflow dispatch grace sweep" => async () =>
+                await harness.Store.SweepExpiredWorkflowDispatchGraceAsync(TimeSpan.FromMinutes(1), 10, AbortToken),
+            "signal wait timeout" => async () =>
+                await harness.Store.TimeoutWorkflowWaitAsync(JobsLeaseTables.TimeJob(jobId, 1), AbortToken),
+            "time job tree delete" => async () => await harness.Store.RemoveTimeJobsAsync([jobId], AbortToken),
+            _ => throw new ArgumentOutOfRangeException(nameof(write), write, "Unknown write."),
+        };
+
+        await act.Should().ThrowAsync<RetryLimitExceededException>();
+        attempts.Should().Be(1, "the store must not multiply retries after EF's execution strategy already exhausted");
+    }
+
+    [Fact]
+    public async Task should_keep_the_fingerprint_written_between_attempts_when_an_edit_retries_a_deadlock()
+    {
+        await using var harness = await _SqliteHarness.CreateAsync(AbortToken);
+        var (_, cronId, _) = await harness.SeedFailedRunsAsync(isPaused: false, AbortToken);
+        await harness.ExecuteSqlAsync("UPDATE CronJobs SET EvaluationFingerprint = 'stale'", AbortToken);
+        var edited = await _GraceEditWithoutFingerprintAsync(harness, cronId);
+
+        var result = await _EditThroughADeadlockAsync(
+            harness,
+            edited,
+            "UPDATE CronJobs SET EvaluationFingerprint = 'newer'"
+        );
+
+        result.Should().NotBeNull();
+        result![0].Should().BeSameAs(edited);
+        edited.EvaluationFingerprint.Should().Be("newer");
+        edited.ScheduleRevision.Should().Be(1);
+        var stored = (await harness.Store.GetCronJobByIdAsync(cronId, AbortToken))!;
+        stored.EvaluationFingerprint.Should().Be("newer", "the first attempt's read was rolled back with it");
+        stored.ScheduleRevision.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_leave_the_callers_definition_unchanged_when_a_retried_edit_loses_the_revision()
+    {
+        await using var harness = await _SqliteHarness.CreateAsync(AbortToken);
+        var (_, cronId, _) = await harness.SeedFailedRunsAsync(isPaused: false, AbortToken);
+        await harness.ExecuteSqlAsync("UPDATE CronJobs SET EvaluationFingerprint = 'stale'", AbortToken);
+        var edited = await _GraceEditWithoutFingerprintAsync(harness, cronId);
+        var updatedAt = edited.UpdatedAt;
+
+        var result = await _EditThroughADeadlockAsync(harness, edited, "UPDATE CronJobs SET ScheduleRevision = 7");
+
+        result.Should().BeNull("another edit committed between the attempts");
+        edited.ScheduleRevision.Should().Be(0);
+        edited.UpdatedAt.Should().Be(updatedAt);
+        edited.EvaluationFingerprint.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_run_once_when_the_context_has_no_jobs_dialect()
+    {
+        await using var harness = await _PlainContextHarness.CreateAsync(dialect: null, AbortToken);
+        var attempts = 0;
+        harness.Interceptor.OnReaderExecuting = harness.Interceptor.OnNonQueryExecuting = () =>
+        {
+            Interlocked.Increment(ref attempts);
+            throw new _FakeDeadlockException();
+        };
+
+        var read = () => harness.Store.GetCronJobByIdAsync(harness.CronJobId, AbortToken);
+        var write = () => harness.Store.PauseCronJobAsync(harness.CronJobId, _Now, AbortToken);
+
+        await read.Should().ThrowAsync<_FakeDeadlockException>();
+        attempts.Should().Be(1, "nothing classifies the read's failure as a deadlock");
+        await write.Should().ThrowAsync<_FakeDeadlockException>();
+        attempts.Should().Be(2, "nothing classifies the write's failure as a deadlock");
+
+        harness.Interceptor.OnReaderExecuting = harness.Interceptor.OnNonQueryExecuting = null;
+        (await read())!.IsPaused.Should().BeFalse();
+        (await write())!.IsPaused.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_refuse_a_dialect_that_does_not_match_the_provider()
+    {
+        await using var harness = await _PlainContextHarness.CreateAsync(PostgreSqlDialect.Instance, AbortToken);
+        var commands = 0;
+        harness.Interceptor.OnReaderExecuting = harness.Interceptor.OnNonQueryExecuting = () =>
+            Interlocked.Increment(ref commands);
+
+        var read = () => harness.Store.GetCronJobByIdAsync(harness.CronJobId, AbortToken);
+        var write = () => harness.Store.PauseCronJobAsync(harness.CronJobId, _Now, AbortToken);
+
+        await read.Should().ThrowAsync<InvalidOperationException>().WithMessage("*does not match*");
+        await write.Should().ThrowAsync<InvalidOperationException>().WithMessage("*does not match*");
+        commands.Should().Be(0);
+    }
+
     [Fact]
     public void should_classify_sql_server_1205_and_postgresql_40P01_as_deadlock()
     {
@@ -518,6 +739,116 @@ public sealed class JobsDeadlockRetryTests : TestBase
         PostgreSqlDialect.Instance.Classify(pgDeadlock).Should().Be(SqlErrorKind.Deadlock);
         PostgreSqlDialect.Instance.Classify(pgSerialization).Should().Be(SqlErrorKind.SerializationConflict);
         SqlServerDialect.Instance.Classify(sqlServerDeadlock).Should().Be(SqlErrorKind.Deadlock);
+    }
+
+    // Changing only the recovery grace bumps the revision without needing an occurrence factory.
+    private static async Task<CronJobEntity> _GraceEditWithoutFingerprintAsync(_SqliteHarness harness, Guid cronId)
+    {
+        var edited = (await harness.Store.GetCronJobByIdAsync(cronId, AbortToken))!;
+        edited.MissedRunGraceSeconds = 30;
+        edited.EvaluationFingerprint = null;
+        return edited;
+    }
+
+    // The first attempt loses its last read, after it applied the edit; the other write commits before the second one.
+    private static async Task<CronJobEntity[]?> _EditThroughADeadlockAsync(
+        _SqliteHarness harness,
+        CronJobEntity edited,
+        string writeBetweenAttempts
+    )
+    {
+        var reads = 0;
+        harness.OnReaderExecuting = () =>
+        {
+            if (Interlocked.Increment(ref reads) == 2)
+            {
+                throw new _FakeDeadlockException();
+            }
+        };
+        var openings = 0;
+        harness.OnConnectionOpeningAsync = ct =>
+            Interlocked.Increment(ref openings) == 2
+                ? harness.ExecuteSqlAsync(writeBetweenAttempts, ct)
+                : Task.CompletedTask;
+
+        var result = await harness
+            .Store.UpdateCronJobsAtomicallyAsync(
+                [
+                    new CronJobAtomicUpdate<CronJobEntity>(
+                        edited,
+                        ExpectedScheduleRevision: 0,
+                        NextOccurrenceFactory: null
+                    ),
+                ],
+                _Now,
+                AbortToken
+            )
+            .Bounded();
+
+        reads.Should().BeGreaterThan(2, "the edit runs again after the deadlock");
+        return result;
+    }
+
+    private async Task<bool> _RunOperatorWriteAsync(
+        _SqliteHarness harness,
+        string write,
+        Guid jobId,
+        Guid cronId,
+        Guid occurrenceId
+    )
+    {
+        var store = harness.Store;
+        switch (write)
+        {
+            case "requeue time job":
+                return await store.RequeueTimeJobAsync(jobId, traceParent: null, AbortToken)
+                    == JobRequeueOutcome.Requeued;
+            case "requeue cron occurrence":
+                return await store.RequeueCronJobOccurrenceAsync(occurrenceId, traceParent: null, AbortToken)
+                    == JobRequeueOutcome.Requeued;
+            case "pause definition":
+                return (await store.PauseCronJobAsync(cronId, _Now, AbortToken))!.IsPaused;
+            case "resume definition":
+                var resumed = await store.ResumeCronJobAsync(
+                    cronId,
+                    expectedScheduleRevision: 0,
+                    anchor => new CronJobOccurrenceEntity<CronJobEntity>
+                    {
+                        Id = Guid.NewGuid(),
+                        CronJobId = cronId,
+                        ScheduledAt = anchor.AddMinutes(1),
+                    },
+                    _Now,
+                    AbortToken
+                );
+                return !resumed!.IsPaused;
+            case "edit definition":
+                var definition = (await store.GetCronJobByIdAsync(cronId, AbortToken))!;
+                definition.Description = "edited";
+                var edited = await store.UpdateCronJobsAtomicallyAsync(
+                    [
+                        new CronJobAtomicUpdate<CronJobEntity>(
+                            definition,
+                            ExpectedScheduleRevision: 0,
+                            NextOccurrenceFactory: null
+                        ),
+                    ],
+                    _Now,
+                    AbortToken
+                );
+                return edited is [{ Description: "edited" }];
+            case "delete definition":
+                return await store.RemoveCronJobsAsync([cronId], AbortToken) > 0;
+            case "delete idle definition":
+                return await store.RemoveIdleCronJobAsync(cronId, AbortToken) is not null;
+            case "delete occurrence":
+                return await store.RemoveCronJobOccurrencesAsync([occurrenceId], AbortToken) > 0;
+            case "delete unchanged occurrence":
+                var changedAt = await harness.ReadOccurrenceChangedAtAsync(occurrenceId, AbortToken);
+                return await store.RemoveCronJobOccurrenceIfUnchangedAsync(occurrenceId, changedAt, AbortToken);
+            default:
+                throw new ArgumentOutOfRangeException(nameof(write), write, "Unknown operator write.");
+        }
     }
 
     private static SqlException _CreateSqlServerDeadlockException()
@@ -632,6 +963,11 @@ public sealed class JobsDeadlockRetryTests : TestBase
             set => _interceptor.OnReaderExecuting = value;
         }
 
+        public Action? OnNonQueryExecuting
+        {
+            set => _interceptor.OnNonQueryExecuting = value;
+        }
+
         public Action? OnDeadlockClassified
         {
             set => _dialect.OnDeadlockClassified = value;
@@ -708,7 +1044,7 @@ public sealed class JobsDeadlockRetryTests : TestBase
                 """
                 INSERT INTO TimeJobs (
                     Id, Function, Description, Status, CreatedAt, UpdatedAt, ChangedAt,
-                    Retries, RetryCount, ElapsedTime, OnNodeDeath,
+                    Retries, RetryCount, ElapsedMilliseconds, OnNodeDeath,
                     LeaseGeneration, LeaseState, LeaseExpiresAt, LeaseHolder, LeaseTakeoverCount,
                     ContractVersion, CancelRequested
                 ) VALUES (
@@ -738,7 +1074,7 @@ public sealed class JobsDeadlockRetryTests : TestBase
                 """
                 INSERT INTO CronJobs (
                     Id, Function, Description, Expression, IsPaused, ScheduleRevision, Retries,
-                    CreatedAt, UpdatedAt, ChangedAt, OnNodeDeath, ReconciledThroughUtc, NextDueUtc,
+                    CreatedAt, UpdatedAt, ChangedAt, OnNodeDeath, ReconciledThrough, NextDueAt,
                     MissedRunGraceSeconds, OnMissedRun, ContractVersion, OnOverlap
                 ) VALUES (
                     {0}, 'unit-cron', 'unit-cron', '* * * * *', 0, 0, 0,
@@ -746,8 +1082,8 @@ public sealed class JobsDeadlockRetryTests : TestBase
                     0, 'Coalesce', '1', 'Allow'
                 );
                 INSERT INTO CronJobOccurrences (
-                    Id, CronJobId, Function, ExecutionTime, Status, CreatedAt, UpdatedAt, ChangedAt,
-                    RetryCount, ElapsedTime, OnNodeDeath,
+                    Id, CronJobId, Function, ScheduledAt, Status, CreatedAt, UpdatedAt, ChangedAt,
+                    RetryCount, ElapsedMilliseconds, OnNodeDeath,
                     LeaseGeneration, LeaseState, LeaseExpiresAt, LeaseHolder, LeaseTakeoverCount,
                     ContractVersion, Disposition
                 ) VALUES (
@@ -762,6 +1098,56 @@ public sealed class JobsDeadlockRetryTests : TestBase
             );
         }
 
+        public async Task ExecuteSqlAsync(string sql, CancellationToken ct)
+        {
+            await using var ctx = new JobsDbContext(_options);
+            await ctx.Database.ExecuteSqlRawAsync(sql, ct);
+        }
+
+        public async Task ExpireLeasesAsync(CancellationToken ct)
+        {
+            await using var ctx = new JobsDbContext(_options);
+            await ctx.Database.ExecuteSqlRawAsync(
+                """
+                UPDATE TimeJobs SET LeaseExpiresAt = {0};
+                UPDATE CronJobOccurrences SET LeaseExpiresAt = {0};
+                """,
+                [FixedInstants.LongPast],
+                ct
+            );
+        }
+
+        public async Task<(Guid JobId, Guid CronId, Guid OccurrenceId)> SeedFailedRunsAsync(
+            bool isPaused,
+            CancellationToken ct
+        )
+        {
+            var (jobId, cronId, occurrenceId) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+            await SeedRunningTimeJobAsync(jobId, Owner.DisplayOwner, ct);
+            await SeedRunningCronOccurrenceAsync(cronId, occurrenceId, Owner.DisplayOwner, ct);
+            await using var ctx = new JobsDbContext(_options);
+            await ctx.Database.ExecuteSqlRawAsync(
+                """
+                UPDATE TimeJobs SET Status = 'Failed';
+                UPDATE CronJobOccurrences SET Status = 'Failed';
+                UPDATE CronJobs SET IsPaused = {0};
+                """,
+                [isPaused],
+                ct
+            );
+
+            return (jobId, cronId, occurrenceId);
+        }
+
+        public async Task<DateTime> ReadOccurrenceChangedAtAsync(Guid occurrenceId, CancellationToken ct)
+        {
+            await using var ctx = new JobsDbContext(_options);
+            return await ctx.Set<CronJobOccurrenceEntity<CronJobEntity>>()
+                .Where(x => x.Id == occurrenceId)
+                .Select(x => x.ChangedAt)
+                .SingleAsync(ct);
+        }
+
         public async ValueTask DisposeAsync()
         {
             await _services.DisposeAsync();
@@ -769,6 +1155,94 @@ public sealed class JobsDeadlockRetryTests : TestBase
             {
                 File.Delete(_dbPath);
             }
+        }
+    }
+
+    // An application context that maps the cron tables itself, without the Jobs model customizer.
+    private sealed class _PlainContext(DbContextOptions<_PlainContext> options) : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var naming = HeadlessStorageNaming.ForProvider(Database.ProviderName);
+            modelBuilder.ApplyConfiguration(new CronJobConfigurations<CronJobEntity>("jobs", naming));
+            modelBuilder.ApplyConfiguration(new CronJobOccurrenceConfigurations<CronJobEntity>("jobs", naming));
+        }
+    }
+
+    private sealed class _PlainContextHarness(
+        SqliteConnection connection,
+        ServiceProvider services,
+        DbContextOptions<_PlainContext> options,
+        _FaultingInterceptor interceptor
+    ) : IDbContextFactory<_PlainContext>, IAsyncDisposable
+    {
+        public Guid CronJobId { get; } = Guid.NewGuid();
+
+        public _FaultingInterceptor Interceptor { get; } = interceptor;
+
+        public JobsEfCorePersistenceProvider<_PlainContext, TimeJobEntity, CronJobEntity> Store { get; private set; } =
+            null!;
+
+        public static async Task<_PlainContextHarness> CreateAsync(ISqlDialect? dialect, CancellationToken ct)
+        {
+            var connection = new SqliteConnection("Data Source=:memory:");
+            await connection.OpenAsync(ct);
+            var services = new ServiceCollection();
+            if (dialect is not null)
+            {
+                services.AddSingleton(new JobsSqlDialect(dialect));
+            }
+
+            var provider = services.BuildServiceProvider();
+            var interceptor = new _FaultingInterceptor();
+            var options = new DbContextOptionsBuilder<_PlainContext>()
+                .UseSqlite(connection)
+                .UseApplicationServiceProvider(provider)
+                .AddInterceptors(interceptor)
+                .Options;
+            var harness = new _PlainContextHarness(connection, provider, options, interceptor);
+            var clock = new FakeTimeProvider(_Now);
+            var guids = new SequentialGuidGenerator(SequentialGuidType.Version7);
+            var owner = new _MutableOwnerIdentity();
+            var scheduler = new SchedulerOptionsBuilder();
+            harness.Store = new(
+                harness,
+                options,
+                clock,
+                guids,
+                owner,
+                scheduler,
+                cache: null,
+                new EfCoreCasJobsClaimStrategy<_PlainContext, TimeJobEntity, CronJobEntity>(
+                    harness,
+                    clock,
+                    guids,
+                    owner,
+                    scheduler
+                ),
+                NullLogger.Instance
+            );
+
+            await using var context = harness.CreateDbContext();
+            await context.Database.EnsureCreatedAsync(ct);
+            context.Add(
+                new CronJobEntity
+                {
+                    Id = harness.CronJobId,
+                    Function = "unit-cron",
+                    Expression = "0 * * * * *",
+                }
+            );
+            await context.SaveChangesAsync(ct);
+            return harness;
+        }
+
+        public _PlainContext CreateDbContext() => new(options);
+
+        public async ValueTask DisposeAsync()
+        {
+            await connection.DisposeAsync();
+            await services.DisposeAsync();
         }
     }
 
@@ -786,6 +1260,19 @@ public sealed class JobsDeadlockRetryTests : TestBase
         public Func<CancellationToken, Task>? OnConnectionOpeningAsync { get; set; }
 
         public Action? OnReaderExecuting { get; set; }
+
+        public Action? OnNonQueryExecuting { get; set; }
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            OnNonQueryExecuting?.Invoke();
+            return base.NonQueryExecutingAsync(command, eventData, result, cancellationToken);
+        }
 
         public async ValueTask<InterceptionResult> ConnectionOpeningAsync(
             DbConnection connection,
@@ -852,6 +1339,8 @@ public sealed class JobsDeadlockRetryTests : TestBase
             inner.JsonText(jsonExpression, keyParameter);
 
         public string ReadWithoutWaiting(string table) => inner.ReadWithoutWaiting(table);
+
+        public string ReadWithoutHoldingLock(string table) => inner.ReadWithoutHoldingLock(table);
 
         public string ShiftByDuration(string instant, string parameter, bool subtract = false) =>
             inner.ShiftByDuration(instant, parameter, subtract);

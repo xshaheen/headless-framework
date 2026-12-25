@@ -1005,18 +1005,19 @@ function LookedUp({ kind, node, id, pending }: { kind: MessageKind; node: string
     fetch: async () => (await fetchMessage(api, kind, node, id)).row,
   })
 
-  if (detail.data) {
+  // A read that finds the message gone keeps the row it read before, so the 404 wins over that row.
+  const gone = detail.error instanceof DashboardApiError && detail.error.status === 404
+
+  if (detail.data && !gone) {
     return <MessagePanel kind={kind} node={node} row={detail.data} pending={pending} />
   }
 
   return (
     <DetailPanel label={`Message ${id}`} name="Message" id={id}>
-      {detail.isError ? (
-        detail.error instanceof DashboardApiError && detail.error.status === 404 ? (
-          <EmptyState role="alert" title="This message no longer exists." />
-        ) : (
-          <LoadError message={detail.error.message} onRetry={() => void detail.refetch()} />
-        )
+      {gone ? (
+        <EmptyState role="alert" title="This message no longer exists." />
+      ) : detail.isError ? (
+        <LoadError message={detail.error.message} onRetry={() => void detail.refetch()} />
       ) : (
         <Skeleton label="Loading the message" shape="fields" rows={4} />
       )}

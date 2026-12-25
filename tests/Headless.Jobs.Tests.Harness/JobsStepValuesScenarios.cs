@@ -174,7 +174,7 @@ public static class JobsStepValuesScenarios
         // 1. Standalone job saves checkpoint on attempt 1 (fails), reads on attempt 2 (fails out of retries -> Failed).
         var jobId = await scheduler.EnqueueAsync(
             new StepValuesArgs(correlation, "checkpoint-fail-twice-then-succeed"),
-            new JobOptions { Retries = 1, RetryIntervals = [0] },
+            new JobOptions { Retries = 1, RetryDelays = [TimeSpan.Zero] },
             ct
         );
 
@@ -278,7 +278,7 @@ public static class JobsStepValuesScenarios
             CronJobId = cronId,
             Function = StepValuesTestModule.StepFunction,
             ContractVersion = JobContract.InitialVersion,
-            ExecutionTime = now.UtcDateTime,
+            ScheduledAt = now.UtcDateTime,
         };
         await store.InsertCronJobOccurrencesAsync([occ], ct);
 
@@ -366,7 +366,7 @@ public static class JobsStepValuesScenarios
                     CronJobId = cronId2,
                     Function = StepValuesTestModule.StepFunction,
                     ContractVersion = JobContract.InitialVersion,
-                    ExecutionTime = now.UtcDateTime,
+                    ScheduledAt = now.UtcDateTime,
                 },
             ],
             ct
@@ -447,7 +447,7 @@ public static class JobsStepValuesScenarios
         firstSettlement
             .SetProperty(x => x.Status, JobStatus.Succeeded)
             .SetProperty(x => x.ExecutedAt, now)
-            .SetProperty(x => x.ElapsedTime, 5L)
+            .SetProperty(x => x.ElapsedMilliseconds, 5L)
             .SetProperty(
                 x => x.AttemptEnd,
                 new JobAttemptEnd { Outcome = JobAttemptOutcome.Succeeded, EndedAt = now.UtcDateTime }
@@ -493,7 +493,7 @@ public static class JobsStepValuesScenarios
         replayedSettlement
             .SetProperty(x => x.Status, JobStatus.Succeeded)
             .SetProperty(x => x.ExecutedAt, now.AddSeconds(5))
-            .SetProperty(x => x.ElapsedTime, 9L)
+            .SetProperty(x => x.ElapsedMilliseconds, 9L)
             .SetProperty(
                 x => x.AttemptEnd,
                 new JobAttemptEnd { Outcome = JobAttemptOutcome.Succeeded, EndedAt = now.AddSeconds(5).UtcDateTime }
@@ -535,7 +535,7 @@ public static class JobsStepValuesScenarios
             Function = StepValuesTestModule.StepFunction,
             ContractVersion = JobContract.InitialVersion,
             Request = Encoding.UTF8.GetBytes("{\"a\":1}"),
-            ExecutionTime = now.UtcDateTime,
+            ScheduledAt = now.UtcDateTime,
         };
         await store.AddTimeJobsAsync([editJob], ct);
         var claimedEdit = await store.AcquireImmediateTimeJobsAsync([editJobId], ct);
@@ -598,7 +598,7 @@ public static class JobsStepValuesScenarios
             .Named("fail-and-catch")
             .Start(
                 new StepValuesArgs(correlation, "fail-with-swallow"),
-                new JobOptions { Retries = 3, RetryIntervals = [0, 0, 0] }
+                new JobOptions { Retries = 3, RetryDelays = [TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero] }
             );
         builder.Root.Named("failing-step").Catch(new StepValuesArgs(correlation, "catch-handler")).Named("recovery");
 
@@ -745,7 +745,7 @@ public static class JobsStepValuesScenarios
         staleSettle
             .SetProperty(x => x.Status, JobStatus.Succeeded)
             .SetProperty(x => x.ExecutedAt, now)
-            .SetProperty(x => x.ElapsedTime, 1L)
+            .SetProperty(x => x.ElapsedMilliseconds, 1L)
             .SetProperty(
                 x => x.PendingStepResult,
                 new JobPendingStepResult
@@ -806,7 +806,7 @@ public static class JobsStepValuesScenarios
         settleB
             .SetProperty(x => x.Status, JobStatus.Succeeded)
             .SetProperty(x => x.ExecutedAt, now)
-            .SetProperty(x => x.ElapsedTime, 2L)
+            .SetProperty(x => x.ElapsedMilliseconds, 2L)
             .SetProperty(
                 x => x.PendingStepResult,
                 new JobPendingStepResult
@@ -994,7 +994,7 @@ public static class JobsStepValuesScenarios
                     CronJobId = cronId,
                     Function = StepValuesTestModule.StepFunction,
                     ContractVersion = JobContract.InitialVersion,
-                    ExecutionTime = now.UtcDateTime.AddHours(1),
+                    ScheduledAt = now.UtcDateTime.AddHours(1),
                 },
                 new CronJobOccurrenceEntity<CronJobEntity>
                 {
@@ -1002,7 +1002,7 @@ public static class JobsStepValuesScenarios
                     CronJobId = cronId,
                     Function = StepValuesTestModule.StepFunction,
                     ContractVersion = JobContract.InitialVersion,
-                    ExecutionTime = now.UtcDateTime.AddHours(2),
+                    ScheduledAt = now.UtcDateTime.AddHours(2),
                 },
             ],
             ct
@@ -1203,7 +1203,7 @@ public static class JobsStepValuesScenarios
                     CronJobId = seedCronId,
                     Function = StepValuesTestModule.StepFunction,
                     ContractVersion = JobContract.InitialVersion,
-                    ExecutionTime = now.UtcDateTime,
+                    ScheduledAt = now.UtcDateTime,
                 },
                 new CronJobOccurrenceEntity<CronJobEntity>
                 {
@@ -1211,7 +1211,7 @@ public static class JobsStepValuesScenarios
                     CronJobId = seedCronId,
                     Function = StepValuesTestModule.StepFunction,
                     ContractVersion = JobContract.InitialVersion,
-                    ExecutionTime = now.UtcDateTime.AddMinutes(5),
+                    ScheduledAt = now.UtcDateTime.AddMinutes(5),
                 },
             ],
             ct
@@ -1313,7 +1313,7 @@ public static class JobsStepValuesScenarios
             .Named("immediate-fail-wf")
             .Start(
                 new StepValuesArgs(failCorr, "set-result-then-fail-and-try-post-fail-writes"),
-                new JobOptions { Retries = 2, RetryIntervals = [0, 0] }
+                new JobOptions { Retries = 2, RetryDelays = [TimeSpan.Zero, TimeSpan.Zero] }
             );
         failWf.Root.Named(StepOneKey).Then(new StepValuesArgs(failCorr, "produce-unset")).Named("never-runs");
 

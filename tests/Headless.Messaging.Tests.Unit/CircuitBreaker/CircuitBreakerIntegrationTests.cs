@@ -128,7 +128,7 @@ public sealed class CircuitBreakerIntegrationTests : TestBase
         dataStorage
             .GetReceivedMessagesOfNeedRetryAsync(
                 MessageLane.Bus,
-                Arg.Any<IReadOnlyCollection<string>?>(),
+                Arg.Any<ReceivedRetryFilter?>(),
                 Arg.Any<CancellationToken>()
             )
             .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>(messages));

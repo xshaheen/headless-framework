@@ -5,7 +5,7 @@ packages:
 
 # Messaging operations
 
-> Part of [Messaging](../messaging.md). Readiness checks, broker reachability, the host manifest, operator APIs, orphaned inbox rows, and history retention.
+> Part of [Messaging](../messaging.md). Readiness checks, broker reachability, the host manifest, operator APIs, orphaned inbox rows, messages that wait for a runtime subscription, and history retention.
 
 ## Health checks
 
@@ -197,6 +197,23 @@ An inbox row whose consumer is not registered on the host that picks it up becom
 - **Probing.** Known orphans are left out of ordinary retry pickup. Each lane probes them separately, every `setup.Options.OrphanProbeInterval` (default 5 minutes, positive) in batches of `OrphanProbeBatchSize` (default 10, 1 to 100,000). The interval is a delay, not a recovery deadline. A first discovery can take ordinary retry capacity once, so a growing backlog of unclassified rows has no latency guarantee.
 - **No automatic expiry.** An orphan without a live claim allows `Hold`, `ReleaseHold`, and, when unheld, `Purge`. A live claim blocks them. `ForceReprocess` stays terminal-only. A hold blocks purge and retention cleanup but does not pause execution: a held orphan can recover and keeps its hold after completion.
 
+## Messages waiting for a runtime subscription
+
+A [runtime subscription](consumers.md#runtime-subscriptions) exists only on the hosts that attached it. When the host that stored one of its messages stops, or the subscription detaches, the message waits for a host that attaches a subscription with the same identity and a matching message name. The wait spends no retry.
+
+- **Limit.** `setup.Options.MissingSubscriptionTimeout` (default 24 hours, positive, at most 3,650 days) bounds the wait. It counts on the store's clock from the time the message's next attempt was due. After it passes, any host ends the message as `Failed` with reason `PermanentFailure`, and `OnTerminal` runs once.
+- **One identity, several message names.** A host that runs the identity for another message name cannot run this one. It puts the message back at each retry poll and logs EventId 4162 `MessageWaitsForSubscription`. On such a host the message also ends once it was stored longer ago than the limit. When you share one explicit `Identity` between subscriptions, attach all of them on every host that attaches one.
+- **Finding them.** A waiting row is `Scheduled` or `Failed`, holds no lease, and has a `NextRetryAt` in the past. It counts in the [backlog](observability.md#outbox-and-inbox-backlog), so an oldest pending age that keeps growing while handlers succeed points at a subscription no host attaches.
+- **Every host needs the same value.** The first host whose limit passes ends the message.
+- **An outage counts too.** The wait runs while every host is down, and a restarted host can poll before it calls `SubscribeAsync`. Set the limit above the longest outage your messages must survive.
+- **Class consumers** keep an inbox record and follow [Orphaned inbox rows](#orphaned-inbox-rows) instead.
+
+```csharp
+setup.Options.MissingSubscriptionTimeout = TimeSpan.FromHours(6);
+```
+
+**Verify:** no startup signal. Dispose the `RuntimeSubscriptionHandle` while a failed message waits for its next attempt: the row keeps its `NextRetryAt` and `Retries` past that time, and succeeds after you subscribe again.
+
 ## Operation history retention
 
 Receipts and audits of inbox and scheduled-delivery operations have their own retention, separate from inbox generations. Each value is a positive minimum residence time set on `setup.Options`:
@@ -221,12 +238,12 @@ setup.Options.InboxOperatorAuditRetention = TimeSpan.FromDays(180);
 - A retention change applies to existing history. Shortening a value can make old evidence eligible on the next sweep. Lengthening it cannot restore deleted records, so set longer windows before history is collected.
 - These options do not change inbox-generation retention, which `Tune(identity, c => c.InboxRetention(...))` sets; see [Host controls](consumers.md#host-controls).
 - **Clock.** PostgreSQL and SQL Server age history on the database clock. The in-memory storage uses its registered `TimeProvider`.
-- **Collector pacing.** The collector takes one cutoff per run. Each round deletes published messages, received messages, expired audits, and unreferenced expired receipts, at most 1,000 per category, with a one-second pause after each nonzero batch. Rounds repeat until every category returns zero, then wait `CollectorCleaningInterval`. The durations are minimum residence times, not deletion deadlines: storage stays bounded only while the collector keeps up with arrivals.
-- **One collector per cluster.** With `AddHeadlessCoordination`, the collector cleans each storage on one host of the coordination cluster per `CollectorCleaningInterval`, elected through [cluster duties](../coordination.md#cluster-duties). The primary storage is the duty `messaging.collector`, and each additional outbox is its own duty `messaging.collector:<outbox name>`, so different storages can be cleaned by different hosts. An outbox name longer than 64 characters is replaced in its duty name by the lowercase hex SHA-256 of its UTF-8 bytes. A host that holds none of the collector duties waits at least one second between passes, even with `CollectorCleaningInterval` set to `0`. Each completed round across every category (or each outbox batch) counts as progress, so a long sweep never looks stalled while a failing category still triggers takeover.
-  - A host whose collector hangs or keeps failing while it heartbeats is replaced within `2 × CollectorCleaningInterval + DeadThreshold + HeartbeatInterval + CollectorCleaningInterval`. A host that stops heartbeating is replaced within `SuspicionThreshold + HeartbeatInterval + CollectorCleaningInterval`. While a hung host keeps heartbeating, the replacement keeps cleaning at `CollectorCleaningInterval` until a higher-ranked host makes progress again.
+- **Collector pacing.** The collector takes one cutoff per run. Each round deletes published messages, received messages, expired audits, and unreferenced expired receipts, at most 1,000 per category, with a one-second pause after each nonzero batch. Rounds repeat until every category returns zero, then wait `CleanupInterval`. The durations are minimum residence times, not deletion deadlines: storage stays bounded only while the collector keeps up with arrivals.
+- **One collector per cluster.** With `AddHeadlessCoordination`, the collector cleans each storage on one host of the coordination cluster per `CleanupInterval`, elected through [cluster duties](../coordination.md#cluster-duties). The primary storage is the duty `messaging.collector`, and each additional outbox is its own duty `messaging.collector:<outbox name>`, so different storages can be cleaned by different hosts. An outbox name longer than 64 characters is replaced in its duty name by the lowercase hex SHA-256 of its UTF-8 bytes. A host that holds none of the collector duties waits at least one second between passes, even with `CleanupInterval` set to `TimeSpan.Zero`. Each completed round across every category (or each outbox batch) counts as progress, so a long sweep never looks stalled while a failing category still triggers takeover.
+  - A host whose collector hangs or keeps failing while it heartbeats is replaced within `2 × CleanupInterval + DeadThreshold + HeartbeatInterval + CleanupInterval`. A host that stops heartbeating is replaced within `SuspicionThreshold + HeartbeatInterval + CleanupInterval`. While a hung host keeps heartbeating, the replacement keeps cleaning at `CleanupInterval` until a higher-ranked host makes progress again.
   - Every host cleans every storage without Coordination, without the coordination heartbeat, or while its latest liveness read is older than `DeadThreshold`. The in-memory storage is process-local, so every host cleans its own.
   - Hosts that share a coordination `ClusterName` must share the primary storage and every additional outbox of the same name. Two apps under one cluster name with separate messaging databases leave one of them uncleaned; give each its own cluster name.
-  - **Verify:** `INodeMembership.GetLivenessSnapshotAsync()` lists `messaging.collector` in every running host's `DutyAges`, and its age stays below twice `CollectorCleaningInterval` on exactly one host.
+  - **Verify:** `INodeMembership.GetLivenessSnapshotAsync()` lists `messaging.collector` in every running host's `DutyAges`, and its age stays below twice `CleanupInterval` on exactly one host.
 
 ## Runtime effects
 

@@ -22,7 +22,8 @@ import { Link, useSearchParams } from '@headless/dashboard-sdk/router'
 import { useStreamEvent, useTopics } from '@headless/dashboard-sdk/stream'
 import { DataTable } from '@headless/dashboard-sdk/table'
 import { RecurringIcon } from '@headless/dashboard-sdk/icons'
-import { CronPanel, useCronJob } from '../cron-parts.tsx'
+import { useState } from 'react'
+import { CronPanel, deletedText, useCronJob } from '../cron-parts.tsx'
 import { cronJobsTopic, fetchCronJobs, type CronJob, type JobFunction } from '../cron.ts'
 import { CellText, JobsStats, StaleNotice, useFunctions, useSettledRefetch } from '../parts.tsx'
 import { readRunProjection, runStatusMark, runsTopic, viewOnlyReason, type RunProjectionFacts } from '../runs.ts'
@@ -256,7 +257,7 @@ export default function CronJobsView() {
                     </Tag>
                   ) : (
                     <CellText>
-                      <Timestamp value={row.nextDueUtc} scheduled />
+                      <Timestamp value={row.nextDueAt} scheduled />
                     </CellText>
                   ),
                 kind: 'time',
@@ -274,20 +275,24 @@ export default function CronJobsView() {
 
 function OpenCronJob({ id, row }: { id: string; row: CronJob | undefined }) {
   const detail = useCronJob(id)
+  // A read that finds the job gone keeps the job it read before, so the 404 wins over that job and over the list's row.
+  const gone = detail.error instanceof DashboardApiError && detail.error.status === 404
   const cronJob = detail.data ?? row
+  // The 404 that follows a delete replaces the panel and its outcome, so the outcome is kept here.
+  const [deleted, setDeleted] = useState<string>()
 
-  if (cronJob) {
-    return <CronPanel cronJob={cronJob} fires={detail.data?.nextFires} />
+  if (cronJob && !gone) {
+    return <CronPanel cronJob={cronJob} fires={detail.data?.nextFires} onDeleted={setDeleted} />
   }
 
   return (
     <DetailPanel label={`Cron job ${id}`} name="Recurring job" id={id}>
-      {detail.isError ? (
-        detail.error instanceof DashboardApiError && detail.error.status === 404 ? (
-          <EmptyState role="alert" title="This recurring job no longer exists." />
-        ) : (
-          <LoadError message={detail.error.message} onRetry={() => void detail.refetch()} />
-        )
+      {gone ? (
+        <EmptyState role="alert" title="This recurring job no longer exists.">
+          {deleted !== undefined ? deletedText(deleted) : undefined}
+        </EmptyState>
+      ) : detail.isError ? (
+        <LoadError message={detail.error.message} onRetry={() => void detail.refetch()} />
       ) : (
         <Skeleton label="Loading the recurring job" shape="fields" rows={3} />
       )}

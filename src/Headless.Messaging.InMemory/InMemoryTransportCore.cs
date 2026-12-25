@@ -26,7 +26,7 @@ internal static class InMemoryTransportCore
         }
         catch (Exception e)
         {
-            var wrapperEx = new PublisherSentFailedException(e.Message, e);
+            var wrapperEx = new MessageSendFailedException(e.Message, e);
             return Task.FromResult(OperateResult.Failed(wrapperEx));
         }
     }

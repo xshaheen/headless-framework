@@ -39,7 +39,7 @@ public sealed class ProcessOrderJob(IOrderService orders) : IJob<ProcessOrderArg
 - **Addressing.** A job with arguments is addressed by its argument type, because each argument type belongs to exactly one job. A job without arguments is addressed by its class.
 - **Construction.** Each run builds the class from that run's DI scope with `ActivatorUtilities.CreateInstance`, so constructor parameters resolve like scoped services, including `[FromKeyedServices]`. When a class has several public constructors, mark the one to use with `[ActivatorUtilitiesConstructor]`.
 
-`JobContext` exposes `Id`, `Type`, `RetryCount`, `IsDue`, `ScheduledFor`, `FunctionName`, `Lateness`, recovery metadata (`IsRecoveryRun`, `RecoveredFromUtc`), lineage (correlation and causation ids), culture (`Culture`, `UICulture`), `ReportProgress`, and `RequestCancellationAsync()` for time jobs. `Id` is the row id and stays the same across retries, crash re-runs, and requeues, so use it as the deduplication key for side effects.
+`JobContext` exposes `Id`, `Type`, `RetryCount`, `IsDue`, `ScheduledFor`, `FunctionName`, `Lateness`, recovery metadata (`IsRecoveryRun`, `RecoveredFrom`), lineage (correlation and causation ids), culture (`Culture`, `UICulture`), `ReportProgress`, and `RequestCancellationAsync()` for time jobs. `Id` is the row id and stays the same across retries, crash re-runs, and requeues, so use it as the deduplication key for side effects.
 
 **Verify:** the job's identity appears in the `jobs` section of `describe` output ([host manifest](operations.md#host-manifest)). A job missing there was not declared correctly or its module was not added.
 
@@ -150,7 +150,7 @@ An unknown identity, an unknown setting, or an invalid value in a `Tune` call or
 **Split execution between hosts** that share modules with `RunOnly(...)` on `JobsOptionsBuilder`. Each entry is an exact identity or an `owner.*` pattern that matches the text before the first `.`. Calls accumulate. An entry that matches no registered job fails startup.
 
 - A job outside the filter stays registered. This host still schedules it, seeds its cron definition, and shows it in the dashboard. It never claims or runs it, so a host without the filter must run it.
-- A chain step without its own execution time runs with the root that claimed it, whatever the filter says.
+- A chain step without its own scheduled time runs with the root that claimed it, whatever the filter says.
 - On the durable store each node publishes the functions it claims in its coordination metadata under `headless.jobs.claimed-functions`, and its host `MaxConcurrency` under `headless.jobs.max-concurrency` ([coordination.md](../coordination.md#node-metadata)). The run filter is fixed for the node's lifetime. The dashboard flags a function no live node claims.
 
 **Verify:** the `jobs` section of `describe` shows the effective `maxConcurrency`, `clusterMaxConcurrency`, `priority`, `timeoutSeconds` (when set), and `failurePolicy` after tuning and configuration, and `runState` is `runs-here` or `registered-not-run-here` per the filter.

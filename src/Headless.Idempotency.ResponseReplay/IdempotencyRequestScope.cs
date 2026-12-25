@@ -120,16 +120,18 @@ internal static class IdempotencyRequestScope
 
     /// <summary>
     /// Writes a stored response to the current response, replaying status code, allowlisted headers, and body exactly
-    /// as originally captured, and sets the <c>Idempotent-Replayed: true</c> response header.
+    /// as originally captured, or as <see cref="HttpIdempotencyOptions.TransformReplayedResponse" /> returned them, and
+    /// sets the <c>Idempotent-Replayed: true</c> response header.
     /// </summary>
     /// <exception cref="InvalidOperationException">
     /// The response has already started, which means <c>UseHeadlessHttpIdempotency()</c> runs after middleware that
-    /// already wrote to the response body, or the stored response is empty.
+    /// already wrote to the response body, the stored response is empty, or
+    /// <see cref="HttpIdempotencyOptions.TransformReplayedResponse" /> returned an unusable response.
     /// </exception>
     public static async Task ReplayAsync(
         HttpContext context,
         IdempotentResult result,
-        ISet<string> replayHeaderAllowlist,
+        HttpIdempotencyOptions options,
         CancellationToken cancellationToken
     )
     {
@@ -142,8 +144,22 @@ internal static class IdempotencyRequestScope
         }
 
         var snapshot = IdempotencyResponseSnapshot.Decode(result.Payload);
+        var statusCode = snapshot.StatusCode;
+        IReadOnlyDictionary<string, string[]> headers = snapshot.Headers;
+        var body = snapshot.Body;
 
-        context.Response.StatusCode = snapshot.StatusCode;
+        // Runs before the first change to the response, so a callback that fails or is canceled leaves the response
+        // untouched for the application's exception handling.
+        if (options.TransformReplayedResponse is { } transform)
+        {
+            var transformed = await _TransformAsync(transform, snapshot, cancellationToken).ConfigureAwait(false);
+            statusCode = transformed.StatusCode;
+            headers = transformed.Headers;
+            body = transformed.Body;
+        }
+
+        var replayHeaderAllowlist = options.ReplayHeaderAllowlist;
+        context.Response.StatusCode = statusCode;
 
         // Strip pre-existing allowlisted headers set by upstream middleware so byte-equivalent replay isn't poisoned
         // by per-request mutations (CORS, security policies). Headers outside the allowlist (e.g., traceparent from
@@ -153,7 +169,7 @@ internal static class IdempotencyRequestScope
             context.Response.Headers.Remove(allowedHeader);
         }
 
-        foreach (var (name, values) in snapshot.Headers)
+        foreach (var (name, values) in headers)
         {
             if (replayHeaderAllowlist.Contains(name))
             {
@@ -163,10 +179,52 @@ internal static class IdempotencyRequestScope
 
         context.Response.Headers[HttpHeaderNames.IdempotentReplayed] = "true";
 
-        if (snapshot.Body.Length > 0)
+        if (body.Length > 0)
         {
-            context.Response.ContentLength = snapshot.Body.Length;
-            await context.Response.Body.WriteAsync(snapshot.Body, cancellationToken).ConfigureAwait(false);
+            context.Response.ContentLength = body.Length;
+            await context.Response.Body.WriteAsync(body, cancellationToken).ConfigureAwait(false);
         }
+        else if (options.TransformReplayedResponse is not null)
+        {
+            // An allowlisted Content-Length describes the stored body, which the callback may have emptied; the server
+            // sets the right one for a response without a body.
+            context.Response.ContentLength = null;
+        }
+    }
+
+    private static async ValueTask<HttpIdempotencyReplayedResponse> _TransformAsync(
+        Func<HttpIdempotencyReplayedResponse, CancellationToken, ValueTask<HttpIdempotencyReplayedResponse>> transform,
+        IdempotencyResponseSnapshot snapshot,
+        CancellationToken cancellationToken
+    )
+    {
+        // Deserialization drops the snapshot dictionary's comparer, and a callback looks headers up by name.
+        var headers = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, values) in snapshot.Headers)
+        {
+            headers[name] = values;
+        }
+
+        var stored = new HttpIdempotencyReplayedResponse
+        {
+            StatusCode = snapshot.StatusCode,
+            Headers = headers,
+            Body = snapshot.Body,
+        };
+
+        var transformed = await transform(stored, cancellationToken).ConfigureAwait(false);
+
+        // A callback that ignores the token must not start a response for a request that is already gone.
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (transformed is not { Headers: not null, StatusCode: >= 100 and <= 599 })
+        {
+            throw new InvalidOperationException(
+                "HttpIdempotencyOptions.TransformReplayedResponse returned null, null headers, or a status code outside "
+                    + "100-599; the delegate must return the response to replay."
+            );
+        }
+
+        return transformed;
     }
 }

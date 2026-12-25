@@ -8,6 +8,7 @@ using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Storage.SqlServer;
 using Headless.Primitives;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.DependencyInjection;
@@ -31,13 +32,12 @@ public sealed class SqlServerMonitoringApiTests(SqlServerTestFixture fixture) : 
         var services = new ServiceCollection();
         services.AddOptions();
         services.AddLogging();
-        services.Configure<SqlServerOptions>(x =>
+        services.Configure<SqlServerMessagingOptions>(x =>
         {
             x.ConnectionString = fixture.ConnectionString;
         });
         services.Configure<MessagingOptions>(x =>
         {
-            x.Version = "v1";
             x.UseStorageLock = true;
         });
         services.AddTestMessagingSchema();
@@ -52,7 +52,7 @@ public sealed class SqlServerMonitoringApiTests(SqlServerTestFixture fixture) : 
         await _TruncateTablesAsync();
 
         _storage = new RelationalDataStorage(
-            provider.GetRequiredService<IOptions<SqlServerOptions>>().Value.ToStorage(),
+            provider.GetRequiredService<IOptions<SqlServerMessagingOptions>>().Value.ToStorage(),
             provider.GetRequiredService<IOptions<MessagingOptions>>(),
             TestStorageOptions.For(),
             tableNames,
@@ -477,6 +477,89 @@ public sealed class SqlServerMonitoringApiTests(SqlServerTestFixture fixture) : 
         timeline.Should().HaveCount(24);
     }
 
+    /// <summary>
+    /// Without read committed snapshot a list query locks the index row it found while it looks up the full row, so a
+    /// writer that takes the same two locks in the other order deadlocks with it.
+    /// </summary>
+    [Fact]
+    public async Task should_list_messages_when_the_read_is_chosen_as_deadlock_victim()
+    {
+        // given: one failed row among enough others that the list seeks (StatusName, Added) and then looks the row up
+        var failed = await _CreateReceivedMessageAsync(StatusName.Failed);
+        await using var writer = new SqlConnection(fixture.ConnectionString);
+        await writer.OpenAsync(AbortToken);
+        await writer.ExecuteAsync(
+            new CommandDefinition(
+                """
+                INSERT INTO headless.MessagingReceived
+                    (Id, Version, Name, Content, IntentType, Retries, Added, StatusName, MessageId, ConsumerIdentity, ConsumerIdentityHash)
+                SELECT TOP (500) NEWID(), 'v1', 'filler', REPLICATE('x', 2000), 0, 0, SYSUTCDATETIME(), 'Succeeded',
+                    CONVERT(nvarchar(50), NEWID()), 'filler', HASHBYTES('SHA2_256', CONVERT(varchar(50), NEWID()))
+                FROM sys.all_objects;
+                UPDATE STATISTICS headless.MessagingReceived WITH FULLSCAN;
+                SET DEADLOCK_PRIORITY HIGH;
+                """,
+                cancellationToken: AbortToken
+            )
+        );
+        var deadlocksBefore = await _ReadDeadlockCountAsync();
+        var writerSession = await writer.ExecuteScalarAsync<int>("SELECT CAST(@@SPID AS int);");
+        await using var transaction = await writer.BeginTransactionAsync(AbortToken);
+
+        // when: the writer holds the row itself, the list waits for it holding the index row, and the writer then
+        // moves that index row
+        await updateRowAsync("Content = Content");
+        var listing = _QueryMessagesAsync(MessageType.Subscribe, status: StatusName.Failed).AsTask();
+        await Eventually.UntilAsync(
+            async token =>
+            {
+                await using var observer = new SqlConnection(fixture.ConnectionString);
+                return await observer.ExecuteScalarAsync<int>(
+                        new CommandDefinition(
+                            "SELECT COUNT(*) FROM sys.dm_os_waiting_tasks WHERE blocking_session_id = @Session AND wait_type LIKE 'LCK_M_%';",
+                            new { Session = writerSession },
+                            cancellationToken: token
+                        )
+                    ) > 0;
+            },
+            TimeSpan.FromSeconds(15),
+            TimeSpan.FromMilliseconds(20),
+            cancellationToken: AbortToken
+        );
+        await updateRowAsync("Added = DATEADD(second, 1, Added)");
+        await transaction.CommitAsync(AbortToken);
+
+        // then: the server ended the list as the victim, and the list read the row again
+        var page = await listing;
+        (await _ReadDeadlockCountAsync()).Should().BeGreaterThan(deadlocksBefore, "the locks must form a real cycle");
+        page.TotalItems.Should().Be(1);
+        page.Items.Should().ContainSingle().Which.StorageId.Should().Be(failed.StorageId);
+
+        async Task updateRowAsync(string set) =>
+            await writer.ExecuteAsync(
+                new CommandDefinition(
+                    $"UPDATE headless.MessagingReceived SET {set} WHERE Id = @Id;",
+                    new { Id = failed.StorageId },
+                    transaction,
+                    cancellationToken: AbortToken
+                )
+            );
+    }
+
+    private async Task<long> _ReadDeadlockCountAsync()
+    {
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        return await connection.ExecuteScalarAsync<long>(
+            new CommandDefinition(
+                """
+                SELECT cntr_value FROM sys.dm_os_performance_counters
+                WHERE object_name LIKE '%:Locks%' AND counter_name = 'Number of Deadlocks/sec' AND instance_name = '_Total';
+                """,
+                cancellationToken: AbortToken
+            )
+        );
+    }
+
     private async Task _TruncateTablesAsync()
     {
         await using var connection = new SqlConnection(fixture.ConnectionString);
@@ -585,7 +668,6 @@ public sealed class SqlServerMonitoringApiTests(SqlServerTestFixture fixture) : 
                 NextRetryAt = added,
                 MessageId = $"diagnostic-{id:N}",
                 ConsumerIdentityHash = RelationalDataStorage.CreateConsumerIdentityHash(
-                    "v1",
                     $"diagnostic-{id:N}",
                     rawLane,
                     "diagnostic-consumer"

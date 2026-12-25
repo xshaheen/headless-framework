@@ -189,7 +189,7 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
         {
             Description = "facade coordinated enqueue",
             Retries = 3,
-            RetryIntervals = [2, 5, 8],
+            RetryDelays = [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(8)],
             OnNodeDeath = NodeDeathPolicy.MarkFailed,
         };
         var scheduledId = Guid.Empty;
@@ -228,7 +228,7 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
             .Be(request);
         persisted.Description.Should().Be(options.Description);
         persisted.Retries.Should().Be(options.Retries);
-        persisted.RetryIntervals.Should().Equal(options.RetryIntervals!);
+        persisted.RetryDelays.Should().Equal(options.RetryDelays!);
         persisted.OnNodeDeath.Should().Be(options.OnNodeDeath);
     }
 
@@ -395,7 +395,7 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
             Description = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
             Request = [],
             // Far-future so the deferred immediate-dispatch branch never runs — keeps the assertion on row presence.
-            ExecutionTime = FixedInstants.FarFutureUtc,
+            ScheduledAt = FixedInstants.FarFutureUtc,
         };
 
     private static CronJobEntity _CronJob() =>

@@ -25,7 +25,7 @@ public enum JobStatus
     Succeeded = 3,
 
     /// <summary>
-    /// The job completed successfully but its execution time was already in the past at dispatch time
+    /// The job completed successfully but its scheduled time was already in the past at dispatch time
     /// (picked up from the stale-job backlog).
     /// </summary>
     DueDone = 4,

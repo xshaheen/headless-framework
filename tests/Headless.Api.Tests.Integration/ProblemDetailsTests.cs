@@ -548,8 +548,11 @@ public sealed class ProblemDetailsTests : TestBase
         using var client = factory.CreateClient();
         using var response = await client.PostAsJsonAsync("/mvc/malformed-syntax", "{}", AbortToken);
         response.StatusCode.Should().Be(HttpStatusCode.MethodNotAllowed);
-        var content = await response.Content.ReadAsStringAsync(AbortToken);
-        content.Should().BeEmpty();
+        (response.Content.Headers.ContentType?.MediaType).Should().Be("application/problem+json");
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(AbortToken));
+        body.RootElement.GetProperty("status").GetInt32().Should().Be(405);
+        body.RootElement.GetProperty("title").GetString().Should().Be("Method Not Allowed");
+        body.RootElement.GetProperty("instance").GetString().Should().Be("/mvc/malformed-syntax");
     }
 
     [Theory]
@@ -560,8 +563,11 @@ public sealed class ProblemDetailsTests : TestBase
         using var client = factory.CreateClient();
         using var response = await client.PostAsJsonAsync("/minimal/malformed-syntax", "{}", AbortToken);
         response.StatusCode.Should().Be(HttpStatusCode.MethodNotAllowed);
-        var content = await response.Content.ReadAsStringAsync(AbortToken);
-        content.Should().BeEmpty();
+        (response.Content.Headers.ContentType?.MediaType).Should().Be("application/problem+json");
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(AbortToken));
+        body.RootElement.GetProperty("status").GetInt32().Should().Be(405);
+        body.RootElement.GetProperty("title").GetString().Should().Be("Method Not Allowed");
+        body.RootElement.GetProperty("instance").GetString().Should().Be("/minimal/malformed-syntax");
     }
 
     #endregion

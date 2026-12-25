@@ -6,6 +6,8 @@ using System.Net.Http.Json;
 using System.Text.Json.Nodes;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
 
@@ -16,6 +18,47 @@ namespace Tests;
 public sealed class ConformanceHostSmokeTests : TestBase
 {
     private const string _Origin = "http://localhost:5173";
+
+    [Fact]
+    public async Task should_map_every_endpoint_exactly_once()
+    {
+        await using var host = _StartHost();
+
+        var routes = host
+            .Services.GetRequiredService<EndpointDataSource>()
+            .Endpoints.OfType<RouteEndpoint>()
+            .Select(endpoint =>
+                $"{string.Join(',', endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods ?? ["ANY"])} {endpoint.RoutePattern.RawText}"
+            );
+
+        routes
+            .Should()
+            .BeEquivalentTo(
+                "ANY /health",
+                "ANY /alive",
+                "GET,HEAD {**path:file}",
+                "GET /openapi/{documentName}.json",
+                "POST /auth/sign-in",
+                "POST /auth/refresh",
+                "GET /me",
+                "POST /notes/",
+                "GET /notes/{id:guid}",
+                "PUT /notes/{id:guid}",
+                "GET /customers/",
+                "GET /customers/statuses",
+                "GET /customers/{id:guid}",
+                "POST /customers/",
+                "PUT /customers/{id:guid}",
+                "POST /customers/{id:guid}/archive",
+                "POST /customers/{id:guid}/documents",
+                "GET /customers/{id:guid}/export",
+                "POST /orders",
+                "POST /uploads",
+                "POST /problems/validation",
+                "POST /problems/conflict",
+                "GET /problems/rate-limited"
+            );
+    }
 
     [Fact]
     public async Task should_update_with_the_entity_tag_and_refuse_a_stale_one()
@@ -298,7 +341,7 @@ public sealed class ConformanceHostSmokeTests : TestBase
     private static ConformanceHostFactory _StartHost(string? accessTokenLifetime = null)
     {
         var host = new ConformanceHostFactory(accessTokenLifetime);
-        host.UseKestrel(0);
+        host.UseKestrel();
         host.StartServer();
 
         return host;

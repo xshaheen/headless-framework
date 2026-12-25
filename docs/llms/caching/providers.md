@@ -72,7 +72,7 @@ Canonical section `Headless:Caching:InMemory` (`InMemoryCacheOptions.SectionPath
 | Option | Default | Description |
 | --- | --- | --- |
 | `KeyPrefix` | `""` | Prefix for all cache keys. |
-| `DefaultEntryOptions` | `null` | Default `CacheEntryOptions` for the option-less `GetOrAddAsync` overloads; `null` makes them throw. |
+| `DefaultEntryOptions` | `null` | Default `CacheEntryOptions` for the option-less `GetOrAddAsync` overloads; `null` makes them throw. When set, its `Duration` must be greater than zero, or the host fails to start. |
 | `MaxItems` | 10000 | Most items before `CapacityPolicy` applies. `null` removes the cap. |
 | `CapacityPolicy` | `EvictLru` | What a write does at `MaxItems` or `MaxMemorySize`. `EvictLru` evicts live entries. `RejectNewEntries` refuses the write; see [Refuse writes at capacity](#refuse-writes-at-capacity). |
 | `CloneValues` | `false` | Clone values on read and write, so callers cannot mutate a cached instance. Without it the cache stores and returns object references. |
@@ -198,7 +198,7 @@ Canonical section `Headless:Caching:Redis` (`RedisCacheOptions.SectionPath`; nam
 | --- | --- | --- |
 | `ConnectionMultiplexer` | The registered `IConnectionMultiplexer` | The StackExchange.Redis multiplexer the cache uses. |
 | `KeyPrefix` | `""` | Prefix for all cache keys and for the tag and clear marker keys. |
-| `DefaultEntryOptions` | `null` | Default `CacheEntryOptions` for the option-less `GetOrAddAsync` overloads; `null` makes them throw. |
+| `DefaultEntryOptions` | `null` | Default `CacheEntryOptions` for the option-less `GetOrAddAsync` overloads; `null` makes them throw. When set, its `Duration` must be greater than zero, or the host fails to start. |
 | `ReadMode` | `CommandFlags.None` | StackExchange.Redis flags for read operations, such as `PreferReplica`. |
 | `TagMarkerRefreshWindow` | 2 seconds | How long a tag or clear marker read from Redis is reused before the next read fetches it again, measured on the registered `TimeProvider`. A test with a `FakeTimeProvider` advances it past the window to make one instance see another's invalidation. A longer window saves round trips but delays when this instance sees another instance's invalidation; see [How fast other instances see it](invalidation.md#how-fast-other-instances-see-it). Must be greater than zero. |
 
@@ -215,7 +215,8 @@ Canonical section `Headless:Caching:Redis` (`RedisCacheOptions.SectionPath`; nam
 - **`SetIfHigherAsync` and `SetIfLowerAsync`** on `long` compare and subtract as Lua doubles, exact only up to 2^53.
 - **Prefixes are literal.** `RemoveByPrefixAsync`, `GetCountAsync`, `GetAllKeysByPrefixAsync`, and `GetByPrefixAsync` escape `* ? [ ] \` in the `KeyPrefix`, the caller's prefix, and a tenant id, so a prefix such as `a*` never matches `abc:1`.
 - **Conditional writes** agree with reads: when `SET NX` is refused because a key holds a logically dead entry, `TryInsertAsync` and `TryInsertAllAsync` overwrite it only while the key still holds those bytes, so a live entry another writer stored in between wins. `TryReplaceAsync`, `TryReplaceIfEqualAsync`, and `RemoveIfEqualAsync` check that the entry is logically present first. Each check costs one extra read.
-- **Redis Cluster.** Every operation works on a cluster, tags and `ClearAsync` included. The cache detects a cluster from the first connected server and keeps that answer; while no endpoint is connected it decides again on each call. A bulk call splits into one command per hash slot and keeps at most 16 in flight, so a very large call goes in waves instead of hitting command timeouts. A failing slot does not stop the others: `UpsertAllAsync`, `TryInsertAllAsync`, the bulk reads, and `RemoveByPrefixAsync` finish every other slot (and, for `RemoveByPrefixAsync`, every other primary) before the first failure surfaces. `RemoveAllAsync` logs the failed slot and returns the count of keys it did remove.
+- **Redis Cluster.** Every operation works on a cluster, tags and `ClearAsync` included. The cache detects a cluster from the first connected server and keeps that answer; while no endpoint is connected it decides again on each call. A bulk call splits into one command per hash slot and keeps at most 16 in flight, so a very large call goes in waves instead of hitting command timeouts. A failing slot does not stop the others: `UpsertAllAsync`, `TryInsertAllAsync`, the bulk reads, `RemoveAllAsync`, and `RemoveByPrefixAsync` finish every other slot (and, for `RemoveByPrefixAsync`, every other primary) before the first failure surfaces.
+- **Failed bulk removals.** `RemoveAllAsync` throws when Redis cannot remove some of the keys, on a cluster and on a single server. It tries every batch of keys first and logs each one that failed, so some keys may be gone. Call it again until it succeeds.
 - **Scripts.** Lua scripts load in the background after the host starts, onto every writable node of each Redis cache. The warm-up does not hold readiness: a script not yet loaded loads on its first use, which costs that call one extra round trip. A Redis outage at start does not stop the host; the `cache-redis` check reports it.
 - **`IRemoteCache` extras.** `GetWithExpirationAsync<T>` and `GetAllWithExpirationAsync<T>` return values with their remaining TTL in one round trip.
 - **Events.** `Hit`, `Miss`, `Set`, and `Remove` (`Tier = l2`), and the bulk `RemoveAll`, `RemoveByPrefix`, `RemoveByTag`, `Clear`, and `Flush`. Redis evictions happen on the server, so there is no `Eviction` event. See [Observability](observability.md#events).

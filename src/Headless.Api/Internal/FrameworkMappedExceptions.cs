@@ -2,7 +2,7 @@
 
 using System.Runtime.CompilerServices;
 using FluentValidation;
-using Headless.MultiTenancy;
+using Headless.Primitives;
 using Microsoft.AspNetCore.Http;
 
 namespace Headless.Api;
@@ -18,40 +18,26 @@ internal static class FrameworkMappedExceptions
 
     public const string DbUpdateExceptionFullName = "Microsoft.EntityFrameworkCore.DbUpdateException";
 
-    // Sealed, so an exact name match is complete; matched by name so this package references no lock package.
-    public const string LockAcquisitionTimeoutExceptionFullName =
-        "Headless.DistributedLocks.LockAcquisitionTimeoutException";
-
-    // Every exception type whose handler case runs before HeadlessProblemDetailsOptions.TryGetMapping, so a user
+    // Every type whose handler case runs before HeadlessProblemDetailsOptions.TryGetMapping, so a user
     // registration for any of them (or a derived type) would be shadowed.
     private static readonly Type[] _FrameworkExceptions =
     [
         typeof(OperationCanceledException),
-        typeof(MissingTenantContextException),
-        typeof(UnauthorizedException),
-        typeof(ForbiddenException),
-        typeof(ConflictException),
-        typeof(TooManyRequestsException),
+        typeof(IHasError),
         typeof(IfMatchRequiredException),
         typeof(IfMatchInvalidException),
-        typeof(PreconditionFailedException),
         typeof(ValidationException),
-        typeof(EntityNotFoundException),
-        typeof(CrossTenantWriteException),
-        typeof(TenantMismatchException),
-        typeof(ServiceUnavailableException),
         typeof(TimeoutException),
         typeof(NotImplementedException),
         typeof(BadHttpRequestException),
     ];
 
-    // Matched by full name in the handler, because this package references neither EF Core nor the lock package.
+    // Matched by full name in the handler, because this package does not reference EF Core.
     // Includes DbUpdateException because unique-constraint violations are caught before user mappings.
     private static readonly string[] _FrameworkExceptionNames =
     [
         DbUpdateConcurrencyExceptionFullName,
         DbUpdateExceptionFullName,
-        LockAcquisitionTimeoutExceptionFullName,
     ];
 
     // Cached per concrete exception type to avoid re-walking the inheritance chain on every hit.
@@ -75,9 +61,6 @@ internal static class FrameworkMappedExceptions
 
     public static bool IsDbUpdateException(Exception exception) =>
         _DbUpdateTypeCache.GetValue(exception.GetType(), _DbUpdateFactory).Value;
-
-    public static bool IsLockAcquisitionTimeout(Exception exception) =>
-        string.Equals(exception.GetType().FullName, LockAcquisitionTimeoutExceptionFullName, StringComparison.Ordinal);
 
     public static bool IsFrameworkMapped(Type type)
     {

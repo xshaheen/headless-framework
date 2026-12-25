@@ -18,7 +18,7 @@ public sealed record CronFingerprintSweepRequest
 public sealed record CronFingerprintSweepPage
 {
     public required IReadOnlyList<CronDispatchCandidate> Candidates { get; init; }
-    public required DateTime StoreUtcNow { get; init; }
+    public required DateTime StoreNow { get; init; }
     public Guid? SnapshotHighWatermarkId { get; init; }
     public required bool HasMore { get; init; }
 
@@ -35,7 +35,7 @@ public sealed record CronFingerprintDeferRequest
 {
     public required Guid CronJobId { get; init; }
     public required long ExpectedScheduleRevision { get; init; }
-    public required DateTime ObservedReconciledThroughUtc { get; init; }
+    public required DateTime ObservedReconciledThrough { get; init; }
     public string? ObservedEvaluationFingerprint { get; init; }
     public required TimeSpan InitialDelay { get; init; }
     public required TimeSpan MaximumDelay { get; init; }

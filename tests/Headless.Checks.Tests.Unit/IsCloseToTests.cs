@@ -110,4 +110,27 @@ public sealed class IsCloseToTests
 
         Argument.IsNotCloseTo(100L, 50L, 10UL).Should().Be(100L);
     }
+
+    [Theory]
+    [InlineData(5, 7)]
+    [InlineData(7, 5)]
+    public void unsigned_delta_overloads_measure_the_distance_in_both_directions(int value, int target)
+    {
+        // The distance is 2, so a delta of 2 (the inclusive bound) is close and a delta of 1 is not.
+        Argument.IsCloseTo(value, target, 2u).Should().Be(value);
+        Argument.IsCloseTo((long)value, target, 2UL).Should().Be(value);
+        Argument.IsCloseTo((nint)value, target, (nuint)2).Should().Be(value);
+        Argument.IsNotCloseTo(value, target, 1u).Should().Be(value);
+        Argument.IsNotCloseTo((long)value, target, 1UL).Should().Be(value);
+        Argument.IsNotCloseTo((nint)value, target, (nuint)1).Should().Be(value);
+
+        _AssertThrows(() => Argument.IsCloseTo(value, target, 1u));
+        _AssertThrows(() => Argument.IsCloseTo((long)value, target, 1UL));
+        _AssertThrows(() => Argument.IsCloseTo((nint)value, target, (nuint)1));
+        _AssertThrows(() => Argument.IsNotCloseTo(value, target, 2u));
+        _AssertThrows(() => Argument.IsNotCloseTo((long)value, target, 2UL));
+        _AssertThrows(() => Argument.IsNotCloseTo((nint)value, target, (nuint)2));
+    }
+
+    private static void _AssertThrows(Action action) => action.Should().ThrowExactly<ArgumentException>();
 }

@@ -294,6 +294,7 @@ public abstract class SchemaRunnerConformanceTests(ISchemaRunnerFixture fixture)
         var schema = _Schema("measure");
         await fixture.DropSchemaAsync(schema, AbortToken);
 
+        // wall-clock: measures the real cost of a run against the database
         var coldRunner = Stopwatch.StartNew();
         await fixture.CreateRunner(schema).ApplyAsync(AbortToken);
         coldRunner.Stop();
@@ -308,6 +309,7 @@ public abstract class SchemaRunnerConformanceTests(ISchemaRunnerFixture fixture)
 
         for (var i = 0; i < samples; i++)
         {
+            // wall-clock: measures the real cost of a run against the database
             var sample = Stopwatch.StartNew();
             var result = await runner.ApplyAsync(AbortToken);
             runnerSamples.Add(sample.Elapsed.TotalMilliseconds);

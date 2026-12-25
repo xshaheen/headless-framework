@@ -14,7 +14,7 @@ namespace Tests.Provider;
 /// The in-memory claims read a root, then take it in a later step. A root rescheduled between the two must not run
 /// early, whether the edit kept its UpdatedAt or moved it back: neither stamp proves the row is unchanged, so each
 /// claim re-checks the stored row's due time. The fallback sweep takes only overdue roots; the direct claim takes a
-/// root once its ExecutionTime is at most one second away.
+/// root once its ScheduledAt is at most one second away.
 /// </summary>
 public sealed class FallbackClaimRescheduleProviderTests : TestBase
 {
@@ -40,7 +40,7 @@ public sealed class FallbackClaimRescheduleProviderTests : TestBase
         sweep.Current.Id.Should().Be(first.Id);
 
         var rescheduled = await provider.GetTimeJobByIdAsync(second.Id, AbortToken);
-        rescheduled!.ExecutionTime = _Now.AddHours(1);
+        rescheduled!.ScheduledAt = _Now.AddHours(1);
         if (lowerStamp)
         {
             rescheduled.UpdatedAt = rescheduled.UpdatedAt.AddSeconds(-1);
@@ -84,7 +84,7 @@ public sealed class FallbackClaimRescheduleProviderTests : TestBase
         var candidate = await _ReadCandidateAsync(provider, root.Id);
 
         var rescheduled = await provider.GetTimeJobByIdAsync(root.Id, AbortToken);
-        rescheduled!.ExecutionTime = _Now.AddHours(1);
+        rescheduled!.ScheduledAt = _Now.AddHours(1);
         (await provider.UpdateTimeJobsAsync([rescheduled], AbortToken)).Should().Be(1);
         // The frozen clock stamps the edit with the stamp the candidate already carries.
         (await provider.GetTimeJobByIdAsync(root.Id, AbortToken))!.UpdatedAt.Should().Be(candidate.UpdatedAt);
@@ -125,7 +125,7 @@ public sealed class FallbackClaimRescheduleProviderTests : TestBase
         return new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(services.BuildServiceProvider());
     }
 
-    private static FakeTimeJob _DueRoot(DateTime executionTime)
+    private static FakeTimeJob _DueRoot(DateTime scheduledAt)
     {
         return new FakeTimeJob
         {
@@ -133,7 +133,7 @@ public sealed class FallbackClaimRescheduleProviderTests : TestBase
             Function = "fn",
             Status = JobStatus.Idle,
             OnNodeDeath = NodeDeathPolicy.Retry,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
             // Seeded straight into the provider, so nothing stamps it; the stamp-moved-back case needs a real value.
             UpdatedAt = new DateTimeOffset(_Now, TimeSpan.Zero),
         };

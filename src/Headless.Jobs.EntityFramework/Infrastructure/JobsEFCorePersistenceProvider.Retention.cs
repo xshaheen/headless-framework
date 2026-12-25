@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Jobs.Internal;
+using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 using Polly;
 
@@ -154,7 +155,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         if (_IsSqlite(dbContext))
         {
             // SQLite stores a DateTimeOffset as text that EF neither compares nor orders, so both happen here.
-            var rows = await finished.ToArrayAsync(cancellationToken).ConfigureAwait(false);
+            var rows = await dbContext
+                .RunStatementAsync(ct => finished.ToArrayAsync(ct), cancellationToken)
+                .ConfigureAwait(false);
 
             return
             [
@@ -182,11 +185,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             );
         }
 
-        return await expired
-            .OrderBy(x => x.ExecutedAt)
-            .ThenBy(x => x.Id)
-            .Take(pageSize)
-            .ToArrayAsync(cancellationToken)
+        return await dbContext
+            .RunStatementAsync(
+                ct => expired.OrderBy(x => x.ExecutedAt).ThenBy(x => x.Id).Take(pageSize).ToArrayAsync(ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 
@@ -238,12 +241,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         resilienceContext.Properties.Set(_TreeDeleteCommitStartedKey, value: false);
+        resilienceContext.Properties.Set(_TreeDeleteConnectionOpenedKey, value: false);
 
         return await JobsStoreTransaction
             .ExecuteAsync<TDbContext, (int Rows, int Chains)>(
                 DbContextFactory,
                 async (attempt, ct) =>
                 {
+                    resilienceContext.Properties.Set(_TreeDeleteConnectionOpenedKey, value: true);
                     var dbContext = attempt.DbContext;
                     // SQLite cannot repeat the finish-time check in the delete, but it admits one writer at a time, so
                     // checking the roots inside this write transaction is as strong.
@@ -463,11 +468,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     var finished = occurrences
                         .AsNoTracking()
                         .Where(x => x.Status == status && x.ExecutedAt != null)
-                        .Where(x => x.ExecutionTime <= x.CronJob.ReconciledThroughUtc)
+                        .Where(x => x.ScheduledAt <= x.CronJob.ReconciledThrough)
                         .Where(x =>
                             occurrences.Any(later =>
                                 later.CronJobId == x.CronJobId
-                                && later.ExecutionTime > x.ExecutionTime
+                                && later.ScheduledAt > x.ScheduledAt
                                 && later.Status != JobStatus.Idle
                                 && later.Status != JobStatus.Queued
                             )

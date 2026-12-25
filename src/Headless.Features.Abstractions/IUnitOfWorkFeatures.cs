@@ -6,9 +6,8 @@ using Headless.UnitOfWork;
 namespace Headless.Features;
 
 /// <summary>
-/// Defines the enlisted feature value writes behind <c>unit.Features</c>: every read and write of a call, the inherited
-/// fallback comparison included, runs inside the unit's own transaction, so the unit's rollback discards the change and
-/// its commit makes it durable.
+/// Defines the enlisted feature value writes behind <c>unit.Features</c>: every write of a call runs inside the unit's own
+/// transaction, so the unit's rollback discards the change and its commit makes it durable.
 /// </summary>
 /// <remarks>
 /// A singleton registered by <c>AddHeadlessFeatures</c>. It holds no unit: the caller's handle arrives per call, and
@@ -26,13 +25,10 @@ public interface IUnitOfWorkFeatures : IUnitOfWorkFeature
     /// <param name="values">The feature names and values; a <see langword="null" /> value clears the value.</param>
     /// <param name="providerName">The value provider name, for example <c>"Edition"</c> or <c>"Tenant"</c>.</param>
     /// <param name="providerKey">The provider-specific key, such as a tenant or edition id.</param>
-    /// <param name="forceToSet">
-    /// <see langword="true" /> to store a value even when it equals the inherited fallback value.
-    /// </param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the writes ran inside the unit's transaction.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="unitOfWork" /> or <paramref name="values" /> is <see langword="null" />.</exception>
-    /// <exception cref="ConflictException">A feature is not defined, or the provider is not registered or is read-only.</exception>
+    /// <exception cref="Headless.Primitives.ConflictException">A feature is not defined, or the provider is not registered or is read-only.</exception>
     /// <exception cref="InvalidOperationException">The unit cannot host the write.</exception>
     /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
     Task SetAsync(
@@ -40,7 +36,6 @@ public interface IUnitOfWorkFeatures : IUnitOfWorkFeature
         IReadOnlyDictionary<string, string?> values,
         string providerName,
         string? providerKey,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     );
 
@@ -52,9 +47,15 @@ public interface IUnitOfWorkFeatures : IUnitOfWorkFeature
     /// <param name="providerKey">The provider-specific key.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the delete ran inside the unit's transaction.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="unitOfWork" /> is <see langword="null" />.</exception>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="unitOfWork" />, <paramref name="providerName" />, or <paramref name="providerKey" /> is <see langword="null" />.
+    /// </exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="providerName" /> or <paramref name="providerKey" /> starts or ends with white space, or contains a
+    /// NUL character or an unpaired UTF-16 surrogate.
+    /// </exception>
     /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>
-    /// <exception cref="NotSupportedException">The configured storage cannot write inside a unit of work.</exception>
+    /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
     Task DeleteAsync(
         IUnitOfWork unitOfWork,
         string providerName,

@@ -2,6 +2,7 @@
 
 using Headless.Fencing;
 using Headless.Messaging.Persistence;
+using Headless.Messaging.Retry;
 
 namespace Headless.Messaging;
 
@@ -116,6 +117,13 @@ public class MediumMessage
     internal IDataStorage? OutboxStorage { get; set; }
 
     /// <summary>
+    /// The lease this row's insert takes, or took, for the row's first attempt. Set on the envelope by a caller that
+    /// dispatches the row itself, and carried by the message a storage returns only when its insert took the lease.
+    /// Cleared once the lease is renewed to its full length. In-memory handoff state only.
+    /// </summary>
+    internal FirstAttemptLease? FirstAttemptLease { get; set; }
+
+    /// <summary>
     /// Whether <see cref="Origin"/> was changed after it was last written to storage. A state transition that
     /// follows must rewrite the stored envelope; one that does not can leave it alone. In-memory state only.
     /// </summary>
@@ -127,6 +135,12 @@ public class MediumMessage
     /// state only; a row read back from storage has none.
     /// </summary>
     internal (Message Origin, TransportMessage Transport)? PreparedTransport { get; set; }
+
+    /// <summary>
+    /// Completed when the broker accepts the current send, before the row is marked as sent, so the dispatcher can start
+    /// the next send while that write runs. <see langword="null"/> when nobody waits for it. In-memory state only.
+    /// </summary>
+    internal TaskCompletionSource? BrokerAccepted { get; set; }
 
     public string? ExceptionInfo { get; set; }
 

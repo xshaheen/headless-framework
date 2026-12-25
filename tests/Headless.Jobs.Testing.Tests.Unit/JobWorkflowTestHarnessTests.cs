@@ -205,10 +205,20 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
 
         var builder = JobWorkflow
             .Named("retry-and-fail")
-            .Start(new ReserveArgs("ord-4"), new JobOptions { Retries = 2, RetryIntervals = [10, 20] });
+            .Start(
+                new ReserveArgs("ord-4"),
+                new JobOptions { Retries = 2, RetryDelays = [TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(20)] }
+            );
         builder
             .Root.Named("flaky")
-            .Then(new CaptureArgs("ord-4"), new JobOptions { Retries = 3, RetryIntervals = [1, 1, 1] })
+            .Then(
+                new CaptureArgs("ord-4"),
+                new JobOptions
+                {
+                    Retries = 3,
+                    RetryDelays = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1)],
+                }
+            )
             .Named("fatal");
         var workflow = builder.Build();
 
@@ -251,7 +261,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
 
         var jobId = await harness.Scheduler.EnqueueAsync(
             new ReserveArgs("ord-5"),
-            new JobOptions { Retries = 2, RetryIntervals = [10, 20] },
+            new JobOptions { Retries = 2, RetryDelays = [TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(20)] },
             AbortToken
         );
 
@@ -437,7 +447,10 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         // it alive so attempt 2 runs at t+360s as Succeeded rather than being reclaimed early at t+300s.
         var builder = JobWorkflow
             .Named("long-retry-wf")
-            .Start(new ReserveArgs("ord-10"), new JobOptions { Retries = 1, RetryIntervals = [360] });
+            .Start(
+                new ReserveArgs("ord-10"),
+                new JobOptions { Retries = 1, RetryDelays = [TimeSpan.FromSeconds(360)] }
+            );
         builder.Root.Named("long-retry").Then(new CaptureArgs("ord-10")).Named("after");
         var workflowId = await harness.Scheduler.EnqueueAsync(builder.Build(), AbortToken);
 
@@ -486,9 +499,9 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         {
             Function = "orders.parent",
             ContractVersion = JobContract.InitialVersion,
-            ExecutionTime = harness.Clock.GetUtcNow().UtcDateTime,
+            ScheduledAt = harness.Clock.GetUtcNow().UtcDateTime,
             Retries = 1,
-            RetryIntervals = [30],
+            RetryDelays = [TimeSpan.FromSeconds(30)],
         };
         root.Children.Add(
             new TimeJobEntity
@@ -561,7 +574,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
                     CronJobId = cronId,
                     Function = "orders.cron",
                     ContractVersion = JobContract.InitialVersion,
-                    ExecutionTime = harness.Clock.GetUtcNow().UtcDateTime,
+                    ScheduledAt = harness.Clock.GetUtcNow().UtcDateTime,
                 },
             ],
             AbortToken
@@ -1433,7 +1446,10 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
             var retryWf = JobWorkflow
                 .Named("harness-dl-retry-backoff")
                 .Deadline(TimeSpan.FromSeconds(2))
-                .Start(new ReserveArgs("ord-retry"), new JobOptions { Retries = 2, RetryIntervals = [1] });
+                .Start(
+                    new ReserveArgs("ord-retry"),
+                    new JobOptions { Retries = 2, RetryDelays = [TimeSpan.FromSeconds(1)] }
+                );
             retryWf.Root.Named("retry-step");
 
             var retryId = await retryHarness.Scheduler.EnqueueAsync(retryWf.Build(), AbortToken);

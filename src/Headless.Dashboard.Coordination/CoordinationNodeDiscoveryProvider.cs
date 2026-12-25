@@ -14,13 +14,16 @@ internal sealed class CoordinationNodeDiscoveryProvider(
     CurrentNodeIdentity? currentNodeIdentity = null
 ) : INodeDiscoveryProvider
 {
-    public async Task<IList<Node>> GetNodesAsync(string? ns = null, CancellationToken cancellationToken = default)
+    public async Task<IList<DashboardNode>> GetNodesAsync(
+        string? ns = null,
+        CancellationToken cancellationToken = default
+    )
     {
         var snapshots = await membership.GetLivenessSnapshotAsync(cancellationToken).ConfigureAwait(false);
         var endpointKey = options.Value.EndpointKey;
         var localNodeId = membership.Identity?.NodeId.Value;
         var localName = currentNodeIdentity?.Name;
-        var nodes = new List<Node>();
+        var nodes = new List<DashboardNode>();
 
         foreach (var snapshot in snapshots)
         {
@@ -51,7 +54,7 @@ internal sealed class CoordinationNodeDiscoveryProvider(
             }
 
             nodes.Add(
-                new Node
+                new DashboardNode
                 {
                     Id = nodeName,
                     Name = nodeName,
@@ -65,7 +68,7 @@ internal sealed class CoordinationNodeDiscoveryProvider(
         return nodes;
     }
 
-    public async Task<Node?> GetNodeAsync(
+    public async Task<DashboardNode?> GetNodeAsync(
         string nodeName,
         string? ns = null,
         CancellationToken cancellationToken = default

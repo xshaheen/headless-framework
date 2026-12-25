@@ -163,6 +163,7 @@ public sealed class LeaseRenewalStepTests : TestBase
     /// while its loss deadline, a plain timer, still fires on time; <see cref="HoldArms"/> keeps each new one unarmed
     /// until <see cref="ReleaseArms"/>, so the monitor schedules its renewal late.
     /// </summary>
+    // create-timer: holds wakes and arms back on the simulation clock
     private sealed class LateClock(SimulationClock clock) : TimeProvider
     {
         private readonly Lock _gate = new();

@@ -40,7 +40,6 @@ public sealed class IBusIntegrationTests : TestBase
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<DirectTestConsumer>();
-            messaging.Options.Version = "v1";
             messaging.UseInMemory();
             messaging.UseProcessLocalInMemoryStorage();
         });
@@ -75,7 +74,6 @@ public sealed class IBusIntegrationTests : TestBase
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<DirectTestConsumer>();
-            messaging.Options.Version = "v1";
             messaging.UseInMemory();
             messaging.UseProcessLocalInMemoryStorage();
         });
@@ -110,7 +108,6 @@ public sealed class IBusIntegrationTests : TestBase
         {
             messaging.AddConsumer<DirectTestConsumer>();
             messaging.AddConsumer<DirectAnalyticsConsumer>();
-            messaging.Options.Version = "v1";
             messaging.UseInMemory();
             messaging.UseProcessLocalInMemoryStorage();
         });
@@ -146,7 +143,6 @@ public sealed class IBusIntegrationTests : TestBase
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<DirectTestConsumer>();
-            messaging.Options.Version = "v1";
             messaging.Options.MessageNamePrefix = "myapp";
             messaging.UseInMemory();
             messaging.UseProcessLocalInMemoryStorage();
@@ -168,6 +164,47 @@ public sealed class IBusIntegrationTests : TestBase
         DirectTestConsumer.ReceivedMessages.Should().ContainSingle(m => m.Value == "prefixed-value");
     }
 
+    [Theory]
+    [InlineData(false, "prod.DirectTestMessage")]
+    [InlineData(true, "prod.direct-test-message.v1")]
+    public async Task should_prefix_the_name_built_from_the_message_type(bool useConventions, string expectedName)
+    {
+        // given - no declared or mapped name, so the name comes from the type
+        var services = new ServiceCollection();
+        services.AddLogging(x => x.AddProvider(LoggerProvider));
+        services.AddHeadlessMessaging(messaging =>
+        {
+            messaging.AddConsumer<DirectTestConsumerWithHeaders>();
+            messaging.Options.MessageNamePrefix = "prod";
+            if (useConventions)
+            {
+                messaging.UseConventions(static conventions =>
+                    conventions.UseKebabCaseMessageNames().WithMessageNameSuffix(".v1")
+                );
+            }
+
+            messaging.UseInMemory();
+            messaging.UseProcessLocalInMemoryStorage();
+        });
+
+        await using var provider = services.BuildServiceProvider();
+        await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+
+        // when
+        await provider
+            .GetRequiredService<IBus>()
+            .PublishAsync(new DirectTestMessage("type-named"), cancellationToken: AbortToken);
+        var received = await DirectTestConsumerWithHeaders.WaitForContextAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        // then
+        received.Should().BeTrue("the publisher and the consumer must build the same name");
+        DirectTestConsumerWithHeaders
+            .ReceivedContexts.Should()
+            .ContainSingle()
+            .Which.MessageName.Should()
+            .Be(expectedName);
+    }
+
     [Fact]
     public async Task should_include_custom_headers_in_message()
     {
@@ -180,7 +217,6 @@ public sealed class IBusIntegrationTests : TestBase
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<DirectTestConsumerWithHeaders>();
-            messaging.Options.Version = "v1";
             messaging.UseInMemory();
             messaging.UseProcessLocalInMemoryStorage();
         });
@@ -227,7 +263,6 @@ public sealed class IBusIntegrationTests : TestBase
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<DirectTestConsumerWithHeaders>();
-            messaging.Options.Version = "v1";
             messaging.UseInMemory();
             messaging.UseProcessLocalInMemoryStorage();
         });
@@ -268,7 +303,6 @@ public sealed class IBusIntegrationTests : TestBase
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<DirectTestConsumerWithHeaders>();
-            messaging.Options.Version = "v1";
             messaging.UseInMemory();
             messaging.UseProcessLocalInMemoryStorage();
         });
@@ -307,7 +341,6 @@ public sealed class IBusIntegrationTests : TestBase
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<DirectTestConsumer>();
-            messaging.Options.Version = "v1";
             messaging.UseInMemory();
             messaging.UseProcessLocalInMemoryStorage();
         });

@@ -67,6 +67,30 @@ public sealed class PaymobCashInOptionsTests
         result.IsValid.Should().BeTrue();
     }
 
+    public static readonly TheoryData<TimeSpan, bool> PaymentKeyLifetimes = new()
+    {
+        { TimeSpan.FromMinutes(1), false },
+        { TimeSpan.FromSeconds(61), true },
+        { TimeSpan.FromMilliseconds(90_500), false },
+        { TimeSpan.FromHours(1), true },
+        { TimeSpan.FromSeconds(int.MaxValue), true },
+        { TimeSpan.FromSeconds(int.MaxValue + 1L), false },
+    };
+
+    [Theory]
+    [MemberData(nameof(PaymentKeyLifetimes))]
+    public void should_accept_payment_key_lifetime_only_when_it_is_whole_seconds_above_one_minute(
+        TimeSpan lifetime,
+        bool valid
+    )
+    {
+        var options = _OptionsWithEndpoints("https://paymob.example.com/api") with { PaymentKeyLifetime = lifetime };
+
+        var result = new PaymobCashInOptionsValidator().Validate(options);
+
+        result.IsValid.Should().Be(valid);
+    }
+
     private static PaymobCashInOptions _OptionsWithEndpoints(string endpoint)
     {
         return new PaymobCashInOptions

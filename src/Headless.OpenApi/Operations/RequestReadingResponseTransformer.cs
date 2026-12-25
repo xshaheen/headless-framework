@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Http.Metadata;
 using Microsoft.AspNetCore.Mvc.ApiExplorer;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.AspNetCore.OpenApi;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Microsoft.OpenApi;
@@ -15,7 +16,7 @@ namespace Headless.OpenApi;
 /// <summary>
 /// Adds the responses the server writes before the handler runs, when it cannot read the request: 400 for an operation
 /// that binds a body or a route, query, header, or form value; 413 for an operation with a request body; and for an
-/// endpoint that validates an antiforgery token, the token header and its 400.
+/// endpoint that requires antiforgery validation, the token header and its 400, or the 400 of the cross-site check.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -23,7 +24,9 @@ namespace Headless.OpenApi;
 /// 400 problem; a body over the server's size limit raises it with 413. An endpoint with
 /// <see cref="IRequestSizeLimitMetadata"/> that lifts the limit gets no 413, and one that sets a limit names it. An
 /// invalid antiforgery token ends the request with 400, which the status-codes rewriter turns into a problem. The token
-/// header is optional: the form field <see cref="AntiforgeryOptions.FormFieldName"/> may carry the token instead.
+/// header is optional: the form field <see cref="AntiforgeryOptions.FormFieldName"/> may carry the token instead. An
+/// app that registers no antiforgery services still refuses a form that a browser sends from another site, because
+/// <c>WebApplication</c> adds <see cref="ICsrfProtection"/> by itself.
 /// </para>
 /// <para>
 /// Every response starts without content; <see cref="ProblemDetailsTransformer"/> types it later. A status the
@@ -57,7 +60,9 @@ internal sealed class RequestReadingResponseTransformer : IOpenApiOperationTrans
             reasons.Add("a parameter or the body is missing, malformed, or of the wrong type");
         }
 
-        if (_GetAntiforgeryOptions(description, context.ApplicationServices) is { } antiforgery)
+        var requiresAntiforgery = _RequiresAntiforgery(description);
+
+        if (requiresAntiforgery && _GetAntiforgeryOptions(context.ApplicationServices) is { } antiforgery)
         {
             reasons.Add("the antiforgery token is missing or invalid");
 
@@ -78,6 +83,10 @@ internal sealed class RequestReadingResponseTransformer : IOpenApiOperationTrans
                     }
                 );
             }
+        }
+        else if (requiresAntiforgery && _HasCrossSiteCheck(context.ApplicationServices))
+        {
+            reasons.Add("a browser sent it from another site");
         }
 
         if (reasons.Count > 0)
@@ -116,16 +125,27 @@ internal sealed class RequestReadingResponseTransformer : IOpenApiOperationTrans
 
     // The innermost metadata wins, as it does for the antiforgery middleware: DisableAntiforgery() after a form
     // parameter turns validation off.
-    private static AntiforgeryOptions? _GetAntiforgeryOptions(ApiDescription description, IServiceProvider services)
+    private static bool _RequiresAntiforgery(ApiDescription description)
     {
-        var metadata = description.GetEndpointMetadata().OfType<IAntiforgeryMetadata>().LastOrDefault();
+        return description.GetEndpointMetadata().OfType<IAntiforgeryMetadata>().LastOrDefault()
+            is { RequiresValidation: true };
+    }
 
-        if (metadata is not { RequiresValidation: true } || services.GetService<IAntiforgery>() is null)
-        {
-            return null;
-        }
+    private static AntiforgeryOptions? _GetAntiforgeryOptions(IServiceProvider services)
+    {
+        return services.GetService<IAntiforgery>() is null
+            ? null
+            : services.GetRequiredService<IOptions<AntiforgeryOptions>>().Value;
+    }
 
-        return services.GetRequiredService<IOptions<AntiforgeryOptions>>().Value;
+    // WebApplication leaves its cross-site check out when this setting is "true" or "1".
+    private static bool _HasCrossSiteCheck(IServiceProvider services)
+    {
+        var disabled = services.GetService<IConfiguration>()?["DisableCsrfProtection"];
+
+        return services.GetService<ICsrfProtection>() is not null
+            && !string.Equals(disabled, "true", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(disabled, "1", StringComparison.Ordinal);
     }
 
     // False when the endpoint lifts the limit; otherwise the endpoint's own limit, or null when the server's applies.

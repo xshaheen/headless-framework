@@ -46,18 +46,5 @@ public sealed class PostgreSqlStorageHealthCheckTests(PostgreSqlJobsCoordination
         protected override bool ShareContainer => false;
 
         public ValueTask StartAsync() => InitializeAsync();
-
-        protected override async ValueTask DisposeAsyncCore()
-        {
-            try
-            {
-                await base.DisposeAsyncCore();
-            }
-            catch (NpgsqlException)
-            {
-                // The test left the server stopped, so its database cannot be dropped; removing the container does it.
-                await Container.DisposeAsync();
-            }
-        }
     }
 }

@@ -59,6 +59,38 @@ public sealed class CacheEventsHubTests : TestBase
     }
 
     [Fact]
+    public async Task should_finish_asynchronous_handler_without_token_before_the_next_signal()
+    {
+        // given
+        await using var hub = _CreateHub();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var steps = new List<string>();
+        using var _1 = hub.Set.AddHandler(async e =>
+        {
+            await release.Task;
+            steps.Add($"handled {e.Key}");
+        });
+        using var _2 = hub.Remove.AddHandler(recordRemovalAsync);
+        using var _3 = hub.Clear.AddHandler(_ => steps.Add("cleared"));
+
+        // when
+        hub.OnSet("k1");
+        hub.OnRemove("k2");
+        hub.OnClear();
+        release.SetResult();
+        await hub.DrainAsync(AbortToken);
+
+        // then
+        steps.Should().Equal("handled k1", "removed k2", "cleared");
+
+        async Task recordRemovalAsync(CacheKeyEventArgs e)
+        {
+            await Task.Yield();
+            steps.Add($"removed {e.Key}");
+        }
+    }
+
+    [Fact]
     public void should_not_allocate_when_event_has_no_subscriber()
     {
         // given — no handler on Hit
@@ -371,6 +403,21 @@ public sealed class CacheEventsHubTests : TestBase
     }
 
     [Fact]
+    public void no_op_event_should_accept_asynchronous_handlers_without_token()
+    {
+        // given
+        var noOp = CacheEvents.NoOp.Hit;
+
+        // when
+        using var _1 = noOp.AddHandler(async _ => await Task.Yield());
+        using var _2 = noOp.AddHandler(_ => Task.CompletedTask);
+        using var _3 = noOp.AddHandler(_ => ValueTask.FromResult(true));
+
+        // then
+        noOp.HasHandlers.Should().BeFalse();
+    }
+
+    [Fact]
     public void no_op_event_should_validate_subscription_callbacks()
     {
         // given
@@ -387,6 +434,18 @@ public sealed class CacheEventsHubTests : TestBase
             .Throw<ArgumentNullException>();
         FluentActions
             .Invoking(() => noOp.AddHandler((AsyncEventHandler<CacheHitEventArgs>)null!))
+            .Should()
+            .Throw<ArgumentNullException>();
+        FluentActions
+            .Invoking(() => noOp.AddHandler((Func<CacheHitEventArgs, ValueTask>)null!))
+            .Should()
+            .Throw<ArgumentNullException>();
+        FluentActions
+            .Invoking(() => noOp.AddHandler((Func<CacheHitEventArgs, Task>)null!))
+            .Should()
+            .Throw<ArgumentNullException>();
+        FluentActions
+            .Invoking(() => noOp.AddHandler((Func<CacheHitEventArgs, ValueTask<bool>>)null!))
             .Should()
             .Throw<ArgumentNullException>();
         FluentActions.Invoking(() => noOp.Subscribe(null!)).Should().Throw<ArgumentNullException>();

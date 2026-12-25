@@ -107,8 +107,8 @@ public sealed class InMemorySeedReconcileTests : TestBase
         restored.IsPaused.Should().BeFalse();
         restored.Expression.Should().Be(declared.Expression);
         restored.ScheduleRevision.Should().Be(revisionBefore + 1);
-        restored.ReconciledThroughUtc.Should().Be(default);
-        restored.NextDueUtc.Should().Be(default);
+        restored.ReconciledThrough.Should().Be(default);
+        restored.NextDueAt.Should().Be(default);
     }
 
     [Fact]
@@ -204,7 +204,13 @@ public sealed class InMemorySeedReconcileTests : TestBase
                         TimeZoneId = "Europe/Berlin",
                         Description = "EU report",
                         Retries = 4,
-                        RetryIntervals = [10, 20, 30, 40],
+                        RetryDelays =
+                        [
+                            TimeSpan.FromSeconds(10),
+                            TimeSpan.FromSeconds(20),
+                            TimeSpan.FromSeconds(30),
+                            TimeSpan.FromSeconds(40),
+                        ],
                         OnNodeDeath = NodeDeathPolicy.MarkFailed,
                         CorrelationId = "corr-eu",
                         CausationId = "cause-eu",
@@ -230,7 +236,13 @@ public sealed class InMemorySeedReconcileTests : TestBase
         eu.ContractVersion.Should().Be("3", "the row is labelled with the registered contract version");
         eu.Description.Should().Be("EU report");
         eu.Retries.Should().Be(4);
-        eu.RetryIntervals.Should().Equal(10, 20, 30, 40);
+        eu.RetryDelays.Should()
+            .Equal(
+                TimeSpan.FromSeconds(10),
+                TimeSpan.FromSeconds(20),
+                TimeSpan.FromSeconds(30),
+                TimeSpan.FromSeconds(40)
+            );
         eu.OnNodeDeath.Should().Be(NodeDeathPolicy.MarkFailed);
         eu.CorrelationId.Should().Be("corr-eu");
         eu.CausationId.Should().Be("cause-eu");
@@ -493,7 +505,11 @@ public sealed class InMemorySeedReconcileTests : TestBase
                 "daily-us",
                 new ReportArgs("us"),
                 _DailyCron,
-                new RecurringJobOptions { Retries = 2, RetryIntervals = [10, 20] }
+                new RecurringJobOptions
+                {
+                    Retries = 2,
+                    RetryDelays = [TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(20)],
+                }
             )
         );
         var store = _Store(host);
@@ -504,7 +520,16 @@ public sealed class InMemorySeedReconcileTests : TestBase
         {
             x.Expression = _RuntimeExpression;
             x.Retries = 7;
-            x.RetryIntervals = [5, 5, 5, 5, 5, 5, 5];
+            x.RetryDelays =
+            [
+                TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(5),
+            ];
         });
 
         await _RunSeedAsync(host);
@@ -513,7 +538,17 @@ public sealed class InMemorySeedReconcileTests : TestBase
         reseeded.Expression.Should().Be(_DailyCron, "code wins on the expression");
         reseeded.ScheduleRevision.Should().Be(edited.ScheduleRevision + 1);
         reseeded.Retries.Should().Be(7, "retries are written only when the definition is created");
-        reseeded.RetryIntervals.Should().Equal(5, 5, 5, 5, 5, 5, 5);
+        reseeded
+            .RetryDelays.Should()
+            .Equal(
+                TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(5)
+            );
         reseeded.IsPaused.Should().BeTrue("the seed never writes pause state");
         _Region(reseeded).Should().Be("us");
     }
@@ -939,7 +974,7 @@ public sealed class InMemorySeedReconcileTests : TestBase
         {
             Id = Guid.NewGuid(),
             CronJobId = cronJobId,
-            ExecutionTime = _Now.UtcDateTime.AddMinutes(minuteOffset),
+            ScheduledAt = _Now.UtcDateTime.AddMinutes(minuteOffset),
             Status = status,
             Lease =
                 status == JobStatus.InProgress ? TestLeases.Held("node-a@incarnation", _Now.AddMinutes(5)) : default,

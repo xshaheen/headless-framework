@@ -1,6 +1,6 @@
 # Headless.Notifications.Abstractions
 
-Contracts for the Headless notification dispatch layer: send-ledger models, `INotificationDispatcher`, the enlisted `unit.Notifications` unit-of-work accessor, channel-choice policy and three-state preference merge, send-time template rendering (`INotificationRenderer`), delivery-status callback verification, and read-only ledger inspection (`INotificationLedgerInspector`).
+Contracts for the Headless notification dispatch layer: send-ledger models, `INotificationDispatcher`, the enlisted `unit.Notifications` unit-of-work accessor, channel-choice policy and three-state preference merge, send-time address lookup (`INotificationRecipientResolver`) and template rendering (`INotificationRenderer`), delivery-status callback verification, and read-only ledger inspection (`INotificationLedgerInspector`).
 
 ## Why use this package
 

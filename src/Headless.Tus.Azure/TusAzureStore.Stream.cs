@@ -7,6 +7,7 @@ using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
 using Azure.Storage.Blobs.Specialized;
 using Headless.Checks;
+using Headless.Tus.Internal;
 using Headless.Tus.Models;
 using Microsoft.Extensions.Logging;
 using tusdotnet.Extensions.Store;
@@ -99,7 +100,10 @@ public sealed partial class TusAzureStore
                 chunkLength: bytesWritten,
                 hasher,
                 checksumAlgorithm: hasher is null ? null : stream.GetUploadChecksumInfo()!.Algorithm,
-                awaitsTrailerVerification: _AwaitsTrailerVerification(cancellationToken)
+                awaitsTrailerVerification: TusChecksumTrailer.AwaitsVerification(
+                    _httpContextAccessor?.HttpContext?.Request,
+                    cancellationToken
+                )
             )
             .ConfigureAwait(false);
 
@@ -158,6 +162,7 @@ public sealed partial class TusAzureStore
             azureFile.Metadata.LastChunkChecksum = null;
             azureFile.Metadata.LastChunkOffset = chunkStartOffset;
             azureFile.Metadata.VerifiedOffset = awaitsTrailerVerification ? chunkStartOffset : null;
+            _DecideFinishedDeadline(azureFile.Metadata, chunkStartOffset + chunkLength);
 
             // allBlockIds was built from the committed list this request read, so the commit is fenced
             // on the ETag read alongside it: if another request committed in between, this commit

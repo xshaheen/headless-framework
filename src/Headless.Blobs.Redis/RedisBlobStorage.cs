@@ -39,7 +39,7 @@ namespace Headless.Blobs.Redis;
 /// <see cref="RedisBlobStorageOptions.MaxBlobSizeBytes"/> throw <see cref="ArgumentException"/>.
 /// </para>
 /// </remarks>
-internal sealed class RedisBlobStorage : IBlobStorage
+internal sealed class RedisBlobStorage : IBlobStorage, IStorageJsonOptionsSource
 {
     private readonly ILogger _logger;
     private readonly ISerializer _serializer;
@@ -163,6 +163,8 @@ internal sealed class RedisBlobStorage : IBlobStorage
 
     // Redis has no physical container: the backing hash is created lazily by the first write (see type remarks).
     public bool RequiresContainerProvisioning => false;
+
+    public JsonSerializerOptions StorageJsonOptions { get; init; } = JsonConstants.DefaultStorageJsonOptions;
 
     public RedisBlobStorage(
         IOptions<RedisBlobStorageOptions> optionsAccessor,
@@ -489,7 +491,7 @@ internal sealed class RedisBlobStorage : IBlobStorage
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
-                results[i] = new BlobBulkResult(container, items[i], Result<bool, Exception>.Fail(e));
+                results[i] = BlobBulkResult.Failed(container, items[i], e);
             }
         }
 
@@ -513,10 +515,9 @@ internal sealed class RedisBlobStorage : IBlobStorage
 
                     for (var j = 0; j < chunk.Length; j++)
                     {
-                        results[chunk[j].Index] = new BlobBulkResult(
-                            chunk[j].Location,
-                            Result<bool, Exception>.Ok(outcomes[j])
-                        );
+                        results[chunk[j].Index] = outcomes[j]
+                            ? BlobBulkResult.Succeeded(chunk[j].Location)
+                            : BlobBulkResult.NotFound(chunk[j].Location);
                     }
                 }
                 catch (OperationCanceledException oce) when (oce.CancellationToken == cancellationToken)
@@ -527,10 +528,7 @@ internal sealed class RedisBlobStorage : IBlobStorage
                 {
                     for (var j = 0; j < chunk.Length; j++)
                     {
-                        results[chunk[j].Index] = new BlobBulkResult(
-                            chunk[j].Location,
-                            Result<bool, Exception>.Fail(e)
-                        );
+                        results[chunk[j].Index] = BlobBulkResult.Failed(chunk[j].Location, e);
                     }
                 }
             }

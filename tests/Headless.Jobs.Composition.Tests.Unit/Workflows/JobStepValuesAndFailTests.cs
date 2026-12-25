@@ -314,7 +314,7 @@ public sealed class JobStepValuesAndFailTests : TestBase
                 Function = StepValuesTestModule.StepFunction,
                 ContractVersion = JobContract.InitialVersion,
                 Request = Encoding.UTF8.GetBytes("{\"v\":1}"),
-                ExecutionTime = clock.GetUtcNow().UtcDateTime,
+                ScheduledAt = clock.GetUtcNow().UtcDateTime,
             };
             var created = await store.ScheduleKeyedTimeJobAsync(key, gen1Job, expectedGeneration: null, AbortToken);
             created.Disposition.Should().Be(JobScheduleDisposition.Created);
@@ -354,7 +354,7 @@ public sealed class JobStepValuesAndFailTests : TestBase
                 Function = StepValuesTestModule.StepFunction,
                 ContractVersion = JobContract.InitialVersion,
                 Request = Encoding.UTF8.GetBytes("{\"v\":2}"),
-                ExecutionTime = clock.GetUtcNow().UtcDateTime.AddHours(2),
+                ScheduledAt = clock.GetUtcNow().UtcDateTime.AddHours(2),
             };
             var replaced = await store.ScheduleKeyedTimeJobAsync(
                 key,
@@ -564,7 +564,7 @@ public sealed class JobStepValuesAndFailTests : TestBase
                         Function = StepValuesTestModule.StepFunction,
                         ContractVersion = JobContract.InitialVersion,
                         Request = Encoding.UTF8.GetBytes("{\"v\":1}"),
-                        ExecutionTime = now.UtcDateTime,
+                        ScheduledAt = now.UtcDateTime,
                     },
                     new TimeJobEntity
                     {
@@ -572,7 +572,7 @@ public sealed class JobStepValuesAndFailTests : TestBase
                         Function = StepValuesTestModule.StepFunction,
                         ContractVersion = JobContract.InitialVersion,
                         Request = Encoding.UTF8.GetBytes("{\"v\":1}"),
-                        ExecutionTime = now.UtcDateTime,
+                        ScheduledAt = now.UtcDateTime,
                     },
                 ],
                 AbortToken
@@ -629,7 +629,7 @@ public sealed class JobStepValuesAndFailTests : TestBase
                 Id = fanOutRootId,
                 Function = StepValuesTestModule.StepFunction,
                 ContractVersion = JobContract.InitialVersion,
-                ExecutionTime = now.UtcDateTime.AddHours(1),
+                ScheduledAt = now.UtcDateTime.AddHours(1),
             };
             var fanOutBranch = new TimeJobEntity
             {
@@ -638,7 +638,7 @@ public sealed class JobStepValuesAndFailTests : TestBase
                 ContractVersion = JobContract.InitialVersion,
                 RunCondition = RunCondition.OnSuccess,
                 JoinId = fanOutJoinId,
-                ExecutionTime = now.UtcDateTime.AddHours(2),
+                ScheduledAt = now.UtcDateTime.AddHours(2),
             };
             var fanOutJoin = new TimeJobEntity
             {
@@ -647,7 +647,7 @@ public sealed class JobStepValuesAndFailTests : TestBase
                 ContractVersion = JobContract.InitialVersion,
                 RunCondition = RunCondition.OnSuccess,
                 JoinPolicy = JoinPolicy.AllSucceeded,
-                ExecutionTime = now.UtcDateTime.AddHours(3),
+                ScheduledAt = now.UtcDateTime.AddHours(3),
             };
             fanOutRoot.Children.Add(fanOutBranch);
             fanOutRoot.Children.Add(fanOutJoin);
@@ -656,7 +656,7 @@ public sealed class JobStepValuesAndFailTests : TestBase
             var edited1Again = (await store.GetTimeJobByIdAsync(root1Id, AbortToken))!;
             edited1Again.Request = Encoding.UTF8.GetBytes("{\"v\":3}");
             var editedFanOut = (await store.GetTimeJobByIdAsync(fanOutRootId, AbortToken))!;
-            editedFanOut.Children.Single(x => x.Id == fanOutBranchId).ExecutionTime = null;
+            editedFanOut.Children.Single(x => x.Id == fanOutBranchId).ScheduledAt = null;
 
             var actFanOutShape = () => store.UpdateTimeJobsAsync([edited1Again, editedFanOut], AbortToken);
             await actFanOutShape.Should().ThrowAsync<InvalidOperationException>();

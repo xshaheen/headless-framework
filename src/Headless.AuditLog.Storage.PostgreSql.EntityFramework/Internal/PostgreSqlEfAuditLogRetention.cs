@@ -14,7 +14,6 @@ internal sealed class PostgreSqlEfAuditLogRetention<TContext>(
 ) : EfAuditLogRetention<TContext>(dbFactory, storageOptions, timeProvider)
     where TContext : DbContext
 {
-    // One statement, so EF runs it through the context's execution strategy by itself.
     protected override Task<int> PurgeAsOwnerAsync(
         TContext context,
         DateTime cutoff,

@@ -26,7 +26,7 @@ public sealed class SqlServerDatabaseOwnershipTests(SqlServerOwnershipFixture fi
     [Fact]
     public async Task should_drop_every_owned_database_on_dispose_and_keep_the_others()
     {
-        var other = await SqlServerDatabaseOwnership.CreateAsync(fixture.AdminConnectionString, AbortToken);
+        var other = await SqlServerDatabaseOwnership.CreateAsync(() => fixture.AdminConnectionString, AbortToken);
         var derived = TestDatabaseOwner.Derived(other.OwnerId, "extra");
         await other.CreateDatabaseAsync(derived, AbortToken);
 
@@ -44,7 +44,7 @@ public sealed class SqlServerDatabaseOwnershipTests(SqlServerOwnershipFixture fi
         var orphan = TestDatabaseOwner.NewId();
         await _ExecuteAsync($"CREATE DATABASE [{orphan}]; CREATE DATABASE [{orphan}_extra];");
 
-        var next = await SqlServerDatabaseOwnership.CreateAsync(fixture.AdminConnectionString, AbortToken);
+        var next = await SqlServerDatabaseOwnership.CreateAsync(() => fixture.AdminConnectionString, AbortToken);
         await next.DisposeAsync();
 
         var databases = await _DatabasesAsync();

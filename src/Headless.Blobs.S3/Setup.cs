@@ -7,6 +7,7 @@ using Headless.Blobs.S3;
 using Headless.Checks;
 using Headless.Hosting;
 using Headless.IO;
+using Headless.Serializer;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -352,7 +353,15 @@ public static class SetupS3Blob
         var wrappedOptions = Options.Create(storageOptions);
         var normalizer = new S3BlobNamingNormalizer();
 
-        return _CreateS3Storage(s3Client, mimeTypeProvider, timeProvider, wrappedOptions, normalizer, logger);
+        return _CreateS3Storage(
+            s3Client,
+            mimeTypeProvider,
+            timeProvider,
+            wrappedOptions,
+            normalizer,
+            logger,
+            StorageJson.ForHost(serviceProvider)
+        );
     }
 
     private static S3BlobStorage _CreateS3Storage(
@@ -361,7 +370,8 @@ public static class SetupS3Blob
         TimeProvider timeProvider,
         IOptions<S3BlobStorageOptions> options,
         IBlobNamingNormalizer normalizer,
-        ILogger<S3BlobStorage> logger
+        ILogger<S3BlobStorage> logger,
+        JsonSerializerOptions storageJsonOptions
     )
     {
         // The store's S3BlobClient owns and disposes the client, which the readiness check also probes.
@@ -369,10 +379,12 @@ public static class SetupS3Blob
             ? new S3PublicUrlBlobStorage(s3Client, mimeTypeProvider, timeProvider, options, normalizer, logger)
             {
                 OwnsClient = false,
+                StorageJsonOptions = storageJsonOptions,
             }
             : new S3BlobStorage(s3Client, mimeTypeProvider, timeProvider, options, normalizer, logger)
             {
                 OwnsClient = false,
+                StorageJsonOptions = storageJsonOptions,
             };
     }
 
@@ -397,7 +409,8 @@ public static class SetupS3Blob
                 timeProvider,
                 options,
                 new S3BlobNamingNormalizer(),
-                logger
+                logger,
+                StorageJson.ForHost(serviceProvider)
             );
         });
 
@@ -439,7 +452,8 @@ public static class SetupS3Blob
                 timeProvider,
                 options,
                 new S3BlobNamingNormalizer(),
-                logger
+                logger,
+                StorageJson.ForHost(serviceProvider)
             );
         });
 

@@ -97,21 +97,21 @@ public sealed class JobWorkflow
             payload,
             payloadType: typeof(TRequest),
             options,
-            executionTime: null
+            scheduledAt: null
         );
     }
 
-    /// <summary>Authors this step at an explicit execution instant.</summary>
+    /// <summary>Authors this step at an explicit scheduled instant.</summary>
     public static JobWorkflowBuilder Start<TRequest>(
         TRequest payload,
-        DateTimeOffset executionTime,
+        DateTimeOffset scheduledAt,
         JobOptions? options = null
     )
         where TRequest : notnull
     {
         Argument.IsNotNull(payload);
 
-        return new JobWorkflowBuilder(jobType: null, payload, payloadType: typeof(TRequest), options, executionTime);
+        return new JobWorkflowBuilder(jobType: null, payload, payloadType: typeof(TRequest), options, scheduledAt);
     }
 
     /// <summary>Rejects implicit DateTime conversion; supply an explicit DateTimeOffset instant.</summary>
@@ -120,11 +120,7 @@ public sealed class JobWorkflow
         error: true
     )]
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-    public static JobWorkflowBuilder Start<TRequest>(
-        TRequest payload,
-        DateTime executionTime,
-        JobOptions? options = null
-    )
+    public static JobWorkflowBuilder Start<TRequest>(TRequest payload, DateTime scheduledAt, JobOptions? options = null)
         where TRequest : notnull =>
         throw new NotSupportedException(
             "Pass an explicit DateTimeOffset instant. Convert wall-clock times with an explicit time zone or offset."
@@ -137,14 +133,14 @@ public sealed class JobWorkflow
     public static JobWorkflowBuilder Start<TJob>(JobOptions? options = null)
         where TJob : IJob
     {
-        return new JobWorkflowBuilder(typeof(TJob), payload: null, payloadType: null, options, executionTime: null);
+        return new JobWorkflowBuilder(typeof(TJob), payload: null, payloadType: null, options, scheduledAt: null);
     }
 
-    /// <summary>Authors this step at an explicit execution instant.</summary>
-    public static JobWorkflowBuilder Start<TJob>(DateTimeOffset executionTime, JobOptions? options = null)
+    /// <summary>Authors this step at an explicit scheduled instant.</summary>
+    public static JobWorkflowBuilder Start<TJob>(DateTimeOffset scheduledAt, JobOptions? options = null)
         where TJob : IJob
     {
-        return new JobWorkflowBuilder(typeof(TJob), payload: null, payloadType: null, options, executionTime);
+        return new JobWorkflowBuilder(typeof(TJob), payload: null, payloadType: null, options, scheduledAt);
     }
 
     /// <summary>Rejects implicit DateTime conversion; supply an explicit DateTimeOffset instant.</summary>
@@ -153,7 +149,7 @@ public sealed class JobWorkflow
         error: true
     )]
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-    public static JobWorkflowBuilder Start<TJob>(DateTime executionTime, JobOptions? options = null)
+    public static JobWorkflowBuilder Start<TJob>(DateTime scheduledAt, JobOptions? options = null)
         where TJob : IJob =>
         throw new NotSupportedException(
             "Pass an explicit DateTimeOffset instant. Convert wall-clock times with an explicit time zone or offset."

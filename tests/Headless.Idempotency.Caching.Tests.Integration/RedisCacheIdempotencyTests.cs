@@ -12,8 +12,8 @@ namespace Tests;
 
 /// <summary>
 /// The cache provider over a real Redis, with two hosts on separate connections standing in for two replicas: the
-/// admission race, the zombie refusal after a takeover, replay and conflict across hosts, retention by the cache's own
-/// expiry, and the refusal of enlisted calls.
+/// admission race, the zombie refusal after a takeover, replay and conflict across hosts, a replacement by tag across
+/// hosts, retention by the cache's own expiry, and the refusal of enlisted calls.
 /// </summary>
 [Collection<RedisIdempotencyFixture>]
 public sealed class RedisCacheIdempotencyTests(RedisIdempotencyFixture fixture) : TestBase
@@ -134,6 +134,33 @@ public sealed class RedisCacheIdempotencyTests(RedisIdempotencyFixture fixture) 
     }
 
     [Fact]
+    public async Task should_replace_by_tag_on_one_host_the_result_another_host_completed_after_a_takeover()
+    {
+        // given
+        var prefix = _Prefix();
+        var key = _Key();
+        const string tag = "subject:1";
+        var clock = new FakeTimeProvider();
+        await using var hostA = await fixture.CreateHostAsync(prefix, clock, AbortToken);
+        await using var hostB = await fixture.CreateHostAsync(prefix, clock, AbortToken);
+
+        var first = await _AdmitAsync(hostA, key);
+        await hostA.Operations.AddTagAsync(first, tag, AbortToken);
+        clock.Advance(_Lease + TimeSpan.FromSeconds(1));
+        var second = await _AdmitAsync(hostB, key);
+        await hostB.Operations.CompleteAsync(second, _Bytes("stored"), _Contract, cancellationToken: AbortToken);
+
+        // when
+        var otherTag = await _ScrubAsync(hostA, "subject:2");
+        var replaced = await _ScrubAsync(hostA, tag);
+
+        // then
+        otherTag.Should().Be(0);
+        replaced.Should().Be(1, "the takeover kept the tag the first attempt added");
+        _Text((await hostB.Operations.GetResultAsync(key, AbortToken))!.Payload).Should().Be("scrubbed");
+    }
+
+    [Fact]
     public async Task should_drop_the_record_when_its_retention_ends_in_the_cache()
     {
         var prefix = _Prefix();
@@ -193,6 +220,16 @@ public sealed class RedisCacheIdempotencyTests(RedisIdempotencyFixture fixture) 
             _Fingerprint,
             leaseDuration: _Lease,
             retention: _Retention,
+            cancellationToken: AbortToken
+        );
+    }
+
+    private static async Task<int> _ScrubAsync(RedisIdempotencyHost host, string tag)
+    {
+        return await host.Operations.ReplaceResultsByTagAsync(
+            tag,
+            _Bytes("scrubbed"),
+            _Contract,
             cancellationToken: AbortToken
         );
     }

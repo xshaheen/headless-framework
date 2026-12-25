@@ -35,7 +35,7 @@ public static class JobsExecutionTimeoutScenarios
             {
                 var jobId = await scheduler.EnqueueAsync(
                     new TimeoutTestArgs(correlation, "hang-then-succeed"),
-                    new JobOptions { Retries = 1, RetryIntervals = [0] },
+                    new JobOptions { Retries = 1, RetryDelays = [TimeSpan.Zero] },
                     ct
                 );
 
@@ -92,7 +92,11 @@ public static class JobsExecutionTimeoutScenarios
             {
                 var jobId = await scheduler.EnqueueAsync(
                     new TimeoutFailFastArgs(correlation),
-                    new JobOptions { Retries = 3, RetryIntervals = [1, 2, 3] },
+                    new JobOptions
+                    {
+                        Retries = 3,
+                        RetryDelays = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(3)],
+                    },
                     ct
                 );
 
@@ -216,7 +220,7 @@ public static class JobsExecutionTimeoutScenarios
                 await dlProbe.Attempt1Entered.Task.WaitAsync(_WaitBudget, ct);
 
                 var peek = await store.GetNextWorkflowDeadlineAsync(ct);
-                var storeNow = new DateTimeOffset(DateTime.SpecifyKind(peek.StoreUtcNow!.Value, DateTimeKind.Utc));
+                var storeNow = new DateTimeOffset(DateTime.SpecifyKind(peek.StoreNow!.Value, DateTimeKind.Utc));
                 await setWorkflowDeadlineAtAsync(wfId, storeNow.AddSeconds(-5), ct);
 
                 var run = await Eventually.UntilAsync(

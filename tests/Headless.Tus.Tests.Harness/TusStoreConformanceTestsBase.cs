@@ -70,6 +70,60 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
         decoded.Should().ContainKey("is_confidential");
     }
 
+    // -- An id that is taken
+
+    [Theory]
+    [InlineData("regular", false)]
+    [InlineData("regular", true)]
+    [InlineData("partial", false)]
+    [InlineData("partial", true)]
+    [InlineData("final", false)]
+    [InlineData("final", true)]
+    public virtual async Task should_refuse_a_new_upload_whose_id_another_upload_has(string newUpload, bool finished)
+    {
+        // given - an upload that is finished, or one byte short of it, and an id provider that hands out its id again
+        const string metadata = "filename Zmlyc3QuYmlu";
+        var content = Faker.Random.Bytes(300);
+        var fileId = await Store.CreateFileAsync(content.Length, metadata, AbortToken);
+        await AppendAsync(fileId, finished ? content : content[..^1]);
+        var partialId = await Store.CreatePartialFileAsync(200, metadata: null, AbortToken);
+        await AppendAsync(partialId, Faker.Random.Bytes(200));
+        var repeating = await Backend.CreateStoreAsync(
+            LoggerFactory,
+            timeProvider: null,
+            new FixedFileIdProvider(fileId),
+            AbortToken
+        );
+
+        // when
+        var act = () =>
+            newUpload switch
+            {
+                "partial" => repeating.CreatePartialFileAsync(700, metadata: null, AbortToken),
+                "final" => repeating.CreateFinalFileAsync([partialId], metadata: null, AbortToken),
+                _ => repeating.CreateFileAsync(700, metadata: null, AbortToken),
+            };
+
+        // then - the creation fails with an error tusdotnet answers with 500, which clients retry, and the client of
+        // the first upload goes on as if it never happened
+        var refusal = await act.Should().ThrowAsync<Exception>();
+        refusal
+            .Which.Should()
+            .NotBeAssignableTo<tusdotnet.Models.TusStoreException>("tusdotnet answers that one with a fatal 400");
+        (await Store.GetUploadLengthAsync(fileId, AbortToken)).Should().Be(content.Length);
+        (await Store.GetUploadMetadataAsync(fileId, AbortToken)).Should().Be(metadata);
+
+        if (!finished)
+        {
+            (await Store.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(content.Length - 1);
+            await AppendAsync(fileId, content[^1..]);
+        }
+
+        (await ReadContentAsync(fileId)).Should().Equal(content);
+        await Store.DeleteFileAsync(fileId, AbortToken);
+        (await Store.FileExistAsync(fileId, AbortToken)).Should().BeFalse();
+    }
+
     /* Creation Defer Length Store */
 
     [Fact]

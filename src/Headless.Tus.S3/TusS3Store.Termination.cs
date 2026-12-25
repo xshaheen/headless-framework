@@ -14,11 +14,19 @@ public sealed partial class TusS3Store
     /// completed record, and its working set (state object and tail segments, recorded or not).
     /// </summary>
     /// <param name="fileId">the TUS file identifier to delete</param>
-    /// <param name="cancellationToken">token to cancel the operation</param>
+    /// <param name="cancellationToken">
+    /// token to cancel the operation until it deletes the first object; from then on it runs to its end
+    /// </param>
     /// <remarks>
     /// Works for an incomplete, completing, or completed upload, and succeeds when nothing is stored under the id. The
     /// state object goes last: until it is deleted the upload still reads as present, so a termination that fails
     /// partway leaves an upload the client can terminate again rather than half an upload that reads as gone.
+    /// <para>
+    /// The completed record goes after the finished object. A process that stops between the two leaves a finished
+    /// upload that still reads as present although its content is gone. Terminating it again removes the rest, and so
+    /// does <see cref="RemoveExpiredUploadsAsync"/> once the upload's deadline passes. Without a deadline, nothing else
+    /// removes it.
+    /// </para>
     /// <para>
     /// A storage failure is logged and rethrown, so a tus <c>DELETE</c> never reports success while objects remain.
     /// </para>
@@ -37,7 +45,7 @@ public sealed partial class TusS3Store
             // Every multipart upload on the key, not only the recorded one: a crashed or stale writer can leave one the
             // state never recorded, and it would otherwise hold its parts until the provider's abort rule.
             await _AbortMultipartUploadsOnFinishedKeyAsync(keys, fileId, cancellationToken).ConfigureAwait(false);
-            await _DeleteUploadObjectsAsync(keys, fileId, workingSet, cancellationToken).ConfigureAwait(false);
+            await _DeleteUploadObjectsAsync(keys, fileId, workingSet).ConfigureAwait(false);
         }
         catch (Exception e)
         {
@@ -122,31 +130,37 @@ public sealed partial class TusS3Store
     }
 
     /// <summary>
-    /// Deletes the upload's finished object and completed record together with its listed working set, then its
+    /// Deletes the upload's finished object, then its completed record together with its listed working set, then its
     /// state object last.
     /// </summary>
-    private async Task _DeleteUploadObjectsAsync(
-        TusS3Keys keys,
-        string fileId,
-        List<string> workingSet,
-        CancellationToken cancellationToken
-    )
+    /// <remarks>
+    /// The finished object goes in a request of its own. Storage can refuse one key of a batch and delete the rest, and
+    /// an object that outlives its record is never found again: the record and the state are what a repeated removal
+    /// and the cleanup look for. It takes no token, because a caller that cancels between the two requests would leave
+    /// a record whose content is gone.
+    /// </remarks>
+    private async Task _DeleteUploadObjectsAsync(TusS3Keys keys, string fileId, List<string> workingSet)
     {
+        await _s3.DeleteObjectAsync(
+                new DeleteObjectRequest { BucketName = _options.Bucket, Key = keys.FinishedObject(fileId) },
+                CancellationToken.None
+            )
+            .ConfigureAwait(false);
+
         var infoKey = keys.Info(fileId);
         List<string> objectKeys =
         [
-            keys.FinishedObject(fileId),
             keys.CompletedRecord(fileId),
             .. workingSet.Where(key => !string.Equals(key, infoKey, StringComparison.Ordinal)),
         ];
 
-        await _DeleteObjectKeysAsync(objectKeys, cancellationToken).ConfigureAwait(false);
+        await _DeleteObjectKeysAsync(objectKeys).ConfigureAwait(false);
 
         if (workingSet.Contains(infoKey, StringComparer.Ordinal))
         {
             await _s3.DeleteObjectAsync(
                     new DeleteObjectRequest { BucketName = _options.Bucket, Key = infoKey },
-                    cancellationToken
+                    CancellationToken.None
                 )
                 .ConfigureAwait(false);
         }
@@ -154,14 +168,14 @@ public sealed partial class TusS3Store
 
     /// <summary>Deletes the keys in batches, failing if storage refused any of them.</summary>
     /// <exception cref="AmazonS3Exception">Storage refused the delete of at least one key.</exception>
-    private Task _DeleteObjectKeysAsync(List<string> keys, CancellationToken cancellationToken)
+    private Task _DeleteObjectKeysAsync(List<string> keys)
     {
         return TusS3Requests.DeleteKeysAsync(
             _s3,
             _options.Bucket,
             keys,
             message => new AmazonS3Exception(message),
-            cancellationToken
+            CancellationToken.None
         );
     }
 }

@@ -6,6 +6,7 @@ using Amazon.SQS;
 using Amazon.SQS.Model;
 using Headless.Messaging;
 using Headless.Messaging.Aws;
+using Headless.Messaging.Transport;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
@@ -378,6 +379,62 @@ public sealed class AmazonSqsConsumerVisibilityTests : TestBase
         _sqs.Received(1).Dispose();
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(0)]
+    public async Task should_end_listening_normally_when_a_receive_is_dispatched_after_the_client_closed(
+        byte concurrency
+    )
+    {
+        // given: a loop held between its receive and the dispatch, in the report that the broker is back
+        var polls = 0;
+        _sqs.ReceiveMessageAsync(Arg.Any<ReceiveMessageRequest>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+                Interlocked.Increment(ref polls) == 1
+                    ? throw new HttpRequestException("SQS is unreachable")
+                    // Answered off the clock's thread: the loop is held below, and a held advance fires no more timers.
+                    : Task.Run(() => new ReceiveMessageResponse { Messages = [_Message("receipt-1")] })
+            );
+        var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var dispatch = new ManualResetEventSlim();
+        var handled = false;
+        await using var client = _CreateClient(concurrency);
+        client.OnMessageCallback = (_, _) =>
+        {
+            handled = true;
+            return Task.CompletedTask;
+        };
+        client.OnLogCallback = log =>
+        {
+            if (log.LogType == MqLogType.BrokerReachable)
+            {
+                received.TrySetResult();
+                dispatch.Wait(AbortToken);
+            }
+        };
+        var listening = client.ListeningAsync(TimeSpan.FromSeconds(1), AbortToken).AsTask();
+        await _time.WaitForTimerAsync(
+            due => due > TimeSpan.FromSeconds(1) && due <= TimeSpan.FromSeconds(2),
+            AbortToken
+        );
+        _time.Advance(TimeSpan.FromSeconds(2));
+        await received.Task.Bounded();
+
+        // when: the shutdown budget runs out and the client closes before the loop goes on
+        var drainArmed = _time.WatchForTimer(TimeSpan.FromSeconds(5));
+        var clientClosed = _ClientClosed();
+        var shutdown = client.ShutdownAsync(TimeSpan.FromSeconds(5), AbortToken).AsTask();
+        await drainArmed.Bounded();
+        _time.Advance(TimeSpan.FromSeconds(5));
+        await shutdown.Bounded();
+        await clientClosed.Bounded();
+        dispatch.Set();
+
+        // then
+        await listening.Bounded();
+        handled.Should().BeFalse();
+    }
+
     [Fact]
     public async Task should_return_within_the_timeout_and_close_in_the_background_when_giving_messages_back_hangs()
     {
@@ -532,6 +589,59 @@ public sealed class AmazonSqsConsumerVisibilityTests : TestBase
             .Where(entry => entry.VisibilityTimeout == 0)
             .Select(entry => entry.ReceiptHandle);
         released.Should().BeEquivalentTo("receipt-1", "receipt-2", "receipt-3");
+    }
+
+    [Fact]
+    public async Task should_release_unsettled_messages_on_shutdown_when_a_cancelled_heartbeat_call_never_returns()
+    {
+        // given: a handler that never finishes, and a heartbeat extension the AWS SDK leaves running once cancelled
+        _ReceiveOnce(_Message("receipt-1"));
+        var beatInFlight = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stuckBeat = new TaskCompletionSource<ChangeMessageVisibilityBatchResponse>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var released = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _sqs.ChangeMessageVisibilityBatchAsync(
+                Arg.Any<string>(),
+                Arg.Any<List<ChangeMessageVisibilityBatchRequestEntry>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call =>
+            {
+                var entry = call.Arg<List<ChangeMessageVisibilityBatchRequestEntry>>().Single();
+                if (entry.VisibilityTimeout != 0)
+                {
+                    beatInFlight.TrySetResult();
+                    return stuckBeat.Task;
+                }
+
+                released.TrySetResult(entry.ReceiptHandle);
+                return Task.FromResult(new ChangeMessageVisibilityBatchResponse());
+            });
+        var handlerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var client = _CreateClient(concurrency: 1);
+        client.OnMessageCallback = async (_, _) =>
+        {
+            handlerStarted.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, AbortToken);
+        };
+        var listening = client.ListeningAsync(TimeSpan.FromSeconds(1), AbortToken).AsTask();
+        await handlerStarted.Task.Bounded();
+        _time.Advance(TimeSpan.FromSeconds(10));
+        await beatInFlight.Task.Bounded();
+
+        // when: the drain spends the budget on the handler
+        var drainArmed = _time.WatchForTimer(TimeSpan.FromSeconds(7));
+        var clientClosed = _ClientClosed();
+        var shutdown = client.ShutdownAsync(TimeSpan.FromSeconds(7), AbortToken).AsTask();
+        await drainArmed.Bounded();
+        _time.Advance(TimeSpan.FromSeconds(7));
+        await shutdown.Bounded();
+
+        // then: the close does not wait for the stuck call
+        (await released.Task.Bounded()).Should().Be("receipt-1");
+        await clientClosed.Bounded();
+        await listening.Bounded();
     }
 
     private AmazonSqsConsumerClient _CreateClient(byte concurrency, Action<AmazonSqsMessagingOptions>? configure = null)

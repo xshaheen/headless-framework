@@ -105,8 +105,7 @@ public sealed class PostgreSqlDeliveryCoordinationTests(PostgreSqlTestFixture fi
         services.AddDbContext<CoordinationDbContext>(options =>
             options.UseNpgsql(unitConnectionString ?? fixture.ConnectionString)
         );
-        services.Configure<PostgreSqlOptions>(x => x.ConnectionString = configuredConnectionString);
-        services.Configure<MessagingOptions>(x => x.Version = "v1");
+        services.Configure<PostgreSqlMessagingOptions>(x => x.ConnectionString = configuredConnectionString);
         services.AddTestMessagingSchema();
         services.AddSingleton<IMessageSerializer, JsonUtf8Serializer>();
         services.AddSingleton(TimeProvider.System);
@@ -116,7 +115,7 @@ public sealed class PostgreSqlDeliveryCoordinationTests(PostgreSqlTestFixture fi
         var db = scope.ServiceProvider.GetRequiredService<CoordinationDbContext>();
         var factory = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
         IDeliveryCoordinationResolver storage = new RelationalDataStorage(
-            provider.GetRequiredService<IOptions<PostgreSqlOptions>>().Value.ToStorage(),
+            provider.GetRequiredService<IOptions<PostgreSqlMessagingOptions>>().Value.ToStorage(),
             provider.GetRequiredService<IOptions<MessagingOptions>>(),
             TestStorageOptions.For(),
             provider.GetRequiredService<IStorageTableNames>(),

@@ -207,7 +207,7 @@ public sealed class NatsReplyTransportTests(NatsFixture fixture) : TestBase
 
         // then — JetStream refused the send, so the request never left: not sent, with the transport's failure inside
         var thrown = await act.Should().ThrowAsync<RequestNotSentException>();
-        thrown.Which.InnerException.Should().BeOfType<PublisherSentFailedException>();
+        thrown.Which.InnerException.Should().BeOfType<MessageSendFailedException>();
     }
 
     [Fact]

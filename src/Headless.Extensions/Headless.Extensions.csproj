@@ -7,8 +7,11 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Domain" />
     <InternalsVisibleTo Include="Headless.Emails.Dev" />
+    <InternalsVisibleTo Include="Headless.Extensions.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Messaging" />
     <InternalsVisibleTo Include="Headless.MultiTenancy.Abstractions" />
     <InternalsVisibleTo Include="Headless.Sms.Dev" />
+    <InternalsVisibleTo Include="Headless.Tus" />
   </ItemGroup>
   <ItemGroup>
     <!-- Exclude contentfiles to avoid parallel build race condition with .pp preprocessing.

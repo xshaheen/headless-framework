@@ -25,7 +25,7 @@ public sealed class PostgreSqlSequenceIndexUpgradeTests(PostgreSqlTestFixture fi
         // given: a database at the steps the release shipped
         var schema = $"msg_seq_{Guid.NewGuid():N}"[..24];
         var current = TestMessagingSchema.Contribution(
-            new PostgreSqlOptions { ConnectionString = fixture.ConnectionString },
+            new PostgreSqlMessagingOptions { ConnectionString = fixture.ConnectionString },
             schema
         );
         var shipped = _Shipped(current, release);
@@ -40,15 +40,17 @@ public sealed class PostgreSqlSequenceIndexUpgradeTests(PostgreSqlTestFixture fi
             var provisioned = await runner.ApplyAsync(AbortToken);
             var after = await runner.RunAsync(SchemaRunnerMode.Verify, AbortToken);
 
-            // then: the release's history holds no changed step, provisioning adds the sequence-index step alone,
-            // and the index leads with the version
+            // then: the release's history holds no changed step, provisioning adds the later steps alone, and the
+            // index leads with the version
+            before.Should().OnlyContain(static m => m.Kind == SchemaMismatchKind.Missing);
             before
+                .Select(static m => m.Version)
                 .Should()
-                .ContainSingle()
-                .Which.Should()
-                .Match<SchemaMismatch>(m =>
-                    m.Kind == SchemaMismatchKind.Missing
-                    && m.Version == PostgreSqlMessagingSchemaContribution.SequenceIndexStepVersion
+                .Equal(
+                    PostgreSqlMessagingSchemaContribution.SequenceIndexStepVersion,
+                    PostgreSqlMessagingSchemaContribution.TrimIndexesStepVersion,
+                    PostgreSqlMessagingSchemaContribution.ContentSearchRemovalStepVersion,
+                    PostgreSqlMessagingSchemaContribution.RetryPickupStepVersion
                 );
             provisioned.Mismatches.Should().BeEmpty();
             provisioned
@@ -58,6 +60,21 @@ public sealed class PostgreSqlSequenceIndexUpgradeTests(PostgreSqlTestFixture fi
                         schema,
                         PostgreSqlMessagingSchemaContribution.Feature,
                         PostgreSqlMessagingSchemaContribution.SequenceIndexStepVersion
+                    ),
+                    new SchemaAppliedStep(
+                        schema,
+                        PostgreSqlMessagingSchemaContribution.Feature,
+                        PostgreSqlMessagingSchemaContribution.TrimIndexesStepVersion
+                    ),
+                    new SchemaAppliedStep(
+                        schema,
+                        PostgreSqlMessagingSchemaContribution.Feature,
+                        PostgreSqlMessagingSchemaContribution.ContentSearchRemovalStepVersion
+                    ),
+                    new SchemaAppliedStep(
+                        schema,
+                        PostgreSqlMessagingSchemaContribution.Feature,
+                        PostgreSqlMessagingSchemaContribution.RetryPickupStepVersion
                     )
                 );
             after.Should().BeEmpty();
@@ -79,7 +96,7 @@ public sealed class PostgreSqlSequenceIndexUpgradeTests(PostgreSqlTestFixture fi
         // given: a fully provisioned database
         var schema = $"msg_seq_{Guid.NewGuid():N}"[..24];
         var current = TestMessagingSchema.Contribution(
-            new PostgreSqlOptions { ConnectionString = fixture.ConnectionString },
+            new PostgreSqlMessagingOptions { ConnectionString = fixture.ConnectionString },
             schema
         );
 
@@ -113,12 +130,12 @@ public sealed class PostgreSqlSequenceIndexUpgradeTests(PostgreSqlTestFixture fi
         }
     }
 
-    // The contribution as the release built it: no sequence-index step, and, from 0.65.0, the pickup-index step with
+    // The contribution as the release built it: no sequence-index step or later one, and, from 0.65.0, the pickup-index step with
     // the version-led sequence index it shipped in place of the 0.64.0 one.
     private static SchemaContribution _Shipped(SchemaContribution current, string release)
     {
         var steps = current
-            .Steps.Where(static s =>
+            .Steps.TakeWhile(static s =>
                 !string.Equals(
                     s.Version,
                     PostgreSqlMessagingSchemaContribution.SequenceIndexStepVersion,

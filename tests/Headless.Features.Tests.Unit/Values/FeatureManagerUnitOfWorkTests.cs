@@ -6,6 +6,7 @@ using Headless.Features;
 using Headless.Features.Resources;
 using Headless.Messaging;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 
@@ -23,8 +24,8 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
 
     private readonly ICurrentTenant _currentTenant = Substitute.For<ICurrentTenant>();
     private readonly IBus _bus = Substitute.For<IBus>();
-    private readonly IFeatureValueProvider _writer = Substitute.For<IFeatureValueProvider>();
-    private readonly IFeatureValueProvider _fallback = Substitute.For<IFeatureValueProvider>();
+    private readonly IEnlistableFeatureValueProvider _writer = Substitute.For<IEnlistableFeatureValueProvider>();
+    private readonly IEnlistableFeatureValueProvider _fallback = Substitute.For<IEnlistableFeatureValueProvider>();
     private readonly IUnitOfWork _unit = Substitute.For<IUnitOfWork>();
     private readonly List<Func<ValueTask>> _afterCommit = [];
     private readonly FeatureManager _sut;
@@ -35,14 +36,6 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
         hostIdentity.HostName.Returns("prod/orders-7d");
         _writer.Name.Returns(_Writer);
         _fallback.Name.Returns(_Fallback);
-        _fallback
-            .GetAllEnlistedAsync(
-                Arg.Any<IUnitOfWork>(),
-                Arg.Any<FeatureDefinition[]>(),
-                Arg.Any<string?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns([]);
         _writer
             .HandleContextAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
             .Returns(Substitute.For<IAsyncDisposable>());
@@ -51,6 +44,7 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
 
         _sut = new FeatureManager(
             _definitionManager,
+            Substitute.For<IFeatureValueStore>(),
             _valueProviderManager,
             new DefaultFeatureErrorsDescriptor(),
             hostIdentity,
@@ -98,11 +92,12 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
     }
 
     [Fact]
-    public async Task should_read_the_fallback_inside_the_unit_and_store_nothing_when_it_matches()
+    public async Task should_store_every_value_in_the_unit_without_reading_a_lower_provider()
     {
-        // given fallbacks the unit already wrote, which only a read inside the unit can see
-        var reports = _Define("Reports");
-        var exports = _Define("Exports");
+        // given a lower provider that already supplies one of the written values
+        _Define("Reports");
+        _Define("Exports");
+        _Define("Audit");
         _fallback
             .GetAllEnlistedAsync(_unit, Arg.Any<FeatureDefinition[]>(), null, AbortToken)
             .Returns([new FeatureValue("Reports", "true"), new FeatureValue("Exports", "false")]);
@@ -111,49 +106,42 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
         {
             ["Reports"] = "true",
             ["Exports"] = "true",
+            ["Audit"] = null,
         };
 
         // when
         await _sut.SetAsync(_unit, values, _Writer, "tenant-a", cancellationToken: AbortToken);
 
-        // then one batched enlisted fallback read resolved both features
-        await _fallback
-            .Received(1)
-            .GetAllEnlistedAsync(_unit, Arg.Is<FeatureDefinition[]>(a => a.Length == 2), null, AbortToken);
-        await _fallback.DidNotReceiveWithAnyArgs().GetAllAsync(default!, default, AbortToken);
-        await _fallback.DidNotReceiveWithAnyArgs().GetOrDefaultAsync(default!, default, AbortToken);
-        await _fallback.DidNotReceiveWithAnyArgs().GetOrDefaultEnlistedAsync(default!, default!, default, AbortToken);
+        // then the equal value is stored like the other, and null still clears
         await _writer
             .Received(1)
             .SetAllEnlistedAsync(
                 _unit,
                 Arg.Is<IReadOnlyList<KeyValuePair<FeatureDefinition, string?>>>(x =>
-                    x.Count == 2 && x[0].Value == null && x[1].Value == "true"
+                    x.Count == 3 && x[0].Value == "true" && x[1].Value == "true" && x[2].Value == null
                 ),
                 "tenant-a",
                 AbortToken
             );
+        await _fallback.DidNotReceiveWithAnyArgs().GetAllEnlistedAsync(default!, default!, default, AbortToken);
+        await _fallback.DidNotReceiveWithAnyArgs().GetOrDefaultEnlistedAsync(default!, default!, default, AbortToken);
+        await _fallback.DidNotReceiveWithAnyArgs().GetAllAsync(default!, default, AbortToken);
     }
 
     [Fact]
-    public async Task should_read_a_non_store_fallback_through_its_ordinary_read()
+    public async Task should_answer_an_enlisted_read_from_the_ordinary_one_by_default()
     {
         // given a default-value-style provider, whose values do not live in the unit's database
-        _Define("Reports");
-        _valueProviderManager.ValueProviders.Returns([_writer, new ConstantProvider("true")]);
+        var definition = _Define("Reports");
+        IFeatureValueReadProvider sut = new ConstantProvider("true");
 
         // when
-        await _sut.SetAsync(_unit, _Values("Reports", "true"), _Writer, "tenant-a", cancellationToken: AbortToken);
+        var single = await sut.GetOrDefaultEnlistedAsync(_unit, definition, providerKey: null, AbortToken);
+        var batch = await sut.GetAllEnlistedAsync(_unit, [definition], providerKey: null, AbortToken);
 
-        // then the default enlisted read served it, so the inherited value is not stored
-        await _writer
-            .Received(1)
-            .SetAllEnlistedAsync(
-                _unit,
-                Arg.Is<IReadOnlyList<KeyValuePair<FeatureDefinition, string?>>>(x => x.Single().Value == null),
-                "tenant-a",
-                AbortToken
-            );
+        // then
+        single.Should().Be("true");
+        batch.Should().ContainSingle().Which.Value.Should().Be("true");
     }
 
     [Fact]
@@ -165,10 +153,32 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
 
         // when
         var act = () =>
-            _sut.SetAsync(_unit, _Values("Reports", "true"), _Writer, "tenant-a", forceToSet: true, AbortToken);
+            _sut.SetAsync(_unit, _Values("Reports", "true"), _Writer, "tenant-a", cancellationToken: AbortToken);
 
         // then
-        await act.Should().ThrowAsync<NotSupportedException>().WithMessage($"*'{_Writer}'*");
+        await act.Should()
+            .ThrowAsync<NotSupportedException>()
+            .WithMessage($"*'{_Writer}'*{nameof(IEnlistableFeatureValueProvider)}*");
+        _afterCommit.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_refuse_every_provider_of_a_name_when_one_cannot_enlist()
+    {
+        // given two writers under one name, of which only the first can join the unit
+        _Define("Reports");
+        _valueProviderManager.ValueProviders.Returns([_writer, new AutonomousOnlyProvider(_Writer)]);
+
+        // when
+        var set = () =>
+            _sut.SetAsync(_unit, _Values("Reports", "true"), _Writer, "tenant-a", cancellationToken: AbortToken);
+        var delete = () => _sut.DeleteAsync(_unit, _Writer, "tenant-a", AbortToken);
+
+        // then the unit holds no half of the write or the delete
+        await set.Should().ThrowAsync<NotSupportedException>().WithMessage($"*'{_Writer}'*");
+        await delete.Should().ThrowAsync<NotSupportedException>().WithMessage($"*'{_Writer}'*");
+        await _writer.DidNotReceiveWithAnyArgs().SetAllEnlistedAsync(default!, default!, default, AbortToken);
+        await _writer.DidNotReceiveWithAnyArgs().DeleteAllEnlistedAsync(default!, default, AbortToken);
         _afterCommit.Should().BeEmpty();
     }
 
@@ -192,7 +202,7 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
     public async Task should_delete_through_every_writable_provider_and_announce_the_names_once_after_commit()
     {
         // given two writable providers under one name that store overlapping names
-        var second = Substitute.For<IFeatureValueProvider>();
+        var second = Substitute.For<IEnlistableFeatureValueProvider>();
         second.Name.Returns(_Writer);
         _valueProviderManager.ValueProviders.Returns([_writer, second, _fallback]);
         _writer.DeleteAllEnlistedAsync(_unit, "tenant-a", AbortToken).Returns(["Reports", "Exports"]);

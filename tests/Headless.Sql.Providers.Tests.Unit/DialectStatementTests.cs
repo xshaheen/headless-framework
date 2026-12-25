@@ -2,6 +2,7 @@
 
 using Headless.Sql;
 using Headless.Sql.PostgreSql;
+using Headless.Sql.Sqlite;
 using Headless.Sql.SqlServer;
 using Headless.Testing.Tests;
 
@@ -47,11 +48,23 @@ public sealed class DialectStatementTests : TestBase
     }
 
     [Fact]
+    public void should_not_hold_a_lock_after_a_plain_read()
+    {
+        SqlServerDialect.Instance.ReadWithoutHoldingLock("[s].[t]").Should().Be("[s].[t] WITH (READCOMMITTED)");
+        PostgreSqlDialect.Instance.ReadWithoutHoldingLock("\"s\".\"t\"").Should().Be("\"s\".\"t\"");
+        SqliteDialect.Instance.ReadWithoutHoldingLock("\"t\"").Should().Be("\"t\"");
+    }
+
+    [Fact]
     public void should_lock_rows_and_key_ranges_and_read_past_locks_under_any_isolation_on_sql_server()
     {
         var dialect = SqlServerDialect.Instance;
 
         dialect.Render(_LockedRead(dialect)).Should().Contain("UPDLOCK, HOLDLOCK, ROWLOCK");
+        dialect
+            .Render(_LockedRead(dialect) with { LockAbsentKey = false })
+            .Should()
+            .Contain("WITH (UPDLOCK, ROWLOCK)", "only a row that exists is locked");
         dialect.Render(_Insert(dialect)).Should().Contain("UPDLOCK, HOLDLOCK");
         dialect.Render(_Claim(dialect)).Should().Contain("READPAST").And.Contain("READCOMMITTEDLOCK");
         dialect.Render(_Delete(dialect)).Should().Contain("READPAST").And.Contain("READCOMMITTEDLOCK");
@@ -277,6 +290,28 @@ public sealed class DialectStatementTests : TestBase
             type,
             new(d.Quote("PK_t"), [d.Quote("p"), d.Quote("k")])
         );
+
+    [Fact]
+    public void should_seek_a_claim_on_sql_server_alone_and_keep_its_lock_hints()
+    {
+        var sqlServer = SqlServerDialect.Instance;
+        var postgreSql = PostgreSqlDialect.Instance;
+
+        sqlServer
+            .Render(_Claim(sqlServer) with { Seek = true })
+            .Should()
+            .Be(
+                sqlServer
+                    .Render(_Claim(sqlServer))
+                    .Replace("WITH (UPDLOCK", "WITH (FORCESEEK, UPDLOCK", StringComparison.Ordinal)
+            )
+            .And.Contain("WITH (FORCESEEK, UPDLOCK, READPAST, ROWLOCK, READCOMMITTEDLOCK)");
+        sqlServer.Render(_Claim(sqlServer)).Should().NotContain("FORCESEEK");
+        postgreSql
+            .Render(_Claim(postgreSql) with { Seek = true })
+            .Should()
+            .Be(postgreSql.Render(_Claim(postgreSql)), "PostgreSQL has no such hint and must run the same text");
+    }
 
     private static SqlClaimNext _Claim(ISqlDialect d) =>
         new(

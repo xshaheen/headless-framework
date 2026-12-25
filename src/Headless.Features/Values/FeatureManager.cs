@@ -7,6 +7,8 @@ using Headless.Context;
 using Headless.Features.Resources;
 using Headless.Messaging;
 using Headless.MultiTenancy;
+using Headless.Primitives;
+using Headless.Serializer;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -20,14 +22,18 @@ namespace Headless.Features;
 /// </summary>
 public sealed class FeatureManager(
     IFeatureDefinitionManager definitionManager,
+    IFeatureValueStore valueStore,
     IFeatureValueProviderManager valueProviderManager,
     IFeatureErrorsDescriptor errorsDescriptor,
     IHostIdentityAccessor hostIdentity,
     ICurrentTenant currentTenant,
     IBus? bus = null,
     ILogger<FeatureManager>? logger = null
-) : IFeatureManager, IUnitOfWorkFeatures
+) : IFeatureManager, IUnitOfWorkFeatures, IStorageJsonOptionsSource
 {
+    /// <inheritdoc/>
+    public JsonSerializerOptions StorageJsonOptions { get; init; } = JsonConstants.DefaultStorageJsonOptions;
+
     // A system message: a change made from host scope carries no tenant, and its announcement must still reach peers
     // when the host requires a tenant on every publish.
     private static readonly PublishOptions _ChangedPublishOptions = new() { IsSystemMessage = true };
@@ -36,7 +42,7 @@ public sealed class FeatureManager(
 
     /// <inheritdoc/>
     /// <exception cref="ArgumentNullException"><paramref name="name"/> is <see langword="null"/>. Also thrown for <paramref name="providerName"/> when <paramref name="fallback"/> is <see langword="false"/>.</exception>
-    /// <exception cref="ConflictException">The feature named <paramref name="name"/> is not defined.</exception>
+    /// <exception cref="Headless.Primitives.ConflictException">The feature named <paramref name="name"/> is not defined.</exception>
     public async Task<FeatureValue> GetAsync(
         string name,
         string? providerName = null,
@@ -195,7 +201,6 @@ public sealed class FeatureManager(
         string? providerKey,
         bool fallback,
         CancellationToken cancellationToken,
-        IUnitOfWork? unitOfWork = null,
         bool enterContext = true
     )
     {
@@ -231,10 +236,8 @@ public sealed class FeatureManager(
         // chain takes providerKey (SkipWhile guarantees it is the requested provider) and the rest read
         // the provider's default scope, exactly as the per-definition walk did.
         var pending = definitions.ToList();
-        var cached = unitOfWork is null
-            ? await _ReadCachedChainAsync(providerList, pending, providerName, providerKey, cancellationToken)
-                .ConfigureAwait(false)
-            : null;
+        var cached = await _ReadCachedChainAsync(providerList, pending, providerName, providerKey, cancellationToken)
+            .ConfigureAwait(false);
 
         for (var i = 0; i < providerList.Length; i++)
         {
@@ -255,15 +258,9 @@ public sealed class FeatureManager(
 
             var allowedArray = allowed.ToArray();
             var values = _TryAnswerFromCache(cached?[i]?.Entries, allowedArray)
-                ?? (
-                    unitOfWork is null
-                        ? await provider
-                            .GetAllAsync(allowedArray, cached?[i]?.Key ?? pk, cancellationToken)
-                            .ConfigureAwait(false)
-                        : await provider
-                            .GetAllEnlistedAsync(unitOfWork, allowedArray, pk, cancellationToken)
-                            .ConfigureAwait(false)
-                );
+                ?? await provider
+                    .GetAllAsync(allowedArray, cached?[i]?.Key ?? pk, cancellationToken)
+                    .ConfigureAwait(false);
             var resolved = _ToResolvedValues(values);
 
             if (resolved.Count == 0)
@@ -326,13 +323,12 @@ public sealed class FeatureManager(
 
     /// <inheritdoc/>
     /// <exception cref="ArgumentNullException"><paramref name="name"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ConflictException">The feature named <paramref name="name"/> is not defined (<c>g:feature_not_defined</c>), the provider named <paramref name="providerName"/> is not registered (<c>g:feature_provider_not_found</c>), the provider is read-only (<c>g:feature_provider_readonly</c>), or the feature's <c>Providers</c> list excludes the provider (<c>g:feature_provider_not_allowed</c>).</exception>
+    /// <exception cref="Headless.Primitives.ConflictException">The feature named <paramref name="name"/> is not defined (<c>g:feature_not_defined</c>), the provider named <paramref name="providerName"/> is not registered (<c>g:feature_provider_not_found</c>), the provider is read-only (<c>g:feature_provider_readonly</c>), or the feature's <c>Providers</c> list excludes the provider (<c>g:feature_provider_not_allowed</c>).</exception>
     public Task SetAsync(
         string name,
         string? value,
         string providerName,
         string? providerKey,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     )
     {
@@ -340,17 +336,16 @@ public sealed class FeatureManager(
 
         var values = new Dictionary<string, string?>(StringComparer.Ordinal) { [name] = value };
 
-        return SetAsync(values, providerName, providerKey, forceToSet, cancellationToken);
+        return SetAsync(values, providerName, providerKey, cancellationToken);
     }
 
     /// <inheritdoc/>
     /// <exception cref="ArgumentNullException"><paramref name="values"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ConflictException">A feature in <paramref name="values"/> is not defined (<c>g:feature_not_defined</c>), the provider named <paramref name="providerName"/> is not registered (<c>g:feature_provider_not_found</c>), the provider is read-only (<c>g:feature_provider_readonly</c>), or the feature's <c>Providers</c> list excludes the provider (<c>g:feature_provider_not_allowed</c>).</exception>
+    /// <exception cref="Headless.Primitives.ConflictException">A feature in <paramref name="values"/> is not defined (<c>g:feature_not_defined</c>), the provider named <paramref name="providerName"/> is not registered (<c>g:feature_provider_not_found</c>), the provider is read-only (<c>g:feature_provider_readonly</c>), or the feature's <c>Providers</c> list excludes the provider (<c>g:feature_provider_not_allowed</c>).</exception>
     public Task SetAsync(
         IReadOnlyDictionary<string, string?> values,
         string providerName,
         string? providerKey,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     )
     {
@@ -359,7 +354,6 @@ public sealed class FeatureManager(
             values,
             providerName,
             providerKey,
-            forceToSet,
             expectedVersion: null,
             cancellationToken
         );
@@ -455,22 +449,13 @@ public sealed class FeatureManager(
         string providerName,
         string? providerKey,
         string version,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     )
     {
         Argument.IsNotNullOrEmpty(values);
         Argument.IsNotNullOrWhiteSpace(version);
 
-        return _SetCoreAsync(
-            unitOfWork: null,
-            values,
-            providerName,
-            providerKey,
-            forceToSet,
-            version,
-            cancellationToken
-        );
+        return _SetCoreAsync(unitOfWork: null, values, providerName, providerKey, version, cancellationToken);
     }
 
     /// <summary>Returns the definition of <paramref name="name"/> when it may be written through the provider.</summary>
@@ -483,13 +468,13 @@ public sealed class FeatureManager(
         Argument.IsNotNull(name);
 
         var feature = await definitionManager.FindAsync(name, cancellationToken).ConfigureAwait(false)
-            ?? throw new ConflictException(errorsDescriptor.FeatureIsNotDefined(name));
+            ?? throw Error.Conflict(errorsDescriptor.FeatureIsNotDefined(name));
 
         // A feature that names its providers (for example only "Edition") must not take a value from another one: a
         // tenant value would otherwise override what the plan grants.
         if (!_AllowsProvider(feature, providerName))
         {
-            throw new ConflictException(errorsDescriptor.ProviderNotAllowed(name, providerName));
+            throw Error.Conflict(errorsDescriptor.ProviderNotAllowed(name, providerName));
         }
 
         return feature;
@@ -502,9 +487,7 @@ public sealed class FeatureManager(
             .ValueProviders.SkipWhile(p => !string.Equals(p.Name, providerName, StringComparison.Ordinal))
             .ToList();
 
-        return providers.Count == 0
-            ? throw new ConflictException(errorsDescriptor.ProviderNotFound(providerName))
-            : providers;
+        return providers.Count == 0 ? throw Error.Conflict(errorsDescriptor.ProviderNotFound(providerName)) : providers;
     }
 
     /// <summary>Returns every provider registered under <paramref name="providerName"/>, all of which must be writable.</summary>
@@ -520,11 +503,21 @@ public sealed class FeatureManager(
             // otherwise leave the providers ahead of it already written.
             writeProviders.Add(
                 provider as IFeatureValueProvider
-                    ?? throw new ConflictException(errorsDescriptor.ProviderIsReadonly(providerName))
+                    ?? throw Error.Conflict(errorsDescriptor.ProviderIsReadonly(providerName))
             );
         }
 
         return writeProviders;
+    }
+
+    /// <summary>Returns <paramref name="provider"/> when its writes can join a unit of work, and refuses it otherwise.</summary>
+    private static IEnlistableFeatureValueProvider _Enlistable(IFeatureValueProvider provider)
+    {
+        return provider as IEnlistableFeatureValueProvider
+            ?? throw new NotSupportedException(
+                $"The feature value provider '{provider.Name}' cannot write inside a unit of work. Write through the "
+                    + $"injected IFeatureManager, or implement {nameof(IEnlistableFeatureValueProvider)}."
+            );
     }
 
     /// <summary>The one provider a versioned group belongs to: a version covers one store, never several.</summary>
@@ -547,35 +540,25 @@ public sealed class FeatureManager(
         IReadOnlyDictionary<string, string?> values,
         string providerName,
         string? providerKey,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     )
     {
         Argument.IsNotNull(unitOfWork);
 
-        return _SetCoreAsync(
-            unitOfWork,
-            values,
-            providerName,
-            providerKey,
-            forceToSet,
-            expectedVersion: null,
-            cancellationToken
-        );
+        return _SetCoreAsync(unitOfWork, values, providerName, providerKey, expectedVersion: null, cancellationToken);
     }
 
     /// <summary>
-    /// Validates every feature and the provider, clears values equal to their fallback, and writes them through each
-    /// provider registered under <paramref name="providerName"/>. With a unit, the fallback comparison and the writes
-    /// run inside its transaction and the change is announced after it commits. With <paramref name="expectedVersion"/>,
-    /// the one provider writes only while the group still has that version.
+    /// Validates every feature and the provider, and writes the values as given through each provider registered under
+    /// <paramref name="providerName"/>. With a unit, the writes run inside its transaction and the change is announced
+    /// after it commits. With <paramref name="expectedVersion"/>, the one provider writes only while the group still has
+    /// that version.
     /// </summary>
     private async Task<string> _SetCoreAsync(
         IUnitOfWork? unitOfWork,
         IReadOnlyDictionary<string, string?> values,
         string providerName,
         string? providerKey,
-        bool forceToSet,
         string? expectedVersion,
         CancellationToken cancellationToken
     )
@@ -606,21 +589,10 @@ public sealed class FeatureManager(
             writeProviders = [_VersionedProvider(providerName, writeProviders)];
         }
 
-        var nextProvider = providers.Find(p => !string.Equals(p.Name, providerName, StringComparison.Ordinal));
-
-        // A batch of clears has nothing to compare, so it skips opening the provider context.
-        if (nextProvider is not null && !forceToSet && writes.Exists(write => write.Value is not null))
+        if (unitOfWork is not null)
         {
-            await _ClearFallbackEqualValuesAsync(
-                    writes,
-                    providers,
-                    providerName,
-                    providerKey,
-                    nextProvider.Name,
-                    unitOfWork,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            // Refused before anything is written, so a provider that cannot enlist leaves none ahead of it written.
+            writeProviders.ForEach(static provider => _Enlistable(provider));
         }
 
         var committedVersion = string.Empty;
@@ -637,7 +609,10 @@ public sealed class FeatureManager(
                 }
                 catch (DBConcurrencyException exception)
                 {
-                    throw new VersionMismatchException(errorsDescriptor.VersionMismatch(providerName), exception);
+                    throw new VersionMismatchException(
+                        Error.Conflict(errorsDescriptor.VersionMismatch(providerName)),
+                        innerException: exception
+                    );
                 }
             }
             else if (unitOfWork is null)
@@ -646,7 +621,7 @@ public sealed class FeatureManager(
             }
             else
             {
-                await provider
+                await _Enlistable(provider)
                     .SetAllEnlistedAsync(unitOfWork, writes, providerKey, cancellationToken)
                     .ConfigureAwait(false);
             }
@@ -662,100 +637,6 @@ public sealed class FeatureManager(
         }
 
         return committedVersion;
-    }
-
-    /// <summary>
-    /// Replaces with <see langword="null"/> every value that equals what the next provider would supply, so the
-    /// feature keeps inheriting it instead of pinning a copy.
-    /// </summary>
-    private async Task _ClearFallbackEqualValuesAsync(
-        List<KeyValuePair<FeatureDefinition, string?>> writes,
-        List<IFeatureValueReadProvider> providers,
-        string providerName,
-        string? providerKey,
-        string nextProviderName,
-        IUnitOfWork? unitOfWork,
-        CancellationToken cancellationToken
-    )
-    {
-        await using (
-            await providers[0].HandleContextAsync(providerName, providerKey, cancellationToken).ConfigureAwait(false)
-        )
-        {
-            // Without the edition of the tenant being written, the comparison would run against the wrong fallback
-            // (the default, or the caller's own edition) and could drop a value that differs from what the tenant
-            // really inherits. Keeping the value as written is the safe answer.
-            if (!await _CanResolveFallbackEditionAsync(providers, cancellationToken).ConfigureAwait(false))
-            {
-                return;
-            }
-
-            var fallbackCandidates = new List<FeatureDefinition>(writes.Count);
-
-            foreach (var (feature, value) in writes)
-            {
-                if (value is not null)
-                {
-                    fallbackCandidates.Add(feature);
-                }
-            }
-
-            if (fallbackCandidates.Count == 0)
-            {
-                return;
-            }
-
-            var resolvedFallback = await _GetAllFromProviderAsync(
-                    fallbackCandidates,
-                    nextProviderName,
-                    providerKey: null,
-                    fallback: true,
-                    cancellationToken,
-                    unitOfWork,
-                    enterContext: false
-                )
-                .ConfigureAwait(false);
-
-            var fallbackByName = new Dictionary<string, string?>(resolvedFallback.Count, StringComparer.Ordinal);
-
-            foreach (var item in resolvedFallback)
-            {
-                fallbackByName[item.Name] = item.Value;
-            }
-
-            for (var i = 0; i < writes.Count; i++)
-            {
-                var (feature, value) = writes[i];
-
-                if (
-                    value is not null
-                    && fallbackByName.TryGetValue(feature.Name, out var fallbackValue)
-                    && string.Equals(fallbackValue, value, StringComparison.Ordinal)
-                )
-                {
-                    // Clear the value if it is same as its fallback value
-                    writes[i] = new(feature, value: null);
-                }
-            }
-        }
-    }
-
-    private static async ValueTask<bool> _CanResolveFallbackEditionAsync(
-        List<IFeatureValueReadProvider> providers,
-        CancellationToken cancellationToken
-    )
-    {
-        for (var i = 1; i < providers.Count; i++)
-        {
-            if (providers[i] is EditionFeatureValueProvider edition)
-            {
-                var resolution = await edition.ResolveCurrentEditionAsync(cancellationToken).ConfigureAwait(false);
-
-                return resolution.IsKnown;
-            }
-        }
-
-        return true;
     }
 
     /// <summary>
@@ -794,28 +675,40 @@ public sealed class FeatureManager(
         CancellationToken cancellationToken = default
     )
     {
-        var writableProviders = valueProviderManager
-            .ValueProviders.SkipWhile(p => !string.Equals(p.Name, providerName, StringComparison.Ordinal))
-            .TakeWhile(p => string.Equals(p.Name, providerName, StringComparison.Ordinal))
-            .OfType<IFeatureValueProvider>()
-            .ToList();
+        // The Tenant and Edition providers read a null key as the ambient tenant or edition, which the caller never named.
+        Argument.IsNotNull(providerName);
+        Argument.IsPortableKey(providerName);
+        Argument.IsNotNull(providerKey);
+        Argument.IsPortableKey(providerKey);
 
-        if (writableProviders.Count == 0)
-        {
-            return;
-        }
-
+        var providers = _ProvidersNamed(providerName);
         var removedNames = new HashSet<string>(StringComparer.Ordinal);
 
-        foreach (var provider in writableProviders)
+        try
         {
-            var names = await provider.DeleteAllAsync(providerKey, cancellationToken).ConfigureAwait(false);
+            using var committedDeletes = CommittedFeatureDeletes.CollectInto(removedNames);
 
-            removedNames.UnionWith(names);
+            if (providers.Count == 0)
+            {
+                // No provider owns the name any more. The store still holds what a retired provider wrote, and this is
+                // the only call that can remove it.
+                removedNames.UnionWith(
+                    await valueStore.DeleteAsync(providerName, providerKey, cancellationToken).ConfigureAwait(false)
+                );
+            }
+
+            foreach (var provider in providers.OfType<IFeatureValueProvider>())
+            {
+                removedNames.UnionWith(
+                    await provider.DeleteAllAsync(providerKey, cancellationToken).ConfigureAwait(false)
+                );
+            }
         }
-
-        if (removedNames.Count != 0)
+        finally
         {
+            // Also when a delete threw: the rows removed before the fault are gone, and a peer still holds their
+            // values. Every removed name rather than a wildcard: a receiver should be able to match on the names it
+            // holds without knowing what else this provider scope contained.
             await _PublishChangedAsync([.. removedNames], providerName, providerKey).ConfigureAwait(false);
         }
     }
@@ -830,24 +723,45 @@ public sealed class FeatureManager(
     {
         Argument.IsNotNull(unitOfWork);
 
-        var writableProviders = valueProviderManager
-            .ValueProviders.SkipWhile(p => !string.Equals(p.Name, providerName, StringComparison.Ordinal))
-            .TakeWhile(p => string.Equals(p.Name, providerName, StringComparison.Ordinal))
-            .OfType<IFeatureValueProvider>()
-            .ToList();
+        // The Tenant and Edition providers read a null key as the ambient tenant or edition, which the caller never named.
+        Argument.IsNotNull(providerName);
+        Argument.IsPortableKey(providerName);
+        Argument.IsNotNull(providerKey);
+        Argument.IsPortableKey(providerKey);
 
+        var providers = _ProvidersNamed(providerName);
         var removedNames = new HashSet<string>(StringComparer.Ordinal);
 
-        foreach (var provider in writableProviders)
+        if (providers.Count == 0)
         {
-            var names = await provider
-                .DeleteAllEnlistedAsync(unitOfWork, providerKey, cancellationToken)
-                .ConfigureAwait(false);
+            removedNames.UnionWith(
+                await valueStore
+                    .DeleteEnlistedAsync(unitOfWork, providerName, providerKey, cancellationToken)
+                    .ConfigureAwait(false)
+            );
+        }
 
-            removedNames.UnionWith(names);
+        // Resolved before the first delete, so a provider that cannot enlist leaves none ahead of it deleted.
+        var enlistable = providers.OfType<IFeatureValueProvider>().Select(_Enlistable).ToList();
+
+        foreach (var provider in enlistable)
+        {
+            removedNames.UnionWith(
+                await provider.DeleteAllEnlistedAsync(unitOfWork, providerKey, cancellationToken).ConfigureAwait(false)
+            );
         }
 
         _PublishChangedAfterCommit(unitOfWork, [.. removedNames], providerName, providerKey);
+    }
+
+    private List<IFeatureValueReadProvider> _ProvidersNamed(string providerName)
+    {
+        return
+        [
+            .. valueProviderManager.ValueProviders.Where(p =>
+                string.Equals(p.Name, providerName, StringComparison.Ordinal)
+            ),
+        ];
     }
 
     /// <summary>
@@ -938,7 +852,7 @@ public sealed class FeatureManager(
         }
 
         var definition = await definitionManager.FindAsync(name, cancellationToken).ConfigureAwait(false)
-            ?? throw new ConflictException(errorsDescriptor.FeatureIsNotDefined(name));
+            ?? throw Error.Conflict(errorsDescriptor.FeatureIsNotDefined(name));
 
         return await _CoreGetOrDefaultAsync(definition, providerName, providerKey, fallback, cancellationToken)
             .ConfigureAwait(false);
@@ -993,7 +907,8 @@ public sealed class FeatureManager(
     /// <summary>
     /// Reads the cached entries of every built-in store provider in <paramref name="chain"/> for
     /// <paramref name="features"/> in one cache call, indexed like the chain and keyed by feature name;
-    /// <see langword="null"/> when fewer than two providers read the default store's cache.
+    /// <see langword="null"/> when fewer than two providers read the default store's cache, or that cache is known
+    /// to have an in-process tier.
     /// </summary>
     /// <remarks>
     /// With a distributed cache each provider read is a network round trip, and the walk would otherwise make one per
@@ -1027,6 +942,14 @@ public sealed class FeatureManager(
             )
             {
                 continue;
+            }
+
+            // An in-process tier answers a warm read for free, and the walk stops at the first provider with a value. The
+            // batch would also ask for the providers after it, whose entries nobody loads, and so go to the remote tier on
+            // every read.
+            if (store.HasInProcessCache)
+            {
+                return null;
             }
 
             if (sharedStore is not null && !ReferenceEquals(sharedStore, store))

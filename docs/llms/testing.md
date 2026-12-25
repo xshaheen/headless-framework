@@ -106,7 +106,7 @@ public sealed class OrderServiceTests : TestBase
 | `TelemetryRecorder.ForMeterFactory(meterFactory, meterName)` | `Headless.Testing` | Records only the measurements of the meter named `meterName` that `meterFactory` created, such as one host's `IMeterFactory`. It records no spans. See [Counting one host's measurements](#counting-one-hosts-measurements). |
 | `RecordingLoggerProvider` | `Headless.Testing` | Thread-safe in-memory `ILoggerProvider` capturing `RecordedLogEntry` items (structured `Properties`, `OriginalFormat`, `Rendered` text, and async-local `Scopes` tracked across categories and shared hosts), with `CreateLogger<T>()` for direct unit tests. `Dispose()` is a no-op so shared hosts keep recording; `Clear()` resets entries. `WaitForEntryAsync(predicate, timeout, cancellationToken)` returns the first entry that matches. See [Waiting for a log entry](#waiting-for-a-log-entry). |
 | `StubHttpMessageHandler` / `RecordedHttpRequest` | `Headless.Testing` | Thread-safe `HttpMessageHandler` that eagerly captures every request (method, URI, case-insensitive request/content headers, and buffered text body before disposal without consuming the stream for the handler) and answers via a sync/async delegate, canned status/body, `FromException(...)`, or `FromSequence(...)`. Exposes `CallCount`, `Requests`, and `Clear()`. |
-| `ThrowConflictExceptionAsync()`, `ThrowEntityNotFoundExceptionAsync()` | `AwesomeAssertions.Specialized` | Assert an async call throws `ConflictException` or `EntityNotFoundException`. |
+| `ThrowErrorAsync(error)` | `AwesomeAssertions.Specialized` | Asserts an async call throws an exception that carries an equal `Error`: `await act.Should().ThrowErrorAsync(Error.NotFound("Order", id))`. Errors compare by kind, codes, and messages, never by a descriptor's params. Assert a returned error with `error.Should().Be(...)`. |
 | `AllBeSecretHashes(algorithmId)` | `AwesomeAssertions.Collections` | Asserts a string collection, such as a queried hash column, holds only PHC-encoded secret hashes of one algorithm. A failure names the index and the reason, never the value. See [hashing.md](hashing.md). |
 | `faker.NullableBool()` | `Bogus` | A random `bool?`. |
 | `ProblemDetailsHttpAssertions.ShouldBeProblemAsync(response, statusCode, errorCode, field?, cancellationToken)` | `Headless.Testing` | Asserts a response is a framework problem with that status and error code, on that field when given. See [Asserting a problem response](#asserting-a-problem-response). |
@@ -185,7 +185,7 @@ await ProblemDetailsHttpAssertions.ShouldBeProblemAsync(
 
 - The response must answer `statusCode` with content type `application/problem+json`.
 - The code counts wherever the framework puts one: the single `error` descriptor that answers such as 401, 403, 404, and 428 carry, the `errors` list of a 409 conflict, or the `errors` map of a 422 validation problem. Omit `field` to accept the code anywhere.
-- `field` names a key of the 422 `errors` map. A FluentValidation failure is keyed by its camelCase property path, such as `name` or `address.street`. A failure returned through `ApiResult.ValidationFailed` is keyed by the field name the application wrote. The match is exact, so `"Name"` does not match `name`. Only a 422 carries fields, so naming a field on any other problem fails.
+- `field` names a key of the 422 `errors` map. Every validation failure is keyed by its camelCase property path, such as `name` or `address.street`. That includes an `Error.Validation(...)`, returned or thrown: a field written as `nameof(request.Name)` answers under `name`. The match is exact, so `"Name"` does not match `name`. Only a 422 carries fields, so naming a field on any other problem fails.
 - Codes match exactly, including app codes such as `orders:already_shipped`.
 - Every failure message quotes the body. A missing code or field also lists the codes the body carries, grouped by field.
 - The body stays readable after the call, so you can assert more of it, such as an error's `params`.
@@ -395,6 +395,7 @@ On start, the server does these steps in order:
 | `ConfigureDatabaseReset(configure)` | Turns on first-party database reset via `Headless.Testing.Database`. Call it before `InitializeAsync()`. Reset is off until you call it. |
 | `ResetDatabaseAsync(cancellationToken)` | Clears application tables. See [Database reset](#database-reset). |
 | `DeriveAsync(configureTestServices, configureWebHost, configureHost, timeProvider)` | Starts an initialized variant host with its own host name, on this server's clock or on `timeProvider`. See [Varying host settings per test](#varying-host-settings-per-test). |
+| `EndpointAssertions.ShouldBeValid(services, configure)` | Fails once with every endpoint that clashes with another, every Minimal API request type that does not bind as declared, and, on request, every Mediator message without a validator. See [Endpoint checks](#endpoint-checks). |
 | `services.AddRateLimiterRelease()` | Lets a disposed host leave memory when the application calls `UseRateLimiter`. Call it only on a host you start from your own `WebApplicationFactory<TProgram>`. See [Host release with your own factory](#host-release-with-your-own-factory). |
 | `serviceProvider.SetHttpContext(principal, remoteIp, userAgent)` | Creates a `DefaultHttpContext` on a scoped provider and assigns it to `IHttpContextAccessor`, for code that reads the current request outside a real request. Its feature collection is minimal, so code that reads `IHttpConnectionFeature` directly gets `null`. |
 
@@ -532,6 +533,79 @@ var invoices = await App.ExecuteScopeAsync(
 
 **Verify:** inside the delegate, `sp.GetRequiredService<ICurrentTenant>().Id` is `"tenant-a"`, and after the call it is the outer tenant again.
 
+### Endpoint checks
+
+ASP.NET Core accepts some endpoint mistakes without an error and fails only the requests that meet them. Write one test per application: `EndpointAssertions.ShouldBeValid(services, configure)` reads every endpoint of a started host and fails once with every finding, grouped by kind.
+
+```csharp
+[Fact]
+public void should_map_only_valid_endpoints()
+{
+    EndpointAssertions.ShouldBeValid(
+        App.Services,
+        options => options.RequireValidators(typeof(CreateOrder).Assembly).AllowWithoutValidator(typeof(GetOrder))
+    );
+}
+```
+
+| Finding | What a request gets without the test | Runs |
+| --- | --- | --- |
+| [Two endpoints take the same request](#clashing-endpoints) | 500 with an `AmbiguousMatchException` | Always, MVC actions included |
+| [A request type does not bind as declared](#request-binding) | 400, or a value the declaration does not show | Always, Minimal API only |
+| [A Mediator message has no validator](#messages-without-a-validator) | No validation, so an invalid value reaches the handler | With `RequireValidators` |
+
+**Verify:** map one route twice, and expect the test to fail naming both endpoints.
+
+### Clashing endpoints
+
+`ShouldBeValid` reports endpoints with the same route, order, and verb, such as `GET /a/{id}` and `GET /a/{key}`. Give one of them another route or verb, or remove the copy.
+
+- A parameter's name, default, and `?` do not separate two routes, and neither does the case of a literal.
+- Endpoints that routing tells apart pass: by verb, `RequireHost`, `Accepts`, `WithOrder`, a different constraint, an MVC action constraint, or a `MatcherPolicy` the application registers.
+- A JSON and a form variant of one route pass, although a request without a `Content-Type` header still answers 500 there.
+- Constraints that overlap, such as `{id:int}` and `{id:long}`, are not reported, although `/a/5` answers 500. The same goes for segments that mix text and a parameter, such as `pre{x:int}` and `pre{x}`, and for one constraint written in two ways, such as `range(1,10)` and `range(1, 10)`. Check them by hand.
+- Dynamic endpoints, such as `MapDynamicControllerRoute`, are not checked.
+- Endpoints that a policy tells apart by the request, such as API versions or MVC action constraints, are not checked against each other. Two copies with the same version pass, although a request to them answers 500.
+- One route in two pipeline branches, such as `/health` at the root and inside `app.Map("/admin", ...)` with its own `UseRouting`, is reported although both requests succeed, because a host lists the endpoints of all its branches together. Call `WithOrder(1)` on one of them. Routing compares orders only within a branch, so set it on every endpoint there that could match the same path.
+
+### Messages without a validator
+
+`RequireValidators(assemblies)` names each Mediator request, command, and query of those assemblies that has a public readable property and no registered `IValidator<T>`. Pass the assemblies that declare the messages. Notifications, stream messages, messages without such a property, and abstract, open generic, private nested, or file-local types are left out.
+
+- Pass a type to `AllowWithoutValidator` only when any value of its properties is acceptable. The failure lists one type per line, so you can copy the first list from it.
+- An allowed type that has a validator now, has no properties, or is no message of the named assemblies fails the test. Remove it.
+- An open generic validator, registered as `typeof(IValidator<>)`, counts for every message, also for one that its type constraints exclude.
+- The check proves that a validator is registered, not that it runs. Keep one test that sends an invalid request and expects 422.
+
+### Request binding
+
+`ShouldBeValid` reports every Minimal API request type that does not bind as it is declared. MVC actions are skipped.
+
+| Declaration | What a request gets | Declare instead |
+| --- | --- | --- |
+| A settable member of an `[AsParameters]` type with a default: `int Size { get; init; } = 10` | 400 when the value is missing, or `null` for a nullable member. The default never applies | A nullable member without a default, or a positional record parameter: `record Page(int Size = 10)` |
+| `IEnumerable<T>` without a source attribute | An empty sequence, resolved from the services | `T[]` |
+| An array of simple values without a source attribute on POST, PUT, or PATCH | The JSON body, and never the query string | `[FromQuery] T[]`, or `[FromBody]` when the body is the array |
+| A `required` nullable member of a form type, or one with `[DataMember(Name = "nick", IsRequired = true)]` | 400 when the field is missing and another one of its object is sent | The nullable member without the requirement |
+| A nullable or defaulted constructor parameter of a form type: `record Profile(string Name, string? Nickname)` | 400 when the field is missing and another one of its object is sent | A nullable property: `record Profile(string Name) { public string? Nickname { get; init; } }` |
+| An optional object of a form that holds an `IFormFileCollection` or an `IReadOnlyList<IFormFile>` and requires another member: `Attachment? Attachment` for `record Attachment(string Note, IFormFileCollection Files)` | 400 when the note is missing, even with no field of the object sent | The list of files outside the object, or the object's other members as nullable properties |
+| A nullable struct of several values in a form type: `Point? Location` | Always `null`, even when every field is sent | A class, or a non-nullable `Point` |
+| A form type, or the type of one of its members, that is an interface, is abstract, or has several public constructors | The whole form is `null`, without an error | A class with exactly one public constructor |
+
+A member of a form type is read from one field only when its type implements `IParsable<T>`. A type with nothing but a static `TryParse` is filled member by member there, so the rows above apply to its members too.
+
+ASP.NET Core creates an object of a form type once any of its fields is sent, so three shapes pass the assertion:
+
+- An object with a single field a form can fill, such as `record Tag(string? Value)`. Without that field the object itself is `null`.
+- `IFormFileCollection` and `IReadOnlyList<IFormFile>`, which a form without files binds empty. An object that holds one is therefore created for every form and is never `null`, unless its type also holds itself. `IFormFile`, `IFormFile[]`, and `List<IFormFile>` follow the table.
+- A member declared as a type parameter, such as `T Value`, which counts as non-nullable even in `Box<string?>`. `T? Value` counts as nullable.
+
+The assertion does not check how a client names its files. Inside a form type, `IFormFile[]` and `List<IFormFile>` read only files sent as `Photos[0]`, `Photos[1]`, and stay `null` when a client sends several files as `Photos`, as a browser's `<input type="file" multiple>` does. Declare `IFormFileCollection` or `IReadOnlyList<IFormFile>` for those.
+
+A member of an `[AsParameters]` type of type `List<T>`, `IReadOnlyList<T>`, or `IReadOnlyCollection<T>` makes ASP.NET Core refuse to build its endpoints, so the assertion fails with ASP.NET Core's own exception, one member at a time. An `[AsParameters]` type whose constructor throws is reported as unchecked.
+
+**Verify:** give one request type `int Size { get; init; } = 10`, and expect the test to fail naming the type, the member, and the endpoints that use it.
+
 ### Client IP
 
 The in-memory server sets no remote address, so `HttpContext.Connection.RemoteIpAddress` is `null` for requests from `CreateClient()`. Use `CreateClient(remoteIpAddress)` for code that reads the client IP, such as rate limiting, audit, or IP allow-lists:
@@ -667,7 +741,7 @@ Other types:
 - `HeadlessRabbitMqFixture` creates a virtual host per fixture. Pass `VirtualHost` to the client options and `-p` to any `rabbitmqctl` command.
 - For a second database, take its name from `DerivedDatabaseName("suffix")` and create it with `CreateDatabaseAsync` (empty) or `CreateDatabaseFromTemplateAsync` (cloned from the fixture's `TemplateKey` template, throwing `InvalidOperationException` when `TemplateKey` is `null`), so it carries the owner's id and is cleaned up with it.
 - A fixture drops its own databases or virtual host on dispose. Every fixture start also drops those left by a dead test process: a database whose owner's session lock (`sp_getapplock`, `pg_try_advisory_lock`) is free, and a RabbitMQ virtual host with no connection that is at least two minutes old.
-- A RabbitMQ fixture on a private container (`ShareContainer => false`, or sharing off) skips the virtual host delete and removes the container. Each `rabbitmqctl` command the fixture runs has a one-minute bound. A read-only `list_*` call that stalls is asked again within that bound. A command that does not return in time fails the fixture's start or dispose with `TimeoutException` instead of holding the test run. A virtual host whose delete timed out is swept by the next fixture start.
+- A PostgreSQL, SQL Server, or RabbitMQ fixture on a private container (`ShareContainer => false`, or sharing off) skips the drop and removes the container, so a test may leave that server stopped. Each `rabbitmqctl` command the RabbitMQ fixture runs has a one-minute bound. A command that hangs runs once more within that bound, because `rabbitmqctl` occasionally hangs on ARM64 before it reaches the broker. A command that does not return in time fails the fixture's start or dispose with `TimeoutException` instead of holding the test run. A virtual host whose delete timed out is swept by the next fixture start.
 
 ### PostgreSQL test clock
 
@@ -855,6 +929,8 @@ finally
 - Shared containers stay running after the run. Private containers are removed when the tests complete, or by Ryuk when the test process dies first.
 - A process that uses a shared container starts Ryuk if nothing started it yet, because Ryuk owns the process's lease volumes.
 - In a shared container, each fixture drops its own databases or virtual host, and the next fixture start sweeps those of a run that died.
+- When an image download fails, for example because the registry answers 502, every fixture, `HeadlessResourceReaperFixture`, and `PublishedPortCheck.StartAsync` start the container again after 2 and then 4 seconds. When the third start finds no image either, it throws `DockerImageNotFoundException` ("No such image"). An image name the registry does not know fails at once.
+- `StartAsync` on a container you build yourself does not repeat a failed download: Testcontainers logs the registry's error and then fails with "No such image". Start such a container through `PublishedPortCheck` (see [Port check after start](#port-check-after-start)).
 
 ## Tenant isolation
 

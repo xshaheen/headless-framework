@@ -2,18 +2,20 @@
 
 using Headless.Checks;
 using Headless.Context;
+using Headless.Messaging;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Headless.Notifications;
 
-/// <summary>Configures notification dispatch options, storage provider, policy, locale resolver, renderer, senders, and verifiers.</summary>
+/// <summary>Configures notification dispatch options, storage provider, delivery, policy, recipient and locale resolver, renderer, senders, and verifiers.</summary>
 [PublicAPI]
 public sealed class HeadlessNotificationsSetupBuilder(IServiceCollection services)
 {
     private readonly List<INotificationsProviderOptionsExtension> _extensions = [];
     private readonly List<Action<IServiceCollection>> _registrations = [];
+    private readonly List<Action<IServiceCollection>> _deliveries = [];
 
     /// <summary>Gets the target service collection.</summary>
     public IServiceCollection Services { get; } = Argument.IsNotNull(services);
@@ -22,6 +24,8 @@ public sealed class HeadlessNotificationsSetupBuilder(IServiceCollection service
 
     internal IReadOnlyList<Action<IServiceCollection>> Registrations => _registrations;
 
+    internal IReadOnlyList<Action<IServiceCollection>> Deliveries => _deliveries;
+
     internal Action<NotificationsStorageOptions>? StorageConfigurator { get; private set; }
 
     /// <summary>Registers a storage provider extension.</summary>
@@ -29,6 +33,42 @@ public sealed class HeadlessNotificationsSetupBuilder(IServiceCollection service
     {
         Argument.IsNotNull(extension);
         _extensions.Add(extension);
+    }
+
+    /// <summary>
+    /// Delivers each send through the Headless Messaging queue lane. <c>unit.Notifications</c> writes the message to
+    /// the outbox in the caller's transaction. Needs <c>AddHeadlessMessaging</c>.
+    /// </summary>
+    public HeadlessNotificationsSetupBuilder UseMessagingDelivery()
+    {
+        _deliveries.Add(static s =>
+        {
+            s.TryAddSingleton<INotificationDelivery, MessagingNotificationDelivery>();
+            s.ConfigureMessaging(static messaging =>
+            {
+                messaging.Message<NotificationDispatchMessage>(
+                    NotificationDispatchMessage.MessageName,
+                    MessageLanes.Queue,
+                    "1"
+                );
+                messaging.AddModule<MessagingModule>();
+            });
+        });
+
+        return this;
+    }
+
+    /// <summary>
+    /// Delivers each send through a Headless job, for an application without a message broker.
+    /// <c>unit.Notifications</c> writes the job in the caller's transaction, so the Jobs store must be in the unit's
+    /// database. Needs <c>AddHeadlessJobs</c>.
+    /// </summary>
+    public HeadlessNotificationsSetupBuilder UseJobsDelivery()
+    {
+        // Setup adds the compiled JobsModule for the sweep under either delivery, and it already holds this job.
+        _deliveries.Add(static s => s.TryAddSingleton<INotificationDelivery, JobsNotificationDelivery>());
+
+        return this;
     }
 
     /// <summary>Configures <see cref="NotificationsOptions"/> from a configuration section.</summary>
@@ -74,6 +114,20 @@ public sealed class HeadlessNotificationsSetupBuilder(IServiceCollection service
         where TRenderer : class, INotificationRenderer
     {
         _registrations.Add(static s => s.Replace(ServiceDescriptor.Scoped<INotificationRenderer, TRenderer>()));
+
+        return this;
+    }
+
+    /// <summary>
+    /// Registers the send-time <see cref="INotificationRecipientResolver"/> that looks up a recipient's address
+    /// (scoped so it can inject a <c>DbContext</c>). Without one, the renderer supplies the address.
+    /// </summary>
+    public HeadlessNotificationsSetupBuilder UseRecipientResolver<TResolver>()
+        where TResolver : class, INotificationRecipientResolver
+    {
+        _registrations.Add(static s =>
+            s.Replace(ServiceDescriptor.Scoped<INotificationRecipientResolver, TResolver>())
+        );
 
         return this;
     }

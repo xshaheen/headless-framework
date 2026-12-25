@@ -780,7 +780,7 @@ public sealed partial class HybridCache
     /// failures when neither auto-recovery nor the circuit breaker is configured, propagate untouched (the
     /// exception filter does not match).
     /// </summary>
-    /// <param name="circuitKey">The key (or prefix) used to trip the circuit and stamp the failure log entry.</param>
+    /// <param name="circuitKey">The key used to trip the circuit and stamp the failure log entry.</param>
     /// <param name="l2Op">The non-replay-safe L2 write to execute.</param>
     /// <param name="wipeL1OnFailure">
     /// Wipes the L1 state affected by the failed write; runs with <see cref="CancellationToken.None"/> so the
@@ -825,9 +825,7 @@ public sealed partial class HybridCache
 
         var items = value.AsArray();
 
-        // CAS / non-replay-safe set mutation: never queue recovery — the set delta can't be safely replayed
-        // later. Wipe L1 so this node stops serving a set whose L2 state is now unknown (the mutation may have
-        // landed before the failure); the next read re-seeds from L2.
+        // CAS / non-replay-safe set mutation: never queue recovery — the set delta can't be safely replayed later.
         var addedCount = await _RunL2WriteWithBreakerGuardAsync(
                 key,
                 ct => l2Cache.SetAddAsync(key, items, expiration, ct),
@@ -836,20 +834,26 @@ public sealed partial class HybridCache
             )
             .ConfigureAwait(false);
 
-        if (addedCount == items.Length)
+        // Null members and a zero expiration store nothing.
+        var stored = expiration is not { Ticks: <= 0 } && Array.Exists(items, static item => item is not null);
+
+        if (stored)
         {
-            var localExpiration = _GetLocalExpiration(expiration);
-            await _L1For(key).SetAddAsync(key, items, localExpiration, cancellationToken).ConfigureAwait(false);
+            // A removal of this key that still waits for replay is older than these members and would delete them.
+            RecoveryQueue?.OnSuccessfulL2Operation(key);
         }
-        else
-        {
-            // Partial success - remove to force re-fetch
-            await _L1For(key).RemoveAsync(key, cancellationToken).ConfigureAwait(false);
-        }
+
+        // Sets live only in L2 (see _GetSetMembersAsync), but L1 can still hold a plain value stored under this key
+        // before it became a set. L2 has already changed, so a caller that cancels now must not keep that value here.
+        await _L1For(key).RemoveAsync(key, CancellationToken.None).ConfigureAwait(false);
 
         await _PublishInvalidationAsync(
                 new CacheInvalidationMessage { InstanceId = _instanceId, Key = key },
-                cancellationToken
+                // The add may have dropped a message that waited for replay. A caller that cancels now must not stop the
+                // one that takes its place, and a failed one has to wait in turn. An add that stored nothing dropped
+                // none, and queueing its message could replace a removal that is being replayed at this moment.
+                CancellationToken.None,
+                queueOnFailure: stored
             )
             .ConfigureAwait(false);
 
@@ -1048,7 +1052,17 @@ public sealed partial class HybridCache
             }
 
             _logger.LogFailedBulkL2CacheOperation(exception, items.Length);
-            await _L1ForAll().RemoveAllAsync(items, cancellationToken).ConfigureAwait(false);
+            // A caller that cancels now must neither leave stale entries here or on the peers nor hide the L2 failure.
+            await _L1ForAll().RemoveAllAsync(items, CancellationToken.None).ConfigureAwait(false);
+
+            if (items.Length > 0)
+            {
+                await _PublishFailedRemovalAsync(
+                        new CacheInvalidationMessage { InstanceId = _instanceId, Keys = items }
+                    )
+                    .ConfigureAwait(false);
+            }
+
             throw;
         }
 
@@ -1069,23 +1083,49 @@ public sealed partial class HybridCache
         return removed;
     }
 
+    /// <summary>
+    /// Tells the peers to drop what a failed bulk or prefix removal covered: L2 may have removed some of it first, and
+    /// the peers still hold those entries in L1. Never throws, so the caller rethrows the L2 failure itself.
+    /// </summary>
+    private async ValueTask _PublishFailedRemovalAsync(CacheInvalidationMessage message)
+    {
+        try
+        {
+            await _PublishInvalidationAsync(message, CancellationToken.None).ConfigureAwait(false);
+        }
+#pragma warning disable CA1031, ERP022 // The publish logs its own failure, and the L2 failure is the one the caller must see.
+        catch (Exception)
+        {
+            // The caller rethrows the L2 failure.
+        }
+#pragma warning restore CA1031, ERP022
+    }
+
     /// <inheritdoc />
     public async ValueTask<int> RemoveByPrefixAsync(string prefix, CancellationToken cancellationToken = default)
     {
         _ThrowIfDisposed();
-        Argument.IsNotNull(prefix);
+        Argument.IsNotNullOrEmpty(prefix);
         cancellationToken.ThrowIfCancellationRequested();
 
-        // Non-replay-safe bulk remove: never queue recovery — the prefix sweep isn't captured by auto-recovery.
-        // Wipe the matching L1 entries so this node stops serving keys the caller asked to delete (the L2 sweep
-        // may have partially landed), mirroring RemoveAllAsync's catch.
-        var removed = await _RunL2WriteWithBreakerGuardAsync(
-                prefix,
-                ct => l2Cache.RemoveByPrefixAsync(prefix, ct),
-                async ct => await _L1ForAll().RemoveByPrefixAsync(prefix, ct).ConfigureAwait(false),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        int removed;
+
+        try
+        {
+            removed = await l2Cache.RemoveByPrefixAsync(prefix, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (!FactoryCacheCoordinator.IsCallerCancellation(exception, cancellationToken))
+        {
+            // Handled as in RemoveAllAsync: the sweep is never queued for recovery, and L2 may have removed some keys
+            // before it failed, so this node and the peers drop every matching entry before the caller sees the failure.
+            _OpenDistributedCacheCircuit(exception, prefix);
+            _logger.LogFailedToWriteToL2Cache(exception, prefix);
+            await _L1ForAll().RemoveByPrefixAsync(prefix, CancellationToken.None).ConfigureAwait(false);
+            await _PublishFailedRemovalAsync(new CacheInvalidationMessage { InstanceId = _instanceId, Prefix = prefix })
+                .ConfigureAwait(false);
+
+            throw;
+        }
 
         await _L1ForAll().RemoveByPrefixAsync(prefix, cancellationToken).ConfigureAwait(false);
 
@@ -1302,9 +1342,7 @@ public sealed partial class HybridCache
 
         var items = value.AsArray();
 
-        // CAS / non-replay-safe set mutation: never queue recovery — the set delta can't be safely replayed
-        // later. Wipe L1 so this node stops serving a set whose L2 state is now unknown (the mutation may have
-        // landed before the failure); the next read re-seeds from L2.
+        // CAS / non-replay-safe set mutation: never queue recovery — the set delta can't be safely replayed later.
         var removedCount = await _RunL2WriteWithBreakerGuardAsync(
                 key,
                 ct => l2Cache.SetRemoveAsync(key, items, expiration, ct),
@@ -1313,15 +1351,9 @@ public sealed partial class HybridCache
             )
             .ConfigureAwait(false);
 
-        if (removedCount == items.Length)
-        {
-            await _L1For(key).SetRemoveAsync(key, items, expiration, cancellationToken).ConfigureAwait(false);
-        }
-        else
-        {
-            // Partial success - remove to force re-fetch
-            await _L1For(key).RemoveAsync(key, cancellationToken).ConfigureAwait(false);
-        }
+        // Sets live only in L2 (see _GetSetMembersAsync), but L1 can still hold a plain value stored under this key
+        // before it became a set. L2 has already changed, so a caller that cancels now must not keep that value here.
+        await _L1For(key).RemoveAsync(key, CancellationToken.None).ConfigureAwait(false);
 
         // Only notify other nodes if items were actually removed
         if (removedCount > 0)

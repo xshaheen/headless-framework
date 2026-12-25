@@ -199,6 +199,7 @@ public sealed record Customer(
 | --- | --- |
 | `UseHmac(hmacSection)`, `UseHmac(configureHmac)` | `Private` and `Identifier` become HMAC pseudonyms keyed by Microsoft's `HmacRedactorOptions`: a Base64 `Key` of at least 44 characters, and a `KeyId`. `Secret` stays erased. |
 | `MaskText(pattern, replacement = "***", scope?)` | Masks value shapes no classification reaches, such as a 14-digit national ID or a card number. The `string` overload compiles the pattern culture-invariant with a 200 ms match timeout. The `Regex` overload uses your options. `MaskText(ILogTextRedactor, scope?)` takes your own redactor. |
+| `MaskText(scanners, replacement = "***", scope?)` | Masks with a group of `ILogTextScanner`s that all read the original text. Overlapping matches become one replacement. See [Overlapping patterns](#overlapping-patterns). |
 | `scope` (`LogTextRedactionScope`) | Limits a pattern to `Categories` (prefixes, ordinal, ignoring case, as logging filters match them) and a `MinimumLevel` (default `Trace`). |
 | `ConfigureRedaction(configure)` | Microsoft's `IRedactionBuilder`, applied after the defaults. Map your own classifications or replace a default. |
 | `ClassifyProperty(name, classification)` | Redacts a value by its name, ignoring case, as if it carried `classification`: a structured log property in every entry and scope, an enrichment value, and a span tag (on a tracer with `AddHeadlessTextRedaction`), element by element for a collection, with the same pseudonym. The rendered message carries the redacted value. The name is also dropped from outgoing baggage. |
@@ -209,9 +210,30 @@ Other public types:
 - `[SecretData]`, `[PrivateData]`, `[IdentifierData]`: `DataClassificationAttribute`s for properties, fields, parameters, and types.
 - `PrefixMaskRedactor`: keeps the first characters (8 by default) and appends `***`, for device tokens and similar. Map it to a classification with `ConfigureRedaction`.
 - `ILogTextRedactor`: a text redactor of your own. A library can register one directly as an `ILogTextRedactor` singleton, without the builder; it then scans every entry.
+- `ILogTextScanner`, `RegexLogTextScanner`: find matches without replacing them, for a `MaskText(scanners)` group.
 - `LogTextMasker`: applies every registered text redactor outside the logger factory. `Mask(string)`, `MaskValue(object?)`, and `Mask(Exception)` each return the argument unchanged when nothing matched. `MaskValue` returns `<type> (redaction failed: <exception type>)` for a value whose text or a redactor throws. `AddHeadlessRedaction` also registers it as `ILogTextMasker` (package `Headless.Hosting`), which a library resolves without referencing this package. `IsEnabled` is `true` when any text redactor is registered. Resolve it to mask a channel the framework does not write, such as an error tracker's before-send hook (Sentry's `SetBeforeSend`, an Application Insights telemetry processor). Every redactor applies through it, whatever its scope, because these channels have no category or level.
 - `ILogPathRedactor`: declares request paths that carry a credential (`bool TryRedact(string path, out string? redacted)`). Register implementations as `ILogPathRedactor` singletons. `UseSignedUrlEndpoint` registers one for signed blob URLs. `ILogPathRedactor.TryRedactAny(redactors, path, out redacted)` and `ILogPathRedactor.RedactAny(redactors, path)` apply the first matching redactor, for paths your own code logs.
 - `RedactedException`: see exception masking below.
+
+#### Overlapping patterns
+
+Separate `MaskText` calls run one after another, and each reads the previous result. When one value matches two patterns that overlap, the first replacement hides the second match and part of the value stays visible: `MaskText("ABCD").MaskText("CDEF")` turns `ABCDEF` into `***EF`, and the other order leaves `AB***`. Put patterns that can overlap in one group:
+
+```csharp
+builder.Services.AddHeadlessRedaction(setup => setup.MaskText([
+    new RegexLogTextScanner(new Regex("ABCD", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(200))),
+    new RegexLogTextScanner(new Regex("CDEF", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(200))),
+]));
+```
+
+**Verify:** in a test, resolve `LogTextMasker` and assert `Mask("ABCDEF")` returns `***`, with the scanners in either order.
+
+- **Choose:** use `MaskText(pattern)` for one pattern, or for patterns that cannot match the same characters. Use a group when they can, or when you are not sure.
+- **Order:** the order of scanners inside a group does not matter. A group is one step among the other text redactors: `ILogTextRedactor` singletons from the container run first, then `MaskText` calls in registration order. Only scanners of the same group are merged, so an earlier redactor can still hide part of a group's match. Two groups do not merge with each other.
+- **Ranges:** overlapping, nested, identical, and chained ranges become one replacement, and text between separate matches is kept. Ranges that touch without overlapping are replaced separately, so `ABC` and `DEF` turn `ABCDEF` into `******`. An empty range masks nothing. One pattern does not report matches that overlap each other: add a second scanner for the overlapping shape.
+- **Replacement:** it is literal text. `$1` is a substitution in `MaskText(Regex, replacement)`, not here.
+- **Failure:** the original text never passes. A pattern that exceeds its match timeout replaces the whole text with `replacement`. A scanner that throws, returns `null`, or returns a range outside the text replaces the whole text with `System.String (redaction failed: <exception type>)`. The entry is still logged. Only running out of memory propagates, and then nothing is logged.
+- **Your own scanner:** implement `IReadOnlyList<Range> Scan(ReadOnlySpan<char> text)`. Return `[]` when nothing matches, because it allocates nothing. The group calls it from several threads at once, and can call it twice for one value.
 
 ### Design and runtime behavior
 
@@ -246,7 +268,7 @@ Logger factory:
 Text masking:
 
 - **Text redaction is a net, not the control.** It runs on every string of every entry in its scope, and a pattern can match an unrelated value of the same shape. Classify first. Add a pattern only for shapes that reach logs as free text, such as an interpolated message, and scope it to the categories and levels where they appear.
-- **A timed-out match replaces the whole text**, so a slow match never lets a value through. Text masking runs after classification and path redaction.
+- **A timed-out match replaces the whole text**, so a slow match never lets a value through. An `ILogTextRedactor` of your own that throws while the message or an exception is scanned throws out of the log call: catch inside `Redact`, or write an `ILogTextScanner`, whose failures are contained. Text masking runs after classification and path redaction.
 - **What is scanned.** Each entry's rendered text, property values, scope values, and exception messages and `Exception.Data` values. Integers are scanned, because a 14-digit ID held as a `long` renders as that ID. Booleans, GUIDs, enums, and date and time values are not. A non-string value that matches is replaced by its masked text, so a template-rendering provider prints the masked form. Members of a logged object are not scanned: classify them. An entry with nothing to mask reaches providers unchanged.
 
 Exception masking:
@@ -276,6 +298,7 @@ Baggage:
 | Enrichment values (Microsoft's, the Headless ones, yours) | `ClassifyProperty(name, classification)` |
 | HTTP logging (`UseHttpLogging`) | `AddHeadlessHttpLoggingRedaction()` (credential headers erased, route parameters you classify), and `AddHeadlessRequestLogRedaction()` for a declared credential path |
 | Span path tags (`url.path`, `http.target`, `url.full`) | `AddHeadlessRequestLogRedaction()` for the request span; `AddHeadlessLogPathRedaction()` on the tracer provider for every span, outgoing calls included (`AddHeadless()` adds it) |
+| Span query tag (`url.query`) | the same two registrations: query values always, whatever the path |
 | Any other span tag | `AddHeadlessTextRedaction()` on the tracer provider: a classified tag name, and `MaskText` patterns on string tags (`AddHeadless()` adds it). ASP.NET Core instrumentation writes the `User-Agent` as `user_agent.original`: classify that name to redact it |
 | A span's status description | `AddHeadlessTextRedaction()` with a text redactor |
 | Baggage on outgoing calls and messages | `ClassifyProperty(name, classification)`, through both propagators (see Baggage above) |
@@ -343,13 +366,14 @@ With `AddHeadless()`, skip the tracing block: it already adds both processors ah
 
 - `services.AddHeadlessHttpLoggingRedaction(configure?)` adds Microsoft's classification-based HTTP logging redaction plus `AddHeadlessRequestLogRedaction()`. It registers HTTP logging itself; the pipeline still needs `app.UseHttpLogging()`. A second call adds only its `configure`, after the earlier ones. Microsoft marks its own API experimental (`EXTEXP0013`); this method raises no diagnostic for callers.
 - `HttpLoggingRedactionOptions`: `RequestHeaders`, `ResponseHeaders`, and `RouteParameters` (name to `DataClassification`), `ExcludePathStartsWith`, and `IncludeUnmatchedRoutes`. `RequestHeaders` starts with `Authorization`, `Proxy-Authorization`, and `Cookie`, and `ResponseHeaders` with `Set-Cookie`, all `HeadlessDataClassifications.Secret` (logged by name, value erased).
-- `services.AddHeadlessRequestLogRedaction()` applies every registered `ILogPathRedactor` wherever ASP.NET Core writes the request path: the request scope and request lines, the `Path` field of the HTTP logging record, and the request span's `url.path`, `http.target`, and `url.full` tags. It is idempotent and safe to call from libraries. `AddHeadless()` and `UseSignedUrlEndpoint` call it.
-- `tracing.AddHeadlessLogPathRedaction()` rewrites the same three tags on every span when it ends, server and client alike, so an outgoing `HttpClient` call to a credential URL is covered too. A matching value loses its query and fragment, because a credential URL can carry the same secret there.
+- `services.AddHeadlessRequestLogRedaction()` applies every registered `ILogPathRedactor` wherever ASP.NET Core writes the request path: the request scope and request lines, the `Path` field of the HTTP logging record, and the request span's `url.path`, `http.target`, and `url.full` tags. It also replaces every value in the request span's `url.query` tag, for every path. It is idempotent and safe to call from libraries. `AddHeadless()` and `UseSignedUrlEndpoint` call it.
+- `tracing.AddHeadlessLogPathRedaction()` rewrites the same three tags on every span when it ends, server and client alike, so an outgoing `HttpClient` call to a credential URL is covered too. A matching value loses its query and fragment, because a credential URL can carry the same secret there. It also replaces every value in a `url.query` tag, for every path.
 - `tracing.AddHeadlessTextRedaction()` redacts every span when it ends: each tag whose name is classified with `ClassifyProperty`, whatever its value's type, and the text of every string tag and the status description through the app's text redactors. A numeric tag keeps its type, and only the matching shape changes. It does nothing without a classified name or a text redactor. Building the tracer also filters classified keys out of OpenTelemetry's default propagator. `AddHeadless()` adds it after `AddHeadlessLogPathRedaction()`.
 
 ### Design and runtime behavior
 
 - **Add both span processors before any exporter.** Processors run in the order they are added, and an exporter added first exports the raw value.
 - **The request span is redacted when the first middleware runs.** Exporters receive the redacted value. A sampler, or a processor's `OnStart`, runs earlier and still sees the raw path.
+- **Query values leave the request span with the path.** ASP.NET Core sets `url.query` itself and hides only a few well-known names, so without either registration `?api_key=...` reaches the exporter. The redacted tag keeps each parameter's name: `api_key=Redacted&page=Redacted`. This holds even when the OpenTelemetry instrumentation's own query redaction is turned off.
 - **Span events are not rewritten.** An event's tags are read-only once recorded. Record span exception events with `ILogTextMasker.RecordException(activity, exception)`, as `AddHeadless()` does for the request span.
 - **HTTP logging writes no header you do not list.** A listed header is logged by name with its value through its classification's redactor. An unlisted header is left out entirely.

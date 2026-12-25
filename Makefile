@@ -236,7 +236,11 @@ endif
 # The affected set takes only the direct dependents of a changed project, so the local loop stays short; pull-request
 # CI still runs every transitive dependent. AFFECTED_TRANSITIVE=true widens a local run to match CI.
 AFFECTED_TRANSITIVE ?= false
-AFFECTED_SCOPE_ARGS = $(if $(filter true,$(AFFECTED_TRANSITIVE)),--transitive,)
+# integration.yml's coverage job passes AFFECTED_DIRECT_SUITES=true to test-affected-integration. The shards beside it
+# already run every suite and CI's analyzer jobs already analyze the change, so the job runs only the suites that
+# reference an edited package directly, builds only those, and skips the analyzer stage. No other target takes it.
+AFFECTED_DIRECT_SUITES ?= false
+AFFECTED_SCOPE_ARGS = $(strip $(if $(filter true,$(AFFECTED_TRANSITIVE)),--transitive,) $(if $(filter true,$(AFFECTED_DIRECT_SUITES)),--direct-suites,))
 # repeated <cmd...>: run the command REPEAT times (a flake loop) and report how many runs failed; with REPEAT=1 it
 # runs once and keeps the command's own exit status. Every run builds incrementally, a no-op after the first.
 REPEAT ?= 1
@@ -491,7 +495,7 @@ help: ## Show available commands.
 	@printf "  make mutation PROJECT=Headless.Checks   # Stryker.NET mutation score; reported, never gated\n"
 	@printf "  make test-failed                # after a narrow fix: only the modules the last proof failed; then verify-affected once\n"
 	@printf "  make prove TEST='*CultureHelperTests'   # a fix's tests fail on origin/main, pass here\n"
-	@printf "  make check                      # the CI gate over the affected scope: check-layering, test-discipline, verify-affected\n"
+	@printf "  make check                      # the CI gate over the affected scope: check-layering, check-docs, test-discipline, verify-affected\n"
 	@printf "  make quality-analyzers-affected\n"
 	@printf "  make bench-compare BENCH_AREA=Caching BENCH_FILTER='*Memory*' BASE=origin/main\n"
 	@printf "  make coverage-json\n"
@@ -647,7 +651,10 @@ test-trait: ## Run tests matching TRAIT (MTP --filter-trait) in TEST_PROJECT; RE
 # proves nothing about the bug, so it prints the compiler errors and exits 5, a code no other outcome uses. A base run
 # can also fail for a reason that is not the bug, so the tail of its log is printed for the author to read. The base
 # checkout is a detached worktree under CLI_DIR, removed on exit; --force re-adds it over a registration whose folder
-# an earlier run lost, which a prune would otherwise clear. It restores and builds TEST_PROJECT's closure from cold, so expect minutes. BASE is
+# an earlier run lost, which a prune would otherwise clear. It sits at its physical path: MSBuild misnames the embedded
+# resources of a checkout reached through a symlink (macOS's $TMPDIR is under /var -> /private/var), and an analyzer
+# that reads its messages from them then crashes the base build.
+# It restores and builds TEST_PROJECT's closure from cold, so expect minutes. BASE is
 # read with a fallback rather than given a default because bench-compare and messaging-integration-scope read it too.
 # The dry-run check reads only the first word of MAKEFLAGS, which holds the single-letter flags: command-line variable
 # values follow it, and a value such as 'a.cs src/Options.cs' would otherwise put an `n` in the search.
@@ -662,7 +669,7 @@ prove: ## Prove a fix: the tests TEST selects (in the project that holds them, o
 	@if [ -n "$(findstring n,$(subst -,,$(filter-out --%,$(firstword -$(MAKEFLAGS)))))" ]; then echo "prove: dry run; would run TEST="$(call sq,$(TEST))" on the merge base with BASE=$(BASE) and here"; exit 0; fi; \
 	$(call in_test_project,$(PROVE_FILTER:--filter-%=%),$(TEST)); \
 	base=$$(git merge-base "$(or $(BASE),origin/main)" HEAD) || { echo "prove: cannot resolve the merge base with BASE=$(or $(BASE),origin/main)" >&2; exit 1; }; \
-	logs='$(CLI_DIR)/prove'; dir="$$logs/base"; mkdir -p "$$logs"; \
+	logs='$(CLI_DIR)/prove'; mkdir -p "$$logs"; logs="$$(cd "$$logs" && pwd -P)"; dir="$$logs/base"; \
 	git worktree remove --force "$$dir" 2>/dev/null || true; \
 	git worktree add --force --detach --quiet "$$dir" "$$base"; \
 	trap 'git worktree remove --force "$$dir" 2>/dev/null || true' EXIT; \
@@ -679,7 +686,7 @@ prove: ## Prove a fix: the tests TEST selects (in the project that holds them, o
 	  passpass) echo "prove: the tests pass on base too, so they do not hold the fix" >&2; exit 3 ;; \
 	  'build failedpass') \
 	    echo "prove: the copied test files do not build on base, so the base run proves nothing. Narrow PROVE_PATHS to the files that build there:" >&2; \
-	    errors=$$(grep -E ': error [A-Z]+[0-9]+:' "$$logs/base-build.log" | sed -e "s|$$(cd "$$dir" && pwd -P)/||" -e "s|$$dir/||" -e 's/ \[[^]]*\]$$//' | sort -u | head -n 20 || true); \
+	    errors=$$(grep -E ': error [A-Z]+[0-9]+:' "$$logs/base-build.log" | sed -e "s|$$dir/||" -e 's/ \[[^]]*\]$$//' | sort -u | head -n 20 || true); \
 	    if [ -n "$$errors" ]; then printf '%s\n' "$$errors" >&2; else tail -n 15 "$$logs/base-build.log" >&2; fi; \
 	    exit 5 ;; \
 	  *) echo "prove: the tests fail on head" >&2; tail -n 15 "$$logs/head.log" >&2; exit 1 ;; \
@@ -1562,7 +1569,7 @@ test-affected: ## Build the affected set, then run its *.Tests.Unit projects; wr
 	$(PROOF_REPORT) "$$run"; exit $$status
 
 .PHONY: test-affected-integration
-# Agent-run and local only: CI's integration workflows are advisory and collect no coverage. verify-affected already gates the packages without an
+# The pull request's changed-line coverage job runs it too, with AFFECTED_DIRECT_SUITES=true. verify-affected already gates the packages without an
 # integration project, so this target judges only the edited packages that own one: it runs every unit suite that
 # references one of them directly, whatever its name, beside the affected integration suites, both with coverage, and
 # holds those packages' changed lines to the floors. With no such package edited (a build-wide change, say) it runs the
@@ -1575,7 +1582,7 @@ test-affected-integration: ## Build the affected set, run its integration tests,
 	$(AFFECTED_MODULE_REUSE_STAGE) \
 	$(AFFECTED_DOCKER_PREFLIGHT) \
 	$(AFFECTED_BUILD_STAGES) \
-	$(AFFECTED_FAIL_FAST_ANALYZER_STAGE) \
+	$(if $(filter true,$(AFFECTED_DIRECT_SUITES)),,$(AFFECTED_FAIL_FAST_ANALYZER_STAGE)) \
 	$(AFFECTED_UNIT_STAGE) \
 	$(AFFECTED_INTEGRATION_STAGE) \
 	$(AFFECTED_DOCKER_POSTCHECK) \
@@ -1603,7 +1610,7 @@ verify-affected: ## Format-check the changed files and check the lock files, the
 	$(PROOF) summarize --dir "$$run" --input-key "$$key" $(if $(filter true,$(VERIFY_COVERAGE)),--coverage-gate unit $(COVERAGE_FLOOR_ARGS),) > /dev/null || status=1; \
 	$(PROOF_REPORT) "$$run"; exit $$status
 
-# The CI gate (project CLI contract v1), over the affected scope. CI runs check-layering, test-discipline, format-check, a
+# The CI gate (project CLI contract v1), over the affected scope. CI runs check-layering, check-docs, test-discipline, format-check, a
 # clean rebuild with analyzers, quality-analyzers-affected, and the unit suite; verify-affected is the
 # build, analyzer, and unit stages of that for the projects this branch changed, which is what a local run
 # finishes in minutes (the whole-solution version is ci-build, far past ten minutes on ~430 projects).
@@ -1613,10 +1620,10 @@ verify-affected: ## Format-check the changed files and check the lock files, the
 # dashboard-<name>-test CI's dashboard job runs.
 # The gates run one after another through a sub-make so a failed gate does not hide the next, and a dry
 # run still only prints because the sub-make inherits -n.
-CHECK_GATES ?= check-layering test-discipline verify-affected
+CHECK_GATES ?= check-layering check-docs test-discipline verify-affected
 
 .PHONY: check
-check: ## CI gate over the affected scope: check-layering, test-discipline over every test file, then verify-affected (format, lock files, build, analyzers, tests, changed dashboards); every failure is reported.
+check: ## CI gate over the affected scope: check-layering, check-docs, test-discipline over every test file, then verify-affected (format, lock files, build, analyzers, tests, changed dashboards); every failure is reported.
 	@failed=""; for gate in $(CHECK_GATES); do $(MAKE) $$gate || failed="$$failed $$gate"; done; \
 	if [ -n "$$failed" ]; then printf '[check] failed:%s\n' "$$failed" >&2; exit 1; fi; \
 	printf '[check] passed: %s\n' "$(CHECK_GATES)"
@@ -1624,6 +1631,10 @@ check: ## CI gate over the affected scope: check-layering, test-discipline over 
 .PHONY: check-layering
 check-layering: ## Check package dependency direction under src/ (Abstractions and Core packages).
 	@$(GRAPH) layering
+
+.PHONY: check-docs
+check-docs: ## Fail when AGENTS.md outgrows what Codex loads, or a Markdown link, anchor, or named section does not resolve; exit 3 naming the file and line.
+	@$(PYTHON) -I scripts/check-docs.py
 
 .PHONY: test-discipline
 test-discipline: ## Fail when a test file gains a real wait, wall-clock read, per-test timeout or retry, unreasoned skip, or local CreateTimer clock, or drops below eng/test-discipline-baseline.txt; exit 3 naming the file, rule, and fix.
@@ -1634,10 +1645,10 @@ test-discipline-baseline: ## Write the lower counts back to eng/test-discipline-
 	@$(PYTHON) -I scripts/test-discipline.py baseline
 
 # The contract's invariants entry point. A library has no database to hold the wiki's business-rule files
-# against, so the invariants here are the repository-level rules; layering is the one scripted today and
+# against, so the invariants here are the repository-level rules: layering and the documentation check. Each
 # exits 3 on a violation, as the contract asks.
 .PHONY: invariants
-invariants: check-layering ## Run the repository-level invariants (check-layering); exit 3 on a violation.
+invariants: check-layering check-docs ## Run the repository-level invariants (check-layering, check-docs); exit 3 on a violation.
 
 .PHONY: test-timeout
 test-timeout: ## Run all tests with an explicit MTP timeout per test module (TEST_TIMEOUT). SDK defaults still provide TRX and dumps.
@@ -1697,8 +1708,8 @@ test-messaging-integration: ## Run the messaging integration suites with no retr
 
 # Prints what messaging-integration.yml would run for one event, as key=value lines; the workflow's scope job calls it.
 .PHONY: messaging-integration-scope
-messaging-integration-scope: ## Print the messaging integration run's selection for EVENT (pull_request|push|schedule|workflow_dispatch); a pull request or push diffs against BASE.
-	@$(PYTHON) -I scripts/messaging-integration-scope.py select --event "$(EVENT)" --base "$(BASE)" $(if $(CHAOS_PROFILE),--chaos-profile "$(CHAOS_PROFILE)",)
+messaging-integration-scope: ## Print the messaging integration run's selection for EVENT (pull_request|push|schedule|workflow_dispatch); a pull request or push diffs against BASE, and a push skips code a pull request run in REPOSITORY already passed.
+	@$(PYTHON) -I scripts/messaging-integration-scope.py select --event "$(EVENT)" --base "$(BASE)" --repository "$(REPOSITORY)" $(if $(CHAOS_PROFILE),--chaos-profile "$(CHAOS_PROFILE)",)
 
 # integration.yml: every integration suite the messaging workflow does not run. The scope job picks and shards them; each
 # shard builds its suites once through a solution filter and runs them with no retries and no coverage.
@@ -1854,20 +1865,20 @@ test-package-verifier: ## Run isolated positive and negative package-verifier fi
 	./tests/scripts/verify-packages-tests.sh
 
 # Benchmarks report evidence; nothing gates on them. BENCH_AREA names a project under benchmarks/
-# (Blobs, Caching, Checks, Idempotency.ResponseReplay, Jobs, Messaging, Serializer, Threading). The JSON export is what
+# (Api.MinimalApi, Blobs, Caching, Checks, Idempotency.ResponseReplay, Jobs, Messaging, Request, Serializer, Threading, Workload). The JSON export is what
 # bench-compare reads; the default `short` job trades precision for a run an agent can wait on.
 # Every run happens in a temporary worktree: BenchmarkDotNet locates its project by searching the
 # repository for <name>.csproj, and the copies under .worktrees/ make that search ambiguous. The
 # working tree is captured as a throwaway commit built through a temporary index (`git add -A`), so
 # uncommitted changes and untracked, non-ignored files (a new benchmark project) are both included
-# without touching the real index or the stash list.
+# without touching the real index or the stash list. The worktree sits at its physical path, for the reason `prove` gives.
 BENCH_AREA ?=
 BENCH_FILTER ?= *
 BENCH_JOB ?= short
 BENCH_DIR ?= $(ARTIFACTS_DIR)/benchmark-runs
 BENCH_ARGS = --filter '$(BENCH_FILTER)' --job $(BENCH_JOB) --exporters json
 BENCH_RUN = bench_run() { \
-	local ref="$$1" out="$$2" tree rc; tree="$$(mktemp -d "$${TMPDIR:-/tmp}/headless-bench.XXXXXX")"; \
+	local ref="$$1" out="$$2" tree rc; tree="$$(mktemp -d "$${TMPDIR:-/tmp}/headless-bench.XXXXXX")" && tree="$$(cd "$$tree" && pwd -P)" || return 1; \
 	git worktree add --force --detach "$$tree" "$$ref" >/dev/null || return 1; \
 	printf '\033[36m[bench]\033[0m %s in %s\n' "$$ref" "$$tree"; \
 	(cd "$$tree" && $(RUNTIME_DEFAULTS) $(DOTNET) run --configuration Release --project "benchmarks/Headless.$(BENCH_AREA).Benchmarks" -- $(BENCH_ARGS) --artifacts "$$out") && rc=0 || rc=$$?; \

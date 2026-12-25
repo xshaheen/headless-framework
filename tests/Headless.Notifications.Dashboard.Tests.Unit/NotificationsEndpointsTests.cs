@@ -190,6 +190,8 @@ public sealed class NotificationsEndpointsTests : TestBase
         body.TryGetProperty("callbackToken", out _).Should().BeFalse();
         body.GetRawText().Should().NotContain(secretToken);
         body.GetProperty("leaseState").GetString().Should().Be("Abandoned");
+        body.GetProperty("senderName").GetString().Should().Be("transactional");
+        body.GetProperty("isCritical").GetBoolean().Should().BeTrue();
     }
 
     [Fact]

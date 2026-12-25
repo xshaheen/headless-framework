@@ -1,20 +1,14 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Caching;
-using Microsoft.Extensions.Time.Testing;
+using Headless.Testing;
 
 namespace Tests;
 
 public sealed class HybridCacheConformanceTests : CacheConformanceTestsBase
 {
-    private readonly FakeTimeProvider _timeProvider = new();
-    private readonly TimerSignalingTimeProvider _clock;
+    private readonly TimerSignalingFakeTimeProvider _clock = new();
     private readonly List<object> _disposables = [];
-
-    public HybridCacheConformanceTests()
-    {
-        _clock = new TimerSignalingTimeProvider(_timeProvider);
-    }
 
     protected override ICache CreateCache(string keyPrefix)
     {
@@ -65,13 +59,13 @@ public sealed class HybridCacheConformanceTests : CacheConformanceTestsBase
 
     protected override ValueTask AdvancePastExpirationAsync(TimeSpan expiration)
     {
-        _timeProvider.Advance(expiration + TimeSpan.FromMilliseconds(50));
+        _clock.Advance(expiration + TimeSpan.FromMilliseconds(50));
         return ValueTask.CompletedTask;
     }
 
     protected override ValueTask AdvanceAsync(TimeSpan duration)
     {
-        _timeProvider.Advance(duration);
+        _clock.Advance(duration);
         return ValueTask.CompletedTask;
     }
 }

@@ -179,7 +179,7 @@ public abstract class JobsClusterConcurrencyConformanceTests<TFixture>(TFixture 
                 {
                     Id = Guid.NewGuid(),
                     CronJobId = definition.Id,
-                    ExecutionTime = overdue,
+                    ScheduledAt = overdue,
                 }),
             ],
             ct
@@ -232,14 +232,14 @@ public abstract class JobsClusterConcurrencyConformanceTests<TFixture>(TFixture 
         var future = _TimeJob(_Limited, FixedInstants.LongPastUtc);
         await store.AddTimeJobsAsync([future], ct);
         // Ten minutes ahead on the database clock, so no node-to-database skew can make the row look due.
-        await _SetExecutionTimeOnStoreClockAsync(future.Id, offsetSeconds: 600, ct);
+        await _SetScheduledAtOnStoreClockAsync(future.Id, offsetSeconds: 600, ct);
 
         // The scheduler poll sleeps toward the row; a lease taken now would hold a slot for work that is not running.
         var (wake, functions) = await host.Services.GetRequiredService<IInternalJobManager>().GetNextJobs(ct);
         await _ClaimEverythingAsync(store, ct);
 
         functions.Should().BeEmpty();
-        wake.WakeAtStoreUtc.Should().NotBeNull();
+        wake.WakeAtStore.Should().NotBeNull();
         wake.Remaining.Should().BeGreaterThan(TimeSpan.FromMinutes(9));
         (await _LiveLeasesAsync(store, _Limited, ct)).Should().Be(0);
         (await fixture.ReadTimeJobAsync(future.Id, ct)).Should().Be(((int)JobStatus.Idle, (string?)null));
@@ -299,19 +299,19 @@ public abstract class JobsClusterConcurrencyConformanceTests<TFixture>(TFixture 
             ("@owner", ownerId)
         );
 
-    private Task _SetExecutionTimeOnStoreClockAsync(Guid id, int offsetSeconds, CancellationToken cancellationToken) =>
+    private Task _SetScheduledAtOnStoreClockAsync(Guid id, int offsetSeconds, CancellationToken cancellationToken) =>
         fixture.ExecuteSqlAsync(
-            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ExecutionTime\" = {fixture.UtcNowOffsetSqlExpression(offsetSeconds)} WHERE \"Id\" = @id;",
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ScheduledAt\" = {fixture.UtcNowOffsetSqlExpression(offsetSeconds)} WHERE \"Id\" = @id;",
             cancellationToken,
             ("@id", id)
         );
 
-    private static TimeJobEntity _TimeJob(string function, DateTime executionTime) =>
+    private static TimeJobEntity _TimeJob(string function, DateTime scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),
             Function = function,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
         };
 
     private static CronJobEntity _CronDefinition() =>

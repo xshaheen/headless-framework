@@ -63,7 +63,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
     private IStorageTableNames? _tableNames;
     private IDataStorage? _storage;
     private IMessageSerializer? _serializer;
-    private IOptions<PostgreSqlOptions>? _postgreSqlOptions;
+    private IOptions<PostgreSqlMessagingOptions>? _postgreSqlOptions;
     private IOptions<MessagingOptions>? _messagingOptions;
 
     /// <inheritdoc />
@@ -183,7 +183,6 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
                 MessageId = $"unsupported-lane-{id:N}",
                 CorrelationId = correlationId,
                 ConsumerIdentityHash = RelationalDataStorage.CreateConsumerIdentityHash(
-                    "v1",
                     $"unsupported-lane-{id:N}",
                     rawLane,
                     "unsupported-lane-consumer"
@@ -219,7 +218,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
 
     private IDataStorage _CreateStorage(
         TimeProvider timeProvider,
-        PostgreSqlOptions? storageOptions = null,
+        PostgreSqlMessagingOptions? storageOptions = null,
         IOptions<MessagingOptions>? messagingOptions = null
     )
     {
@@ -252,15 +251,18 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
             CommandTimeout = 5,
         }.ConnectionString;
 
-        return _CreateStorage(TimeProvider.System, new PostgreSqlOptions { ConnectionString = connectionString });
+        return _CreateStorage(
+            TimeProvider.System,
+            new PostgreSqlMessagingOptions { ConnectionString = connectionString }
+        );
     }
 
     /// <summary>
     /// Resolves the connection settings the storage under test is built on. The EF Core leaf reads them from a context
     /// registration instead.
     /// </summary>
-    protected virtual IOptions<PostgreSqlOptions> ResolveStorageOptions() =>
-        Options.Create(new PostgreSqlOptions { ConnectionString = fixture.ConnectionString });
+    protected virtual IOptions<PostgreSqlMessagingOptions> ResolveStorageOptions() =>
+        Options.Create(new PostgreSqlMessagingOptions { ConnectionString = fixture.ConnectionString });
 
     /// <summary>Gets the database the suite runs against.</summary>
     protected PostgreSqlTestFixture Fixture => fixture;
@@ -269,9 +271,9 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
     protected override IDataStorage CreateStorageWithRetryBatchSize(int retryBatchSize)
     {
         _EnsureInitialized();
-        var messagingOptions = new MessagingOptions { Version = "v1", RetryBatchSize = retryBatchSize };
+        var messagingOptions = new MessagingOptions { RetryBatchSize = retryBatchSize };
         messagingOptions.RetryPolicy.MaxPersistedRetries = 4;
-        messagingOptions.FailedMessageExpiredAfter = 3600;
+        messagingOptions.FailedMessageRetention = TimeSpan.FromHours(1);
 
         return _CreateStorage(TimeProvider.System, messagingOptions: Options.Create(messagingOptions));
     }
@@ -330,9 +332,8 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         services.AddLogging();
         services.Configure<MessagingOptions>(x =>
         {
-            x.Version = "v1";
             x.RetryPolicy.MaxPersistedRetries = 4;
-            x.FailedMessageExpiredAfter = 3600;
+            x.FailedMessageRetention = TimeSpan.FromHours(1);
             x.UseStorageLock = true;
         });
         services.AddSingleton<IMessageSerializer, JsonUtf8Serializer>();
@@ -382,7 +383,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         indexCount.Should().Be(2);
         constraintCount.Should().Be(2);
         receiptColumnCount.Should().Be(9);
-        steps.Should().Equal("1", "2", "3", "4", "5");
+        steps.Should().Equal("1", "2", "3", "4", "5", "6", "7", "8");
     }
 
     [Fact]
@@ -430,12 +431,6 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
             new { Id = admitted.Message.StorageId }
         );
         persisted.Should().Be((0, 1, 1));
-    }
-
-    [Fact]
-    public override Task should_store_and_find_rows_under_a_version_containing_sql_metacharacters()
-    {
-        return base.should_store_and_find_rows_under_a_version_containing_sql_metacharacters();
     }
 
     [Fact]
@@ -747,14 +742,24 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
     }
 
     [Theory]
-    // #508 — ("status_name","added","id") with INCLUDE (intent_type) serves dashboard counts and status-filtered keyset list.
-    [InlineData("idx_messaging_published_status_name_added", "(status_name, added, id)|INCLUDE (intent_type)")]
-    [InlineData("idx_messaging_received_status_name_added", "(status_name, added, id)|INCLUDE (intent_type)")]
+    // The status index serves the backlog, the failure counts, and the status-filtered lists, without the succeeded rows.
+    [InlineData(
+        "idx_messaging_published_unsucceeded",
+        "(status_name, added, id)|INCLUDE (intent_type, expires_at, next_retry_at)|WHERE|<>|Succeeded"
+    )]
+    [InlineData(
+        "idx_messaging_received_unsucceeded",
+        "(status_name, added, id)|INCLUDE (intent_type, expires_at, next_retry_at)|WHERE|<>|Succeeded"
+    )]
+    [InlineData("idx_messaging_published_added_status", "(added, id)|INCLUDE (intent_type, status_name)")]
+    [InlineData("idx_messaging_received_added_status", "(added, id)|INCLUDE (intent_type, status_name)")]
+    [InlineData("idx_messaging_published_expired", "(expires_at, id)|WHERE|Succeeded|Failed|next_retry_at IS NULL")]
+    [InlineData(
+        "idx_messaging_received_expired",
+        "(expires_at, id)|WHERE|next_retry_at IS NULL|is_inbox_record = false"
+    )]
     // #509 — partial index for the Queued branch of the delayed scheduler's OR predicate.
     [InlineData("idx_messaging_published_version_expires_at_queued", "(version, expires_at)|WHERE|Queued")]
-    // #507 — trigram content indexes created when pg_trgm is available (managed-PG degradation is covered by restricted-role tests).
-    [InlineData("idx_messaging_published_content_trgm", "gin|gin_trgm_ops")]
-    [InlineData("idx_messaging_received_content_trgm", "gin|gin_trgm_ops")]
     public async Task should_create_expected_pg_indexes(string indexName, string expectedTokensPipe)
     {
         var indexDef = await _QueryFirstOrDefaultAsync<string>(
@@ -771,11 +776,10 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
     }
 
     [Theory]
-    [InlineData(false, 0)]
-    [InlineData(true, 2)]
-    public async Task should_initialize_schema_for_restricted_role_according_to_pg_trgm_availability(
-        bool preinstallTrgm,
-        int expectedTrgmIndexes
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_initialize_schema_without_content_indexes_for_a_role_that_cannot_create_extensions(
+        bool preinstallTrgm
     )
     {
         await RestrictedPostgreSqlDatabase.ExecuteAsync(
@@ -786,22 +790,19 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
 
                 await using var connection = new NpgsqlConnection(connectionString);
                 await connection.OpenAsync(AbortToken);
-                var trgmPredicate = preinstallTrgm
-                    ? "indexname IN ('idx_messaging_published_content_trgm', 'idx_messaging_received_content_trgm')"
-                    : "indexname LIKE 'idx_%_content_trgm'";
                 var counts = await connection.QuerySingleAsync<(int Tables, int CoreIndexes, int TrgmIndexes)>(
                     new CommandDefinition(
-                        $"""
+                        """
                         SELECT
                             (SELECT COUNT(1)::int FROM information_schema.tables WHERE table_schema = 'headless' AND table_name IN ('messaging_published', 'messaging_received')) AS "Tables",
-                            (SELECT COUNT(1)::int FROM pg_indexes WHERE schemaname = 'headless' AND indexname IN ('idx_messaging_published_status_name_added', 'idx_messaging_received_status_name_added')) AS "CoreIndexes",
-                            (SELECT COUNT(1)::int FROM pg_indexes WHERE schemaname = 'headless' AND {trgmPredicate}) AS "TrgmIndexes";
+                            (SELECT COUNT(1)::int FROM pg_indexes WHERE schemaname = 'headless' AND indexname IN ('idx_messaging_published_unsucceeded', 'idx_messaging_received_unsucceeded')) AS "CoreIndexes",
+                            (SELECT COUNT(1)::int FROM pg_indexes WHERE schemaname = 'headless' AND indexname LIKE 'idx_%_content_trgm') AS "TrgmIndexes";
                         """,
                         cancellationToken: AbortToken
                     )
                 );
 
-                counts.Should().Be((2, 2, expectedTrgmIndexes));
+                counts.Should().Be((2, 2, 0));
             },
             AbortToken
         );
@@ -1097,8 +1098,8 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
 
     [Theory]
     [InlineData(
-        "idx_messaging_received_version_next_retry_at",
-        "version,intent_type,next_retry_at",
+        "idx_messaging_received_retry_pickup",
+        "version,intent_type,is_inbox_orphaned,next_retry_at",
         "next_retry_at",
         "IS NOT NULL"
     )]
@@ -1160,7 +1161,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
     }
 
     [Theory]
-    [InlineData("messaging_received", "idx_messaging_received_version_next_retry_at")]
+    [InlineData("messaging_received", "idx_messaging_received_retry_pickup")]
     [InlineData("messaging_published", "idx_messaging_published_version_next_retry_at")]
     public async Task should_use_partial_indexes_in_retry_pickup_query_plan(string tableSuffix, string nextRetryIndex)
     {
@@ -1205,6 +1206,9 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         // index, but on small tables it may pick a seq scan even after seeding — the assertion
         // we care about is "the planner has a usable index", not "the planner picks it for 50
         // rows".
+        var orphanFilter = string.Equals(tableSuffix, "messaging_received", StringComparison.Ordinal)
+            ? """AND "is_inbox_orphaned" = FALSE"""
+            : string.Empty;
         var explainSql = $"""
             SET LOCAL enable_seqscan = off;
             EXPLAIN (ANALYZE, FORMAT JSON)
@@ -1214,6 +1218,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
               AND "intent_type" = @IntentType
               AND "next_retry_at" IS NOT NULL
               AND "next_retry_at" <= now()
+              {orphanFilter}
             LIMIT 200
             """;
 
@@ -1485,7 +1490,6 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
                 StatusName = statusName,
                 MessageId = messageId,
                 ConsumerIdentityHash = RelationalDataStorage.CreateConsumerIdentityHash(
-                    "v1",
                     messageId,
                     rawLane,
                     "lane-contract-group"
@@ -1615,6 +1619,24 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         await using var connection = new NpgsqlConnection(fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
         await using var transaction = await connection.BeginTransactionAsync(AbortToken);
+
+        // The planner weighs the rows and statistics it finds, and on a nearly empty table several indexes cost almost
+        // the same, so rows other tests left behind could decide the plan. This mix outweighs them: mostly finished
+        // rows, a delayed backlog that is mostly not due, and a few queued ones. The rollback removes it.
+        await connection.ExecuteAsync(
+            new CommandDefinition(
+                """
+                INSERT INTO headless.messaging_published ("id","version","name","content","intent_type","retries","added","expires_at","status_name","message_id")
+                SELECT gen_random_uuid(), 'v1', 'plan-test', '{}', (g % 2)::smallint, 0, now(),
+                       now() + (g * seed.step - seed.lag) * interval '1 second', seed.status, 'plan-' || seed.status || g
+                FROM (VALUES ('Succeeded', 5000, 17, 1000), ('Delayed', 1000, 30, 60), ('Queued', 200, 10, 3600))
+                    AS seed(status, amount, step, lag), generate_series(1, seed.amount) g;
+                ANALYZE headless.messaging_published;
+                """,
+                transaction: transaction,
+                cancellationToken: AbortToken
+            )
+        );
         await connection.ExecuteAsync(
             new CommandDefinition(
                 "SET LOCAL enable_seqscan = off;",

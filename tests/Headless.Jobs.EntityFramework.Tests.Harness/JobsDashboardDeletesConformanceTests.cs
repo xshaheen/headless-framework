@@ -94,7 +94,7 @@ public abstract class JobsDashboardDeletesConformanceTests<TFixture>(TFixture fi
         }
         else
         {
-            step.ExecutionTime = null;
+            step.ScheduledAt = null;
         }
 
         root.Children.Add(step);
@@ -183,7 +183,7 @@ public abstract class JobsDashboardDeletesConformanceTests<TFixture>(TFixture fi
             Id = Guid.NewGuid(),
             Function = _Function,
             Status = JobStatus.Idle,
-            ExecutionTime = now.UtcDateTime.AddMinutes(-1),
+            ScheduledAt = now.UtcDateTime.AddMinutes(-1),
             CreatedAt = now.AddMinutes(-2),
             UpdatedAt = now.AddMinutes(-2),
         };
@@ -213,7 +213,7 @@ public abstract class JobsDashboardDeletesConformanceTests<TFixture>(TFixture fi
         CancellationToken cancellationToken
     )
     {
-        // Whole hours, each one earlier than the last, so no two rows share an execution time and both providers keep
+        // Whole hours, each one earlier than the last, so no two rows share a scheduled time and both providers keep
         // the instant.
         var now = FixedInstants.LongPast;
         var hour = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Utc);
@@ -224,7 +224,7 @@ public abstract class JobsDashboardDeletesConformanceTests<TFixture>(TFixture fi
                 Id = Guid.NewGuid(),
                 CronJobId = cronJobId,
                 Status = status,
-                ExecutionTime = hour.AddHours(-++_hoursBack),
+                ScheduledAt = hour.AddHours(-++_hoursBack),
                 CreatedAt = now.AddHours(-2),
                 UpdatedAt = now.AddHours(-2),
             })

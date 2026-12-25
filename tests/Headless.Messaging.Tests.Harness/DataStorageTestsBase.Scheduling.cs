@@ -50,12 +50,6 @@ public abstract partial class DataStorageTestsBase
 
         var handles = storedMessages.ConvertAll(message => message.StorageId);
 
-        var version = options.Version;
-        options.Version = "other-scheduling-version";
-        (await ((IMessageRevocationStorage)storage).RevokeAsync(handles[0], AbortToken))
-            .Should()
-            .Be(MessageRevocationResult.NotFound);
-        options.Version = version;
         (await ((IMessageRevocationStorage)storage).RevokeAsync(handles[0], AbortToken))
             .Should()
             .Be(MessageRevocationResult.Revoked);

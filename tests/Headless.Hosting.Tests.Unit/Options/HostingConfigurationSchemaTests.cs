@@ -12,15 +12,13 @@ namespace Tests.Options;
 
 public sealed class HostingConfigurationSchemaTests
 {
-    private static readonly string _RepoRoot = _FindRepoRoot();
-
     [Fact]
     public async Task should_validate_hosting_schema_contents_defaults_and_payloads()
     {
         ProductionGuardOptions.SectionPath.Should().Be("ProductionGuard");
         HeadlessHealthCheckOptions.SectionPath.Should().Be("Headless:HealthChecks");
 
-        var schemaPath = Path.Combine(_RepoRoot, "src", "Headless.Hosting", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Hosting/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -222,21 +220,5 @@ public sealed class HostingConfigurationSchemaTests
         }
 
         public void TriggerReload() => OnReload();
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }
