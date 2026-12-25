@@ -68,8 +68,8 @@ public interface IAsyncEvent<TEvent> : IObservable<TEvent>
     /// <remarks>
     /// The event awaits the handler, and its exception reaches the caller as <see cref="InvokeAsync"/> and
     /// <see cref="SafeInvokeAsync"/> describe. A discard, <c>args =&gt; _ = RunAsync(args)</c>, returns the task and is awaited
-    /// too. To start work without awaiting it, use a block body, <c>args =&gt; { _ = RunAsync(args); }</c>, and handle its
-    /// exceptions there.
+    /// too. To start work without awaiting it, use a block body, <c>args =&gt; { _ = RunAsync(args); }</c>, and let
+    /// <c>RunAsync</c> handle its own exceptions.
     /// </remarks>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="callback"/> is <see langword="null"/>.</exception>
     IDisposable AddHandler(Func<TEvent, Task?> callback)
@@ -84,7 +84,8 @@ public interface IAsyncEvent<TEvent> : IObservable<TEvent>
     /// <returns>An <see cref="IDisposable"/> that removes this specific registration when disposed.</returns>
     /// <remarks>
     /// A lambda that calls a method returning <see cref="ValueTask{TResult}"/> without awaiting it binds to this overload,
-    /// so nothing awaits the call and its exception is lost. Write it as an <see langword="async"/> lambda instead.
+    /// and so does <c>args =&gt; service?.RunAsync(args)</c> when the method returns <see cref="ValueTask"/>. Nothing awaits
+    /// the call, and its exception is lost. Write such a handler as an <see langword="async"/> lambda instead.
     /// </remarks>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="callback"/> is <see langword="null"/>.</exception>
     IDisposable AddHandler(Action<TEvent> callback);

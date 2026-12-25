@@ -64,8 +64,8 @@ cache.Events.Remove.AddHandler(async e => await audit.RecordRemovalAsync(e.Key))
 ```
 
 - When the work accepts a cancellation token, take the `(e, ct)` form. The cache cancels `ct` when it stops draining at disposal, and a handler without a token keeps running.
-- Await a call that returns `ValueTask<T>`, as most `ICache` writes do: `async e => await cache.RemoveAsync(e.Key)`. The shorter `e => cache.RemoveAsync(e.Key)` compiles as a synchronous handler, so nothing awaits it and its exception is lost.
-- To start work without delaying later signals, use a block body and handle its exceptions there: `e => { _ = WarmAsync(e.Key); }`. The shorter `e => _ = WarmAsync(e.Key)` returns the task, so the event awaits it.
+- Await a call that returns `ValueTask<T>`, as most `ICache` writes do: `async e => await cache.RemoveAsync(e.Key)`. The shorter `e => cache.RemoveAsync(e.Key)` compiles as a synchronous handler, so nothing awaits it and its exception is lost. The same holds for `e => service?.RunAsync(e)` when `RunAsync` returns `ValueTask`.
+- To start work without delaying later signals, use a block body, `e => { _ = WarmAsync(e.Key); }`, and let `WarmAsync` handle its own exceptions. The shorter `e => _ = WarmAsync(e.Key)` returns the task, so the event awaits it.
 - Pass an asynchronous handler to `AddHandler` directly. An `async` lambda stored in an `Action<TArgs>` variable first is `async void`: nothing awaits it, and its exception ends the process.
 
 **The events.**
