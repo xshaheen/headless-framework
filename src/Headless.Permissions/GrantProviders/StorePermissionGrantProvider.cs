@@ -20,6 +20,8 @@ public abstract class StorePermissionGrantProvider(IPermissionGrantStore grantSt
     /// <inheritdoc/>
     public abstract string Name { get; }
 
+    internal IPermissionGrantStore Store { get; } = grantStore;
+
     /// <inheritdoc/>
     public async Task<PermissionGrantResult> CheckAsync(
         PermissionDefinition permission,
@@ -46,8 +48,8 @@ public abstract class StorePermissionGrantProvider(IPermissionGrantStore grantSt
     )
     {
         return isGranted
-            ? grantStore.GrantAsync(permission.Name, Name, providerKey, cancellationToken)
-            : grantStore.RevokeAsync(permission.Name, Name, providerKey, cancellationToken);
+            ? Store.GrantAsync(permission.Name, Name, providerKey, cancellationToken)
+            : Store.RevokeAsync(permission.Name, Name, providerKey, cancellationToken);
     }
 
     public Task SetAsync(
@@ -60,8 +62,8 @@ public abstract class StorePermissionGrantProvider(IPermissionGrantStore grantSt
         var names = permissions.Select(x => x.Name).ToArray();
 
         return isGranted
-            ? grantStore.GrantAsync(names, Name, providerKey, cancellationToken)
-            : grantStore.RevokeAsync(names, Name, providerKey, cancellationToken);
+            ? Store.GrantAsync(names, Name, providerKey, cancellationToken)
+            : Store.RevokeAsync(names, Name, providerKey, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -71,13 +73,13 @@ public abstract class StorePermissionGrantProvider(IPermissionGrantStore grantSt
         CancellationToken cancellationToken
     )
     {
-        return grantStore.UnsetAsync(permissionNames, Name, providerKey, cancellationToken);
+        return Store.UnsetAsync(permissionNames, Name, providerKey, cancellationToken);
     }
 
     /// <inheritdoc/>
     public Task<IReadOnlyList<string>> DeleteAllAsync(string providerKey, CancellationToken cancellationToken)
     {
-        return grantStore.DeleteAsync(Name, providerKey, cancellationToken);
+        return Store.DeleteAsync(Name, providerKey, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -86,7 +88,7 @@ public abstract class StorePermissionGrantProvider(IPermissionGrantStore grantSt
         CancellationToken cancellationToken
     )
     {
-        return grantStore.DeleteAsync(Name, providerKeys, cancellationToken);
+        return Store.DeleteAsync(Name, providerKeys, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -95,7 +97,7 @@ public abstract class StorePermissionGrantProvider(IPermissionGrantStore grantSt
         CancellationToken cancellationToken
     )
     {
-        return grantStore.DeleteByProviderKeyPrefixAsync(Name, providerKeyPrefix, cancellationToken);
+        return Store.DeleteByProviderKeyPrefixAsync(Name, providerKeyPrefix, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -106,7 +108,7 @@ public abstract class StorePermissionGrantProvider(IPermissionGrantStore grantSt
         CancellationToken cancellationToken
     )
     {
-        return grantStore.UnsetEnlistedAsync(unitOfWork, permissionNames, Name, providerKey, cancellationToken);
+        return Store.UnsetEnlistedAsync(unitOfWork, permissionNames, Name, providerKey, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -116,7 +118,7 @@ public abstract class StorePermissionGrantProvider(IPermissionGrantStore grantSt
         CancellationToken cancellationToken
     )
     {
-        return grantStore.DeleteEnlistedAsync(unitOfWork, Name, providerKey, cancellationToken);
+        return Store.DeleteEnlistedAsync(unitOfWork, Name, providerKey, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -126,7 +128,7 @@ public abstract class StorePermissionGrantProvider(IPermissionGrantStore grantSt
         CancellationToken cancellationToken
     )
     {
-        return grantStore.DeleteEnlistedAsync(unitOfWork, Name, providerKeys, cancellationToken);
+        return Store.DeleteEnlistedAsync(unitOfWork, Name, providerKeys, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -136,12 +138,7 @@ public abstract class StorePermissionGrantProvider(IPermissionGrantStore grantSt
         CancellationToken cancellationToken
     )
     {
-        return grantStore.DeleteByProviderKeyPrefixEnlistedAsync(
-            unitOfWork,
-            Name,
-            providerKeyPrefix,
-            cancellationToken
-        );
+        return Store.DeleteByProviderKeyPrefixEnlistedAsync(unitOfWork, Name, providerKeyPrefix, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -156,8 +153,8 @@ public abstract class StorePermissionGrantProvider(IPermissionGrantStore grantSt
         var names = permissions.Select(x => x.Name).ToArray();
 
         return isGranted
-            ? grantStore.GrantEnlistedAsync(unitOfWork, names, Name, providerKey, cancellationToken)
-            : grantStore.RevokeEnlistedAsync(unitOfWork, names, Name, providerKey, cancellationToken);
+            ? Store.GrantEnlistedAsync(unitOfWork, names, Name, providerKey, cancellationToken)
+            : Store.RevokeEnlistedAsync(unitOfWork, names, Name, providerKey, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -167,7 +164,7 @@ public abstract class StorePermissionGrantProvider(IPermissionGrantStore grantSt
         CancellationToken cancellationToken = default
     )
     {
-        return grantStore.GetVersionedAsync([.. permissions.Select(x => x.Name)], Name, providerKey, cancellationToken);
+        return Store.GetVersionedAsync([.. permissions.Select(x => x.Name)], Name, providerKey, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -185,6 +182,6 @@ public abstract class StorePermissionGrantProvider(IPermissionGrantStore grantSt
             grantsByName[permission.Name] = isGranted;
         }
 
-        return grantStore.SetVersionedAsync(grantsByName, Name, providerKey, expectedVersion, cancellationToken);
+        return Store.SetVersionedAsync(grantsByName, Name, providerKey, expectedVersion, cancellationToken);
     }
 }

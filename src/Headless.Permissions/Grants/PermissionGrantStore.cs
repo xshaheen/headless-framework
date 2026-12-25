@@ -712,6 +712,23 @@ public sealed class PermissionGrantStore(
             .ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Reads the cached statuses of several (name, provider, key) entries in one cache call, without loading misses.
+    /// </summary>
+    /// <remarks>
+    /// A hit is exactly what the check methods return for that entry, so a caller may use it in place of such a call and
+    /// fall back to it only on a miss.
+    /// </remarks>
+    internal ValueTask<IDictionary<string, CacheValue<PermissionGrantCacheItem>>> GetCachedAsync(
+        IReadOnlyList<string> cacheKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        logger.LogGetCachedItems(cacheKeys);
+
+        return cache.GetAllAsync(cacheKeys, cancellationToken);
+    }
+
     #region Helpers
 
     /// <summary>
