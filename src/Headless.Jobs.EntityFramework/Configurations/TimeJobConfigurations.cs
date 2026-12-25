@@ -19,7 +19,7 @@ namespace Headless.Jobs;
 /// so the model matches the names the Jobs runtime expects on that database.
 /// </param>
 /// <param name="contractCollation">The ordinal collation for the identity columns, or <see langword="null"/>.</param>
-/// <param name="providerName">Optional EF Core provider name for provider-specific value conversions.</param>
+/// <param name="providerName">Optional EF Core provider name for provider-specific mappings and value conversions.</param>
 public class TimeJobConfigurations<TTimeJob>(
     string schema,
     StorageNamingStyle style,
@@ -146,11 +146,22 @@ public class TimeJobConfigurations<TTimeJob>(
 
         builder.HasIndex("ParentId").HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "ParentId"));
 
-        // The run list pages on (ScheduledAt DESC, Id DESC), and a time range seeks its days. The trailing Status lets the
-        // counts per status and per day read the index alone.
-        builder
-            .HasIndex("ScheduledAt", "Id", "Status")
-            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "ScheduledAt", "Id"));
+        // The run list pages on (ScheduledAt DESC, Id DESC), and a time range seeks its days. On PostgreSQL and other
+        // databases the trailing Status lets counts per status and per day read the index alone. SQL Server omits
+        // Status: with READ_COMMITTED_SNAPSHOT off, every claim updates Status and would lock this index entry after
+        // the row while the scheduler's peek locks the index entry before the row, deadlocking them.
+        var isSqlServer =
+            string.Equals(providerName, JobsSqlDialects.SqlServer, StringComparison.Ordinal)
+            || (
+                providerName is null
+                && builder
+                    .Metadata.Model.GetAnnotations()
+                    .Any(static annotation => annotation.Name.StartsWith("SqlServer:", StringComparison.Ordinal))
+            );
+        var scheduledAtIndex = isSqlServer
+            ? builder.HasIndex("ScheduledAt", "Id")
+            : builder.HasIndex("ScheduledAt", "Id", "Status");
+        scheduledAtIndex.HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "ScheduledAt", "Id"));
 
         builder.Property(x => x.FailureFingerprint).HasMaxLength(JobFailureFingerprints.MaxLength);
 
