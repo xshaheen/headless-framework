@@ -96,7 +96,7 @@ public sealed class PostgreSqlRetryPickupTests(PostgreSqlTestFixture fixture) : 
 
     private RelationalDataStorage _Storage(NpgsqlDataSource dataSource)
     {
-        var messagingOptions = Options.Create(new MessagingOptions { Version = "v1" });
+        var messagingOptions = Options.Create(new MessagingOptions());
 
         return new RelationalDataStorage(
             new PostgreSqlOptions { DataSource = dataSource }.ToStorage(),

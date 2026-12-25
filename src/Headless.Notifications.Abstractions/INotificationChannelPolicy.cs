@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.UnitOfWork;
 
 namespace Headless.Notifications;
 
@@ -8,6 +9,11 @@ namespace Headless.Notifications;
 /// Decides which channels are allowed or denied for one recipient at dispatch time. Denied channels are written to the
 /// send ledger as <see cref="NotificationSendStatus.Denied"/> with their denial reason.
 /// </summary>
+/// <remarks>
+/// The policy runs before the ledger refuses a duplicate, so a repeated dispatch evaluates it again: it must have no
+/// side effect that a repeat would double. With <c>NotificationsOptions.RecheckPolicyBeforeSend</c> it also runs
+/// before each send attempt, to stop a send whose reason has gone; see <see cref="NotificationChannelPolicyContext.SendId"/>.
+/// </remarks>
 [PublicAPI]
 public interface INotificationChannelPolicy
 {
@@ -71,6 +77,19 @@ public sealed record NotificationChannelDecision
 [PublicAPI]
 public sealed record NotificationChannelPolicyContext
 {
+    /// <summary>
+    /// Gets the unit of work the dispatch joined, so the policy can read rows the caller wrote but has not committed.
+    /// <see langword="null"/> for an autonomous dispatch and for a check before a send.
+    /// </summary>
+    public IUnitOfWork? UnitOfWork { get; init; }
+
+    /// <summary>
+    /// Gets the send-ledger row identifier when the policy runs again before a send, or <see langword="null"/> at
+    /// dispatch. At send time <see cref="CandidateChannels"/> holds the one channel being sent,
+    /// <see cref="Metadata"/> is absent, and only a denial (or no decision for that channel) changes the outcome.
+    /// </summary>
+    public Guid? SendId { get; init; }
+
     /// <summary>Gets the tenant identifier, or <see langword="null"/> for host scope.</summary>
     public string? TenantId { get; init; }
 

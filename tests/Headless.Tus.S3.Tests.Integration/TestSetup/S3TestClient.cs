@@ -17,7 +17,8 @@ public sealed class S3TestClient : IDisposable
 
     internal S3TestClient(string serviceUrl, string accessKey, string secretKey, string region, TusS3Provider provider)
     {
-        Gate = new S3RequestGate();
+        Connection = new BreakableConnection();
+        Gate = new S3RequestGate(Connection);
         Provider = provider;
 
         var config = new AmazonS3Config
@@ -36,6 +37,9 @@ public sealed class S3TestClient : IDisposable
     public IAmazonS3 S3 => _client;
 
     internal S3RequestGate Gate { get; }
+
+    /// <summary>The connection the gate sends through, so the gate counts a request the SDK sends again.</summary>
+    internal BreakableConnection Connection { get; }
 
     /// <summary>The provider preset a store using this client must apply.</summary>
     public TusS3Provider Provider { get; }

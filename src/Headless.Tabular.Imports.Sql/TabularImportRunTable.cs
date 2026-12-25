@@ -8,7 +8,7 @@ namespace Headless.Tabular.Storage;
 
 /// <summary>
 /// Dialect-named table, sequence, and column identifiers for <c>tabular_import_runs</c> / <c>TabularImportRuns</c>,
-/// carrying the five <see cref="FencedRowTable{TKey}" /> lease columns alongside checkpoint and progress columns.
+/// and its <c>tabular_import_row_results</c> / <c>TabularImportRowResults</c> child table, carrying the five <see cref="FencedRowTable{TKey}" /> lease columns alongside checkpoint and progress columns.
 /// </summary>
 internal sealed class TabularImportRunTable
 {
@@ -19,6 +19,8 @@ internal sealed class TabularImportRunTable
         SequenceName = dialect.Name("TabularImportRunGenerations");
         Table = dialect.Qualify(schema, TableName);
         Sequence = dialect.Qualify(schema, SequenceName);
+        RowResultsTableName = dialect.Name("TabularImportRowResults");
+        RowResultsTable = dialect.Qualify(schema, RowResultsTableName);
 
         string col(string pascal) => dialect.Quote(dialect.Name(pascal));
 
@@ -65,6 +67,9 @@ internal sealed class TabularImportRunTable
         CompletedAt = col("CompletedAt");
         ExpiresAt = col("ExpiresAt");
         BlobDeleted = col("BlobDeleted");
+        RowNumber = col("RowNumber");
+        Outcome = col("Outcome");
+        Code = col("Code");
 
         LeaseGeneration = dialect.Quote(LeaseColumns.Generation);
         LeaseState = dialect.Quote(LeaseColumns.State);
@@ -95,6 +100,8 @@ internal sealed class TabularImportRunTable
     public string SequenceName { get; }
     public string Table { get; }
     public string Sequence { get; }
+    public string RowResultsTableName { get; }
+    public string RowResultsTable { get; }
 
     public string TenantId { get; }
     public string ImportId { get; }
@@ -131,6 +138,10 @@ internal sealed class TabularImportRunTable
     public string ExpiresAt { get; }
     public string BlobDeleted { get; }
 
+    public string RowNumber { get; }
+    public string Outcome { get; }
+    public string Code { get; }
+
     public string LeaseGeneration { get; }
     public string LeaseState { get; }
     public string LeaseExpiresAt { get; }
@@ -154,6 +165,9 @@ internal sealed class TabularImportRunTable
 
     public static string LeaseStateLiteral(RowLeaseState state) =>
         ((short)state).ToString(CultureInfo.InvariantCulture);
+
+    public static string OutcomeLiteral(TabularRowOutcome outcome) =>
+        ((short)outcome).ToString(CultureInfo.InvariantCulture);
 
     public static string StatusLiteral(TabularImportStatus status) =>
         ((short)status).ToString(CultureInfo.InvariantCulture);

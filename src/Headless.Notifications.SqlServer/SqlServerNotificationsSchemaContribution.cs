@@ -14,6 +14,7 @@ namespace Headless.Notifications.SqlServer;
 internal static class SqlServerNotificationsSchemaContribution
 {
     public const string StepVersion = "1";
+    public const string SendContextStepVersion = "2";
 
     private const string _KeyCollation = "Latin1_General_100_BIN2";
 
@@ -126,6 +127,14 @@ internal static class SqlServerNotificationsSchemaContribution
                     ON {t.Table} ({t.CreatedAt} DESC, {t.Id} DESC);
             """;
 
+        var sendContextSql = $"""
+            IF COL_LENGTH(N'{tableName}', N'{dialect.Name("SenderName")}') IS NULL
+                ALTER TABLE {t.Table} ADD {t.SenderName} nvarchar({NotificationFieldLimits.SenderNameMaxLength}) NULL;
+
+            IF COL_LENGTH(N'{tableName}', N'{dialect.Name("IsCritical")}') IS NULL
+                ALTER TABLE {t.Table} ADD {t.IsCritical} bit NOT NULL DEFAULT 0;
+            """;
+
         return new SchemaContribution(
             feature: "Notifications",
             dialect: SqlServerSchemaDialect.Instance,
@@ -137,6 +146,11 @@ internal static class SqlServerNotificationsSchemaContribution
                     StepVersion,
                     "Create the notification send-ledger sequence, table, unique constraints, and sweep/inspect indexes.",
                     sql
+                ),
+                new SchemaStep(
+                    SendContextStepVersion,
+                    "Add the sender name and critical flag a send reads from its row.",
+                    sendContextSql
                 ),
             ],
             objects: [SchemaObject.Sequence(t.SequenceName), SchemaObject.Table(t.TableName)]

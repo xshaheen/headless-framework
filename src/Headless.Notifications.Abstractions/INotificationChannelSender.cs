@@ -25,7 +25,7 @@ public interface INotificationChannelSender
 
 /// <summary>The classified outcome of one provider send attempt.</summary>
 [PublicAPI]
-#pragma warning disable CA1008 // Every send attempt produces one of the four outcomes; zero is intentionally invalid so default(T) cannot pass as Sent.
+#pragma warning disable CA1008 // Every send attempt produces one of these outcomes; zero is intentionally invalid so default(T) cannot pass as Sent.
 public enum NotificationChannelSendOutcome
 #pragma warning restore CA1008
 {
@@ -45,6 +45,12 @@ public enum NotificationChannelSendOutcome
     /// unknown transport fault). Never retry automatically.
     /// </summary>
     Unknown = 4,
+
+    /// <summary>
+    /// The send was stopped before the provider call because the policy, the recipient, or the destination no longer
+    /// allows it. Terminal, and recorded as <see cref="NotificationSendStatus.Denied"/>.
+    /// </summary>
+    Denied = 5,
 }
 
 /// <summary>The classified result returned by an <see cref="INotificationChannelSender"/>.</summary>
@@ -64,6 +70,9 @@ public sealed record NotificationChannelSendResult
 
     /// <summary>Gets the failure summary when the attempt did not succeed.</summary>
     public string? FailureError { get; init; }
+
+    /// <summary>Gets why the send was stopped on <see cref="NotificationChannelSendOutcome.Denied"/>.</summary>
+    public string? DenialReason { get; init; }
 
     /// <summary>
     /// Gets a value indicating whether the target push token or subscription was reported unregistered by the provider.
@@ -110,6 +119,18 @@ public sealed record NotificationChannelSendResult
             FailureKind = failureKind,
             FailureError = failureError,
             IsUnregisteredToken = isUnregisteredToken,
+        };
+    }
+
+    /// <summary>Creates a result that stops the send without calling the provider, recording <paramref name="reason"/>.</summary>
+    public static NotificationChannelSendResult Deny(string reason)
+    {
+        Argument.IsNotNullOrWhiteSpace(reason);
+
+        return new NotificationChannelSendResult
+        {
+            Outcome = NotificationChannelSendOutcome.Denied,
+            DenialReason = reason,
         };
     }
 

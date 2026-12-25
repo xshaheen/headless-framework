@@ -83,4 +83,46 @@ public sealed class SqlServerAuthenticationConformanceTests(SqlServerAuthenticat
         guardRan.Should().BeTrue();
         refreshed.FailureReason.Should().Be(SessionRefreshFailureReason.Revoked);
     }
+
+    [Theory]
+    [InlineData(IsolationLevel.RepeatableRead)]
+    [InlineData(IsolationLevel.Serializable)]
+    public async Task should_lock_an_authenticator_when_a_unit_reads_it(IsolationLevel isolation)
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        const string subjectId = "totp-unit-read-lock";
+        await services
+            .ServiceProvider.GetRequiredService<ITotpService>()
+            .BeginSetupAsync(
+                new TotpSetupRequest { SubjectId = subjectId, AccountLabel = "unit@example.com" },
+                AbortToken
+            );
+        var store = (IEnlistableTotpStore)host.Services.GetRequiredService<ITotpStore>();
+        var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
+        await using var first = await _EnlistAsync(factory, isolation);
+        await using var second = await _EnlistAsync(factory, isolation);
+
+        (await store.GetEnlistedAsync(first.Unit, subjectId, AbortToken)).Should().NotBeNull();
+
+        // Two shared locks would let both reads through, and the writes that follow would deadlock.
+        var read = () => store.GetEnlistedAsync(second.Unit, subjectId, AbortToken);
+        (await read.Should().ThrowAsync<SqlException>()).Which.Number.Should().Be(1222);
+    }
+
+    private async Task<TestUnit> _EnlistAsync(IUnitOfWorkFactory factory, IsolationLevel isolation)
+    {
+        var connection = new SqlConnection(Fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+
+        // A blocked statement fails at once with error 1222 instead of waiting.
+        await using (var command = new SqlCommand("SET LOCK_TIMEOUT 0;", connection))
+        {
+            await command.ExecuteNonQueryAsync(AbortToken);
+        }
+
+        var transaction = (SqlTransaction)await connection.BeginTransactionAsync(isolation, AbortToken);
+
+        return new TestUnit(factory.Enlist(connection, transaction), connection, transaction);
+    }
 }
