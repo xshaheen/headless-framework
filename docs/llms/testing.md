@@ -395,7 +395,7 @@ On start, the server does these steps in order:
 | `ConfigureDatabaseReset(configure)` | Turns on first-party database reset via `Headless.Testing.Database`. Call it before `InitializeAsync()`. Reset is off until you call it. |
 | `ResetDatabaseAsync(cancellationToken)` | Clears application tables. See [Database reset](#database-reset). |
 | `DeriveAsync(configureTestServices, configureWebHost, configureHost, timeProvider)` | Starts an initialized variant host with its own host name, on this server's clock or on `timeProvider`. See [Varying host settings per test](#varying-host-settings-per-test). |
-| `EndpointBindingAssertions.ShouldBindAsDeclared(services)` | Fails with every Minimal API request type that does not bind as declared. See [Request binding](#request-binding). |
+| `EndpointAssertions.ShouldBeValid(services, configure)` | Fails once with every endpoint that clashes with another, every Minimal API request type that does not bind as declared, and, on request, every Mediator message without a validator. See [Endpoint checks](#endpoint-checks). |
 | `services.AddRateLimiterRelease()` | Lets a disposed host leave memory when the application calls `UseRateLimiter`. Call it only on a host you start from your own `WebApplicationFactory<TProgram>`. See [Host release with your own factory](#host-release-with-your-own-factory). |
 | `serviceProvider.SetHttpContext(principal, remoteIp, userAgent)` | Creates a `DefaultHttpContext` on a scoped provider and assigns it to `IHttpContextAccessor`, for code that reads the current request outside a real request. Its feature collection is minimal, so code that reads `IHttpConnectionFeature` directly gets `null`. |
 
@@ -533,17 +533,50 @@ var invoices = await App.ExecuteScopeAsync(
 
 **Verify:** inside the delegate, `sp.GetRequiredService<ICurrentTenant>().Id` is `"tenant-a"`, and after the call it is the outer tenant again.
 
-### Request binding
+### Endpoint checks
 
-`EndpointBindingAssertions.ShouldBindAsDeclared(services)` reads every Minimal API endpoint of a started host and fails once with every request type that does not bind as it is declared. ASP.NET Core ignores these declarations without an error, so one test per application replaces a check of each endpoint by hand. MVC actions are skipped.
+ASP.NET Core accepts some endpoint mistakes without an error and fails only the requests that meet them. Write one test per application: `EndpointAssertions.ShouldBeValid(services, configure)` reads every endpoint of a started host and fails once with every finding, grouped by kind.
 
 ```csharp
 [Fact]
-public void should_bind_every_endpoint_as_declared()
+public void should_map_only_valid_endpoints()
 {
-    EndpointBindingAssertions.ShouldBindAsDeclared(App.Services);
+    EndpointAssertions.ShouldBeValid(
+        App.Services,
+        options => options.RequireValidators(typeof(CreateOrder).Assembly).AllowWithoutValidator(typeof(GetOrder))
+    );
 }
 ```
+
+| Finding | What a request gets without the test | Runs |
+| --- | --- | --- |
+| [Two endpoints take the same request](#clashing-endpoints) | 500 with an `AmbiguousMatchException` | Always, MVC actions included |
+| [A request type does not bind as declared](#request-binding) | 400, or a value the declaration does not show | Always, Minimal API only |
+| [A Mediator message has no validator](#messages-without-a-validator) | No validation, so an invalid value reaches the handler | With `RequireValidators` |
+
+**Verify:** map one route twice, and expect the test to fail naming both endpoints.
+
+### Clashing endpoints
+
+`ShouldBeValid` reports endpoints with the same route, order, and verb, such as `GET /a/{id}` and `GET /a/{key}`. Give one of them another route or verb, or remove the copy.
+
+- A parameter's name, default, and `?` do not separate two routes, and neither does the case of a literal.
+- Endpoints that routing tells apart pass: by verb, `RequireHost`, `Accepts`, `WithOrder`, a different constraint, an MVC action constraint, or a `MatcherPolicy` the application registers.
+- A JSON and a form variant of one route pass, although a request without a `Content-Type` header still answers 500 there.
+- Constraints that overlap, such as `{id:int}` and `{id:long}`, are not reported, although `/a/5` answers 500. Check them by hand.
+- Dynamic endpoints, such as `MapDynamicControllerRoute`, are not checked.
+
+### Messages without a validator
+
+`RequireValidators(assemblies)` names each Mediator request, command, and query of those assemblies that has a public property and no registered `IValidator<T>`. Pass the assemblies that declare the messages. Notifications, stream messages, and messages without properties are left out.
+
+- Pass a type to `AllowWithoutValidator` only when any value of its properties is acceptable. The failure lists one type per line, so you can copy the first list from it.
+- An allowed type that has a validator now, has no properties, or is no message of the named assemblies fails the test. Remove it.
+- The check proves that a validator is registered, not that it runs. Keep one test that sends an invalid request and expects 422.
+
+### Request binding
+
+`ShouldBeValid` reports every Minimal API request type that does not bind as it is declared. MVC actions are skipped.
 
 | Declaration | What a request gets | Declare instead |
 | --- | --- | --- |
