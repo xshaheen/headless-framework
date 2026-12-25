@@ -1104,56 +1104,16 @@ internal static class CatalogModelBuilder
                 continue;
             }
 
-            // Validate every placeholder used in sibling forms exists in neutral parameters with matching IsParam.
-            var hasMismatch = false;
-            foreach (var form in sibForms)
-            {
-                foreach (var p in form.Template.Parameters)
-                {
-                    if (!paramMap.TryGetValue(p.Name, out var expected))
-                    {
-                        diagnostics.Add(
-                            new DiagnosticInfo(
-                                DiagnosticDescriptors.PlaceholderMismatch,
-                                sibProp.Value.Location,
-                                new[]
-                                {
-                                    sibFile.Culture,
-                                    keyPath,
-                                    $"Unexpected placeholder '{{{p.Name}}}' in plural form '{form.Category}'.",
-                                }.ToEquatableArray()
-                            )
-                        );
-                        hasMismatch = true;
-                        break;
-                    }
-
-                    if (expected.IsParam != p.IsParam && !(expected.IsPluralCount && !p.IsParam))
-                    {
-                        diagnostics.Add(
-                            new DiagnosticInfo(
-                                DiagnosticDescriptors.PlaceholderMismatch,
-                                sibProp.Value.Location,
-                                new[]
-                                {
-                                    sibFile.Culture,
-                                    keyPath,
-                                    $"Placeholder '{p.Name}' capture ('@') does not match the neutral catalog.",
-                                }.ToEquatableArray()
-                            )
-                        );
-                        hasMismatch = true;
-                        break;
-                    }
-                }
-
-                if (hasMismatch)
-                {
-                    break;
-                }
-            }
-
-            if (hasMismatch)
+            if (
+                !_MatchesNeutralParameters(
+                    sibForms,
+                    sibProp.Value.Location,
+                    sibFile.Culture,
+                    keyPath,
+                    paramMap,
+                    diagnostics
+                )
+            )
             {
                 continue;
             }
@@ -1190,6 +1150,48 @@ internal static class CatalogModelBuilder
             IsPlural: true,
             PluralParameterName: pluralParamName
         );
+    }
+
+    /// <summary>Reports the first placeholder of a sibling's plural forms that the neutral catalog does not declare the same way.</summary>
+    private static bool _MatchesNeutralParameters(
+        List<PluralFormTemplateModel> siblingForms,
+        LocationInfo location,
+        string culture,
+        string keyPath,
+        Dictionary<string, CatalogParameterModel> neutralParameters,
+        List<DiagnosticInfo> diagnostics
+    )
+    {
+        foreach (var form in siblingForms)
+        {
+            foreach (var p in form.Template.Parameters)
+            {
+                string mismatch;
+                if (!neutralParameters.TryGetValue(p.Name, out var expected))
+                {
+                    mismatch = $"Unexpected placeholder '{{{p.Name}}}' in plural form '{form.Category}'.";
+                }
+                else if (expected.IsParam != p.IsParam && !(expected.IsPluralCount && !p.IsParam))
+                {
+                    mismatch = $"Placeholder '{p.Name}' capture ('@') does not match the neutral catalog.";
+                }
+                else
+                {
+                    continue;
+                }
+
+                diagnostics.Add(
+                    new DiagnosticInfo(
+                        DiagnosticDescriptors.PlaceholderMismatch,
+                        location,
+                        new[] { culture, keyPath, mismatch }.ToEquatableArray()
+                    )
+                );
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static List<PluralFormTemplateModel>? _ParsePluralForms(
