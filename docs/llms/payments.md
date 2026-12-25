@@ -260,7 +260,7 @@ public sealed class PaymobCallbackController(IPaymobCashInBroker broker) : Contr
 | `ApiKey` | Yes | | Merchant API key for the legacy auth token. |
 | `Hmac` | Yes | | Secret that verifies callback HMACs. |
 | `SecretKey` | Yes | | Secret key for the intention API. |
-| `ExpirationPeriod` | No | `3600` | Payment key lifetime, in seconds. Greater than 60. |
+| `PaymentKeyLifetime` | No | `01:00:00` | How long a payment key stays valid. More than one minute, in whole seconds. |
 | `TokenRefreshBuffer` | No | `00:55:00` | How long the auth token is cached. Greater than zero and under 60 minutes. |
 | `ApiBaseUrl` | No | `https://accept.paymobsolutions.com/api` | Legacy API base URL. |
 | `CreateIntentionUrl` | No | `https://accept.paymob.com/v1/intention/` | Intention endpoint. |

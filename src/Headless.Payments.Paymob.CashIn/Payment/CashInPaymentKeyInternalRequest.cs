@@ -5,7 +5,7 @@ namespace Headless.Payments.Paymob.CashIn;
 internal sealed class CashInPaymentKeyInternalRequest(
     CashInPaymentKeyRequest request,
     string authToken,
-    int defaultExpiration
+    TimeSpan defaultLifetime
 )
 {
     [JsonPropertyName("auth_token")]
@@ -21,7 +21,7 @@ internal sealed class CashInPaymentKeyInternalRequest(
     public string AmountCents { get; } = request.AmountCents.ToString(CultureInfo.InvariantCulture);
 
     [JsonPropertyName("expiration")]
-    public int Expiration { get; } = request.Expiration ?? defaultExpiration;
+    public int Expiration { get; } = (int)(request.Expiration ?? defaultLifetime).TotalSeconds;
 
     [JsonPropertyName("currency")]
     public string Currency { get; } = request.Currency;

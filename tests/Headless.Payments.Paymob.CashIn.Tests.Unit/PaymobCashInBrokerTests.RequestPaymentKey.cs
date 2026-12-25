@@ -9,19 +9,25 @@ namespace Tests;
 
 public sealed partial class PaymobCashInBrokerTests
 {
-    public static readonly TheoryData<int?> RequestPaymentKeyData = [default(int?), 3_600];
+    public static readonly TheoryData<TimeSpan?, int> RequestPaymentKeyData = new()
+    {
+        { null, 3_600 },
+        { TimeSpan.FromMinutes(30), 1_800 },
+    };
 
     [Theory]
     [MemberData(nameof(RequestPaymentKeyData))]
-    public async Task should_make_call_and_return_response_when_request_payment_key(int? requestExpiration)
+    public async Task should_make_call_and_return_response_when_request_payment_key(
+        TimeSpan? requestExpiration,
+        int expectedSeconds
+    )
     {
         // given
         var request = _GetPaymentKeyRequest(requestExpiration);
         var (authenticator, token) = _SetupGentAuthenticationToken();
-        var expiration = Faker.Random.Int(1, 100_000);
-        var config = fixture.CashInOptions with { ExpirationPeriod = expiration };
-        fixture.OptionsAccessor.CurrentValue.Returns(config);
-        var internalRequest = new CashInPaymentKeyInternalRequest(request, token, expiration);
+        var lifetime = fixture.CashInOptions.PaymentKeyLifetime;
+        lifetime.Should().Be(TimeSpan.FromHours(1));
+        var internalRequest = new CashInPaymentKeyInternalRequest(request, token, lifetime);
         var internalRequestJson = JsonSerializer.Serialize(internalRequest);
         var response = CashInTestData.PaymentKeyResponse(Faker);
         var responseJson = JsonSerializer.Serialize(response);
@@ -38,14 +44,32 @@ public sealed partial class PaymobCashInBrokerTests
 
         // then
         JsonSerializer.Serialize(result.Value).Should().Be(responseJson);
+        internalRequestJson.Should().Contain($"\"expiration\":{expectedSeconds}");
         _ = await authenticator.Received(1).GetAuthenticationTokenAsync(AbortToken);
+    }
+
+    public static readonly TheoryData<TimeSpan> InvalidExpirations =
+    [
+        TimeSpan.Zero,
+        TimeSpan.FromSeconds(-1),
+        TimeSpan.FromMilliseconds(90_500),
+        TimeSpan.FromSeconds(int.MaxValue + 1L),
+    ];
+
+    [Theory]
+    [MemberData(nameof(InvalidExpirations))]
+    public void should_reject_payment_key_expiration_when_paymob_cannot_take_it(TimeSpan expiration)
+    {
+        var act = () => _GetPaymentKeyRequest(expiration);
+
+        act.Should().Throw<ArgumentException>().WithParameterName(nameof(expiration));
     }
 
     [Fact]
     public async Task should_return_unknown_when_request_payment_key_answers_5xx()
     {
         // given
-        var request = _GetPaymentKeyRequest(Faker.Random.Int(1, 100_000));
+        var request = _GetPaymentKeyRequest(TimeSpan.FromSeconds(Faker.Random.Int(1, 100_000)));
         var (authenticator, _) = _SetupGentAuthenticationToken();
         var body = CashInTestData.Text(Faker);
 
@@ -62,7 +86,7 @@ public sealed partial class PaymobCashInBrokerTests
         _ = await authenticator.Received(1).GetAuthenticationTokenAsync(AbortToken);
     }
 
-    private CashInPaymentKeyRequest _GetPaymentKeyRequest(int? expiration)
+    private CashInPaymentKeyRequest _GetPaymentKeyRequest(TimeSpan? expiration)
     {
         return CashInTestData.PaymentKeyRequest(Faker, expiration);
     }

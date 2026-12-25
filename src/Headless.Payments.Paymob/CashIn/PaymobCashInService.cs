@@ -265,7 +265,7 @@ internal sealed class PaymobCashInService(IPaymobCashInBroker broker, ILogger<Pa
         PaymobCashInCustomerData customer,
         decimal amount,
         long integrationId,
-        int expiration,
+        int expirationSeconds,
         string? merchantOrderId,
         CancellationToken cancellationToken
     )
@@ -297,7 +297,7 @@ internal sealed class PaymobCashInService(IPaymobCashInBroker broker, ILogger<Pa
             billingData,
             amountCents,
             lockOrderWhenPaid: true,
-            expiration: expiration
+            expiration: TimeSpan.FromSeconds(expirationSeconds)
         );
 
         var key = await broker.RequestPaymentKeyAsync(keyRequest, cancellationToken).ConfigureAwait(false);
