@@ -45,4 +45,26 @@ public sealed class StartupValidationTests : TestBase
             .Events.Should()
             .NotContain(e => e.Kind == BrokerEventKind.Delivered || e.Kind == BrokerEventKind.ReceiveFailed);
     }
+
+    [Fact]
+    public async Task should_fail_startup_before_any_consumer_subscribes_when_the_message_name_prefix_ends_with_a_dot()
+    {
+        // given: the framework adds the dot itself, so this prefix would subscribe the consumer to "prod..{name}"
+        var broker = new SimulatedBroker(new SimulationClock());
+
+        // when
+        var start = () =>
+            PipelineHosts.StartAsync(
+                new PipelineProbe(),
+                AbortToken,
+                static setup => setup.Options.MessageNamePrefix = "prod.",
+                broker
+            );
+
+        // then
+        (await start.Should().ThrowAsync<OptionsValidationException>())
+            .Which.Message.Should()
+            .Contain(nameof(MessagingOptions.MessageNamePrefix));
+        broker.SubscriptionsFor(MessageLane.Queue, $"prod..{PipelineOrder.Name}").Should().BeEmpty();
+    }
 }
