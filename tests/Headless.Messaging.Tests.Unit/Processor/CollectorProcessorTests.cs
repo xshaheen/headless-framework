@@ -270,7 +270,7 @@ public sealed class CollectorProcessorTests : TestBase
         await using var context = new ProcessingContext(provider, clock, AbortToken);
         var sut = new CollectorProcessor(
             NullLogger<CollectorProcessor>.Instance,
-            Options.Create(new MessagingOptions { MessageCleanupInterval = TimeSpan.Zero }),
+            Options.Create(new MessagingOptions { CleanupInterval = TimeSpan.Zero }),
             provider
         );
 
@@ -513,7 +513,7 @@ public sealed class CollectorProcessorTests : TestBase
     private static CollectorProcessor _CreateCollector(IServiceProvider provider) =>
         new(
             NullLogger<CollectorProcessor>.Instance,
-            Options.Create(new MessagingOptions { MessageCleanupInterval = TimeSpan.FromSeconds(37) }),
+            Options.Create(new MessagingOptions { CleanupInterval = TimeSpan.FromSeconds(37) }),
             provider
         );
 

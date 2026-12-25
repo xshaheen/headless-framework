@@ -366,7 +366,7 @@ Set these on `setup.Options` inside `AddHeadlessMessaging`. Topic files own the 
 | `MinimumInboxGuarantee` | `Transactional` | Guarantee the storage must declare for durable consumers (`ProcessLocal` < `Durable` < `Transactional`). A weaker value is an explicit opt-down. |
 | `SucceededMessageRetention` | 1 day | Retention of succeeded rows. Must be positive and at most `int.MaxValue` seconds, about 68 years. |
 | `FailedMessageRetention` | 15 days | Retention of terminally failed rows, counted from the terminal write. Same limits as `SucceededMessageRetention`. |
-| `MessageCleanupInterval` | 5 minutes | Pause between collector passes once a pass finds nothing to delete. From zero to about 49.7 days. |
+| `CleanupInterval` | 5 minutes | Pause between collector passes once a pass finds nothing to delete. From zero to about 49.7 days. |
 | `ConsumerThreadCount` | 1 | Consumer clients per subscription (1 to 1,024). Above 1, messages can run out of order. |
 | `EnableSubscriberParallelExecute` | `false` | Buffers deliveries for parallel execution; no ordering. `SubscriberParallelExecuteThreadCount` (processor count) and `SubscriberParallelExecuteBufferFactor` (1) size it; their product must not exceed 100,000. |
 | `EnablePublishParallelSend` | `false` | Sends stored rows on a sliding window of `PublishBatchSize` (1 to 500) concurrent sends, unordered. |

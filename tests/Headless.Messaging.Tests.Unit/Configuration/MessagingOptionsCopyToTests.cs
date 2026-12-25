@@ -417,7 +417,7 @@ public sealed class MessagingOptionsCopyToTests : TestBase
         options.SubscriberParallelExecuteBufferFactor = 5;
         options.EnablePublishParallelSend = true;
         options.PublishBatchSize = 42;
-        options.MessageCleanupInterval = TimeSpan.FromSeconds(6);
+        options.CleanupInterval = TimeSpan.FromSeconds(6);
         options.SchedulerBatchSize = 7;
         options.RetryBatchSize = 8;
         options.UseStorageLock = true;

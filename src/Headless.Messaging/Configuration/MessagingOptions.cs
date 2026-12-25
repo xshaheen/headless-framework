@@ -164,15 +164,14 @@ public sealed class MessagingOptions
     public int? PublishBatchSize { get; set; }
 
     /// <summary>
-    /// Gets or sets the interval at which the cleanup processor removes expired messages from the message storage.
-    /// The processor runs periodically to clean up messages that have exceeded their expiration times.
-    /// Default is 5 minutes.
+    /// Gets or sets how long the cleanup pauses after a pass that finds nothing more to delete. A pass deletes expired
+    /// messages, inbox audits, and inbox receipts from the message storage. Default is 5 minutes.
     /// </summary>
     /// <remarks>
     /// Must not be negative, and must not exceed the longest wait a .NET timer accepts (about 49.7 days). Zero cleans
     /// again as soon as a pass ends.
     /// </remarks>
-    public TimeSpan MessageCleanupInterval { get; set; } = TimeSpan.FromMinutes(5);
+    public TimeSpan CleanupInterval { get; set; } = TimeSpan.FromMinutes(5);
 
     /// <summary>
     /// Gets or sets the maximum number of delayed or failed messages to fetch in a single scheduler cycle.
@@ -454,7 +453,7 @@ public sealed class MessagingOptions
         target.SubscriberParallelExecuteBufferFactor = SubscriberParallelExecuteBufferFactor;
         target.EnablePublishParallelSend = EnablePublishParallelSend;
         target.PublishBatchSize = PublishBatchSize;
-        target.MessageCleanupInterval = MessageCleanupInterval;
+        target.CleanupInterval = CleanupInterval;
         target.SchedulerBatchSize = SchedulerBatchSize;
         target.RetryBatchSize = RetryBatchSize;
         target.OrphanProbeInterval = OrphanProbeInterval;
@@ -616,9 +615,7 @@ internal sealed class MessagingOptionsValidator : AbstractValidator<MessagingOpt
     {
         RuleFor(x => x.SucceededMessageRetention).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(_MaxMessageRetention);
         RuleFor(x => x.FailedMessageRetention).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(_MaxMessageRetention);
-        RuleFor(x => x.MessageCleanupInterval)
-            .GreaterThanOrEqualTo(TimeSpan.Zero)
-            .LessThanOrEqualTo(_MaxCleanupInterval);
+        RuleFor(x => x.CleanupInterval).GreaterThanOrEqualTo(TimeSpan.Zero).LessThanOrEqualTo(_MaxCleanupInterval);
         RuleFor(x => x.InboxCleanupReceiptRetention).GreaterThan(TimeSpan.Zero);
         RuleFor(x => x.InboxCleanupAuditRetention).GreaterThan(TimeSpan.Zero);
         RuleFor(x => x.InboxOperatorReceiptRetention).GreaterThan(TimeSpan.Zero);

@@ -258,7 +258,7 @@ public sealed class MessagingOptionsValidationTests : TestBase
     public void should_accept_cleanup_interval_only_when_a_timer_can_wait_it(TimeSpan interval, bool valid)
     {
         // given
-        var options = new MessagingOptions { MessageCleanupInterval = interval };
+        var options = new MessagingOptions { CleanupInterval = interval };
 
         // when
         var result = new MessagingOptionsValidator().Validate(options);
@@ -781,13 +781,13 @@ public sealed class MessagingOptionsValidationTests : TestBase
     }
 
     [Fact]
-    public void should_set_default_collector_cleaning_interval()
+    public void should_set_default_cleanup_interval()
     {
         // given
         var options = new MessagingOptions();
 
         // then
-        options.MessageCleanupInterval.Should().Be(TimeSpan.FromMinutes(5));
+        options.CleanupInterval.Should().Be(TimeSpan.FromMinutes(5));
     }
 
     [Fact]
