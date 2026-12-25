@@ -13,12 +13,12 @@ public static class JobsRetryDelayScenarios
     private static readonly TimeSpan _DueSlack = TimeSpan.FromSeconds(1);
 
     /// <summary>
-    /// A failing run waits a sub-second delay in process and a longer one in the store. The host must register
+    /// A failing run waits a sub-second delay in process and longer ones in the store. The host must register
     /// <see cref="AlwaysFailingJobsModule"/> and run its background services.
     /// </summary>
     public static async Task RunWaitsItsDelaysAsync(IServiceProvider services, CancellationToken cancellationToken)
     {
-        TimeSpan[] delays = [TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(2)];
+        TimeSpan[] delays = [TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(3)];
         var id = Guid.NewGuid();
         var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
         await store.AddTimeJobsAsync(
@@ -45,14 +45,15 @@ public static class JobsRetryDelayScenarios
         );
 
         run!.RetryDelays.Should().Equal(delays);
-        AlwaysFailingJobsModule.Invocations(id).Should().Be(3);
+        AlwaysFailingJobsModule.Invocations(id).Should().Be(delays.Length + 1);
 
         // A lower bound only: a loaded runner may start a retry late. A store hands out a run up to one second before it
-        // is due, so the stored delay may be that much shorter.
+        // is due, so a stored delay may be that much shorter.
         var attempts = await store.GetTimeJobAttemptsAsync(id, cancellationToken);
         var starts = attempts.OrderBy(x => x.Number).Select(x => x.StartedAt!.Value).ToArray();
-        starts.Should().HaveCount(3);
+        starts.Should().HaveCount(delays.Length + 1);
         (starts[1] - starts[0]).Should().BeGreaterThanOrEqualTo(delays[0]);
         (starts[2] - starts[1]).Should().BeGreaterThanOrEqualTo(delays[1] - _DueSlack);
+        (starts[3] - starts[2]).Should().BeGreaterThanOrEqualTo(delays[2] - _DueSlack);
     }
 }
