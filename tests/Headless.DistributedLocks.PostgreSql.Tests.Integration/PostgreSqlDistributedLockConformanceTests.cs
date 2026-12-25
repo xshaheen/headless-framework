@@ -33,11 +33,9 @@ public sealed class PostgreSqlDistributedLockConformanceTests : DistributedLockT
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddHeadlessDistributedLocks(setup =>
-            setup.UsePostgreSql(options =>
-            {
-                options.ConnectionString = connectionString.ConnectionString;
-                options.KeyPrefix = _keyPrefix;
-            })
+            setup
+                .ConfigureOptions(options => options.KeyPrefix = _keyPrefix)
+                .UsePostgreSql(options => options.ConnectionString = connectionString.ConnectionString)
         );
 
         _services = services.BuildServiceProvider();

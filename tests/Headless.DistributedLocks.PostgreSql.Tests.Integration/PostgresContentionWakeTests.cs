@@ -101,12 +101,13 @@ public sealed class PostgresContentionWakeTests(PostgreSqlDistributedLockFixture
         // Registered first so the provider's TryAdd of the system clock leaves it in place.
         services.AddSingleton(clock);
         services.AddHeadlessDistributedLocks(setup =>
-            setup.UsePostgreSql(options =>
-            {
-                options.ConnectionString = fixture.ConnectionString;
-                options.KeyPrefix = keyPrefix;
-                options.EnablePushWakeup = enablePushWakeup;
-            })
+            setup
+                .ConfigureOptions(options => options.KeyPrefix = keyPrefix)
+                .UsePostgreSql(options =>
+                {
+                    options.ConnectionString = fixture.ConnectionString;
+                    options.EnablePushWakeup = enablePushWakeup;
+                })
         );
 
         return services.BuildServiceProvider();

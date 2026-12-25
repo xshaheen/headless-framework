@@ -583,12 +583,10 @@ public sealed class SqlServerDistributedLockTests(SqlServerDistributedLockFixtur
 
         return new SqlServerConnectionScopedLockStorage(
             Options.Create(
-                new SqlServerDistributedLockOptions
-                {
-                    ConnectionString = connectionString,
-                    KeyPrefix = keyPrefix ?? DistributedLockOptions.DefaultKeyPrefix,
-                    EnableFencing = false,
-                }
+                new SqlServerDistributedLockOptions { ConnectionString = connectionString, EnableFencing = false }
+            ),
+            Options.Create(
+                new DistributedLockOptions { KeyPrefix = keyPrefix ?? DistributedLockOptions.DefaultKeyPrefix }
             ),
             Options.Create(new DistributedLocksStorageOptions()),
             timeProvider ?? TimeProvider.System
@@ -605,12 +603,13 @@ public sealed class SqlServerDistributedLockTests(SqlServerDistributedLockFixtur
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddHeadlessDistributedLocks(setup =>
-            setup.UseSqlServer(options =>
-            {
-                options.ConnectionString = fixture.ConnectionString;
-                options.KeyPrefix = keyPrefix ?? _NewKeyPrefix();
-                options.EnableFencing = enableFencing;
-            })
+            setup
+                .ConfigureOptions(options => options.KeyPrefix = keyPrefix ?? _NewKeyPrefix())
+                .UseSqlServer(options =>
+                {
+                    options.ConnectionString = fixture.ConnectionString;
+                    options.EnableFencing = enableFencing;
+                })
         );
 
         return services.BuildServiceProvider();

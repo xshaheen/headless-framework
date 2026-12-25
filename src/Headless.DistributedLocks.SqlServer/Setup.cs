@@ -40,13 +40,15 @@ public static class SetupDistributedLocksSqlServer
         /// without making SQL Server the host's <see cref="IDistributedLock"/> provider.
         /// </summary>
         /// <remarks>
-        /// Standalone registration binds <see cref="SqlServerDistributedLockOptions.SectionPath"/> when present.
+        /// Lock names use <see cref="DistributedLockOptions.KeyPrefix"/>. Without <c>AddHeadlessDistributedLocks</c> this
+        /// method binds it from <see cref="DistributedLockOptions.SectionPath"/> when present; with it, in either order,
+        /// only <c>ConfigureOptions()</c> does. <see cref="SqlServerDistributedLockOptions.CommandTimeout"/> comes from
+        /// <see cref="SqlServerDistributedLockOptions.SectionPath"/> unless <c>UseSqlServer</c> owns those options.
         /// The unit supplies the connection, so no connection string is required.
         /// Use this when the host runs another <see cref="IDistributedLock"/> provider (such as Redis or InMemory) or
         /// none at all, and needs transaction-scoped SQL Server application locks on its units of work. It registers
         /// no connection factory, no release signal, and no fence-sequence schema contribution. Safe to call alongside
         /// <c>UseSqlServer</c> in either order (keeps one singleton feature and shares any
-        /// <see cref="SqlServerDistributedLockOptions.KeyPrefix"/> and
         /// <see cref="SqlServerDistributedLockOptions.CommandTimeout"/> configured on the provider). Throws
         /// <see cref="InvalidOperationException"/> if another <see cref="IUnitOfWorkTransactionLocks"/> provider (such
         /// as PostgreSQL) is already registered.
@@ -83,16 +85,13 @@ public static class SetupDistributedLocksSqlServer
                 );
             }
 
+            services.AddStandaloneDistributedLockOptions();
             services.Add(_StandaloneBinding);
 
             // Validate the transaction-lock subset without adding SqlServerDistributedLockOptionsValidator, which
             // requires a ConnectionString that standalone transaction locks do not use.
             services
                 .AddOptions<SqlServerDistributedLockOptions>()
-                .Validate(
-                    static options => !string.IsNullOrWhiteSpace(options.KeyPrefix),
-                    $"{nameof(SqlServerDistributedLockOptions)}.{nameof(SqlServerDistributedLockOptions.KeyPrefix)} must not be empty."
-                )
                 .Validate(
                     static options =>
                         options.CommandTimeout > TimeSpan.Zero && options.CommandTimeout <= TimeSpan.FromMinutes(10),
@@ -286,6 +285,7 @@ public static class SetupDistributedLocksSqlServer
         services.AddHeadlessSchemaContribution(sp =>
             SqlServerDistributedLocksSchemaContribution.Create(
                 sp.GetRequiredService<IOptions<SqlServerDistributedLockOptions>>().Value,
+                sp.GetRequiredService<IOptions<DistributedLockOptions>>().Value,
                 sp.GetRequiredService<IOptions<DistributedLocksStorageOptions>>().Value
             )
         );

@@ -20,8 +20,24 @@ public sealed class DistributedLockOptions
     /// reference the same literal without duplicating the string.</summary>
     public const string DefaultKeyPrefix = "distributed-lock:";
 
-    /// <summary>Resource lock key prefix.</summary>
+    /// <summary>
+    /// Prefix in front of every resource name, on every provider: services that must exclude each other on one resource
+    /// need the same value. It also names the Redis release channel and, on SQL Server, the fence sequence. Defaults to
+    /// <see cref="DefaultKeyPrefix"/>. Must not be empty; validated on startup.
+    /// </summary>
     public string KeyPrefix { get; set; } = DefaultKeyPrefix;
+
+    /// <summary>
+    /// The host's isolation prefix (<c>Headless:Prefix</c>), kept beside <see cref="KeyPrefix"/> because the providers
+    /// that scope a lock to its database ignore it. Setup fills it; empty without a host prefix.
+    /// </summary>
+    internal string HostPrefix { get; set; } = "";
+
+    /// <summary>
+    /// What stands in front of a resource in a store that several environments can share: <see cref="HostPrefix"/>, when
+    /// the host has one, then <see cref="KeyPrefix"/>.
+    /// </summary>
+    internal string HostScopedKeyPrefix => HostPrefix.Length == 0 ? KeyPrefix : $"{HostPrefix}:{KeyPrefix}";
 
     /// <summary>Maximum length of resource name. Default: 1024.</summary>
     public int MaxResourceNameLength { get; set; } = 1024;

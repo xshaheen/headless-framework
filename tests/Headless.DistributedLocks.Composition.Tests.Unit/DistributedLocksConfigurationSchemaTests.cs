@@ -83,6 +83,7 @@ public sealed class DistributedLocksConfigurationSchemaTests
                 .GetProperty("properties");
 
             props.TryGetProperty("DataSource", out _).Should().BeFalse();
+            props.TryGetProperty("KeyPrefix", out _).Should().BeFalse("the shared section owns the prefix");
             props.GetProperty("EnablePushWakeup").GetProperty("default").GetBoolean().Should().BeTrue();
             props.GetProperty("CommandTimeout").GetProperty("default").GetString().Should().Be("00:00:30");
             _AssertAllPropertiesDescribed(props);
@@ -124,6 +125,7 @@ public sealed class DistributedLocksConfigurationSchemaTests
                 .GetProperty("SqlServer")
                 .GetProperty("properties");
 
+            props.TryGetProperty("KeyPrefix", out _).Should().BeFalse("the shared section owns the prefix");
             props.GetProperty("EnableFencing").GetProperty("default").GetBoolean().Should().BeTrue();
             props.GetProperty("ConnectionProbeInterval").GetProperty("default").GetString().Should().Be("00:00:30");
             _AssertAllPropertiesDescribed(props);

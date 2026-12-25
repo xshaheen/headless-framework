@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.DistributedLocks;
+using Headless.DistributedLocks.SqlServer;
 using Headless.Hosting;
 using Headless.Hosting.Schema;
 using Headless.Sql.SqlServer;
@@ -18,11 +19,12 @@ namespace Tests;
 public sealed class SqlServerCustomSchemaTests(SqlServerDistributedLockFixture fixture) : TestBase
 {
     [Fact]
-    public async Task should_create_the_fencing_sequence_in_the_configured_schema()
+    public async Task should_create_the_key_prefix_fencing_sequence_in_the_configured_schema()
     {
         var schema = $"locks_{Faker.Random.AlphaNumeric(8).ToLowerInvariant()}";
+        var keyPrefix = $"custom-schema:{Faker.Random.AlphaNumeric(6)}:";
 
-        await using var provider = _BuildProvider(schema);
+        await using var provider = _BuildProvider(schema, keyPrefix);
         await _StartAsync(provider);
         var locks = provider.GetRequiredService<IDistributedLock>();
 
@@ -37,7 +39,7 @@ public sealed class SqlServerCustomSchemaTests(SqlServerDistributedLockFixture f
 
         var sequences = await _ListSequencesAsync(schema);
 
-        sequences.Should().ContainSingle();
+        sequences.Should().Equal(SqlServerIdentifier.FenceSequenceName(keyPrefix));
     }
 
     [Fact]
@@ -139,12 +141,15 @@ public sealed class SqlServerCustomSchemaTests(SqlServerDistributedLockFixture f
                 setup.ConfigureStorage(storage => storage.Schema = schema);
             }
 
-            setup.UseSqlServer(options =>
-            {
-                options.ConnectionString = fixture.ConnectionString;
-                options.KeyPrefix = keyPrefix ?? $"custom-schema:{Faker.Random.AlphaNumeric(6)}:";
-                options.EnableFencing = enableFencing;
-            });
+            setup
+                .ConfigureOptions(options =>
+                    options.KeyPrefix = keyPrefix ?? $"custom-schema:{Faker.Random.AlphaNumeric(6)}:"
+                )
+                .UseSqlServer(options =>
+                {
+                    options.ConnectionString = fixture.ConnectionString;
+                    options.EnableFencing = enableFencing;
+                });
         });
 
         return services.BuildServiceProvider();

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.DistributedLocks;
+using Headless.DistributedLocks.Redis;
 using Headless.Hosting;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -58,6 +59,32 @@ public sealed class RedisDistributedLockHeadlessPrefixTests(RedisTestFixture fix
         // then
         firstLock.Should().NotBeNull();
         secondLock.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_put_the_host_prefix_once_in_the_release_channel(bool redisLocks)
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConnectionMultiplexer>(fixture.ConnectionMultiplexer);
+        services.ConfigureHeadlessPrefix("wt1");
+        services.AddHeadlessDistributedLocks(setup =>
+            (redisLocks ? setup.UseRedis() : setup.UseInMemory()).UseRedisReleaseSignal()
+        );
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var signal = provider.GetRequiredService<IDistributedLockReleaseSignal>();
+
+        // then
+        signal
+            .Should()
+            .BeOfType<RedisDistributedLockReleaseSignal>()
+            .Which.Channel.Should()
+            .Be(RedisChannel.Literal("wt1:distributed-lock:released"));
     }
 
     private ServiceProvider _BuildProvider(string prefix)

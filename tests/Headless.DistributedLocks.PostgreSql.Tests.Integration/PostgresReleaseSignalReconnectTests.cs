@@ -223,16 +223,17 @@ public sealed class PostgresReleaseSignalReconnectTests(PostgreSqlDistributedLoc
         }
 
         services.AddHeadlessDistributedLocks(setup =>
-            setup.UsePostgreSql(options =>
-            {
-                options.ConnectionString = new NpgsqlConnectionStringBuilder(fixture.ConnectionString)
+            setup
+                .ConfigureOptions(options => options.KeyPrefix = keyPrefix)
+                .UsePostgreSql(options =>
                 {
-                    ApplicationName = _applicationName,
-                }.ConnectionString;
-                options.KeyPrefix = keyPrefix;
-                options.EnablePushWakeup = true;
-                options.PollingFallback = pollingFallback;
-            })
+                    options.ConnectionString = new NpgsqlConnectionStringBuilder(fixture.ConnectionString)
+                    {
+                        ApplicationName = _applicationName,
+                    }.ConnectionString;
+                    options.EnablePushWakeup = true;
+                    options.PollingFallback = pollingFallback;
+                })
         );
 
         return services.BuildServiceProvider();

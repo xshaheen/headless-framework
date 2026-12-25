@@ -9,7 +9,8 @@ namespace Headless.DistributedLocks.PostgreSql;
 /// <summary>
 /// Configuration options for the PostgreSQL advisory-lock distributed-lock provider. Exactly one of
 /// <see cref="ConnectionString"/> or <see cref="DataSource"/> must be set; an injected
-/// <see cref="DataSource"/> is used as-is and is never disposed by the provider.
+/// <see cref="DataSource"/> is used as-is and is never disposed by the provider. The prefix of the lock names is not set
+/// here but once for every provider, in <see cref="DistributedLockOptions"/>.
 /// </summary>
 [PublicAPI]
 [ConfigurationSchema(SectionPath, ExclusionPaths = [nameof(DataSource)])]
@@ -39,13 +40,6 @@ public sealed class PostgreSqlDistributedLockOptions
     /// this package is Npgsql-specific by contract, so the coupling is intentional.
     /// </remarks>
     public NpgsqlDataSource? DataSource { get; set; }
-
-    /// <summary>
-    /// Gets or sets the prefix prepended to every resource name before it is encoded into an
-    /// advisory-lock key. Defaults to <see cref="DistributedLockOptions.DefaultKeyPrefix"/>. Must not
-    /// be empty.
-    /// </summary>
-    public string KeyPrefix { get; set; } = DistributedLockOptions.DefaultKeyPrefix;
 
     /// <summary>
     /// Gets or sets the maximum duration a waiter sleeps between consecutive acquisition attempts when
@@ -97,7 +91,6 @@ internal sealed class PostgreSqlDistributedLockOptionsValidator : AbstractValida
 {
     public PostgreSqlDistributedLockOptionsValidator()
     {
-        RuleFor(x => x.KeyPrefix).NotEmpty();
         RuleFor(x => x.PollingFallback).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromSeconds(30));
         RuleFor(x => x.CommandTimeout).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromMinutes(10));
         RuleFor(x => x.KeepAlive).GreaterThanOrEqualTo(TimeSpan.Zero);

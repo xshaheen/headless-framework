@@ -29,12 +29,6 @@ namespace Headless.DistributedLocks;
 )]
 public static class SetupDistributedLocksPostgreSql
 {
-    private static readonly ServiceDescriptor _StandaloneBinding = ServiceDescriptor.Singleton<
-        IConfigureOptions<PostgreSqlDistributedLockOptions>
-    >(static sp => new ConfigureNamedOptions<PostgreSqlDistributedLockOptions>(Options.DefaultName, options =>
-        sp.GetService<IConfiguration>()?.GetSection(PostgreSqlDistributedLockOptions.SectionPath).Bind(options)
-    ));
-
     extension(IServiceCollection services)
     {
         /// <summary>
@@ -42,13 +36,14 @@ public static class SetupDistributedLocksPostgreSql
         /// without making PostgreSQL the host's <see cref="IDistributedLock"/> provider.
         /// </summary>
         /// <remarks>
-        /// Standalone registration binds <see cref="PostgreSqlDistributedLockOptions.SectionPath"/> when present.
+        /// Lock names use <see cref="DistributedLockOptions.KeyPrefix"/>. Without <c>AddHeadlessDistributedLocks</c> this
+        /// method binds it from <see cref="DistributedLockOptions.SectionPath"/> when present; with it, in either order,
+        /// only <c>ConfigureOptions()</c> does.
         /// The unit supplies the connection, so no connection string is required.
         /// Use this when the host runs another <see cref="IDistributedLock"/> provider (such as Redis or InMemory) or
         /// none at all, and needs transaction-scoped PostgreSQL advisory locks on its units of work. It registers no
         /// connection pool, no release signal, and no fence-sequence schema contribution. Safe to call alongside
-        /// <c>UsePostgreSql</c> in either order (keeps one singleton feature and shares any
-        /// <see cref="PostgreSqlDistributedLockOptions.KeyPrefix"/> configured on the provider). Throws
+        /// <c>UsePostgreSql</c> in either order (keeps one singleton feature). Throws
         /// <see cref="InvalidOperationException"/> if another <see cref="IUnitOfWorkTransactionLocks"/> provider (such
         /// as SQL Server) is already registered.
         /// </remarks>
@@ -84,18 +79,7 @@ public static class SetupDistributedLocksPostgreSql
                 );
             }
 
-            services.Add(_StandaloneBinding);
-
-            // Validate the transaction-lock subset without adding PostgreSqlDistributedLockOptionsValidator, which
-            // requires a ConnectionString or DataSource that standalone transaction locks do not use.
-            services
-                .AddOptions<PostgreSqlDistributedLockOptions>()
-                .Validate(
-                    static options => !string.IsNullOrWhiteSpace(options.KeyPrefix),
-                    $"{nameof(PostgreSqlDistributedLockOptions)}.{nameof(PostgreSqlDistributedLockOptions.KeyPrefix)} must not be empty."
-                )
-                .ValidateOnStart();
-
+            services.AddStandaloneDistributedLockOptions();
             services.AddSingleton<IUnitOfWorkTransactionLocks, PostgreSqlUnitOfWorkTransactionLocks>();
 
             return services;
@@ -333,8 +317,6 @@ public static class SetupDistributedLocksPostgreSql
         // The unit-of-work feature behind unit.TransactionLocks; resolved by GetFeature on a host that also registered
         // a unit-of-work provider, inert otherwise.
         services.AddHeadlessPostgreSqlTransactionLocks();
-        // UsePostgreSql owns the options in either registration order. Its explicit overloads skip the section.
-        services.Remove(_StandaloneBinding);
         // Resolve from IOptions so any configuration binding of DistributedLockOptions (the
         // shared guardrail knobs) flows through to the provider rather than constructor defaults.
         services.TryAddSingleton<DistributedLockOptions>(sp =>

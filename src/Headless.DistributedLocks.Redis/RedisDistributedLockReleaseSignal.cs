@@ -16,9 +16,10 @@ namespace Headless.DistributedLocks.Redis;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The channel is the lock key prefix followed by <c>released</c>, so hosts that share a Redis server but use different
-/// key prefixes do not wake each other's waiters. Pub/sub delivers at most once and only to connected subscribers, which
-/// matches the signal's contract: a waiter that misses a release still wakes on its backoff poll.
+/// The channel is the host prefix, when the host has one, then the lock key prefix, then <c>released</c>, so hosts that
+/// share a Redis server but use different prefixes do not wake each other's waiters. Pub/sub delivers at most once
+/// and only to connected subscribers, which matches the signal's contract: a waiter that misses a release still wakes
+/// on its backoff poll.
 /// </para>
 /// <para>
 /// The subscription is made in the background when the signal is first built, retried with a jittered back-off while
@@ -51,7 +52,7 @@ internal sealed class RedisDistributedLockReleaseSignal : IDistributedLockReleas
         _services = services;
         _logger = logger;
         // Literal, so the prefix is matched exactly and never read as a pattern.
-        Channel = RedisChannel.Literal(lockOptions.Value.KeyPrefix + "released");
+        Channel = RedisChannel.Literal(lockOptions.Value.HostScopedKeyPrefix + "released");
         _handler = (_, message) => OnMessage(message);
         _subscribeTask = Task.Run(_SubscribeAsync);
     }

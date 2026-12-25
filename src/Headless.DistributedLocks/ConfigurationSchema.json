@@ -22,7 +22,7 @@
             },
             "KeyPrefix": {
               "type": "string",
-              "description": "Resource lock key prefix.",
+              "description": "Prefix in front of every resource name, on every provider: services that must exclude each other on one resource need the same value. It also names the Redis release channel and, on SQL Server, the fence sequence. Defaults to DistributedLockOptions.DefaultKeyPrefix. Must not be empty; validated on startup.",
               "default": "distributed-lock:"
             },
             "MaxConcurrentWaitingResources": {

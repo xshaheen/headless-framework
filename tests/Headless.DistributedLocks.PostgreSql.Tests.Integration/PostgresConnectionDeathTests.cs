@@ -189,11 +189,9 @@ public sealed class PostgresConnectionDeathTests(PostgreSqlDistributedLockFixtur
 
         services.AddLogging();
         services.AddHeadlessDistributedLocks(setup =>
-            setup.UsePostgreSql(options =>
-            {
-                options.ConnectionString = builder.ConnectionString;
-                options.KeyPrefix = _KeyPrefix;
-            })
+            setup
+                .ConfigureOptions(options => options.KeyPrefix = _KeyPrefix)
+                .UsePostgreSql(options => options.ConnectionString = builder.ConnectionString)
         );
 
         return services.BuildServiceProvider();
