@@ -2838,7 +2838,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         DbContextFactory,
                         (attempt, ct) =>
                         {
-                            dialect = JobsSqlDialects.Resolve(attempt.DbContext);
+                            dialect = JobsSqlDialects.ResolveForRetry(attempt.DbContext);
                             return body(attempt, () => commitStarted = true, ct);
                         },
                         cancellationToken
@@ -2847,11 +2847,10 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             }
             catch (Exception ex)
                 when (!commitStarted
-                    && ex is not RetryLimitExceededException
                     && retry + 1 < MaxDeadlockRetryAttempts
                     && !cancellationToken.IsCancellationRequested
                     && dialect is not null
-                    && IsDeadlock(dialect, ex)
+                    && IsRetryableDeadlock(dialect, ex)
                 )
             {
                 // Backoff waits real time (TimeProvider.System, never the fakeable app TimeProvider) so a frozen test
@@ -2943,7 +2942,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         .ConfigureAwait(false);
 
                     inCallerTransaction = inCallerTransaction || _HasCallerTransaction(dbContext);
-                    dialect = JobsSqlDialects.Resolve(dbContext);
+                    dialect = JobsSqlDialects.ResolveForRetry(dbContext);
 
                     return await operation(dbContext, attemptToken).ConfigureAwait(false);
                 }
@@ -2960,11 +2959,10 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 }
                 catch (Exception ex)
                     when (!inCallerTransaction
-                        && ex is not RetryLimitExceededException
                         && retry + 1 < MaxDeadlockRetryAttempts
                         && !cancellationToken.IsCancellationRequested
                         && dialect is not null
-                        && IsDeadlock(dialect, ex, includeSerializationConflict)
+                        && IsRetryableDeadlock(dialect, ex, includeSerializationConflict)
                     )
                 {
                     var delay = TimeSpan.FromMilliseconds(10 * (retry + 1));
@@ -3005,12 +3003,19 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             && enlistment.EnlistedTransaction is not null
         );
 
-    protected static bool IsDeadlock(
+    // Whether the store may run the attempt again. The application's own strategy already retried a deadlock that arrives
+    // inside its RetryLimitExceededException, and another round here would multiply the attempts it was configured for.
+    protected static bool IsRetryableDeadlock(
         ISqlDialect dialect,
         Exception exception,
         bool includeSerializationConflict = false
     )
     {
+        if (exception is RetryLimitExceededException)
+        {
+            return false;
+        }
+
         for (var current = exception; current is not null; current = current.InnerException)
         {
             if (current is DbException dbEx)

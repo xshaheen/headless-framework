@@ -1756,7 +1756,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         .Where(x => definitionIds.Contains(x.Id))
                         .ToDictionaryAsync(x => x.Id, cancellationToken)
                         .ConfigureAwait(false);
-                    var results = new TCronJob[updates.Length];
+                    // The caller's definitions change only after the commit: a rolled-back attempt must leave nothing on
+                    // them, because the next attempt reads them again and the caller keeps them when no edit applied.
+                    var applied = new (TCronJob Current, bool RevisionChanged)[updates.Length];
 
                     foreach (
                         var (update, inputIndex) in updates
@@ -1945,28 +1947,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             }
                         }
 
-                        var result = update.Definition;
-                        result.CorrelationId = current.CorrelationId;
-                        result.CausationId = current.CausationId;
-                        result.IsPaused = current.IsPaused;
-                        result.ScheduleRevision = revisionChanged
-                            ? current.ScheduleRevision + 1
-                            : current.ScheduleRevision;
-                        result.EvaluationFingerprint = revisionChanged
-                            ? update.Definition.EvaluationFingerprint ?? current.EvaluationFingerprint
-                            : current.EvaluationFingerprint;
-                        result.FingerprintFailureCount = revisionChanged ? 0 : current.FingerprintFailureCount;
-                        result.FingerprintRetryAfter = revisionChanged ? null : current.FingerprintRetryAfter;
-                        result.CreatedAt = current.CreatedAt;
-                        result.UpdatedAt = auditAt;
-                        results[inputIndex] = result;
+                        applied[inputIndex] = (current, revisionChanged);
                     }
 
                     await dbContext
                         .SaveChangesAndStampAsync<TTimeJob, TCronJob>(cancellationToken)
                         .ConfigureAwait(false);
 
-                    // Read the committed schedule position back onto each result, the same way the pause and resume
+                    // Read the committed schedule position back for each result, the same way the pause and resume
                     // paths already re-read their definition. The watermark is stamped by the DATABASE clock inside the
                     // update statement, so the caller's definition instance cannot know it — and JobsManager publishes
                     // whatever this returns, so without this the edit path would broadcast an unset position while the
@@ -1984,17 +1972,36 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         .ToDictionaryAsync(x => x.Id, cancellationToken)
                         .ConfigureAwait(false);
 
-                    foreach (var result in results)
+                    markCommitStarted();
+                    await attempt.CommitAsync(CancellationToken.None).ConfigureAwait(false);
+
+                    var results = new TCronJob[updates.Length];
+                    for (var i = 0; i < updates.Length; i++)
                     {
+                        var (current, revisionChanged) = applied[i];
+                        var result = updates[i].Definition;
+                        result.CorrelationId = current.CorrelationId;
+                        result.CausationId = current.CausationId;
+                        result.IsPaused = current.IsPaused;
+                        result.ScheduleRevision = revisionChanged
+                            ? current.ScheduleRevision + 1
+                            : current.ScheduleRevision;
+                        result.EvaluationFingerprint = revisionChanged
+                            ? result.EvaluationFingerprint ?? current.EvaluationFingerprint
+                            : current.EvaluationFingerprint;
+                        result.FingerprintFailureCount = revisionChanged ? 0 : current.FingerprintFailureCount;
+                        result.FingerprintRetryAfter = revisionChanged ? null : current.FingerprintRetryAfter;
+                        result.CreatedAt = current.CreatedAt;
+                        result.UpdatedAt = auditAt;
                         if (committedPositions.TryGetValue(result.Id, out var position))
                         {
                             result.ReconciledThrough = position.ReconciledThrough;
                             result.NextDueAt = position.NextDueAt;
                         }
+
+                        results[i] = result;
                     }
 
-                    markCommitStarted();
-                    await attempt.CommitAsync(CancellationToken.None).ConfigureAwait(false);
                     await InvalidateCronExpressionsCacheAsync().ConfigureAwait(false);
 
                     return results;

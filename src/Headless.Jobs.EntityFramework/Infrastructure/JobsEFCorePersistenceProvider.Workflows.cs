@@ -1680,8 +1680,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return dbContext.Model.FindEntityType(typeof(JobWorkflowEventEntity)) is not null;
     }
 
-    private static bool _IsDeadlock(ISqlDialect dialect, Exception exception) =>
-        IsDeadlock(dialect, exception, includeSerializationConflict: true);
+    private static bool _IsRetryableDeadlock(ISqlDialect dialect, Exception exception) =>
+        IsRetryableDeadlock(dialect, exception, includeSerializationConflict: true);
 
     private async Task<TResult> _ExecuteWorkflowTxWithRetryAsync<TResult>(
         Func<JobsStoreTransactionAttempt<TDbContext>, Action, int, CancellationToken, Task<TResult>> body,
@@ -1712,7 +1712,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     && retry + 1 < MaxDeadlockRetryAttempts
                     && !cancellationToken.IsCancellationRequested
                     && dialect is not null
-                    && _IsDeadlock(dialect, ex)
+                    && _IsRetryableDeadlock(dialect, ex)
                 )
             {
                 await Task.Delay(TimeSpan.FromMilliseconds(10 * (retry + 1)), TimeProvider.System, cancellationToken)
