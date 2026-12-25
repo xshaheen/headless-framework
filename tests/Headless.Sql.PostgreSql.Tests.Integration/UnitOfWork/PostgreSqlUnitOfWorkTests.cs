@@ -4,6 +4,7 @@ using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 
 namespace Tests;
@@ -60,5 +61,43 @@ public sealed class PostgreSqlUnitOfWorkTests(PostgreSqlUnitOfWorkFixture fixtur
         failure.Should().Be(new UnitOfWorkFailure(UnitOfWorkFailureReason.Faulted, reported));
         completionCalls.Should().Be(0);
         (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(0);
+    }
+
+    /// <summary>
+    /// The healthy path reads a status Npgsql keeps internal, and falls back to a query without it, so this fails when
+    /// an Npgsql upgrade moves that status.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_commit_a_healthy_transaction_without_asking_the_server_about_it(bool useEntityFramework)
+    {
+        // given
+        await fixture.ResetAsync(AbortToken);
+        await using var provider = PostgreSqlUnitOfWorkFixture.BuildProvider();
+        var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+        using var logs = new CapturingLoggerProvider();
+        using var loggerFactory = Microsoft.Extensions.Logging.LoggerFactory.Create(builder =>
+            builder.SetMinimumLevel(LogLevel.Debug).AddProvider(logs)
+        );
+        await using var dataSource = new NpgsqlDataSourceBuilder(fixture.ConnectionString)
+            .UseLoggerFactory(loggerFactory)
+            .Build();
+        await using var connection = dataSource.CreateConnection();
+        var options = new DbContextOptionsBuilder().UseNpgsql(connection).Options;
+        await using var db = new DbContext(options);
+        await using var unit = useEntityFramework
+            ? await factory.BeginAsync(db, AbortToken)
+            : await factory.BeginAsync(connection, AbortToken);
+        var transaction = (NpgsqlTransaction)((IRelationalUnitOfWorkResource)unit.Resource!).Transaction;
+        await PostgreSqlUnitOfWorkFixture.InsertProbeRowAsync(connection, transaction, "committed", AbortToken);
+
+        // when
+        await unit.CompleteAsync(AbortToken);
+
+        // then
+        logs.Entries.Should().Contain(entry => entry.Message.Contains("INSERT", StringComparison.OrdinalIgnoreCase));
+        logs.Entries.Should().NotContain(entry => entry.Message.Contains("SELECT 1", StringComparison.Ordinal));
+        (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(1);
     }
 }

@@ -52,17 +52,13 @@ In the core unit project, move the clock of a pipeline host that holds a distrib
 
 ## Capability Flags
 
-Each base class uses explicit capability flags to skip tests that don't apply to a specific provider. All messaging capability flags default to `false`; provider leaves must opt in so new tests cannot silently advertise unproven coverage.
+Each base class uses explicit capability flags to skip tests that don't apply to a specific provider. All messaging capability flags default to `false`; provider leaves must opt in so new tests cannot silently advertise unproven coverage. `Capabilities/CapabilityProofs.cs` names, for every flag, the test that fails when a provider declares it and breaks it, and `Policy/CapabilityProofTests` fails when a flag has none. Do not add a flag for a broker behavior, such as ordering or dead-lettering: that is a scenario of `TransportConformanceManifest`, which already demands evidence.
 
 ### TransportCapabilities
 
 ```csharp
 protected override TransportCapabilities Capabilities => new()
 {
-    SupportsOrdering = true,      // Messages maintain order (e.g., RabbitMQ, Kafka)
-    SupportsDeadLetter = true,    // Dead letter queue support
-    SupportsPriority = false,     // Message priority levels
-    SupportsDelayedDelivery = false, // Scheduled/delayed messages
     SupportsBusTransport = true,  // Publish/fanout intent
     SupportsQueueTransport = true, // Queue/competing-consumer intent
     SupportsHeaders = true,       // Producer accepts custom message headers
@@ -209,7 +205,6 @@ Evidence anchors:
 ```csharp
 protected override DataStorageCapabilities Capabilities => new()
 {
-    SupportsLocking = true,           // Distributed locking (default: true)
     SupportsExpiration = true,        // Message TTL/expiration (default: true)
     SupportsConcurrentOperations = true, // Concurrent storage ops (default: true)
     SupportsDelayedScheduling = true, // Delayed message scheduling (default: true)
@@ -291,8 +286,6 @@ public sealed class <Provider>TransportTests(<Provider>Fixture fixture) : Transp
 {
     protected override TransportCapabilities Capabilities => new()
     {
-        SupportsOrdering = true,
-        SupportsDeadLetter = true,
         // Set flags based on provider capabilities
     };
 
@@ -321,7 +314,6 @@ public sealed class PostgreSqlStorageTests(PostgreSqlFixture fixture) : DataStor
 {
     protected override DataStorageCapabilities Capabilities => new()
     {
-        SupportsLocking = true,
         SupportsExpiration = true,
         SupportsDelayedScheduling = true,
         SupportsMonitoringApi = true,

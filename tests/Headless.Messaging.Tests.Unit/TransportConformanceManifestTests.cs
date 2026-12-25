@@ -13,10 +13,6 @@ public sealed class TransportConformanceManifestTests : TestBase
     {
         var capabilities = TransportCapabilities.Default;
 
-        capabilities.SupportsOrdering.Should().BeFalse();
-        capabilities.SupportsDeadLetter.Should().BeFalse();
-        capabilities.SupportsPriority.Should().BeFalse();
-        capabilities.SupportsDelayedDelivery.Should().BeFalse();
         capabilities.SupportsBusTransport.Should().BeFalse();
         capabilities.SupportsQueueTransport.Should().BeFalse();
         capabilities.SupportsHeaders.Should().BeFalse();
