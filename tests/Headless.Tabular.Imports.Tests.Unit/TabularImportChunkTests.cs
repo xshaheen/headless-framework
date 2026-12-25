@@ -78,21 +78,83 @@ public sealed class TabularImportChunkTests : TestBase
         });
     }
 
-    [Fact]
-    public async Task should_fail_the_confirm_when_a_row_is_reported_after_the_checkpoint_commit()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task should_fail_the_confirm_when_a_row_is_reported_after_the_checkpoint_commit(
+        bool throughUnitReceiver,
+        bool clearFirst
+    )
     {
         var act = () => _ImportAsync("A\n", async (chunk, factory, cancellationToken) =>
             {
                 await using var unit = await factory.BeginAsync(cancellationToken);
-                await chunk.CommitCheckpointAsync(unit, cancellationToken);
+                await (
+                    throughUnitReceiver
+                        ? unit.Tabular.RecordChunkCheckpointAsync(chunk.Checkpoint, cancellationToken)
+                        : chunk.CommitCheckpointAsync(unit, cancellationToken)
+                );
                 await unit.CompleteAsync(cancellationToken);
+
+                if (clearFirst)
+                {
+                    chunk.ClearReports();
+                }
+
                 chunk.Report(1, TabularRowOutcome.Invalid, "item:late");
             });
 
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*before CommitCheckpointAsync*");
     }
 
-    private async Task<TabularImportRun> _ImportAsync(string rows, CommitChunk commit)
+    [Fact]
+    public async Task should_store_only_the_last_attempt_when_a_replayed_block_clears_its_reports()
+    {
+        var run = await _ImportAsync("A\nB\n", async (chunk, factory, cancellationToken) =>
+        {
+            for (var attempt = 1; attempt <= 2; attempt++)
+            {
+                await using var unit = await factory.BeginAsync(cancellationToken);
+                chunk.ClearReports();
+                chunk.Report(attempt, TabularRowOutcome.Invalid, "item:refused");
+                await chunk.CommitCheckpointAsync(unit, cancellationToken);
+
+                if (attempt == 1)
+                {
+                    await unit.RollbackAsync();
+                }
+                else
+                {
+                    await unit.CompleteAsync(cancellationToken);
+                }
+            }
+        });
+
+        run.Progress.CommittedInvalidCount.Should().Be(1);
+        run.Progress.CommittedNewCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_split_a_run_of_malformed_rows_into_chunks()
+    {
+        var sizes = new List<int>();
+        var run = await _ImportAsync(
+            "A\n\"b\"x\n\"c\"x\n\"d\"x\n\"e\"x\nF\n",
+            (chunk, _, _) =>
+            {
+                sizes.Add(chunk.Rows.Count + chunk.Checkpoint.RowResults.Count);
+                return ValueTask.CompletedTask;
+            },
+            chunkSize: 2
+        );
+
+        sizes.Should().Equal(2, 2, 2);
+        run.Progress.CommittedInvalidCount.Should().Be(4);
+        run.Progress.LastCommittedRow.Should().Be(6);
+    }
+
+    private async Task<TabularImportRun> _ImportAsync(string rows, CommitChunk commit, int chunkSize = 500)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -101,7 +163,11 @@ public sealed class TabularImportChunkTests : TestBase
         services.AddHeadlessTabularImports(tabular =>
         {
             tabular.UseInMemory();
-            tabular.Configure(static o => o.SweepInterval = null);
+            tabular.Configure(o =>
+            {
+                o.SweepInterval = null;
+                o.ChunkSize = chunkSize;
+            });
             tabular.AddImportHandler<ScriptedHandler, string>("scripted");
         });
         await using var provider = services.BuildServiceProvider();
@@ -121,7 +187,7 @@ public sealed class TabularImportChunkTests : TestBase
         await pipeline.PreviewAsync(staged.ImportId, cancellationToken: AbortToken);
         var confirmed = await pipeline.ConfirmAsync(
             staged.ImportId,
-            new TabularImportConfirmRequest { ExpectedContentSha256 = staged.ContentSha256 },
+            new TabularImportConfirmRequest { ExpectedContentSha256 = staged.ContentSha256, AllowInvalidRows = true },
             AbortToken
         );
 

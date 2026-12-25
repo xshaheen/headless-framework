@@ -503,7 +503,7 @@ internal sealed class TabularImportPipeline(
                     culture,
                     options.ChunkSize,
                     (uow, checkpoint, ct) =>
-                        _RecordCheckpointAsync(uow, key, checkpoint, options.ConfirmLeaseDuration, ct),
+                        store.RecordChunkCheckpointAsync(uow, checkpoint, options.ConfirmLeaseDuration, ct),
                     scope.ServiceProvider,
                     cancellationToken
                 )
@@ -553,39 +553,6 @@ internal sealed class TabularImportPipeline(
     {
         var key = resolver.ResolveKey(importId);
         return store.CancelAsync(key, cancellationToken);
-    }
-
-    private async ValueTask _RecordCheckpointAsync(
-        IUnitOfWork? unitOfWork,
-        TabularImportRunKey key,
-        TabularImportCheckpoint checkpoint,
-        TimeSpan leaseDuration,
-        CancellationToken cancellationToken
-    )
-    {
-        try
-        {
-            await store
-                .RecordChunkCheckpointAsync(unitOfWork, checkpoint, leaseDuration, cancellationToken)
-                .ConfigureAwait(false);
-        }
-        catch (TabularException ex)
-            when (unitOfWork is null
-                && string.Equals(
-                    ex.Code,
-                    TabularImportsErrors.Codes.TabularImportLeaseConflict,
-                    StringComparison.Ordinal
-                )
-            )
-        {
-            // A handler that recorded the checkpoint through unit.Tabular leaves the chunk unmarked, so this second
-            // write is refused although the chunk is stored. After a real takeover the next fenced write still fails.
-            var current = await store.GetAsync(key, cancellationToken).ConfigureAwait(false);
-            if (current?.Progress.LastCommittedRow != checkpoint.LastCommittedRow)
-            {
-                throw;
-            }
-        }
     }
 
     private async ValueTask _TryFailSafelyAsync(

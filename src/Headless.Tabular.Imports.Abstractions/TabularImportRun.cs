@@ -248,6 +248,9 @@ public sealed record TabularImportCheckpoint
     /// <see cref="TabularRowOutcome.Invalid" />), stored in the same transaction as the counts.
     /// </summary>
     public IReadOnlyList<TabularImportRowResult> RowResults { get; init; } = [];
+
+    /// <summary>Marks the chunk this checkpoint came from as recorded, however the handler recorded it.</summary>
+    internal Action? Recorded { get; init; }
 }
 
 /// <summary>

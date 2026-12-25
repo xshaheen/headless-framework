@@ -1,6 +1,6 @@
 # Headless.Tabular.Imports.SqlServer
 
-SQL Server import-run ledger provider for `Headless.Tabular.Imports`: `SchemaContribution` for `TabularImportRuns` and `TabularImportRunGenerations`, fenced row leases, atomic `unit.Tabular` chunk checkpoints, and database-clock expiry sweep.
+SQL Server import-run ledger provider for `Headless.Tabular.Imports`: `SchemaContribution` for `TabularImportRuns`, `TabularImportRunGenerations`, and `TabularImportRowResults`, fenced row leases, atomic `unit.Tabular` chunk checkpoints, and database-clock expiry sweep.
 
 ```bash
 dotnet add package Headless.Tabular.Imports.SqlServer

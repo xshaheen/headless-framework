@@ -489,6 +489,40 @@ public abstract class TabularImportConformanceTests<TFixture>(TFixture fixture) 
     }
 
     [Fact]
+    public async Task should_stop_a_worker_whose_successor_stored_the_same_chunk()
+    {
+        var (sp, _, state) = await _CreateHostAsync(chunkSize: 1);
+        await using var _ = sp;
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var staged = await _StageAndPreviewAsync(pipeline, "sku,price\nT1,1.00\nT2,2.00\n");
+
+        // The first worker loses its lease between its domain write and its checkpoint. The second one stores the same
+        // chunk and then crashes, so the run stands exactly where the first worker left off.
+        state.AfterDomainWrite = async chunkNumber =>
+        {
+            if (chunkNumber == 1)
+            {
+                await Fixture.AdvanceStoreClockAsync(
+                    staged.TenantId,
+                    staged.ImportId,
+                    TimeSpan.FromMinutes(10),
+                    AbortToken
+                );
+                state.FailOnChunkNumber = 3;
+                var takeover = async () => await pipeline.ExecuteConfirmAsync(staged.ImportId, AbortToken);
+                await takeover.Should().ThrowAsync<InvalidOperationException>();
+            }
+        };
+
+        var act = () => _ConfirmInlineAsync(pipeline, staged);
+
+        (await act.Should().ThrowAsync<TabularException>())
+            .Which.Code.Should()
+            .Be(TabularImportsErrors.Codes.TabularImportLeaseConflict);
+        state.CommittedSkus.Should().Equal("T1", "T1");
+    }
+
+    [Fact]
     public async Task should_store_more_row_results_than_one_command_holds()
     {
         var (sp, _, _) = await _CreateHostAsync(chunkSize: 2_000);
@@ -613,6 +647,8 @@ public abstract class TabularImportConformanceTests<TFixture>(TFixture fixture) 
         public int? RollbackAfterEnlistedCheckpointOnChunk { get; set; }
         public bool EnlistInUnitOfWork { get; init; }
         public bool RecordThroughUnitReceiver { get; set; }
+
+        public Func<int, ValueTask>? AfterDomainWrite { get; set; }
         public required ITabularImportFixture Fixture { get; init; }
         private int _chunkCounter;
 
@@ -744,6 +780,11 @@ public abstract class TabularImportConformanceTests<TFixture>(TFixture fixture) 
             {
                 state.CommittedSkus.Enqueue(row.MatchKey);
                 state.Existing[row.MatchKey] = row.Value.Price;
+            }
+
+            if (state.AfterDomainWrite is { } afterDomainWrite)
+            {
+                await afterDomainWrite(chunkNumber).ConfigureAwait(false);
             }
         }
     }

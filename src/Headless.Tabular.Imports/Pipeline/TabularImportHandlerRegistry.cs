@@ -262,7 +262,7 @@ internal sealed class TabularImportHandlerAdapter<THandler, TRow>(string importT
         var readerErrorsTaken = 0;
 
         // The reader skips a malformed record and only lists it in Errors, so its row is taken from there.
-        void takeMalformedRows()
+        async ValueTask takeMalformedRowsAsync()
         {
             for (; readerErrorsTaken < rowReader.Errors.Count; readerErrorsTaken++)
             {
@@ -270,6 +270,11 @@ internal sealed class TabularImportHandlerAdapter<THandler, TRow>(string importT
                 if (error.RowNumber > resumeAfterRow)
                 {
                     addInvalidRow(error.RowNumber, error.Code);
+
+                    if (chunkRowCount >= chunkSize)
+                    {
+                        await commitCurrentChunkAsync().ConfigureAwait(false);
+                    }
                 }
             }
         }
@@ -377,7 +382,7 @@ internal sealed class TabularImportHandlerAdapter<THandler, TRow>(string importT
 
         await foreach (var row in rowReader.ReadRowsAsync(cancellationToken).ConfigureAwait(false))
         {
-            takeMalformedRows();
+            await takeMalformedRowsAsync().ConfigureAwait(false);
 
             // Skip rows already committed in an earlier attempt before a crash.
             if (row.RowNumber <= resumeAfterRow)
@@ -411,7 +416,7 @@ internal sealed class TabularImportHandlerAdapter<THandler, TRow>(string importT
             }
         }
 
-        takeMalformedRows();
+        await takeMalformedRowsAsync().ConfigureAwait(false);
         await commitCurrentChunkAsync().ConfigureAwait(false);
     }
 }

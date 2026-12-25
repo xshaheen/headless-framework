@@ -73,7 +73,7 @@ internal sealed class CsvTabularReader : ITabularRowReader
 
         var errors = new List<TabularRowError>();
         var rowCounter = new RowCounter();
-        var countBlankLines = !options.HasHeaderRow;
+        var headerPending = options.HasHeaderRow;
         CsvReader? reader = null;
 
         try
@@ -81,7 +81,8 @@ internal sealed class CsvTabularReader : ITabularRowReader
             var csvOptions = new CsvReaderOptions
             {
                 FormatProvider = options.Culture,
-                HasHeader = options.HasHeaderRow,
+                // The header is read as the first record, so the callbacks below also see the lines above it.
+                HasHeader = false,
                 TrimWhitespace = options.TrimWhitespace,
                 MaxRecordSize = limits.MaxRecordLength,
                 TrackLineNumbers = true,
@@ -89,12 +90,12 @@ internal sealed class CsvTabularReader : ITabularRowReader
                 SkipEmptyLines = false,
                 ShouldSkipRecord = record =>
                 {
-                    if (!record.RawRecord.IsEmpty)
+                    if (!_IsBlankLine(record.RawRecord, options))
                     {
                         return false;
                     }
 
-                    if (countBlankLines)
+                    if (!headerPending)
                     {
                         rowCounter.SkipBlankLine();
                     }
@@ -105,8 +106,20 @@ internal sealed class CsvTabularReader : ITabularRowReader
                 MalformedData = CsvMalformedDataHandling.Skip,
                 OnMalformedRecord = malformed =>
                 {
+                    if (headerPending)
+                    {
+                        // Skipping it would turn the first data row into the header.
+                        throw new TabularException(TabularErrors.TabularMalformedRecord(1), rowNumber: 1);
+                    }
+
                     // The parser's record number does not count skipped records, so the next good row would repeat it.
                     var rowNumber = rowCounter.Next();
+                    if (rowCounter.RecordCount > limits.MaxRows)
+                    {
+                        // Checked here because the parser returns only at the next good record, which may never come.
+                        throw new TabularException(TabularErrors.TabularRowLimitExceeded(limits.MaxRows));
+                    }
+
                     errors.Add(
                         new TabularRowError
                         {
@@ -124,89 +137,51 @@ internal sealed class CsvTabularReader : ITabularRowReader
                 ? CsvReader.Create(input.Stream, csvOptions, leaveOpen: true)
                 : CsvReader.Create(input.TextReader!, csvOptions, leaveOpen: true);
 
-            string[] headers;
+            bool hasFirst;
+            try
+            {
+                hasFirst = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (DecoderFallbackException ex)
+            {
+                throw new TabularException(TabularErrors.TabularInvalidEncoding(), ex);
+            }
+            catch (Exception ex) when (_IsRecordTooLarge(ex))
+            {
+                throw new TabularException(
+                    TabularErrors.TabularRecordLengthExceeded(1, limits.MaxRecordLength),
+                    ex,
+                    rowNumber: 1
+                );
+            }
+
+            var count = hasFirst ? reader.FieldCount : 0;
+            if (count > limits.MaxColumns)
+            {
+                throw new TabularException(TabularErrors.TabularColumnLimitExceeded(limits.MaxColumns));
+            }
+
+            var headers = new string[count];
             string?[]? firstRow = null;
             var firstRowNumber = 0;
 
             if (options.HasHeaderRow)
             {
-                try
+                for (var i = 0; i < count; i++)
                 {
-                    await reader.ReadHeaderAsync(cancellationToken).ConfigureAwait(false);
-
-                    // An empty line above the header was read as the header: take the next record that has content.
-                    if (reader.Headers is [""] && await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-                    {
-                        await reader.ReadHeaderAsync(cancellationToken).ConfigureAwait(false);
-                    }
-
-                    countBlankLines = true;
-                }
-                catch (DecoderFallbackException ex)
-                {
-                    throw new TabularException(TabularErrors.TabularInvalidEncoding(), ex);
-                }
-                catch (Exception ex) when (_IsRecordTooLarge(ex))
-                {
-                    throw new TabularException(
-                        TabularErrors.TabularRecordLengthExceeded(1, limits.MaxRecordLength),
-                        ex,
-                        rowNumber: 1
-                    );
+                    headers[i] = _ReadCell(reader, i, options.TrimWhitespace) ?? "";
                 }
 
-                var rawHeaders = reader.Headers;
-                if (rawHeaders.Count > limits.MaxColumns)
-                {
-                    throw new TabularException(TabularErrors.TabularColumnLimitExceeded(limits.MaxColumns));
-                }
-
-                headers = new string[rawHeaders.Count];
-                for (var i = 0; i < rawHeaders.Count; i++)
-                {
-                    headers[i] = options.TrimWhitespace ? rawHeaders[i].Trim() : rawHeaders[i];
-                }
+                headerPending = false;
             }
-            else
+            else if (hasFirst)
             {
-                bool hasFirst;
-                try
+                firstRowNumber = rowCounter.Next();
+                firstRow = new string?[count];
+                for (var i = 0; i < count; i++)
                 {
-                    hasFirst = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
-                }
-                catch (DecoderFallbackException ex)
-                {
-                    throw new TabularException(TabularErrors.TabularInvalidEncoding(), ex);
-                }
-                catch (Exception ex) when (_IsRecordTooLarge(ex))
-                {
-                    throw new TabularException(
-                        TabularErrors.TabularRecordLengthExceeded(1, limits.MaxRecordLength),
-                        ex,
-                        rowNumber: 1
-                    );
-                }
-
-                if (hasFirst)
-                {
-                    firstRowNumber = rowCounter.Next();
-                    var count = reader.FieldCount;
-                    if (count > limits.MaxColumns)
-                    {
-                        throw new TabularException(TabularErrors.TabularColumnLimitExceeded(limits.MaxColumns));
-                    }
-
-                    headers = new string[count];
-                    firstRow = new string?[count];
-                    for (var i = 0; i < count; i++)
-                    {
-                        headers[i] = $"Column{(i + 1).ToString(CultureInfo.InvariantCulture)}";
-                        firstRow[i] = _ReadCell(reader, i, options.TrimWhitespace);
-                    }
-                }
-                else
-                {
-                    headers = [];
+                    headers[i] = $"Column{(i + 1).ToString(CultureInfo.InvariantCulture)}";
+                    firstRow[i] = _ReadCell(reader, i, options.TrimWhitespace);
                 }
             }
 
@@ -245,7 +220,7 @@ internal sealed class CsvTabularReader : ITabularRowReader
         if (_hasPreReadFirstDataRow && _preReadFirstDataRow is { } preRead)
         {
             _preReadFirstDataRow = null;
-            if (_limits.MaxRows < 1)
+            if (_rowCounter.RecordCount > _limits.MaxRows)
             {
                 throw new TabularException(TabularErrors.TabularRowLimitExceeded(_limits.MaxRows));
             }
@@ -335,6 +310,15 @@ internal sealed class CsvTabularReader : ITabularRowReader
         _disposed = true;
         await _reader.DisposeAsync().ConfigureAwait(false);
         await _input.DisposeAsync().ConfigureAwait(false);
+    }
+
+    // A line of only tabs is a record of empty cells in a tab-separated file.
+    private static bool _IsBlankLine(ReadOnlySpan<byte> line, TabularReadOptions options)
+    {
+        var separator = string.IsNullOrEmpty(options.Delimiter) ? '\t' : options.Delimiter[0];
+
+        return line.IsEmpty
+            || (options.TrimWhitespace && !line.ContainsAnyExcept(" \t\v\f\r"u8) && !line.Contains((byte)separator));
     }
 
     private static string? _ReadCell(CsvReader reader, int index, bool trim)

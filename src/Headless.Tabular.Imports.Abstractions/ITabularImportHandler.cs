@@ -92,6 +92,7 @@ public sealed class TabularImportChunk<TRow>
     private readonly TabularImportCheckpoint _classifiedCheckpoint;
     private readonly Dictionary<int, TabularImportRowResult> _reports = [];
     private HashSet<int>? _rowNumbers;
+    private bool _reportsClosed;
 
     public TabularImportChunk(
         TabularImportRun run,
@@ -107,7 +108,7 @@ public sealed class TabularImportChunk<TRow>
 
         Run = run;
         Rows = rows;
-        _classifiedCheckpoint = checkpoint;
+        _classifiedCheckpoint = checkpoint with { Recorded = _MarkRecorded };
         _commitCheckpoint = commitCheckpoint;
     }
 
@@ -123,7 +124,10 @@ public sealed class TabularImportChunk<TRow>
     /// </summary>
     public TabularImportCheckpoint Checkpoint => _reports.Count == 0 ? _classifiedCheckpoint : _ApplyReports();
 
-    /// <summary>Gets whether <see cref="CommitCheckpointAsync" /> was already called inside the handler's unit of work.</summary>
+    /// <summary>
+    /// Gets whether the handler already recorded this chunk's checkpoint in a unit of work, through
+    /// <see cref="CommitCheckpointAsync" /> or <c>unit.Tabular</c>.
+    /// </summary>
     public bool IsCheckpointCommitted { get; private set; }
 
     /// <summary>Whether a report was made after the last checkpoint commit, so nothing has stored it.</summary>
@@ -144,6 +148,10 @@ public sealed class TabularImportChunk<TRow>
     /// <paramref name="rowNumber" /> is not in <see cref="Rows" />, or <paramref name="code" /> is blank or longer than
     /// <see cref="TabularImportFieldLimits.RowResultCodeMaxLength" />.
     /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// The checkpoint was already recorded, so the report would be lost. A replay that did not call
+    /// <see cref="ClearReports" /> first gets this too.
+    /// </exception>
     public void Report(int rowNumber, TabularRowOutcome outcome, string? code = null)
     {
         Argument.IsInEnum(outcome);
@@ -163,6 +171,13 @@ public sealed class TabularImportChunk<TRow>
             );
         }
 
+        if (_reportsClosed)
+        {
+            throw new InvalidOperationException(
+                $"Row {rowNumber.ToString(CultureInfo.InvariantCulture)} was reported after the chunk's checkpoint was recorded, so the report would be lost. Call Report before CommitCheckpointAsync, and call ClearReports first in a unit of work that can replay."
+            );
+        }
+
         _reports[rowNumber] = new TabularImportRowResult
         {
             RowNumber = rowNumber,
@@ -177,6 +192,7 @@ public sealed class TabularImportChunk<TRow>
     {
         _reports.Clear();
         HasUncommittedReports = false;
+        _reportsClosed = false;
     }
 
     /// <summary>
@@ -188,8 +204,14 @@ public sealed class TabularImportChunk<TRow>
         Argument.IsNotNull(unitOfWork);
 
         await _commitCheckpoint(unitOfWork, Checkpoint, cancellationToken).ConfigureAwait(false);
+        _MarkRecorded();
+    }
+
+    private void _MarkRecorded()
+    {
         IsCheckpointCommitted = true;
         HasUncommittedReports = false;
+        _reportsClosed = true;
     }
 
     private TabularImportCheckpoint _ApplyReports()

@@ -140,6 +140,79 @@ public sealed class CsvTabularTests : TestBase
 
         (await _ReadAllAsync(rowReader)).Should().BeEmpty();
         rowReader.Errors.Should().BeEmpty();
+        rowReader.Headers.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("\"\"\nAlice\nBob\n", "", "Alice", "Bob")]
+    [InlineData("   \n \nname\nAlice\n   \nBob\n", "name", "Alice", "Bob")]
+    [InlineData("a\tb\n1\t2\n\t\n", "a", "1", "")]
+    public async Task should_tell_a_blank_line_from_an_empty_cell(
+        string csv,
+        string header,
+        string firstCell,
+        string lastCell
+    )
+    {
+        var (reader, _) = _CreateServices();
+        await using var stream = new MemoryStream(Encoding.UTF8.GetBytes(csv));
+        await using var rowReader = await reader.OpenAsync(
+            stream,
+            TabularFormat.Csv,
+            new TabularReadOptions { TrimWhitespace = true },
+            AbortToken
+        );
+
+        rowReader.Headers[0].Should().Be(header);
+        (await _ReadAllAsync(rowReader)).Select(static r => r.GetString(0)).Should().Equal(firstCell, lastCell);
+    }
+
+    [Theory]
+    [InlineData("\"name\"x,amount\na,1\n")]
+    [InlineData("\n\"name\"x,amount\na,1\n")]
+    [InlineData("\"name\"x,amount\n")]
+    public async Task should_refuse_a_malformed_header_instead_of_reading_the_next_row_as_one(string csv)
+    {
+        var (reader, _) = _CreateServices();
+        await using var stream = new MemoryStream(Encoding.UTF8.GetBytes(csv));
+
+        var act = async () =>
+        {
+            await using var _ = await reader.OpenAsync(stream, TabularFormat.Csv, cancellationToken: AbortToken);
+        };
+
+        (await act.Should().ThrowAsync<TabularException>())
+            .Which.Code.Should()
+            .Be(TabularErrors.Codes.TabularMalformedRecord);
+    }
+
+    [Theory]
+    [InlineData("\"bad\"x,1\na,2\n", false)]
+    [InlineData("name,amount\n\"a\"x,1\n\"b\"x,2\n", true)]
+    [InlineData("\"a\"x,1\n\"b\"x,2\n", false)]
+    public async Task should_count_malformed_records_toward_the_row_limit(string csv, bool hasHeaderRow)
+    {
+        var (reader, _) = _CreateServices();
+        await using var stream = new MemoryStream(Encoding.UTF8.GetBytes(csv));
+
+        var act = async () =>
+        {
+            await using var rowReader = await reader.OpenAsync(
+                stream,
+                TabularFormat.Csv,
+                new TabularReadOptions
+                {
+                    HasHeaderRow = hasHeaderRow,
+                    Limits = new TabularLimitsOptions { MaxRows = 1 },
+                },
+                AbortToken
+            );
+            await _ReadAllAsync(rowReader);
+        };
+
+        (await act.Should().ThrowAsync<TabularException>())
+            .Which.Code.Should()
+            .Be(TabularErrors.Codes.TabularRowLimitExceeded);
     }
 
     [Theory]
