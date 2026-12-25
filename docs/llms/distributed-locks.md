@@ -663,7 +663,7 @@ Pushes lock-release wake-ups to every host over the messaging bus.
 ### API and behavior
 
 - `setup.UseMessagingReleaseSignal()` on `HeadlessDistributedLocksSetupBuilder` replaces the in-process release signal with one that publishes `DistributedLockReleased` through `IBus`, and contributes the package's messaging module.
-- `DistributedLockReleased` (`Resource`, `LeaseId`) is the message: `headless.locks.released`, contract version `1` (`DistributedLockReleased.MessageName`), whatever naming conventions the host configures.
+- `DistributedLockReleased` (`Resource`, `LeaseId`) is the message: `headless.locks.released`, contract version `1` (`DistributedLockReleased.MessageName`), whatever naming conventions the host configures. Only `MessagingOptions.MessageNamePrefix` applies.
 - An [every-instance Bus consumer](messaging/consumers.md#every-instance-bus-delivery) with the identity `headless.distributed-locks.release` (concurrency 1) hands each release to every `IDistributedLockReleaseListener` in the host.
 
 ### Design constraints
