@@ -28,17 +28,17 @@ public sealed class FeatureValueRecord : AggregateRoot<Guid>, ICreateAudit, IUpd
     /// <summary>Initializes a new <see cref="FeatureValueRecord"/>.</summary>
     /// <param name="id">The unique identifier for this record.</param>
     /// <param name="name">The name of the feature.</param>
-    /// <param name="value">The stored feature value.</param>
+    /// <param name="value">The stored feature value. Must not be <see langword="null"/>; an empty string is a value.</param>
     /// <param name="providerName">The name of the value provider that owns this record.</param>
     /// <param name="providerKey">The provider-specific scoping key, or <see langword="null"/>.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="name"/>, <paramref name="value"/>, or <paramref name="providerName"/> is <see langword="null"/> or white space.</exception>
-    /// <exception cref="ArgumentException"><paramref name="name"/>, <paramref name="value"/>, or <paramref name="providerName"/> is empty or white space.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="name"/>, <paramref name="value"/>, or <paramref name="providerName"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="name"/> or <paramref name="providerName"/> is empty or white space.</exception>
     [SetsRequiredMembers]
     public FeatureValueRecord(Guid id, string name, string value, string providerName, string? providerKey)
     {
         Id = id;
         Name = Argument.IsNotNullOrWhiteSpace(name);
-        Value = Argument.IsNotNullOrWhiteSpace(value);
+        Value = Argument.IsNotNull(value);
         ProviderName = Argument.IsNotNullOrWhiteSpace(providerName);
         ProviderKey = providerKey;
     }
