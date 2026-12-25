@@ -286,7 +286,7 @@ public sealed class SqlServerDialect : ISqlDialect
             UPDATE {statement.Table}
             SET {_Clocked(statement.Set)}
             WHERE {_Key(statement.Key, alias: null)} AND ({fence});
-            {_AppliedAndReturning(statement.Table, statement.Key, statement.Returning)}
+            {_AppliedAndReturning($"{statement.Table} AS t", statement.Key, statement.Returning)}
             """;
     }
 
@@ -297,6 +297,8 @@ public sealed class SqlServerDialect : ISqlDialect
 
         // The existence check takes the key-range lock, so a concurrent insert of the same key waits here instead of
         // raising a duplicate-key error, which would doom a caller's transaction running with XACT_ABORT ON.
+        // The re-read is pinned to a seek: a plan compiled while the table was almost empty scans it and is kept as the
+        // table fills, and a scan waits on every row other transactions hold.
         return $"""
             {_Clock}
             INSERT INTO {statement.Table} ({string.Join(", ", columns)})
@@ -307,7 +309,7 @@ public sealed class SqlServerDialect : ISqlDialect
                 alias: null
             )}{_And(statement.KeyPredicate)}
             );
-            {_AppliedAndReturning(statement.Table, statement.Key, statement.Returning, statement.KeyPredicate)}
+            {_AppliedAndReturning($"{statement.Table} AS t WITH (FORCESEEK)", statement.Key, statement.Returning, statement.KeyPredicate)}
             """;
     }
 
@@ -547,20 +549,21 @@ public sealed class SqlServerDialect : ISqlDialect
     }
 
     private static string _AppliedAndReturning(
-        string table,
+        string source,
         IReadOnlyList<SqlKeyColumn> key,
         IReadOnlyList<string> returning,
         string? keyPredicate = null
     )
     {
-        // @@ROWCOUNT must be read by the very next statement. The re-read runs under the lock the batch already holds.
+        // @@ROWCOUNT must be read by the very next statement. Inside a transaction the re-read runs under the
+        // lock the batch already holds; in autocommit the write has committed and released it.
         var columns = returning.Count == 0 ? "" : ", " + string.Join(", ", returning.Select(static c => "t." + c));
 
         return $"""
             DECLARE @applied bit = CASE WHEN @@ROWCOUNT > 0 THEN 1 ELSE 0 END;
             SELECT @applied{columns}
             FROM (SELECT 1 AS one) AS x
-            LEFT JOIN {table} AS t ON @applied = 1 AND {_Key(key, "t")}{_And(keyPredicate)};
+            LEFT JOIN {source} ON @applied = 1 AND {_Key(key, "t")}{_And(keyPredicate)};
             """;
     }
 

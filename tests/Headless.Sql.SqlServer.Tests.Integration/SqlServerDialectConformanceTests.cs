@@ -2,6 +2,7 @@
 
 using Headless.Sql;
 using Headless.Sql.SqlServer;
+using Microsoft.Data.SqlClient;
 using Tests.TestSetup;
 
 namespace Tests;
@@ -56,5 +57,60 @@ public sealed class SqlServerDialectConformanceTests(SqlServerTestFixture fixtur
     public override Task should_surface_the_deadlock_after_the_attempt_cap_and_apply_nothing()
     {
         return base.should_surface_the_deadlock_after_the_attempt_cap_and_apply_nothing();
+    }
+
+    [Fact]
+    public async Task should_insert_an_absent_key_while_another_transaction_holds_an_unrelated_row()
+    {
+        // given: a nearly empty table, where scanning it costs the optimizer less than a seek and a lookup
+        var name = $"Absent{Guid.NewGuid():N}";
+        var table = Dialect.Qualify("KitConformance", name);
+        await _ExecuteAsync(CreateTableSql("KitConformance", name));
+        await _ExecuteAsync(CreatePartialKeySql(table, $"Ux{name}"));
+        await _ExecuteAsync($"INSERT INTO {table} ([Key], [Value], [Flag], [Owner]) VALUES ('held', 1, 1, 'other')");
+
+        await using var holder = new SqlConnection(ConnectionString);
+        await holder.OpenAsync(AbortToken);
+        await using var transaction = await holder.BeginTransactionAsync(AbortToken);
+        await using (var update = holder.CreateCommand())
+        {
+            update.Transaction = (SqlTransaction)transaction;
+            update.CommandText = $"UPDATE {table} SET [Value] = 2 WHERE [Key] = 'held'";
+            await update.ExecuteNonQueryAsync(AbortToken);
+        }
+
+        // when
+        await using var connection = new SqlConnection(ConnectionString);
+        await connection.OpenAsync(AbortToken);
+        await using var insert = connection.CreateCommand();
+        insert.CommandTimeout = 5;
+        insert.CommandText = Dialect.Render(
+            new SqlInsertIfAbsent(
+                table,
+                [new SqlKeyColumn("[Owner]", "o")],
+                ["[Key]", "[Value]", "[Flag]"],
+                ["@k", "7", "1"],
+                ["[Key]", "[Value]"],
+                "[Flag] = 1"
+            )
+        );
+        Dialect.AddParameter(insert, "k", SqlColumnType.KeyText(64), "new");
+        Dialect.AddParameter(insert, "o", SqlColumnType.Text(64), "owner");
+        await using var reader = await insert.ExecuteReaderAsync(AbortToken);
+
+        // then
+        (await reader.ReadAsync(AbortToken)).Should().BeTrue();
+        reader.GetBoolean(0).Should().BeTrue();
+        reader.GetString(1).Should().Be("new");
+        reader.GetInt64(2).Should().Be(7);
+    }
+
+    private async Task _ExecuteAsync(string sql)
+    {
+        await using var connection = new SqlConnection(ConnectionString);
+        await connection.OpenAsync(AbortToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        await command.ExecuteNonQueryAsync(AbortToken);
     }
 }
