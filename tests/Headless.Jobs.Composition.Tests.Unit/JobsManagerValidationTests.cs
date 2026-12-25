@@ -1,0 +1,287 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Linq.Expressions;
+using Headless;
+using Headless.Jobs;
+using Headless.Jobs.BackgroundServices;
+using Headless.Jobs.Managers;
+using Headless.Testing.Tests;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
+using NSubstitute.ExceptionExtensions;
+
+namespace Tests;
+
+/// <summary>
+/// What the manager refuses before it writes: an add throws <see cref="JobValidationException"/>, and an update returns
+/// it in the <see cref="JobResult{TEntity}"/>.
+/// </summary>
+public sealed class JobsManagerValidationTests : TestBase
+{
+    private const string _Function = "validation-fn";
+    private const string _Unregistered = "Cannot find a registered job with identity unknown-fn";
+    private const string _SkippedTime = "*does not exist in scheduler timezone 'Headless.Test.NewYork'*";
+
+    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+    private readonly IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _persistence = Substitute.For<
+        IJobPersistenceProvider<TimeJobEntity, CronJobEntity>
+    >();
+    private readonly JobsPostCommitSignalService _signals;
+    private readonly JobsManagerFacade<TimeJobEntity, CronJobEntity> _manager;
+
+    public JobsManagerValidationTests()
+    {
+        _signals = new JobsPostCommitSignalService(
+            TestActivationBarrier.Opened(),
+            _time,
+            Substitute.For<ILogger<JobsPostCommitSignalService>>()
+        );
+        _manager = new JobsManagerFacade<TimeJobEntity, CronJobEntity>(
+            new JobsManager<TimeJobEntity, CronJobEntity>(
+                _persistence,
+                Substitute.For<IJobsHostScheduler>(),
+                _time,
+                new SequentialGuidGenerator(SequentialGuidType.Version7),
+                Substitute.For<IJobsNotificationHubSender>(),
+                new JobsExecutionContext(),
+                Substitute.For<IJobsDispatcher>(),
+                new CronScheduleCache(CronTestZones.NewYork()),
+                _signals,
+                JobFunctionRegistryBuilder.Build(
+                    [
+                        new KeyValuePair<string, JobFunctionRegistration>(
+                            _Function,
+                            new JobFunctionRegistration
+                            {
+                                CronExpression = "",
+                                Priority = JobPriority.Normal,
+                                Delegate = (_, _, _) => Task.CompletedTask,
+                                MaxConcurrency = 0,
+                            }
+                        ),
+                    ],
+                    [],
+                    []
+                ),
+                Substitute.For<ILogger<JobsManager<TimeJobEntity, CronJobEntity>>>()
+            )
+        );
+    }
+
+    private ITimeJobManager<TimeJobEntity> TimeJobs => _manager;
+
+    private ICronJobManager<CronJobEntity> CronJobs => _manager;
+
+    protected override ValueTask DisposeAsyncCore()
+    {
+        _signals.Dispose();
+
+        return base.DisposeAsyncCore();
+    }
+
+    [Fact]
+    public async Task should_refuse_a_job_whose_function_is_not_registered_when_adding()
+    {
+        Func<Task>[] adds =
+        [
+            async () => await TimeJobs.AddAsync(_TimeJob("unknown-fn"), AbortToken),
+            async () =>
+                await TimeJobs.ScheduleKeyedAsync(
+                    new JobKey("k1"),
+                    _TimeJob("unknown-fn"),
+                    cancellationToken: AbortToken
+                ),
+            async () => await CronJobs.AddAsync(_CronJob("unknown-fn"), AbortToken),
+        ];
+
+        foreach (var add in adds)
+        {
+            var thrown = await add.Should().ThrowAsync<JobValidationException>();
+            thrown.Which.Errors.Should().Equal(_Unregistered);
+        }
+
+        _ShouldHaveWrittenNothing();
+    }
+
+    [Fact]
+    public async Task should_refuse_a_local_time_the_scheduler_zone_skips_when_adding()
+    {
+        var add = () => TimeJobs.AddAsync(_SkippedTimeJob(), AbortToken);
+
+        await add.Should().ThrowAsync<JobValidationException>().WithMessage(_SkippedTime);
+        _ShouldHaveWrittenNothing();
+    }
+
+    [Fact]
+    public async Task should_refuse_a_join_without_a_branch_when_adding()
+    {
+        var join = _TimeJob();
+        join.JoinPolicy = JoinPolicy.AllSucceeded;
+        join.RunCondition = RunCondition.OnSuccess;
+        var root = _TimeJob();
+        root.Children.Add(join);
+
+        var add = () => TimeJobs.AddAsync(root, AbortToken);
+
+        var thrown = await add.Should().ThrowAsync<JobValidationException>();
+        thrown.Which.Errors.Should().Equal($"Join function '{_Function}' has no branch; a fan-out needs at least one.");
+        _ShouldHaveWrittenNothing();
+    }
+
+    [Theory]
+    [InlineData("not a cron", null, "Cron expression 'not a cron' is invalid or has no future occurrence")]
+    [InlineData("0 0 * * * *", "Nowhere/Unknown", "*Nowhere/Unknown*")]
+    public async Task should_refuse_a_cron_schedule_that_can_never_fire(
+        string expression,
+        string? timeZoneId,
+        string expectedMessage
+    )
+    {
+        var add = () => CronJobs.AddAsync(_CronJob(_Function, expression, timeZoneId), AbortToken);
+        var addBatch = () => CronJobs.AddBatchAsync([_CronJob(_Function, expression, timeZoneId)], AbortToken);
+
+        var updated = await CronJobs.UpdateAsync(_CronJob(_Function, expression, timeZoneId), AbortToken);
+        var updatedBatch = await CronJobs.UpdateBatchAsync([_CronJob(_Function, expression, timeZoneId)], AbortToken);
+
+        await add.Should().ThrowAsync<JobValidationException>().WithMessage(expectedMessage);
+        await addBatch.Should().ThrowAsync<JobValidationException>().WithMessage(expectedMessage);
+        _ShouldHaveFailed(updated, expectedMessage);
+        _ShouldHaveFailed(updatedBatch, expectedMessage);
+        _ShouldHaveWrittenNothing();
+    }
+
+    [Fact]
+    public async Task should_return_the_refusal_when_a_time_job_update_has_no_job_or_no_execution_time()
+    {
+        var undated = _TimeJob();
+        undated.ExecutionTime = null;
+
+        _ShouldHaveFailed(await TimeJobs.UpdateAsync(null!, AbortToken), "Job must not be null!");
+        _ShouldHaveFailed(await TimeJobs.UpdateBatchAsync([null!], AbortToken), "Job must not be null!");
+        _ShouldHaveFailed(await TimeJobs.UpdateAsync(undated, AbortToken), "Job ExecutionTime must not be null!");
+        _ShouldHaveFailed(
+            await TimeJobs.UpdateBatchAsync([undated], AbortToken),
+            "Job ExecutionTime must not be null!"
+        );
+        _ShouldHaveWrittenNothing();
+    }
+
+    [Fact]
+    public async Task should_return_the_refusal_when_a_cron_update_names_an_unregistered_function()
+    {
+        _ShouldHaveFailed(await CronJobs.UpdateAsync(_CronJob("unknown-fn"), AbortToken), _Unregistered);
+        _ShouldHaveFailed(await CronJobs.UpdateBatchAsync([_CronJob("unknown-fn")], AbortToken), _Unregistered);
+        _ShouldHaveWrittenNothing();
+    }
+
+    [Fact]
+    public async Task should_return_every_refusal_when_a_cron_batch_update_has_several_bad_definitions()
+    {
+        var tenanted = _CronJob(_Function);
+        tenanted.TenantId = "t1";
+
+        var result = await CronJobs.UpdateBatchAsync([_CronJob("unknown-fn"), tenanted], AbortToken);
+
+        result
+            .Exception.Should()
+            .BeOfType<JobValidationException>()
+            .Which.Errors.Should()
+            .Equal(_Unregistered, JobTenantValidation.CronSystemScopeMessage);
+        _ShouldHaveWrittenNothing();
+    }
+
+    [Fact]
+    public async Task should_return_the_refusal_when_a_cron_batch_update_names_a_definition_that_is_not_stored()
+    {
+        _persistence
+            .GetCronJobsAsync(Arg.Any<Expression<Func<CronJobEntity, bool>>>(), Arg.Any<CancellationToken>())
+            .Returns([]);
+        var missing = _CronJob(_Function);
+        missing.Id = Guid.Parse("0198f3a0-0000-7000-8000-000000000001");
+
+        var result = await CronJobs.UpdateBatchAsync([missing], AbortToken);
+
+        _ShouldHaveFailed(result, $"Cannot find cron job with id {missing.Id}");
+        _ShouldHaveWrittenNothing();
+    }
+
+    [Fact]
+    public async Task should_return_the_refusal_when_a_time_job_update_names_a_local_time_the_scheduler_zone_skips()
+    {
+        var result = await TimeJobs.UpdateAsync(_SkippedTimeJob(), AbortToken);
+
+        _ShouldHaveFailed(result, _SkippedTime);
+        _ShouldHaveWrittenNothing();
+    }
+
+    [Fact]
+    public async Task should_return_the_refusal_when_a_time_job_batch_update_names_a_local_time_the_scheduler_zone_skips()
+    {
+        var result = await TimeJobs.UpdateBatchAsync([_SkippedTimeJob()], AbortToken);
+
+        _ShouldHaveFailed(result, _SkippedTime);
+        _ShouldHaveWrittenNothing();
+    }
+
+    [Fact]
+    public async Task should_return_the_store_failure_when_a_cron_update_cannot_read_its_definition()
+    {
+        var failure = new TimeoutException("The store did not answer.");
+        _persistence.GetCronJobByIdAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).ThrowsAsync(failure);
+        _persistence
+            .GetCronJobsAsync(Arg.Any<Expression<Func<CronJobEntity, bool>>>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(failure);
+
+        var updated = await CronJobs.UpdateAsync(_CronJob(_Function), AbortToken);
+        var updatedBatch = await CronJobs.UpdateBatchAsync([_CronJob(_Function)], AbortToken);
+
+        updated.Exception.Should().BeSameAs(failure);
+        updatedBatch.Exception.Should().BeSameAs(failure);
+        _ShouldHaveWrittenNothing();
+    }
+
+    private static void _ShouldHaveFailed<T>(JobResult<T> result, string expectedMessage)
+        where T : class
+    {
+        result.IsSucceeded.Should().BeFalse();
+        result.Exception.Should().BeOfType<JobValidationException>().Which.Message.Should().Match(expectedMessage);
+    }
+
+    private void _ShouldHaveWrittenNothing()
+    {
+        _persistence
+            .ReceivedCalls()
+            .Select(call => call.GetMethodInfo().Name)
+            .Should()
+            .OnlyContain(name => name.StartsWith("Get", StringComparison.Ordinal), "a refused job reaches no write");
+    }
+
+    private static TimeJobEntity _TimeJob(string function = _Function) =>
+        new()
+        {
+            Function = function,
+            ExecutionTime = new DateTime(2026, 2, 1, 0, 0, 0, DateTimeKind.Utc),
+            Children = [],
+        };
+
+    // New York jumps from 02:00 to 03:00 on 8 March 2026, so 02:30 never happens there.
+    private static TimeJobEntity _SkippedTimeJob()
+    {
+        var job = _TimeJob();
+        job.ExecutionTime = new DateTime(2026, 3, 8, 2, 30, 0, DateTimeKind.Unspecified);
+
+        return job;
+    }
+
+    private static CronJobEntity _CronJob(
+        string function,
+        string expression = "0 0 * * * *",
+        string? timeZoneId = null
+    ) =>
+        new()
+        {
+            Function = function,
+            Expression = expression,
+            TimeZoneId = timeZoneId,
+        };
+}

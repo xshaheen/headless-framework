@@ -667,12 +667,12 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             return new JobResult<TTimeJob>(new JobValidationException("Job ExecutionTime must not be null!"));
         }
 
-        // The store stamps UpdatedAt from its own clock: it is the token a claim compares, so the node clock never
-        // sets it.
-        timeJob.ExecutionTime = _ConvertToUtcIfNeeded(timeJob.ExecutionTime.Value);
-
         try
         {
+            // The store stamps UpdatedAt from its own clock: it is the token a claim compares, so the node clock never
+            // sets it.
+            timeJob.ExecutionTime = _ConvertToUtcIfNeeded(timeJob.ExecutionTime.Value);
+
             if (JobContract.IsWorkflowCompletionFunction(timeJob.Function))
             {
                 return new JobResult<TTimeJob>(TimeJobEditGuard.WorkflowCompletionRowRefused());
@@ -1874,15 +1874,15 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                 {
                     _RejectReservedWorkflowFieldsOnTree(child);
                 }
+
+                // The store stamps UpdatedAt from its own clock, as on the single-job path.
+                timeJob.ExecutionTime = _ConvertToUtcIfNeeded(timeJob.ExecutionTime.Value);
             }
             catch (Exception ex)
             {
                 errors.Add(ex);
                 continue;
             }
-
-            // The store stamps UpdatedAt from its own clock, as on the single-job path.
-            timeJob.ExecutionTime = _ConvertToUtcIfNeeded(timeJob.ExecutionTime.Value);
 
             // New chain descendants attached through UpdateBatchAsync bypass the Add path's tenant resolution, so
             // resolve them against the stored root tenant; aggregate a validation failure like the other batch errors.
@@ -2023,46 +2023,48 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             return new JobResult<List<TCronJob>>(_AggregateValidationErrors(errors));
         }
 
-        var definitionIds = candidates.Select(x => x.Definition.Id).Distinct().ToArray();
-        var currentById = (
-            await persistenceProvider
-                .GetCronJobsAsync(x => definitionIds.Contains(x.Id), cancellationToken)
-                .ConfigureAwait(false)
-        ).ToDictionary(x => x.Id);
-        foreach (var (cronJob, _) in candidates)
-        {
-            if (!currentById.TryGetValue(cronJob.Id, out var current))
-            {
-                errors.Add(new JobValidationException($"Cannot find cron job with id {cronJob.Id}"));
-                continue;
-            }
-
-            var scheduleChanged =
-                !string.Equals(current.Expression, cronJob.Expression, StringComparison.Ordinal)
-                || !string.Equals(current.TimeZoneId, cronJob.TimeZoneId, StringComparison.Ordinal);
-            Func<DateTime, CronJobOccurrenceEntity<TCronJob>?>? nextOccurrenceFactory = null;
-
-            if (scheduleChanged && !current.IsPaused)
-            {
-                nextOccurrenceFactory = CronJobOccurrenceFactory.CreateStoreAnchored(
-                    cronJob,
-                    _cronScheduleCache,
-                    now,
-                    guidGenerator
-                );
-            }
-
-            updates.Add(new CronJobAtomicUpdate<TCronJob>(cronJob, current.ScheduleRevision, nextOccurrenceFactory));
-            needsRestart |= scheduleChanged;
-        }
-
-        if (errors.Count != 0)
-        {
-            return new JobResult<List<TCronJob>>(_AggregateValidationErrors(errors));
-        }
-
         try
         {
+            var definitionIds = candidates.Select(x => x.Definition.Id).Distinct().ToArray();
+            var currentById = (
+                await persistenceProvider
+                    .GetCronJobsAsync(x => definitionIds.Contains(x.Id), cancellationToken)
+                    .ConfigureAwait(false)
+            ).ToDictionary(x => x.Id);
+            foreach (var (cronJob, _) in candidates)
+            {
+                if (!currentById.TryGetValue(cronJob.Id, out var current))
+                {
+                    errors.Add(new JobValidationException($"Cannot find cron job with id {cronJob.Id}"));
+                    continue;
+                }
+
+                var scheduleChanged =
+                    !string.Equals(current.Expression, cronJob.Expression, StringComparison.Ordinal)
+                    || !string.Equals(current.TimeZoneId, cronJob.TimeZoneId, StringComparison.Ordinal);
+                Func<DateTime, CronJobOccurrenceEntity<TCronJob>?>? nextOccurrenceFactory = null;
+
+                if (scheduleChanged && !current.IsPaused)
+                {
+                    nextOccurrenceFactory = CronJobOccurrenceFactory.CreateStoreAnchored(
+                        cronJob,
+                        _cronScheduleCache,
+                        now,
+                        guidGenerator
+                    );
+                }
+
+                updates.Add(
+                    new CronJobAtomicUpdate<TCronJob>(cronJob, current.ScheduleRevision, nextOccurrenceFactory)
+                );
+                needsRestart |= scheduleChanged;
+            }
+
+            if (errors.Count != 0)
+            {
+                return new JobResult<List<TCronJob>>(_AggregateValidationErrors(errors));
+            }
+
             var updated = await persistenceProvider
                 .UpdateCronJobsAtomicallyAsync([.. updates], now, cancellationToken)
                 .ConfigureAwait(false);
