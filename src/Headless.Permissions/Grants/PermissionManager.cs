@@ -359,6 +359,51 @@ internal sealed class PermissionManager(
     }
 
     /// <inheritdoc/>
+    public async Task<string> SetVersionedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyDictionary<string, bool?> grants,
+        string providerName,
+        string providerKey,
+        string expectedVersion,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        Argument.IsNotNullOrEmpty(grants);
+        Argument.IsNotNullOrWhiteSpace(expectedVersion);
+
+        var (provider, permissions) = await _ResolveAsync([.. grants.Keys], providerName, cancellationToken)
+            .ConfigureAwait(false);
+
+        var enlistable = _Enlistable(provider);
+
+        var writes = permissions.ConvertAll(permission => new KeyValuePair<PermissionDefinition, bool?>(
+            permission,
+            grants[permission.Name]
+        ));
+
+        string version;
+
+        try
+        {
+            version = await enlistable
+                .SetVersionedEnlistedAsync(unitOfWork, writes, providerKey, expectedVersion, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (DBConcurrencyException exception)
+        {
+            throw new VersionMismatchException(
+                Error.Conflict(errorsDescriptor.VersionMismatch(providerName)),
+                innerException: exception
+            );
+        }
+
+        _PublishChangedAfterCommit(unitOfWork, [.. grants.Keys], providerName, providerKey);
+
+        return version;
+    }
+
+    /// <inheritdoc/>
     public async Task UnsetAsync(
         IUnitOfWork unitOfWork,
         string permissionName,

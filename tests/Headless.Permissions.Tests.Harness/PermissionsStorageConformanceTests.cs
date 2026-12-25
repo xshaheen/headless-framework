@@ -59,6 +59,26 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
     }
 
     [Fact]
+    public async Task should_create_the_scope_table_under_its_configured_name()
+    {
+        // given
+        await fixture.DropSchemaAsync(_Schema, AbortToken);
+        using var host = fixture.CreateHost(_Schema, options => options.PermissionGrantScopesTableName = "my_scopes");
+
+        // when
+        await host.StartAsync(AbortToken);
+        var repository = host.Services.GetRequiredService<IPermissionGrantRepository>();
+        await repository.InsertAsync(
+            new PermissionGrantRecord(Guid.NewGuid(), "Users.Create", "Role", "admin", isGranted: true),
+            AbortToken
+        );
+
+        // then
+        (await fixture.CountRowsAsync(_Schema, "my_scopes", AbortToken)).Should().Be(1);
+        (await fixture.TableExistsAsync(_Schema, fixture.ScopesTable(), AbortToken)).Should().BeFalse();
+    }
+
+    [Fact]
     public async Task should_initialize_tables_and_round_trip_permission_grant_and_definition()
     {
         // given
@@ -522,6 +542,9 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
                     ["permissiongrants.providername"] = 202,
                     ["permissiongrants.providerkey"] = 203,
                     ["permissiongrants.tenantid"] = 204,
+                    ["permissiongrantscopes.tenantid"] = 204,
+                    ["permissiongrantscopes.providername"] = 202,
+                    ["permissiongrantscopes.providerkey"] = 203,
                     ["permissiondefinitions.name"] = 205,
                     ["permissiondefinitions.parentname"] = 205,
                     ["permissiondefinitions.displayname"] = 206,

@@ -63,6 +63,43 @@ public interface IUnitOfWorkPermissions : IUnitOfWorkFeature
     );
 
     /// <summary>
+    /// Saves a group of permissions read with <see cref="IPermissionManager.GetVersionedAsync" /> inside
+    /// <paramref name="unitOfWork" />'s transaction, only while the group still has that version.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction holds the write.</param>
+    /// <param name="grants">
+    /// The new state keyed by permission name, for exactly the names the version was read for: <see langword="true" />
+    /// grants, <see langword="false" /> explicitly prohibits, and <see langword="null" /> clears the subject's record.
+    /// </param>
+    /// <param name="providerName">The grant provider name, for example <c>"User"</c> or <c>"Role"</c>.</param>
+    /// <param name="providerKey">The subject key, as passed to <see cref="IPermissionManager.GetVersionedAsync" />.</param>
+    /// <param name="expectedVersion">The <see cref="VersionedPermissionGrants.Version" /> the caller read.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>The group's version after the write. It is current only once the unit commits.</returns>
+    /// <remarks>
+    /// The save works at any isolation level. No other transaction can change the group until the unit ends, so of two
+    /// saves from one version, the second waits for the first and then fails, unless the first rolled back or changed
+    /// nothing. The save is not retried.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">A required argument is <see langword="null" />.</exception>
+    /// <exception cref="ArgumentException"><paramref name="grants" /> is empty, or <paramref name="expectedVersion" /> is empty or white space.</exception>
+    /// <exception cref="Headless.Primitives.VersionMismatchException">
+    /// The group changed after <paramref name="expectedVersion" /> was read, or the save lost to a concurrent write. Roll
+    /// the unit back: the database may already have ended its transaction.
+    /// </exception>
+    /// <exception cref="Headless.Primitives.ConflictException">A permission or the provider is not defined, or a permission is disabled.</exception>
+    /// <exception cref="InvalidOperationException">The unit cannot host the write.</exception>
+    /// <exception cref="NotSupportedException">The provider or the configured storage cannot write a versioned group inside a unit of work.</exception>
+    Task<string> SetVersionedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyDictionary<string, bool?> grants,
+        string providerName,
+        string providerKey,
+        string expectedVersion,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
     /// Removes the grant or explicit denial recorded for one permission on one provider subject inside
     /// <paramref name="unitOfWork" />'s transaction, returning it to its undefined (inherited) state. A name that is no
     /// longer defined is accepted, so the grant of a retired permission can be removed; a name with no grant does nothing.

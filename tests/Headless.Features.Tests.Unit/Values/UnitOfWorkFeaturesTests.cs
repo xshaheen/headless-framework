@@ -41,9 +41,11 @@ public sealed class UnitOfWorkFeaturesTests : TestBase
         await features.GrantToTenantAsync("Api", "t1", AbortToken);
         await features.RevokeFromTenantAsync("Sso", "t1", AbortToken);
         await features.SetForEditionAsync("Seats", "50", "pro", cancellationToken: AbortToken);
+        await features.SetVersionedAsync(batch, "Tenant", "t1", "v1", AbortToken);
         await features.DeleteAsync("Tenant", "t1", AbortToken);
 
         // then
+        await _feature.Received(1).SetVersionedAsync(_unit, batch, "Tenant", "t1", "v1", AbortToken);
         await _feature
             .Received(1)
             .SetAsync(_unit, _One("Reports", "10"), "Edition", "pro", cancellationToken: AbortToken);

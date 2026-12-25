@@ -97,6 +97,7 @@ public sealed class PermissionsStorageOptionsTests
         resolved.PermissionGrantsTableName.Should().BeNull();
         resolved.PermissionDefinitionsTableName.Should().BeNull();
         resolved.PermissionGroupDefinitionsTableName.Should().BeNull();
+        resolved.PermissionGrantScopesTableName.Should().BeNull();
     }
 
     [Theory]
@@ -104,19 +105,22 @@ public sealed class PermissionsStorageOptionsTests
         StorageNamingStyle.PascalCase,
         "PermissionGrants",
         "PermissionDefinitions",
-        "PermissionGroupDefinitions"
+        "PermissionGroupDefinitions",
+        "PermissionGrantScopes"
     )]
     [InlineData(
         StorageNamingStyle.SnakeCase,
         "permission_grants",
         "permission_definitions",
-        "permission_group_definitions"
+        "permission_group_definitions",
+        "permission_grant_scopes"
     )]
     public void should_resolve_default_table_names_in_the_database_naming_style(
         StorageNamingStyle style,
         string grantsTable,
         string definitionsTable,
-        string groupDefinitionsTable
+        string groupDefinitionsTable,
+        string scopesTable
     )
     {
         // given
@@ -126,6 +130,7 @@ public sealed class PermissionsStorageOptionsTests
         options.ResolvePermissionGrantsTableName(style).Should().Be(grantsTable);
         options.ResolvePermissionDefinitionsTableName(style).Should().Be(definitionsTable);
         options.ResolvePermissionGroupDefinitionsTableName(style).Should().Be(groupDefinitionsTable);
+        options.ResolvePermissionGrantScopesTableName(style).Should().Be(scopesTable);
     }
 
     [Fact]
@@ -137,12 +142,14 @@ public sealed class PermissionsStorageOptionsTests
             PermissionGrantsTableName = "MyGrants",
             PermissionDefinitionsTableName = "MyDefinitions",
             PermissionGroupDefinitionsTableName = "MyGroups",
+            PermissionGrantScopesTableName = "MyScopes",
         };
 
         // when / then
         options.ResolvePermissionGrantsTableName(StorageNamingStyle.SnakeCase).Should().Be("MyGrants");
         options.ResolvePermissionDefinitionsTableName(StorageNamingStyle.SnakeCase).Should().Be("MyDefinitions");
         options.ResolvePermissionGroupDefinitionsTableName(StorageNamingStyle.PascalCase).Should().Be("MyGroups");
+        options.ResolvePermissionGrantScopesTableName(StorageNamingStyle.PascalCase).Should().Be("MyScopes");
     }
 
     [Fact]
@@ -202,6 +209,37 @@ public sealed class PermissionsStorageOptionsTests
         }
     }
 
+    // The scope table derives only pk_{scopes}, so its longest name that fits 63 bytes is 60 characters.
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("   ", false)]
+    [InlineData("permission_grant_scopes", true)]
+    [InlineData("sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss", false)]
+    public void should_validate_the_scope_table_name(string scopes, bool accepted)
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddHeadlessPermissions(setup =>
+        {
+            setup.ConfigureStorage(options => options.PermissionGrantScopesTableName = scopes);
+            setup.UseEntityFramework<OptionsTestDbContext>();
+        });
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => provider.GetRequiredService<IOptions<PermissionsStorageOptions>>().Value;
+
+        // then
+        if (accepted)
+        {
+            act.Should().NotThrow();
+        }
+        else
+        {
+            act.Should().Throw<OptionsValidationException>().WithMessage("*PermissionGrantScopesTableName*");
+        }
+    }
+
     private static ServiceCollection _ServicesWithTableNames(string grants, string definitions, string groups)
     {
         var services = new ServiceCollection();
@@ -243,6 +281,7 @@ public sealed class PermissionsStorageOptionsTests
             PermissionGrantsTableName = "custom_permission_grants",
             PermissionDefinitionsTableName = "custom_permission_definitions",
             PermissionGroupDefinitionsTableName = "custom_permission_group_definitions",
+            PermissionGrantScopesTableName = "custom_permission_grant_scopes",
         };
         using var context = new ExistingPermissionsEntityDbContext(
             new DbContextOptionsBuilder<ExistingPermissionsEntityDbContext>().UseSqlite("DataSource=:memory:").Options,
@@ -262,6 +301,10 @@ public sealed class PermissionsStorageOptionsTests
         definitionEntity!.GetTableName().Should().Be("custom_permission_definitions");
         groupEntity.Should().NotBeNull();
         groupEntity!.GetTableName().Should().Be("custom_permission_group_definitions");
+        var scopeEntity = context.Model.FindEntityType(typeof(PermissionGrantScope));
+        scopeEntity.Should().NotBeNull();
+        scopeEntity!.GetSchema().Should().Be("custom_permissions");
+        scopeEntity.GetTableName().Should().Be("custom_permission_grant_scopes");
     }
 
     private sealed class OptionsTestDbContext(DbContextOptions<OptionsTestDbContext> options) : DbContext(options);

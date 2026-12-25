@@ -1,7 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using Headless.Sql;
 using Headless.Sql.PostgreSql;
+using Npgsql;
 using Tests.TestSetup;
 
 namespace Tests;
@@ -43,6 +45,20 @@ public sealed class PostgreSqlDialectConformanceTests(NpgsqlTestFixture fixture)
     protected override IReadOnlyList<string> DoomThenWriteBatches(string insertAfter)
     {
         return ["SELECT 1 / 0", insertAfter];
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_refuse_to_hold_a_scope_from_a_snapshot_older_than_its_last_hold(bool rowIsOlder)
+    {
+        var fault = await HoldFromStaleSnapshotAsync(IsolationLevel.RepeatableRead, rowIsOlder);
+
+        fault
+            .Should()
+            .BeOfType<PostgresException>()
+            .Which.SqlState.Should()
+            .Be(PostgresErrorCodes.SerializationFailure);
     }
 
     [Fact]

@@ -132,6 +132,7 @@ public abstract class PermissionsTestBase(PermissionsTestFixture fixture) : Test
                 options.PermissionGrantsTableName,
                 options.PermissionDefinitionsTableName,
                 options.PermissionGroupDefinitionsTableName,
+                options.PermissionGrantScopesTableName,
                 designTime
             );
         }

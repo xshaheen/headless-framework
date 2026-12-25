@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Features;
+using Headless.UnitOfWork;
 
 namespace Tests.Fakes;
 
@@ -114,5 +115,17 @@ internal sealed class FakeFeatureValueStore : IFeatureValueStore
         }
 
         return Task.CompletedTask;
+    }
+
+    public Task<string> SetAllVersionedEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyDictionary<string, string?> values,
+        string providerName,
+        string? providerKey,
+        string expectedVersion,
+        CancellationToken cancellationToken
+    )
+    {
+        throw new NotSupportedException("The fake keeps no versions.");
     }
 }

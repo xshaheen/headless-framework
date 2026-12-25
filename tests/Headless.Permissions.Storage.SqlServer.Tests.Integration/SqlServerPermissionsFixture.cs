@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using System.Data.Common;
 using Headless.Hosting;
 using Headless.Permissions;
@@ -147,6 +148,9 @@ public sealed class SqlServerPermissionsFixture
         return (int)(await command.ExecuteScalarAsync(cancellationToken))!;
     }
 
+    public string BlockedSessionsSql =>
+        "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE database_id = DB_ID() AND blocking_session_id <> 0";
+
     public DbConnection CreateConnection(string connectionString)
     {
         return new SqlConnection(connectionString);
@@ -164,6 +168,17 @@ public sealed class SqlServerPermissionsFixture
     public IUnitOfWork EnlistUnitOfWork(IUnitOfWorkFactory factory, DbConnection connection, DbTransaction transaction)
     {
         return factory.Enlist((SqlConnection)connection, (SqlTransaction)transaction);
+    }
+
+    public async Task<DbTransaction> BeginSnapshotAsync(DbConnection connection, CancellationToken cancellationToken)
+    {
+        await using (var command = connection.CreateCommand())
+        {
+            command.CommandText = "IF DB_ID() > 4 ALTER DATABASE CURRENT SET ALLOW_SNAPSHOT_ISOLATION ON";
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        return await connection.BeginTransactionAsync(IsolationLevel.Snapshot, cancellationToken);
     }
 
     private static async Task<HashSet<string>> _ReadPairsAsync(

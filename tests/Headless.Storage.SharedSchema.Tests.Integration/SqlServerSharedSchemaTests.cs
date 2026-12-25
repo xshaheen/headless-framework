@@ -42,7 +42,7 @@ public sealed partial class SqlServerSharedSchemaTests(SqlServerSharedSchemaFixt
             ["AuditLog"] = ["AuditLogEntries"],
             ["Coordination"] = ["CoordinationDescriptor", "CoordinationLiveness", "CoordinationNodeGeneration"],
             ["DistributedLocks"] = [],
-            ["Features"] = ["FeatureDefinitions", "FeatureGroupDefinitions", "FeatureValues"],
+            ["Features"] = ["FeatureDefinitions", "FeatureGroupDefinitions", "FeatureValueScopes", "FeatureValues"],
             ["Fencing"] = ["FencingLeases"],
             ["Idempotency"] = ["IdempotencyRecords", "IdempotencyRecordTags"],
             ["Messaging"] =
@@ -52,9 +52,15 @@ public sealed partial class SqlServerSharedSchemaTests(SqlServerSharedSchemaFixt
                 "MessagingPublished",
                 "MessagingReceived",
             ],
-            ["Permissions"] = ["PermissionDefinitions", "PermissionGrants", "PermissionGroupDefinitions"],
+            ["Permissions"] =
+            [
+                "PermissionDefinitions",
+                "PermissionGrantScopes",
+                "PermissionGrants",
+                "PermissionGroupDefinitions",
+            ],
             ["Sequences"] = ["Sequences"],
-            ["Settings"] = ["SettingDefinitions", "SettingValues"],
+            ["Settings"] = ["SettingDefinitions", "SettingValueScopes", "SettingValues"],
         };
 
     protected override string[] ExpectedJobsTables { get; } =

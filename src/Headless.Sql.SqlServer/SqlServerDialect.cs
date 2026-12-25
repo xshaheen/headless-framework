@@ -401,15 +401,17 @@ public sealed class SqlServerDialect : ISqlDialect
 
         // The existence check takes the key lock, or the key-range lock when the row is absent, so two first writers
         // of one key serialize and the insert never collides. The clock is read after that wait.
+        // Every read is pinned to a seek for the reason SqlInsertIfAbsent gives: a scan kept from an almost empty table
+        // waits on the rows other transactions hold.
         return $"""
             DECLARE @now datetimeoffset(7);
             DECLARE @outcome smallint = {(int)SqlUpsertOutcome.Refused};
-            IF EXISTS (SELECT 1 FROM {statement.Table} WITH (UPDLOCK, HOLDLOCK, ROWLOCK) WHERE {key})
+            IF EXISTS (SELECT 1 FROM {statement.Table} WITH (UPDLOCK, HOLDLOCK, ROWLOCK, FORCESEEK) WHERE {key})
             BEGIN
                 SET @now = TODATETIMEOFFSET(SYSUTCDATETIME(), 0);
                 UPDATE stored
                 SET {_Stored(_Clocked(statement.Set))}
-                FROM {statement.Table} AS stored
+                FROM {statement.Table} AS stored WITH (FORCESEEK)
                 WHERE {_Key(statement.Key, "stored")}{guard};
                 IF @@ROWCOUNT > 0 SET @outcome = {(int)SqlUpsertOutcome.Updated};
             END
@@ -422,7 +424,7 @@ public sealed class SqlServerDialect : ISqlDialect
             END;
             SELECT @outcome{returning}
             FROM (SELECT 1 AS one) AS x
-            LEFT JOIN {statement.Table} AS t ON @outcome > 0 AND {_Key(statement.Key, "t")};
+            LEFT JOIN {statement.Table} AS t WITH (FORCESEEK) ON @outcome > 0 AND {_Key(statement.Key, "t")};
             """;
     }
 

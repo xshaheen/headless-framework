@@ -34,6 +34,30 @@ public interface IEnlistablePermissionGrantProvider : IPermissionGrantProvider
     );
 
     /// <summary>
+    /// Does what <see cref="IPermissionGrantProvider.SetVersionedAsync"/> does inside
+    /// <paramref name="unitOfWork" />'s transaction, in one attempt.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction holds the writes.</param>
+    /// <param name="grants">
+    /// The permissions and their new states, for the same group the version was read for; <see langword="null"/> clears
+    /// the record.
+    /// </param>
+    /// <param name="providerKey">The provider target.</param>
+    /// <param name="expectedVersion">The version <see cref="IPermissionGrantProvider.GetVersionedAsync"/> returned.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>The group's version after the write, computed inside the unit's transaction.</returns>
+    /// <exception cref="System.Data.DBConcurrencyException">The group changed after the version was read.</exception>
+    /// <exception cref="InvalidOperationException">The unit cannot host the writes.</exception>
+    /// <exception cref="NotSupportedException">This provider's storage cannot write a versioned group inside a unit of work.</exception>
+    Task<string> SetVersionedEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyList<KeyValuePair<PermissionDefinition, bool?>> grants,
+        string providerKey,
+        string expectedVersion,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
     /// Does what <see cref="IPermissionGrantProvider.UnsetAsync"/> does inside <paramref name="unitOfWork" />'s transaction.
     /// </summary>
     /// <param name="unitOfWork">The unit whose transaction holds the delete.</param>

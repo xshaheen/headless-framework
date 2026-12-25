@@ -47,6 +47,10 @@ internal sealed class RelationalPermissionsStorageOptionsValidator : AbstractVal
             .IsValidIdentifierFor(provider)
             .FitsDerivedPostgreSqlNames(PermissionsStorageNames.GroupsIndexes)
             .When(x => x.PermissionGroupDefinitionsTableName is not null);
+        RuleFor(x => x.PermissionGrantScopesTableName)
+            .IsValidIdentifierFor(provider)
+            .FitsDerivedPostgreSqlNames()
+            .When(x => x.PermissionGrantScopesTableName is not null);
         this.AddColumnLengthRules();
     }
 }

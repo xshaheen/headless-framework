@@ -279,44 +279,27 @@ internal sealed class RelationalFeatureValueRecordRepository(
                     await using var connection = _dialect.CreateConnection(options.ConnectionString);
                     await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
-                    // Serializable, so the group read below holds until the commit: a concurrent insert of a name that was absent
-                    // here fails one of the two transactions instead of letting both commit against the same version.
+                    // Not a snapshot level: the scope row makes a competing save wait, and at read committed the waiting
+                    // save then reads what the other one committed instead of failing.
                     await using var transaction = await connection
-                        .BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken)
+                        .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
                         .ConfigureAwait(false);
 
-                    var (sql, bind) = _ByNames(names, providerName, providerKey);
-                    var current = await _ReadAsync(connection, transaction, sql, bind, cancellationToken)
-                        .ConfigureAwait(false);
-
-                    if (
-                        !string.Equals(
-                            FeatureValueVersion.Compute(providerName, providerKey, names, current),
-                            expectedVersion,
-                            StringComparison.Ordinal
-                        )
-                    )
-                    {
-                        throw new DBConcurrencyException(_VersionConflictMessage);
-                    }
-
-                    await _WriteAsync(
+                    // An unchanged save writes nothing, so it does not hold the scope either.
+                    var resultVersion = await _SaveGroupAsync(
                             connection,
                             transaction,
+                            names,
+                            providerName,
+                            providerKey,
+                            expectedVersion,
                             inserted,
                             updated,
                             deleted,
-                            requireUpdatedRows: true,
+                            holdScope: inserted.Count != 0 || updated.Count != 0 || deleted.Count != 0,
                             cancellationToken
                         )
                         .ConfigureAwait(false);
-
-                    var resultVersion = FeatureValueVersion.Compute(
-                        providerName,
-                        providerKey,
-                        names,
-                        await _ReadAsync(connection, transaction, sql, bind, cancellationToken).ConfigureAwait(false)
-                    );
                     attempt.BeginCommit(resultVersion);
                     await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
                     return resultVersion;
@@ -361,6 +344,8 @@ internal sealed class RelationalFeatureValueRecordRepository(
             unitOfWork.PreventRetry(_ReplayPreventedReason);
         }
 
+        await _HoldAsync(connection, transaction, _Scopes(inserted, updated, deleted), cancellationToken)
+            .ConfigureAwait(false);
         await _WriteAsync(
                 connection,
                 transaction,
@@ -371,6 +356,123 @@ internal sealed class RelationalFeatureValueRecordRepository(
                 cancellationToken
             )
             .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc/>
+    public async Task<string> SaveIfVersionEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        HashSet<string> names,
+        string providerName,
+        string? providerKey,
+        string expectedVersion,
+        IReadOnlyCollection<FeatureValueRecord> inserted,
+        IReadOnlyCollection<FeatureValueRecord> updated,
+        IReadOnlyCollection<FeatureValueRecord> deleted,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNullOrEmpty(names);
+        Argument.IsNotNull(expectedVersion);
+        _ValidateScope(providerName, providerKey);
+        _ValidateInsertedScopes(inserted);
+
+        var (connection, transaction) = _Enlist(unitOfWork);
+
+        // Even an unchanged save: a replay that does not run the caller's code again would skip the version check.
+        if (unitOfWork.Resource is { IsOwned: false })
+        {
+            unitOfWork.PreventRetry(_ReplayPreventedReason);
+        }
+
+        // Held even when nothing changes, because the unit's other writes rely on the version until it commits.
+        return await _SaveGroupAsync(
+                connection,
+                transaction,
+                names,
+                providerName,
+                providerKey,
+                expectedVersion,
+                inserted,
+                updated,
+                deleted,
+                holdScope: true,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Checks the group's version, writes the changes, and returns the version they leave. With
+    /// <paramref name="holdScope"/>, no other write to the group's scope can come between the check and the end of the
+    /// transaction, whatever its isolation level.
+    /// </summary>
+    private async Task<string> _SaveGroupAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        HashSet<string> names,
+        string providerName,
+        string? providerKey,
+        string expectedVersion,
+        IReadOnlyCollection<FeatureValueRecord> inserted,
+        IReadOnlyCollection<FeatureValueRecord> updated,
+        IReadOnlyCollection<FeatureValueRecord> deleted,
+        bool holdScope,
+        CancellationToken cancellationToken
+    )
+    {
+        var (sql, bind) = _ByNames(names, providerName, providerKey);
+
+        if (holdScope)
+        {
+            // Before the read, so at read committed the read sees what the transaction it waited for committed.
+            await _HoldAsync(
+                    connection,
+                    transaction,
+                    [
+                        [providerName, providerKey],
+                    ],
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+
+        var current = await _ReadAsync(connection, transaction, sql, bind, cancellationToken).ConfigureAwait(false);
+
+        if (
+            !string.Equals(
+                FeatureValueVersion.Compute(providerName, providerKey, names, current),
+                expectedVersion,
+                StringComparison.Ordinal
+            )
+        )
+        {
+            throw new DBConcurrencyException(_VersionConflictMessage);
+        }
+
+        if (inserted.Count == 0 && updated.Count == 0 && deleted.Count == 0)
+        {
+            // The check proved the version. A second read could see another save's commit and return a version whose values
+            // the caller never saw.
+            return expectedVersion;
+        }
+
+        await _WriteAsync(
+                connection,
+                transaction,
+                inserted,
+                updated,
+                deleted,
+                requireUpdatedRows: true,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        return FeatureValueVersion.Compute(
+            providerName,
+            providerKey,
+            names,
+            await _ReadAsync(connection, transaction, sql, bind, cancellationToken).ConfigureAwait(false)
+        );
     }
 
     private async Task _SaveAsync(
@@ -391,12 +493,50 @@ internal sealed class RelationalFeatureValueRecordRepository(
         await using var connection = _dialect.CreateConnection(options.ConnectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await _HoldAsync(connection, transaction, _Scopes(inserted, updated, deleted), cancellationToken)
+            .ConfigureAwait(false);
         await _WriteAsync(connection, transaction, inserted, updated, deleted, requireUpdatedRows, cancellationToken)
             .ConfigureAwait(false);
 
         // Disposing an uncommitted transaction rolls it back, so a statement that throws above undoes every earlier
         // one in the batch.
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Makes every other write to the scopes wait until the transaction ends. It must be the first statement of each
+    /// write, because a write that skips it can change a group a versioned save has already checked.
+    /// </summary>
+    private Task _HoldAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        IEnumerable<string?[]> scopes,
+        CancellationToken cancellationToken
+    )
+    {
+        return SqlScopeHold.TakeAsync(
+            _dialect,
+            connection,
+            transaction,
+            tables.Scopes,
+            [
+                (_providerName, _lengths.FeatureValuesProviderNameMaxLength),
+                (_providerKey, _lengths.FeatureValuesProviderKeyMaxLength),
+            ],
+            tables.Column("Revision"),
+            scopes,
+            options.CommandTimeoutSeconds,
+            cancellationToken
+        );
+    }
+
+    private static IEnumerable<string?[]> _Scopes(
+        IReadOnlyCollection<FeatureValueRecord> inserted,
+        IReadOnlyCollection<FeatureValueRecord> updated,
+        IReadOnlyCollection<FeatureValueRecord> deleted
+    )
+    {
+        return inserted.Concat(updated).Concat(deleted).Select(x => new[] { x.ProviderName, x.ProviderKey });
     }
 
     private async Task _WriteAsync(

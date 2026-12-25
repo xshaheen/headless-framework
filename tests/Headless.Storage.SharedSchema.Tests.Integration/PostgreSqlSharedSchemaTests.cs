@@ -44,7 +44,13 @@ public sealed class PostgreSqlSharedSchemaTests(PostgreSqlSharedSchemaFixture fi
             ["AuditLog"] = ["audit_log_entries"],
             ["Coordination"] = ["coordination_descriptor", "coordination_liveness", "coordination_node_generation"],
             ["DistributedLocks"] = [],
-            ["Features"] = ["feature_definitions", "feature_group_definitions", "feature_values"],
+            ["Features"] =
+            [
+                "feature_definitions",
+                "feature_group_definitions",
+                "feature_value_scopes",
+                "feature_values",
+            ],
             ["Fencing"] = ["fencing_leases"],
             ["Idempotency"] = ["idempotency_records", "idempotency_record_tags"],
             ["Messaging"] =
@@ -54,9 +60,15 @@ public sealed class PostgreSqlSharedSchemaTests(PostgreSqlSharedSchemaFixture fi
                 "messaging_published",
                 "messaging_received",
             ],
-            ["Permissions"] = ["permission_definitions", "permission_grants", "permission_group_definitions"],
+            ["Permissions"] =
+            [
+                "permission_definitions",
+                "permission_grant_scopes",
+                "permission_grants",
+                "permission_group_definitions",
+            ],
             ["Sequences"] = ["sequences"],
-            ["Settings"] = ["setting_definitions", "setting_values"],
+            ["Settings"] = ["setting_definitions", "setting_value_scopes", "setting_values"],
         };
 
     protected override string[] ExpectedJobsTables { get; } =

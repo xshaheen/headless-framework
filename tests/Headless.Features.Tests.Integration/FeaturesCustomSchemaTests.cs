@@ -19,6 +19,7 @@ public sealed class FeaturesCustomSchemaTests(FeaturesTestFixture fixture) : Fea
     private const string _ValuesTableName = "tbl_feature_values";
     private const string _DefinitionsTableName = "tbl_feature_definitions";
     private const string _GroupDefinitionsTableName = "tbl_feature_group_definitions";
+    private const string _ScopesTableName = "tbl_feature_value_scopes";
     private const string _FeatureName = "CustomSchemaFeature";
 
     protected override void ConfigureFeaturesStorage(FeaturesStorageOptions options)
@@ -27,6 +28,7 @@ public sealed class FeaturesCustomSchemaTests(FeaturesTestFixture fixture) : Fea
         options.FeatureValuesTableName = _ValuesTableName;
         options.FeatureDefinitionsTableName = _DefinitionsTableName;
         options.FeatureGroupDefinitionsTableName = _GroupDefinitionsTableName;
+        options.FeatureValueScopesTableName = _ScopesTableName;
     }
 
     protected override void AddFeaturesDbContextFactory(IServiceCollection services)
@@ -104,6 +106,7 @@ public sealed class FeaturesCustomSchemaTests(FeaturesTestFixture fixture) : Fea
         // then
         storedValue.Value.Should().Be(value);
         (await _TableHasRowsAsync(_Schema, _ValuesTableName)).Should().BeTrue();
+        (await _TableHasRowsAsync(_Schema, _ScopesTableName)).Should().BeTrue();
         (await _TableHasRowsAsync("headless", "feature_values")).Should().BeFalse();
     }
 

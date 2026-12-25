@@ -44,6 +44,10 @@ public static class HeadlessSettingsModelBuilderExtensions
                 modelBuilder.Entity<SettingValueRecord>().Property(x => x.ProviderKey),
                 provider
             );
+            SqlServerScopeCollation.Configure(
+                modelBuilder.Entity<SettingValueScope>().Property(x => x.ProviderKey),
+                provider
+            );
 
             return modelBuilder;
         }
@@ -60,8 +64,9 @@ public static class HeadlessSettingsModelBuilderExtensions
         /// <c>HeadlessStorageNaming.ForProvider(Database.ProviderName)</c> to derive it.
         /// </param>
         /// <returns>The same <see cref="ModelBuilder"/> instance to allow chaining.</returns>
-        /// <remarks>On SQL Server, explicitly map <see cref="SettingValueRecord.ProviderKey"/> with the
-        /// <c>Latin1_General_100_BIN2</c> collation when using this overload.</remarks>
+        /// <remarks>On SQL Server, explicitly map <see cref="SettingValueRecord.ProviderKey"/> and
+        /// <see cref="SettingValueScope.ProviderKey"/> with the <c>Latin1_General_100_BIN2</c> collation when using this
+        /// overload.</remarks>
         /// <exception cref="ArgumentNullException">
         /// <paramref name="options"/> is <see langword="null"/>.
         /// </exception>
@@ -71,6 +76,7 @@ public static class HeadlessSettingsModelBuilderExtensions
             Argument.IsNotNull(options);
 
             modelBuilder.ApplyConfiguration(new SettingValueRecordConfiguration(options, style));
+            modelBuilder.ApplyConfiguration(new SettingValueScopeConfiguration(options, style));
             modelBuilder.ApplyConfiguration(new SettingDefinitionRecordConfiguration(options, style));
 
             return modelBuilder;

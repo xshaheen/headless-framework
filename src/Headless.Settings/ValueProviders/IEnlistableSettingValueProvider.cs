@@ -12,8 +12,6 @@ namespace Headless.Settings;
 /// <remarks>
 /// Each member does what its <see cref="ISettingValueProvider" /> counterpart does, on the unit's own transaction, so the
 /// unit's outcome alone decides whether the write happened. <see cref="StoreSettingValueProvider" /> implements it.
-/// <see cref="SetAllVersionedEnlistedAsync" /> defaults to throwing <see cref="NotSupportedException" />, like the
-/// versioned members of <see cref="ISettingValueProvider" />.
 /// </remarks>
 public interface IEnlistableSettingValueProvider : ISettingValueProvider
 {
@@ -67,11 +65,5 @@ public interface IEnlistableSettingValueProvider : ISettingValueProvider
         string? providerKey,
         string expectedVersion,
         CancellationToken cancellationToken
-    )
-    {
-        throw new NotSupportedException(
-            $"The setting value provider '{Name}' cannot write a versioned group inside a unit of work. Derive it from "
-                + "StoreSettingValueProvider, or implement SetAllVersionedEnlistedAsync."
-        );
-    }
+    );
 }

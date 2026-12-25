@@ -228,20 +228,57 @@ app.MapPut("/editions/{editionId}/features/reporting", async (string editionId, 
 
 **Verify:** in a test, call `GetVersionedAsync`, write one of the names with `SetForEditionAsync`, then call `SetVersionedAsync` with the version you read. It throws `VersionMismatchException` (assignable to `ConflictException`) whose `Error.Code` is `g:feature_version_mismatch`, and the other write's value is still stored. Over HTTP, a stale save on a `.RequireIfMatch()` endpoint answers 412 `g:precondition_failed`; on an endpoint without `RequireIfMatch`, it answers 409 `g:feature_version_mismatch`.
 
-- **The group.** The version covers the names you pass, in one provider scope (`providerName` and the key the provider resolves). Two forms over different names do not block each other.
+- **The group.** The version covers the names you pass, in one provider scope (`providerName` and the key the provider resolves). A save of one form does not change the version of a form over other names. The two saves still run one after the other, because [every write locks its scope](#concurrent-writes-to-one-scope).
 - **Same names on save.** Save exactly the names you read. Another name set has another version, so a save with fewer or more names throws `g:feature_version_mismatch`.
-- **Stored representation.** The version covers the current local rows, not write history. An unchanged save writes nothing and returns the same token. An absent → set → cleared sequence can reuse its original token.
+- **Stored representation.** The version covers the current local rows, not write history. An unchanged save changes no stored row of the group and returns the same token. An absent → set → cleared sequence can reuse its original token.
 - **Scope-local editing.** `GetVersionedAsync` defaults to `fallback: false`, so it returns only what the scope stores. A save stores every non-null value it receives, also one that equals the inherited value. Do not pass `fallback: true` for an edit form: a form that saves an inherited value back unchanged stores it as a local override, and the scope stops following the inherited value. The version never covers inherited values, so no version mismatch reports it. If you display inherited values, read them separately and never submit them as local values.
 - **Read from storage.** `GetVersionedAsync` reads the scope's values from the database, not the cache.
-- **Atomicity.** The check and the write run in one serializable transaction. Of two saves that change the same group from one version, at most one succeeds. A serialization, deadlock, or unique-violation failure, including one reported at commit, triggers a fresh storage read. A changed version produces a version conflict. An unchanged version permits another attempt, up to three attempts. When the third attempt also conflicts, the save throws the same `VersionMismatchException`, so the client re-reads and retries instead of receiving a 500. A lost commit reply never triggers replay. If storage confirms the intended representation, the save returns its version. Otherwise, the original failure propagates.
+- **Atomicity.** The check and the write run in one transaction that first locks the provider scope, so every other write to it waits until this one ends. Of two saves that change the same group from one version, at most one succeeds. The other sees the committed rows and throws `VersionMismatchException`. A deadlock, serialization, or unique-violation failure, including one reported at commit, triggers a fresh storage read and another attempt, up to three attempts. When the third attempt also conflicts, the save throws the same `VersionMismatchException`, so the client re-reads and retries instead of receiving a 500. A lost commit reply never triggers replay. If storage confirms the intended representation, the save returns its version. Otherwise, the original failure propagates.
 - **Returned version.** `SetVersionedAsync` returns the resulting token computed inside its transaction. Return that token as the PUT response's ETag, rather than issuing a later GET that could observe another writer. A cache-maintenance failure after a confirmed commit does not reject the save. The store removes the affected entries and logs the fault, as [Value caching](#value-caching) describes.
 - **After the commit.** Every write, versioned or not, refreshes the cache and announces the change to other hosts even when the caller's cancellation token fires after the commit. A client that disconnects mid-save therefore cannot leave hosts serving the old value.
-- **Not in a unit of work.** `unit.Features` has no versioned write, because the save owns its serializable transaction, its retries, and its commit. Do not wrap `SetVersionedAsync` in your own transaction or `TransactionScope`: it would not join it, and a rollback of yours would not undo it.
-- **Supported stores.** The EF Core, PostgreSQL, and SQL Server storage support it. A custom `IFeatureValueProvider` must implement `GetAllVersionedAsync` and `SetAllVersionedAsync`, and a custom `IFeatureValueRecordRepository` must implement `SaveIfVersionAsync` and compute the version with `FeatureValueVersion.Compute`. Their defaults throw `NotSupportedException`. More than one provider registered under the same name also throws `NotSupportedException`.
+- **On its own connection.** `IFeatureManager.SetVersionedAsync` commits on its own connection. Do not wrap it in your own transaction or `TransactionScope`: it would not join it, and a rollback of yours would not undo it. To commit the save with your own writes, call `unit.Features.SetVersionedAsync`.
+- **Supported stores.** The EF Core, PostgreSQL, and SQL Server storage support it. A custom `IFeatureValueProvider` must implement `GetAllVersionedAsync` and `SetAllVersionedAsync`, and a custom `IFeatureValueRecordRepository` must implement `SaveIfVersionAsync` and compute the version with `FeatureValueVersion.Compute`. The defaults of these three members throw `NotSupportedException`. `IEnlistableFeatureValueProvider.SetAllVersionedEnlistedAsync`, `IFeatureValueStore.SetAllVersionedEnlistedAsync`, `IFeatureValueRecordRepository.SaveIfVersionEnlistedAsync`, and `IUnitOfWorkFeatures.SetVersionedAsync` have no default, so each implementation declares them, test doubles included. One that cannot save inside a unit throws `NotSupportedException`. More than one provider registered under the same name also throws `NotSupportedException`.
+
+#### Saving a versioned group with your own writes
+
+`unit.Features.SetVersionedAsync` checks the version and saves the group in the unit's transaction, so the feature values commit or roll back with your entities, audit rows, and jobs:
+
+```csharp
+var savedVersion = await factory.RunAsync(db, async (unit, ct) =>
+{
+    db.EditionChanges.Add(change);
+    await db.SaveChangesAsync(ct);
+
+    return await unit.Features.SetVersionedAsync(values, FeatureValueProviderNames.Edition, editionId, version, ct);
+}, ct);
+```
+
+**Verify:** in a test, read a version, change one of the names with `SetForEditionAsync`, then run the block with the version you read. It throws `VersionMismatchException`, and neither your row nor the feature values changed.
+
+- **Version.** Read it with `IFeatureManager.GetVersionedAsync` and pass every name of the group, as for the injected save. Send the returned version as the new `ETag` only after the unit commits.
+- **Concurrent writes.** The save locks the provider scope until the unit ends, as [every write does](#concurrent-writes-to-one-scope). An unchanged save locks it too. Of two saves that change the group from one version, one succeeds and the other throws `VersionMismatchException`. When the first unit rolls back, the waiting save can succeed.
+- **Isolation.** It works at the isolation level the unit already has. Above read committed, a write to another name of the same scope that commits after your unit's first read can also fail the save, with `VersionMismatchException` or, at the commit of a PostgreSQL `Serializable` unit, with a serialization failure (`40001`) that reaches you unchanged.
+- **After a mismatch, let the unit roll back.** Do not catch `VersionMismatchException` inside the block and keep writing: the database may have ended the transaction. The save makes one attempt, and any deadlock, serialization failure, or duplicate key it hits also becomes `VersionMismatchException`. A retrying execution strategy does not replay it. Read the group again.
+- **After the commit.** The cache changes and `FeatureChangedMessage` goes out only after the unit commits.
+
+### Concurrent writes to one scope
+
+Every write locks its scope until its transaction ends: one provider name and provider key. Two writes to one scope run one after the other, also when they touch different names. Writes to different scopes do not wait for each other's lock, and reads do not take it.
+
+- **Keep a unit short after its first write.** Other writes to the scope wait until the unit commits or rolls back.
+- **Use one path per unit.** After `unit.Features` wrote a scope, do not await `IFeatureManager` for that scope inside the same unit. The injected manager uses its own connection, so it waits for your unit while your unit waits for it, until the command times out.
+- **No `TransactionScope` with EF Core storage.** Every write on the injected services opens its own transaction, so one inside your `TransactionScope` throws `InvalidOperationException`. To commit a write with your own, use `unit.Features`.
+- **Lock order.** Two units that write the same scopes in opposite orders can deadlock. The database ends one of them. Write the scopes in one fixed order.
+- **Lock rows stay.** The lock is a row in the `feature_value_scopes` table (`FeatureValueScopes` outside PostgreSQL). It stays after the scope's values are deleted, and it holds the provider key, which can be a user ID. Do not delete lock rows while hosts run. Include the table when you erase a user's data, and delete the row in a maintenance window.
+- **First writes on SQL Server.** The first write to a scope creates its lock row and also locks the gap beside it. First writes to neighboring scopes can wait for it until its transaction ends. Later writes lock only their own row.
+- **SQL Server row locks still count.** With `READ_COMMITTED_SNAPSHOT` off, a read can wait for an uncommitted row of the same table. When the table is small enough that SQL Server scans it, that row can belong to another scope. Turn `READ_COMMITTED_SNAPSHOT` on so that reads do not wait.
+- **Raw SQL takes no lock.** A script that changes values directly is not serialized with these writes. A versioned save can then miss its change.
+
+**Verify:** in a test, write a scope through `unit.Features` in an open unit, then start an `IFeatureManager` write to the same scope on another connection. It completes only after the unit ends.
 
 ### Writing feature values inside a unit of work
 
-`unit.Features` is the write that joins your unit. `Headless.Features.Abstractions` adds it to `IUnitOfWork` (namespace `Headless.UnitOfWork`). It offers `SetAsync` (one name or a dictionary batch), `SetForTenantAsync`, `GrantToTenantAsync`, `RevokeFromTenantAsync`, `SetForEditionAsync`, and `DeleteAsync(providerName, providerKey)`. Each call runs on the unit's connection and transaction, so the value commits or rolls back with your other writes:
+`unit.Features` is the write that joins your unit. `Headless.Features.Abstractions` adds it to `IUnitOfWork` (namespace `Headless.UnitOfWork`). It offers `SetAsync` (one name or a dictionary batch), `SetForTenantAsync`, `GrantToTenantAsync`, `RevokeFromTenantAsync`, `SetForEditionAsync`, `SetVersionedAsync` ([a group with optimistic concurrency](#saving-a-versioned-group-with-your-own-writes)), and `DeleteAsync(providerName, providerKey)`. Each call runs on the unit's connection and transaction, so the value commits or rolls back with your other writes:
 
 ```csharp
 await factory.RunAsync(db, async (unit, ct) =>
@@ -426,6 +463,7 @@ services.AddHeadlessFeatures(setup =>
     {
         o.Schema = "headless"; // default, shared by every Headless feature
         o.FeatureValuesTableName = null; // default: feature_values on PostgreSQL, FeatureValues elsewhere
+        o.FeatureValueScopesTableName = null; // default: feature_value_scopes / FeatureValueScopes
         o.FeatureDefinitionsTableName = null; // default: feature_definitions / FeatureDefinitions
         o.FeatureGroupDefinitionsTableName = null; // default: feature_group_definitions / FeatureGroupDefinitions
     });
@@ -435,7 +473,7 @@ services.AddHeadlessFeatures(setup =>
 
 - On PostgreSQL, tables, columns, keys, and indexes are snake_case (`feature_values`, `provider_key`, `pk_feature_values`, `ix_feature_values_provider_name_provider_key`). On SQL Server and other databases they are PascalCase (`FeatureValues`, `ProviderKey`, `PK_FeatureValues`, `IX_FeatureValues_ProviderName_ProviderKey`). The raw providers and the EF mapping produce the same names on the same database.
 - A table name you set is used verbatim, and its key and index names derive from it (`pk_MyValues`).
-- PostgreSQL truncates identifiers longer than 63 bytes, so every provider refuses a table name whose longest derived key or index name would exceed that: at most 23 characters for the values table, 49 for definitions, and 55 for groups.
+- PostgreSQL truncates identifiers longer than 63 bytes, so every provider refuses a table name whose longest derived key or index name would exceed that: at most 23 characters for the values table, 49 for definitions, 55 for groups, and 60 for scopes. Set custom names at the first install. Changing a name later makes `resources provision` run every schema step again, which creates new empty tables for the names you changed and, on SQL Server, rebuilds indexes, so do it in a maintenance window.
 
 ##### Column lengths
 
@@ -445,8 +483,8 @@ Each string column's maximum length is an option on `FeaturesStorageOptions`:
 | --- | --- | --- |
 | `FeatureValuesNameMaxLength` | values `Name` | 128 |
 | `FeatureValuesValueMaxLength` | values `Value` | 128 |
-| `FeatureValuesProviderNameMaxLength` | values `ProviderName` | 64 |
-| `FeatureValuesProviderKeyMaxLength` | values `ProviderKey` | 64 |
+| `FeatureValuesProviderNameMaxLength` | values and scopes `ProviderName` | 64 |
+| `FeatureValuesProviderKeyMaxLength` | values and scopes `ProviderKey` | 64 |
 | `FeatureDefinitionsNameMaxLength` | definitions `Name` and `ParentName` | 128 |
 | `FeatureDefinitionsDisplayNameMaxLength` | definitions `DisplayName` | 256 |
 | `FeatureDefinitionsDescriptionMaxLength` | definitions `Description` | 256 |
@@ -472,6 +510,7 @@ setup.ConfigureStorage(o => o.FeatureValuesProviderKeyMaxLength = 128);
   ```sql
   -- PostgreSQL: widening a varchar changes metadata only and keeps its indexes
   ALTER TABLE headless.feature_values ALTER COLUMN provider_key TYPE character varying(128);
+  ALTER TABLE headless.feature_value_scopes ALTER COLUMN provider_key TYPE character varying(128);
 
   -- SQL Server: drop the unique indexes that filter on the column, or the ALTER fails. Restate the collation and the
   -- nullability, or the column takes the database and session defaults.
@@ -480,9 +519,12 @@ setup.ConfigureStorage(o => o.FeatureValuesProviderKeyMaxLength = 128);
   ALTER TABLE [headless].[FeatureValues] ALTER COLUMN [ProviderKey] nvarchar(128) COLLATE Latin1_General_100_BIN2 NULL;
   CREATE UNIQUE NONCLUSTERED INDEX [IX_FeatureValues_Name_ProviderName_ProviderKey] ON [headless].[FeatureValues] ([Name], [ProviderName], [ProviderKey]) WHERE [ProviderKey] IS NOT NULL;
   CREATE UNIQUE NONCLUSTERED INDEX [IX_FeatureValues_Name_ProviderName_NullProviderKey] ON [headless].[FeatureValues] ([Name], [ProviderName]) WHERE [ProviderKey] IS NULL;
+  ALTER TABLE [headless].[FeatureValueScopes] DROP CONSTRAINT [PK_FeatureValueScopes];
+  ALTER TABLE [headless].[FeatureValueScopes] ALTER COLUMN [ProviderKey] nvarchar(128) COLLATE Latin1_General_100_BIN2 NOT NULL;
+  ALTER TABLE [headless].[FeatureValueScopes] ADD CONSTRAINT [PK_FeatureValueScopes] PRIMARY KEY NONCLUSTERED ([ProviderName], [ProviderKey]);
   ```
 
-Widen the column before, or with, the code that writes longer values. Narrowing a column that holds longer values fails on both databases, so shorten the data first.
+The lock table repeats `ProviderName` and `ProviderKey`. Widen both tables together: a write whose value does not fit the lock table fails. Stop the hosts while the SQL Server lock table has no primary key. Widen the column before, or with, the code that writes longer values. Narrowing a column that holds longer values fails on both databases, so shorten the data first.
 
 ### Runtime behavior
 
@@ -600,7 +642,7 @@ builder.Services.AddHeadlessFeatures(setup =>
 });
 ```
 
-Then add an EF migration for the feature tables. The EF provider writes no DDL.
+Then add an EF migration for the feature tables. The EF provider writes no DDL. The model includes the [scope lock table](#concurrent-writes-to-one-scope), so an existing database needs a migration that creates it.
 
 If you use `HeadlessDbContext`, register a dispatcher with `builder.Services.AddHeadlessDbContextServices().AddDomainEvents();` so the save pipeline can dispatch lifecycle events for feature definitions and values. A plain EF `DbContext` needs no dispatcher.
 
@@ -610,10 +652,10 @@ If you use `HeadlessDbContext`, register a dispatcher with `builder.Services.Add
 
 - `ConfigureHeadlessFeatures(this)` reads `FeaturesStorageOptions` from the context's service provider and picks the naming style from the database provider: snake_case on Npgsql, PascalCase on every other provider.
 - `ConfigureHeadlessFeatures(FeaturesStorageOptions options, StorageNamingStyle style)` takes options you already hold. Pass `HeadlessStorageNaming.ForProvider(Database.ProviderName)` (namespace `Headless.Hosting`) so the style matches the database.
-- On SQL Server, `ConfigureHeadlessFeatures(this)` sets `FeatureValueRecord.ProviderKey` to `Latin1_General_100_BIN2` so keys that differ in case or accent identify separate scopes. If you pass `FeaturesStorageOptions` directly or map the entity yourself, set the column collation with `UseCollation("Latin1_General_100_BIN2")`.
+- On SQL Server, `ConfigureHeadlessFeatures(this)` sets `FeatureValueRecord.ProviderKey` to `Latin1_General_100_BIN2` so keys that differ in case or accent identify separate scopes. It sets the same collation on `FeatureValueScope.ProviderKey`, so those scopes also have separate lock rows. If you pass `FeaturesStorageOptions` directly or map the entities yourself, set both column collations with `UseCollation("Latin1_General_100_BIN2")`. Startup does not check the lock-row column. Without the collation, writes to keys that differ only in case wait for each other.
 - Startup throws `InvalidOperationException` if the SQL Server model gives `FeatureValueRecord.ProviderKey` a different or unspecified collation. The validator also accepts a model default of `Latin1_General_100_BIN2` when the column inherits it. The check reads EF metadata, so apply the migration to bring the database into line with the model.
 - For an existing EF-managed SQL Server database, generate and apply a collation migration. In both migration directions, drop the index filtered by `ProviderKey IS NULL` before altering the column. Recreate the index afterward. EF Core only rebuilds indexes that list `ProviderKey` as a key or included column.
-- `FeaturesStorageOptions` defaults: `Schema = "headless"`, the schema every Headless feature shares (see [Shared connection and schema for storage features](sql.md#shared-connection-and-schema-for-storage-features)). Table names default to `feature_values`, `feature_definitions`, and `feature_group_definitions` on PostgreSQL, and `FeatureValues`, `FeatureDefinitions`, and `FeatureGroupDefinitions` elsewhere. See [Column lengths](#column-lengths).
+- `FeaturesStorageOptions` defaults: `Schema = "headless"`, the schema every Headless feature shares (see [Shared connection and schema for storage features](sql.md#shared-connection-and-schema-for-storage-features)). Table names default to `feature_values`, `feature_value_scopes`, `feature_definitions`, and `feature_group_definitions` on PostgreSQL, and `FeatureValues`, `FeatureValueScopes`, `FeatureDefinitions`, and `FeatureGroupDefinitions` elsewhere. See [Column lengths](#column-lengths).
 - Identifier names are validated against SQL Server rules, the stricter set.
 
 ### Runtime behavior
@@ -677,7 +719,7 @@ Set schema and table names through `setup.ConfigureStorage(...)`.
 
 ### Runtime behavior
 
-- `resources provision` applies two schema steps through the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts): `Features/1` (tables) and `Features/2` (indexes). Names are snake_case.
+- `resources provision` applies three schema steps through the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts): `Features/1` (tables), `Features/2` (indexes), and `Features/3` (scope lock table). Names are snake_case.
 - The host start only verifies the steps. See [Resource provisioning](utilities.md#resource-provisioning).
 
 ---
@@ -734,5 +776,5 @@ Set schema and table names through `setup.ConfigureStorage(...)`.
 
 ### Runtime behavior
 
-- `resources provision` applies one schema step through the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts): `Features/1` (tables, indexes, and table types). Names are PascalCase.
+- `resources provision` applies three schema steps through the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts): `Features/1` (tables, indexes, and table types), `Features/2` (ordinal provider key collation, which rebuilds the value indexes), and `Features/3` (scope lock table). Names are PascalCase.
 - The host start only verifies the steps. See [Resource provisioning](utilities.md#resource-provisioning).

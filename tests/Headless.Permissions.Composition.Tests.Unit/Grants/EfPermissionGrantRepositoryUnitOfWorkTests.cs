@@ -7,6 +7,7 @@ using Headless.Hosting;
 using Headless.MultiTenancy;
 using Headless.Permissions;
 using Headless.UnitOfWork;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -147,17 +148,7 @@ public sealed class EfPermissionGrantRepositoryUnitOfWorkTests
         await Repository.InsertAsync(_Grant(name), AbortToken);
         _cache.ClearReceivedCalls();
         var written = _RecordCacheWrites(PermissionGrantCacheItem.CalculateCacheKey(name, provider, role));
-        var guidGenerator = Substitute.For<IGuidGenerator>();
-        guidGenerator.Create().Returns(_ => Guid.NewGuid());
-        var store = new PermissionGrantStore(
-            Substitute.For<IPermissionDefinitionManager>(),
-            Repository,
-            guidGenerator,
-            _cache,
-            Services.GetRequiredService<ICurrentTenant>(),
-            Options.Create(new PermissionManagementOptions()),
-            NullLogger<PermissionGrantStore>.Instance
-        );
+        var store = _Store();
         await using var unit = await Factory.BeginAsync(owner, AbortToken);
 
         await store.RevokeEnlistedAsync(unit, [name], provider, role, AbortToken);
@@ -185,17 +176,7 @@ public sealed class EfPermissionGrantRepositoryUnitOfWorkTests
                 )
             )
             .Do(call => written.Add(call.Arg<IDictionary<string, PermissionGrantCacheItem>>()[key].IsGranted));
-        var guidGenerator = Substitute.For<IGuidGenerator>();
-        guidGenerator.Create().Returns(_ => Guid.NewGuid());
-        var store = new PermissionGrantStore(
-            Substitute.For<IPermissionDefinitionManager>(),
-            Repository,
-            guidGenerator,
-            _cache,
-            Services.GetRequiredService<ICurrentTenant>(),
-            Options.Create(new PermissionManagementOptions()),
-            NullLogger<PermissionGrantStore>.Instance
-        );
+        var store = _Store();
         await using var owner = await CreateOwnerAsync();
         await using var unit = await Factory.BeginAsync(owner, AbortToken);
         // This callback runs after the insert committed and before the earlier write refreshes its cache.
@@ -328,6 +309,139 @@ public sealed class EfPermissionGrantRepositoryUnitOfWorkTests
                 Arg.Is<IEnumerable<string>>(keys => keys.SequenceEqual(new[] { key })),
                 Arg.Any<CancellationToken>()
             );
+    }
+
+    [Fact]
+    public async Task should_commit_an_enlisted_versioned_save_and_write_the_cache_only_after_commit()
+    {
+        // given one stored name and more absent ones than one insert statement holds
+        await using var owner = await CreateOwnerAsync();
+        await Repository.InsertAsync(_Grant("Users.Create"), AbortToken);
+        _cache.ClearReceivedCalls();
+        HashSet<string> names = ["Users.Create", .. Enumerable.Range(0, 150).Select(i => $"App.Absent{i}")];
+        var version = await _VersionAsync(names);
+        var values = names.ToDictionary(name => name, _ => (bool?)null, StringComparer.Ordinal);
+        values["App.Absent0"] = true;
+        string saved;
+
+        // when
+        await using (var unit = await Factory.BeginAsync(owner, AbortToken))
+        {
+            saved = await _Store().SetVersionedEnlistedAsync(unit, values, "Role", "admin", version, AbortToken);
+            _cache.ReceivedCalls().Should().BeEmpty();
+            await unit.CompleteAsync(AbortToken);
+        }
+
+        // then only the requested change is stored, and the rows that held the absent names are gone
+        (await Repository.GetListAsync("Role", "admin", AbortToken))
+            .Select(x => (x.Name, x.IsGranted))
+            .Should()
+            .Equal(("App.Absent0", true));
+        saved.Should().Be(await _VersionAsync(names)).And.NotBe(version);
+        _cache.ReceivedCalls().Should().NotBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_let_one_of_two_enlisted_saves_from_the_same_version_succeed(bool staleSnapshot)
+    {
+        // given two owners of one empty group, on two connections
+        await using var owner = await CreateOwnerAsync();
+        await owner.Database.ExecuteSqlRawAsync("PRAGMA journal_mode = WAL", AbortToken);
+        HashSet<string> names = ["Users.Create", "Users.Delete"];
+        var version = await _VersionAsync(names);
+        // The driver retries a busy database until the command timeout, even when only a new snapshot could succeed.
+        await using var otherConnection = new SqliteConnection(
+            $"{owner.Database.GetConnectionString()};Default Timeout={(staleSnapshot ? 1 : 30)}"
+        );
+        await otherConnection.OpenAsync(AbortToken);
+        await using var other = CreateContext(
+            new DbContextOptionsBuilder<GrantsDbContext>().UseSqlite(otherConnection).Options
+        );
+        var first = await Factory.BeginAsync(owner, AbortToken);
+        await using var firstLease = first;
+
+        // when a deferred transaction read before the first commit, or an immediate one waits for it to begin
+        if (staleSnapshot)
+        {
+            await using var deferred = otherConnection.BeginTransaction(deferred: true);
+            await other.Database.UseTransactionAsync(deferred, AbortToken);
+            await using var second = Factory.Enlist(other, other.Database.CurrentTransaction!);
+            (await Repository.GetListEnlistedAsync(second, "Role", "admin", AbortToken)).Should().BeEmpty();
+            await _SaveAsync(first, version, ("Users.Create", true), ("Users.Delete", null));
+            await first.CompleteAsync(AbortToken);
+            await _ShouldConflictAsync(_SaveAsync(second, version, ("Users.Create", null), ("Users.Delete", false)));
+            await second.RollbackAsync();
+        }
+        else
+        {
+            await _SaveAsync(first, version, ("Users.Create", true), ("Users.Delete", null));
+            var losing = Task.Run(
+                async () =>
+                {
+                    await using var second = await Factory.BeginAsync(other, AbortToken);
+
+                    return await _SaveAsync(second, version, ("Users.Create", null), ("Users.Delete", false));
+                },
+                AbortToken
+            );
+            await first.CompleteAsync(AbortToken);
+            await _ShouldConflictAsync(losing);
+        }
+
+        // then
+        (await Repository.GetListAsync("Role", "admin", AbortToken))
+            .Should()
+            .ContainSingle()
+            .Which.IsGranted.Should()
+            .BeTrue();
+
+        static async Task _ShouldConflictAsync(Task<string> save)
+        {
+            var act = () => save;
+            await act.Should().ThrowExactlyAsync<DBConcurrencyException>();
+        }
+    }
+
+    private Task<string> _SaveAsync(IUnitOfWork unit, string version, params (string Name, bool? Value)[] values)
+    {
+        return _Store()
+            .SetVersionedEnlistedAsync(
+                unit,
+                values.ToDictionary(x => x.Name, x => x.Value, StringComparer.Ordinal),
+                "Role",
+                "admin",
+                version,
+                AbortToken
+            );
+    }
+
+    private async Task<string> _VersionAsync(HashSet<string> names)
+    {
+        return PermissionGrantVersion.Compute(
+            "Role",
+            "admin",
+            tenantId: null,
+            names,
+            await Repository.GetListAsync(names, "Role", "admin", AbortToken)
+        );
+    }
+
+    private PermissionGrantStore _Store()
+    {
+        var guidGenerator = Substitute.For<IGuidGenerator>();
+        guidGenerator.Create().Returns(_ => Guid.NewGuid());
+
+        return new PermissionGrantStore(
+            Substitute.For<IPermissionDefinitionManager>(),
+            Repository,
+            guidGenerator,
+            _cache,
+            Services.GetRequiredService<ICurrentTenant>(),
+            Options.Create(new PermissionManagementOptions()),
+            NullLogger<PermissionGrantStore>.Instance
+        );
     }
 
     private static PermissionGrantRecord _Grant(string name)

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using Headless;
 using Headless.Context;
 using Headless.Messaging;
@@ -89,6 +90,86 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
                 Arg.Is<PublishOptions>(static options => options.IsSystemMessage),
                 CancellationToken.None
             );
+    }
+
+    [Fact]
+    public async Task should_save_a_versioned_group_through_the_unit_and_announce_only_after_commit()
+    {
+        // given
+        _definitionManager.GetPermissionsAsync(AbortToken).Returns([_CreatePermission("Users.Create")]);
+        _provider
+            .SetVersionedEnlistedAsync(
+                _unit,
+                Arg.Is<IReadOnlyList<KeyValuePair<PermissionDefinition, bool?>>>(x => x.Single().Value == false),
+                _ProviderKey,
+                "v1",
+                AbortToken
+            )
+            .Returns("v2");
+
+        // when
+        var version = await _sut.SetVersionedAsync(
+            _unit,
+            _States(isGranted: false),
+            _ProviderName,
+            _ProviderKey,
+            "v1",
+            AbortToken
+        );
+
+        // then
+        version.Should().Be("v2");
+        await _provider
+            .DidNotReceiveWithAnyArgs()
+            .SetVersionedAsync(default!, default!, default!, cancellationToken: AbortToken);
+        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(default(PermissionGrantChangedMessage), null, AbortToken);
+        await _CommitAsync();
+        await _bus.ReceivedWithAnyArgs(1).PublishAsync(default(PermissionGrantChangedMessage), null, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_reject_a_stale_versioned_save_in_a_unit_and_register_no_announcement()
+    {
+        // given
+        _definitionManager.GetPermissionsAsync(AbortToken).Returns([_CreatePermission("Users.Create")]);
+        _errorsDescriptor
+            .VersionMismatch(_ProviderName)
+            .Returns(new DefaultPermissionErrorsDescriptor().VersionMismatch(_ProviderName));
+        _provider
+            .SetVersionedEnlistedAsync(default!, default!, default!, default!, AbortToken)
+            .ReturnsForAnyArgs(Task.FromException<string>(new DBConcurrencyException("changed")));
+
+        // when
+        var act = () =>
+            _sut.SetVersionedAsync(_unit, _States(isGranted: true), _ProviderName, _ProviderKey, "stale", AbortToken);
+
+        // then
+        (await act.Should().ThrowExactlyAsync<VersionMismatchException>())
+            .Which.Error.Code.Should()
+            .Be("g:permission_version_mismatch");
+        _afterCommit.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_refuse_a_versioned_save_without_names_or_a_version()
+    {
+        // when
+        var noNames = () =>
+            _sut.SetVersionedAsync(
+                _unit,
+                new Dictionary<string, bool?>(StringComparer.Ordinal),
+                _ProviderName,
+                _ProviderKey,
+                "v1",
+                AbortToken
+            );
+        var noVersion = () =>
+            _sut.SetVersionedAsync(_unit, _States(isGranted: true), _ProviderName, _ProviderKey, " ", AbortToken);
+
+        // then
+        await noNames.Should().ThrowAsync<ArgumentException>();
+        await noVersion.Should().ThrowAsync<ArgumentException>();
+        _afterCommit.Should().BeEmpty();
     }
 
     [Fact]
@@ -248,6 +329,7 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         // given a provider that implements only the autonomous members
         var permission = _CreatePermission("Users.Create");
         _definitionManager.FindAsync("Users.Create", AbortToken).Returns(permission);
+        _definitionManager.GetPermissionsAsync(AbortToken).Returns([permission]);
         _grantProviderManager.ValueProviders.Returns([new AutonomousOnlyProvider()]);
 
         // when
@@ -260,6 +342,8 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
 
         Func<Task>[] removals =
         [
+            async () =>
+                await _sut.SetVersionedAsync(_unit, _States(isGranted: true), "Custom", _ProviderKey, "v1", AbortToken),
             () => _sut.UnsetAsync(_unit, "Users.Create", "Custom", _ProviderKey, AbortToken),
             () => _sut.DeleteAsync(_unit, "Custom", _ProviderKey, AbortToken),
             () => _sut.DeleteAsync(_unit, "Custom", [_ProviderKey], AbortToken),
@@ -491,6 +575,11 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         // then
         await act.Should().ThrowAsync<ConflictException>();
         _grantStore.ReceivedCalls().Should().BeEmpty();
+    }
+
+    private static Dictionary<string, bool?> _States(bool? isGranted)
+    {
+        return new(StringComparer.Ordinal) { ["Users.Create"] = isGranted };
     }
 
     private async Task _CommitAsync()

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using System.Data.Common;
 using Headless.Hosting;
 using Headless.Permissions;
@@ -138,6 +139,9 @@ public sealed class PostgreSqlPermissionsFixture
         return (int)(await command.ExecuteScalarAsync(cancellationToken))!;
     }
 
+    public string BlockedSessionsSql =>
+        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0";
+
     public DbConnection CreateConnection(string connectionString)
     {
         return new NpgsqlConnection(connectionString);
@@ -155,6 +159,11 @@ public sealed class PostgreSqlPermissionsFixture
     public IUnitOfWork EnlistUnitOfWork(IUnitOfWorkFactory factory, DbConnection connection, DbTransaction transaction)
     {
         return factory.Enlist((NpgsqlConnection)connection, (NpgsqlTransaction)transaction);
+    }
+
+    public async Task<DbTransaction> BeginSnapshotAsync(DbConnection connection, CancellationToken cancellationToken)
+    {
+        return await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
     }
 
     private static async Task<HashSet<string>> _ReadPairsAsync(

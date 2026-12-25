@@ -20,9 +20,11 @@ internal sealed class RelationalFeaturesTables
         ValuesName = options.FeatureValuesTableName ?? dialect.Name("FeatureValues");
         DefinitionsName = options.FeatureDefinitionsTableName ?? dialect.Name("FeatureDefinitions");
         GroupsName = options.FeatureGroupDefinitionsTableName ?? dialect.Name("FeatureGroupDefinitions");
+        ScopesName = options.FeatureValueScopesTableName ?? dialect.Name("FeatureValueScopes");
         Values = dialect.Qualify(Schema, ValuesName);
         Definitions = dialect.Qualify(Schema, DefinitionsName);
         Groups = dialect.Qualify(Schema, GroupsName);
+        Scopes = dialect.Qualify(Schema, ScopesName);
     }
 
     public ISqlDialect Dialect { get; }
@@ -41,6 +43,9 @@ internal sealed class RelationalFeaturesTables
     /// <summary>The unqualified, unquoted group definition table name.</summary>
     public string GroupsName { get; }
 
+    /// <summary>The unqualified, unquoted scope lock table name.</summary>
+    public string ScopesName { get; }
+
     /// <summary>The quoted, schema-qualified value table.</summary>
     public string Values { get; }
 
@@ -49,6 +54,9 @@ internal sealed class RelationalFeaturesTables
 
     /// <summary>The quoted, schema-qualified group definition table.</summary>
     public string Groups { get; }
+
+    /// <summary>The quoted, schema-qualified scope lock table.</summary>
+    public string Scopes { get; }
 
     /// <summary>Returns a column, in the dialect's convention and quoted.</summary>
     public string Column(string pascalName) => Dialect.Quote(Dialect.Name(pascalName));

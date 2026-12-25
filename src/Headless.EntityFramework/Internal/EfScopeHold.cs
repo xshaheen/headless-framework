@@ -1,0 +1,243 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Data;
+using System.Data.Common;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using Microsoft.EntityFrameworkCore.Storage;
+using IColumnMapping = Microsoft.EntityFrameworkCore.Metadata.IColumnMapping;
+
+namespace Headless.EntityFramework.Internal;
+
+/// <summary>
+/// Keeps every other transaction from writing to a scope until the context's current transaction ends, by incrementing
+/// the revision of the scope's row.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The hold is a write, not a named lock or a locking read, so it also protects a transaction whose snapshot is older
+/// than the last hold of the scope: the engine fails that write, or finds no row to update, instead of letting the
+/// transaction go on with the old rows its snapshot shows. Never delete a scope row, because a transaction with an old
+/// snapshot could then insert it again.
+/// </para>
+/// <para>
+/// The statements are built from the model and never go through
+/// <see cref="DbContext.SaveChangesAsync(CancellationToken)" />, so interceptors and a save pipeline never audit or
+/// announce the row.
+/// </para>
+/// </remarks>
+internal static class EfScopeHold
+{
+    /// <summary>The property every scope entity counts its holds in.</summary>
+    public const string RevisionProperty = "Revision";
+
+    private const string _Savepoint = "HeadlessScopeHold";
+
+    /// <summary>
+    /// Holds every scope in <paramref name="scopes" />, in one ordinal order whatever order the caller passes, so two
+    /// transactions that hold the same scopes wait for each other instead of deadlocking.
+    /// </summary>
+    /// <typeparam name="TScope">The mapped scope entity, whose primary key holds only text columns.</typeparam>
+    /// <param name="context">The context, with a transaction open.</param>
+    /// <param name="scopes">The key values of each scope, in primary-key order; null means empty.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <exception cref="DBConcurrencyException">
+    /// Another transaction created the scope's row after the current transaction's snapshot.
+    /// </exception>
+    public static async Task TakeAsync<TScope>(
+        DbContext context,
+        IEnumerable<string?[]> scopes,
+        CancellationToken cancellationToken
+    )
+        where TScope : class
+    {
+        var ordered = new SortedSet<string[]>(
+            scopes.Select(static scope => Array.ConvertAll(scope, static value => value ?? "")),
+            Comparer<string[]>.Create(_CompareOrdinal)
+        );
+
+        if (ordered.Count == 0)
+        {
+            return;
+        }
+
+        var statements = new Statements(context, typeof(TScope));
+
+        foreach (var scope in ordered)
+        {
+            var held = context.Database.ProviderName switch
+            {
+                "Npgsql.EntityFrameworkCore.PostgreSQL" => await statements
+                    .ExecuteAsync(statements.PostgreSqlUpsert, scope, cancellationToken)
+                    .ConfigureAwait(false),
+                "Microsoft.EntityFrameworkCore.SqlServer" => await statements
+                    .ExecuteSqlServerUpsertAsync(scope, cancellationToken)
+                    .ConfigureAwait(false),
+                _ => await _UpdateOrInsertAsync(statements, scope, cancellationToken).ConfigureAwait(false),
+            };
+
+            if (!held)
+            {
+                throw new DBConcurrencyException("The scope was written after the transaction's snapshot began.");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Keeps the scope table's key within SQL Server's index limits: a clustered key stops at 900 bytes, and the values
+    /// table's indexes, which hold the same columns, allow 1,700. Other providers ignore the annotation.
+    /// </summary>
+    public static void IsNonclusteredOnSqlServer(this KeyBuilder key)
+    {
+        key.HasAnnotation("SqlServer:Clustered", value: false);
+    }
+
+    private static async Task<bool> _UpdateOrInsertAsync(
+        Statements statements,
+        string[] scope,
+        CancellationToken cancellationToken
+    )
+    {
+        if (await statements.ExecuteAsync(statements.Update, scope, cancellationToken).ConfigureAwait(false))
+        {
+            return true;
+        }
+
+        // A duplicate key may end the transaction on some engines, so the insert can be undone alone.
+        var transaction = statements.Context.Database.CurrentTransaction!;
+        await transaction.CreateSavepointAsync(_Savepoint, cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            await statements.ExecuteAsync(statements.Insert, scope, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (RelationalFaults.IsUniqueViolation(exception))
+        {
+            await transaction.RollbackToSavepointAsync(_Savepoint, cancellationToken).ConfigureAwait(false);
+
+            // Another transaction created the row in between. A row that stays invisible is newer than the snapshot.
+            return await statements.ExecuteAsync(statements.Update, scope, cancellationToken).ConfigureAwait(false);
+        }
+
+        await transaction.ReleaseSavepointAsync(_Savepoint, cancellationToken).ConfigureAwait(false);
+
+        return true;
+    }
+
+    private static int _CompareOrdinal(string[] left, string[] right)
+    {
+        for (var i = 0; i < left.Length; i++)
+        {
+            if (string.CompareOrdinal(left[i], right[i]) is var order and not 0)
+            {
+                return order;
+            }
+        }
+
+        return 0;
+    }
+
+    /// <summary>The hold's statements, with the table and column names the model maps.</summary>
+    private sealed class Statements
+    {
+        private readonly IColumnMapping[] _key;
+        private readonly string[] _parameters;
+        private readonly string _heldParameter;
+        private readonly string _table;
+        private readonly string _keyColumns;
+        private readonly string _revision;
+
+        public Statements(DbContext context, Type scopeType)
+        {
+            Context = context;
+            var helper = context.GetService<ISqlGenerationHelper>();
+            var entity = context.Model.FindEntityType(scopeType)!;
+            var mapping = entity.GetTableMappings().Single();
+            _key =
+            [
+                .. entity
+                    .FindPrimaryKey()!
+                    .Properties.Select(property => mapping.ColumnMappings.Single(x => x.Property == property)),
+            ];
+            _parameters =
+            [
+                .. _key.Select(
+                    (_, i) => helper.GenerateParameterName($"scope{i.ToString(CultureInfo.InvariantCulture)}")
+                ),
+            ];
+            _heldParameter = helper.GenerateParameterName("held");
+            _table = helper.DelimitIdentifier(mapping.Table.Name, mapping.Table.Schema);
+            _keyColumns = string.Join(", ", _key.Select(x => helper.DelimitIdentifier(x.Column.Name)));
+            _revision = helper.DelimitIdentifier(
+                mapping.ColumnMappings.Single(x => x.Property.Name is RevisionProperty).Column.Name
+            );
+            Filter = string.Join(
+                " AND ",
+                _key.Select((x, i) => $"{helper.DelimitIdentifier(x.Column.Name)} = {_parameters[i]}")
+            );
+        }
+
+        public DbContext Context { get; }
+
+        private string Filter { get; }
+
+        public string Update => $"UPDATE {_table} SET {_revision} = {_revision} + 1 WHERE {Filter}";
+
+        public string Insert =>
+            $"INSERT INTO {_table} ({_keyColumns}, {_revision}) VALUES ({string.Join(", ", _parameters)}, 1)";
+
+        public string PostgreSqlUpsert => $"""
+            INSERT INTO {_table} AS stored ({_keyColumns}, {_revision}) VALUES ({string.Join(", ", _parameters)}, 1)
+            ON CONFLICT ({_keyColumns}) DO UPDATE SET {_revision} = stored.{_revision} + 1
+            """;
+
+        // The existence check locks the row, or the key's range when there is none, so two first writers never collide:
+        // a duplicate key would doom a caller's transaction that runs with XACT_ABORT ON. The seeks keep a plan compiled
+        // on an almost empty table from scanning rows other transactions hold. A snapshot that hides the row leaves the
+        // update with nothing to change, which @held reports; a row count would depend on the session's NOCOUNT.
+        private string SqlServerUpsert => $"""
+            SET {_heldParameter} = 1;
+            IF EXISTS (SELECT 1 FROM {_table} WITH (UPDLOCK, HOLDLOCK, ROWLOCK, FORCESEEK) WHERE {Filter})
+            BEGIN
+                UPDATE stored SET {_revision} = {_revision} + 1 FROM {_table} AS stored WITH (FORCESEEK) WHERE {Filter};
+                IF @@ROWCOUNT = 0 SET {_heldParameter} = 0;
+            END
+            ELSE
+                {Insert};
+            """;
+
+        public async Task<bool> ExecuteAsync(string sql, string[] scope, CancellationToken cancellationToken)
+        {
+            // Only creates the parameters; EF Core builds and runs its own command.
+            await using var factory = Context.Database.GetDbConnection().CreateCommand();
+
+            return await Context
+                    .Database.ExecuteSqlRawAsync(sql, _Bind(factory, scope), cancellationToken)
+                    .ConfigureAwait(false) > 0;
+        }
+
+        public async Task<bool> ExecuteSqlServerUpsertAsync(string[] scope, CancellationToken cancellationToken)
+        {
+            await using var factory = Context.Database.GetDbConnection().CreateCommand();
+            var held = factory.CreateParameter();
+            held.ParameterName = _heldParameter;
+            held.DbType = DbType.Boolean;
+            held.Direction = ParameterDirection.Output;
+
+            await Context
+                .Database.ExecuteSqlRawAsync(SqlServerUpsert, [.. _Bind(factory, scope), held], cancellationToken)
+                .ConfigureAwait(false);
+
+            return held.Value is true;
+        }
+
+        private IEnumerable<DbParameter> _Bind(DbCommand factory, string[] scope)
+        {
+            return _key.Select(
+                (x, i) => x.TypeMapping.CreateParameter(factory, _parameters[i], scope[i], nullable: false)
+            );
+        }
+    }
+}
