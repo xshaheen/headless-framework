@@ -78,11 +78,13 @@ dotnet MyApp.dll resources provision -k AmazonSqs
 | Option | Default | Effect |
 | --- | --- | --- |
 | `Region` | AWS SDK lookup | Region system name, such as `us-east-1`. When unset or empty, the AWS SDK supplies it from `AWS_REGION`, the shared config profile, then instance metadata |
-| `SnsServiceUrl`, `SqsServiceUrl` | None | Service URL that replaces the regional endpoint, such as `http://localhost:4566` for LocalStack. A region is still required |
+| `SnsServiceUrl`, `SqsServiceUrl` | None | Service URL that replaces the regional endpoint, such as `http://localhost:4566` for LocalStack. A region is still required, and signs the requests unless the URL's host names one |
 | `VisibilityTimeout` | 30 s | Sent on every receive, so the queue's own default does not apply. Whole seconds from 1 second to 12 hours |
 | `ReceiveWaitTime` | 5 s | SQS long-poll wait per receive. Whole seconds from 0 to 20 |
 
 **Region failures.** The host fails to start with `OptionsValidationException` naming `Headless:Messaging:Aws:Region` when no source supplies a region, when `AWS_REGION` is malformed, or when the installed AWS SDK does not know the name. For a region newer than that SDK, upgrade `AWSSDK.Core`, which holds the region list. Set `Region` explicitly outside AWS, because the instance metadata request there takes several seconds to fail.
+
+**Signing region for a service URL.** When the URL's host names an AWS region, such as `vpce-1.sqs.eu-west-1.vpce.amazonaws.com`, requests are signed for that region, even when `Region` names another. When the host names none, such as LocalStack, a private DNS alias, or a proxy, requests are signed for `Region`. LocalStack keeps topics and queues per signing region, so run `resources provision` again after you change `Region`, and read them with the same region (`awslocal --region eu-west-1 sqs list-queues`).
 
 **FIFO and routing affinity.** `RoutingAffinityKey` maps to the native `MessageGroupId` only for registered `.fifo` SNS topics or SQS queues. Keys are 1 to 128 printable ASCII characters (`!` to `~`), without spaces. `MessageGroupId(...)` on the lane builder and the `AwsMessagingHeaders.MessageGroupId` header are raw adapters. They must agree with a typed key when you set both. `MessageGroupId(...)` is message-side only, because it is stamped at publish, and a value longer than 128 characters is rejected. On a standard (non-FIFO) route, a typed key travels in the header bag only, without those length and character limits, and gives no affinity guarantee.
 
