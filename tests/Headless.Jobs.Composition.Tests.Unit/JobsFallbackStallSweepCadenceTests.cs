@@ -123,6 +123,38 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
     }
 
     [Fact]
+    public async Task should_run_timed_out_work_when_the_scheduler_requests_a_pass_after_a_failed_sweep()
+    {
+        // given: the stall sweep fails, so the first pass ends before it reaches the timed-out work
+        var manager = _Manager(drainingPasses: 0);
+        manager
+            .ReclaimStalledResources(Arg.Any<CancellationToken>())
+            .ThrowsAsync(new TimeoutException("store is busy"));
+        var clock = new TimerSignalingFakeTimeProvider();
+        var wake = new JobsFallbackWake();
+        await using var harness = _Service(manager, clock, wake: wake);
+        await harness.Service.StartAsync(AbortToken);
+
+        try
+        {
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+            await manager.DidNotReceive().RunTimedOutTickers(Arg.Any<CancellationToken>());
+
+            // when: the scheduler requests a pass, and the clock does not move
+            wake.Request();
+
+            // then: the pass runs the timed-out work now, and the failed sweep still waits for its own period
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+            await manager.Received(1).RunTimedOutTickers(Arg.Any<CancellationToken>());
+            await manager.Received(1).ReclaimStalledResources(Arg.Any<CancellationToken>());
+        }
+        finally
+        {
+            await harness.Service.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task should_not_purge_finished_jobs_unless_a_retention_window_is_set()
     {
         var manager = _Manager(drainingPasses: 0);
@@ -562,7 +594,8 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
     private static FallbackServiceHarness _Service(
         IInternalJobManager manager,
         TimeProvider clock,
-        JobsRetentionOptions? retention = null
+        JobsRetentionOptions? retention = null,
+        JobsFallbackWake? wake = null
     )
     {
         var services = new ServiceCollection();
@@ -596,6 +629,7 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
                 ownerIdentity,
                 TestActivationBarrier.Opened(),
                 NullLogger<JobsFallbackBackgroundService>.Instance,
+                wake: wake,
                 retentionOptions: retention is null ? null : Options.Create(retention)
             ),
             taskScheduler,
