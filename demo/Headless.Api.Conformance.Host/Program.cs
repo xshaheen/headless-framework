@@ -78,11 +78,6 @@ app.UseAuthorization();
 app.UseHeadlessHttpIdempotency();
 app.MapHeadlessEndpoints();
 
-app.MapAuthEndpoints();
-app.MapNoteEndpoints();
-app.MapCustomerEndpoints();
-app.MapOrderEndpoints();
-app.MapUploadEndpoints();
-app.MapProblemEndpoints();
+app.MapEndpoints<Headless.Api.Conformance.Host.EndpointsModule>();
 
 await app.RunAsync();
