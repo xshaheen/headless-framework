@@ -411,6 +411,7 @@ public sealed class CacheEventsHubTests : TestBase
         // when
         using var _1 = noOp.AddHandler(async _ => await Task.Yield());
         using var _2 = noOp.AddHandler(_ => Task.CompletedTask);
+        using var _3 = noOp.AddHandler(_ => ValueTask.FromResult(true));
 
         // then
         noOp.HasHandlers.Should().BeFalse();
@@ -441,6 +442,10 @@ public sealed class CacheEventsHubTests : TestBase
             .Throw<ArgumentNullException>();
         FluentActions
             .Invoking(() => noOp.AddHandler((Func<CacheHitEventArgs, Task>)null!))
+            .Should()
+            .Throw<ArgumentNullException>();
+        FluentActions
+            .Invoking(() => noOp.AddHandler((Func<CacheHitEventArgs, ValueTask<bool>>)null!))
             .Should()
             .Throw<ArgumentNullException>();
         FluentActions.Invoking(() => noOp.Subscribe(null!)).Should().Throw<ArgumentNullException>();
