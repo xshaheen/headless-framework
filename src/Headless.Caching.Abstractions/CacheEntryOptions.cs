@@ -39,7 +39,8 @@ public readonly record struct CacheEntryOptions
     /// </summary>
     /// <remarks>
     /// Required, because a forgotten duration would be zero and turn the write into that eviction. The compiler does not
-    /// check <c>default(CacheEntryOptions)</c>, whose duration is zero.
+    /// check <c>default(CacheEntryOptions)</c>. That value also skips the constructor, so its timeouts are zero and an
+    /// operation that receives it throws <see cref="ArgumentOutOfRangeException"/>.
     /// </remarks>
     public required TimeSpan Duration { get; init; }
 
