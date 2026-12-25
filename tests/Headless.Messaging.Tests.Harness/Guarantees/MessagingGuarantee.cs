@@ -359,6 +359,12 @@ public static class MessagingGuarantees
             realSystem: false,
             "A header builder that throws a transient error leads to redelivery, then dead-letter once the retry budget is spent."
         ),
+        _Bound(
+            "MSG-SETTLE-09",
+            GuaranteeArea.Settlement,
+            realSystem: false,
+            "A message recorded as poisoned on arrival is dead-lettered by its redelivery when the first delivery stopped or failed before the broker took it."
+        ),
         // Inbox
         _Bound(
             "MSG-INBOX-01",

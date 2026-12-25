@@ -738,15 +738,17 @@ public interface IDataStorage
     /// <remarks>
     /// The row stores <see cref="MediumMessage.FailureFingerprint"/> beside <paramref name="exceptionInfo"/>, or
     /// <see cref="MessagingFailureFingerprints.Poison"/> when the message carries none: a row stored here failed before
-    /// any consumer ran.
+    /// any consumer ran. Read the existing row and write it under one lock or in one transaction, so the outcome
+    /// describes the row the write met: a redelivery of a message that succeeded must never be reported as
+    /// <see cref="ReceivedExceptionStoreOutcome.AlreadyFailed"/>, because the core dead-letters it on that answer.
     /// </remarks>
     /// <param name="name">The message name (topic or queue name) as received from the broker.</param>
     /// <param name="consumerIdentity">The identity of the consumer the message was delivered to; received rows are unique per message ID and consumer identity.</param>
     /// <param name="message">The failed received message envelope, including serialized content and delivery intent.</param>
     /// <param name="exceptionInfo">Optional serialized exception details to persist alongside the failed row.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns><see langword="true"/> when the row was stored; <see langword="false"/> when storage was skipped or failed.</returns>
-    ValueTask<bool> StoreReceivedExceptionMessageAsync(
+    /// <returns>Whether the row was stored, already recorded the message as failed, or was refused.</returns>
+    ValueTask<ReceivedExceptionStoreOutcome> StoreReceivedExceptionMessageAsync(
         string name,
         string consumerIdentity,
         MediumMessage message,
@@ -763,8 +765,8 @@ public interface IDataStorage
     /// <param name="content">The raw serialized message body.</param>
     /// <param name="exceptionInfo">Optional serialized exception details to persist alongside the failed row.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns><see langword="true"/> when the row was stored; <see langword="false"/> when storage was skipped or failed.</returns>
-    ValueTask<bool> StoreReceivedExceptionMessageAsync(
+    /// <returns>Whether the row was stored, already recorded the message as failed, or was refused.</returns>
+    ValueTask<ReceivedExceptionStoreOutcome> StoreReceivedExceptionMessageAsync(
         string name,
         string consumerIdentity,
         string content,

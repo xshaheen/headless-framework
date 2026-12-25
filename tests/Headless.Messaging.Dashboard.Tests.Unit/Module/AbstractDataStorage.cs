@@ -194,7 +194,7 @@ public abstract class AbstractDataStorage : IDataStorage
         CancellationToken cancellationToken = default
     );
 
-    public abstract ValueTask<bool> StoreReceivedExceptionMessageAsync(
+    public abstract ValueTask<ReceivedExceptionStoreOutcome> StoreReceivedExceptionMessageAsync(
         string name,
         string consumerIdentity,
         MediumMessage message,
@@ -202,7 +202,7 @@ public abstract class AbstractDataStorage : IDataStorage
         CancellationToken cancellationToken = default
     );
 
-    public abstract ValueTask<bool> StoreReceivedExceptionMessageAsync(
+    public abstract ValueTask<ReceivedExceptionStoreOutcome> StoreReceivedExceptionMessageAsync(
         string name,
         string consumerIdentity,
         string content,

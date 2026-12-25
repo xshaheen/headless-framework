@@ -159,6 +159,11 @@ public interface IConsumerClient : IAsyncDisposable
     /// the message as poisoned on arrival.
     /// </summary>
     /// <remarks>
+    /// The core can call it more than once for one message: it calls it again for each redelivery that arrives after the
+    /// message was recorded, because an earlier call may have failed or its process may have stopped before the call. A
+    /// broker that keeps every copy can then hold more than one. When the broker did not take the message, leave the
+    /// delivery unsettled, whether or not the call throws, so that its redelivery is dead-lettered.
+    ///
     /// The default commits the message, as the core did before transports could dead-letter, so a transport without a
     /// dead-letter destination keeps working unchanged. Override it when the broker can keep the message aside: the copy
     /// there lets broker-native tooling inspect or move the message, while the core's own poison record stays the source
