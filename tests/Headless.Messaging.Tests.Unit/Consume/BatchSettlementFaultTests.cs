@@ -29,8 +29,9 @@ public sealed class BatchSettlementFaultTests : TestBase
     // Just above the worst-case publish burst startup accepts, so a test steps few polls to the end of a lease.
     private static readonly TimeSpan _DispatchTimeout = TimeSpan.FromSeconds(40);
 
-    // Past every recovery a test steps to, and short of the quiet host's next retry pickup.
-    private static readonly TimeSpan _StuckWrite = TimeSpan.FromMinutes(5);
+    // Past every recovery a test steps to, and short of the quiet host's next retry pickup. A test finds the stuck write
+    // by this wait, so it must differ from every wait the host arms itself, such as the five minutes between cleanups.
+    private static readonly TimeSpan _StuckWrite = TimeSpan.FromMinutes(7);
 
     private readonly BatchExecutionProbe _probe = new();
     private readonly StateWrites _states = new();
@@ -196,7 +197,7 @@ public sealed class BatchSettlementFaultTests : TestBase
         // given: a host that died after it stored the successes of m-1 and m-3 and before it stored m-2's failure
         await using var dead = await _StartAsync();
         await using var executor = _Executor(dead);
-        var stuck = await _DieBetweenTheWritesAsync(dead, executor);
+        await using var stuck = await _DieBetweenTheWritesAsync(dead, executor);
         var recovering = new BatchExecutionProbe();
         await using var host = await _StartBesideAsync(dead, recovering);
 
@@ -236,7 +237,7 @@ public sealed class BatchSettlementFaultTests : TestBase
         // it stored m-2's failure, so one attempt is left
         await using var dead = await _StartAsync();
         await using var executor = _Executor(dead);
-        var stuck = await _DieBetweenTheWritesAsync(dead, executor);
+        await using var stuck = await _DieBetweenTheWritesAsync(dead, executor);
         var recovering = new BatchExecutionProbe
         {
             Behavior = static (batch, _, _) =>
@@ -597,7 +598,7 @@ public sealed class BatchSettlementFaultTests : TestBase
         orphan.Retries.Should().Be(0);
         orphan.LockedUntil.Should().Be(host.Clock.GetUtcNow() + _DispatchTimeout);
 
-        return new StuckExecution(attempt);
+        return new StuckExecution(host, attempt);
     }
 
     // The executor under test, apart from the host's own: it reports to the recording circuit, and it may run on the
@@ -707,8 +708,22 @@ public sealed class BatchSettlementFaultTests : TestBase
         return page.Items;
     }
 
-    /// <summary>An execution still inside a write, wrapped so that awaiting its start does not read as awaiting its end.</summary>
-    private sealed record StuckExecution(Task Attempt);
+    /// <summary>An execution still inside a write; a test that fails before it lets the write end ends it here.</summary>
+    private sealed class StuckExecution(SimulationHost host, Task attempt) : IAsyncDisposable
+    {
+        public Task Attempt { get; } = attempt;
+
+        public async ValueTask DisposeAsync()
+        {
+            if (!Attempt.IsCompleted)
+            {
+                host.Advance(_StuckWrite);
+            }
+
+            // The test awaits the attempt for its outcome; this only keeps it from outliving the host's services.
+            await Attempt.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+    }
 
     /// <summary>Every received-row state write that landed, in the order the executor reported them.</summary>
     private sealed class StateWrites : IMessageStateObserver

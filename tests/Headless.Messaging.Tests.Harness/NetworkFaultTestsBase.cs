@@ -220,34 +220,46 @@ public abstract class NetworkFaultTestsBase : TransportConsumerConformanceSessio
         await dead.Faults.WhenFrozenAsync(AbortToken).WaitAsync(RecoveryWindow, AbortToken);
         await routes.Link.CutAsync(AbortToken);
 
-        // when
-        await using (
-            var survivor = UnacknowledgedDeliveryHost.Create(routes.Destination, routes.PastTheLink, dead.Store)
-        )
+        try
         {
-            await survivor.StartAsync(AbortToken);
+            // when
+            var survivor = UnacknowledgedDeliveryHost.Create(routes.Destination, routes.PastTheLink, dead.Store);
+            await using (survivor)
+            {
+                await survivor.StartAsync(AbortToken);
+                await Eventually.UntilAsync(
+                    async token => survivor.Admissions > 0 && await survivor.CountSucceededAsync(token) == 1,
+                    timeout: RecoveryWindow,
+                    cancellationToken: AbortToken
+                );
+            }
 
-            // then
+            // then: read once the survivor has stopped, so a second run it had queued would show
+            survivor.Handled.Should().Equal("stored-unacknowledged");
+
+            // and: the survivor's connection is closed, so a delivery it had not settled would come back within the window
+            await using var last = UnacknowledgedDeliveryHost.Create(
+                routes.Destination,
+                routes.PastTheLink,
+                dead.Store
+            );
+            await last.StartAsync(AbortToken);
+            await routes.TimeProvider.Delay(routes.RedeliveryDelay + TimeSpan.FromSeconds(3), AbortToken);
+            await last.PublishAsync("after", AbortToken);
             await Eventually.UntilAsync(
-                async token => survivor.Admissions > 0 && await survivor.CountSucceededAsync(token) == 1,
+                async token => await last.CountSucceededAsync(token) == 2,
                 timeout: RecoveryWindow,
                 cancellationToken: AbortToken
             );
-            survivor.Handled.Should().Equal("stored-unacknowledged");
+            last.Admissions.Should().Be(1, "the broker holds nothing but the message published last");
+            last.Handled.Should().Equal("after");
+        }
+        finally
+        {
+            // The dead host's cleanup talks to the broker, and over a cut link it would wait out its shutdown timeout.
+            await routes.Link.RestoreAsync();
         }
 
-        // and: the survivor's connection is closed, so a delivery it had not settled would come back within the window
-        await using var last = UnacknowledgedDeliveryHost.Create(routes.Destination, routes.PastTheLink, dead.Store);
-        await last.StartAsync(AbortToken);
-        await routes.TimeProvider.Delay(routes.RedeliveryDelay + TimeSpan.FromSeconds(3), AbortToken);
-        await last.PublishAsync("after", AbortToken);
-        await Eventually.UntilAsync(
-            async token => await last.CountSucceededAsync(token) == 2,
-            timeout: RecoveryWindow,
-            cancellationToken: AbortToken
-        );
-        last.Admissions.Should().Be(1, "the broker holds nothing but the message published last");
-        last.Handled.Should().Equal("after");
         dead.Handled.Should().BeEmpty();
     }
 

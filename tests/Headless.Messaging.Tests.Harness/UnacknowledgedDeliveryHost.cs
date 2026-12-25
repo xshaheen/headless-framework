@@ -113,11 +113,20 @@ internal sealed class UnacknowledgedDeliveryHost : IAsyncDisposable
         return page.Items.Count(static row => row.StatusName == StatusName.Succeeded);
     }
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
-        // A frozen call would hold shutdown until its timeout. Failing it lets the host stop, and still runs no handler.
-        Faults.ReleaseFrozenCalls();
-        return _services.DisposeAsync();
+        try
+        {
+            // A frozen call would hold shutdown until its timeout. It fails only once the stop has begun, so the host does
+            // not try the call again, and still runs no handler.
+            var stop = _services.GetRequiredService<IBootstrapper>().DisposeAsync();
+            Faults.ReleaseFrozenCalls();
+            await stop;
+        }
+        finally
+        {
+            await _services.DisposeAsync();
+        }
     }
 }
 
