@@ -108,6 +108,7 @@ A logically dead entry (expired inside its reserve, or invalidated by a tag, cle
 - `TryInsertAsync` and `TryInsertAllAsync` insert when a key is absent or holds a logically dead entry, and leave live entries untouched (`TryInsertAllAsync` returns the count of inserted keys). Overwrite a dead entry only while it is still the entry you judged dead, so a live entry another writer stored in between wins.
 - `TryReplaceAsync`, `TryReplaceIfEqualAsync`, and `RemoveIfEqualAsync` return `false` for a logically dead entry and leave it in place.
 - `TryReplaceIfEqualAsync` and `RemoveIfEqualAsync` compare atomically: the whole compare and write is one step, with no write landing between them.
+- `RemoveAllAsync` tries every key, then throws the first failure when it could not remove some. A lower count instead of an exception hides a stale value from the caller, and a retried Settings or Features delete then succeeds while the cache still serves it.
 - Mutations that read the current value (`IncrementAsync`, `SetIfHigherAsync`, `SetIfLowerAsync`, `SetAddAsync`, `SetRemoveAsync`) treat a physically expired entry that has not been reaped yet as absent and start over.
 
 `SyncWithSourceAsync` relies on these rules. It reads the entries, reads the source, then swaps present entries with `TryReplaceIfEqualAsync` and inserts absent entries with `TryInsertAllAsync`, retrying when another write landed in between. A store whose `TryReplaceIfEqualAsync` is not atomic, or whose `TryInsertAsync` or `TryInsertAllAsync` overwrites a live entry, lets an older value win.

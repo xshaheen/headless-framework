@@ -532,6 +532,92 @@ public static class JobsInterruptedRunScenarios
         stored.Lease.Should().Be(child.Lease with { State = RowLeaseState.Abandoned, TakeoverCount = 2 });
     }
 
+    /// <summary>
+    /// The node that ended a group's last branch died before it released the join. The pass every host repeats over ended
+    /// parents makes the join due, and one claim takes it.
+    /// </summary>
+    public static async Task JoinWhoseReleaseWasLostRunsOnceAsync(
+        IChainReclaimScenarioBackend backend,
+        CancellationToken cancellationToken
+    )
+    {
+        var (join, branches) = await _AddRunningGroupAsync(backend, cancellationToken);
+        foreach (var branch in branches)
+        {
+            // The end commits on its own; the release that follows it is what the crash loses.
+            (await _WriteStatusAsync(backend.DeadNode, branch, JobStatus.Succeeded, cancellationToken)).Should().Be(1);
+        }
+
+        (await _ReadAsync(backend, join.Id, cancellationToken)).EligibleAt.Should().BeNull("no release ran");
+
+        await backend.LiveNode.ApplyParentTerminalRunConditionsAsync(parentId: null, cancellationToken);
+
+        var released = await _ReadAsync(backend, join.Id, cancellationToken);
+        released.Status.Should().Be(JobStatus.Idle);
+        released.EligibleAt.Should().NotBeNull();
+        released.ExecutionTime.Should().BeAfter(FixedInstants.LongPastUtc, "the pass makes the past-due join due now");
+        await JobsScenarioClaims.ClaimDueAsync(backend.LiveNode, x => x.Id == join.Id, cancellationToken);
+
+        // The pass repeats on every host, so it must not hand out a join that is already claimed.
+        await backend.LiveNode.ApplyParentTerminalRunConditionsAsync(parentId: null, cancellationToken);
+        (await _ClaimAllDueAsync(backend.LiveNode, cancellationToken)).Should().NotContain(join.Id);
+    }
+
+    /// <summary>The same pass leaves a join alone while one of its branches still runs.</summary>
+    public static async Task JoinWithARunningBranchStaysBlockedAsync(
+        IChainReclaimScenarioBackend backend,
+        CancellationToken cancellationToken
+    )
+    {
+        var (join, branches) = await _AddRunningGroupAsync(backend, cancellationToken);
+        (await _WriteStatusAsync(backend.DeadNode, branches[0], JobStatus.Succeeded, cancellationToken)).Should().Be(1);
+
+        await backend.LiveNode.ApplyParentTerminalRunConditionsAsync(parentId: null, cancellationToken);
+
+        var stored = await _ReadAsync(backend, join.Id, cancellationToken);
+        stored.Status.Should().Be(JobStatus.Idle);
+        stored.EligibleAt.Should().BeNull();
+        stored.ExecutionTime.Should().Be(FixedInstants.LongPastUtc);
+        (await _ClaimAllDueAsync(backend.LiveNode, cancellationToken)).Should().NotContain(join.Id);
+    }
+
+    // A fan-out whose two branches run on the dead node, and a join long past its due time.
+    private static async Task<(TimeJobEntity Join, TimeJobEntity[] Branches)> _AddRunningGroupAsync(
+        IChainReclaimScenarioBackend backend,
+        CancellationToken cancellationToken
+    )
+    {
+        var root = _NewEndedRoot("lost-release-root");
+        var join = _NewMember("lost-release-join", root);
+        join.JoinPolicy = JoinPolicy.AllSucceeded;
+        join.ExecutionTime = FixedInstants.LongPastUtc;
+        TimeJobEntity[] branches = [newBranch("lost-release-branch-a"), newBranch("lost-release-branch-b")];
+        await _AddWorkflowAsync(backend, root, cancellationToken);
+        return (join, branches);
+
+        TimeJobEntity newBranch(string function)
+        {
+            var branch = _NewMember(function, root);
+            branch.JoinId = join.Id;
+            branch.Status = JobStatus.InProgress;
+            branch.AttemptStartedAt = FixedInstants.LongPast;
+            branch.Lease = _Lease(FixedInstants.FarFuture);
+            return branch;
+        }
+    }
+
+    // Claims on both paths a host has: what the scheduler's peek offers, and what the overdue sweep takes.
+    private static async Task<Guid[]> _ClaimAllDueAsync(
+        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        CancellationToken cancellationToken
+    )
+    {
+        var due = (await store.GetEarliestTimeJobsAsync(cancellationToken)).Jobs;
+        var peeked = await store.QueueTimeJobsAsync(due, cancellationToken).ToArrayAsync(cancellationToken);
+        var overdue = await store.QueueTimedOutTimeJobsAsync(cancellationToken).ToArrayAsync(cancellationToken);
+        return [.. peeked.Concat(overdue).Select(x => x.Id)];
+    }
+
     // Claims and starts a job as the scheduler does: the claim queues the row and the start stamps the attempt.
     private static async Task<TimeJobEntity> _StartAsync(
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,

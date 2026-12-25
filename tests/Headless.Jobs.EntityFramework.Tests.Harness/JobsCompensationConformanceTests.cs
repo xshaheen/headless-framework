@@ -34,19 +34,40 @@ public abstract class JobsCompensationConformanceTests<TFixture>(TFixture fixtur
         await using var host = await _StartStoppedHostAsync("comp-crash", AbortToken);
         await JobsCompensationScenarios.CrashPointsAroundArmingInvocationEffectAndRoundPublicationAsync(
             host.Services,
-            async (jobId, ct) =>
-            {
-                _ = await fixture.ExecuteSqlAsync(
-                    $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"LeaseExpiresAt\" = {fixture.UtcNowOffsetSqlExpression(-60)}, "
-                        + $"\"EligibleAt\" = CASE WHEN \"EligibleAt\" IS NOT NULL THEN {fixture.UtcNowOffsetSqlExpression(-60)} ELSE NULL END "
-                        + "WHERE \"Id\" = @id;",
-                    ct,
-                    ("@id", jobId)
-                );
-            },
+            _LapseLeaseAsync,
             AbortToken
         );
     }
+
+    [Theory]
+    [InlineData(ChainRootEndPath.DeadNode)]
+    [InlineData(ChainRootEndPath.StalledLease)]
+    public virtual Task undo_attempt_lost_to_a_crash_is_charged_and_runs_again(ChainRootEndPath path) =>
+        _RunWithDeadNodeAsync(
+            (deadNode, survivor) =>
+                JobsCompensationScenarios.LostUndoAttemptIsChargedAndRunsAgainAsync(
+                    deadNode,
+                    survivor,
+                    _LapseLeaseAsync,
+                    path,
+                    AbortToken
+                )
+        );
+
+    [Theory]
+    [InlineData(ChainRootEndPath.DeadNode)]
+    [InlineData(ChainRootEndPath.StalledLease)]
+    public virtual Task last_undo_attempt_lost_to_a_crash_fails_the_compensation(ChainRootEndPath path) =>
+        _RunWithDeadNodeAsync(
+            (deadNode, survivor) =>
+                JobsCompensationScenarios.LostLastUndoAttemptFailsTheCompensationAsync(
+                    deadNode,
+                    survivor,
+                    _LapseLeaseAsync,
+                    path,
+                    AbortToken
+                )
+        );
 
     [Fact]
     public virtual async Task undo_read_visibility_and_write_refusal()
@@ -173,6 +194,42 @@ public abstract class JobsCompensationConformanceTests<TFixture>(TFixture fixtur
         comps.Should().ContainSingle().Which.IsStatic.Should().BeTrue();
         var events = await scheduler.GetWorkflowEventsAsync(committedId, null, 10, ct);
         events.Should().ContainSingle(e => e.Kind == JobWorkflowEventKind.Enqueued);
+    }
+
+    private async Task _LapseLeaseAsync(Guid jobId, CancellationToken ct)
+    {
+        _ = await fixture.ExecuteSqlAsync(
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"LeaseExpiresAt\" = {fixture.UtcNowOffsetSqlExpression(-60)}, "
+                + $"\"EligibleAt\" = CASE WHEN \"EligibleAt\" IS NOT NULL THEN {fixture.UtcNowOffsetSqlExpression(-60)} ELSE NULL END "
+                + "WHERE \"Id\" = @id;",
+            ct,
+            ("@id", jobId)
+        );
+    }
+
+    // The dead node only claims through its store, so it never runs or renews anything. The survivor schedules nothing
+    // until the scenario starts its scheduler.
+    private async Task _RunWithDeadNodeAsync(Func<IServiceProvider, IServiceProvider, Task> scenario)
+    {
+        await using var deadNode = await _StartStoppedHostAsync("comp-dead", AbortToken);
+        await using var survivor = await fixture.StartHostAsync(
+            "comp-survivor",
+            resetDatabase: false,
+            createSchema: false,
+            configureJobs: jobs =>
+            {
+                jobs.AddModule<CompensationTestModule>();
+                jobs.ConfigureScheduler(scheduler =>
+                {
+                    scheduler.StartMode = JobsStartMode.Manual;
+                    scheduler.FallbackIntervalChecker = TimeSpan.FromMilliseconds(100);
+                });
+            },
+            runBackgroundServices: true,
+            cancellationToken: AbortToken
+        );
+
+        await scenario(deadNode.Services, survivor.Services);
     }
 
     private Task<StartedJobsHost> _StartLiveHostAsync(

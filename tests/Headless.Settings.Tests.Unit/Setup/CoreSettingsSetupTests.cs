@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Context;
 using Headless.Hosting;
 using Headless.Settings;
 using Headless.Testing.Tests;
@@ -52,6 +53,34 @@ public sealed class CoreSettingsSetupTests : TestBase
 
         // then the User level holds nothing, and the read falls through to the value below it
         value.Value.Should().Be("dark");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_keep_the_host_current_user_whichever_is_registered_first(bool userFirst)
+    {
+        // given
+        var user = Substitute.For<ICurrentUser>();
+        var services = new ServiceCollection();
+
+        // when
+        if (userFirst)
+        {
+            services.AddSingleton(user);
+        }
+
+        services.AddHeadlessSettings(setup => setup.UseEntityFramework<OptionsTestDbContext>());
+
+        if (!userFirst)
+        {
+            services.AddSingleton(user);
+        }
+
+        await using var provider = services.BuildServiceProvider();
+
+        // then the anonymous fallback never hides the user the host supplies
+        provider.GetRequiredService<ICurrentUser>().Should().BeSameAs(user);
     }
 
     [Theory]

@@ -930,6 +930,12 @@ public sealed class SchedulerOptionsBuilder
     /// single missed renewal cannot lapse the lease. An explicit value must be positive and strictly less than
     /// <see cref="LeaseDuration"/>; see <see cref="ResolveLeaseRenewalInterval"/>.
     /// </summary>
+    /// <remarks>
+    /// A renewal the store fails with an error is tried again on the next cadence while the last confirmed lease still
+    /// covers it, so one dropped connection does not cancel the job. A value of half of <see cref="LeaseDuration"/> or
+    /// more leaves no room for that second try. A renewal that gets no answer within one cadence, or that the store
+    /// refuses, cancels the job at once.
+    /// </remarks>
     public TimeSpan? LeaseRenewalInterval { get; set; }
 
     /// <summary>
@@ -952,7 +958,7 @@ public sealed class SchedulerOptionsBuilder
     /// How often the fallback background service wakes up to poll for due jobs and reclaim stalled
     /// leases when no scheduler event triggered an earlier wake-up. Defaults to 30 seconds. Should be
     /// less than or equal to <see cref="LeaseDuration"/> so a stalled job is reclaimed within one
-    /// lease TTL.
+    /// lease TTL. Must be positive.
     /// </summary>
     public TimeSpan FallbackIntervalChecker { get; set; } = TimeSpan.FromSeconds(30);
 
@@ -979,7 +985,8 @@ public sealed class SchedulerOptionsBuilder
     /// <remarks>
     /// Defaults to <see langword="null"/>, which means half the coordination <c>DeadRetentionWindow</c> (15 seconds
     /// with default coordination options): relational providers keep a dead identity observable for only that window,
-    /// so a slower reconcile could miss it. An explicit value above that ceiling is clamped to it with a warning.
+    /// so a slower reconcile could miss it. An explicit value must be positive, and one above that ceiling is clamped to
+    /// it with a warning.
     /// </remarks>
     public TimeSpan? DeadNodeReconcileInterval { get; set; }
 

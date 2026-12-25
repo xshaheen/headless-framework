@@ -780,7 +780,7 @@ public sealed partial class HybridCache
     /// failures when neither auto-recovery nor the circuit breaker is configured, propagate untouched (the
     /// exception filter does not match).
     /// </summary>
-    /// <param name="circuitKey">The key (or prefix) used to trip the circuit and stamp the failure log entry.</param>
+    /// <param name="circuitKey">The key used to trip the circuit and stamp the failure log entry.</param>
     /// <param name="l2Op">The non-replay-safe L2 write to execute.</param>
     /// <param name="wipeL1OnFailure">
     /// Wipes the L1 state affected by the failed write; runs with <see cref="CancellationToken.None"/> so the
@@ -1048,7 +1048,17 @@ public sealed partial class HybridCache
             }
 
             _logger.LogFailedBulkL2CacheOperation(exception, items.Length);
-            await _L1ForAll().RemoveAllAsync(items, cancellationToken).ConfigureAwait(false);
+            // A caller that cancels now must neither leave stale entries here or on the peers nor hide the L2 failure.
+            await _L1ForAll().RemoveAllAsync(items, CancellationToken.None).ConfigureAwait(false);
+
+            if (items.Length > 0)
+            {
+                await _PublishFailedRemovalAsync(
+                        new CacheInvalidationMessage { InstanceId = _instanceId, Keys = items }
+                    )
+                    .ConfigureAwait(false);
+            }
+
             throw;
         }
 
@@ -1069,23 +1079,49 @@ public sealed partial class HybridCache
         return removed;
     }
 
+    /// <summary>
+    /// Tells the peers to drop what a failed bulk or prefix removal covered: L2 may have removed some of it first, and
+    /// the peers still hold those entries in L1. Never throws, so the caller rethrows the L2 failure itself.
+    /// </summary>
+    private async ValueTask _PublishFailedRemovalAsync(CacheInvalidationMessage message)
+    {
+        try
+        {
+            await _PublishInvalidationAsync(message, CancellationToken.None).ConfigureAwait(false);
+        }
+#pragma warning disable CA1031, ERP022 // The publish logs its own failure, and the L2 failure is the one the caller must see.
+        catch (Exception)
+        {
+            // The caller rethrows the L2 failure.
+        }
+#pragma warning restore CA1031, ERP022
+    }
+
     /// <inheritdoc />
     public async ValueTask<int> RemoveByPrefixAsync(string prefix, CancellationToken cancellationToken = default)
     {
         _ThrowIfDisposed();
-        Argument.IsNotNull(prefix);
+        Argument.IsNotNullOrEmpty(prefix);
         cancellationToken.ThrowIfCancellationRequested();
 
-        // Non-replay-safe bulk remove: never queue recovery — the prefix sweep isn't captured by auto-recovery.
-        // Wipe the matching L1 entries so this node stops serving keys the caller asked to delete (the L2 sweep
-        // may have partially landed), mirroring RemoveAllAsync's catch.
-        var removed = await _RunL2WriteWithBreakerGuardAsync(
-                prefix,
-                ct => l2Cache.RemoveByPrefixAsync(prefix, ct),
-                async ct => await _L1ForAll().RemoveByPrefixAsync(prefix, ct).ConfigureAwait(false),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        int removed;
+
+        try
+        {
+            removed = await l2Cache.RemoveByPrefixAsync(prefix, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (!FactoryCacheCoordinator.IsCallerCancellation(exception, cancellationToken))
+        {
+            // Handled as in RemoveAllAsync: the sweep is never queued for recovery, and L2 may have removed some keys
+            // before it failed, so this node and the peers drop every matching entry before the caller sees the failure.
+            _OpenDistributedCacheCircuit(exception, prefix);
+            _logger.LogFailedToWriteToL2Cache(exception, prefix);
+            await _L1ForAll().RemoveByPrefixAsync(prefix, CancellationToken.None).ConfigureAwait(false);
+            await _PublishFailedRemovalAsync(new CacheInvalidationMessage { InstanceId = _instanceId, Prefix = prefix })
+                .ConfigureAwait(false);
+
+            throw;
+        }
 
         await _L1ForAll().RemoveByPrefixAsync(prefix, cancellationToken).ConfigureAwait(false);
 

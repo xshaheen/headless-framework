@@ -194,8 +194,8 @@ builder.AddHeadlessTenancy(tenancy =>
 It registers two middleware on both lanes:
 
 - `TenantPropagationPublishMiddleware` stamps the ambient `ICurrentTenant.Id` on `IBus.PublishAsync` and `IQueue.EnqueueAsync`. An explicit `PublishOptions.TenantId` or `QueueOptions.TenantId` is kept as set; set one to override the ambient tenant.
-- `TenantPropagationConsumeMiddleware` runs every Bus and Queue consumer, responders included, inside the envelope tenant's scope (`ICurrentTenant.Change(...)`) under every inbox guarantee.
+- `TenantPropagationConsumeMiddleware` runs every Bus and Queue consumer, responders included, inside the envelope tenant's scope (`ICurrentTenant.Change(...)`) under every inbox guarantee. A message with no tenant runs with no tenant.
 
-A batch consumer skips that consume middleware, but it still runs in the tenant's scope: every batch holds one tenant, and with propagation on, the host opens that tenant's scope around the batch middleware and the handler. A batch of messages with no tenant runs with no tenant scope.
+A batch consumer skips that consume middleware, but it still runs in the tenant's scope: every batch holds one tenant, and with propagation on, the host opens that tenant's scope around the batch middleware and the handler. A batch of messages with no tenant runs with no tenant.
 
 **Verify:** a consumer test reads `ICurrentTenant.Id` inside the handler and asserts the publisher's tenant. To require a tenant on every publish, add `RequireTenantOnPublish()`; see [publishing.md § Strict Publish Tenancy](publishing.md#strict-publish-tenancy). The trust boundary is in [multi-tenancy.md § Message Consumers](../multi-tenancy/background-work.md).

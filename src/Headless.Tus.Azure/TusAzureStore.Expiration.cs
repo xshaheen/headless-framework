@@ -187,10 +187,10 @@ public sealed partial class TusAzureStore : ITusExpirationStore
                 var isIncomplete = _IsIncompleteUpload(metadata.UploadLength, verifiedLength);
 
                 // A finished upload still carries the expiration its last write refreshed, which never removes it;
-                // only the deadline recorded for it once it finished does.
+                // only the deadline recorded for it once it finished does, unless a consumer holds it.
                 var isDue = isIncomplete
                     ? metadata.ExpiresAt <= now
-                    : includeFinished && metadata.FinishedExpiresAt <= now;
+                    : includeFinished && metadata.FinishedExpiresAt <= now && !metadata.IsClaimed(now);
 
                 if (!isDue)
                 {

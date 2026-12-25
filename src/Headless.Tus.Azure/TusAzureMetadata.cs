@@ -10,6 +10,8 @@ internal sealed class TusAzureMetadata
     public const string UploadLengthKey = "tus_upload_length";
     public const string ExpirationKey = "tus_expiration";
     public const string FinishedExpirationKey = "tus_finished_expiration";
+    public const string ClaimTokenKey = "tus_claim_token";
+    public const string ClaimExpirationKey = "tus_claim_expiration";
     public const string CreatedDateKey = "tus_created";
     public const string ConcatTypeKey = "tus_concat_type";
     public const string PartialUploadsKey = "tus_partial_uploads";
@@ -38,6 +40,16 @@ internal sealed class TusAzureMetadata
 
     // Azure's hard cap on the total size of all blob-metadata names + values.
     private const int _MaxTotalMetadataLength = 8 * 1024;
+
+    // The keys a finished upload gains later, each with its longest value: an instant in round-trip format has 33
+    // characters, a token 32.
+    private static readonly (string Key, int ValueLength)[] _LateKeys =
+    [
+        (ExpirationKey, 33),
+        (FinishedExpirationKey, 33),
+        (ClaimExpirationKey, 33),
+        (ClaimTokenKey, 32),
+    ];
 
     private TusAzureMetadata(IDictionary<string, string> decodedMetadata)
     {
@@ -109,6 +121,55 @@ internal sealed class TusAzureMetadata
                 _decodedMetadata.Remove(FinishedExpirationKey);
             }
         }
+    }
+
+    /// <summary>
+    /// The consumer that holds the finished upload, or <see langword="null"/> when none does. It outlasts
+    /// <see cref="ClaimExpiresAt"/> until another consumer or the cleanup takes the upload.
+    /// </summary>
+    public Guid? ClaimToken
+    {
+        get =>
+            _decodedMetadata.TryGetValue(ClaimTokenKey, out var value) && Guid.TryParseExact(value, "N", out var token)
+                ? token
+                : null;
+        set
+        {
+            if (value.HasValue)
+            {
+                _decodedMetadata[ClaimTokenKey] = value.Value.ToString("N");
+            }
+            else
+            {
+                _decodedMetadata.Remove(ClaimTokenKey);
+            }
+        }
+    }
+
+    /// <summary>When another consumer or the cleanup may take the upload from the one that holds it.</summary>
+    public DateTimeOffset? ClaimExpiresAt
+    {
+        get =>
+            _decodedMetadata.TryGetValue(ClaimExpirationKey, out var value) && _ParseDateTimeOffset(value, out var date)
+                ? date
+                : null;
+        set
+        {
+            if (value.HasValue)
+            {
+                _decodedMetadata[ClaimExpirationKey] = value.Value.ToString("O");
+            }
+            else
+            {
+                _decodedMetadata.Remove(ClaimExpirationKey);
+            }
+        }
+    }
+
+    /// <summary>Whether a consumer's claim keeps every other consumer and the cleanup away from the upload.</summary>
+    public bool IsClaimed(DateTimeOffset now)
+    {
+        return ClaimToken is not null && ClaimExpiresAt > now;
     }
 
     public long? UploadLength
@@ -288,9 +349,9 @@ internal sealed class TusAzureMetadata
     }
 
     /// <summary>
-    /// Asserts the composed blob metadata (all keys + values) fits Azure's 8&#160;KB cap, throwing an
-    /// actionable <see cref="TusStoreException"/> instead of letting the commit fail with an opaque
-    /// Azure 400.
+    /// Asserts the composed blob metadata (all keys + values) fits Azure's 8&#160;KB cap with room for the expiration,
+    /// the removal deadline, and the claim a finished upload can still be given, throwing an actionable
+    /// <see cref="TusStoreException"/> instead of letting the commit fail with an opaque Azure 400.
     /// </summary>
     /// <remarks>
     /// <see cref="FromTus"/> bounds the verbatim <c>Upload-Metadata</c> alone, but system <c>tus_*</c>
@@ -309,12 +370,22 @@ internal sealed class TusAzureMetadata
             total += key.Length + value.Length;
         }
 
-        if (total > _MaxTotalMetadataLength)
+        var limit = _MaxTotalMetadataLength;
+
+        foreach (var (key, valueLength) in _LateKeys)
+        {
+            if (!_decodedMetadata.ContainsKey(key))
+            {
+                limit -= key.Length + valueLength;
+            }
+        }
+
+        if (total > limit)
         {
             throw new TusStoreException(
                 string.Create(
                     CultureInfo.InvariantCulture,
-                    $"Blob metadata is too large ({total} bytes). Azure Blob Storage caps blob metadata (all keys and values) at {_MaxTotalMetadataLength} bytes. Reduce Upload-Metadata or the number of partial uploads in the concatenation."
+                    $"Blob metadata is too large ({total} bytes). Azure Blob Storage caps blob metadata (all keys and values) at {_MaxTotalMetadataLength} bytes, and {_MaxTotalMetadataLength - limit} of them are kept for the upload's expiration, its removal deadline, and its consumer's claim. Reduce Upload-Metadata or the number of partial uploads in the concatenation."
                 )
             );
         }

@@ -226,6 +226,10 @@ public interface ICache<T>
     );
 
     /// <summary>Removes all cached items for the specified cache keys. Returns the number removed.</summary>
+    /// <remarks>
+    /// A provider that cannot remove some of the keys still tries the others, then throws the first failure, so a
+    /// returned count always means every key is gone.
+    /// </remarks>
     ValueTask<int> RemoveAllAsync(IEnumerable<string> cacheKeys, CancellationToken cancellationToken = default);
 
     /// <summary>

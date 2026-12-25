@@ -777,7 +777,7 @@ public sealed class FaultInjectingDataStorage(IDataStorage inner, FaultScript fa
         );
     }
 
-    public ValueTask<bool> StoreReceivedExceptionMessageAsync(
+    public ValueTask<ReceivedExceptionStoreOutcome> StoreReceivedExceptionMessageAsync(
         string name,
         string consumerIdentity,
         MediumMessage message,
@@ -799,7 +799,7 @@ public sealed class FaultInjectingDataStorage(IDataStorage inner, FaultScript fa
         );
     }
 
-    public ValueTask<bool> StoreReceivedExceptionMessageAsync(
+    public ValueTask<ReceivedExceptionStoreOutcome> StoreReceivedExceptionMessageAsync(
         string name,
         string consumerIdentity,
         string content,

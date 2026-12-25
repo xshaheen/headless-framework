@@ -1,7 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Reflection;
 using Headless.DistributedLocks;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
 
@@ -121,7 +123,12 @@ public sealed class DistributedLockExtensionsTests : TestBase
         await provider.TryUsingAsync(
             resource,
             () => Task.CompletedTask,
-            new DistributedLockAcquireOptions { TimeUntilExpires = timeUntilExpires, AcquireTimeout = acquireTimeout },
+            new DistributedLockAcquireOptions
+            {
+                TimeUntilExpires = timeUntilExpires,
+                AcquireTimeout = acquireTimeout,
+                ReleaseOnDispose = false,
+            },
             cancellationToken
         );
 
@@ -138,82 +145,6 @@ public sealed class DistributedLockExtensionsTests : TestBase
                     && o.Monitoring == LockMonitoringMode.None
                 ),
                 cancellationToken
-            );
-    }
-
-    [Fact]
-    public async Task should_pass_options_to_sync_try_using_and_force_monitoring_off()
-    {
-        // given
-        var provider = Substitute.For<IDistributedLock>();
-        var distributedLock = Substitute.For<IDistributedLease>();
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions?>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<IDistributedLease?>(distributedLock));
-        var workExecuted = false;
-        var options = new DistributedLockAcquireOptions
-        {
-            TimeUntilExpires = TimeSpan.FromSeconds(10),
-            AcquireTimeout = TimeSpan.FromSeconds(2),
-            ReleaseOnDispose = false,
-            Monitoring = LockMonitoringMode.Monitor,
-        };
-
-        // when
-        var result = await provider.TryUsingAsync("resource", () => workExecuted = true, options, AbortToken);
-
-        // then
-        result.Should().BeTrue();
-        workExecuted.Should().BeTrue();
-        await provider
-            .Received(1)
-            .TryAcquireAsync(
-                "resource",
-                Arg.Is<DistributedLockAcquireOptions?>(o =>
-                    o != null
-                    && o.TimeUntilExpires == options.TimeUntilExpires
-                    && o.AcquireTimeout == options.AcquireTimeout
-                    && o.ReleaseOnDispose
-                    && o.Monitoring == LockMonitoringMode.None
-                ),
-                AbortToken
-            );
-    }
-
-    [Fact]
-    public async Task should_pass_options_to_sync_state_try_using()
-    {
-        // given
-        var provider = Substitute.For<IDistributedLock>();
-        var distributedLock = Substitute.For<IDistributedLease>();
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions?>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<IDistributedLease?>(distributedLock));
-        var observedState = 0;
-
-        // when
-        var result = await provider.TryUsingAsync(
-            "resource",
-            42,
-            state => observedState = state,
-            new DistributedLockAcquireOptions { TimeUntilExpires = TimeSpan.FromSeconds(10) },
-            AbortToken
-        );
-
-        // then
-        result.Should().BeTrue();
-        observedState.Should().Be(42);
-        await provider
-            .Received(1)
-            .TryAcquireAsync(
-                "resource",
-                Arg.Is<DistributedLockAcquireOptions?>(o =>
-                    o != null
-                    && o.TimeUntilExpires == TimeSpan.FromSeconds(10)
-                    && o.ReleaseOnDispose
-                    && o.Monitoring == LockMonitoringMode.None
-                ),
-                AbortToken
             );
     }
 
@@ -425,83 +356,177 @@ public sealed class DistributedLockExtensionsTests : TestBase
     }
 
     [Fact]
-    public async Task should_map_timespan_arguments_into_options_for_sync_work()
+    public void should_expose_no_lock_operation_that_takes_work_returning_void()
     {
-        // given
-        var provider = Substitute.For<IDistributedLock>();
-        var distributedLock = Substitute.For<IDistributedLease>();
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions?>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<IDistributedLease?>(distributedLock));
-        var workExecuted = false;
-        var timeUntilExpires = TimeSpan.FromMinutes(3);
-        var acquireTimeout = TimeSpan.FromSeconds(7);
+        // given - a void delegate also accepts a call that returns Task or ValueTask, and drops the result: the lock
+        // would be released while the work still runs
+        Type[] lockContracts =
+        [
+            typeof(IDistributedLock),
+            typeof(IDistributedReadWriteLock),
+            typeof(IDistributedSemaphore),
+            typeof(IDistributedSemaphoreProvider),
+        ];
 
-        // when — the TimeSpan convenience overload builds the options itself
-        var result = await provider.TryUsingAsync(
-            "resource",
-            () => workExecuted = true,
-            timeUntilExpires,
-            acquireTimeout,
-            AbortToken
-        );
+        // when
+        var work = typeof(DistributedLockExtensions)
+            .Assembly.GetExportedTypes()
+            .SelectMany(static type =>
+                type.GetMethods(
+                    BindingFlags.Public | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly
+                )
+            )
+            .Where(method => method.GetParameters().Any(parameter => lockContracts.Contains(parameter.ParameterType)))
+            .SelectMany(static method =>
+                method
+                    .GetParameters()
+                    .Where(static parameter => typeof(Delegate).IsAssignableFrom(parameter.ParameterType))
+                    .Select(parameter =>
+                        (
+                            Method: method.ToString(),
+                            Returns: parameter.ParameterType.GetMethod(nameof(Action.Invoke))!.ReturnType
+                        )
+                    )
+            )
+            .ToList();
 
-        // then — sync work cannot observe loss, so monitoring is forced off
-        result.Should().BeTrue();
-        workExecuted.Should().BeTrue();
-        await provider
-            .Received(1)
-            .TryAcquireAsync(
-                "resource",
-                Arg.Is<DistributedLockAcquireOptions?>(o =>
-                    o != null
-                    && o.TimeUntilExpires == timeUntilExpires
-                    && o.AcquireTimeout == acquireTimeout
-                    && o.ReleaseOnDispose
-                    && o.Monitoring == LockMonitoringMode.None
-                ),
-                AbortToken
-            );
+        // then
+        work.Should().NotBeEmpty();
+        work.Should().NotContain(static item => item.Returns == typeof(void));
     }
 
     [Fact]
-    public async Task should_map_timespan_arguments_into_options_for_sync_state_work()
+    public Task should_hold_lock_until_async_lambda_completes()
+    {
+        return _AssertHeldUntilWorkCompletesAsync(
+            static (locks, work, options, token) =>
+                locks.TryUsingAsync(
+                    "resource",
+                    async () =>
+                    {
+                        await Task.Yield();
+                        await work.RunAsync();
+                    },
+                    options,
+                    token
+                )
+        );
+    }
+
+    [Fact]
+    public Task should_hold_lock_until_method_group_task_completes()
+    {
+        return _AssertHeldUntilWorkCompletesAsync(
+            static (locks, work, options, token) => locks.TryUsingAsync("resource", work.RunAsync, options, token)
+        );
+    }
+
+    [Fact]
+    public Task should_hold_lock_until_token_work_completes()
+    {
+        return _AssertHeldUntilWorkCompletesAsync(
+            static (locks, work, options, token) =>
+                locks.TryUsingAsync("resource", _ => work.RunAsync(), options, token)
+        );
+    }
+
+    [Fact]
+    public Task should_hold_lock_until_state_work_completes()
+    {
+        return _AssertHeldUntilWorkCompletesAsync(
+            static (locks, work, options, token) =>
+                locks.TryUsingAsync("resource", work, static state => state.RunAsync(), options, token)
+        );
+    }
+
+    [Fact]
+    public Task should_hold_lock_until_state_and_token_work_completes()
+    {
+        return _AssertHeldUntilWorkCompletesAsync(
+            static (locks, work, options, token) =>
+                locks.TryUsingAsync("resource", work, static (state, _) => state.RunAsync(), options, token)
+        );
+    }
+
+    [Fact]
+    public async Task should_release_lock_and_surface_exception_when_work_throws()
     {
         // given
-        var provider = Substitute.For<IDistributedLock>();
-        var distributedLock = Substitute.For<IDistributedLease>();
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions?>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<IDistributedLease?>(distributedLock));
-        var observedState = 0;
-        var timeUntilExpires = TimeSpan.FromMinutes(3);
-        var acquireTimeout = TimeSpan.FromSeconds(7);
+        await using var services = _CreateInMemoryServices();
+        var locks = services.GetRequiredService<IDistributedLock>();
 
         // when
-        var result = await provider.TryUsingAsync(
-            "resource",
-            42,
-            state => observedState = state,
-            timeUntilExpires,
-            acquireTimeout,
-            AbortToken
-        );
-
-        // then
-        result.Should().BeTrue();
-        observedState.Should().Be(42);
-        await provider
-            .Received(1)
-            .TryAcquireAsync(
+        var act = () =>
+            locks.TryUsingAsync(
                 "resource",
-                Arg.Is<DistributedLockAcquireOptions?>(o =>
-                    o != null
-                    && o.TimeUntilExpires == timeUntilExpires
-                    && o.AcquireTimeout == acquireTimeout
-                    && o.ReleaseOnDispose
-                    && o.Monitoring == LockMonitoringMode.None
-                ),
+                static async () =>
+                {
+                    await Task.Yield();
+                    throw new InvalidOperationException("work failed");
+                },
+                _WorkOptions,
                 AbortToken
             );
+
+        // then
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("work failed");
+        await using var next = await locks.TryAcquireAsync("resource", _TryOnceOptions, AbortToken);
+        next.Should().NotBeNull();
+    }
+
+    private static readonly DistributedLockAcquireOptions _WorkOptions = new()
+    {
+        TimeUntilExpires = TimeSpan.FromMinutes(5),
+    };
+
+    private static readonly DistributedLockAcquireOptions _TryOnceOptions = new() { AcquireTimeout = TimeSpan.Zero };
+
+    private static async Task _AssertHeldUntilWorkCompletesAsync(
+        Func<IDistributedLock, SuspendedWork, DistributedLockAcquireOptions, CancellationToken, Task<bool>> tryUsing
+    )
+    {
+        // given
+        await using var services = _CreateInMemoryServices();
+        var locks = services.GetRequiredService<IDistributedLock>();
+        var work = new SuspendedWork();
+
+        // when
+        var run = tryUsing(locks, work, _WorkOptions, AbortToken);
+        await work.Started.Bounded();
+        await using var whileRunning = await locks.TryAcquireAsync("resource", _TryOnceOptions, AbortToken);
+        work.Complete();
+        var result = await run.Bounded();
+        await using var afterwards = await locks.TryAcquireAsync("resource", _TryOnceOptions, AbortToken);
+
+        // then
+        whileRunning.Should().BeNull();
+        result.Should().BeTrue();
+        afterwards.Should().NotBeNull();
+    }
+
+    private static ServiceProvider _CreateInMemoryServices()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessDistributedLocks(static setup => setup.UseInMemory());
+
+        return services.BuildServiceProvider();
+    }
+
+    private sealed class SuspendedWork
+    {
+        private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _completed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task Started => _started.Task;
+
+        public void Complete() => _completed.TrySetResult();
+
+        public Task RunAsync()
+        {
+            _started.TrySetResult();
+
+            return _completed.Task;
+        }
     }
 }

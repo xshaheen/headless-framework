@@ -24,21 +24,24 @@ internal static class TenantContextScope
         return value;
     }
 
+    /// <summary>
+    /// Runs the caller's scope under the envelope's tenant, or under no tenant when the envelope names none, so work for
+    /// a tenantless message never picks up a tenant the caller runs under.
+    /// </summary>
     public static IDisposable? ChangeFromEnvelope(IServiceProvider serviceProvider, Message message, ILogger? logger)
     {
-        var tenantId = ResolveTenantId(message.Headers, logger);
-        if (tenantId is null)
-        {
-            return null;
-        }
-
         var currentTenant = serviceProvider.GetService<ICurrentTenant>();
         if (currentTenant is null)
         {
             return null;
         }
 
-        logger?.TenantContextSwitched(tenantId);
+        var tenantId = ResolveTenantId(message.Headers, logger);
+        if (tenantId is not null)
+        {
+            logger?.TenantContextSwitched(tenantId);
+        }
+
         return currentTenant.Change(tenantId);
     }
 }

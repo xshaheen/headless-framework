@@ -7,7 +7,10 @@ using Microsoft.Extensions.Logging;
 
 namespace Headless.Messaging;
 
-/// <summary>Restores <see cref="ICurrentTenant"/> from the resolved consume tenant for the inner handler.</summary>
+/// <summary>
+/// Sets <see cref="ICurrentTenant"/> to the resolved consume tenant for the inner handler. A message without a tenant
+/// runs with no tenant, never with one the consumer loop happens to carry.
+/// </summary>
 [PublicAPI]
 public sealed class TenantPropagationConsumeMiddleware(
     ICurrentTenant currentTenant,
@@ -25,15 +28,12 @@ public sealed class TenantPropagationConsumeMiddleware(
         Argument.IsNotNull(context);
         Argument.IsNotNull(next);
 
-        if (context.TenantId is not { } value)
+        if (context.TenantId is { } tenantId)
         {
-            await next().ConfigureAwait(false);
-            return;
+            logger?.TenantContextSwitched(tenantId);
         }
 
-        logger?.TenantContextSwitched(value);
-
-        using var scope = _currentTenant.Change(value);
+        using var scope = _currentTenant.Change(context.TenantId);
         await next().ConfigureAwait(false);
     }
 }

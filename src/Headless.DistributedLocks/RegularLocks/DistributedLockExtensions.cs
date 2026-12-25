@@ -204,7 +204,11 @@ public static class DistributedLockExtensions
         /// Tries to acquire a lock for a specified <paramref name="resource"/> and execute the <paramref name="work"/>.
         /// </summary>
         /// <param name="resource">The resource to acquire the lock for.</param>
-        /// <param name="work">The async work to execute while holding the lock.</param>
+        /// <param name="work">
+        /// The work to execute while holding the lock. The lock is released only after the returned task completes.
+        /// Return <see cref="Task.CompletedTask"/> from synchronous work, and await a call that returns
+        /// <see cref="ValueTask"/> inside an async lambda.
+        /// </param>
         /// <param name="options">
         /// Per-call configuration. See <see cref="DistributedLockAcquireOptions"/>.
         /// The extension owns the handle lifetime, so <see cref="DistributedLockAcquireOptions.ReleaseOnDispose"/>
@@ -335,107 +339,6 @@ public static class DistributedLockExtensions
             {
                 await work(state, cancellationToken).ConfigureAwait(false);
             }
-
-            return true;
-        }
-
-        /// <summary>
-        /// Tries to acquire a lock for <paramref name="resource"/> and runs a synchronous
-        /// <paramref name="work"/> delegate. Synchronous work cannot observe a lease-lost
-        /// cancellation, so this overload always passes <see cref="LockMonitoringMode.None"/>.
-        /// Use the <see cref="Func{Task}"/>-receiving overload when you want lease monitoring.
-        /// </summary>
-        public async Task<bool> TryUsingAsync(
-            string resource,
-            Action work,
-            TimeSpan? timeUntilExpires = null,
-            TimeSpan? acquireTimeout = null,
-            CancellationToken cancellationToken = default
-        )
-        {
-            var options = new DistributedLockAcquireOptions
-            {
-                TimeUntilExpires = timeUntilExpires,
-                AcquireTimeout = acquireTimeout,
-            };
-
-            return await provider.TryUsingAsync(resource, work, options, cancellationToken).ConfigureAwait(false);
-        }
-
-        /// <inheritdoc cref="TryUsingAsync(IDistributedLock,string,Action,TimeSpan?,TimeSpan?,CancellationToken)"/>
-        public async Task<bool> TryUsingAsync(
-            string resource,
-            Action work,
-            DistributedLockAcquireOptions? options,
-            CancellationToken cancellationToken = default
-        )
-        {
-            options = (options ?? new DistributedLockAcquireOptions()) with
-            {
-                ReleaseOnDispose = true,
-                Monitoring = LockMonitoringMode.None,
-            };
-
-            await using var distributedLock = await provider
-                .TryAcquireAsync(resource, options, cancellationToken)
-                .ConfigureAwait(false);
-
-            if (distributedLock is null)
-            {
-                return false;
-            }
-
-            work();
-
-            return true;
-        }
-
-        /// <inheritdoc cref="TryUsingAsync(IDistributedLock,string,Action,TimeSpan?,TimeSpan?,CancellationToken)"/>
-        public async Task<bool> TryUsingAsync<TState>(
-            string resource,
-            TState state,
-            Action<TState> work,
-            TimeSpan? timeUntilExpires = null,
-            TimeSpan? acquireTimeout = null,
-            CancellationToken cancellationToken = default
-        )
-        {
-            var options = new DistributedLockAcquireOptions
-            {
-                TimeUntilExpires = timeUntilExpires,
-                AcquireTimeout = acquireTimeout,
-            };
-
-            return await provider
-                .TryUsingAsync(resource, state, work, options, cancellationToken)
-                .ConfigureAwait(false);
-        }
-
-        /// <inheritdoc cref="TryUsingAsync{TState}(IDistributedLock,string,TState,Action{TState},TimeSpan?,TimeSpan?,CancellationToken)"/>
-        public async Task<bool> TryUsingAsync<TState>(
-            string resource,
-            TState state,
-            Action<TState> work,
-            DistributedLockAcquireOptions? options,
-            CancellationToken cancellationToken = default
-        )
-        {
-            options = (options ?? new DistributedLockAcquireOptions()) with
-            {
-                ReleaseOnDispose = true,
-                Monitoring = LockMonitoringMode.None,
-            };
-
-            await using var distributedLock = await provider
-                .TryAcquireAsync(resource, options, cancellationToken)
-                .ConfigureAwait(false);
-
-            if (distributedLock is null)
-            {
-                return false;
-            }
-
-            work(state);
 
             return true;
         }

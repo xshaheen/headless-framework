@@ -29,6 +29,7 @@ internal sealed class JobAttemptState : IDisposable
     private JobPendingStepResult? _bufferedResult;
     private string? _selectedDecisionPath;
     private FatalFailure? _fatalVerdict;
+    private Exception? _unreadableRequest;
 
     internal JobAttemptState(
         Guid jobId,
@@ -276,6 +277,55 @@ internal sealed class JobAttemptState : IDisposable
             _ = _RecordInvalidDecisionLocked("Decider step completed without selecting a declared decision path.");
             return _fatalVerdict;
         }
+    }
+
+    /// <summary>
+    /// Records the failure to decode this run's stored request, so the attempt it ends is not retried.
+    /// </summary>
+    internal void RecordUnreadableRequest(Exception exception)
+    {
+        Argument.IsNotNull(exception);
+
+        lock (_stateLock)
+        {
+            _unreadableRequest ??= exception;
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="failure"/> is the recorded decode failure or carries it as a cause. Matching the instance
+    /// keeps a run that handled the unreadable request, or whose handler threw a <c>JsonException</c> of its own, on the
+    /// ordinary retry path.
+    /// </summary>
+    internal bool IsUnreadableRequest(Exception failure)
+    {
+        Argument.IsNotNull(failure);
+
+        Exception? unreadable;
+        lock (_stateLock)
+        {
+            unreadable = _unreadableRequest;
+        }
+
+        return unreadable is not null && _HasCause(failure, unreadable);
+    }
+
+    private static bool _HasCause(Exception failure, Exception cause)
+    {
+        for (var current = failure; current is not null; current = current.InnerException)
+        {
+            if (ReferenceEquals(current, cause))
+            {
+                return true;
+            }
+
+            if (current is AggregateException { InnerExceptions.Count: > 1 } aggregate)
+            {
+                return aggregate.InnerExceptions.Any(inner => _HasCause(inner, cause));
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

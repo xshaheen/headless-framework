@@ -113,7 +113,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
     }
 
     [Fact]
-    public virtual async Task should_consume_only_the_callers_finished_upload_and_restore_retention_on_failure_or_keep()
+    public virtual async Task should_consume_only_the_callers_finished_upload_and_leave_its_retention_on_failure_or_keep()
     {
         await _StartHostAsync(scopeByTenant: true, finishedUploadRetention: TimeSpan.FromDays(1));
         var content = Faker.Random.Bytes(80 * 1024);
@@ -606,7 +606,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
                     var store = context.RequestServices.GetRequiredService<ITusStore>();
                     (await ((ITusUploadLifecycleStore)store).GetRetentionDeadlineAsync(fileId, token))
                         .Should()
-                        .BeNull();
+                        .Be(upload.ExpiresAt);
                     if (context.Request.Query.ContainsKey("fail"))
                     {
                         throw new InvalidDataException("Transient processing failure");

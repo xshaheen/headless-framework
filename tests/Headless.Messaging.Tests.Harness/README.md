@@ -465,7 +465,7 @@ make messaging-quarantine-check    # every quarantine links an open issue
 ```csharp
 // In TransportConsumerConformanceTestsBase
 [Fact]
-[Guarantee("MSG-SETTLE-09")]
+[Guarantee("MSG-<AREA>-<NN>")]
 public virtual async Task should_handle_new_scenario()
 {
     RequireSupport(TransportConformanceScenario.NewScenario);

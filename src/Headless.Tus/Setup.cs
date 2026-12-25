@@ -3,6 +3,7 @@
 using FileSignatures;
 using Headless.Api;
 using Headless.Checks;
+using Headless.Hosting;
 using Headless.IO;
 using Headless.Logging;
 using Headless.Tus.Internal;
@@ -83,6 +84,7 @@ public static class SetupTus
         }
 
         services.TryAddSingleton(TimeProvider.System);
+        services.AddHeadlessGuidGenerator();
         services.AddMetrics();
         services.AddSingleton<TusMetrics>();
         services.Configure<TusExpiredUploadsCleanupOptions, TusExpiredUploadsCleanupOptionsValidator>(_ => { });

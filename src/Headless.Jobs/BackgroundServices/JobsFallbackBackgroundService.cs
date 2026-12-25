@@ -383,7 +383,8 @@ internal sealed class JobsFallbackBackgroundService(
 
     // Idempotency reservations are only reused when their own key returns, so with distinct keys the store would keep
     // every key ever used. Gated like the stall sweep: once per period, also while timed-out work drains, and stamped
-    // before the call so a failing sweep is not retried on the next spin.
+    // before the call so a failing sweep is not retried on the next spin. It recovers no work, so its failure is logged
+    // here instead of ending the pass before the timed-out work is re-dispatched.
     private async Task _DeleteExpiredReservationsAsync(CancellationToken cancellationToken)
     {
         if (
@@ -401,28 +402,40 @@ internal sealed class JobsFallbackBackgroundService(
             return;
         }
 
-        await internalJobsManager.DeleteExpiredIdempotencyReservationsAsync(cancellationToken).ConfigureAwait(false);
-        const int maxSignalSweepBatchesPerPass = 20;
-        for (var pass = 0; pass < maxSignalSweepBatchesPerPass; pass++)
+        try
         {
-            var sweep = await internalJobsManager.SweepExpiredSignalKeysAsync(cancellationToken).ConfigureAwait(false);
-            if (
-                sweep is null
-                || (
-                    sweep.ExpiredUnmatchedReplies.Count < JobValueLimits.DefaultSignalSweepBatchSize
-                    && sweep.DeletedTombstones < JobValueLimits.DefaultSignalSweepBatchSize
-                )
-            )
+            await internalJobsManager
+                .DeleteExpiredIdempotencyReservationsAsync(cancellationToken)
+                .ConfigureAwait(false);
+            const int maxSignalSweepBatchesPerPass = 20;
+            for (var pass = 0; pass < maxSignalSweepBatchesPerPass; pass++)
             {
-                break;
+                var sweep = await internalJobsManager
+                    .SweepExpiredSignalKeysAsync(cancellationToken)
+                    .ConfigureAwait(false);
+                if (
+                    sweep is null
+                    || (
+                        sweep.ExpiredUnmatchedReplies.Count < JobValueLimits.DefaultSignalSweepBatchSize
+                        && sweep.DeletedTombstones < JobValueLimits.DefaultSignalSweepBatchSize
+                    )
+                )
+                {
+                    break;
+                }
             }
+
+            _reservationDuty?.RecordProgress();
         }
-        _reservationDuty?.RecordProgress();
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogJobsExpiredKeySweepFailed(exception, _fallbackJobPeriod);
+        }
     }
 
     // Deletes finished runs past their retention window. Gated like the sweeps above, and bounded per pass so the first
-    // sweep over a long history cannot hold back the timed-out work behind it. Unlike them it recovers nothing, so its
-    // failure is logged here instead of ending the pass before that work is re-dispatched.
+    // sweep over a long history cannot hold back the timed-out work behind it. Like the expired-key sweep it recovers no
+    // work, so its failure is logged here instead of ending the pass before that work is re-dispatched.
     private async Task _PurgeFinishedJobsAsync(CancellationToken cancellationToken)
     {
         if (
@@ -727,4 +740,16 @@ internal static partial class JobsFallbackBackgroundServiceLog
         Message = "Deleted expired workflows past their retention window: {WorkflowCount} workflows."
     )]
     internal static partial void LogJobsWorkflowRetentionSwept(this ILogger logger, int workflowCount);
+
+    [LoggerMessage(
+        EventId = 3247,
+        Level = LogLevel.Warning,
+        Message = "The expired-key sweep failed; expired idempotency reservations and signal keys stay until it runs "
+            + "again in {FallbackPeriod}."
+    )]
+    internal static partial void LogJobsExpiredKeySweepFailed(
+        this ILogger logger,
+        Exception exception,
+        TimeSpan fallbackPeriod
+    );
 }
