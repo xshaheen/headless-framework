@@ -258,6 +258,7 @@ await factory.RunAsync(db, async (unit, ct) =>
 - **One attempt.** An enlisted batch is not retried on a concurrent-writer collision. The failed statement aborts the unit's transaction, and the unit's owner decides whether to run the unit again.
 - **After commit.** The cache update and `FeatureChangedMessage` run after the unit commits. A rolled-back unit does neither.
 - **Replay.** Inside an owned `RunAsync` block, the writes replay with the block. Inside an observed unit (a domain-event handler in the `HeadlessDbContext` save pipeline), the first write calls `IUnitOfWork.PreventRetry()`.
+- **Custom providers.** `unit.Features` refuses an `IFeatureValueProvider` that does not also implement `IEnlistableFeatureValueProvider`. See [Custom value providers](#custom-value-providers).
 - **Replacing `IFeatureManager`.** `unit.Features` keeps using the framework's implementation.
 
 **Verify:** in a test, throw after `unit.Features.SetForTenantAsync(...)` inside `RunAsync` and assert `GetForTenantAsync` still returns the old value.
@@ -496,7 +497,7 @@ Implement `IFeatureValueReadProvider` (read-only) or `IFeatureValueProvider` (re
 
 - Implement `IFeatureValueReadProvider.GetAllAsync`. Every multi-name read (`GetAllAsync(featureNames)`, `GetAllAsync(providerName, …)`, multi-name `IsEnabledAsync` and `EnsureEnabledAsync`, and batched fallback comparisons) asks each provider once with the whole batch through it. Without it, the provider's features disappear from bulk results.
 - `IFeatureValueProvider.SetAllAsync` defaults to one `SetAsync` or `ClearAsync` per entry; override it when your source can apply a batch atomically. Implement `IFeatureValueProvider.DeleteAllAsync` to delete every value stored under a provider key in one operation.
-- To join a unit of work, override `GetAllEnlistedAsync` (and `GetOrDefaultEnlistedAsync`, both defaulting to their ordinary reads), `SetAllEnlistedAsync`, and `DeleteAllEnlistedAsync` (both default to throwing `NotSupportedException`). A custom `IFeatureValueRecordRepository` likewise implements `GetListEnlistedAsync` and `SaveEnlistedAsync`.
+- To join a unit of work, also implement `IEnlistableFeatureValueProvider` (`SetAllEnlistedAsync` and `DeleteAllEnlistedAsync`). `StoreFeatureValueProvider` already does. Without it, a write or delete through `unit.Features` throws `NotSupportedException` naming the provider and the interface, and writes nothing in the unit. A provider that reads the unit's database also overrides `GetAllEnlistedAsync` and `GetOrDefaultEnlistedAsync`, which default to the ordinary reads. A custom `IFeatureValueRecordRepository` likewise implements `GetListEnlistedAsync` and `SaveEnlistedAsync`.
 
 ### Client-visible features
 

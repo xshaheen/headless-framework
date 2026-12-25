@@ -23,8 +23,8 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
 
     private readonly ICurrentTenant _currentTenant = Substitute.For<ICurrentTenant>();
     private readonly IBus _bus = Substitute.For<IBus>();
-    private readonly IFeatureValueProvider _writer = Substitute.For<IFeatureValueProvider>();
-    private readonly IFeatureValueProvider _fallback = Substitute.For<IFeatureValueProvider>();
+    private readonly IEnlistableFeatureValueProvider _writer = Substitute.For<IEnlistableFeatureValueProvider>();
+    private readonly IEnlistableFeatureValueProvider _fallback = Substitute.For<IEnlistableFeatureValueProvider>();
     private readonly IUnitOfWork _unit = Substitute.For<IUnitOfWork>();
     private readonly List<Func<ValueTask>> _afterCommit = [];
     private readonly FeatureManager _sut;
@@ -169,7 +169,29 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
             _sut.SetAsync(_unit, _Values("Reports", "true"), _Writer, "tenant-a", forceToSet: true, AbortToken);
 
         // then
-        await act.Should().ThrowAsync<NotSupportedException>().WithMessage($"*'{_Writer}'*");
+        await act.Should()
+            .ThrowAsync<NotSupportedException>()
+            .WithMessage($"*'{_Writer}'*{nameof(IEnlistableFeatureValueProvider)}*");
+        _afterCommit.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_refuse_every_provider_of_a_name_when_one_cannot_enlist()
+    {
+        // given two writers under one name, of which only the first can join the unit
+        _Define("Reports");
+        _valueProviderManager.ValueProviders.Returns([_writer, new AutonomousOnlyProvider(_Writer)]);
+
+        // when
+        var set = () =>
+            _sut.SetAsync(_unit, _Values("Reports", "true"), _Writer, "tenant-a", cancellationToken: AbortToken);
+        var delete = () => _sut.DeleteAsync(_unit, _Writer, "tenant-a", AbortToken);
+
+        // then the unit holds no half of the write or the delete
+        await set.Should().ThrowAsync<NotSupportedException>().WithMessage($"*'{_Writer}'*");
+        await delete.Should().ThrowAsync<NotSupportedException>().WithMessage($"*'{_Writer}'*");
+        await _writer.DidNotReceiveWithAnyArgs().SetAllEnlistedAsync(default!, default!, default, AbortToken);
+        await _writer.DidNotReceiveWithAnyArgs().DeleteAllEnlistedAsync(default!, default, AbortToken);
         _afterCommit.Should().BeEmpty();
     }
 
@@ -193,7 +215,7 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
     public async Task should_delete_through_every_writable_provider_and_announce_the_names_once_after_commit()
     {
         // given two writable providers under one name that store overlapping names
-        var second = Substitute.For<IFeatureValueProvider>();
+        var second = Substitute.For<IEnlistableFeatureValueProvider>();
         second.Name.Returns(_Writer);
         _valueProviderManager.ValueProviders.Returns([_writer, second, _fallback]);
         _writer.DeleteAllEnlistedAsync(_unit, "tenant-a", AbortToken).Returns(["Reports", "Exports"]);
