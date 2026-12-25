@@ -327,8 +327,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
         {
             // Shutdown drain (StopAsync freezes the pool, then waits for running tasks while this loop is still
             // alive) or manual-start freeze: the pool accepts no admissions, so claiming or queuing would only
-            // throw into the fault path — which releases every Queued row this owner holds, un-claiming the very
-            // backlog the drain is waiting beside, once per second for the whole drain window. Mirror the
+            // throw into the fault path once per second for the whole drain window. Mirror the
             // fallback service's guard instead: release this wake's parked claims explicitly and idle until the
             // loop token fires or the pool resumes. A released row's former owner fails the ownership predicate
             // on the Queued→InProgress transition, so a racing admission drops it rather than double-running.
@@ -536,12 +535,14 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
             _executionContext.NotifyCoreAction(ex.ToString(), CoreNotifyActionType.NotifyHostExceptionMessage);
         }
 
-        // The claimed-but-undispatched rows live in the execution context, exactly as in the two cancellation arms
-        // above. Passing [] here released nothing at all (ReleaseAcquiredResources skips both provider calls for an
-        // empty non-null array), so every claim held at the time of an unexpected failure stayed leased until it
-        // lapsed. Rows abandoned mid-claim-enumeration are released by the manager at the source instead — they never
-        // reach an execution context.
-        await _TryReleaseClaimsAsync().ConfigureAwait(false);
+        // Explicit ids only, as in the two cancellation arms above: the empty form releases every Queued row this owner
+        // holds. A poll that fails before it claimed anything would then take back the rows an enqueue has just claimed
+        // for immediate dispatch, and once they are past the peek's look-back only the fallback sweep can run them. The
+        // manager releases what a failed poll had claimed itself, because those rows never reach an execution context.
+        if (_executionContext.Functions.Length != 0)
+        {
+            await _TryReleaseClaimsAsync().ConfigureAwait(false);
+        }
     }
 
     // Runs from the loop's exception handlers, where a throw would fault ExecuteAsync and stop the host: the store that

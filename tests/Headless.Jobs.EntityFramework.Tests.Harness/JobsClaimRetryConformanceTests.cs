@@ -306,8 +306,97 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
             callerStopsWaiting: true
         );
 
+    /// <summary>
+    /// The scheduler sleeps on this read. A deadlock on either of its statements must cost it a retry, not the poll: a
+    /// failed poll is repeated only after a second.
+    /// </summary>
+    [Theory]
+    [InlineData("StoreNow")] // the earliest due time
+    [InlineData(nameof(TimeJobEntity.Culture))] // the rows due then
+    public virtual async Task peeking_the_next_due_jobs_retries_a_deadlock(string selectedColumn)
+    {
+        var ct = AbortToken;
+        var fault = new _CountingReadFaultInterceptor(
+            command => command.CommandText.Contains(selectedColumn, StringComparison.OrdinalIgnoreCase),
+            failuresToInject: 1,
+            CreateTransientClaimFailure
+        );
+        await using var host = await fixture.StartHostAsync(
+            "peek-deadlock",
+            waitForStampOwner: true,
+            stopBackgroundRecovery: true,
+            interceptor: fault,
+            cancellationToken: ct
+        );
+        var job = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "peek-deadlock",
+            ScheduledAt = _FarFuture,
+        };
+        await host.Persistence.AddTimeJobsAsync([job], ct);
+        fault.Arm();
+
+        var peek = await host.Persistence.GetEarliestTimeJobsAsync(ct);
+
+        fault.InjectedFailureCount.Should().Be(1);
+        peek.Jobs.Select(x => x.Id).Should().Equal(job.Id);
+    }
+
+    /// <summary>
+    /// A scheduler poll that fails gives back only what it claimed itself. A row this node holds for another path, here
+    /// an immediate claim whose job still waits for a worker, must keep its claim, or only the fallback sweep runs it.
+    /// </summary>
+    [Fact]
+    public virtual async Task a_failed_poll_leaves_the_claims_of_other_paths_alone()
+    {
+        var ct = AbortToken;
+        // The restart below can cancel the first poll that fails, so a second one makes sure that a poll fails by itself.
+        const int failures = 2;
+        var fault = new _CountingReadFaultInterceptor(
+            command =>
+                command.CommandText.Contains("StoreNow", StringComparison.Ordinal)
+                && command.CommandText.Contains(fixture.QualifiedTimeJobsTable, StringComparison.Ordinal),
+            failures,
+            // Not a transient fault, so neither the store nor a retrying execution strategy repeats the read.
+            () => new InvalidOperationException("The injected poll failure.")
+        );
+        await using var host = await fixture.StartHostAsync(
+            "failed-poll-claims",
+            interceptor: fault,
+            runBackgroundServices: true,
+            cancellationToken: ct
+        );
+        var id = await SeedTimeJobAsync(host.Persistence, ct);
+        var claimed = (
+            await ((IJobImmediateAdmission<CronJobEntity>)host.Persistence).QueueImmediateTimeJobsAsync([id], ct)
+        )
+            .Should()
+            .ContainSingle()
+            .Subject;
+        fault.Arm();
+
+        host.Services.GetRequiredService<IJobsHostScheduler>().Restart();
+        // The poll after the failed ones starts only once their cleanup is over.
+        await Eventually.UntilAsync(
+            _ => Task.FromResult(fault.AttemptCount > failures),
+            TimeSpan.FromSeconds(30),
+            TimeSpan.FromMilliseconds(50),
+            cancellationToken: ct,
+            conditionExpression: "the scheduler polls again after its failed polls"
+        );
+
+        var (status, lease, _, _) = await fixture.ReadTimeJobDetailAsync(id, ct);
+        status.Should().Be((int)JobStatus.Queued);
+        lease.State.Should().Be(RowLeaseState.Active);
+        lease.Generation.Should().Be(claimed.Lease.Generation);
+    }
+
     // A fixed past time is due on any database clock.
     private static readonly DateTime _PastDue = new(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+    // The peek returns the earliest row however far away it is, so a fixed future time needs no database clock.
+    private static readonly DateTime _FarFuture = new(2100, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
     protected static async Task<Guid> SeedTimeJobAsync(
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
