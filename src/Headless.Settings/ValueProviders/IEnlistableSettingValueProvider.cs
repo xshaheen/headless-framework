@@ -12,6 +12,8 @@ namespace Headless.Settings;
 /// <remarks>
 /// Each member does what its <see cref="ISettingValueProvider" /> counterpart does, on the unit's own transaction, so the
 /// unit's outcome alone decides whether the write happened. <see cref="StoreSettingValueProvider" /> implements it.
+/// <see cref="SetAllVersionedEnlistedAsync" /> defaults to throwing <see cref="NotSupportedException" />, like the
+/// versioned members of <see cref="ISettingValueProvider" />.
 /// </remarks>
 public interface IEnlistableSettingValueProvider : ISettingValueProvider
 {
@@ -45,4 +47,31 @@ public interface IEnlistableSettingValueProvider : ISettingValueProvider
         string? providerKey,
         CancellationToken cancellationToken
     );
+
+    /// <summary>
+    /// Persists <paramref name="values"/> like <see cref="SetAllEnlistedAsync"/>, but only while their group still has
+    /// <paramref name="expectedVersion"/>.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction holds the writes.</param>
+    /// <param name="values">The setting definitions and the values to store; the same group the version was read for.</param>
+    /// <param name="providerKey">Optional scoping key (e.g. tenant or user identifier).</param>
+    /// <param name="expectedVersion">The version <see cref="ISettingValueProvider.GetAllVersionedAsync"/> returned.</param>
+    /// <param name="cancellationToken">The abort token.</param>
+    /// <returns>The group's version after the write, computed inside the unit's transaction.</returns>
+    /// <exception cref="System.Data.DBConcurrencyException">The group changed after the version was read.</exception>
+    /// <exception cref="InvalidOperationException">The unit cannot host the writes.</exception>
+    /// <exception cref="NotSupportedException">This provider cannot write a versioned group inside a unit of work.</exception>
+    Task<string> SetAllVersionedEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyList<KeyValuePair<SettingDefinition, string?>> values,
+        string? providerKey,
+        string expectedVersion,
+        CancellationToken cancellationToken
+    )
+    {
+        throw new NotSupportedException(
+            $"The setting value provider '{Name}' cannot write a versioned group inside a unit of work. Derive it from "
+                + "StoreSettingValueProvider, or implement SetAllVersionedEnlistedAsync."
+        );
+    }
 }
