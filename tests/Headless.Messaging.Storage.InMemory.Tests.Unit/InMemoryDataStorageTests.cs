@@ -588,6 +588,48 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
         redelivered.InlineAttempts.Should().Be(0);
     }
 
+    [Fact]
+    public async Task should_store_a_redelivery_again_when_its_row_is_deleted_while_it_waits()
+    {
+        // given: a received message whose dispatch grace has passed, so a redelivery would refresh its row
+        var storage = _storage!;
+        var origin = CreateMessage();
+        var deletedRow = await storage.StoreReceivedMessageAsync("deleted-redelivery", "group", origin, AbortToken);
+        _fakeTimeProvider!.Advance(_messagingOptions!.Value.RetryPolicy.InitialDispatchGrace);
+        var redelivery = new TaskCompletionSource<MediumMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var broker = new Thread(() =>
+        {
+            try
+            {
+                var stored = storage.StoreReceivedMessageAsync("deleted-redelivery", "group", origin, AbortToken);
+                redelivery.SetResult(stored.Result);
+            }
+            catch (Exception exception)
+            {
+                redelivery.SetException(exception);
+            }
+        });
+
+        // when: the redelivery waits for the received rows while an operator deletes the message
+        var deleted = storage.ReadReceived(_ =>
+        {
+            broker.Start();
+
+            while (broker.IsAlive && !broker.ThreadState.HasFlag(ThreadState.WaitSleepJoin))
+            {
+                Thread.Yield();
+            }
+
+            return storage.DeleteReceivedMessageAsync(deletedRow.StorageId, AbortToken).Result;
+        });
+
+        // then: the redelivery is a stored row that a consumer can claim
+        var redelivered = await redelivery.Task;
+        deleted.Should().Be(1);
+        storage.ReceivedMessages.Should().ContainSingle().Which.Key.Should().Be(redelivered.StorageId);
+        (await _LeaseAsync(published: false, redelivered, TimeSpan.FromMinutes(1))).Should().BeTrue();
+    }
+
     #endregion
 
     [Fact]
