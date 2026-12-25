@@ -7,7 +7,7 @@ namespace Headless.Features;
 
 /// <summary>Configuration options for the feature management system.</summary>
 /// <remarks>
-/// Configure via <c>HeadlessFeaturesSetupBuilder.ConfigureManagement</c>. All properties are validated
+/// Configure via <c>HeadlessFeaturesSetupBuilder.ConfigureOptions</c>. All properties are validated
 /// on startup; an invalid value (for example a zero-length lock expiration) prevents the application from starting.
 /// </remarks>
 [ConfigurationSchema(SectionPath)]

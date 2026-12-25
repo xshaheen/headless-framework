@@ -54,7 +54,7 @@ public static class SetupHeadlessTenancyCatalog
         );
 
         // Registered unconditionally so IOptions<TenantCatalogOptions> resolves with framework defaults
-        // even when the app never calls HeadlessTenancyCatalogSetupBuilder.Configure(...).
+        // even when the app never calls HeadlessTenancyCatalogSetupBuilder.ConfigureOptions(...).
         services.AddOptions<TenantCatalogOptions, TenantCatalogOptionsValidator>();
 
         // Singleton: the ignored-identifiers FrozenSet is derived once from options and reused across

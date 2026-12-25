@@ -275,7 +275,7 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
         {
             setup.UseInMemory();
             setup.UseMessagingDelivery();
-            setup.Configure(o =>
+            setup.ConfigureOptions(o =>
             {
                 o.SendLeaseDuration = TimeSpan.FromMinutes(2);
                 o.AbandonmentTimeout = TimeSpan.FromMinutes(10);
@@ -398,8 +398,8 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
         {
             setup.UseInMemory();
             setup.UseMessagingDelivery();
-            setup.Configure(config.GetSection("Notifications"));
-            setup.Configure((o, _) => o.SweepBatchSize = 250);
+            setup.ConfigureOptions(config.GetSection("Notifications"));
+            setup.ConfigureOptions((o, _) => o.SweepBatchSize = 250);
             setup.ConfigureStorage(s => s.Schema = "custom_notify");
             setup.UseRenderer<StubRenderer>();
             setup.UseRecipientResolver<StubRecipientResolver>();
@@ -451,7 +451,7 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
         {
             setup.UseInMemory();
             setup.UseMessagingDelivery();
-            setup.Configure(o => o.MaxAttempts = 1);
+            setup.ConfigureOptions(o => o.MaxAttempts = 1);
             setup.Services.AddSingleton<INotificationRenderer>(
                 new DelegateNotificationRenderer(
                     (_, ct) =>
@@ -711,7 +711,7 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
         {
             setup.UseInMemory();
             setup.UseMessagingDelivery();
-            setup.Configure(o => o.MaxAttempts = maxAttempts);
+            setup.ConfigureOptions(o => o.MaxAttempts = maxAttempts);
 
             if (renderer is not null)
             {

@@ -47,7 +47,7 @@ public sealed class EfFeatureValueRecordRepositoryNamedCacheTests : TestBase
         );
         services.AddHeadlessFeatures(setup =>
         {
-            setup.ConfigureManagement(options => options.FeatureValueCacheName = _CacheName);
+            setup.ConfigureOptions(options => options.FeatureValueCacheName = _CacheName);
             setup.UseEntityFramework<FeaturesDbContext>();
         });
         services.AddSingleton(_defaultCache);

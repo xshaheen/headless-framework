@@ -16,5 +16,8 @@ public sealed class SqlServerNotificationJobsDeliveryConformanceTests(SqlServerN
     protected override void ConfigureJobsStore(
         JobsOptionsBuilder<TimeJobEntity, CronJobEntity> jobs,
         Action<CoordinationOptions> configureCoordination
-    ) => jobs.UseSqlServer<NotificationJobsDbContext>(coordination => coordination.Configure(configureCoordination));
+    ) =>
+        jobs.UseSqlServer<NotificationJobsDbContext>(coordination =>
+            coordination.ConfigureOptions(configureCoordination)
+        );
 }

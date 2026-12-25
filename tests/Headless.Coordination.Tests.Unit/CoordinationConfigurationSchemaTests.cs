@@ -203,7 +203,7 @@ public sealed class CoordinationConfigurationSchemaTests
         services.AddSingleton<IConfiguration>(configuration);
         services.AddHeadlessCoordination(static setup =>
         {
-            setup.Configure();
+            setup.ConfigureOptions();
             setup.ConfigureStorage();
             setup.UsePostgreSql();
         });
@@ -240,7 +240,7 @@ public sealed class CoordinationConfigurationSchemaTests
         services.AddSingleton<IConfiguration>(configuration);
         services.AddHeadlessCoordination(static setup =>
         {
-            setup.Configure();
+            setup.ConfigureOptions();
             setup.UseRedis();
         });
 

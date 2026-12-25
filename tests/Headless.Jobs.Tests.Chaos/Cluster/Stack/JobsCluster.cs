@@ -588,7 +588,7 @@ public sealed class JobsCluster : IAsyncDisposable
                 setup.DisableMembershipHeartbeat();
             }
 
-            setup.Configure(options => ClusterTimings.Configure(options, Name));
+            setup.ConfigureOptions(options => ClusterTimings.Configure(options, Name));
         });
     }
 

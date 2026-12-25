@@ -163,7 +163,7 @@ public sealed class TabularImportChunkTests : TestBase
         services.AddHeadlessTabularImports(tabular =>
         {
             tabular.UseInMemory();
-            tabular.Configure(o =>
+            tabular.ConfigureOptions(o =>
             {
                 o.SweepInterval = null;
                 o.ChunkSize = chunkSize;

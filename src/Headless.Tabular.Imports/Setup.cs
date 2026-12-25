@@ -44,15 +44,6 @@ public static class SetupHeadlessTabularImports
             services.AddHeadlessTabular(setup.FormatOptionsConfigurator);
 
             services.AddOptions<TabularImportsOptions, TabularImportsOptionsValidator>();
-            if (setup.OptionsConfiguration is not null)
-            {
-                services.Configure<TabularImportsOptions>(setup.OptionsConfiguration);
-            }
-
-            if (setup.OptionsConfigurator is not null)
-            {
-                services.Configure(setup.OptionsConfigurator);
-            }
 
             services.AddOptions<TabularStorageOptions>();
             if (setup.StorageConfigurator is not null)

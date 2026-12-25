@@ -26,7 +26,7 @@ Choose by what the stored value must do:
 - Never store a secret as a blind index. A blind index has no per-record salt and no cost parameter, so it only finds rows. Use `ISecretHasher` for anything you only verify.
 - Register with `services.AddHeadlessSecretHasher(setup => setup.UseArgon2id())`. Choose `setup.UsePbkdf2Sha256()` only when a native dependency is unacceptable, such as a FIPS-only host or a platform libsodium does not cover.
 - Call `AddHeadlessSecretHasher` once, with exactly one `Use*` call. Zero `Use*` calls, several, or a second `AddHeadlessSecretHasher` call throws `InvalidOperationException` at registration.
-- Set cost parameters on the `Use*` call (`UseArgon2id(o => o.MemorySize = …)`). Set the shared settings with `setup.Configure(...)`. Each algorithm has its own options type.
+- Set cost parameters on the `Use*` call (`UseArgon2id(o => o.MemorySize = …)`). Set the shared settings with `setup.ConfigureOptions(...)`. Each algorithm has its own options type.
 - Store the whole string `Hash` returns in one column. It carries the algorithm, cost, and salt, so add no salt or version column.
 - Persist `SecretVerification.Rehashed` whenever it is non-null. That is the only way stored records move to a stronger algorithm or cost.
 - Do not wrap `Verify` in a catch-all. A malformed or out-of-range stored value returns a failed verification and does not throw.
@@ -42,7 +42,7 @@ Choose by what the stored value must do:
 ```csharp
 builder.Services.AddHeadlessSecretHasher(setup =>
 {
-    setup.Configure(); // binds Headless:SecretHasher
+    setup.ConfigureOptions(); // binds Headless:SecretHasher
     setup.UseArgon2id(); // binds Headless:SecretHasher:Argon2id when present, else OWASP defaults (needs Headless.Hashing.Argon2)
 });
 
@@ -171,7 +171,7 @@ dotnet add package Headless.Hashing
 ```csharp
 builder.Services.AddHeadlessSecretHasher(setup =>
 {
-    setup.Configure(); // binds Headless:SecretHasher
+    setup.ConfigureOptions(); // binds Headless:SecretHasher
     setup.UsePbkdf2Sha256(); // binds Headless:SecretHasher:Pbkdf2Sha256 when present, else defaults
 });
 ```
@@ -182,7 +182,7 @@ builder.Services.AddHeadlessSecretHasher(setup =>
 
 `HeadlessSecretHasherSetupBuilder` members:
 
-- `Configure(...)` binds `SecretHasherOptions`, with a parameterless overload (`Headless:SecretHasher`) plus the `IConfiguration`, `Action<SecretHasherOptions>`, and `Action<SecretHasherOptions, IServiceProvider>` overloads.
+- `ConfigureOptions(...)` binds `SecretHasherOptions`, with a parameterless overload (`Headless:SecretHasher`) plus the `IConfiguration`, `Action<SecretHasherOptions>`, and `Action<SecretHasherOptions, IServiceProvider>` overloads.
 - `UsePbkdf2Sha256()` selects PBKDF2-SHA256 for new hashes, binding `Headless:SecretHasher:Pbkdf2Sha256` when present (else defaults), with the same three overloads for `Pbkdf2Sha256HashOptions`: `Iterations` (default 600,000), `SaltSize` (16), and `HashSize` (32).
 
 The configuration shape, here with Argon2id:

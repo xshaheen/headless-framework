@@ -24,10 +24,6 @@ public sealed class HeadlessTabularImportsSetupBuilder
 
     internal List<ITabularProviderOptionsExtension> Extensions { get; } = [];
 
-    internal Action<TabularImportsOptions>? OptionsConfigurator { get; private set; }
-
-    internal IConfiguration? OptionsConfiguration { get; private set; }
-
     internal Action<TabularOptions>? FormatOptionsConfigurator { get; private set; }
 
     internal Action<TabularStorageOptions>? StorageConfigurator { get; private set; }
@@ -36,19 +32,59 @@ public sealed class HeadlessTabularImportsSetupBuilder
 
     internal bool OutboxConfirmEnabled { get; private set; }
 
-    /// <summary>Configures <see cref="TabularImportsOptions" /> through a delegate.</summary>
-    public HeadlessTabularImportsSetupBuilder Configure(Action<TabularImportsOptions> configure)
+    /// <summary>
+    /// Binds <see cref="TabularImportsOptions" /> from the canonical <see cref="TabularImportsOptions.SectionPath" />
+    /// (<c>Headless:Tabular:Imports</c>) configuration section.
+    /// </summary>
+    /// <returns>This builder, to allow chaining.</returns>
+    public HeadlessTabularImportsSetupBuilder ConfigureOptions()
     {
-        Argument.IsNotNull(configure);
-        OptionsConfigurator += configure;
+        Services.AddOptions<TabularImportsOptions>().BindSection(TabularImportsOptions.SectionPath);
+
         return this;
     }
 
-    /// <summary>Binds <see cref="TabularImportsOptions" /> from a configuration section.</summary>
-    public HeadlessTabularImportsSetupBuilder Configure(IConfiguration configuration)
+    /// <summary>Binds <see cref="TabularImportsOptions" /> from <paramref name="configuration" />.</summary>
+    /// <param name="configuration">The configuration section to bind from.</param>
+    /// <returns>This builder, to allow chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configuration" /> is <see langword="null" />.</exception>
+    public HeadlessTabularImportsSetupBuilder ConfigureOptions(IConfiguration configuration)
     {
         Argument.IsNotNull(configuration);
-        OptionsConfiguration = configuration;
+
+        Services.BindOptions<TabularImportsOptions>(configuration);
+
+        return this;
+    }
+
+    /// <summary>
+    /// Configures <see cref="TabularImportsOptions" />. Repeated calls run in call order against the same instance,
+    /// so a later call overrides an earlier one.
+    /// </summary>
+    /// <param name="configure">Delegate that mutates the options.</param>
+    /// <returns>This builder, to allow chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configure" /> is <see langword="null" />.</exception>
+    public HeadlessTabularImportsSetupBuilder ConfigureOptions(Action<TabularImportsOptions> configure)
+    {
+        Argument.IsNotNull(configure);
+
+        Services.Configure(configure);
+
+        return this;
+    }
+
+    /// <summary>Configures <see cref="TabularImportsOptions" /> with a delegate that can resolve services.</summary>
+    /// <param name="configure">Delegate that mutates the options using the service provider.</param>
+    /// <returns>This builder, to allow chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configure" /> is <see langword="null" />.</exception>
+    public HeadlessTabularImportsSetupBuilder ConfigureOptions(
+        Action<TabularImportsOptions, IServiceProvider> configure
+    )
+    {
+        Argument.IsNotNull(configure);
+
+        Services.Configure(configure);
+
         return this;
     }
 

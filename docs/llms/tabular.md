@@ -145,7 +145,7 @@ builder.Services.AddHeadlessTabularImports(tabular =>
 {
     tabular.UsePostgreSql();
     tabular.UseJobsConfirm();
-    tabular.Configure(options =>
+    tabular.ConfigureOptions(options =>
     {
         options.StagingContainer = "tabular-imports";
         options.ChunkSize = 500;
@@ -171,6 +171,8 @@ builder.Services.AddHeadlessTabularImports(tabular =>
 | `Limits.Zip.MaxEntries` | 1,000 | Maximum zip entries in `.xlsx` |
 | `Limits.Zip.MaxUncompressedBytes` | 250 MiB | Maximum declared and actual inflated bytes in `.xlsx` |
 | `Limits.Zip.MaxCompressionRatio` | 100.0 | Maximum uncompressed/compressed ratio above `RatioThresholdBytes` (64 KiB) |
+
+Set `TabularImportsOptions` with `tabular.ConfigureOptions()` (binding `Headless:Tabular:Imports`, `TabularImportsOptions.SectionPath`), `tabular.ConfigureOptions(IConfiguration)`, `tabular.ConfigureOptions(options => …)`, or its `(options, IServiceProvider)` overload. The calls run in the order you write them, and a later call overrides an earlier one, so bind a section before the delegate that adjusts it. `Headless.Tabular.Imports` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion. See [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
 
 `TabularImportsOptions` defaults (pipeline):
 

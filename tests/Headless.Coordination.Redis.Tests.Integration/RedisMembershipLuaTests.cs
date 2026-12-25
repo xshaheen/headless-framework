@@ -412,7 +412,7 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
         {
             fixture.ConfigureProvider(services, setup);
             setup.DisableMembershipHeartbeat();
-            setup.Configure(options =>
+            setup.ConfigureOptions(options =>
             {
                 options.ClusterName = cluster;
                 options.HeartbeatInterval = CoordinationFixtureExtensions.HeartbeatInterval;

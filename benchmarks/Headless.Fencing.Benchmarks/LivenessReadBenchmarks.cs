@@ -51,7 +51,7 @@ public class LivenessReadBenchmarks
 
             // Thresholds far beyond a run's length keep every node alive without heartbeats, so each read classifies
             // the same rows from first iteration to last.
-            setup.Configure(options =>
+            setup.ConfigureOptions(options =>
             {
                 options.ClusterName = "bench";
                 options.HeartbeatInterval = TimeSpan.FromMinutes(1);

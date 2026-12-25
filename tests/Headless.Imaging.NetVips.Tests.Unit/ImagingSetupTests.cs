@@ -162,7 +162,7 @@ public sealed class ImagingSetupTests : TestBase
         // given
         var services = _CreateServices();
         services.AddHeadlessImaging(imaging =>
-            imaging.Configure(options => options.DefaultResizeMode = ImageResizeMode.Max).UseNetVips()
+            imaging.ConfigureOptions(options => options.DefaultResizeMode = ImageResizeMode.Max).UseNetVips()
         );
         await using var provider = services.BuildServiceProvider();
         var resizer = provider.GetRequiredService<IImageResizer>();
@@ -229,7 +229,7 @@ public sealed class ImagingSetupTests : TestBase
         const long maxInputBytes = 1024 * 1024;
         var services = _CreateServices();
         services.AddHeadlessImaging(imaging =>
-            imaging.Configure(options => options.MaxInputBytes = maxInputBytes).UseNetVips()
+            imaging.ConfigureOptions(options => options.MaxInputBytes = maxInputBytes).UseNetVips()
         );
         await using var provider = services.BuildServiceProvider();
         await using var resizeInput = new EndlessStream();
@@ -260,7 +260,9 @@ public sealed class ImagingSetupTests : TestBase
     {
         // given
         var services = _CreateServices();
-        services.AddHeadlessImaging(imaging => imaging.Configure(options => options.MaxInputBytes = 10).UseNetVips());
+        services.AddHeadlessImaging(imaging =>
+            imaging.ConfigureOptions(options => options.MaxInputBytes = 10).UseNetVips()
+        );
         await using var provider = services.BuildServiceProvider();
         await using var input = new CountingStream(new MemoryStream(TestImages.Encode(".png", 30, 20)));
 
@@ -279,7 +281,7 @@ public sealed class ImagingSetupTests : TestBase
         var bytes = TestImages.Encode(".png", 30, 20);
         var services = _CreateServices();
         services.AddHeadlessImaging(imaging =>
-            imaging.Configure(options => options.MaxInputBytes = bytes.Length).UseNetVips()
+            imaging.ConfigureOptions(options => options.MaxInputBytes = bytes.Length).UseNetVips()
         );
         await using var provider = services.BuildServiceProvider();
         await using var input = new NonSeekableStream(bytes);
@@ -296,7 +298,9 @@ public sealed class ImagingSetupTests : TestBase
     {
         // given
         var services = _CreateServices();
-        services.AddHeadlessImaging(imaging => imaging.Configure(options => options.MaxInputBytes = 0).UseNetVips());
+        services.AddHeadlessImaging(imaging =>
+            imaging.ConfigureOptions(options => options.MaxInputBytes = 0).UseNetVips()
+        );
         using var provider = services.BuildServiceProvider();
 
         // when

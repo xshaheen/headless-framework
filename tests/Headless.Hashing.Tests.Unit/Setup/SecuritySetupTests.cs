@@ -26,7 +26,7 @@ public sealed class SecuritySetupTests
         // when
         services.AddHeadlessSecretHasher(setup =>
         {
-            setup.Configure(configuration.GetRequiredSection("SecretHasher"));
+            setup.ConfigureOptions(configuration.GetRequiredSection("SecretHasher"));
             setup.UsePbkdf2Sha256(configuration.GetRequiredSection("SecretHasher:Pbkdf2"));
         });
 
@@ -92,7 +92,7 @@ public sealed class SecuritySetupTests
         var services = new ServiceCollection();
 
         FluentActions
-            .Invoking(() => services.AddHeadlessSecretHasher(setup => setup.Configure(_ => { })))
+            .Invoking(() => services.AddHeadlessSecretHasher(setup => setup.ConfigureOptions(_ => { })))
             .Should()
             .Throw<InvalidOperationException>()
             .WithMessage("*exactly one algorithm*UseArgon2id*UsePbkdf2Sha256*");
@@ -152,7 +152,7 @@ public sealed class SecuritySetupTests
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddHeadlessSecretHasher(setup =>
         {
-            setup.Configure(o => o.CostCheck.Mode = SecretHasherCostCheckMode.Off);
+            setup.ConfigureOptions(o => o.CostCheck.Mode = SecretHasherCostCheckMode.Off);
             setup.RegisterExtension(new SelectOnlyExtension());
         });
         using var host = builder.Build();
@@ -176,7 +176,7 @@ public sealed class SecuritySetupTests
     {
         // given
         var services = new ServiceCollection();
-        services.AddHeadlessSecretHasher(setup => setup.Configure(o => o.MaxSecretLength = 0).UsePbkdf2Sha256());
+        services.AddHeadlessSecretHasher(setup => setup.ConfigureOptions(o => o.MaxSecretLength = 0).UsePbkdf2Sha256());
 
         using var serviceProvider = services.BuildServiceProvider();
 

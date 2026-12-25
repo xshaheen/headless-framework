@@ -343,7 +343,7 @@ builder.AddHeadlessTenancy(tenancy =>
     tenancy
         .Catalog(catalog =>
             catalog
-                .Configure(options => options.IgnoredIdentifiers.Add("www")) // www.example.com -> host context
+                .ConfigureOptions(options => options.IgnoredIdentifiers.Add("www")) // www.example.com -> host context
                 .UseInMemory(options => options.Tenants.Add(new TenantInfo(id: "ten_123", identifier: "acme", name: "Acme", isEnabled: true)))
         )
         .Http(http =>

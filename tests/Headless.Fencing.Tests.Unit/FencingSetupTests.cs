@@ -122,6 +122,29 @@ public sealed class FencingSetupTests : TestBase
     }
 
     [Fact]
+    public void should_resolve_services_in_an_option_configuration()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddSingleton(new LeaseFloor(TimeSpan.FromSeconds(5)));
+        services.AddHeadlessFencing(static setup =>
+        {
+            setup.RegisterExtension(new FakeProvider());
+            setup.ConfigureOptions(static o => o.MinimumLeaseDuration = TimeSpan.FromSeconds(3));
+            setup.ConfigureOptions(
+                static (o, sp) => o.MinimumLeaseDuration = sp.GetRequiredService<LeaseFloor>().Duration
+            );
+        });
+
+        // when
+        using var provider = services.BuildServiceProvider();
+        var options = provider.GetRequiredService<IOptions<FencingOptions>>().Value;
+
+        // then
+        options.MinimumLeaseDuration.Should().Be(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
     public void should_reject_a_minimum_duration_that_is_not_positive()
     {
         var options = _Options(setup => setup.ConfigureOptions(o => o.MinimumLeaseDuration = TimeSpan.Zero));
@@ -230,6 +253,8 @@ public sealed class FencingSetupTests : TestBase
 
         return services.BuildServiceProvider().GetRequiredService<IOptions<FencingOptions>>();
     }
+
+    private sealed record LeaseFloor(TimeSpan Duration);
 
     private sealed class FakeProvider(ILeaseStore? store = null) : IFencingProviderOptionsExtension
     {

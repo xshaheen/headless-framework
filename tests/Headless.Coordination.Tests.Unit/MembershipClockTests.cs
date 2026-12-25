@@ -38,7 +38,7 @@ public sealed class MembershipClockTests : TestBase
         services.AddKeyedSingleton<TimeProvider>(_RealTimeClockKey, realTime);
         services.AddHeadlessCoordination(setup =>
             setup
-                .Configure(options =>
+                .ConfigureOptions(options =>
                 {
                     options.HeartbeatInterval = fence.HeartbeatInterval;
                     options.SuspicionThreshold = fence.SuspicionThreshold;

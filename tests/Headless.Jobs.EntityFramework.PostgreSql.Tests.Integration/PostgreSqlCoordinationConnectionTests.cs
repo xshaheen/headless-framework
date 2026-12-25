@@ -45,7 +45,7 @@ public sealed class PostgreSqlCoordinationConnectionTests(PostgreSqlJobsCoordina
             jobs.DisableBackgroundServices();
             jobs.AddModule<CoordinatedJobsModule>();
             jobs.UsePostgreSql<DataSourceApplicationContext>(coordination =>
-                coordination.Configure(options => options.ClusterName = "application-data-source")
+                coordination.ConfigureOptions(options => options.ClusterName = "application-data-source")
             );
         });
 

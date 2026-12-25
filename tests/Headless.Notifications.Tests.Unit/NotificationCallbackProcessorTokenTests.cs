@@ -75,7 +75,7 @@ public sealed class NotificationCallbackProcessorTokenTests : TestBase
         services.AddHeadlessNotifications(setup =>
         {
             setup.UseInMemory().UseMessagingDelivery();
-            setup.Configure(options => options.CallbackTokenQueryParameter = "ref");
+            setup.ConfigureOptions(options => options.CallbackTokenQueryParameter = "ref");
         });
 
         await using var provider = services.BuildServiceProvider();

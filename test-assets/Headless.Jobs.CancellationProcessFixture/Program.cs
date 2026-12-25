@@ -35,7 +35,7 @@ internal static class Program
         builder.Services.AddHeadlessCoordination(setup =>
         {
             setup.UsePostgreSql(connectionString);
-            setup.Configure(options =>
+            setup.ConfigureOptions(options =>
             {
                 options.ClusterName = "jobs-it";
                 // The steady timings of the Jobs harness: no node dies in this test, and on a threshold of about a

@@ -321,7 +321,7 @@ public static partial class JobsCoordinationFixtureExtensions
         builder.Services.AddHeadlessCoordination(setup =>
         {
             fixture.ConfigureCoordination(setup);
-            setup.Configure(options =>
+            setup.ConfigureOptions(options =>
             {
                 options.ClusterName = ClusterName;
                 options.HeartbeatInterval = heartbeat;

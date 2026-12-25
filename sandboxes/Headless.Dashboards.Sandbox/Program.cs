@@ -41,7 +41,7 @@ if (postgres is not null)
     // The cluster scenarios' peers join this cluster, and the version key is what they disagree on.
     builder.Services.AddHeadlessCoordination(setup =>
         setup
-            .Configure(options =>
+            .ConfigureOptions(options =>
             {
                 options.ClusterName = "orders";
                 options.Role = "api";

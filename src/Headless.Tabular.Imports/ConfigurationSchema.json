@@ -1,0 +1,97 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Tabular": {
+          "type": "object",
+          "properties": {
+            "Imports": {
+              "type": "object",
+              "description": "Host-wide options for the stateful Headless tabular import pipeline and multi-part blob exports.",
+              "properties": {
+                "BlobStoreName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Optional named IBlobStorage store key. When null, uses the default IBlobStorage."
+                },
+                "ChunkSize": {
+                  "type": "integer",
+                  "description": "Number of rows classified and committed per chunk during preview and confirm. Default: 500.",
+                  "default": 500
+                },
+                "ConfirmLeaseDuration": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Duration of the fenced worker lease held while executing a confirmed import. Default: 5 minutes.",
+                  "default": "00:05:00"
+                },
+                "DefaultConfirmMode": {
+                  "type": "string",
+                  "enum": [
+                    "Inline",
+                    "Job",
+                    "Outbox"
+                  ],
+                  "description": "Default confirmation execution mode when a request omits Mode. Default: TabularConfirmMode.Inline.",
+                  "default": "Inline"
+                },
+                "DefaultMaxPreviewErrors": {
+                  "type": "integer",
+                  "description": "Maximum row-level errors returned by default from a preview pass. Default: 1,000.",
+                  "default": 1000
+                },
+                "DefaultPreviewTtl": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Default lifetime of a staged or previewed import before the sweep expires it. Default: 24 hours.",
+                  "default": "1.00:00:00"
+                },
+                "DeleteStagedBlobOnComplete": {
+                  "type": "boolean",
+                  "description": "Whether to delete the staged blob automatically after a confirmed import finishes cleanly. Default: false.",
+                  "default": false
+                },
+                "MaxPreviewTtl": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Maximum allowed preview TTL a caller may request. Default: 7 days.",
+                  "default": "7.00:00:00"
+                },
+                "StagingContainer": {
+                  "type": "string",
+                  "description": "Blob container where staged import uploads are stored. Default: \"tabular-imports\".",
+                  "default": "tabular-imports"
+                },
+                "StagingPrefix": {
+                  "type": "string",
+                  "description": "Key prefix applied inside StagingContainer for staged blobs. Default: \"staged\".",
+                  "default": "staged"
+                },
+                "SweepBatchSize": {
+                  "type": "integer",
+                  "description": "Maximum number of expired runs processed per sweep call. Default: 100.",
+                  "default": 100
+                },
+                "SweepInterval": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Optional background sweep cadence for the in-process hosted service. Set to null when a recurring Jobs schedule or external caller drives ITabularImportSweeper. Default: 15 minutes.",
+                  "default": "00:15:00"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

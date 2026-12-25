@@ -28,9 +28,9 @@ public sealed class HeadlessImagingSetupBuilder
     /// configuration section.
     /// </summary>
     /// <returns>The same builder so calls can be chained.</returns>
-    public HeadlessImagingSetupBuilder Configure()
+    public HeadlessImagingSetupBuilder ConfigureOptions()
     {
-        // Validation is attached once by AddHeadlessImaging, however many Configure calls there are.
+        // Validation is attached once by AddHeadlessImaging, however many ConfigureOptions calls there are.
         Services.AddOptions<ImagingOptions>().BindSection(ImagingOptions.SectionPath);
 
         return this;
@@ -40,11 +40,11 @@ public sealed class HeadlessImagingSetupBuilder
     /// <param name="configuration">The configuration section to bind from.</param>
     /// <returns>The same builder so calls can be chained.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configuration" /> is <see langword="null" />.</exception>
-    public HeadlessImagingSetupBuilder Configure(IConfiguration configuration)
+    public HeadlessImagingSetupBuilder ConfigureOptions(IConfiguration configuration)
     {
         Argument.IsNotNull(configuration);
 
-        // Validation is attached once by AddHeadlessImaging, however many Configure calls there are.
+        // Validation is attached once by AddHeadlessImaging, however many ConfigureOptions calls there are.
         Services.BindOptions<ImagingOptions>(configuration);
 
         return this;
@@ -54,7 +54,7 @@ public sealed class HeadlessImagingSetupBuilder
     /// <param name="configure">Delegate that mutates the options.</param>
     /// <returns>The same builder so calls can be chained.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure" /> is <see langword="null" />.</exception>
-    public HeadlessImagingSetupBuilder Configure(Action<ImagingOptions> configure)
+    public HeadlessImagingSetupBuilder ConfigureOptions(Action<ImagingOptions> configure)
     {
         Argument.IsNotNull(configure);
 
@@ -67,7 +67,7 @@ public sealed class HeadlessImagingSetupBuilder
     /// <param name="configure">Delegate that mutates the options using the service provider.</param>
     /// <returns>The same builder so calls can be chained.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure" /> is <see langword="null" />.</exception>
-    public HeadlessImagingSetupBuilder Configure(Action<ImagingOptions, IServiceProvider> configure)
+    public HeadlessImagingSetupBuilder ConfigureOptions(Action<ImagingOptions, IServiceProvider> configure)
     {
         Argument.IsNotNull(configure);
 

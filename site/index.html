@@ -759,7 +759,7 @@ return await factory.RunAsync(
     cancellationToken: ct
 );</code></pre></div><div class="gets"><ul><li>Fingerprinted keys: same key, different payload is a Conflict, not a replay</li><li>Result completes in the same transaction as the work</li><li>Recovery points close the crash window between commit and completion</li><li>Powers <code>Headless.Idempotency.ResponseReplay</code> for HTTP Idempotency-Key headers</li></ul><a class="guide" href="https://github.com/xshaheen/headless-framework/blob/main/docs/llms/idempotency.md#orientation">Read the guide: docs/llms/idempotency.md</a></div></article><article class="sample" role="tabpanel" id="tour-reliability-coordination" aria-labelledby="t-tour-reliability-coordination" hidden><div class="window"><div class="win-bar"><span class="win-title">Know which process incarnations are alive</span><span class="win-meta">C# &middot; 15 lines</span><button class="copy" type="button">Copy</button></div><pre><code class="cs">builder.Services.AddHeadlessCoordination(setup =&gt;
 {
-    setup.Configure(options =&gt; options.ClusterName = "orders");
+    setup.ConfigureOptions(options =&gt; options.ClusterName = "orders");
     setup.UsePostgreSql(builder.Configuration.GetConnectionString("App")!);
 });
 

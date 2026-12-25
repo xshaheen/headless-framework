@@ -234,7 +234,7 @@ builder.Services.AddHeadlessNotifications(setup =>
 {
     setup.UseInMemory();
     setup.UseMessagingDelivery();
-    setup.Configure(options =>
+    setup.ConfigureOptions(options =>
     {
         options.SendLeaseDuration = TimeSpan.FromMinutes(2);
         options.AbandonmentTimeout = TimeSpan.FromHours(1);
@@ -251,6 +251,8 @@ Application hooks registered through `UseRecipientResolver<T>()`, `UseRenderer<T
 **Verify:** invalid `NotificationsOptions` (non-positive durations, `MaxAttempts` outside 1..20, invalid `CallbackBaseUrl`, blank `CallbackTokenQueryParameter`) fail host start with `OptionsValidationException`.
 
 ### Configuration
+
+Set `NotificationsOptions` with `setup.ConfigureOptions()` (binding `Headless:Notifications`, `NotificationsOptions.SectionPath`), `setup.ConfigureOptions(IConfiguration)`, `setup.ConfigureOptions(options => …)`, or its `(options, IServiceProvider)` overload. The calls run in the order you write them, and a later call overrides an earlier one. `Headless.Notifications` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion. See [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
 
 | `NotificationsOptions` | Default | Range / Rules |
 | --- | --- | --- |

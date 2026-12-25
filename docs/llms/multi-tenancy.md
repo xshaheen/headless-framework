@@ -234,7 +234,7 @@ The [default setup](#default-setup) is the setup for this package. `AddHeadlessT
 
 ### Configuration
 
-The builder has no options class of its own. Each feature package owns its tenancy options. `TenantTelemetryOptions` is set through `.Telemetry(...)` ([Observability](multi-tenancy/observability.md#configuration)). `TenantCatalogOptions` is set through `.Catalog(catalog => catalog.Configure(...))` ([Tenant catalog](multi-tenancy/catalog.md#configuration)).
+The builder has no options class of its own. Each feature package owns its tenancy options. `TenantTelemetryOptions` is set through `.Telemetry(...)` ([Observability](multi-tenancy/observability.md#configuration)). `TenantCatalogOptions` is set through `.Catalog(catalog => catalog.ConfigureOptions(...))` ([Tenant catalog](multi-tenancy/catalog.md#configuration)).
 
 ### Runtime behavior
 

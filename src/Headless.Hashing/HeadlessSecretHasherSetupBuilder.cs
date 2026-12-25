@@ -28,9 +28,9 @@ public sealed class HeadlessSecretHasherSetupBuilder
     /// (<c>Headless:SecretHasher</c>) configuration section.
     /// </summary>
     /// <returns>The same builder so calls can be chained.</returns>
-    public HeadlessSecretHasherSetupBuilder Configure()
+    public HeadlessSecretHasherSetupBuilder ConfigureOptions()
     {
-        // Validation is attached once by AddHeadlessSecretHasher, however many Configure calls there are.
+        // Validation is attached once by AddHeadlessSecretHasher, however many ConfigureOptions calls there are.
         Services.AddOptions<SecretHasherOptions>().BindSection(SetupSecretHashing.OptionsSectionPath);
 
         return this;
@@ -40,11 +40,11 @@ public sealed class HeadlessSecretHasherSetupBuilder
     /// <param name="configuration">The configuration section to bind from.</param>
     /// <returns>The same builder so calls can be chained.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configuration" /> is <see langword="null" />.</exception>
-    public HeadlessSecretHasherSetupBuilder Configure(IConfiguration configuration)
+    public HeadlessSecretHasherSetupBuilder ConfigureOptions(IConfiguration configuration)
     {
         Argument.IsNotNull(configuration);
 
-        // Validation is attached once by AddHeadlessSecretHasher, however many Configure calls there are.
+        // Validation is attached once by AddHeadlessSecretHasher, however many ConfigureOptions calls there are.
         Services.BindOptions<SecretHasherOptions>(configuration);
 
         return this;
@@ -54,7 +54,7 @@ public sealed class HeadlessSecretHasherSetupBuilder
     /// <param name="configure">Delegate that mutates the options.</param>
     /// <returns>The same builder so calls can be chained.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure" /> is <see langword="null" />.</exception>
-    public HeadlessSecretHasherSetupBuilder Configure(Action<SecretHasherOptions> configure)
+    public HeadlessSecretHasherSetupBuilder ConfigureOptions(Action<SecretHasherOptions> configure)
     {
         Argument.IsNotNull(configure);
 
@@ -67,7 +67,7 @@ public sealed class HeadlessSecretHasherSetupBuilder
     /// <param name="configure">Delegate that mutates the options using the service provider.</param>
     /// <returns>The same builder so calls can be chained.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure" /> is <see langword="null" />.</exception>
-    public HeadlessSecretHasherSetupBuilder Configure(Action<SecretHasherOptions, IServiceProvider> configure)
+    public HeadlessSecretHasherSetupBuilder ConfigureOptions(Action<SecretHasherOptions, IServiceProvider> configure)
     {
         Argument.IsNotNull(configure);
 

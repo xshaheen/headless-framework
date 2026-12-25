@@ -99,7 +99,7 @@ The stored key is (tenant id, name, partition). The host tenant and "no partitio
 | `Format` | `null` (the bare value) | Template. `{seq}` is the value and `{seq:D6}` pads it to six digits (widths 1 to 19). `{yyyy}`, `{yy}`, `{MM}`, `{dd}` are the issue date. `{fy}` is the year the fiscal year starts in. `{{` and `}}` write a brace. An unknown token fails options validation at startup, and so does a template that would print one number twice: it must hold exactly one `{seq}`, and the tokens of its reset period (`Year`: `{yyyy}` or `{yy}`; `Month`: also `{MM}`; `Day`: also `{dd}`; `FiscalYear`: `{fy}`). |
 | `Reset` | `Never` | `Year`, `Month`, `Day`, or `FiscalYear`. Each period is its own partition (`2026`, `2026-10`, `2026-10-08`, `FY2026`), so the counter starts again from `Start` in each one. Only `NextNumberAsync` picks the period: `NextAsync` and `ReserveAsync` store the partition you pass, or none, under any policy. |
 | `FiscalYearStartMonth` | 1 | The month (1 to 12) the fiscal year starts in, for `Reset = FiscalYear` and `{fy}`. With 7, 8 October 2026 is in `FY2026` and 8 March 2027 too. |
-| `TimeZone` | UTC | The zone the issue date and period are decided in, so a daily counter starts again at the business's local midnight. |
+| `TimeZone` | UTC | The zone the issue date and period are decided in, so a daily counter starts again at the business's local midnight. Set it in code; a configuration section cannot. |
 
 The date comes from the registered `TimeProvider`, converted into the policy's zone. To show which period a number taken now goes to, or when a counter rolls over, call `policy.PartitionAt(instant)` and `policy.NextResetAt(instant)`. They apply the same calendar, fiscal-year, and time-zone rules as numbering, and both return `null` for `Reset = Never`. `NextResetAt` returns a UTC instant: the local midnight that starts the next period. When a daylight-saving jump skips that midnight, it returns the first instant of the new local date, and when the clock falls back over midnight, the earlier of the two instants. In the gap-free mode, a retry whose first attempt rolled back takes the same number again. A retry that replays a stored response through `Headless.Idempotency.ResponseReplay` returns the number the first attempt committed. Voiding a document is the application's record: the number stays used.
 
@@ -252,7 +252,27 @@ Applications reach it through a provider package; call `AddHeadlessSequences` as
 | --- | --- |
 | `Policy(name, SequencePolicy)` | Sets one name's start, step, mode, and document-number format, reset, fiscal-year start month, and time zone |
 | `DefaultPolicy(SequencePolicy)` | Sets the policy of every unregistered name (default: fast, start 1, step 1) |
-| `ConfigureOptions(Action<SequencesOptions>)` | Mutates `SequencesOptions` (`DefaultPolicy`, `Policies`, `MaxCachedBlocks`) directly |
+| `ConfigureOptions()` / `ConfigureOptions(IConfiguration)` / `ConfigureOptions(Action<SequencesOptions>)` / `ConfigureOptions(Action<SequencesOptions, IServiceProvider>)` | Binds `Headless:Sequences` (`SequencesOptions.SectionPath`), a custom section, or configures in code: sets `DefaultPolicy`, `Policies`, and `MaxCachedBlocks` |
+
+The calls run in the order you write them, and a later call overrides an earlier one. To keep policies in `appsettings.json`, call `setup.ConfigureOptions()`:
+
+```json
+{
+  "Headless": {
+    "Sequences": {
+      "Policies": {
+        "invoice": { "Mode": "GapFree", "Format": "INV-{yyyy}-{seq:D6}", "Reset": "Year" }
+      }
+    }
+  }
+}
+```
+
+- **Set a time zone in code.** Configuration cannot express `SequencePolicy.TimeZone`, and a value for it is ignored. Register the zone with `setup.Policy(...)` or `setup.DefaultPolicy(...)` before `setup.ConfigureOptions()`, and the policy keeps it.
+- **Spell a policy name exactly as your code does, in every configuration source.** Configuration keys ignore case and counter names do not. When `appsettings.json` has `invoice` and an environment variable has `INVOICE`, only one spelling gets the policy, and a call with the other uses the default policy.
+- **Set the policy of a name that contains `:` in code.** `:` separates configuration keys, so a section cannot hold that name.
+
+`Headless.Sequences` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion. See [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
 
 `SequencePolicy.BlockSize` (default 1) and `SequencesOptions.MaxCachedBlocks` (default 10,000) control block reservation; see [Blocks](#blocks).
 

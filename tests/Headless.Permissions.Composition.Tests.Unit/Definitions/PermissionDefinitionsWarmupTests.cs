@@ -105,7 +105,7 @@ public sealed class PermissionDefinitionsWarmupTests : TestBase
         services.AddLogging();
         services.AddHeadlessPermissions(setup =>
         {
-            setup.ConfigureManagement(options => options.IsDynamicPermissionStoreEnabled = dynamicStore);
+            setup.ConfigureOptions(options => options.IsDynamicPermissionStoreEnabled = dynamicStore);
             setup.UseEntityFramework<WarmupTestDbContext>();
         });
         services.Replace(ServiceDescriptor.Singleton(_store));

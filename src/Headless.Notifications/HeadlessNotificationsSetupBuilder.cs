@@ -71,17 +71,40 @@ public sealed class HeadlessNotificationsSetupBuilder(IServiceCollection service
         return this;
     }
 
-    /// <summary>Configures <see cref="NotificationsOptions"/> from a configuration section.</summary>
-    public HeadlessNotificationsSetupBuilder Configure(IConfiguration configuration)
+    /// <summary>
+    /// Binds <see cref="NotificationsOptions"/> from the canonical <see cref="NotificationsOptions.SectionPath"/>
+    /// (<c>Headless:Notifications</c>) configuration section.
+    /// </summary>
+    /// <returns>This builder, to allow chaining.</returns>
+    public HeadlessNotificationsSetupBuilder ConfigureOptions()
     {
-        Argument.IsNotNull(configuration);
-        _registrations.Add(s => s.Configure<NotificationsOptions>(configuration));
+        _registrations.Add(static s =>
+            s.AddOptions<NotificationsOptions>().BindSection(NotificationsOptions.SectionPath)
+        );
 
         return this;
     }
 
-    /// <summary>Configures <see cref="NotificationsOptions"/> through a delegate.</summary>
-    public HeadlessNotificationsSetupBuilder Configure(Action<NotificationsOptions> configure)
+    /// <summary>Binds <see cref="NotificationsOptions"/> from <paramref name="configuration"/>.</summary>
+    /// <param name="configuration">The configuration section to bind from.</param>
+    /// <returns>This builder, to allow chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configuration"/> is <see langword="null"/>.</exception>
+    public HeadlessNotificationsSetupBuilder ConfigureOptions(IConfiguration configuration)
+    {
+        Argument.IsNotNull(configuration);
+        _registrations.Add(s => s.BindOptions<NotificationsOptions>(configuration));
+
+        return this;
+    }
+
+    /// <summary>
+    /// Configures <see cref="NotificationsOptions"/>. Repeated calls run in call order against the same instance, so a
+    /// later call overrides an earlier one.
+    /// </summary>
+    /// <param name="configure">Delegate that mutates the options.</param>
+    /// <returns>This builder, to allow chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
+    public HeadlessNotificationsSetupBuilder ConfigureOptions(Action<NotificationsOptions> configure)
     {
         Argument.IsNotNull(configure);
         _registrations.Add(s => s.Configure(configure));
@@ -89,8 +112,11 @@ public sealed class HeadlessNotificationsSetupBuilder(IServiceCollection service
         return this;
     }
 
-    /// <summary>Configures <see cref="NotificationsOptions"/> with access to the service provider.</summary>
-    public HeadlessNotificationsSetupBuilder Configure(Action<NotificationsOptions, IServiceProvider> configure)
+    /// <summary>Configures <see cref="NotificationsOptions"/> with a delegate that can resolve services.</summary>
+    /// <param name="configure">Delegate that mutates the options using the service provider.</param>
+    /// <returns>This builder, to allow chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
+    public HeadlessNotificationsSetupBuilder ConfigureOptions(Action<NotificationsOptions, IServiceProvider> configure)
     {
         Argument.IsNotNull(configure);
         _registrations.Add(s =>

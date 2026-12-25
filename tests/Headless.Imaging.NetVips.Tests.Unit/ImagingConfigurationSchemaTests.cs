@@ -134,7 +134,7 @@ public sealed class ImagingConfigurationSchemaTests
 
         var services = new ServiceCollection();
         services.AddSingleton<IConfiguration>(config);
-        services.AddHeadlessImaging(imaging => imaging.Configure().UseNetVips());
+        services.AddHeadlessImaging(imaging => imaging.ConfigureOptions().UseNetVips());
 
         using (var provider = services.BuildServiceProvider())
         {
@@ -159,7 +159,7 @@ public sealed class ImagingConfigurationSchemaTests
 
         var invalidServices = new ServiceCollection();
         invalidServices.AddSingleton<IConfiguration>(invalidConfig);
-        invalidServices.AddHeadlessImaging(imaging => imaging.Configure().UseNetVips());
+        invalidServices.AddHeadlessImaging(imaging => imaging.ConfigureOptions().UseNetVips());
 
         using var invalidProvider = invalidServices.BuildServiceProvider();
         var imagingAct = () => invalidProvider.GetRequiredService<IOptions<ImagingOptions>>().Value;

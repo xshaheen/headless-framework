@@ -1,13 +1,18 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Sequences;
 
 /// <summary>Configures sequence policies, specifying policies per counter name and a fallback default policy.</summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, ExclusionPaths = ["DefaultPolicy:TimeZone", "Policies:TimeZone"])]
 public sealed class SequencesOptions
 {
+    /// <summary>The canonical configuration section path for sequence options (<c>Headless:Sequences</c>).</summary>
+    public const string SectionPath = "Headless:Sequences";
+
     /// <summary>
     /// Gets or sets the fallback policy for counters not explicitly registered in <see cref="Policies" />.
     /// The default is fast mode with start 1 and step 1.

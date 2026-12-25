@@ -210,7 +210,7 @@ public sealed class JobsStartupInitializationTests : TestBase
         services.AddHeadlessJobs(jobs =>
             jobs.DisableBackgroundServices()
                 .UsePostgreSql<ApplicationContext>(coordination =>
-                    coordination.Configure(options => options.ClusterName = "tests").DisableMembershipHeartbeat()
+                    coordination.ConfigureOptions(options => options.ClusterName = "tests").DisableMembershipHeartbeat()
                 )
         );
 

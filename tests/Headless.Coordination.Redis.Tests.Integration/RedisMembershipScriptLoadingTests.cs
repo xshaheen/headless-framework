@@ -52,7 +52,7 @@ public sealed class RedisMembershipScriptLoadingTests : TestBase
         {
             setup.UseRedis(static _ => { });
             setup.DisableMembershipHeartbeat();
-            setup.Configure(options => options.ClusterName = "script-loading");
+            setup.ConfigureOptions(options => options.ClusterName = "script-loading");
         });
 
         await using var provider = services.BuildServiceProvider();
@@ -99,7 +99,7 @@ public sealed class RedisMembershipScriptLoadingTests : TestBase
         {
             setup.UseRedis(static _ => { });
             setup.DisableMembershipHeartbeat();
-            setup.Configure(options => options.ClusterName = "script-loading");
+            setup.ConfigureOptions(options => options.ClusterName = "script-loading");
         });
 
         await using var provider = services.BuildServiceProvider();

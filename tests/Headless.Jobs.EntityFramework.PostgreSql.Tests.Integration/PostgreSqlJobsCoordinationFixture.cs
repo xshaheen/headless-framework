@@ -100,7 +100,7 @@ public class PostgreSqlJobsCoordinationFixture
     )
         where TContext : DbContext
     {
-        builder.UsePostgreSql<TContext>(coordination => coordination.Configure(configureCoordination));
+        builder.UsePostgreSql<TContext>(coordination => coordination.ConfigureOptions(configureCoordination));
     }
 
     public DbConnection CreateConnection()

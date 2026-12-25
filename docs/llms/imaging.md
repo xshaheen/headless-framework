@@ -26,7 +26,7 @@ All three packages use the `Headless.Imaging` namespace.
 
 ## Agent Rules
 
-- Register imaging once: `services.AddHeadlessImaging(imaging => imaging.UseNetVips())`. `AddHeadlessImaging` throws `InvalidOperationException` when no provider is chosen, and when it is called a second time on the same service collection. Put every `Configure` and `Use…` call in that one call.
+- Register imaging once: `services.AddHeadlessImaging(imaging => imaging.UseNetVips())`. `AddHeadlessImaging` throws `InvalidOperationException` when no provider is chosen, and when it is called a second time on the same service collection. Put every `ConfigureOptions` and `Use…` call in that one call.
 - Add a libvips source. Without `NetVips.Native` or a system libvips 8.15 or later, the first resolution of `IImageResizer`, `IImageCompressor`, or `IImageInspector` throws `InvalidOperationException` naming both fixes.
 - Inject `IImageResizer`, `IImageCompressor`, and `IImageInspector`, all singletons. The NetVips contributors are internal. Register them only through `UseNetVips()`.
 - Check `result.IsDone` before you read `result.Result`. When `IsDone` is `false`, `Error` is non-null and `Result` is `null`.
@@ -142,12 +142,12 @@ dotnet add package Headless.Imaging
 ```csharp
 builder.Services.AddHeadlessImaging(imaging =>
     imaging
-        .Configure(options => options.DefaultResizeMode = ImageResizeMode.Max)
+        .ConfigureOptions(options => options.DefaultResizeMode = ImageResizeMode.Max)
         .UseNetVips() // from Headless.Imaging.NetVips
 );
 ```
 
-`Configure` has a parameterless overload that binds `Headless:Imaging` (`ImagingOptions.SectionPath`), plus `IConfiguration`, `Action<ImagingOptions>`, and `Action<ImagingOptions, IServiceProvider>` overloads. Repeated calls apply in order. `Headless.Imaging` ships a generated `ConfigurationSchema.json`; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
+`ConfigureOptions` has a parameterless overload that binds `Headless:Imaging` (`ImagingOptions.SectionPath`), plus `IConfiguration`, `Action<ImagingOptions>`, and `Action<ImagingOptions, IServiceProvider>` overloads. Repeated calls apply in order. `Headless.Imaging` ships a generated `ConfigurationSchema.json`; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
 
 **Verify:** the host fails to start with `OptionsValidationException` when `ImagingOptions` is invalid. Libvips loads only when a contributor is first resolved, so resolve `IImageResizer` once after `builder.Build()` to fail at startup instead of on the first upload. In a test, resize a small PNG and assert `result.IsDone`.
 

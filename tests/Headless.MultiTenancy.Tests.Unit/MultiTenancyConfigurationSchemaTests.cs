@@ -135,7 +135,7 @@ public sealed class MultiTenancyConfigurationSchemaTests
         {
             tenancy.Catalog(catalog =>
             {
-                catalog.Configure();
+                catalog.ConfigureOptions();
                 catalog.UseConfiguration();
             });
             tenancy.Telemetry();
@@ -178,8 +178,8 @@ public sealed class MultiTenancyConfigurationSchemaTests
         {
             tenancy.Catalog(catalog =>
             {
-                catalog.Configure(configuration.GetSection("Custom:Catalog"));
-                catalog.Configure((options, _) => options.DetailedResolutionErrors = true);
+                catalog.ConfigureOptions(configuration.GetSection("Custom:Catalog"));
+                catalog.ConfigureOptions((options, _) => options.DetailedResolutionErrors = true);
                 catalog.UseInMemory(_ => { });
             });
             tenancy.Telemetry(configuration.GetSection("Custom:Telemetry"));
@@ -218,7 +218,7 @@ public sealed class MultiTenancyConfigurationSchemaTests
         {
             tenancy.Catalog(catalog =>
             {
-                catalog.Configure();
+                catalog.ConfigureOptions();
                 catalog.UseConfiguration();
             });
             tenancy.Telemetry();

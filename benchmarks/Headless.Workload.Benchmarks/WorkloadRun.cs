@@ -247,11 +247,15 @@ internal static class WorkloadRun
 
             if (isPostgreSql)
             {
-                jobs.UsePostgreSql<WorkloadDbContext>(cluster => cluster.Configure(o => o.ClusterName = "workload"));
+                jobs.UsePostgreSql<WorkloadDbContext>(cluster =>
+                    cluster.ConfigureOptions(o => o.ClusterName = "workload")
+                );
             }
             else
             {
-                jobs.UseSqlServer<WorkloadDbContext>(cluster => cluster.Configure(o => o.ClusterName = "workload"));
+                jobs.UseSqlServer<WorkloadDbContext>(cluster =>
+                    cluster.ConfigureOptions(o => o.ClusterName = "workload")
+                );
             }
         });
         builder.Services.AddEntityFrameworkUnitOfWork();
