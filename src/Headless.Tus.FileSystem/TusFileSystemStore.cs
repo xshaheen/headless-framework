@@ -439,7 +439,7 @@ public sealed partial class TusFileSystemStore
                 File.Delete(TusFileSystemPaths.Sidecar(folder, fileId, extension));
             }
 
-            // Last: tusdotnet removes the data file first, so a delete that stops part-way leaves this claim, and the
+            // Last: tusdotnet removes the data file first, so a delete that stops part-way leaves this file, and the
             // next pass finds it and removes what is left.
             File.Delete(TusFileSystemPaths.Sidecar(folder, fileId, TusFileSystemPaths.RemovingExtension));
         }

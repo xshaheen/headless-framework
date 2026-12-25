@@ -25,14 +25,20 @@ internal static class TusFileSystemPaths
     /// <summary>A finished upload's removal deadline.</summary>
     public const string RetentionExtension = ".retention";
 
-    /// <summary>A cleanup pass's claim on a finished upload: from here on the upload is being removed.</summary>
+    /// <summary>A consumer's claim on a finished upload: its token and when it expires.</summary>
+    public const string ClaimExtension = ".claim";
+
+    /// <summary>
+    /// A committed removal of a finished upload: from here on the upload is being removed. Empty when a cleanup pass
+    /// committed it, and not empty when a consumer did, for whom no observer is told.
+    /// </summary>
     public const string RemovingExtension = ".removing";
 
     /// <summary>The bytes reserved for an upload whose length is deferred.</summary>
     public const string ReservedExtension = ".reserved";
 
     /// <summary>The sidecars this store adds, which tusdotnet's own delete does not remove.</summary>
-    public static readonly string[] OwnSidecars = [RetentionExtension, ReservedExtension];
+    public static readonly string[] OwnSidecars = [RetentionExtension, ClaimExtension, ReservedExtension];
 
     public static string Sidecar(string folder, string fileId, string extension)
     {

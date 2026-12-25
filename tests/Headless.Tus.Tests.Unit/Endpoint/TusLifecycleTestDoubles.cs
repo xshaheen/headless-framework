@@ -9,18 +9,141 @@ using tusdotnet.Stores;
 namespace Tests.Endpoint;
 
 /// <summary>
-/// tusdotnet's disk store with the lifecycle capability added in memory, so the endpoint's side of a finished
-/// upload's retention runs without a storage server. Deadlines follow <paramref name="clock"/>; the expiry of an
+/// tusdotnet's disk store with the lifecycle and claim capabilities added in memory, so the endpoint's side of a
+/// finished upload's retention and consumption runs without a storage server. Deadlines follow <paramref name="clock"/>; the expiry of an
 /// unfinished upload follows the system clock, as the disk store itself does.
 /// </summary>
 internal sealed class RetainingDiskStore(string directory, TimeProvider clock)
     : TusDiskStore(directory),
-        ITusUploadLifecycleStore
+        ITusUploadLifecycleStore,
+        ITusUploadClaimStore
 {
     private readonly ConcurrentDictionary<string, DateTimeOffset> _deadlines = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (Guid Token, DateTimeOffset ExpiresAt)> _claims = new(StringComparer.Ordinal);
 
     /// <summary>Makes the next <see cref="SetRetentionDeadlineAsync"/> calls fail, as storage that is down does.</summary>
     public Exception? FailSet { get; set; }
+
+    /// <summary>Makes the next claims fail after they were stored, as a call whose answer is lost does.</summary>
+    public Exception? FailAfterClaim { get; set; }
+
+    /// <summary>Makes the next releases fail without ending the claim.</summary>
+    public Exception? FailRelease { get; set; }
+
+    /// <summary>Makes the next removals under a claim fail before they remove anything.</summary>
+    public Exception? FailRemove { get; set; }
+
+    public bool IsClaimed(string fileId)
+    {
+        lock (_claims)
+        {
+            return _claims.ContainsKey(fileId);
+        }
+    }
+
+    /// <summary>Gives the upload to another consumer, as happens to one that slept past its claim.</summary>
+    public void TakeOver(string fileId)
+    {
+        lock (_claims)
+        {
+            _claims[fileId] = (Guid.NewGuid(), clock.GetUtcNow().AddDays(1));
+        }
+    }
+
+    public async Task<bool> TryClaimAsync(
+        string fileId,
+        Guid claimToken,
+        TimeSpan duration,
+        CancellationToken cancellationToken
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (!await FileExistAsync(fileId, cancellationToken))
+        {
+            return false;
+        }
+
+        lock (_claims)
+        {
+            var now = clock.GetUtcNow();
+
+            if (_claims.TryGetValue(fileId, out var held) && held.Token != claimToken && held.ExpiresAt > now)
+            {
+                return false;
+            }
+
+            _claims[fileId] = (claimToken, now + duration);
+        }
+
+        return FailAfterClaim is { } failure ? throw failure : true;
+    }
+
+    public async Task<bool> TryRenewClaimAsync(
+        string fileId,
+        Guid claimToken,
+        TimeSpan duration,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!await FileExistAsync(fileId, cancellationToken))
+        {
+            return false;
+        }
+
+        lock (_claims)
+        {
+            if (!_claims.TryGetValue(fileId, out var held) || held.Token != claimToken)
+            {
+                return false;
+            }
+
+            _claims[fileId] = (claimToken, clock.GetUtcNow() + duration);
+
+            return true;
+        }
+    }
+
+    public Task<bool> TryReleaseClaimAsync(string fileId, Guid claimToken, CancellationToken cancellationToken)
+    {
+        if (FailRelease is { } failure)
+        {
+            throw failure;
+        }
+
+        lock (_claims)
+        {
+            return Task.FromResult(
+                _claims.TryGetValue(fileId, out var held) && held.Token == claimToken && _claims.Remove(fileId)
+            );
+        }
+    }
+
+    public async Task<bool> TryRemoveClaimedAsync(string fileId, Guid claimToken, CancellationToken cancellationToken)
+    {
+        if (FailRemove is { } failure)
+        {
+            throw failure;
+        }
+
+        if (!await TryReleaseClaimAsync(fileId, claimToken, cancellationToken))
+        {
+            return false;
+        }
+
+        await DeleteFileAsync(fileId, cancellationToken);
+        _deadlines.TryRemove(fileId, out _);
+
+        return true;
+    }
+
+    private bool _IsHeld(string fileId)
+    {
+        lock (_claims)
+        {
+            return _claims.TryGetValue(fileId, out var held) && held.ExpiresAt > clock.GetUtcNow();
+        }
+    }
 
     public async Task<bool> SetRetentionDeadlineAsync(
         string fileId,
@@ -69,7 +192,9 @@ internal sealed class RetainingDiskStore(string directory, TimeProvider clock)
     {
         var removed = 0;
         var now = clock.GetUtcNow();
-        var due = _deadlines.Where(entry => entry.Value <= now).Select(static entry => (entry.Key, IsFinished: true));
+        var due = _deadlines
+            .Where(entry => entry.Value <= now && !_IsHeld(entry.Key))
+            .Select(static entry => (entry.Key, IsFinished: true));
         var abandoned = (await GetExpiredFilesAsync(cancellationToken)).Select(static id =>
             (Key: id, IsFinished: false)
         );
@@ -101,6 +226,26 @@ internal sealed class RetainingDiskStore(string directory, TimeProvider clock)
 
         return removed;
     }
+}
+
+/// <summary>
+/// A store written before claims existed: it removes finished uploads on a deadline, and cannot hold one for a consumer.
+/// </summary>
+internal sealed class UnclaimableDiskStore(string directory) : TusDiskStore(directory), ITusUploadLifecycleStore
+{
+    public Task<bool> SetRetentionDeadlineAsync(
+        string fileId,
+        DateTimeOffset? expiresAt,
+        CancellationToken cancellationToken
+    ) => Task.FromResult(true);
+
+    public Task<DateTimeOffset?> GetRetentionDeadlineAsync(string fileId, CancellationToken cancellationToken) =>
+        Task.FromResult<DateTimeOffset?>(null);
+
+    public Task<int> RemoveExpiredUploadsAsync(
+        Func<TusExpiredUpload, CancellationToken, ValueTask> beforeRemove,
+        CancellationToken cancellationToken
+    ) => Task.FromResult(0);
 }
 
 /// <summary>What <see cref="RecordingObserver"/> was told, and the failure it answers with while one is set.</summary>

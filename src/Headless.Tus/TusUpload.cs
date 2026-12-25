@@ -103,6 +103,9 @@ public sealed class TusUpload(
     /// <exception cref="InvalidOperationException">
     /// The upload is no longer in the store, or its deadline passed and the cleanup is already removing it.
     /// </exception>
+    /// <exception cref="TusUploadClaimLostException">
+    /// The upload was given to a consume callback that no longer holds it. The deadline is unchanged.
+    /// </exception>
     public Task KeepAsync(CancellationToken cancellationToken = default)
     {
         return _keep(cancellationToken);
@@ -114,8 +117,15 @@ public sealed class TusUpload(
     /// </summary>
     /// <param name="cancellationToken">Cancels the removal.</param>
     /// <returns>A task that completes once the store has removed the upload.</returns>
-    /// <remarks>No <see cref="ITusUploadObserver"/> is told: the application is the one removing the upload.</remarks>
+    /// <remarks>
+    /// No <see cref="ITusUploadObserver"/> is told: the application is the one removing the upload. On an upload found
+    /// with <c>FindAsync</c> it does not wait for a consumer that is processing the upload, which then learns that it
+    /// lost the upload.
+    /// </remarks>
     /// <exception cref="NotSupportedException">The host's upload store cannot delete an upload.</exception>
+    /// <exception cref="TusUploadClaimLostException">
+    /// The upload was given to a consume callback that no longer holds it. The upload was left alone.
+    /// </exception>
     public Task DeleteAsync(CancellationToken cancellationToken = default)
     {
         return _delete(cancellationToken);
