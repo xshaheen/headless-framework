@@ -24,7 +24,11 @@ internal static class AwsClientFactory
                 : new AmazonSimpleNotificationServiceClient(AwsRegion.GetEndpoint(options));
         }
 
-        var config = new AmazonSimpleNotificationServiceConfig { ServiceURL = options.SnsServiceUrl };
+        var config = new AmazonSimpleNotificationServiceConfig
+        {
+            ServiceURL = options.SnsServiceUrl,
+            AuthenticationRegion = AwsRegion.GetSigningRegion(options.SnsServiceUrl, options),
+        };
         return options.Credentials != null
             ? new AmazonSimpleNotificationServiceClient(options.Credentials, config)
             : new AmazonSimpleNotificationServiceClient(config);
@@ -44,7 +48,11 @@ internal static class AwsClientFactory
                 : new AmazonSQSClient(AwsRegion.GetEndpoint(options));
         }
 
-        var config = new AmazonSQSConfig { ServiceURL = options.SqsServiceUrl };
+        var config = new AmazonSQSConfig
+        {
+            ServiceURL = options.SqsServiceUrl,
+            AuthenticationRegion = AwsRegion.GetSigningRegion(options.SqsServiceUrl, options),
+        };
         return options.Credentials != null
             ? new AmazonSQSClient(options.Credentials, config)
             : new AmazonSQSClient(config);
