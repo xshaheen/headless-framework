@@ -48,7 +48,7 @@ public sealed class JobsDispatcherTests : TestBase
         });
 
         var callerCts = new CancellationTokenSource();
-        await dispatcher.DispatchAsync([context], callerCts.Token);
+        await dispatcher.DispatchAsync([context], admitted: null, callerCts.Token);
 
         // Cancel AND dispose after dispatch returns — the recycled request-abort source shape.
         await callerCts.CancelAsync();
@@ -95,7 +95,7 @@ public sealed class JobsDispatcherTests : TestBase
             observed.TrySetResult(ct.IsCancellationRequested);
         });
 
-        await dispatcher.DispatchAsync([context], AbortToken);
+        await dispatcher.DispatchAsync([context], admitted: null, AbortToken);
         await started.Task.WaitAsync(_waitBudget, AbortToken);
 
         await taskScheduler.CancelExecutionsAsync();
@@ -142,7 +142,7 @@ public sealed class JobsDispatcherTests : TestBase
         using var callerCts = new CancellationTokenSource();
         await callerCts.CancelAsync();
 
-        var dispatch = () => dispatcher.DispatchAsync([first, second], callerCts.Token);
+        var dispatch = () => dispatcher.DispatchAsync([first, second], admitted: null, callerCts.Token);
 
         await dispatch.Should().NotThrowAsync("the rows are durably enqueued; only this node will not run them");
         await manager
@@ -152,6 +152,37 @@ public sealed class JobsDispatcherTests : TestBase
                 CancellationToken.None
             );
         Volatile.Read(ref ran).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_hand_back_the_contexts_behind_an_admission_that_faults_and_report_only_the_started_one()
+    {
+        var manager = _HealthyManager();
+        var services = new ServiceCollection();
+        services.AddSingleton(manager);
+        await using var serviceProvider = services.BuildServiceProvider();
+        var handler = _Handler(serviceProvider, manager);
+        await using var taskScheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
+        var boom = new InvalidOperationException("gate is broken");
+        var gate = Substitute.For<IJobFunctionConcurrencyGate>();
+        gate.GetSemaphoreOrNull("fn-broken", Arg.Any<int>()).Returns(_ => throw boom);
+        var dispatcher = _Dispatcher(taskScheduler, handler, manager, gate);
+        var started = _Job("fn-started", (_, _, _) => Task.CompletedTask);
+        var broken = _Job("fn-broken", (_, _, _) => Task.CompletedTask);
+        var behind = _Job("fn-behind", (_, _, _) => Task.CompletedTask);
+        var admitted = new List<JobExecutionState>();
+
+        var dispatch = () => dispatcher.DispatchAsync([started, broken, behind], admitted.Add, AbortToken);
+
+        (await dispatch.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(boom);
+        admitted.Should().Equal(started);
+        await manager
+            .Received(1)
+            .ReleaseAcquiredResources(
+                Arg.Is<JobExecutionState[]>(claims => claims.SequenceEqual(new[] { broken, behind })),
+                CancellationToken.None
+            );
+        (await taskScheduler.WaitForRunningTasksAsync(_waitBudget)).Should().BeTrue();
     }
 
     [Fact]
@@ -176,7 +207,7 @@ public sealed class JobsDispatcherTests : TestBase
             started.TrySetResult();
             await unblock.Task.ConfigureAwait(false);
         });
-        await dispatcher.DispatchAsync([running], AbortToken);
+        await dispatcher.DispatchAsync([running], admitted: null, AbortToken);
         await started.Task.WaitAsync(_waitBudget, AbortToken);
 
         // One slot, so the backlog holds two parked admissions; the third is over the cap.
@@ -186,7 +217,7 @@ public sealed class JobsDispatcherTests : TestBase
 
         try
         {
-            await dispatcher.DispatchAsync([parkedA, parkedB, rejected], AbortToken);
+            await dispatcher.DispatchAsync([parkedA, parkedB, rejected], admitted: null, AbortToken);
 
             await manager
                 .Received(1)
@@ -235,7 +266,7 @@ public sealed class JobsDispatcherTests : TestBase
             started.TrySetResult();
             await unblock.Task.ConfigureAwait(false);
         });
-        await dispatcher.DispatchAsync([running], AbortToken);
+        await dispatcher.DispatchAsync([running], admitted: null, AbortToken);
         await started.Task.WaitAsync(_waitBudget, AbortToken);
 
         var parkedRan = false;
@@ -248,7 +279,7 @@ public sealed class JobsDispatcherTests : TestBase
         try
         {
             using var callerCts = new CancellationTokenSource();
-            await dispatcher.DispatchAsync([parked], callerCts.Token);
+            await dispatcher.DispatchAsync([parked], admitted: null, callerCts.Token);
             await callerCts.CancelAsync();
 
             var released = await handedBack.Task.WaitAsync(_waitBudget, AbortToken);
@@ -291,12 +322,13 @@ public sealed class JobsDispatcherTests : TestBase
     private static JobsDispatcher _Dispatcher(
         JobsTaskScheduler taskScheduler,
         JobsExecutionTaskHandler taskHandler,
-        IInternalJobManager internalJobsManager
+        IInternalJobManager internalJobsManager,
+        IJobFunctionConcurrencyGate? concurrencyGate = null
     ) =>
         new(
             taskScheduler,
             taskHandler,
-            new JobFunctionConcurrencyGate(),
+            concurrencyGate ?? new JobFunctionConcurrencyGate(),
             internalJobsManager,
             NullLogger<JobsDispatcher>.Instance
         );

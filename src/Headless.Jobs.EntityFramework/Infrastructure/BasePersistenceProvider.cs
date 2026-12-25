@@ -4026,7 +4026,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 },
                 TimeProvider,
                 Logger,
-                cancellationToken
+                CancellationToken.None
             )
             .ConfigureAwait(false);
 
@@ -4155,6 +4155,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         // in-process recursion and fences every node on its own generation, so a hydrated-but-unleased descendant
         // fails that fence and is stranded Idle forever — this is the immediate-dispatch counterpart of the scheduled
         // tree claim, and it must not be dropped.
+        // The grant is durable, so from here on the caller's cancellation is ignored: it would strand every granted row
+        // under this node's lease, while a caller that gets the rows can hand them back.
         var claimedByRoot = await JobsSubtreeLeaseWalk
             .LeaseNonTimedDescendantsAsync<TTimeJob>(
                 dbContext,
@@ -4163,7 +4165,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 LeaseDuration,
                 MaxChainDepth,
                 sqliteStoreNow: TimeProvider.GetUtcNow(),
-                cancellationToken: cancellationToken
+                cancellationToken: CancellationToken.None
             )
             .ConfigureAwait(false);
 

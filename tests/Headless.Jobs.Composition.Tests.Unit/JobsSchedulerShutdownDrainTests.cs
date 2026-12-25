@@ -164,7 +164,7 @@ public sealed class JobsSchedulerShutdownDrainTests : TestBase
             },
         };
 
-        await host.Services.GetRequiredService<IJobsDispatcher>().DispatchAsync([context], AbortToken);
+        await host.Services.GetRequiredService<IJobsDispatcher>().DispatchAsync([context], admitted: null, AbortToken);
         await started.Task.WaitAsync(_waitBudget, AbortToken);
 
         var applicationStopping = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

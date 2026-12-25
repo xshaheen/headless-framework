@@ -339,14 +339,14 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                 {
                     _SignalOnCommit(
                         creatorContext,
-                        new TimeJobCommittedSignal(this, createdDue),
+                        new TimeJobsCommittedSignal(this, [createdDue]),
                         JobChangeKind.TimeJob,
                         _WrittenTimeJobIds([entity])
                     );
                     return entity;
                 }
 
-                await _RunTimeJobSideEffectsAsync(createdDue, nodeUtcNow: null, cancellationToken)
+                await _RunTimeJobSideEffectsAsync([createdDue], nodeUtcNow: null, cancellationToken)
                     .ConfigureAwait(false);
                 return entity;
             }
@@ -365,7 +365,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
                 _SignalOnCommit(
                     context,
-                    new TimeJobCommittedSignal(this, _CaptureDue(entity, dueTimes)),
+                    new TimeJobsCommittedSignal(this, [_CaptureDue(entity, dueTimes)]),
                     JobChangeKind.TimeJob,
                     _WrittenTimeJobIds([entity])
                 );
@@ -378,7 +378,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
             persisted = true;
 
-            await _RunTimeJobSideEffectsAsync(_CaptureDue(entity, dueTimes), nodeUtcNow: null, cancellationToken)
+            await _RunTimeJobSideEffectsAsync([_CaptureDue(entity, dueTimes)], nodeUtcNow: null, cancellationToken)
                 .ConfigureAwait(false);
 
             return entity;
@@ -392,53 +392,104 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         }
     }
 
-    // Side effects for a single time-job enqueue: immediate dispatch (when due) or scheduler restart, then notify.
-    // Runs in-band on the direct path and deferred via OnCommit on the coordinated path. On the coordinated path the
-    // row is already committed when this runs, so the immediate claim on its own connection observes it.
+    // Side effects of one time-job write: dispatch the due roots, wake the scheduler for the rest, then notify, so the
+    // dashboard reads the rows as the dispatch left them. Runs in-band on the direct path and after the commit on the
+    // coordinated path, where the row is already committed, so the claim on its own connection observes it.
+    // `startedTogether` holds the roots a shared pass of the post-commit worker already started.
     private async Task _RunTimeJobSideEffectsAsync(
-        TimeJobDue written,
+        TimeJobDue[] written,
         DateTime? nodeUtcNow,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        IReadOnlySet<Guid>? startedTogether = null
     )
     {
-        // Only try to dispatch immediately if dispatcher is enabled (background services running)
-        if (_dispatcher.IsEnabled && _IsDueNow(written, nodeUtcNow))
-        {
-            var acquired = await _QueueImmediateTimeJobsAsync([written.Id], cancellationToken).ConfigureAwait(false);
+        var due = new List<Guid>();
+        DateTime? earliestWake = null;
 
-            if (acquired.Length > 0)
+        foreach (var job in written)
+        {
+            // Without a dispatcher (background services disabled) nothing starts here, whatever is due.
+            if (!_dispatcher.IsEnabled || !_IsDueNow(job, nodeUtcNow))
             {
-                var contexts = _BuildImmediateContextsFromNonGeneric(acquired);
-                _CacheFunctionReferences(contexts.AsSpan());
-                await _dispatcher.DispatchAsync(contexts, cancellationToken).ConfigureAwait(false);
+                earliestWake = _Earlier(earliestWake, job.ScheduledAt);
             }
-            else
+            else if (startedTogether?.Contains(job.Id) is not true)
             {
-                // The ordinary scheduler claims due rows the fast path leaves alone, including on custom stores.
+                due.Add(job.Id);
+            }
+
+            earliestWake = _Earlier(earliestWake, job.WorkflowDeadlineAt);
+        }
+
+        if (due.Count > 0)
+        {
+            var acquired = await _QueueImmediateTimeJobsAsync([.. due], cancellationToken).ConfigureAwait(false);
+            await _DispatchAcquiredAsync(acquired, admitted: null, cancellationToken).ConfigureAwait(false);
+
+            // The ordinary scheduler claims due rows the fast path leaves alone: cluster-limited jobs, rows another node
+            // took, and every row of a custom store without immediate admission.
+            if (acquired.Length < due.Count)
+            {
                 _jobsHostScheduler.Restart();
             }
-
-            if (written.WorkflowDeadlineAt is { } deadlineAt)
-            {
-                _jobsHostScheduler.RestartIfNeeded(deadlineAt);
-            }
         }
-        else
-        {
-            var earliestWake = written.ScheduledAt;
-            if (
-                written.WorkflowDeadlineAt is { } deadlineAt
-                && (earliestWake is null || deadlineAt < earliestWake.Value)
-            )
-            {
-                earliestWake = deadlineAt;
-            }
 
+        if (earliestWake is not null)
+        {
             _jobsHostScheduler.RestartIfNeeded(earliestWake);
         }
 
-        await notificationHubSender.AddTimeJobNotifyAsync(written.Id).ConfigureAwait(false);
+        // A write of many jobs names none of them; the dashboard's change reader picks those rows up.
+        await (
+            written is [var single]
+                ? notificationHubSender.AddTimeJobNotifyAsync(single.Id)
+                : notificationHubSender.AddTimeJobsBatchNotifyAsync()
+        ).ConfigureAwait(false);
     }
+
+    // Claims the due roots of several writes in one statement batch, starts them in the order they were written, and
+    // reports each one it started. A root it leaves out goes through its own write's side effects instead. One dispatch
+    // takes the whole batch, because the dispatcher hands back every claimed row it did not start, whatever stops it.
+    private async Task _StartDueTogetherAsync(
+        IEnumerable<TimeJobDue> written,
+        DateTime nodeUtcNow,
+        Action<Guid> started,
+        CancellationToken cancellationToken
+    )
+    {
+        Guid[] due = _dispatcher.IsEnabled
+            ? [.. written.Where(job => _IsDueNow(job, nodeUtcNow)).Select(job => job.Id)]
+            : [];
+
+        if (due.Length == 0)
+        {
+            return;
+        }
+
+        var acquired = await _QueueImmediateTimeJobsAsync(due, cancellationToken).ConfigureAwait(false);
+        // The store returns claimed rows in its own order.
+        TimeJobEntity[] ordered = [.. due.Join(acquired, id => id, job => job.Id, (_, job) => job)];
+        await _DispatchAcquiredAsync(ordered, state => started(state.JobId), cancellationToken).ConfigureAwait(false);
+    }
+
+    private Task _DispatchAcquiredAsync(
+        TimeJobEntity[] acquired,
+        Action<JobExecutionState>? admitted,
+        CancellationToken cancellationToken
+    )
+    {
+        if (acquired.Length == 0)
+        {
+            return Task.CompletedTask;
+        }
+
+        var contexts = _BuildImmediateContextsFromNonGeneric(acquired);
+        _CacheFunctionReferences(contexts.AsSpan());
+
+        return _dispatcher.DispatchAsync(contexts, admitted, cancellationToken);
+    }
+
+    private static DateTime? _Earlier(DateTime? left, DateTime? right) => left is null || right < left ? right : left;
 
     private Task<TimeJobEntity[]> _QueueImmediateTimeJobsAsync(Guid[] ids, CancellationToken cancellationToken) =>
         persistenceProvider is IJobImmediateAdmission<TCronJob> admission
@@ -1409,7 +1460,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
                 _SignalOnCommit(
                     context,
-                    new TimeJobsBatchCommittedSignal(this, [.. entities.Select(x => _CaptureDue(x, dueTimes))]),
+                    new TimeJobsCommittedSignal(this, [.. entities.Select(x => _CaptureDue(x, dueTimes))]),
                     JobChangeKind.TimeJob,
                     _WrittenTimeJobIds(entities)
                 );
@@ -1421,7 +1472,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
             persisted = true;
 
-            await _RunTimeJobsBatchSideEffectsAsync(
+            await _RunTimeJobSideEffectsAsync(
                     [.. entities.Select(x => _CaptureDue(x, dueTimes))],
                     nodeUtcNow: null,
                     cancellationToken
@@ -1436,60 +1487,6 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             {
                 _RestoreTreeTenants(tenantSnapshot);
             }
-        }
-    }
-
-    // Batch time-job side effects: notify-batch first (preserve the existing notify-before-dispatch ordering), then
-    // immediate dispatch for due jobs, then scheduler restart for the earliest non-immediate job.
-    private async Task _RunTimeJobsBatchSideEffectsAsync(
-        TimeJobDue[] written,
-        DateTime? nodeUtcNow,
-        CancellationToken cancellationToken
-    )
-    {
-        var immediateTickers = new List<Guid>();
-        DateTime earliestForNonImmediate = default;
-
-        foreach (var due in written)
-        {
-            if (_IsDueNow(due, nodeUtcNow))
-            {
-                immediateTickers.Add(due.Id);
-            }
-            else if (
-                due.ScheduledAt is { } scheduledAt
-                && (earliestForNonImmediate == default || scheduledAt <= earliestForNonImmediate)
-            )
-            {
-                earliestForNonImmediate = scheduledAt;
-            }
-        }
-
-        await notificationHubSender.AddTimeJobsBatchNotifyAsync().ConfigureAwait(false);
-
-        // Only try to dispatch immediately if dispatcher is enabled (background services running)
-        if (_dispatcher.IsEnabled && immediateTickers.Count > 0)
-        {
-            var acquired = await _QueueImmediateTimeJobsAsync([.. immediateTickers], cancellationToken)
-                .ConfigureAwait(false);
-
-            if (acquired.Length > 0)
-            {
-                var contexts = _BuildImmediateContextsFromNonGeneric(acquired);
-                _CacheFunctionReferences(contexts.AsSpan());
-                await _dispatcher.DispatchAsync(contexts, cancellationToken).ConfigureAwait(false);
-            }
-
-            // Due rows left unacquired (cluster-limited jobs, or ones another node took) are the scheduler's to claim.
-            if (acquired.Length < immediateTickers.Count)
-            {
-                _jobsHostScheduler.Restart();
-            }
-        }
-
-        if (earliestForNonImmediate != default)
-        {
-            _jobsHostScheduler.RestartIfNeeded(earliestForNonImmediate);
         }
     }
 
