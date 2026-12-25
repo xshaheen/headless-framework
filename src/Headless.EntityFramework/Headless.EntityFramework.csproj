@@ -21,6 +21,7 @@
     <ProjectReference Include="..\Headless.UnitOfWork.EntityFramework\Headless.UnitOfWork.EntityFramework.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Headless.AuditLog.Storage.EntityFramework" />
     <InternalsVisibleTo Include="Headless.Identity.Storage.EntityFramework" />
     <InternalsVisibleTo Include="Headless.EntityFramework.Messaging" />
     <InternalsVisibleTo Include="Headless.Features.Storage.EntityFramework" />
@@ -28,6 +29,7 @@
     <InternalsVisibleTo Include="Headless.Settings.Storage.EntityFramework" />
     <InternalsVisibleTo Include="Headless.EntityFramework.Testing" />
     <InternalsVisibleTo Include="Headless.EntityFramework.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.EntityFramework.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.AuditLog.Storage.EntityFramework.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.AuditLog.Storage.EntityFramework.Tests.Integration" />
     <InternalsVisibleTo Include="DynamicProxyGenAssembly2" />

@@ -469,6 +469,7 @@
           "Headless.Jobs": "[1.0.0, )",
           "Headless.Jobs.Abstractions": "[1.0.0, )",
           "Headless.Sql": "[1.0.0, )",
+          "Headless.UnitOfWork.EntityFramework": "[1.0.0, )",
           "Microsoft.EntityFrameworkCore.Relational": "[11.0.1, )",
           "Polly.Core": "[8.9.1, )"
         }
@@ -510,8 +511,7 @@
         "type": "Project",
         "dependencies": {
           "Headless.Checks": "[1.0.0, )",
-          "Headless.Serializer.Abstractions": "[1.0.0, )",
-          "Microsoft.Extensions.DependencyInjection.Abstractions": "[10.0.16, )"
+          "Headless.Serializer.Abstractions": "[1.0.0, )"
         }
       },
       "headless.sql": {

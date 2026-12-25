@@ -16,14 +16,14 @@ internal static class ExplicitAuditLogEntry
         ICurrentUser currentUser,
         ICurrentTenant currentTenant,
         ICorrelationIdProvider correlationIdProvider,
-        TimeProvider timeProvider,
+        DateTimeOffset createdAt,
         AuditLogOptions options,
         IAuditClientInfoProvider? clientInfo
     )
     {
         return new AuditLogEntry
         {
-            CreatedAt = (request.CreatedAt ?? timeProvider.GetUtcNow()).UtcDateTime,
+            CreatedAt = createdAt.UtcDateTime,
             UserId = AuditLogFieldLimits.Truncate(currentUser.UserId?.ToString(), AuditLogFieldLimits.UserId),
             AccountId = AuditLogFieldLimits.Truncate(currentUser.AccountId?.ToString(), AuditLogFieldLimits.AccountId),
             TenantId = AuditLogFieldLimits.Truncate(currentTenant.Id, AuditLogFieldLimits.TenantId),

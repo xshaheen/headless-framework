@@ -1,9 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.AuditLog;
+using Headless.Context;
 using Headless.Hosting;
+using Headless.MultiTenancy;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Migrations;
@@ -11,6 +14,7 @@ using Microsoft.EntityFrameworkCore.Migrations.Operations;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using Npgsql;
+using NSubstitute;
 
 namespace Tests;
 
@@ -22,14 +26,32 @@ internal static class EntityFrameworkAuditLogServices
         string schema,
         bool retryOnFailure,
         Action<AuditLogStorageOptions>? configureStorage = null,
-        TimeProvider? clock = null
+        TimeProvider? clock = null,
+        CommandTimeoutInterceptor? interceptor = null,
+        IAuditLogEntryEnricher? enricher = null
     )
         where TContext : DbContext
     {
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(clock ?? TimeProvider.System);
-        services.AddDbContextFactory<TContext>(options => options.UseNpgsql(connectionString, npgsql =>
+        services.AddSingleton(Substitute.For<ICurrentUser>());
+        services.AddSingleton(Substitute.For<ICurrentTenant>());
+        services.AddSingleton(Substitute.For<ICorrelationIdProvider>());
+
+        if (enricher is not null)
+        {
+            services.AddSingleton(enricher);
+        }
+
+        services.AddDbContextFactory<TContext>(options =>
+        {
+            if (interceptor is not null)
+            {
+                options.AddInterceptors(interceptor);
+            }
+
+            options.UseNpgsql(connectionString, npgsql =>
             {
                 // Inside the audit schema, so dropping the schema resets the migrations too.
                 npgsql.MigrationsHistoryTable(AuditLogMigrationScripts.HistoryTable, schema);
@@ -38,7 +60,8 @@ internal static class EntityFrameworkAuditLogServices
                 {
                     npgsql.EnableRetryOnFailure();
                 }
-            }));
+            });
+        });
         services.AddHeadlessAuditLog(setup =>
         {
             setup.ConfigureStorage(options =>
@@ -197,6 +220,73 @@ public sealed class EntityFrameworkAuditLogAppendOnlyMigrationTests(PostgreSqlAu
         (await _ActionsAsync()).Should().Equal("expired");
     }
 
+    [Theory]
+    [InlineData("write")]
+    [InlineData("query")]
+    public async Task should_send_a_write_or_query_that_ran_past_its_timeout_once(string operation)
+    {
+        // given: an application that turned on EnableRetryOnFailure, whose strategy repeats a transient fault
+        await using var owner = await _MigrateAsync(retryOnFailure: false);
+        var interceptor = new CommandTimeoutInterceptor(timeout => new NpgsqlException("Reading failed", timeout));
+        await using var services = EntityFrameworkAuditLogServices.Create<AppendOnlyAuditDbContext>(
+            fixture.ConnectionString,
+            _Schema,
+            retryOnFailure: true,
+            clock: new FakeTimeProvider(_Now),
+            interceptor: interceptor
+        );
+        var writer = services.GetRequiredService<IAuditLogWriter<AppendOnlyAuditDbContext>>();
+        var reader = services.GetRequiredService<IReadAuditLog<AppendOnlyAuditDbContext>>();
+
+        // when
+        interceptor.Arm();
+        Func<Task> act = operation switch
+        {
+            "write" => () => writer.WriteAsync(new AuditLogWriteRequest { Action = "login.denied" }, AbortToken),
+            "query" => async () => await reader.QueryAsync(new AuditLogQuery { Action = "login.denied" }, AbortToken),
+            _ => throw new ArgumentOutOfRangeException(nameof(operation), operation, message: null),
+        };
+
+        // then
+        (await act.Should().ThrowAsync<Exception>()).Which.GetBaseException().Should().BeOfType<TimeoutException>();
+        interceptor.Commands.Should().Be(1);
+        (await _ActionsAsync()).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_build_the_row_again_when_a_deadlocked_write_is_retried()
+    {
+        // given: an enricher that adds to what the row holds, so a second run over the same row would show
+        await using var owner = await _MigrateAsync(retryOnFailure: false);
+        var interceptor = new CommandTimeoutInterceptor(
+            _ => new PostgresException("deadlock detected", "ERROR", "ERROR", PostgresErrorCodes.DeadlockDetected),
+            marker: "INSERT"
+        );
+        await using var services = EntityFrameworkAuditLogServices.Create<AppendOnlyAuditDbContext>(
+            fixture.ConnectionString,
+            _Schema,
+            retryOnFailure: true,
+            clock: new FakeTimeProvider(_Now),
+            interceptor: interceptor,
+            enricher: new SuffixEnricher()
+        );
+        var writer = services.GetRequiredService<IAuditLogWriter<AppendOnlyAuditDbContext>>();
+
+        // when
+        interceptor.Arm();
+        await writer.WriteAsync(new AuditLogWriteRequest { Action = "login.denied", EntityType = "User" }, AbortToken);
+
+        // then
+        interceptor.Commands.Should().Be(2);
+        var reader = services.GetRequiredService<IReadAuditLog<AppendOnlyAuditDbContext>>();
+        var row = (await reader.QueryAsync(new AuditLogQuery { Action = "login.denied" }, AbortToken))
+            .Items.Should()
+            .ContainSingle()
+            .Subject;
+        row.EntityType.Should().Be("User+");
+        row.CreatedAt.Should().Be(_Now);
+    }
+
     [Fact]
     public async Task should_keep_one_guard_when_a_later_migration_runs_the_step_again()
     {
@@ -272,6 +362,12 @@ public sealed class EntityFrameworkAuditLogAppendOnlyMigrationTests(PostgreSqlAu
         )
             .Should()
             .BeTrue();
+    }
+
+    private sealed class SuffixEnricher : IAuditLogEntryEnricher
+    {
+        public void Enrich(EntityEntry<AuditLogEntry> entry) =>
+            entry.Property(row => row.EntityType).CurrentValue += "+";
     }
 
     private async Task<ServiceProvider> _MigrateAsync(bool retryOnFailure)

@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Runtime.ExceptionServices;
 using Headless.Checks;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
@@ -35,17 +34,9 @@ internal class EfAuditLogRetention<TContext>(
         // A retrying execution strategy refuses a transaction it did not start, so the whole purge is one retriable
         // unit that opens its own. A retry after a commit whose acknowledgement was lost deletes the next batch and
         // returns only that batch's count; the purge is repeated until nothing is left either way.
-        var (deleted, timeout) = await context
-            .Database.CreateExecutionStrategy()
-            .ExecuteAsync(
-                (retention: this, context, cutoff, limit),
-                static (state, ct) => state.retention._PurgeAsync(state.context, state.cutoff, state.limit, ct),
-                cancellationToken
-            )
+        return await context
+            .RunStatementAsync(ct => _PurgeAsync(context, cutoff, limit, ct), cancellationToken)
             .ConfigureAwait(false);
-        timeout?.Throw();
-
-        return deleted;
     }
 
     /// <summary>Purges through the function that runs with the table owner's rights.</summary>
@@ -76,7 +67,7 @@ internal class EfAuditLogRetention<TContext>(
         return Task.CompletedTask;
     }
 
-    private async Task<(int Deleted, ExceptionDispatchInfo? Timeout)> _PurgeAsync(
+    private async Task<int> _PurgeAsync(
         TContext context,
         DateTime cutoff,
         int limit,
@@ -87,29 +78,20 @@ internal class EfAuditLogRetention<TContext>(
             .Database.BeginTransactionAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        try
-        {
-            await OpenPurgeWindowAsync(context, cancellationToken).ConfigureAwait(false);
+        await OpenPurgeWindowAsync(context, cancellationToken).ConfigureAwait(false);
 
-            var deleted = await context
-                .Set<AuditLogEntry>()
-                .Where(entry => entry.CreatedAt < cutoff)
-                .OrderBy(entry => entry.CreatedAt)
-                .ThenBy(entry => entry.Id)
-                .Take(limit)
-                .ExecuteDeleteAsync(cancellationToken)
-                .ConfigureAwait(false);
+        var deleted = await context
+            .Set<AuditLogEntry>()
+            .Where(entry => entry.CreatedAt < cutoff)
+            .OrderBy(entry => entry.CreatedAt)
+            .ThenBy(entry => entry.Id)
+            .Take(limit)
+            .ExecuteDeleteAsync(cancellationToken)
+            .ConfigureAwait(false);
 
-            await ClosePurgeWindowAsync(context, cancellationToken).ConfigureAwait(false);
-            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        await ClosePurgeWindowAsync(context, cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
 
-            return (deleted, null);
-        }
-        catch (Exception exception) when (CommandTimeoutFaults.IsDriverTimeout(exception))
-        {
-            // Returned, not thrown: PostgreSQL's driver calls a timed-out delete transient, so the strategy would repeat
-            // it and hold the caller for the whole timeout again.
-            return (0, ExceptionDispatchInfo.Capture(exception));
-        }
+        return deleted;
     }
 }

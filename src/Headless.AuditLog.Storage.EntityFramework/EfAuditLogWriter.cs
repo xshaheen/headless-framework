@@ -3,6 +3,7 @@
 using Headless.AuditLog.Internal;
 using Headless.Checks;
 using Headless.Context;
+using Headless.EntityFramework.Internal;
 using Headless.MultiTenancy;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -34,20 +35,31 @@ internal sealed class EfAuditLogWriter<TContext>(
             return;
         }
 
-        var entry = ExplicitAuditLogEntry.Create(
-            request,
-            currentUser,
-            currentTenant,
-            correlationIdProvider,
-            timeProvider,
-            options.Value,
-            clientInfo
-        );
+        var createdAt = request.CreatedAt ?? timeProvider.GetUtcNow();
 
-        await using var context = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        enrichers.Enrich(context.Set<AuditLogEntry>().Add(entry), request.Properties);
-        // The context is disposed immediately below, so skip AcceptAllChanges and its JSON column snapshotting.
-        await context.SaveChangesAsync(acceptAllChangesOnSuccess: false, cancellationToken).ConfigureAwait(false);
+        await dbFactory
+            .SaveStoreChangesAsync(
+                (context, ct) =>
+                {
+                    // Built per attempt, because enrichers and save interceptors may already have changed the row a
+                    // failed attempt staged.
+                    var entry = ExplicitAuditLogEntry.Create(
+                        request,
+                        currentUser,
+                        currentTenant,
+                        correlationIdProvider,
+                        createdAt,
+                        options.Value,
+                        clientInfo
+                    );
+                    enrichers.Enrich(context.Set<AuditLogEntry>().Add(entry), request.Properties);
+
+                    // The context is disposed right after, so skip AcceptAllChanges and its JSON column snapshotting.
+                    return context.SaveChangesAsync(acceptAllChangesOnSuccess: false, ct);
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
 
         // The context is this writer's own, so its save commits before it returns.
         metrics.RowsCommitted(AuditLogMetrics.StorageEntityFramework, 1);

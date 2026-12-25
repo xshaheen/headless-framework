@@ -3,6 +3,7 @@
 using System.Runtime.ExceptionServices;
 using Headless.Checks;
 using Headless.Jobs.Internal;
+using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 
 namespace Headless.Jobs.Infrastructure;
@@ -87,10 +88,15 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             }
 
             deleted = await dbContext
-                .Set<JobIdempotencyReservationEntity>()
-                .Where(x => x.ExpiresAt <= DateTime.UtcNow)
-                .Take(_IdempotencySweepBatchSize)
-                .ExecuteDeleteAsync(cancellationToken)
+                .RunStatementAsync(
+                    ct =>
+                        dbContext
+                            .Set<JobIdempotencyReservationEntity>()
+                            .Where(x => x.ExpiresAt <= DateTime.UtcNow)
+                            .Take(_IdempotencySweepBatchSize)
+                            .ExecuteDeleteAsync(ct),
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
             total += deleted;
         } while (deleted == _IdempotencySweepBatchSize);
