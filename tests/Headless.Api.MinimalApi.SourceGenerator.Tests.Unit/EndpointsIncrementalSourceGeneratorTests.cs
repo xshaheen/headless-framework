@@ -46,6 +46,25 @@ public sealed partial class EndpointsIncrementalSourceGeneratorTests : TestBase
     }
 
     [Fact]
+    public void should_map_a_group_that_names_the_interface_through_a_namespace_alias()
+    {
+        var driver = GeneratorTestHelper.Run(
+            $$"""
+            using Microsoft.AspNetCore.Routing;
+            using Api = Headless.Api;
+
+            namespace Shop;
+
+            public sealed class Orders : Api::IEndpointGroup { {{_Map}} }
+            """,
+            out var compilation
+        );
+
+        _Errors(compilation).Should().BeEmpty();
+        _MappedTypes(driver).Should().Equal("global::Shop.Orders");
+    }
+
+    [Fact]
     public void should_map_a_partial_group_once_when_several_parts_name_the_interface()
     {
         var driver = _Run(
