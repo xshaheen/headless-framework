@@ -114,7 +114,7 @@ public sealed class PaymentSettledRelayConsumer(IJobScheduler jobs) : IConsume<P
 - The contract callback runs once, synchronously. A contract builder used after the callback returns throws.
 - `setup.WithMessageNameMapping<TMessage>("message.name")` maps a type to a name host-wide, without a version or lane settings. With neither mapping, the name comes from `UseConventions(...)`, the type name by default. Mapping one type to two names fails startup.
 - Explicit names (contract names and `PublishOptions.MessageName`) go through one validator. Invalid dot shapes and invalid characters are rejected before publish.
-- `MessagingOptions.MessageNamePrefix` prefixes every message name, joined with a dot: `"prod"` turns `orders.placed` into `prod.orders.placed`. Consumer identities are never prefixed.
+- `MessagingOptions.MessageNamePrefix` prefixes every message name, joined with a dot: `"prod"` turns `orders.placed` into `prod.orders.placed`. The prefix follows the same rules as an explicit name, so `"prod."` fails startup. Consumer identities are never prefixed.
 
 ### Restricting a contract to one lane
 
