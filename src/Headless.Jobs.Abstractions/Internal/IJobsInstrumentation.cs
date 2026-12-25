@@ -60,7 +60,7 @@ internal interface IJobsInstrumentation
     /// <param name="cronJobId">The definition whose occurrence was skipped.</param>
     /// <param name="functionName">Its registered function name.</param>
     /// <param name="occurrenceId">The skipped occurrence row.</param>
-    /// <param name="executionTimeUtc">The scheduled instant the skipped occurrence accounts for.</param>
+    /// <param name="scheduledAtUtc">The scheduled instant the skipped occurrence accounts for.</param>
     /// <param name="isRecoveryRun">
     /// Whether the skipped occurrence was the run a missed-run recovery produced, rather than an ordinary tick.
     /// </param>
@@ -68,7 +68,7 @@ internal interface IJobsInstrumentation
         Guid cronJobId,
         string functionName,
         Guid occurrenceId,
-        DateTime executionTimeUtc,
+        DateTime scheduledAtUtc,
         bool isRecoveryRun
     );
 

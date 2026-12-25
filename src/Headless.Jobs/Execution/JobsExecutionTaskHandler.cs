@@ -574,7 +574,7 @@ internal sealed class JobsExecutionTaskHandler
         // start fractionally BEFORE its scheduled instant when the store's clock and this node's differ by a few
         // milliseconds, and no consumer expects negative lateness. For a recovery run this measures from the
         // first unaccounted-for missed instant, so it spans the unresolved outage rather than the dispatch delay.
-        var queueLateness = _Lateness(context.ExecutionTime, _timeProvider.GetUtcNow().UtcDateTime);
+        var queueLateness = _Lateness(context.ScheduledAt, _timeProvider.GetUtcNow().UtcDateTime);
 
         // A recovery run's lateness spans the outage, so it is kept apart from ordinary scheduling lag.
         _metrics.QueueLag(
@@ -723,7 +723,7 @@ internal sealed class JobsExecutionTaskHandler
                 return;
             }
 
-            // Only a time job owns its due instant; an occurrence's execution time identifies it.
+            // Only a time job owns its due instant; an occurrence's scheduled time identifies it.
             TimeSpan? retryAfter = null;
             if (context.Type == JobType.TimeJob && plannedRetryDelay is { } delay)
             {
@@ -1209,7 +1209,7 @@ internal sealed class JobsExecutionTaskHandler
             }
 
             // Only a standalone time job owns its due instant outright, so only it waits out a long retry delay in the
-            // store: an occurrence's execution time identifies it, and a chain node's due time and claim belong to its
+            // store: an occurrence's scheduled time identifies it, and a chain node's due time and claim belong to its
             // tree, which the root's run holds together.
             var canDefer =
                 context.Type == JobType.TimeJob
@@ -1363,7 +1363,7 @@ internal sealed class JobsExecutionTaskHandler
                                 Type = context.Type,
                                 RetryCount = retryCount,
                                 IsDue = isDue,
-                                ScheduledFor = context.ExecutionTime,
+                                ScheduledFor = context.ScheduledAt,
                                 RecoveredFromUtc = context.RecoveredFromUtc,
                                 JoinPolicy = context.JoinPolicy,
                                 WorkflowId = context.WorkflowId,

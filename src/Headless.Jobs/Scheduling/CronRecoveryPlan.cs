@@ -66,7 +66,7 @@ public enum CronRecoveryRunStepKind
 public sealed record CronRecoveryRunStep
 {
     /// <summary>The missed instant this step stands at, and the durable recovery stamp the run carries.</summary>
-    public required DateTime ExecutionTimeUtc { get; init; }
+    public required DateTime ScheduledAtUtc { get; init; }
 
     /// <summary>Identity of the run: the request's reserved id when creating, the existing row's id when repurposing.</summary>
     public required Guid OccurrenceId { get; init; }

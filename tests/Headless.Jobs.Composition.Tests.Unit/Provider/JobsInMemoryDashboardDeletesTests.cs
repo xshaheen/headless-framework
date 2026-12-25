@@ -84,7 +84,7 @@ public sealed class JobsInMemoryDashboardDeletesTests : TestBase
         step.RunCondition = RunCondition.OnSuccess;
         if (cancelRoot)
         {
-            step.ExecutionTime = null;
+            step.ScheduledAt = null;
         }
         else
         {
@@ -253,7 +253,7 @@ public sealed class JobsInMemoryDashboardDeletesTests : TestBase
             Id = Guid.NewGuid(),
             Function = _Function,
             Status = JobStatus.Idle,
-            ExecutionTime = _Now.UtcDateTime.AddMinutes(-1),
+            ScheduledAt = _Now.UtcDateTime.AddMinutes(-1),
             CreatedAt = _Now.AddMinutes(-2),
             UpdatedAt = _Now.AddMinutes(-2),
         };
@@ -318,7 +318,7 @@ public sealed class JobsInMemoryDashboardDeletesTests : TestBase
                 Id = Guid.NewGuid(),
                 CronJobId = cronJobId,
                 Status = status,
-                ExecutionTime = _Now.UtcDateTime.AddHours(-index - 1),
+                ScheduledAt = _Now.UtcDateTime.AddHours(-index - 1),
                 CreatedAt = _Now.AddDays(-1),
                 UpdatedAt = _Now.AddDays(-1),
             })

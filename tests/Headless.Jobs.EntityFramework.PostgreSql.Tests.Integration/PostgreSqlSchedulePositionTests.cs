@@ -69,7 +69,7 @@ public sealed class PostgreSqlSchedulePositionTests(PostgreSqlJobsCoordinationFi
                 NextDueUtc = seeded.NextDueUtc.AddMinutes(1),
                 RequireProjectionDue = true,
             },
-            ExecutionTimeUtc = seeded.NextDueUtc,
+            ScheduledAtUtc = seeded.NextDueUtc,
         };
         var materializationTask = persistence.MaterializeCronScheduleOccurrenceAsync(materialization, ct);
         var materializationUpdateReachedTheHeldRowLock = capture.WaitForStatementAsync(statement =>

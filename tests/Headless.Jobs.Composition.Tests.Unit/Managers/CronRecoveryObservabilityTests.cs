@@ -153,7 +153,7 @@ public sealed class CronRecoveryObservabilityTests : TestBase
             Guid cronJobId,
             string functionName,
             Guid occurrenceId,
-            DateTime executionTimeUtc,
+            DateTime scheduledAtUtc,
             bool isRecoveryRun
         ) { }
 

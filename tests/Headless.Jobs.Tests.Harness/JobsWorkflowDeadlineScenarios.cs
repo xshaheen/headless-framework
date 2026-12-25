@@ -326,7 +326,7 @@ public static class JobsWorkflowDeadlineScenarios
             }
                 .SetProperty(x => x.Status, JobStatus.Idle)
                 .SetProperty(x => x.RetryCount, 1)
-                .SetProperty(x => x.ExecutionTime, backoffNow.AddSeconds(30).UtcDateTime);
+                .SetProperty(x => x.ScheduledAt, backoffNow.AddSeconds(30).UtcDateTime);
             (await store.UpdateTimeJobAsync(backoffState, ct)).Should().Be(1);
 
             // Peek must still see B as due (A's backoff does not starve B), and claim must return B (skipping A).

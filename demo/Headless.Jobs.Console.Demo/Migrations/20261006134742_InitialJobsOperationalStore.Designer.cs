@@ -227,9 +227,9 @@ partial class InitialJobsOperationalStore
                     .HasColumnType("timestamp with time zone")
                     .HasColumnName("executed_at");
 
-                b.Property<DateTime>("ExecutionTime")
+                b.Property<DateTime>("ScheduledAt")
                     .HasColumnType("timestamp with time zone")
-                    .HasColumnName("execution_time");
+                    .HasColumnName("scheduled_at");
 
                 b.Property<string>("Function")
                     .IsRequired()
@@ -307,19 +307,19 @@ partial class InitialJobsOperationalStore
                 b.HasIndex("CronJobId")
                     .HasDatabaseName("ix_cron_job_occurrences_cron_job_id");
 
-                b.HasIndex("ExecutionTime")
-                    .HasDatabaseName("ix_cron_job_occurrences_execution_time");
+                b.HasIndex("ScheduledAt")
+                    .HasDatabaseName("ix_cron_job_occurrences_scheduled_at");
 
-                b.HasIndex("CronJobId", "ExecutionTime")
+                b.HasIndex("CronJobId", "ScheduledAt")
                     .IsUnique()
-                    .HasDatabaseName("uq_cron_job_occurrences_cron_job_id_execution_time")
+                    .HasDatabaseName("uq_cron_job_occurrences_cron_job_id_scheduled_at")
                     .HasFilter("\"status\" IN ('Idle', 'Queued', 'InProgress')");
 
                 b.HasIndex("OwnerId", "Status")
                     .HasDatabaseName("ix_cron_job_occurrences_owner_id_status");
 
-                b.HasIndex("Status", "ExecutionTime")
-                    .HasDatabaseName("ix_cron_job_occurrences_status_execution_time");
+                b.HasIndex("Status", "ScheduledAt")
+                    .HasDatabaseName("ix_cron_job_occurrences_status_scheduled_at");
 
                 b.HasIndex("Status", "LockedUntil")
                     .HasDatabaseName("ix_cron_job_occurrences_status_locked_until");
@@ -441,9 +441,9 @@ partial class InitialJobsOperationalStore
                     .HasColumnType("timestamp with time zone")
                     .HasColumnName("executed_at");
 
-                b.Property<DateTime?>("ExecutionTime")
+                b.Property<DateTime?>("ScheduledAt")
                     .HasColumnType("timestamp with time zone")
-                    .HasColumnName("execution_time");
+                    .HasColumnName("scheduled_at");
 
                 b.Property<string>("FingerprintAlgorithm")
                     .HasMaxLength(16)
@@ -554,8 +554,8 @@ partial class InitialJobsOperationalStore
                 b.HasKey("Id")
                     .HasName("pk_time_jobs");
 
-                b.HasIndex("ExecutionTime")
-                    .HasDatabaseName("ix_time_jobs_execution_time");
+                b.HasIndex("ScheduledAt")
+                    .HasDatabaseName("ix_time_jobs_scheduled_at");
 
                 b.HasIndex("ParentId")
                     .HasDatabaseName("ix_time_jobs_parent_id");
@@ -563,14 +563,14 @@ partial class InitialJobsOperationalStore
                 b.HasIndex("OwnerId", "Status")
                     .HasDatabaseName("ix_time_jobs_owner_id_status");
 
-                b.HasIndex("Status", "ExecutionTime")
-                    .HasDatabaseName("ix_time_jobs_status_execution_time");
+                b.HasIndex("Status", "ScheduledAt")
+                    .HasDatabaseName("ix_time_jobs_status_scheduled_at");
 
                 b.HasIndex("Status", "LockedUntil")
                     .HasDatabaseName("ix_time_jobs_status_locked_until");
 
-                b.HasIndex("TenantId", "Status", "ExecutionTime")
-                    .HasDatabaseName("ix_time_jobs_tenant_id_status_execution_time");
+                b.HasIndex("TenantId", "Status", "ScheduledAt")
+                    .HasDatabaseName("ix_time_jobs_tenant_id_status_scheduled_at");
 
                 b.HasIndex(new[] { "Function", "BusinessKey" }, "ux_time_jobs_current_key_system")
                     .IsUnique()

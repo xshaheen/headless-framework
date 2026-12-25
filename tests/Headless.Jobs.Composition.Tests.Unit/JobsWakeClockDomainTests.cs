@@ -70,7 +70,7 @@ public sealed class JobsWakeClockDomainTests : TestBase
         var (wake, functions) = await manager.GetNextJobs(AbortToken);
 
         functions.Should().BeEmpty();
-        wake.WakeAtStoreUtc.Should().Be(future.ExecutionTime);
+        wake.WakeAtStoreUtc.Should().Be(future.ScheduledAt);
         var stored = (await provider.GetTimeJobByIdAsync(future.Id, AbortToken))!;
         stored.Status.Should().Be(JobStatus.Idle);
         stored.Lease.State.Should().NotBe(RowLeaseState.Active);
@@ -338,7 +338,7 @@ public sealed class JobsWakeClockDomainTests : TestBase
         {
             JobId = Guid.NewGuid(),
             FunctionName = "slow-claim",
-            ExecutionTime = _StoreNow.AddSeconds(-2),
+            ScheduledAt = _StoreNow.AddSeconds(-2),
         };
         await using var rig = SchedulerRig.Polling(
             (poll, _) => Task.FromResult(new JobsWakeSchedule(_StoreNow, _StoreNow.AddMinutes(poll))),
@@ -441,13 +441,13 @@ public sealed class JobsWakeClockDomainTests : TestBase
         return (manager, provider);
     }
 
-    private static FakeTimeJob _TimeJob(DateTime executionTime) =>
+    private static FakeTimeJob _TimeJob(DateTime scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),
             Function = "wake-domain",
             Status = JobStatus.Idle,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
             CreatedAt = new DateTimeOffset(_StoreNow.AddMinutes(-5), TimeSpan.Zero),
             UpdatedAt = new DateTimeOffset(_StoreNow.AddMinutes(-5), TimeSpan.Zero),
             Request = [],
@@ -461,12 +461,12 @@ public sealed class JobsWakeClockDomainTests : TestBase
             Expression = "0 0 * * * *",
         };
 
-    private static CronJobOccurrenceEntity<FakeCronJob> _CronOccurrence(Guid cronJobId, DateTime executionTime) =>
+    private static CronJobOccurrenceEntity<FakeCronJob> _CronOccurrence(Guid cronJobId, DateTime scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),
             CronJobId = cronJobId,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
         };
 
     /// <summary>

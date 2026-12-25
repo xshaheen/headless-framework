@@ -64,7 +64,7 @@ public sealed class SqlServerOccurrenceIdOrderingTests(SqlServerJobsCoordination
                         NextDueUtc = position.NextDueUtc.AddMinutes(1),
                         RequireProjectionDue = true,
                     },
-                    ExecutionTimeUtc = position.NextDueUtc,
+                    ScheduledAtUtc = position.NextDueUtc,
                 },
                 ct
             );

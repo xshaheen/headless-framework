@@ -79,7 +79,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
                 modified.Request = [1, 2, 4];
                 break;
             case "due":
-                modified.ExecutionTime = modified.ExecutionTime!.Value.AddTicks(10);
+                modified.ScheduledAt = modified.ScheduledAt!.Value.AddTicks(10);
                 break;
             case "retries":
                 modified.Retries = 1;
@@ -116,14 +116,14 @@ public sealed class KeyedJobSchedulingTests : TestBase
     {
         var one = JobsKeyedSchedulingScenarios.Candidate();
         var two = JobsKeyedSchedulingScenarios.Candidate();
-        two.ExecutionTime = new DateTimeOffset(2030, 1, 1, 5, 30, 0, TimeSpan.FromMinutes(330)).UtcDateTime.AddTicks(9);
+        two.ScheduledAt = new DateTimeOffset(2030, 1, 1, 5, 30, 0, TimeSpan.FromMinutes(330)).UtcDateTime.AddTicks(9);
         two.RetryDelays = [];
         two.TenantId = "other-tenant";
         two.CorrelationId = "other-root";
         two.Description = "other-display";
         JobIntentFingerprint.Normalize(one);
         JobIntentFingerprint.Normalize(two);
-        one.ExecutionTime.Should().Be(two.ExecutionTime);
+        one.ScheduledAt.Should().Be(two.ScheduledAt);
         // Independently packed length-prefixed UTF-8 tag/version, payload, and ticks (640290528000000000), hashed with Digest::SHA.
         JobIntentFingerprint.Algorithm.Should().Be("v1");
         JobIntentFingerprint
@@ -160,7 +160,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
         current.Status = status;
         current.Lease = TestLeases.Held("node@incarnation", expiresAt: null);
         current.RetryCount = 2;
-        current.ExecutionTime = current.ExecutionTime!.Value.AddHours(1);
+        current.ScheduledAt = current.ScheduledAt!.Value.AddHours(1);
         current.Request = [9];
 
         var candidate = JobsKeyedSchedulingScenarios.Candidate();
@@ -245,7 +245,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
             .Be(JobScheduleDisposition.StaleGeneration);
         var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
         var persisted = await store.GetTimeJobByIdAsync(replaced.RunId!.Value, AbortToken);
-        persisted!.ExecutionTime!.Value.Ticks.Should().Be(due.AddMinutes(1).UtcTicks / 10 * 10);
+        persisted!.ScheduledAt!.Value.Ticks.Should().Be(due.AddMinutes(1).UtcTicks / 10 * 10);
         var dto = JobsKeyedSchedulingScenarios.Candidate([9]);
         dto.Id = persisted.Id;
         var manager = provider.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
@@ -290,7 +290,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
             {
                 var row = (TimeJobEntity)context.Job;
                 row.Retries = retryPolicy;
-                row.ExecutionTime = row.ExecutionTime!.Value.AddMinutes(1).AddTicks(1);
+                row.ScheduledAt = row.ScheduledAt!.Value.AddMinutes(1).AddTicks(1);
                 return next(cancellationToken);
             }
         );
@@ -327,7 +327,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
             var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
             var persisted = await store.GetTimeJobByIdAsync(created.RunId!.Value, AbortToken);
             persisted!.Retries.Should().Be(2);
-            persisted.ExecutionTime.Should().Be(due.AddMinutes(1).AddTicks(1).UtcDateTime);
+            persisted.ScheduledAt.Should().Be(due.AddMinutes(1).AddTicks(1).UtcDateTime);
             (await scheduler.ScheduleKeyedAsync<DeadlineJob>(key, due, cancellationToken: AbortToken))
                 .Disposition.Should()
                 .Be(JobScheduleDisposition.Existing);
@@ -391,7 +391,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
                 Id = Guid.NewGuid(),
                 Function = "deadline",
                 ContractVersion = "1",
-                ExecutionTime = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+                ScheduledAt = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc),
                 Request = [1, 2, 3],
             });
 

@@ -48,7 +48,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
             .Time.Received(1)
             .AddAsync(
                 Arg.Is<TimeJobEntity>(j =>
-                    string.Equals(j.Function, _Typed.FunctionName, StringComparison.Ordinal) && j.ExecutionTime == null
+                    string.Equals(j.Function, _Typed.FunctionName, StringComparison.Ordinal) && j.ScheduledAt == null
                 ),
                 twoHours,
                 AbortToken
@@ -64,7 +64,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
             .AddAsync(
                 Arg.Is<TimeJobEntity>(j =>
                     string.Equals(j.Function, _Requestless.FunctionName, StringComparison.Ordinal)
-                    && j.ExecutionTime == null
+                    && j.ScheduledAt == null
                 ),
                 TimeSpan.Zero,
                 AbortToken
@@ -80,7 +80,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
             .Time.Received(1)
             .AddAsync(
                 Arg.Is<TimeJobEntity>(j =>
-                    j.ExecutionTime == offset.UtcDateTime && j.ExecutionTime.Value.Kind == DateTimeKind.Utc
+                    j.ScheduledAt == offset.UtcDateTime && j.ScheduledAt.Value.Kind == DateTimeKind.Utc
                 ),
                 AbortToken
             );
@@ -101,7 +101,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
         await h
             .Time.Received(1)
             .AddIdempotentAsync(
-                Arg.Is<TimeJobEntity>(j => j.ExecutionTime == null),
+                Arg.Is<TimeJobEntity>(j => j.ScheduledAt == null),
                 "delayed-key",
                 TimeSpan.FromHours(1),
                 TimeSpan.FromMinutes(10),
@@ -139,7 +139,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
 
         var id = await host.Scheduler.ScheduleAfterAsync<RequestlessJob>(TimeSpan.FromMinutes(10), AbortToken);
 
-        (await host.GetTimeJobAsync(id)).ExecutionTime.Should().Be(storeNow.AddMinutes(10).UtcDateTime);
+        (await host.GetTimeJobAsync(id)).ScheduledAt.Should().Be(storeNow.AddMinutes(10).UtcDateTime);
     }
 
     [Fact]
@@ -152,7 +152,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
 
         var id = await host.Scheduler.ScheduleAfterAsync(new Request(), TimeSpan.FromMinutes(10), AbortToken);
 
-        (await host.GetTimeJobAsync(id)).ExecutionTime.Should().Be(AbsoluteTimeMiddlewareModule.ExecutionTime);
+        (await host.GetTimeJobAsync(id)).ScheduledAt.Should().Be(AbsoluteTimeMiddlewareModule.ScheduledAt);
     }
 
     [Fact]
@@ -636,8 +636,8 @@ public sealed class JobSchedulingDefaultsTests : TestBase
                 ? h.Scheduler.ScheduleAsync<RequestlessJob>(instant, AbortToken)
                 : h.Scheduler.ScheduleAsync(new Request(), instant, AbortToken)
         );
-        h.LastTimeJob!.ExecutionTime.Should().Be(instant.UtcDateTime);
-        h.LastTimeJob.ExecutionTime.Value.Kind.Should().Be(DateTimeKind.Utc);
+        h.LastTimeJob!.ScheduledAt.Should().Be(instant.UtcDateTime);
+        h.LastTimeJob.ScheduledAt.Value.Kind.Should().Be(DateTimeKind.Utc);
 
         var chain = requestless
             ? JobWorkflow.Start<RequestlessJob>(instant)
@@ -658,8 +658,8 @@ public sealed class JobSchedulingDefaultsTests : TestBase
         captured.Children.Should().HaveCount(2);
         foreach (var node in captured.Children.Prepend(captured))
         {
-            node.ExecutionTime.Should().Be(instant.UtcDateTime);
-            node.ExecutionTime.Value.Kind.Should().Be(DateTimeKind.Utc);
+            node.ScheduledAt.Should().Be(instant.UtcDateTime);
+            node.ScheduledAt.Value.Kind.Should().Be(DateTimeKind.Utc);
         }
     }
 
@@ -749,7 +749,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
     // Pins every typed job to one absolute instant, the way a business-hours middleware would move a delayed job.
     private sealed class AbsoluteTimeMiddlewareModule : IJobsModule
     {
-        public static readonly DateTime ExecutionTime = new(2031, 3, 4, 5, 6, 7, DateTimeKind.Utc);
+        public static readonly DateTime ScheduledAt = new(2031, 3, 4, 5, 6, 7, DateTimeKind.Utc);
 
         private AbsoluteTimeMiddlewareModule() { }
 
@@ -760,7 +760,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
                 JobMiddlewarePriority.Default,
                 static (context, next, cancellationToken) =>
                 {
-                    ((TimeJobEntity)context.Job).ExecutionTime = ExecutionTime;
+                    ((TimeJobEntity)context.Job).ScheduledAt = ScheduledAt;
                     return next(cancellationToken);
                 }
             );

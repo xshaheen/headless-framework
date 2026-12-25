@@ -92,7 +92,7 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
             ]);
 
         var atInstant = (await nodeA.Persistence.GetAllCronJobOccurrencesAsync(x => x.CronJobId == cronId, ct)).Where(
-            x => x.ExecutionTime != seeded.ReconciledThroughUtc
+            x => x.ScheduledAt != seeded.ReconciledThroughUtc
         );
         atInstant.Should().ContainSingle().Which.Status.Should().Be(JobStatus.Skipped);
     }
@@ -191,7 +191,7 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
                     {
                         Id = Guid.NewGuid(),
                         CronJobId = cronId,
-                        ExecutionTime = nextAt,
+                        ScheduledAt = nextAt,
                         Status = JobStatus.Idle,
                         CreatedAt = now,
                         UpdatedAt = now,
@@ -308,7 +308,7 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
                 NextDueUtc = seeded.NextDueUtc.AddHours(1),
                 RequireProjectionDue = true,
             },
-            ExecutionTimeUtc = seeded.NextDueUtc,
+            ScheduledAtUtc = seeded.NextDueUtc,
         };
 
     private static CronRecoveryRequest _Recovery(Guid cronId, CronSchedulePosition seeded) =>

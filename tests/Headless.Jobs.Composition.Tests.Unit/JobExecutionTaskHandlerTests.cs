@@ -126,7 +126,7 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
         job.ContractVersion = storedVersion;
         job.Retries = 0;
         // Due now, so the immediate acquire below takes it; the shared candidate is scheduled years ahead.
-        job.ExecutionTime = time.GetUtcNow().UtcDateTime;
+        job.ScheduledAt = time.GetUtcNow().UtcDateTime;
         (await store.AddTimeJobsAsync([job], AbortToken)).Should().Be(1);
         var invocations = 0;
         var exhausted = false;
@@ -148,7 +148,7 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
                 FunctionName = claimed.Function,
                 ContractVersion = claimed.ContractVersion,
                 Type = JobType.TimeJob,
-                ExecutionTime = claimed.ExecutionTime!.Value,
+                ScheduledAt = claimed.ScheduledAt!.Value,
                 Status = claimed.Status,
                 RetryCount = claimed.RetryCount,
                 Retries = claimed.Retries,
@@ -742,7 +742,7 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = functionName,
             Type = JobType.TimeJob,
-            ExecutionTime = _BaseTime,
+            ScheduledAt = _BaseTime,
             RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,
             RunCondition = runCondition,

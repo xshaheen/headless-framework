@@ -303,7 +303,7 @@ public class JobExecutionState
         ClaimGeneration is { } generation ? new(JobsLeaseTables.For(Type), JobId, generation) : null;
 
     /// <summary>The time the job was scheduled to run (UTC).</summary>
-    public DateTime ExecutionTime { get; set; }
+    public DateTime ScheduledAt { get; set; }
 
     /// <summary>
     /// For a cron occurrence materialized by misfire recovery, the first unaccounted-for missed instant it stands in

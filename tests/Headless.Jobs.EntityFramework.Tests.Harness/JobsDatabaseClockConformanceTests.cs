@@ -176,7 +176,7 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
         {
             Id = Guid.NewGuid(),
             Function = "clock-not-due",
-            ExecutionTime = (await fixture.ReadStoreUtcNowAsync(ct)).AddMinutes(5),
+            ScheduledAt = (await fixture.ReadStoreUtcNowAsync(ct)).AddMinutes(5),
         };
         await persistence.AddTimeJobsAsync([notDue], ct);
         var storedNotDue = (await persistence.GetTimeJobByIdAsync(notDue.Id, ct))!;
@@ -188,13 +188,13 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
         {
             Id = Guid.NewGuid(),
             Function = "clock-scheduled",
-            ExecutionTime = await fixture.ReadStoreUtcNowAsync(ct),
+            ScheduledAt = await fixture.ReadStoreUtcNowAsync(ct),
         };
         var timedOut = new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "clock-timed-out",
-            ExecutionTime = (await fixture.ReadStoreUtcNowAsync(ct)).AddMinutes(-5),
+            ScheduledAt = (await fixture.ReadStoreUtcNowAsync(ct)).AddMinutes(-5),
         };
         var immediate = new TimeJobEntity { Id = Guid.NewGuid(), Function = "clock-immediate" };
         var cronId = Guid.NewGuid();

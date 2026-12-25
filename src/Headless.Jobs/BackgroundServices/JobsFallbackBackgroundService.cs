@@ -540,7 +540,7 @@ internal sealed class JobsFallbackBackgroundService(
     // classifies Dead and the dead-owner bridge never sees it), or a dead identity pruned past its retention window.
     // Dead owners are included because the bridge reclaims each one once: a reclaim that ran before every row was
     // stamped, or a missed NodeLeft on Redis (which keeps Dead identities for RedisKnownNodeRetention, 7 days by
-    // default), would otherwise strand rows that long. Idle/Queued rows with a null ExecutionTime (non-timed chain
+    // default), would otherwise strand rows that long. Idle/Queued rows with a null ScheduledAt (non-timed chain
     // descendants) are matched by no other sweep in that state — this reconcile is their only recovery path, per the
     // coordination contract ("consumers must also periodically reconcile rows whose owner identity is not live").
     //

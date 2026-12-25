@@ -144,16 +144,16 @@ public static class JobContract
     /// <summary>
     /// Computes the authoritative UTC timeout deadline of an armed workflow wait from its immutable
     /// <paramref name="waitArmedAt"/> and <paramref name="waitTimeoutTicks"/> so retry backoff on
-    /// <c>ExecutionTime</c> can never extend the deadline or reopen an expired wait.
+    /// <c>ScheduledAt</c> can never extend the deadline or reopen an expired wait.
     /// </summary>
     internal static DateTime? AuthoritativeWaitDeadlineUtc(
         DateTimeOffset? waitArmedAt,
         long? waitTimeoutTicks,
-        DateTime? fallbackExecutionTime
+        DateTime? fallbackScheduledAt
     ) =>
         waitArmedAt is { } armedAt && waitTimeoutTicks is > 0
             ? SafeAddUtc(armedAt.UtcDateTime, TimeSpan.FromTicks(waitTimeoutTicks.Value))
-            : fallbackExecutionTime;
+            : fallbackScheduledAt;
 
     /// <summary>
     /// Computes <paramref name="anchor"/> plus <paramref name="duration"/>, clamping to

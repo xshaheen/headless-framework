@@ -69,7 +69,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             updated.ProgressMessage = null;
             updated.ProgressUpdatedAt = null;
             updated.CancelRequested = false;
-            updated.ExecutionTime = now.UtcDateTime;
+            updated.ScheduledAt = now.UtcDateTime;
             updated.TraceParent = traceParent;
             updated.UpdatedAt = now;
             updated.ChangedAt = _NextChangeMarker();
@@ -150,12 +150,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
 
             // The occurrence keeps its instant, and an instant may hold only one live row.
-            var executionTime = current.ExecutionTime;
+            var scheduledAt = current.ScheduledAt;
             if (
                 _cronOccurrences.Values.Any(x =>
                     x.CronJobId == cronJobId
                     && x.Id != occurrenceId
-                    && x.ExecutionTime == executionTime
+                    && x.ScheduledAt == scheduledAt
                     && CronOverlapRule.IsUnfinished(x.Status)
                 )
             )

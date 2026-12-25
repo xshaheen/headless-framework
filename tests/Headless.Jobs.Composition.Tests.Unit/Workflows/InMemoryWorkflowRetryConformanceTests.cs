@@ -22,11 +22,11 @@ public sealed class InMemoryWorkflowRetryConformanceTests : TestBase
             (services, ct) =>
                 JobsWorkflowRetryScenarios.TimingAndWaitScenariosAsync(
                     services,
-                    (stepId, executionTimeUtc, _) =>
+                    (stepId, scheduledAtUtc, _) =>
                     {
                         var store = _Store(services);
-                        store.SetTimeJobExecutionTimeForTest(stepId, executionTimeUtc);
-                        services.GetService<IJobsHostScheduler>()?.RestartIfNeeded(executionTimeUtc);
+                        store.SetTimeJobScheduledAtForTest(stepId, scheduledAtUtc);
+                        services.GetService<IJobsHostScheduler>()?.RestartIfNeeded(scheduledAtUtc);
                         return Task.CompletedTask;
                     },
                     ct
@@ -115,8 +115,8 @@ public sealed class InMemoryWorkflowRetryConformanceTests : TestBase
                     WorkflowId = parentId,
                     Function = WorkflowRetryTestModule.StepFunction,
                     RunCondition = RunCondition.OnSuccess,
-                    ExecutionTime = now.UtcDateTime.AddHours(2),
-                    AuthoredExecutionTime = now.UtcDateTime.AddHours(2),
+                    ScheduledAt = now.UtcDateTime.AddHours(2),
+                    AuthoredScheduledAt = now.UtcDateTime.AddHours(2),
                     Status = JobStatus.Skipped,
                     SkippedReason = ChainRunConditionRules.RunConditionMismatchReason,
                     CreatedAt = now,
@@ -128,8 +128,8 @@ public sealed class InMemoryWorkflowRetryConformanceTests : TestBase
                     Id = parentId,
                     WorkflowId = parentId,
                     Function = WorkflowRetryTestModule.StepFunction,
-                    ExecutionTime = now.UtcDateTime,
-                    AuthoredExecutionTime = now.UtcDateTime,
+                    ScheduledAt = now.UtcDateTime,
+                    AuthoredScheduledAt = now.UtcDateTime,
                     Status = JobStatus.Failed,
                     CreatedAt = now,
                     UpdatedAt = now,
@@ -141,7 +141,7 @@ public sealed class InMemoryWorkflowRetryConformanceTests : TestBase
                     Id = completionId,
                     WorkflowId = parentId,
                     Function = JobContract.WorkflowCompletionFunction,
-                    ExecutionTime = now.UtcDateTime,
+                    ScheduledAt = now.UtcDateTime,
                     Status = JobStatus.Succeeded,
                     OnNodeDeath = NodeDeathPolicy.Retry,
                     CreatedAt = now,

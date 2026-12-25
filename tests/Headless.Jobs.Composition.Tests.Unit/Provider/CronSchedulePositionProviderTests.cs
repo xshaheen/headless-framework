@@ -187,7 +187,7 @@ public sealed class CronSchedulePositionProviderTests : TestBase
             .ContainSingle()
             .Subject;
         occurrence.Id.Should().Be(result.OccurrenceId!.Value);
-        occurrence.ExecutionTime.Should().Be(_Projection);
+        occurrence.ScheduledAt.Should().Be(_Projection);
         occurrence.Status.Should().Be(JobStatus.Idle);
         occurrence.Lease.State.Should().NotBe(RowLeaseState.Active);
     }
@@ -236,7 +236,7 @@ public sealed class CronSchedulePositionProviderTests : TestBase
                 {
                     RequireProjectionDue = false,
                 },
-                ExecutionTimeUtc = future.NextDueUtc,
+                ScheduledAtUtc = future.NextDueUtc,
             },
             AbortToken
         );
@@ -264,7 +264,7 @@ public sealed class CronSchedulePositionProviderTests : TestBase
             Id = Guid.NewGuid(),
             CronJobId = definition.Id,
             CronJob = definition,
-            ExecutionTime = _Projection,
+            ScheduledAt = _Projection,
             Status = status,
             OnNodeDeath = NodeDeathPolicy.Retry,
             CreatedAt = _Now.AddMinutes(-2),
@@ -417,7 +417,7 @@ public sealed class CronSchedulePositionProviderTests : TestBase
         new()
         {
             Advance = _Advance(definition, _Projection, _Projection.AddMinutes(1)) with { RequireProjectionDue = true },
-            ExecutionTimeUtc = _Projection,
+            ScheduledAtUtc = _Projection,
         };
 
     private static JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> _Create()

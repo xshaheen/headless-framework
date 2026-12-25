@@ -31,7 +31,7 @@ public sealed class PostgreSqlTestClockTests(ClockedJobsFixture fixture) : TestB
         {
             Id = Guid.NewGuid(),
             Function = AlwaysFailingJobsModule.FunctionName,
-            ExecutionTime = fake.GetUtcNow().UtcDateTime + delay,
+            ScheduledAt = fake.GetUtcNow().UtcDateTime + delay,
             Retries = 1,
             RetryDelays = [TimeSpan.FromSeconds(23)],
         };
@@ -51,7 +51,7 @@ public sealed class PostgreSqlTestClockTests(ClockedJobsFixture fixture) : TestB
             await fake.WaitForTimerAsync(debounce, AbortToken);
             AlwaysFailingJobsModule.Invocations(job.Id).Should().Be(1);
             var pending = await store.GetTimeJobByIdAsync(job.Id, AbortToken);
-            pending!.ExecutionTime.Should().Be(fake.GetUtcNow().UtcDateTime + retry);
+            pending!.ScheduledAt.Should().Be(fake.GetUtcNow().UtcDateTime + retry);
             await clock.AdvanceAsync(debounce, AbortToken);
             await fake.WaitForTimerAsync(pause, AbortToken);
             await clock.AdvanceAsync(pause, AbortToken);

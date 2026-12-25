@@ -39,7 +39,7 @@ internal static class CronJobOccurrenceFactory
 
     public static CronJobOccurrenceEntity<TCronJob> Create<TCronJob>(
         TCronJob definition,
-        DateTime executionTime,
+        DateTime scheduledAt,
         DateTimeOffset now,
         IGuidGenerator guidGenerator
     )
@@ -50,7 +50,7 @@ internal static class CronJobOccurrenceFactory
             Id = guidGenerator.Create(),
             CronJobId = definition.Id,
             CronJob = definition,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
             Status = JobStatus.Idle,
             OnNodeDeath = definition.OnNodeDeath,
             CreatedAt = now,

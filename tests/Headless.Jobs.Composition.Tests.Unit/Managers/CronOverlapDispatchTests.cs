@@ -43,7 +43,7 @@ public sealed class CronOverlapDispatchTests : TestBase
         functions.Should().BeEmpty("a skipped occurrence must never reach the claim path");
         var skip = skips.Should().ContainSingle().Subject;
         skip.CronJobId.Should().Be(definition.Id);
-        skip.ExecutionTimeUtc.Should().Be(_Due);
+        skip.ScheduledAtUtc.Should().Be(_Due);
         skip.IsRecoveryRun.Should().BeFalse();
         counter.Measurements.Should().Equal((1L, "overlap"));
     }
@@ -86,7 +86,7 @@ public sealed class CronOverlapDispatchTests : TestBase
         counter.Measurements.Should().Contain((1L, "overlap"));
     }
 
-    private sealed record OverlapSkip(Guid CronJobId, DateTime ExecutionTimeUtc, bool IsRecoveryRun);
+    private sealed record OverlapSkip(Guid CronJobId, DateTime ScheduledAtUtc, bool IsRecoveryRun);
 
     private sealed class CapturingInstrumentation(List<OverlapSkip> skips) : IJobsInstrumentation
     {
@@ -94,9 +94,9 @@ public sealed class CronOverlapDispatchTests : TestBase
             Guid cronJobId,
             string functionName,
             Guid occurrenceId,
-            DateTime executionTimeUtc,
+            DateTime scheduledAtUtc,
             bool isRecoveryRun
-        ) => skips.Add(new OverlapSkip(cronJobId, executionTimeUtc, isRecoveryRun));
+        ) => skips.Add(new OverlapSkip(cronJobId, scheduledAtUtc, isRecoveryRun));
 
         public void LogCronRecoveryApplied(
             Guid cronJobId,
@@ -269,12 +269,12 @@ public sealed class CronOverlapDispatchTests : TestBase
             UpdatedAt = new DateTimeOffset(_Now.AddHours(-4), TimeSpan.Zero),
         };
 
-    private static CronJobOccurrenceEntity<FakeCronJob> _Running(Guid definitionId, DateTime? executionTime = null) =>
+    private static CronJobOccurrenceEntity<FakeCronJob> _Running(Guid definitionId, DateTime? scheduledAt = null) =>
         new()
         {
             Id = Guid.NewGuid(),
             CronJobId = definitionId,
-            ExecutionTime = executionTime ?? _Due.AddHours(-1),
+            ScheduledAt = scheduledAt ?? _Due.AddHours(-1),
             Status = JobStatus.InProgress,
             Lease = TestLeases.Held("node-b@1", _Now.AddMinutes(5)),
             CreatedAt = new DateTimeOffset(_Now.AddHours(-1), TimeSpan.Zero),

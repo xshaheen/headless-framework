@@ -106,7 +106,7 @@ public sealed class JobsInMemoryRetentionTests : TestBase
             Id = Guid.NewGuid(),
             Function = "billing.charge",
             Status = JobStatus.Succeeded,
-            ExecutionTime = _Now.UtcDateTime,
+            ScheduledAt = _Now.UtcDateTime,
             ExecutedAt = _Now,
         };
         await backend.Store.AddTimeJobsAsync([job], AbortToken);

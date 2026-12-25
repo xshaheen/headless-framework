@@ -624,7 +624,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         // would miss the guard's equality predicate and the scenario would report "materialized" for a reason
         // that has nothing to do with the terminal row.
         var now = await fixture.ReadStoreUtcNowAsync(ct);
-        var executionTime = new DateTime(
+        var scheduledAt = new DateTime(
             now.Year,
             now.Month,
             now.Day,
@@ -641,7 +641,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
             ownerId: null,
             NodeDeathPolicy.Retry,
             lockedUntil: null,
-            executionTime,
+            scheduledAt,
             ct
         );
 
@@ -653,7 +653,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
             NextCronOccurrence = null,
         };
 
-        (await host.Persistence.QueueCronJobOccurrencesAsync((executionTime, [context]), ct).ToArrayAsync(ct))
+        (await host.Persistence.QueueCronJobOccurrencesAsync((scheduledAt, [context]), ct).ToArrayAsync(ct))
             .Should()
             .BeEmpty("the succeeded occurrence already stands for this instant — re-running it would double-fire");
 
@@ -1039,7 +1039,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
                 "the tick seeded at creation is the one this poll owes, so it fires exactly once and is not "
                     + "anchored away by the first node to see the definition"
             )
-            .Which.ExecutionTime.Should()
+            .Which.ScheduledAt.Should()
             .BeCloseTo(
                 seededNextDueUtc,
                 _Tolerance,
@@ -1155,7 +1155,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         new()
         {
             Advance = _Advance(cronJobId, position, requireProjectionDue: true),
-            ExecutionTimeUtc = position.NextDueUtc,
+            ScheduledAtUtc = position.NextDueUtc,
         };
 
     private static void _AssertPositionCloseTo(

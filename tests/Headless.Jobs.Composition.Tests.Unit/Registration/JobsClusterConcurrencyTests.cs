@@ -152,7 +152,7 @@ public sealed class JobsClusterConcurrencyTests : TestBase
         {
             Id = Guid.NewGuid(),
             CronJobId = unlimited.Id,
-            ExecutionTime = older.AddMinutes(1),
+            ScheduledAt = older.AddMinutes(1),
         };
         await store.InsertCronJobOccurrencesAsync(
             [
@@ -162,7 +162,7 @@ public sealed class JobsClusterConcurrencyTests : TestBase
                     {
                         Id = Guid.NewGuid(),
                         CronJobId = limited.Id,
-                        ExecutionTime = older.AddTicks(index),
+                        ScheduledAt = older.AddTicks(index),
                     }),
                 expected,
             ],
@@ -346,7 +346,7 @@ public sealed class JobsClusterConcurrencyTests : TestBase
         {
             Id = Guid.NewGuid(),
             CronJobId = definition.Id,
-            ExecutionTime = due,
+            ScheduledAt = due,
         };
         await store.InsertCronJobOccurrencesAsync([occurrence], AbortToken);
 
@@ -408,12 +408,12 @@ public sealed class JobsClusterConcurrencyTests : TestBase
         && lease.State == RowLeaseState.Active
         && lease.ExpiresAt > now;
 
-    private static TimeJobEntity _TimeJob(string function, DateTime executionTime) =>
+    private static TimeJobEntity _TimeJob(string function, DateTime scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),
             Function = function,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
         };
 
     private static CronJobEntity _CronDefinition() =>

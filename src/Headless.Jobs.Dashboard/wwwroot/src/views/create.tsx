@@ -116,7 +116,7 @@ export function TimeJobForm({
   const stale = useStale()
   const functions = useFunctionOptions()
   const [root, setRoot] = useState<Step>(newStep)
-  const [executionTime, setExecutionTime] = useState('')
+  const [scheduledAt, setScheduledAt] = useState('')
   const [timeZoneId, setTimeZoneId] = useState('')
   const [description, setDescription] = useState('')
   const [retries, setRetries] = useState('0')
@@ -186,7 +186,7 @@ export function TimeJobForm({
         path: 'jobs/time-jobs',
         body: {
           ...tree,
-          ...(executionTime ? { executionTime } : {}),
+          ...(scheduledAt ? { scheduledAt } : {}),
           ...(timeZoneId ? { timeZoneId } : {}),
           ...(description ? { description } : {}),
           retries: Number(retries) || 0,
@@ -261,8 +261,8 @@ export function TimeJobForm({
           label={`Runs at, ${timeZoneId || 'scheduler zone'}`}
           description="A wall-clock time such as 2026-11-06T14:30. Blank runs it now."
           width="medium"
-          value={executionTime}
-          onChange={setExecutionTime}
+          value={scheduledAt}
+          onChange={setScheduledAt}
         />
         <TextInputField
           label="Time zone"

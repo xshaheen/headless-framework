@@ -104,7 +104,7 @@ public static class CronRecoveryScenarioRunner
                     : $"{because} — the run reuses the existing row rather than duplicating it"
             );
         result
-            .CoalescedRun.ExecutionTimeUtc.Should()
+            .CoalescedRun.ScheduledAtUtc.Should()
             .BeCloseTo(runInstant, _InstantTolerance, $"{because} — the run stands at its instant");
         result
             .CoalescedRun.RecoveredFromUtc.Should()
@@ -119,7 +119,7 @@ public static class CronRecoveryScenarioRunner
         stored.Status.Should().Be(nameof(JobStatus.Idle), $"{because} — the persisted run remains claimable");
         stored.OwnerId.Should().BeNull($"{because} — the persisted run's ownership is revoked");
         stored
-            .ExecutionTimeUtc.Should()
+            .ScheduledAtUtc.Should()
             .BeCloseTo(runInstant, _InstantTolerance, $"{because} — the persisted run's instant");
         stored
             .RecoveredFromUtc.Should()

@@ -138,12 +138,12 @@ public sealed class CronRecoveryContextPropagationTests : TestBase
             observed = context;
             return Task.CompletedTask;
         });
-        state.ExecutionTime = now.UtcDateTime.AddMilliseconds(1);
+        state.ScheduledAt = now.UtcDateTime.AddMilliseconds(1);
 
         await _ExecuteAsync(state, new FakeTimeProvider(now));
 
         observed.Should().NotBeNull();
-        observed!.ScheduledFor.Should().Be(state.ExecutionTime);
+        observed!.ScheduledFor.Should().Be(state.ScheduledAt);
         observed.RecoveredFromUtc.Should().BeNull();
         observed.IsRecoveryRun.Should().BeFalse();
         observed.Lateness.Should().Be(TimeSpan.Zero, "small store/node clock skew must never surface as negative");
@@ -191,7 +191,7 @@ public sealed class CronRecoveryContextPropagationTests : TestBase
             ParentId = Guid.NewGuid(),
             FunctionName = "cron-recovery-context",
             Type = JobType.CronJobOccurrence,
-            ExecutionTime = _EarliestMissed,
+            ScheduledAt = _EarliestMissed,
             RecoveredFromUtc = recoveredFrom,
             Retries = retries,
             RetryDelays = [TimeSpan.Zero],

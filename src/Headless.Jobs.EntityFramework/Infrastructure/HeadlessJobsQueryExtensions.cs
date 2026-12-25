@@ -240,8 +240,8 @@ public static class HeadlessJobsQueryExtensions
 
     /// <summary>
     /// Timed-descendant claim gate: keeps a timed chain descendant (<c>ParentId != null</c> AND
-    /// <c>ExecutionTime != null</c>) with a parent-terminal-gated <c>RunCondition</c> out of the claim until its parent
-    /// reached the MATCHING terminal state. Rows with no parent, no execution time, or a non-gated run condition
+    /// <c>ScheduledAt != null</c>) with a parent-terminal-gated <c>RunCondition</c> out of the claim until its parent
+    /// reached the MATCHING terminal state. Rows with no parent, no scheduled time, or a non-gated run condition
     /// (<c>InProgress</c> / <see langword="null"/>) pass untouched. The parent lookup is a correlated subquery over
     /// <paramref name="allJobs"/> (the same <c>DbSet</c>), so EF evaluates the whole predicate inside the atomic claim
     /// on the database — never a pre-evaluated local. Mirrors the in-memory <c>_ParentGateAllowsClaim</c> and the
@@ -255,7 +255,7 @@ public static class HeadlessJobsQueryExtensions
     {
         return q.Where(e =>
             e.ParentId == null
-            || (e.ExecutionTime == null && e.RunCondition != RunCondition.OnDecision)
+            || (e.ScheduledAt == null && e.RunCondition != RunCondition.OnDecision)
             || (
                 e.RunCondition != RunCondition.OnSuccess
                 && e.RunCondition != RunCondition.OnFailure

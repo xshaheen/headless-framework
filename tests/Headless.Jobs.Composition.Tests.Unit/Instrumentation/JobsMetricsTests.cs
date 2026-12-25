@@ -191,7 +191,7 @@ public sealed class JobsMetricsTests : TestBase
         using var recorder = new MetricRecorder();
         var scheduledAt = _Now.UtcDateTime.AddSeconds(-expectedLagSeconds);
         var job = _NoopJob(recovered ? "metrics.recovery-lag" : "metrics.lag");
-        job.ExecutionTime = scheduledAt;
+        job.ScheduledAt = scheduledAt;
         if (recovered)
         {
             job.Type = JobType.CronJobOccurrence;
@@ -227,7 +227,7 @@ public sealed class JobsMetricsTests : TestBase
             NullLogger<JobsDispatcher>.Instance
         );
         var job = _NoopJob(function);
-        job.ExecutionTime = _Now.UtcDateTime;
+        job.ScheduledAt = _Now.UtcDateTime;
 
         // when
         await dispatcher.DispatchAsync([job], AbortToken);
@@ -654,7 +654,7 @@ public sealed class JobsMetricsTests : TestBase
         {
             Id = Guid.NewGuid(),
             CronJobId = definitionId,
-            ExecutionTime = _Due.AddHours(-1),
+            ScheduledAt = _Due.AddHours(-1),
             Status = JobStatus.InProgress,
             Lease = TestLeases.Held("node-b@1", _Now.AddMinutes(5)),
             CreatedAt = _Now.AddHours(-1),
@@ -751,7 +751,7 @@ public sealed class JobsMetricsTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = function,
             Type = JobType.TimeJob,
-            ExecutionTime = _Now.UtcDateTime,
+            ScheduledAt = _Now.UtcDateTime,
             Retries = retries,
             RetryCount = retryCount,
             RetryDelays = [TimeSpan.Zero],

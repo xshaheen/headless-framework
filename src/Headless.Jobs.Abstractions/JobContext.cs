@@ -144,14 +144,14 @@ public class JobContext
     public int RetryCount { get; internal set; }
 
     /// <summary>
-    /// <see langword="true"/> when the job's execution time was in the past at dispatch time
+    /// <see langword="true"/> when the job's scheduled time was in the past at dispatch time
     /// (i.e., the job was picked up from the stale-job backlog rather than dispatched live).
     /// </summary>
     public bool IsDue { get; internal set; }
 
     /// <summary>
     /// The time this job was scheduled to run (UTC). For time jobs this equals the row's
-    /// <c>ExecutionTime</c>; for cron occurrences it equals the occurrence's <c>ExecutionTime</c>.
+    /// <c>ScheduledAt</c>; for cron occurrences it equals the occurrence's <c>ScheduledAt</c>.
     /// </summary>
     public DateTime ScheduledFor { get; internal set; }
 

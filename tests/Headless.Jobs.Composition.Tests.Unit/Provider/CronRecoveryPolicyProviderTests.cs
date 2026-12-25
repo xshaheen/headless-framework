@@ -39,7 +39,7 @@ public sealed class CronRecoveryPolicyProviderTests : TestBase
 
         result.Should().NotBeNull();
         result!.CoalescedRun.Should().NotBeNull();
-        result.CoalescedRun!.ExecutionTime.Should().Be(_EarliestMissed);
+        result.CoalescedRun!.ScheduledAt.Should().Be(_EarliestMissed);
         result.CoalescedRun.RecoveredFromUtc.Should().Be(_EarliestMissed);
         result.CoalescedRun.IsRecoveryRun.Should().BeTrue();
         result.SkippedOccurrenceCount.Should().Be(0);
@@ -152,7 +152,7 @@ public sealed class CronRecoveryPolicyProviderTests : TestBase
 
         var occurrences = await _OccurrencesAsync(provider, definition.Id);
         occurrences.Count(x => x.Status is JobStatus.Idle or JobStatus.Queued or JobStatus.InProgress).Should().Be(1);
-        occurrences.Single(x => x.ExecutionTime == _SecondMissed).Status.Should().Be(JobStatus.Skipped);
+        occurrences.Single(x => x.ScheduledAt == _SecondMissed).Status.Should().Be(JobStatus.Skipped);
     }
 
     [Fact]
@@ -238,7 +238,7 @@ public sealed class CronRecoveryPolicyProviderTests : TestBase
         );
 
         result!.CoalescedRun.Should().NotBeNull();
-        result.CoalescedRun!.ExecutionTime.Should().Be(_SecondMissed);
+        result.CoalescedRun!.ScheduledAt.Should().Be(_SecondMissed);
         result.CoalescedRun.RecoveredFromUtc.Should().Be(_SecondMissed);
         var occurrences = await _OccurrencesAsync(provider, definition.Id);
         occurrences.Should().HaveCount(2);
@@ -265,7 +265,7 @@ public sealed class CronRecoveryPolicyProviderTests : TestBase
         result!.CoalescedRun.Should().BeNull();
         var occurrences = await _OccurrencesAsync(provider, definition.Id);
         occurrences.Should().HaveCount(2);
-        occurrences.Single(x => x.ExecutionTime == _SecondMissed).Status.Should().Be(JobStatus.InProgress);
+        occurrences.Single(x => x.ScheduledAt == _SecondMissed).Status.Should().Be(JobStatus.InProgress);
     }
 
     [Fact]
@@ -375,7 +375,7 @@ public sealed class CronRecoveryPolicyProviderTests : TestBase
 
     private static CronJobOccurrenceEntity<FakeCronJob> _Occurrence(
         Guid definitionId,
-        DateTime executionTime,
+        DateTime scheduledAt,
         JobStatus status,
         string? owner = null
     ) =>
@@ -385,7 +385,7 @@ public sealed class CronRecoveryPolicyProviderTests : TestBase
             CronJobId = definitionId,
             Status = status,
             Lease = TestLeases.Held(owner, owner is null ? null : _Now.AddMinutes(5)),
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
             CreatedAt = _Now.AddHours(-3),
             UpdatedAt = _Now.AddHours(-3),
         };

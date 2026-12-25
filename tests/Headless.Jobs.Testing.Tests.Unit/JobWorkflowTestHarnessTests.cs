@@ -499,7 +499,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         {
             Function = "orders.parent",
             ContractVersion = JobContract.InitialVersion,
-            ExecutionTime = harness.Clock.GetUtcNow().UtcDateTime,
+            ScheduledAt = harness.Clock.GetUtcNow().UtcDateTime,
             Retries = 1,
             RetryDelays = [TimeSpan.FromSeconds(30)],
         };
@@ -574,7 +574,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
                     CronJobId = cronId,
                     Function = "orders.cron",
                     ContractVersion = JobContract.InitialVersion,
-                    ExecutionTime = harness.Clock.GetUtcNow().UtcDateTime,
+                    ScheduledAt = harness.Clock.GetUtcNow().UtcDateTime,
                 },
             ],
             AbortToken

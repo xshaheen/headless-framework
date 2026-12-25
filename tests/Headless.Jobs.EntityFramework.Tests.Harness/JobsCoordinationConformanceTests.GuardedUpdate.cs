@@ -40,7 +40,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         // A stale copy that would also rewrite the runtime columns if the store trusted them.
         var staleCopy = (await persistence.GetTimeJobByIdAsync(id, ct))!;
         staleCopy.Description = "edited";
-        staleCopy.ExecutionTime = FixedInstants.FarFutureUtc;
+        staleCopy.ScheduledAt = FixedInstants.FarFutureUtc;
         staleCopy.Status = JobStatus.Idle;
         staleCopy.RetryCount = 3;
         staleCopy.Lease = default;
@@ -63,7 +63,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
 
         var copy = (await persistence.GetTimeJobByIdAsync(id, ct))!;
         copy.Description = "edited";
-        copy.ExecutionTime = FixedInstants.FarFutureUtc;
+        copy.ScheduledAt = FixedInstants.FarFutureUtc;
         copy.Status = JobStatus.Succeeded;
         copy.RetryCount = 7;
         copy.ExceptionMessage = "forged";
@@ -94,12 +94,12 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
             Id = Guid.NewGuid(),
             Function = "Guarded",
             // Inserted in the future so the peek never races the 1-second cutoff, then moved past due before claiming.
-            ExecutionTime = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            ScheduledAt = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc),
         };
         await persistence.AddTimeJobsAsync([job], ct);
         var due = (await persistence.GetEarliestTimeJobsAsync(ct)).Jobs;
         await Fixture.ExecuteSqlAsync(
-            $"UPDATE {Fixture.QualifiedTimeJobsTable} SET \"ExecutionTime\" = {Fixture.UtcNowOffsetSqlExpression(-10)} WHERE \"Id\" = @id;",
+            $"UPDATE {Fixture.QualifiedTimeJobsTable} SET \"ScheduledAt\" = {Fixture.UtcNowOffsetSqlExpression(-10)} WHERE \"Id\" = @id;",
             ct,
             ("@id", job.Id)
         );
@@ -108,7 +108,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
 
         var copy = (await persistence.GetTimeJobByIdAsync(job.Id, ct))!;
         var newTime = new DateTime(2035, 1, 1, 10, 0, 0, DateTimeKind.Utc);
-        copy.ExecutionTime = newTime;
+        copy.ScheduledAt = newTime;
 
         _ShouldSucceed(await manager.UpdateAsync(copy, ct));
 
@@ -116,7 +116,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         var (status, lease, _, _) = await Fixture.ReadTimeJobDetailAsync(job.Id, ct);
         status.Should().Be((int)JobStatus.Idle);
         lease.State.Should().NotBe(RowLeaseState.Active);
-        (await persistence.GetTimeJobByIdAsync(job.Id, ct))!.ExecutionTime.Should().Be(newTime);
+        (await persistence.GetTimeJobByIdAsync(job.Id, ct))!.ScheduledAt.Should().Be(newTime);
 
         var start = new JobExecutionState { FunctionName = string.Empty, ClaimOwner = owner }.SetProperty(
             x => x.Status,
@@ -157,10 +157,10 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         var nextHour = FixedInstants.FarFutureUtc;
         var editable = (await persistence.GetTimeJobByIdAsync(editableId, ct))!;
         editable.Description = "edited";
-        editable.ExecutionTime = nextHour;
+        editable.ScheduledAt = nextHour;
         var running = (await persistence.GetTimeJobByIdAsync(runningId, ct))!;
         running.Description = "edited";
-        running.ExecutionTime = nextHour;
+        running.ScheduledAt = nextHour;
 
         (await manager.UpdateBatchAsync([editable, running], ct)).IsSucceeded.Should().BeFalse();
 
@@ -179,7 +179,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         {
             Id = Guid.NewGuid(),
             Function = "root",
-            ExecutionTime = FixedInstants.FarFutureUtc,
+            ScheduledAt = FixedInstants.FarFutureUtc,
         };
         await persistence.AddTimeJobsAsync([root], ct);
 
@@ -218,13 +218,13 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
             Id = Guid.NewGuid(),
             Function = "root",
             // Inserted in the future so the peek never races the 1-second cutoff, then moved past due before claiming.
-            ExecutionTime = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            ScheduledAt = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc),
             Children = [child],
         };
         await persistence.AddTimeJobsAsync([root], ct);
         var due = (await persistence.GetEarliestTimeJobsAsync(ct)).Jobs;
         await Fixture.ExecuteSqlAsync(
-            $"UPDATE {Fixture.QualifiedTimeJobsTable} SET \"ExecutionTime\" = {Fixture.UtcNowOffsetSqlExpression(-10)} WHERE \"Id\" = @id;",
+            $"UPDATE {Fixture.QualifiedTimeJobsTable} SET \"ScheduledAt\" = {Fixture.UtcNowOffsetSqlExpression(-10)} WHERE \"Id\" = @id;",
             ct,
             ("@id", root.Id)
         );
@@ -232,7 +232,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         (await Fixture.ReadTimeJobAsync(child.Id, ct)).Should().Be(((int)JobStatus.Idle, owner));
 
         var copy = (await persistence.GetTimeJobByIdAsync(root.Id, ct))!;
-        copy.ExecutionTime = FixedInstants.FarFutureUtc;
+        copy.ScheduledAt = FixedInstants.FarFutureUtc;
         copy.Children.Single().Description = "edited child";
 
         _ShouldSucceed(await manager.UpdateAsync(copy, ct));
@@ -264,7 +264,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         {
             Id = Guid.NewGuid(),
             Function = "root",
-            ExecutionTime = FixedInstants.FarFutureUtc,
+            ScheduledAt = FixedInstants.FarFutureUtc,
             Children = [child],
         };
         await persistence.AddTimeJobsAsync([root], ct);
@@ -304,7 +304,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         var copy = (await persistence.GetTimeJobByIdAsync(id, ct))!;
         copy.Description = "edited";
         // Due now, so the claim below can take it once the edit is in.
-        copy.ExecutionTime = await fixture.ReadStoreUtcNowAsync(ct);
+        copy.ScheduledAt = await fixture.ReadStoreUtcNowAsync(ct);
         _ShouldSucceed(await manager.UpdateAsync(copy, ct));
 
         var (_, updatedAt) = await Fixture.ReadTimeJobClaimTimestampsAsync(id, ct);
@@ -350,8 +350,8 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         RowLeaseSnapshot Lease,
         int RetryCount,
         string? Description,
-        DateTime? ExecutionTime,
+        DateTime? ScheduledAt,
         DateTimeOffset UpdatedAt
     ) _GuardedSnapshot(TimeJobEntity job) =>
-        (job.Status, job.Lease, job.RetryCount, job.Description, job.ExecutionTime, job.UpdatedAt);
+        (job.Status, job.Lease, job.RetryCount, job.Description, job.ScheduledAt, job.UpdatedAt);
 }

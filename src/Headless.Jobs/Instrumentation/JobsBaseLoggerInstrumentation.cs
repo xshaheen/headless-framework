@@ -64,11 +64,11 @@ internal abstract class JobsBaseLoggerInstrumentation(ILogger logger, IJobsOwner
         Guid cronJobId,
         string functionName,
         Guid occurrenceId,
-        DateTime executionTimeUtc,
+        DateTime scheduledAtUtc,
         bool isRecoveryRun
     )
     {
-        logger.CronOccurrenceSkippedForOverlap(cronJobId, functionName, occurrenceId, executionTimeUtc, isRecoveryRun);
+        logger.CronOccurrenceSkippedForOverlap(cronJobId, functionName, occurrenceId, scheduledAtUtc, isRecoveryRun);
     }
 
     public virtual void LogCronFingerprintRebased(
@@ -174,7 +174,7 @@ internal static partial class JobsBaseLoggerInstrumentationLog
     [LoggerMessage(
         EventId = 3242,
         Level = LogLevel.Information,
-        Message = "Cron {Function} ({CronJobId}) occurrence {OccurrenceId} at {ExecutionTimeUtc:O} skipped by overlap "
+        Message = "Cron {Function} ({CronJobId}) occurrence {OccurrenceId} at {ScheduledAtUtc:O} skipped by overlap "
             + "policy: an earlier occurrence was still unfinished (recovery run: {IsRecoveryRun})."
     )]
     internal static partial void CronOccurrenceSkippedForOverlap(
@@ -182,7 +182,7 @@ internal static partial class JobsBaseLoggerInstrumentationLog
         Guid cronJobId,
         string function,
         Guid occurrenceId,
-        DateTime executionTimeUtc,
+        DateTime scheduledAtUtc,
         bool isRecoveryRun
     );
 

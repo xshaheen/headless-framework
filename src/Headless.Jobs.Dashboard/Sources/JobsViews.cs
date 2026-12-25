@@ -249,7 +249,7 @@ internal sealed record JobsRunView(
     string Function,
     string? ContractVersion,
     JobStatus Status,
-    DateTime? ExecutionTime,
+    DateTime? ScheduledAt,
     DateTimeOffset CreatedAt,
     DateTimeOffset? ExecutedAt,
     long ElapsedMilliseconds,
@@ -298,7 +298,7 @@ internal sealed record JobsRunView(
         var waitDueUtc = JobContract.AuthoritativeWaitDeadlineUtc(
             run.WaitArmedAt,
             run.WaitTimeoutTicks,
-            fallbackExecutionTime: null
+            fallbackScheduledAt: null
         );
         DateTimeOffset? waitDueAt = waitDueUtc is { } due ? new DateTimeOffset(due, TimeSpan.Zero) : null;
 
@@ -308,7 +308,7 @@ internal sealed record JobsRunView(
             run.Function,
             run.ContractVersion,
             run.Status,
-            run.ExecutionTime,
+            run.ScheduledAt,
             run.CreatedAt,
             run.ExecutedAt,
             run.ElapsedTime,
@@ -559,7 +559,7 @@ internal sealed record JobsNodeList(IReadOnlyList<JobsNodeView> Items);
 internal sealed record JobsPeerSchedulerState(bool IsRunning, bool RunsScheduler);
 
 /// <summary>
-/// Runs per status for each local day of a range in one zone, by execution time, as of <paramref name="AsOf"/>.
+/// Runs per status for each local day of a range in one zone, by scheduled time, as of <paramref name="AsOf"/>.
 /// </summary>
 /// <param name="Exact">Whether every day was read, so shares of the totals are exact.</param>
 internal sealed record JobsDailySeries(

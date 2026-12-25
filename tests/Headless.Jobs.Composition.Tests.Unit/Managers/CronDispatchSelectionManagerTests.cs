@@ -160,7 +160,7 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
                     Id = Guid.NewGuid(),
                     Function = "time-dispatch",
                     Status = JobStatus.Idle,
-                    ExecutionTime = _Now.AddMilliseconds(-600),
+                    ScheduledAt = _Now.AddMilliseconds(-600),
                     CreatedAt = new DateTimeOffset(_Now.AddMinutes(-5), TimeSpan.Zero),
                     UpdatedAt = new DateTimeOffset(_Now.AddMinutes(-5), TimeSpan.Zero),
                     Request = [],
@@ -178,7 +178,7 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
         occurrences
             .Should()
             .ContainSingle(
-                x => x.ExecutionTime == _Now,
+                x => x.ScheduledAt == _Now,
                 "an instant whose watermark advanced must be materialized in the same wake — discarding the group "
                     + "loses the tick with no recovery path"
             );
@@ -545,7 +545,7 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
         var (_, functions) = await manager.GetNextJobs(AbortToken);
 
         var context = functions.Should().ContainSingle().Which;
-        context.ExecutionTime.Should().Be(_Now.AddHours(-3));
+        context.ScheduledAt.Should().Be(_Now.AddHours(-3));
         context.RecoveredFromUtc.Should().Be(_Now.AddHours(-3));
     }
 
@@ -647,13 +647,13 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
         );
     }
 
-    private static FakeTimeJob _TimeJob(DateTime executionTime) =>
+    private static FakeTimeJob _TimeJob(DateTime scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),
             Function = "time-dispatch",
             Status = JobStatus.Idle,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
             CreatedAt = new DateTimeOffset(_Now.AddMinutes(-5), TimeSpan.Zero),
             UpdatedAt = new DateTimeOffset(_Now.AddMinutes(-5), TimeSpan.Zero),
             Request = [],
@@ -675,13 +675,13 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
             UpdatedAt = new DateTimeOffset(_Now.AddMinutes(-1), TimeSpan.Zero),
         };
 
-    private static CronJobOccurrenceEntity<FakeCronJob> _Occurrence(Guid definitionId, DateTime executionTime) =>
+    private static CronJobOccurrenceEntity<FakeCronJob> _Occurrence(Guid definitionId, DateTime scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),
             CronJobId = definitionId,
             Status = JobStatus.Idle,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
             CreatedAt = new DateTimeOffset(_Now.AddMinutes(-5), TimeSpan.Zero),
             UpdatedAt = new DateTimeOffset(_Now.AddMinutes(-5), TimeSpan.Zero),
         };

@@ -87,8 +87,8 @@ public static class JobsScenarioReads
         }
 
         throw new TimeoutException(
-            $"Job {id} did not settle within {budget}: status {stored?.Status}, execution time "
-                + $"{stored?.ExecutionTime:O}."
+            $"Job {id} did not settle within {budget}: status {stored?.Status}, scheduled time "
+                + $"{stored?.ScheduledAt:O}."
         );
     }
 }

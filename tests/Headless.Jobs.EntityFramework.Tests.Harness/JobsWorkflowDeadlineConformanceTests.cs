@@ -359,7 +359,7 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
             throw new TimeoutException(
                 $"{ex.Message}\n[diag] elapsed={diagElapsed.TotalSeconds:F2}s deadlineFromEnqueue={deadlineFromEnqueue.TotalSeconds:F2}s "
                     + $"peek=(now={diagPeek.StoreUtcNow:O}, next={diagPeek.NextWakeUtc:O}, due={diagPeek.HasDueExpired}) "
-                    + $"comp=(status={diagComp?.Status}, leaseState={diagComp?.Lease.State}, holder={diagComp?.Lease.Holder}, retries={diagComp?.RetryCount}, exec={diagComp?.ExecutionTime:O})",
+                    + $"comp=(status={diagComp?.Status}, leaseState={diagComp?.Lease.State}, holder={diagComp?.Lease.Holder}, retries={diagComp?.RetryCount}, exec={diagComp?.ScheduledAt:O})",
                 ex
             );
         }

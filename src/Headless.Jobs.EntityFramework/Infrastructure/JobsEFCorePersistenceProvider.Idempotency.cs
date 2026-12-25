@@ -61,7 +61,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         job.Id = result.JobId;
         if (result.Created)
         {
-            job.ExecutionTime = persisted.ExecutionTime;
+            job.ScheduledAt = persisted.ScheduledAt;
         }
 
         return result;

@@ -188,7 +188,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
         var beforeSeed = (await persistence.GetCronJobByIdAsync(declared.Id, ct))!;
         JobStatus[] statuses = [JobStatus.Idle, JobStatus.Queued, JobStatus.InProgress, JobStatus.Succeeded];
         Guid[] ids = [.. statuses.Select(_ => Guid.NewGuid())];
-        var executionTime = await fixture.ReadStoreUtcNowAsync(ct);
+        var scheduledAt = await fixture.ReadStoreUtcNowAsync(ct);
         for (var index = 0; index < statuses.Length; index++)
         {
             await fixture.SeedCronOccurrenceAsync(
@@ -197,8 +197,8 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
                 (int)statuses[index],
                 "seed-worker",
                 NodeDeathPolicy.Retry,
-                executionTime.AddMinutes(10),
-                executionTime.AddMinutes(index),
+                scheduledAt.AddMinutes(10),
+                scheduledAt.AddMinutes(index),
                 ct
             );
         }
@@ -685,15 +685,15 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     {
         await persistence.MigrateDefinedCronJobsAsync(_Owner, [declared], cancellationToken);
         var occurrenceId = Guid.NewGuid();
-        var executionTime = await fixture.ReadStoreUtcNowAsync(cancellationToken);
+        var scheduledAt = await fixture.ReadStoreUtcNowAsync(cancellationToken);
         await fixture.SeedCronOccurrenceAsync(
             occurrenceId,
             declared.Id,
             (int)JobStatus.InProgress,
             "seed-worker",
             NodeDeathPolicy.Retry,
-            executionTime.AddMinutes(10),
-            executionTime,
+            scheduledAt.AddMinutes(10),
+            scheduledAt,
             cancellationToken
         );
         // Removing the declaration while its run is in progress retires the row.

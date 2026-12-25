@@ -34,13 +34,13 @@ public sealed class PostgreSqlClaimStrategyTests(PostgreSqlJobsCoordinationFixtu
             {
                 Id = Guid.NewGuid(),
                 Function = "locked",
-                ExecutionTime = FixedInstants.LongPastUtc,
+                ScheduledAt = FixedInstants.LongPastUtc,
             };
             var available = new TimeJobEntity
             {
                 Id = Guid.NewGuid(),
                 Function = "available",
-                ExecutionTime = FixedInstants.LongPastUtc.AddMinutes(1),
+                ScheduledAt = FixedInstants.LongPastUtc.AddMinutes(1),
             };
             await persistence.AddTimeJobsAsync([locked, available], ct);
 
@@ -84,7 +84,7 @@ public sealed class PostgreSqlClaimStrategyTests(PostgreSqlJobsCoordinationFixtu
             {
                 Id = Guid.NewGuid(),
                 Function = "mapped",
-                ExecutionTime = FixedInstants.LongPastUtc,
+                ScheduledAt = FixedInstants.LongPastUtc,
             };
             await persistence.AddTimeJobsAsync([job], ct);
 
@@ -118,7 +118,7 @@ public sealed class PostgreSqlClaimStrategyTests(PostgreSqlJobsCoordinationFixtu
                             Function = "previous-mapped-cron",
                             ContractVersion = "mapped-v1",
                             Request = [7, 8],
-                            ExecutionTime = FixedInstants.LongPastUtc,
+                            ScheduledAt = FixedInstants.LongPastUtc,
                         }
                     );
                 await db.SaveChangesAsync(ct);
@@ -178,7 +178,7 @@ public sealed class PostgreSqlClaimStrategyTests(PostgreSqlJobsCoordinationFixtu
             {
                 Id = Guid.NewGuid(),
                 Function = "rollback-root",
-                ExecutionTime = FixedInstants.LongPastUtc,
+                ScheduledAt = FixedInstants.LongPastUtc,
                 Children = [child],
             };
             await persistence.AddTimeJobsAsync([root], ct);
@@ -276,7 +276,7 @@ internal sealed class PostgreSqlMappedJobsDbContext(DbContextOptions<PostgreSqlM
             entity.ComplexProperty(x => x.Lease).Property(x => x.ExpiresAt).HasColumnName("lease_until");
             entity.Property(x => x.OnNodeDeath).HasColumnName("death_policy");
             entity.Property(x => x.UpdatedAt).HasColumnName("updated_on");
-            entity.Property(x => x.ExecutionTime).HasColumnName("run_on");
+            entity.Property(x => x.ScheduledAt).HasColumnName("run_on");
             entity.Property(x => x.ParentId).HasColumnName("parent_key");
         });
         modelBuilder.Entity<CronJobOccurrenceEntity<CronJobEntity>>(entity =>
@@ -290,7 +290,7 @@ internal sealed class PostgreSqlMappedJobsDbContext(DbContextOptions<PostgreSqlM
             entity.Property(x => x.CausationId).HasColumnName("causation_key");
             entity.Property(x => x.Status).HasColumnName("occurrence_status");
             entity.ComplexProperty(x => x.Lease).Property(x => x.Holder).HasColumnName("occurrence_owner");
-            entity.Property(x => x.ExecutionTime).HasColumnName("occurrence_time");
+            entity.Property(x => x.ScheduledAt).HasColumnName("occurrence_time");
             entity.Property(x => x.CronJobId).HasColumnName("cron_key");
             entity.ComplexProperty(x => x.Lease).Property(x => x.ExpiresAt).HasColumnName("occurrence_lease");
             entity.Property(x => x.OnNodeDeath).HasColumnName("occurrence_policy");

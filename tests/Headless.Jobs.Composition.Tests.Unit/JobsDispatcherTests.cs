@@ -323,7 +323,7 @@ public sealed class JobsDispatcherTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = functionName,
             Type = JobType.TimeJob,
-            ExecutionTime = _ScheduledAt,
+            ScheduledAt = _ScheduledAt,
             RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,
             RunCondition = RunCondition.OnSuccess,

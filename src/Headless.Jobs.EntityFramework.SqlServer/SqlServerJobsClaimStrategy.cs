@@ -76,11 +76,11 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                     var mapping = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
                     var wfMapping = WorkflowInstanceRelationalMapping.TryCreate(dbContext);
                     var batch = timeJobs.Take(JobsClaimStrategyDefaults.MaxCandidatePageSize).ToArray();
-                    // Order candidates to match SQL Server's ORDER BY (ExecutionTime, Id) so chunked PK-pinned claims
+                    // Order candidates to match SQL Server's ORDER BY (ScheduledAt, Id) so chunked PK-pinned claims
                     // preserve due-time priority while locking at most the remaining batch size per round trip.
                     Array.Sort(batch, static (a, b) =>
                     {
-                        var timeOrder = Nullable.Compare(a.ExecutionTime, b.ExecutionTime);
+                        var timeOrder = Nullable.Compare(a.ScheduledAt, b.ScheduledAt);
                         return timeOrder != 0 ? timeOrder : new SqlGuid(a.Id).CompareTo(new SqlGuid(b.Id));
                     });
                     var attemptClaim = await _ClaimTreesAsync(
@@ -90,7 +90,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                             _DirectCandidateFilter(mapping, wfMapping)
                                 + _TimeJobRunnableClause(_runFilter, mapping.Function),
                             // Unscheduled roots first, as the CAS path visits them; SQL Server sorts NULL first.
-                            [mapping.ExecutionTime, mapping.Id],
+                            [mapping.ScheduledAt, mapping.Id],
                             owner,
                             batch.Select(x => x.Function),
                             directCandidates: batch,
@@ -165,11 +165,11 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                     // clause — a timed descendant is a candidate only once its parent reached its matching terminal
                     // state. Top-level Status IN ('Idle', 'Queued') lets SQL Server prove implication for the filtered
                     // claimable index and honor FORCESEEK even on small tables, so the sweep seeks strictly past
-                    // ExecutionTime IS NULL descendants instead of scanning PK_TimeJobs and locking them.
+                    // ScheduledAt IS NULL descendants instead of scanning PK_TimeJobs and locking them.
                     var filter = $"""
                         {mapping.Status} IN ('{nameof(JobStatus.Idle)}', '{nameof(JobStatus.Queued)}')
-                          AND {mapping.ExecutionTime} IS NOT NULL
-                          AND {mapping.ExecutionTime} <= DATEADD(second, -1, {SqlDialectTokens.Now})
+                          AND {mapping.ScheduledAt} IS NOT NULL
+                          AND {mapping.ScheduledAt} <= DATEADD(second, -1, {SqlDialectTokens.Now})
                           AND {AcquirePredicateSql.Fallback(mapping.Status, mapping.Lease, reclaimOwn: true)}
                           AND {AcquirePredicateSql.NotIncompatibleBackedOff(mapping.IncompatibleBackoffUntil)}
                           AND {AcquirePredicateSql.NotWorkflowCancelRequested(
@@ -188,7 +188,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                             claimTransaction.Transaction,
                             mapping,
                             filter,
-                            [mapping.ExecutionTime, mapping.Id],
+                            [mapping.ScheduledAt, mapping.Id],
                             owner,
                             candidateFunctions: null,
                             directCandidates: null,
@@ -613,7 +613,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
         CronOccurrenceRelationalMapping mapping,
         JobManagerDispatchContext item,
         TCronJob definition,
-        DateTime executionTime,
+        DateTime scheduledAt,
         bool lease,
         CancellationToken cancellationToken
     )
@@ -626,26 +626,26 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
         snapshot.SnapshotContract(definition);
         await using var command = _CreateCommand(dbContext, transaction);
         // Hand-written rather than SqlInsertIfAbsent: the guard is the occupied-instant accounting predicate over
-        // (ExecutionTime, CronJobId), not a key.
+        // (ScheduledAt, CronJobId), not a key.
 #pragma warning disable CA2100
         command.CommandText = dialect.Render(
             new SqlClockedStatement(
                 $"""
                 INSERT INTO {mapping.Table}
-                    ({mapping.Id}, {mapping.Status}, {mapping.ExecutionTime}, {mapping.CronJobId},
+                    ({mapping.Id}, {mapping.Status}, {mapping.ScheduledAt}, {mapping.CronJobId},
                      {mapping.OnNodeDeath}, {mapping.ElapsedTime}, {mapping.RetryCount},
                      {mapping.CreatedAt}, {mapping.UpdatedAt}, {mapping.Disposition},
                      {mapping.Function}, {mapping.ContractVersion}, {mapping.Request}, {mapping.CorrelationId}, {mapping.CausationId}, {mapping.Culture}, {mapping.UICulture})
                 OUTPUT inserted.{mapping.Id}
                 SELECT
-                    @id, @status, @executionTime, @cronJobId,
+                    @id, @status, @scheduledAt, @cronJobId,
                     @onNodeDeath, @elapsedTime, @retryCount,
                     {SqlDialectTokens.Now}, {SqlDialectTokens.Now}, @disposition,
                     @function, @contractVersion, @request, @correlationId, @causationId, @culture, @uiCulture
                 WHERE NOT EXISTS (
                     SELECT 1
                     FROM {mapping.Table} WITH (UPDLOCK, HOLDLOCK, ROWLOCK)
-                    WHERE {mapping.ExecutionTime} = @executionTime AND {mapping.CronJobId} = @cronJobId
+                    WHERE {mapping.ScheduledAt} = @scheduledAt AND {mapping.CronJobId} = @cronJobId
                       AND {mapping.AccountsForInstantPredicate("@unaccountedStatus", "@unaccountedDisposition")}
                 );
                 """
@@ -697,7 +697,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             new SqlParameter("unaccountedDisposition", CronOccurrenceRelationalMapping.UnaccountedDispositionValue)
         );
         command.Parameters.Add(new SqlParameter("disposition", nameof(CronOccurrenceDisposition.Accounted)));
-        command.Parameters.Add(_DateTimeParameter("executionTime", executionTime));
+        command.Parameters.Add(_DateTimeParameter("scheduledAt", scheduledAt));
         command.Parameters.Add(new SqlParameter("cronJobId", item.Id));
         command.Parameters.Add(new SqlParameter("onNodeDeath", item.OnNodeDeath.ToString()));
         command.Parameters.Add(new SqlParameter("elapsedTime", SqlDbType.BigInt) { Value = 0L });
@@ -721,7 +721,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
         IDbContextTransaction transaction,
         CronOccurrenceRelationalMapping mapping,
         JobManagerDispatchContext item,
-        DateTime executionTime,
+        DateTime scheduledAt,
         string owner,
         CancellationToken cancellationToken
     )
@@ -737,7 +737,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                 [mapping.Id],
                 $"""
                 {mapping.Id} = @id
-                  AND {mapping.ExecutionTime} = @executionTime
+                  AND {mapping.ScheduledAt} = @scheduledAt
                   AND {AcquirePredicateSql.Build(mapping.Status, mapping.Lease)}
                 """,
                 [mapping.Id],
@@ -752,7 +752,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
         );
 #pragma warning restore CA2100
         command.Parameters.Add(new SqlParameter("id", occurrence.Id));
-        command.Parameters.Add(_DateTimeParameter("executionTime", executionTime));
+        command.Parameters.Add(_DateTimeParameter("scheduledAt", scheduledAt));
         command.Parameters.Add(new SqlParameter("idle", nameof(JobStatus.Idle)));
         command.Parameters.Add(new SqlParameter("queued", nameof(JobStatus.Queued)));
         command.Parameters.Add(new SqlParameter("owner", owner));
@@ -792,7 +792,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                 [mapping.Id],
                 $"""
                 {mapping.Status} IN ('{nameof(JobStatus.Idle)}', '{nameof(JobStatus.Queued)}')
-                  AND {mapping.ExecutionTime} <= DATEADD(second, -1, {SqlDialectTokens.Now})
+                  AND {mapping.ScheduledAt} <= DATEADD(second, -1, {SqlDialectTokens.Now})
                   AND {AcquirePredicateSql.Fallback(mapping.Status, mapping.Lease, reclaimOwn: false)}
                   AND {mapping.CronJobId} IN (
                       SELECT {definitionMapping.Id}
@@ -800,7 +800,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                       WHERE {definitionMapping.IsPaused} = 0)
                   {_RunnableClause(runFilter, mapping.Function)}{part.Filter}
                 """,
-                [mapping.ExecutionTime, mapping.Id],
+                [mapping.ScheduledAt, mapping.Id],
                 $"""
                 {scope.Assignments()},
                     {mapping.UpdatedAt} = {SqlDialectTokens.Now},
@@ -848,7 +848,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                 mapping.CancelRequested,
                 "Microsoft.EntityFrameworkCore.SqlServer"
             )
-            + $" AND (({mapping.Function} = '{JobContract.WorkflowWaitFunction}' AND {mapping.ExecutionTime} IS NOT NULL AND {mapping.ExecutionTime} <= {SqlDialectTokens.Now}) OR ({mapping.Function} <> '{JobContract.WorkflowWaitFunction}' AND ({mapping.ExecutionTime} IS NULL OR {mapping.ExecutionTime} <= DATEADD(second, {_DueSlackSeconds}, {SqlDialectTokens.Now}))))"
+            + $" AND (({mapping.Function} = '{JobContract.WorkflowWaitFunction}' AND {mapping.ScheduledAt} IS NOT NULL AND {mapping.ScheduledAt} <= {SqlDialectTokens.Now}) OR ({mapping.Function} <> '{JobContract.WorkflowWaitFunction}' AND ({mapping.ScheduledAt} IS NULL OR {mapping.ScheduledAt} <= DATEADD(second, {_DueSlackSeconds}, {SqlDialectTokens.Now}))))"
             + " "
             + WorkflowDeadlineGateSql.Build(mapping, wfMapping, "Microsoft.EntityFrameworkCore.SqlServer")
             + " "
@@ -1031,8 +1031,8 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
         // statement's clock; UpdatedAt is returned so the run's CAS starts from the stored stamp.
         //
         // When an index hint is present (PK for direct claims by @requested id list, or the filtered claimable index
-        // for fallback sweeps over ExecutionTime IS NOT NULL), FORCESEEK keeps SQL Server from walking into
-        // ExecutionTime IS NULL descendants under UPDLOCK, which would hold transaction-duration U locks on
+        // for fallback sweeps over ScheduledAt IS NOT NULL), FORCESEEK keeps SQL Server from walking into
+        // ScheduledAt IS NULL descendants under UPDLOCK, which would hold transaction-duration U locks on
         // non-matching descendants until commit and deadlock concurrent claimers in _StampDescendantsAsync.
 #pragma warning disable CA2100
         command.CommandText = indexHint is not null
@@ -1138,7 +1138,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                 WHERE {dialect.InList($"child.{mapping.ParentId}", "rootIds", SqlColumnType.Guid)}
                   AND parent.{mapping.Function} <> '{JobContract.WorkflowWaitFunction}'
                   AND child.{mapping.Status} = @idle
-                  AND child.{mapping.ExecutionTime} IS NULL
+                  AND child.{mapping.ScheduledAt} IS NULL
                   AND child.{mapping.Function} <> '{JobContract.WorkflowWaitFunction}'
                   AND @maxDepth >= 2
                 UNION ALL
@@ -1147,7 +1147,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                 INNER JOIN descendants ON descendants.node_id = child.{mapping.ParentId}
                 WHERE descendants.depth < @maxDepth
                   AND child.{mapping.Status} = @idle
-                  AND child.{mapping.ExecutionTime} IS NULL
+                  AND child.{mapping.ScheduledAt} IS NULL
                   AND child.{mapping.Function} <> '{JobContract.WorkflowWaitFunction}'
             )
             UPDATE job

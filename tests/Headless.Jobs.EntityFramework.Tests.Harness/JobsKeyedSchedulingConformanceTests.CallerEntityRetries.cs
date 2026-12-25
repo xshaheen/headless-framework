@@ -88,7 +88,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             .AsNoTracking()
             .SingleAsync(AbortToken);
         occurrence.Id.Should().Be(built[^1].Id);
-        occurrence.ExecutionTime.Should().BeCloseTo(resumed.NextDueUtc, TimeSpan.FromMicroseconds(1));
+        occurrence.ScheduledAt.Should().BeCloseTo(resumed.NextDueUtc, TimeSpan.FromMicroseconds(1));
         _ShouldAttachUnchanged(context, [definition]);
     }
 
@@ -163,7 +163,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
 
     private static CronJobOccurrenceEntity<CronJobEntity> _BuildReplayOccurrence(
         CronJobEntity definition,
-        DateTime executionTime,
+        DateTime scheduledAt,
         List<CronJobOccurrenceEntity<CronJobEntity>> built
     )
     {
@@ -175,7 +175,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             CronJobId = definition.Id,
             CronJob = definition,
             Status = JobStatus.Idle,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
             CreatedAt = now,
             UpdatedAt = now,
         };

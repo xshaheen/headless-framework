@@ -142,7 +142,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         {
             Id = Guid.NewGuid(),
             Function = "cancelled-root",
-            ExecutionTime = FixedInstants.FarFutureUtc,
+            ScheduledAt = FixedInstants.FarFutureUtc,
             Children = [eligible, rejected],
         };
         (await persistence.AddTimeJobsAsync([root], ct)).Should().Be(4);
@@ -152,7 +152,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
 
         var released = (await persistence.GetTimeJobByIdAsync(eligible.Id, ct))!;
         released.Status.Should().Be(JobStatus.Idle);
-        released.ExecutionTime.Should().NotBeNull();
+        released.ScheduledAt.Should().NotBeNull();
 
         foreach (var skippedId in new[] { rejected.Id, rejectedGrandchild.Id })
         {
@@ -245,7 +245,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         {
             Id = Guid.NewGuid(),
             Function = "PortableFallbackTime",
-            ExecutionTime = FixedInstants.LongPastUtc,
+            ScheduledAt = FixedInstants.LongPastUtc,
         };
         await persistence.AddTimeJobsAsync([fallbackTimeJob], ct);
         var fallbackTimeClaim = (await persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct))
@@ -258,7 +258,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
             await fixture.ReadTimeJobClaimTimestampsAsync(fallbackTimeJob.Id, ct)
         );
 
-        var executionTime = (await fixture.ReadStoreUtcNowAsync(ct)).AddMinutes(1);
+        var scheduledAt = (await fixture.ReadStoreUtcNowAsync(ct)).AddMinutes(1);
         var (newCronId1, existingCronId, newCronId2) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
         await fixture.SeedCronJobAsync(newCronId1, "PortableNewCron1", "* * * * *", NodeDeathPolicy.Retry, ct);
         await fixture.SeedCronJobAsync(existingCronId, "PortableExistingCron", "* * * * *", NodeDeathPolicy.Retry, ct);
@@ -273,7 +273,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
             ownerId: null,
             NodeDeathPolicy.Retry,
             lockedUntil: null,
-            executionTime,
+            scheduledAt,
             ct
         );
 
@@ -289,7 +289,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
             new(newCronId2) { FunctionName = "PortableNewCron2", Expression = "* * * * *" },
         ];
         var directCronClaims = await persistence
-            .QueueCronJobOccurrencesAsync((executionTime, cronContexts), ct)
+            .QueueCronJobOccurrencesAsync((scheduledAt, cronContexts), ct)
             .ToArrayAsync(ct);
 
         directCronClaims.Select(x => x.CronJobId).Should().Equal(newCronId1, existingCronId, newCronId2);
@@ -354,7 +354,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         );
 
         var (cronId, occurrenceId) = (Guid.NewGuid(), Guid.NewGuid());
-        var executionTime = FixedInstants.LongPastUtc;
+        var scheduledAt = FixedInstants.LongPastUtc;
         await fixture.SeedCronJobAsync(cronId, "DbClockCronEligibility", "* * * * *", NodeDeathPolicy.Retry, ct);
         await fixture.SeedCronOccurrenceAsync(
             occurrenceId,
@@ -363,7 +363,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
             "foreign@2",
             NodeDeathPolicy.Retry,
             validUntil,
-            executionTime,
+            scheduledAt,
             ct
         );
 
@@ -377,7 +377,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
             OnNodeDeath = NodeDeathPolicy.Retry,
             NextCronOccurrence = new NextCronOccurrence(occurrenceId, FixedInstants.LongPast),
         };
-        (await persistence.QueueCronJobOccurrencesAsync((executionTime, [cronContext]), ct).ToArrayAsync(ct))
+        (await persistence.QueueCronJobOccurrencesAsync((scheduledAt, [cronContext]), ct).ToArrayAsync(ct))
             .Should()
             .BeEmpty();
 
@@ -773,7 +773,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         {
             Id = Guid.NewGuid(),
             Function = "root",
-            ExecutionTime = FixedInstants.LongPastUtc,
+            ScheduledAt = FixedInstants.LongPastUtc,
             Children = [child],
         };
         await host.Persistence.AddTimeJobsAsync([root], ct);
@@ -1080,7 +1080,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         var (validId, retryId, failId, skipId) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
         var valid = (await fixture.ReadStoreUtcNowAsync(ct)).AddMinutes(10);
         var lapsed = FixedInstants.LongPastUtc;
-        // Distinct ExecutionTimes: the (CronJobId, ExecutionTime) unique index forbids duplicates.
+        // Distinct ScheduledTimes: the (CronJobId, ScheduledAt) unique index forbids duplicates.
         var baseTime = FixedInstants.LongPastUtc;
 
         await fixture.SeedCronOccurrenceAsync(
@@ -1157,7 +1157,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         await fixture.SeedCronJobAsync(cronId, "Cron", "* * * * *", NodeDeathPolicy.Retry, ct);
 
         var (runningId, queuedId, foreignId) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
-        // Distinct ExecutionTimes: the (CronJobId, ExecutionTime) unique index forbids duplicates.
+        // Distinct ScheduledTimes: the (CronJobId, ScheduledAt) unique index forbids duplicates.
         var baseTime = FixedInstants.LongPastUtc;
         await fixture.SeedCronOccurrenceAsync(
             runningId,
@@ -1351,7 +1351,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
             Function = "root",
             // Direct path peeks a future row so it never races the 1-second cutoff, then moves it past due before
             // claiming; fallback takes overdue rows directly.
-            ExecutionTime = fallback ? FixedInstants.LongPastUtc : FixedInstants.FarFutureUtc,
+            ScheduledAt = fallback ? FixedInstants.LongPastUtc : FixedInstants.FarFutureUtc,
             Children = [child],
         };
         await persistence.AddTimeJobsAsync([root], ct);
@@ -1365,7 +1365,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         {
             var due = (await persistence.GetEarliestTimeJobsAsync(ct)).Jobs;
             await fixture.ExecuteSqlAsync(
-                $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ExecutionTime\" = {fixture.UtcNowOffsetSqlExpression(-10)} WHERE \"Id\" = @id;",
+                $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ScheduledAt\" = {fixture.UtcNowOffsetSqlExpression(-10)} WHERE \"Id\" = @id;",
                 ct,
                 ("@id", root.Id)
             );
@@ -1381,12 +1381,12 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
     }
 
     /// <summary>
-    /// The manager reads an unspecified-kind execution time as wall-clock time in the scheduler zone. A time job read
+    /// The manager reads an unspecified-kind scheduled time as wall-clock time in the scheduler zone. A time job read
     /// back from the store and passed to <c>UpdateAsync</c> must therefore come back as UTC, or every read-update cycle
     /// shifts the job by the zone's offset. A fixed-offset zone with no daylight saving keeps the expected shift exact.
     /// </summary>
     [Fact]
-    public virtual async Task time_job_execution_time_survives_read_then_update_under_a_non_utc_scheduler_zone()
+    public virtual async Task time_job_scheduled_time_survives_read_then_update_under_a_non_utc_scheduler_zone()
     {
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync(
@@ -1399,12 +1399,12 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         );
         var manager = host.TimeJobs;
         var persistence = host.Persistence;
-        var executionTime = new DateTime(2035, 1, 1, 10, 0, 0, DateTimeKind.Utc);
+        var scheduledAt = new DateTime(2035, 1, 1, 10, 0, 0, DateTimeKind.Utc);
         var added = await manager.AddAsync(
             new TimeJobEntity
             {
                 Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
-                ExecutionTime = executionTime,
+                ScheduledAt = scheduledAt,
                 Description = "before",
             },
             ct
@@ -1412,19 +1412,19 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
 
         var read = await persistence.GetTimeJobByIdAsync(added.Id, ct);
         read.Should().NotBeNull();
-        read!.ExecutionTime.Should().Be(executionTime);
-        read.ExecutionTime!.Value.Kind.Should().Be(DateTimeKind.Utc);
+        read!.ScheduledAt.Should().Be(scheduledAt);
+        read.ScheduledAt!.Value.Kind.Should().Be(DateTimeKind.Utc);
 
         read.Description = "after";
         (await manager.UpdateAsync(read, ct)).IsSucceeded.Should().BeTrue();
 
         var reread = (await persistence.GetTimeJobByIdAsync(added.Id, ct))!;
         reread.Description.Should().Be("after");
-        reread.ExecutionTime.Should().Be(executionTime);
-        reread.ExecutionTime!.Value.Kind.Should().Be(DateTimeKind.Utc);
+        reread.ScheduledAt.Should().Be(scheduledAt);
+        reread.ScheduledAt!.Value.Kind.Should().Be(DateTimeKind.Utc);
 
         // The lease is stamped by a claim, so claim the row to read back a stored lease expiry (move it due first).
-        reread.ExecutionTime = await fixture.ReadStoreUtcNowAsync(ct);
+        reread.ScheduledAt = await fixture.ReadStoreUtcNowAsync(ct);
         (await manager.UpdateAsync(reread, ct)).IsSucceeded.Should().BeTrue();
         var due = (await persistence.GetTimeJobByIdAsync(added.Id, ct))!;
         (await persistence.QueueTimeJobsAsync([due], ct).ToArrayAsync(ct)).Should().ContainSingle();
@@ -1574,7 +1574,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         await using var secondHost = await fixture.StartPeerHostAsync("cron-resume-b", ct);
 
         var operationTime = new DateTimeOffset(await fixture.ReadStoreUtcNowAsync(ct));
-        var executionTime = operationTime.UtcDateTime.AddMinutes(15);
+        var scheduledAt = operationTime.UtcDateTime.AddMinutes(15);
         var definition = _CronDefinition(isPaused: true, revision: 7, timeZoneId: "America/New_York");
         (await firstHost.Persistence.InsertCronJobsAsync([definition], ct)).Should().Be(1);
 
@@ -1582,14 +1582,14 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
             firstHost.Persistence.ResumeCronJobAsync(
                 definition.Id,
                 expectedScheduleRevision: 7,
-                _ => _CronOccurrence(definition.Id, JobStatus.Idle, executionTime),
+                _ => _CronOccurrence(definition.Id, JobStatus.Idle, scheduledAt),
                 operationTime,
                 ct
             ),
             secondHost.Persistence.ResumeCronJobAsync(
                 definition.Id,
                 expectedScheduleRevision: 7,
-                _ => _CronOccurrence(definition.Id, JobStatus.Idle, executionTime),
+                _ => _CronOccurrence(definition.Id, JobStatus.Idle, scheduledAt),
                 operationTime,
                 ct
             )
@@ -1605,9 +1605,9 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
             .ContainSingle()
             .Subject;
         occurrence.Status.Should().Be(JobStatus.Idle);
-        // ExecutionTime is materialized at the storage clock's granularity (PostgreSQL truncates to microseconds).
-        occurrence.ExecutionTime.Should().BeCloseTo(executionTime, TimeSpan.FromMicroseconds(1));
-        occurrence.ExecutionTime.Kind.Should().Be(DateTimeKind.Utc);
+        // ScheduledAt is materialized at the storage clock's granularity (PostgreSQL truncates to microseconds).
+        occurrence.ScheduledAt.Should().BeCloseTo(scheduledAt, TimeSpan.FromMicroseconds(1));
+        occurrence.ScheduledAt.Kind.Should().Be(DateTimeKind.Utc);
     }
 
     [Fact]
@@ -2095,14 +2095,14 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
     private static CronJobOccurrenceEntity<CronJobEntity> _CronOccurrence(
         Guid cronJobId,
         JobStatus status,
-        DateTime executionTime
+        DateTime scheduledAt
     ) =>
         new()
         {
             Id = Guid.NewGuid(),
             CronJobId = cronJobId,
             Status = status,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
             CreatedAt = FixedInstants.LongPast,
             UpdatedAt = FixedInstants.LongPast,
         };

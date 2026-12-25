@@ -290,7 +290,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
         {
             Id = Guid.NewGuid(),
             Function = "load-deadlock",
-            ExecutionTime = _PastDue,
+            ScheduledAt = _PastDue,
         };
         await store.AddTimeJobsAsync([job], ct);
 
@@ -313,7 +313,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
         {
             Id = Guid.NewGuid(),
             CronJobId = definition.Id,
-            ExecutionTime = _PastDue,
+            ScheduledAt = _PastDue,
         };
         await store.InsertCronJobOccurrencesAsync([occurrence], ct);
 
@@ -475,7 +475,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
         {
             Id = Guid.NewGuid(),
             Function = function,
-            ExecutionTime = FixedInstants.LongPastUtc,
+            ScheduledAt = FixedInstants.LongPastUtc,
         };
         await host.Persistence.AddTimeJobsAsync([job], ct);
         fault.Arm();

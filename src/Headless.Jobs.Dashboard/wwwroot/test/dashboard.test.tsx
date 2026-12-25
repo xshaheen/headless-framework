@@ -526,7 +526,7 @@ describe('jobs dashboard', () => {
       extra: (request) =>
         request.path === 'jobs/runs' && request.query?.kind === 'TimeJob'
           ? {
-              items: [run('Idle', { function: 'export.ledger', executionTime: '2026-11-05T12:00:30Z' })],
+              items: [run('Idle', { function: 'export.ledger', scheduledAt: '2026-11-05T12:00:30Z' })],
               count: 1,
               countCapped: false,
             }
@@ -538,14 +538,14 @@ describe('jobs dashboard', () => {
     expect(view.requests.find((request) => request.query?.kind === 'TimeJob')?.query).toMatchObject({
       status: ['Idle', 'Queued'],
       from: expect.stringMatching(/^2026-11-05T10:00:/),
-      sort: 'executionTime',
+      sort: 'scheduledAt',
       direction: 'ascending',
       limit: '1',
     })
   })
 
   it('reads the next time job again once the shown one starts', async () => {
-    const due = run('Idle', { function: 'export.ledger', executionTime: '2026-11-05T12:00:30Z' })
+    const due = run('Idle', { function: 'export.ledger', scheduledAt: '2026-11-05T12:00:30Z' })
     const waiting = [due]
     const view = open({
       cronJobs: [cronJob({ function: 'reports.nightly', nextDueUtc: '2026-11-06T01:00:00Z' })],
@@ -566,7 +566,7 @@ describe('jobs dashboard', () => {
   })
 
   it('reads the next time job again on the next visit when the operator leaves before the burst settles', async () => {
-    const due = run('Idle', { function: 'export.ledger', executionTime: '2026-11-05T12:00:30Z' })
+    const due = run('Idle', { function: 'export.ledger', scheduledAt: '2026-11-05T12:00:30Z' })
     const waiting = [due]
     const view = open({
       cronJobs: [cronJob({ function: 'reports.nightly', nextDueUtc: '2026-11-06T01:00:00Z' })],
@@ -603,7 +603,7 @@ describe('jobs dashboard', () => {
     await waitFor(() => expect(header.textContent).toContain('reports.nightly'))
 
     // A projection-less change names no kind or time, so it may be a time job now due before the cron fire.
-    const due = run('Idle', { function: 'export.ledger', executionTime: '2026-11-05T12:00:30Z' })
+    const due = run('Idle', { function: 'export.ledger', scheduledAt: '2026-11-05T12:00:30Z' })
     waiting.push(due)
     act(() => view.stream.push('change', { ...change(due), projection: null }))
     await act(() => vi.advanceTimersByTimeAsync(1_000))
@@ -669,7 +669,7 @@ describe('jobs dashboard', () => {
       extra: (request) =>
         request.path === 'jobs/runs' && request.query?.kind === 'TimeJob'
           ? {
-              items: [run('Idle', { function: 'export.ledger', executionTime: '2026-11-05T12:00:30Z' })],
+              items: [run('Idle', { function: 'export.ledger', scheduledAt: '2026-11-05T12:00:30Z' })],
               count: 1,
               countCapped: false,
             }

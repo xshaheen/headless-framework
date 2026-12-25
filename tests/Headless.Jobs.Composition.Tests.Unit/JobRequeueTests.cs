@@ -96,7 +96,7 @@ public sealed class JobRequeueTests : TestBase
         requeued.ExecutedAt.Should().BeNull();
         requeued.ElapsedTime.Should().Be(0);
         requeued.CancelRequested.Should().BeFalse();
-        requeued.ExecutionTime.Should().Be(_Now.UtcDateTime, "the store's current instant, not the original due time");
+        requeued.ScheduledAt.Should().Be(_Now.UtcDateTime, "the store's current instant, not the original due time");
         requeued.UpdatedAt.Should().Be(_Now);
         requeued.Retries.Should().Be(3, "the stored retry budget is kept");
         requeued
@@ -166,7 +166,7 @@ public sealed class JobRequeueTests : TestBase
     {
         var (store, _) = _Create();
         var child = _FailedJob();
-        child.ExecutionTime = null;
+        child.ScheduledAt = null;
         var parent = _FailedJob();
         parent.Children = [child];
         await store.AddTimeJobsAsync([parent], AbortToken);
@@ -253,7 +253,7 @@ public sealed class JobRequeueTests : TestBase
         requeued.Lease.State.Should().NotBe(RowLeaseState.Active);
         requeued.ExecutedAt.Should().BeNull();
         requeued.ElapsedTime.Should().Be(0);
-        requeued.ExecutionTime.Should().Be(_FailedAt, "the instant identifies the occurrence");
+        requeued.ScheduledAt.Should().Be(_FailedAt, "the instant identifies the occurrence");
         requeued.UpdatedAt.Should().Be(_Now);
 
         var claimed = await store.QueueTimedOutCronJobOccurrencesAsync(AbortToken).ToArrayAsync(AbortToken);
@@ -455,7 +455,7 @@ public sealed class JobRequeueTests : TestBase
             Function = "requeue",
             Status = JobStatus.Failed,
             Lease = TestLeases.Held("node-b@1", _FailedAt.AddMinutes(5)),
-            ExecutionTime = _FailedAt,
+            ScheduledAt = _FailedAt,
             ExecutedAt = _Now.AddHours(-1).AddSeconds(3),
             ElapsedTime = 3000,
             ExceptionMessage = "boom",
@@ -508,7 +508,7 @@ public sealed class JobRequeueTests : TestBase
 
     private static CronJobOccurrenceEntity<CronJobEntity> _Occurrence(
         CronJobEntity definition,
-        DateTime executionTime,
+        DateTime scheduledAt,
         JobStatus status
     )
     {
@@ -518,11 +518,11 @@ public sealed class JobRequeueTests : TestBase
             Id = Guid.NewGuid(),
             CronJobId = definition.Id,
             Function = definition.Function,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
             Status = status,
             Lease = TestLeases.Held(claimed ? "node-b@1" : null, claimed ? _Now.AddMinutes(5) : null),
             ExecutedAt = status is JobStatus.Failed or JobStatus.Succeeded
-                ? new DateTimeOffset(executionTime.AddSeconds(3), TimeSpan.Zero)
+                ? new DateTimeOffset(scheduledAt.AddSeconds(3), TimeSpan.Zero)
                 : null,
             ElapsedTime = status is JobStatus.Failed ? 3000 : 0,
             ExceptionMessage = status is JobStatus.Failed ? "boom" : null,

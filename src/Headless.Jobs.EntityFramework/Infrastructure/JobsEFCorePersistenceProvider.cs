@@ -273,7 +273,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                 return await baseQuery
                     .Where(x => x.ParentId == null)
-                    .OrderByDescending(x => x.ExecutionTime)
+                    .OrderByDescending(x => x.ScheduledAt)
                     .ToArrayAsync(ct)
                     .ConfigureAwait(false);
             },
@@ -303,11 +303,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     baseQuery = baseQuery.Where(predicate);
                 }
 
-                // A batch enqueue stamps one execution time on every root; Id breaks the tie so OFFSET paging never
+                // A batch enqueue stamps one scheduled time on every root; Id breaks the tie so OFFSET paging never
                 // repeats or skips a row between pages.
                 baseQuery = baseQuery
                     .Where(x => x.ParentId == null)
-                    .OrderByDescending(x => x.ExecutionTime)
+                    .OrderByDescending(x => x.ScheduledAt)
                     .ThenByDescending(x => x.Id);
 
                 return baseQuery.ToPaginatedListAsync(pageNumber, pageSize, ct);
@@ -332,13 +332,13 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     {
                         Status = group.Key,
                         Count = group.Count(),
-                        LastSeen = group.Max(x => x.ExecutionTime),
+                        LastSeen = group.Max(x => x.ScheduledAt),
                     })
                     .ToListAsync(ct)
                     .ConfigureAwait(false);
 
                 // Recency ordering mirrors the first-appearance order the dashboard used to get from materializing
-                // rows ordered by execution time, so merged multi-source counts keep a stable status order.
+                // rows ordered by scheduled time, so merged multi-source counts keep a stable status order.
                 return
                 [
                     .. statusRows
@@ -357,7 +357,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         // Half-open bound is the exact translation of the inclusive .Date window the dashboard used to pass as
-        // a predicate, and keeps the range sargable against an execution-time index.
+        // a predicate, and keeps the range sargable against a scheduled-time index.
         var exclusiveEnd = endDate.AddDays(1);
 
         return ExecuteReadWithDeadlockRetryAsync<IList<(DateTime Date, JobStatus Status, int Count)>>(
@@ -367,10 +367,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                 var aggregateRows = await timeJobs
                     .Where(x => x.ParentId == null)
-                    .Where(x =>
-                        x.ExecutionTime != null && x.ExecutionTime >= startDate && x.ExecutionTime < exclusiveEnd
-                    )
-                    .GroupBy(x => new { x.ExecutionTime!.Value.Date, x.Status })
+                    .Where(x => x.ScheduledAt != null && x.ScheduledAt >= startDate && x.ScheduledAt < exclusiveEnd)
+                    .GroupBy(x => new { x.ScheduledAt!.Value.Date, x.Status })
                     .Select(group => new
                     {
                         group.Key.Date,
@@ -402,7 +400,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     {
                         group.Key,
                         Count = group.Count(),
-                        LastSeen = group.Max(x => x.ExecutionTime),
+                        LastSeen = group.Max(x => x.ScheduledAt),
                     })
                     .ToListAsync(ct)
                     .ConfigureAwait(false);
@@ -1275,7 +1273,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                     // The Parent/Children FK is DeleteBehavior.NoAction (TimeJobConfigurations): neither EF nor the
                     // database cascades, so the subtree must be resolved explicitly. A surviving descendant is never
-                    // harmless — a non-timed one is unreachable forever (every claim path requires ExecutionTime !=
+                    // harmless — a non-timed one is unreachable forever (every claim path requires ScheduledAt !=
                     // null), and a timed one whose ParentId was nulled passes the ParentId == null arm of the
                     // parent-terminal gate and runs unconditionally at its scheduled time. Walked one level at a time
                     // rather than with a recursive CTE so a single query shape serves every relational provider; the
@@ -1665,7 +1663,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         return null;
                     }
 
-                    var resumeProjection = nextOccurrence.ExecutionTime;
+                    var resumeProjection = nextOccurrence.ScheduledAt;
                     var evaluationFingerprint = nextOccurrence.CronJob?.EvaluationFingerprint;
                     await dbContext
                         .Set<TCronJob>()
@@ -1898,7 +1896,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                 .Where(x => x.Id == current.Id)
                                 .ExecuteUpdateAsync(
                                     setter =>
-                                        setter.SetProperty(x => x.NextDueUtc, replacement.ExecutionTime).SetChangedAt(),
+                                        setter.SetProperty(x => x.NextDueUtc, replacement.ScheduledAt).SetChangedAt(),
                                     cancellationToken
                                 )
                                 .ConfigureAwait(false);
@@ -2358,7 +2356,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         ? cronJobOccurrenceContext.Include(x => x.CronJob)
                         : cronJobOccurrenceContext.Include(x => x.CronJob).Where(predicate);
 
-                return query.OrderByDescending(x => x.ExecutionTime).ToArrayAsync(ct);
+                return query.OrderByDescending(x => x.ScheduledAt).ToArrayAsync(ct);
             },
             cancellationToken
         );
@@ -2377,7 +2375,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                 var occurrenceDates = await occurrences
                     .Where(x => x.CronJobId == cronJobId)
-                    .Select(x => x.ExecutionTime.Date)
+                    .Select(x => x.ScheduledAt.Date)
                     .Distinct()
                     .ToArrayAsync(ct)
                     .ConfigureAwait(false);
@@ -2386,8 +2384,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                 var aggregateRows = await occurrences
                     .Where(x => x.CronJobId == cronJobId)
-                    .Where(x => x.ExecutionTime >= range.StartDate && x.ExecutionTime < exclusiveEnd)
-                    .GroupBy(x => new { x.ExecutionTime.Date, x.Status })
+                    .Where(x => x.ScheduledAt >= range.StartDate && x.ScheduledAt < exclusiveEnd)
+                    .GroupBy(x => new { x.ScheduledAt.Date, x.Status })
                     .Select(group => new
                     {
                         group.Key.Date,
@@ -2425,13 +2423,13 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     {
                         Status = group.Key,
                         Count = group.Count(),
-                        LastSeen = group.Max(x => x.ExecutionTime),
+                        LastSeen = group.Max(x => x.ScheduledAt),
                     })
                     .ToListAsync(ct)
                     .ConfigureAwait(false);
 
                 // Recency ordering mirrors the first-appearance order the dashboard used to get from materializing
-                // rows ordered by execution time, so merged multi-source counts keep a stable status order.
+                // rows ordered by scheduled time, so merged multi-source counts keep a stable status order.
                 return [.. statusRows.OrderByDescending(x => x.LastSeen).Select(x => (x.Status, x.Count))];
             },
             cancellationToken
@@ -2465,7 +2463,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         // Half-open bound is the exact translation of the inclusive .Date window the dashboard used to pass as
-        // a predicate, and keeps the range sargable against an execution-time index.
+        // a predicate, and keeps the range sargable against a scheduled-time index.
         var exclusiveEnd = endDate.AddDays(1);
 
         return ExecuteReadWithDeadlockRetryAsync<IList<(DateTime Date, JobStatus Status, int Count)>>(
@@ -2478,8 +2476,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 }
 
                 var aggregateRows = await occurrences
-                    .Where(x => x.ExecutionTime >= startDate && x.ExecutionTime < exclusiveEnd)
-                    .GroupBy(x => new { x.ExecutionTime.Date, x.Status })
+                    .Where(x => x.ScheduledAt >= startDate && x.ScheduledAt < exclusiveEnd)
+                    .GroupBy(x => new { x.ScheduledAt.Date, x.Status })
                     .Select(group => new
                     {
                         group.Key.Date,
@@ -2511,7 +2509,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     {
                         group.Key,
                         Count = group.Count(),
-                        LastSeen = group.Max(x => x.ExecutionTime),
+                        LastSeen = group.Max(x => x.ScheduledAt),
                     })
                     .ToListAsync(ct)
                     .ConfigureAwait(false);
@@ -2542,8 +2540,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     baseQuery = baseQuery.Where(predicate);
                 }
 
-                // Id breaks execution-time ties for stable OFFSET paging when the predicate spans definitions.
-                baseQuery = baseQuery.OrderByDescending(x => x.ExecutionTime).ThenByDescending(x => x.Id);
+                // Id breaks scheduled-time ties for stable OFFSET paging when the predicate spans definitions.
+                baseQuery = baseQuery.OrderByDescending(x => x.ScheduledAt).ThenByDescending(x => x.Id);
 
                 return baseQuery.ToPaginatedListAsync(pageNumber, pageSize, ct);
             },
@@ -2566,7 +2564,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     {
         Argument.IsNotNull(occurrence);
         await _InsertCronJobOccurrencesAsync([occurrence], stampRunNow: true, cancellationToken).ConfigureAwait(false);
-        return occurrence.ExecutionTime;
+        return occurrence.ScheduledAt;
     }
 
     private async Task<int> _InsertCronJobOccurrencesAsync(
@@ -2624,7 +2622,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         occurrence.CronJob = null!;
                         if (storeUtcNow is { } runNowAt)
                         {
-                            occurrence.ExecutionTime = runNowAt;
+                            occurrence.ScheduledAt = runNowAt;
                         }
                     }
 

@@ -82,7 +82,7 @@ public sealed class InMemoryCronRecoveryScenarioBackend : ICronRecoveryScenarioB
 
         public async Task<Guid> SeedOccurrenceAsync(
             CronRecoverySeedRow row,
-            DateTime executionTimeUtc,
+            DateTime scheduledAtUtc,
             CancellationToken cancellationToken
         )
         {
@@ -91,7 +91,7 @@ public sealed class InMemoryCronRecoveryScenarioBackend : ICronRecoveryScenarioB
                 Id = Guid.NewGuid(),
                 CronJobId = definition.Id,
                 CronJob = definition,
-                ExecutionTime = executionTimeUtc,
+                ScheduledAt = scheduledAtUtc,
                 // A status no binary recognizes is an out-of-range enum value here; relationally it is a string a
                 // newer binary wrote. Both reach the same fail-closed branch.
                 Status = row.RawStatus is null ? row.Status : (JobStatus)999,
@@ -124,7 +124,7 @@ public sealed class InMemoryCronRecoveryScenarioBackend : ICronRecoveryScenarioB
             var run = result.CoalescedRun is { } coalesced
                 ? new CronRecoveryRunSnapshot(
                     coalesced.Id,
-                    coalesced.ExecutionTime,
+                    coalesced.ScheduledAt,
                     coalesced.RecoveredFromUtc,
                     _LiveHolder(coalesced.Lease)
                 )
@@ -150,7 +150,7 @@ public sealed class InMemoryCronRecoveryScenarioBackend : ICronRecoveryScenarioB
             return stored
                 .Select(x => new CronOccurrenceRowSnapshot(
                     x.Id,
-                    x.ExecutionTime,
+                    x.ScheduledAt,
                     x.Status.ToString(),
                     x.Disposition.ToString(),
                     _LiveHolder(x.Lease),

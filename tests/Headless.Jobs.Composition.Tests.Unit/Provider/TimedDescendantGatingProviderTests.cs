@@ -10,8 +10,8 @@ using Microsoft.Extensions.Time.Testing;
 namespace Tests.Provider;
 
 /// <summary>
-/// A timed chain descendant (<c>ExecutionTime != null</c>, <c>ParentId != null</c>) is claimable only at
-/// the later of its parent's matching terminal state and its own execution time; a non-matching parent terminal
+/// A timed chain descendant (<c>ScheduledAt != null</c>, <c>ParentId != null</c>) is claimable only at
+/// the later of its parent's matching terminal state and its own scheduled time; a non-matching parent terminal
 /// skips it with its subtree. This inverts the pre-#311 behavior where a timed child fired unconditionally at its
 /// time. Proven here on the in-memory provider (gate + release/skip reconcile + poll-time safety net); cross-provider
 /// parity and the native SQL gate land in the EF harness.
@@ -43,13 +43,13 @@ public sealed class TimedDescendantGatingProviderTests : TestBase
             Id = id ?? Guid.NewGuid(),
             Function = "parent",
             Status = status,
-            ExecutionTime = _Now.AddMinutes(-1),
+            ScheduledAt = _Now.AddMinutes(-1),
         };
 
     private static FakeTimeJob _TimedChild(
         Guid parentId,
         RunCondition condition,
-        DateTime executionTime,
+        DateTime scheduledAt,
         Guid? id = null
     ) =>
         new()
@@ -59,7 +59,7 @@ public sealed class TimedDescendantGatingProviderTests : TestBase
             Status = JobStatus.Idle,
             ParentId = parentId,
             RunCondition = condition,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
         };
 
     private static FakeTimeJob _NonTimedChild(Guid parentId, RunCondition condition, Guid? id = null) =>
@@ -70,7 +70,7 @@ public sealed class TimedDescendantGatingProviderTests : TestBase
             Status = JobStatus.Idle,
             ParentId = parentId,
             RunCondition = condition,
-            ExecutionTime = null,
+            ScheduledAt = null,
         };
 
     // ----- Claim gate -----
@@ -147,7 +147,7 @@ public sealed class TimedDescendantGatingProviderTests : TestBase
 
         earliest.Should().Be(_Now, "a released past-due child is re-stamped to now");
         var stored = await provider.GetTimeJobByIdAsync(child.Id, AbortToken);
-        stored!.ExecutionTime.Should().Be(_Now);
+        stored!.ScheduledAt.Should().Be(_Now);
         (await provider.GetEarliestTimeJobsAsync(AbortToken))
             .Jobs.Should()
             .ContainSingle(x => x.Id == child.Id, "the re-stamped child is now within the main peek window");
@@ -166,7 +166,7 @@ public sealed class TimedDescendantGatingProviderTests : TestBase
 
         earliest.Should().Be(future, "a future matching child runs at its scheduled time, un-restamped");
         var stored = await provider.GetTimeJobByIdAsync(child.Id, AbortToken);
-        stored!.ExecutionTime.Should().Be(future);
+        stored!.ScheduledAt.Should().Be(future);
         stored.Status.Should().Be(JobStatus.Idle);
     }
 
@@ -233,7 +233,7 @@ public sealed class TimedDescendantGatingProviderTests : TestBase
 
         earliest.Should().Be(_Now, "the past-due matching child is released at now");
         (await provider.GetTimeJobByIdAsync(released.Id, AbortToken))!.Status.Should().Be(JobStatus.Idle);
-        (await provider.GetTimeJobByIdAsync(released.Id, AbortToken))!.ExecutionTime.Should().Be(_Now);
+        (await provider.GetTimeJobByIdAsync(released.Id, AbortToken))!.ScheduledAt.Should().Be(_Now);
         (await provider.GetTimeJobByIdAsync(skippedChild.Id, AbortToken))!.Status.Should().Be(JobStatus.Skipped);
     }
 
@@ -266,11 +266,11 @@ public sealed class TimedDescendantGatingProviderTests : TestBase
 
         var stored = await provider.GetTimeJobByIdAsync(child.Id, AbortToken);
         stored!.Status.Should().Be(JobStatus.Idle, "the safety net is skip-only — it never makes a child eligible");
-        stored.ExecutionTime.Should().Be(_Now.AddMinutes(-2), "and never re-stamps a matching child");
+        stored.ScheduledAt.Should().Be(_Now.AddMinutes(-2), "and never re-stamps a matching child");
     }
 
     /// <summary>
-    /// The immediate-dispatch path (a chain root with no <c>ExecutionTime</c> — the default for
+    /// The immediate-dispatch path (a chain root with no <c>ScheduledAt</c> — the default for
     /// <c>IJobScheduler.EnqueueAsync(JobWorkflow)</c>) must lease the non-timed subtree, not just the root. The executor
     /// assumes it ("descendants are pre-leased with the root claim") and fences every child on lease renewal before
     /// running it, so a hydrated-but-unleased child fails that fence and is stranded Idle forever.
@@ -284,7 +284,7 @@ public sealed class TimedDescendantGatingProviderTests : TestBase
             Id = Guid.NewGuid(),
             Function = "root",
             Status = JobStatus.Idle,
-            ExecutionTime = null,
+            ScheduledAt = null,
         };
         var child = _NonTimedChild(root.Id, RunCondition.OnSuccess);
         var grandChild = _NonTimedChild(child.Id, RunCondition.OnSuccess);

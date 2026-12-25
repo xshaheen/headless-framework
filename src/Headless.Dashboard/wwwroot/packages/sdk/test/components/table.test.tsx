@@ -674,7 +674,7 @@ describe('virtualized keyset table', () => {
         <DataTable
           label="Runs"
           rows={list.rows}
-          columns={[{ ...runColumns[0]!, sortKey: 'executionTime' }, runColumns[1]!]}
+          columns={[{ ...runColumns[0]!, sortKey: 'scheduledAt' }, runColumns[1]!]}
           sort={sort}
           onSortChange={setSort}
           hasMore={list.hasMore}
@@ -714,14 +714,14 @@ describe('virtualized keyset table', () => {
 
     await waitFor(() => expect(header.getAttribute('aria-sort')).toBe('ascending'))
     await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(3))
-    expect(asked(fetchPage)[2]).toEqual({ cursor: undefined, sort: { key: 'executionTime', direction: 'ascending' }, search: undefined, range: undefined })
+    expect(asked(fetchPage)[2]).toEqual({ cursor: undefined, sort: { key: 'scheduledAt', direction: 'ascending' }, search: undefined, range: undefined })
 
     act(() => header.focus())
     await user.keyboard('{Enter}')
 
     await waitFor(() => expect(header.getAttribute('aria-sort')).toBe('descending'))
     await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(4))
-    expect(asked(fetchPage)[3]).toEqual({ cursor: undefined, sort: { key: 'executionTime', direction: 'descending' }, search: undefined, range: undefined })
+    expect(asked(fetchPage)[3]).toEqual({ cursor: undefined, sort: { key: 'scheduledAt', direction: 'descending' }, search: undefined, range: undefined })
     // The header keeps the focus while the new order loads, rather than the grid giving way to the empty state.
     expect(header.contains(document.activeElement)).toBe(true)
     // Each press flips the order once: the button inside the header adds no second press of its own, which would

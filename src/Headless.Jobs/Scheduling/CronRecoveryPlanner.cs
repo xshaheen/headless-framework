@@ -120,7 +120,7 @@ public static class CronRecoveryPlanner
 
         foreach (var missedInstant in request.MissedInstantsUtc)
         {
-            var rowsAtInstant = rowsInWindow.Where(x => x.ExecutionTime == missedInstant).ToArray();
+            var rowsAtInstant = rowsInWindow.Where(x => x.ScheduledAt == missedInstant).ToArray();
 
             // A live row takes precedence over a terminal one sharing the instant: the filtered unique index
             // constrains only live rows, so both can stand there, and CreatedAt order alone would surface the older
@@ -142,7 +142,7 @@ public static class CronRecoveryPlanner
                 steps.Add(
                     new CronRecoveryRunStep
                     {
-                        ExecutionTimeUtc = missedInstant,
+                        ScheduledAtUtc = missedInstant,
                         OccurrenceId = request.CoalescedOccurrenceId,
                         Kind = CronRecoveryRunStepKind.Create,
                     }
@@ -158,7 +158,7 @@ public static class CronRecoveryPlanner
                 steps.Add(
                     new CronRecoveryRunStep
                     {
-                        ExecutionTimeUtc = missedInstant,
+                        ScheduledAtUtc = missedInstant,
                         OccurrenceId = candidate.Id,
                         Kind = CronRecoveryRunStepKind.Repurpose,
                         ExistingCreatedAt = candidate.CreatedAt,

@@ -248,7 +248,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                             existing.OwnerJobId is { } reservedOwnerId
                             && _timeJobs.TryGetValue(reservedOwnerId, out var reservedWait)
                             && reservedWait.Status == JobStatus.Idle
-                            && reservedWait.ExecutionTime is null
+                            && reservedWait.ScheduledAt is null
                             && reservedWait.ParentId is { } reservedParentId
                             && reservedWait.WaitTimeoutTicks is { } reservedTimeoutTicks
                             && _timeJobs.TryGetValue(reservedParentId, out var reservedParent)
@@ -477,12 +477,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
 
             // Store-clock expiry check against the immutable wait deadline wins even when the timeout
-            // sweep has not run yet or a retry backoff shifted ExecutionTime.
+            // sweep has not run yet or a retry backoff shifted ScheduledAt.
             if (
                 JobContract.AuthoritativeWaitDeadlineUtc(
                     waitJob.WaitArmedAt,
                     waitJob.WaitTimeoutTicks,
-                    waitJob.ExecutionTime
+                    waitJob.ScheduledAt
                 )
                     is { } due
                 && now.UtcDateTime >= due
@@ -653,7 +653,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
                     var unarmed = _CloneTicker(waitJob);
                     unarmed.Status = JobStatus.Idle;
-                    unarmed.ExecutionTime = null;
+                    unarmed.ScheduledAt = null;
                     unarmed.Lease = released.Next;
                     unarmed.UpdatedAt = now;
                     unarmed.ChangedAt = _NextChangeMarker();
@@ -672,7 +672,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     JobContract.AuthoritativeWaitDeadlineUtc(
                         waitJob.WaitArmedAt,
                         waitJob.WaitTimeoutTicks,
-                        waitJob.ExecutionTime
+                        waitJob.ScheduledAt
                     )
                         is { } due
                     && now.UtcDateTime < due
@@ -1125,7 +1125,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 !_timeJobs.TryGetValue(childId, out var child)
                 || !JobContract.IsWorkflowWaitFunction(child.Function)
                 || child.Status != JobStatus.Idle
-                || child.ExecutionTime is not null
+                || child.ScheduledAt is not null
             )
             {
                 continue;
@@ -1167,7 +1167,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 !_timeJobs.TryGetValue(waitJobId, out var waitJob)
                 || !JobContract.IsWorkflowWaitFunction(waitJob.Function)
                 || waitJob.Status != JobStatus.Idle
-                || waitJob.ExecutionTime is not null
+                || waitJob.ScheduledAt is not null
                 || waitJob.SignalName is not { } signalName
                 || waitJob.SignalOccurrence is not { } occurrence
                 || waitJob.WaitTimeoutTicks is not { } timeoutTicks
@@ -1287,7 +1287,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
             var armed = _CloneTicker(waitJob);
             armed.WaitArmedAt = parentTerminalAt;
-            armed.ExecutionTime = dueUtc;
+            armed.ScheduledAt = dueUtc;
             armed.Lease = _Revoked(waitJob.Lease);
             armed.UpdatedAt = now;
             armed.ChangedAt = _NextChangeMarker();
@@ -1528,10 +1528,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     private DateTime? _ReleaseWaitSuccessorLocked(TTimeJob child, DateTimeOffset now, List<Guid>? changedIds)
     {
         // A join stays gated on its branches; only stamp due time now on non-join successors (or branches).
-        var targetDue = child.ExecutionTime is { } existing && existing > now.UtcDateTime ? existing : now.UtcDateTime;
+        var targetDue = child.ScheduledAt is { } existing && existing > now.UtcDateTime ? existing : now.UtcDateTime;
 
         var released = _CloneTicker(child);
-        released.ExecutionTime = targetDue;
+        released.ScheduledAt = targetDue;
         if (
             released.WorkflowId is not null
             && !JobContract.IsReservedWorkflowFunction(released.Function)

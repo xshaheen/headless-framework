@@ -32,7 +32,7 @@ internal sealed class JobsCommands(
 {
     public const string ExpressionArgument = "expression";
     public const string TimeZoneArgument = "timeZoneId";
-    public const string ExecutionTimeArgument = "executionTime";
+    public const string ScheduledAtArgument = "scheduledAt";
     public const string RequestArgument = "request";
     public const string RetriesArgument = "retries";
     public const string RetryDelaysArgument = "retryDelaySeconds";
@@ -175,8 +175,8 @@ internal sealed class JobsCommands(
                 [
                     new()
                     {
-                        Name = ExecutionTimeArgument,
-                        Label = "Execution time",
+                        Name = ScheduledAtArgument,
+                        Label = "Scheduled at",
                         Kind = DashboardArgumentKind.DateTime,
                     },
                     new()
@@ -215,8 +215,8 @@ internal sealed class JobsCommands(
                 [
                     new()
                     {
-                        Name = ExecutionTimeArgument,
-                        Label = "Execution time",
+                        Name = ScheduledAtArgument,
+                        Label = "Scheduled at",
                         Kind = DashboardArgumentKind.DateTime,
                         NotBeforeNow = true,
                     },
@@ -1078,7 +1078,7 @@ internal sealed class JobsCommands(
         try
         {
             created = await _writer
-                .DuplicateTimeJobAsync(run.Id, _Instant(request.Arguments, ExecutionTimeArgument), cancellationToken)
+                .DuplicateTimeJobAsync(run.Id, _Instant(request.Arguments, ScheduledAtArgument), cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is ArgumentException or JobValidationException)
@@ -1270,7 +1270,7 @@ internal sealed class JobsCommands(
 
         edit = new JobsDashboardTimeJobEdit
         {
-            ExecutionTime = _Instant(arguments, ExecutionTimeArgument),
+            ScheduledAt = _Instant(arguments, ScheduledAtArgument),
             ReplacesRequest = request is not null,
             RequestJson = request,
             // The shell's whole-number check accepts 5.0 and bounds the value, but GetInt32 refuses any token with a

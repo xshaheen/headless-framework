@@ -86,7 +86,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                                 + _TimeJobRunnableClause(_runFilter, mapping.Function),
                             // Unscheduled roots first, as the CAS path visits them; PostgreSQL sorts NULL last by
                             // default.
-                            [$"{mapping.ExecutionTime} NULLS FIRST", mapping.Id],
+                            [$"{mapping.ScheduledAt} NULLS FIRST", mapping.Id],
                             owner,
                             batch.Select(x => x.Function),
                             () => [.. _DirectCandidateParameters(batch), .. _RunnableParameters(_runFilter)],
@@ -160,8 +160,8 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                     // clause — a timed descendant is a candidate only once its parent reached its matching terminal
                     // state.
                     var filter = $"""
-                        {mapping.ExecutionTime} IS NOT NULL
-                          AND {mapping.ExecutionTime} <= {SqlDialectTokens.Now} - INTERVAL '1 second'
+                        {mapping.ScheduledAt} IS NOT NULL
+                          AND {mapping.ScheduledAt} <= {SqlDialectTokens.Now} - INTERVAL '1 second'
                           AND {AcquirePredicateSql.Fallback(mapping.Status, mapping.Lease, reclaimOwn: true)}
                           AND {AcquirePredicateSql.NotIncompatibleBackedOff(mapping.IncompatibleBackoffUntil)}
                           AND {AcquirePredicateSql.NotWorkflowCancelRequested(
@@ -180,7 +180,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                             claimTransaction.Transaction,
                             mapping,
                             filter,
-                            [mapping.ExecutionTime, mapping.Id],
+                            [mapping.ScheduledAt, mapping.Id],
                             owner,
                             candidateFunctions: null,
                             () =>
@@ -577,7 +577,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
         CronOccurrenceRelationalMapping mapping,
         JobManagerDispatchContext item,
         TCronJob definition,
-        DateTime executionTime,
+        DateTime scheduledAt,
         bool lease,
         CancellationToken cancellationToken
     )
@@ -590,28 +590,28 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
         snapshot.SnapshotContract(definition);
         await using var command = _CreateCommand(dbContext, transaction);
         // Hand-written rather than SqlInsertIfAbsent: the guard is the occupied-instant accounting predicate over
-        // (CronJobId, ExecutionTime), not a key, and the conflict target is a partial unique index.
+        // (CronJobId, ScheduledAt), not a key, and the conflict target is a partial unique index.
 #pragma warning disable CA2100
         command.CommandText = dialect.Render(
             new SqlClockedStatement(
                 $"""
                 INSERT INTO {mapping.Table}
-                    ({mapping.Id}, {mapping.Status}, {mapping.ExecutionTime}, {mapping.CronJobId},
+                    ({mapping.Id}, {mapping.Status}, {mapping.ScheduledAt}, {mapping.CronJobId},
                      {mapping.OnNodeDeath}, {mapping.ElapsedTime}, {mapping.RetryCount},
                      {mapping.CreatedAt}, {mapping.UpdatedAt}, {mapping.Disposition},
                      {mapping.Function}, {mapping.ContractVersion}, {mapping.Request}, {mapping.CorrelationId}, {mapping.CausationId}, {mapping.Culture}, {mapping.UICulture})
                 SELECT
-                    @id, @status, @executionTime, @cronJobId,
+                    @id, @status, @scheduledAt, @cronJobId,
                     @onNodeDeath,
                     @elapsedTime, @retryCount, {SqlDialectTokens.Now}, {SqlDialectTokens.Now}, @disposition,
                     @function, @contractVersion, @request, @correlationId, @causationId, @culture, @uiCulture
                 WHERE NOT EXISTS (
                     SELECT 1
                     FROM {mapping.Table}
-                    WHERE {mapping.CronJobId} = @cronJobId AND {mapping.ExecutionTime} = @executionTime
+                    WHERE {mapping.CronJobId} = @cronJobId AND {mapping.ScheduledAt} = @scheduledAt
                       AND {mapping.AccountsForInstantPredicate("@unaccountedStatus", "@unaccountedDisposition")}
                 )
-                ON CONFLICT ({mapping.ExecutionTime}, {mapping.CronJobId})
+                ON CONFLICT ({mapping.ScheduledAt}, {mapping.CronJobId})
                     WHERE {mapping.Status} IN ('Idle', 'Queued', 'InProgress')
                     DO NOTHING
                 RETURNING {mapping.Id};
@@ -667,7 +667,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
             new NpgsqlParameter("unaccountedDisposition", CronOccurrenceRelationalMapping.UnaccountedDispositionValue)
         );
         command.Parameters.Add(new NpgsqlParameter("disposition", nameof(CronOccurrenceDisposition.Accounted)));
-        command.Parameters.Add(new NpgsqlParameter("executionTime", executionTime));
+        command.Parameters.Add(new NpgsqlParameter("scheduledAt", scheduledAt));
         command.Parameters.Add(new NpgsqlParameter("cronJobId", item.Id));
 
         command.Parameters.Add(new NpgsqlParameter("onNodeDeath", item.OnNodeDeath.ToString()));
@@ -682,7 +682,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
         IDbContextTransaction transaction,
         CronOccurrenceRelationalMapping mapping,
         JobManagerDispatchContext item,
-        DateTime executionTime,
+        DateTime scheduledAt,
         string owner,
         CancellationToken cancellationToken
     )
@@ -698,7 +698,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                 [mapping.Id],
                 $"""
                 {mapping.Id} = @id
-                  AND {mapping.ExecutionTime} = @executionTime
+                  AND {mapping.ScheduledAt} = @scheduledAt
                   AND {AcquirePredicateSql.Build(mapping.Status, mapping.Lease)}
                 """,
                 [mapping.Id],
@@ -713,7 +713,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
         );
 #pragma warning restore CA2100
         command.Parameters.Add(new NpgsqlParameter("id", occurrence.Id));
-        command.Parameters.Add(new NpgsqlParameter("executionTime", executionTime));
+        command.Parameters.Add(new NpgsqlParameter("scheduledAt", scheduledAt));
         command.Parameters.Add(new NpgsqlParameter("idle", nameof(JobStatus.Idle)));
         command.Parameters.Add(new NpgsqlParameter("queued", nameof(JobStatus.Queued)));
         command.Parameters.Add(new NpgsqlParameter("owner", owner));
@@ -747,7 +747,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                 mapping.Table,
                 [mapping.Id],
                 $"""
-                {mapping.ExecutionTime} <= {SqlDialectTokens.Now} - INTERVAL '1 second'
+                {mapping.ScheduledAt} <= {SqlDialectTokens.Now} - INTERVAL '1 second'
                   AND {AcquirePredicateSql.Fallback(mapping.Status, mapping.Lease, reclaimOwn: false)}
                   AND {mapping.CronJobId} IN (
                       SELECT {definitionMapping.Id}
@@ -755,7 +755,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                       WHERE {definitionMapping.IsPaused} = FALSE)
                   {_RunnableClause(runFilter, mapping.Function)}{part.Filter}
                 """,
-                [mapping.ExecutionTime, mapping.Id],
+                [mapping.ScheduledAt, mapping.Id],
                 $"""
                 {scope.Assignments()},
                     {mapping.UpdatedAt} = {SqlDialectTokens.Now},
@@ -804,7 +804,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                 mapping.CancelRequested,
                 JobsSqlDialects.PostgreSql
             )
-            + $" AND (({mapping.Function} = '{JobContract.WorkflowWaitFunction}' AND {mapping.ExecutionTime} IS NOT NULL AND {mapping.ExecutionTime} <= {SqlDialectTokens.Now}) OR ({mapping.Function} <> '{JobContract.WorkflowWaitFunction}' AND ({mapping.ExecutionTime} IS NULL OR {mapping.ExecutionTime} <= {SqlDialectTokens.Now} + INTERVAL '{_DueSlackSeconds} second')))"
+            + $" AND (({mapping.Function} = '{JobContract.WorkflowWaitFunction}' AND {mapping.ScheduledAt} IS NOT NULL AND {mapping.ScheduledAt} <= {SqlDialectTokens.Now}) OR ({mapping.Function} <> '{JobContract.WorkflowWaitFunction}' AND ({mapping.ScheduledAt} IS NULL OR {mapping.ScheduledAt} <= {SqlDialectTokens.Now} + INTERVAL '{_DueSlackSeconds} second')))"
             + " "
             + WorkflowDeadlineGateSql.Build(mapping, wfMapping, JobsSqlDialects.PostgreSql)
             + " "
@@ -1013,7 +1013,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                 WHERE {dialect.InList($"child.{mapping.ParentId}", "rootIds", SqlColumnType.Guid)}
                   AND parent.{mapping.Function} <> '{JobContract.WorkflowWaitFunction}'
                   AND child.{mapping.Status} = @idle
-                  AND child.{mapping.ExecutionTime} IS NULL
+                  AND child.{mapping.ScheduledAt} IS NULL
                   AND child.{mapping.Function} <> '{JobContract.WorkflowWaitFunction}'
                   AND @maxDepth >= 2
                 UNION ALL
@@ -1022,7 +1022,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                 INNER JOIN descendants ON descendants.node_id = child.{mapping.ParentId}
                 WHERE descendants.depth < @maxDepth
                   AND child.{mapping.Status} = @idle
-                  AND child.{mapping.ExecutionTime} IS NULL
+                  AND child.{mapping.ScheduledAt} IS NULL
                   AND child.{mapping.Function} <> '{JobContract.WorkflowWaitFunction}'
             )
             UPDATE {mapping.Table} AS job

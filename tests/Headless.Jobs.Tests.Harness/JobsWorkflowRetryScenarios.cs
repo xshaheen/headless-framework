@@ -538,12 +538,12 @@ public static class JobsWorkflowRetryScenarios
     }
 
     // -------------------------------------------------------------------------
-    // 2. Future authored execution time inside reset set & untouched wait re-init
+    // 2. Future authored scheduled time inside reset set & untouched wait re-init
     // -------------------------------------------------------------------------
 
     public static async Task TimingAndWaitScenariosAsync(
         IServiceProvider services,
-        Func<Guid, DateTime, CancellationToken, Task> setStepExecutionTimeAsync,
+        Func<Guid, DateTime, CancellationToken, Task> setStepScheduledAtAsync,
         CancellationToken ct
     )
     {
@@ -621,13 +621,13 @@ public static class JobsWorkflowRetryScenarios
                 cancellationToken: ct
             );
             released.Should().BeTrue();
-            s2Released!.AuthoredExecutionTime.Should().NotBeNull();
-            s2Released.ExecutionTime.Should().BeAfter(storeNow.UtcDateTime.AddHours(3));
+            s2Released!.AuthoredScheduledAt.Should().NotBeNull();
+            s2Released.ScheduledAt.Should().BeAfter(storeNow.UtcDateTime.AddHours(3));
             ctrl.Count("s2-future").Should().Be(0, "future authored child must wait until its authored time");
 
-            // Move s2's stored ExecutionTime into the past and wake the scheduler -> completes Succeeded.
+            // Move s2's stored ScheduledAt into the past and wake the scheduler -> completes Succeeded.
             var nowAgain = await _GetStoreUtcNowAsync(store, ct);
-            await setStepExecutionTimeAsync(s2Released.Id, nowAgain.UtcDateTime.AddSeconds(-5), ct);
+            await setStepScheduledAtAsync(s2Released.Id, nowAgain.UtcDateTime.AddSeconds(-5), ct);
 
             await _WaitForStatusAsync(scheduler, wfId, JobWorkflowStatus.Succeeded, ct);
             ctrl.Count("s2-future").Should().Be(1);
@@ -746,7 +746,7 @@ public static class JobsWorkflowRetryScenarios
             armed.Should().BeTrue();
 
             var now = await _GetStoreUtcNowAsync(store, ct);
-            await setStepExecutionTimeAsync(armedWait!.Id, now.UtcDateTime.AddSeconds(-5), ct);
+            await setStepScheduledAtAsync(armedWait!.Id, now.UtcDateTime.AddSeconds(-5), ct);
 
             var failed = await _WaitForStatusAsync(scheduler, wfId, JobWorkflowStatus.Failed, ct);
             failed.EndReason.Should().Be(JobWorkflowEndReason.Failure);
@@ -1591,8 +1591,8 @@ public static class JobsWorkflowRetryScenarios
             WorkflowId = wfId,
             Function = WorkflowRetryTestModule.StepFunction,
             Status = JobStatus.Failed,
-            ExecutionTime = now.UtcDateTime,
-            AuthoredExecutionTime = now.UtcDateTime,
+            ScheduledAt = now.UtcDateTime,
+            AuthoredScheduledAt = now.UtcDateTime,
             CreatedAt = now,
             UpdatedAt = now,
             ExecutedAt = now,
@@ -1604,7 +1604,7 @@ public static class JobsWorkflowRetryScenarios
             WorkflowId = wfId,
             Function = JobContract.WorkflowCompletionFunction,
             Status = JobStatus.Succeeded,
-            ExecutionTime = now.UtcDateTime,
+            ScheduledAt = now.UtcDateTime,
             OnNodeDeath = NodeDeathPolicy.Retry,
             CreatedAt = now,
             UpdatedAt = now,
@@ -1703,8 +1703,8 @@ public static class JobsWorkflowRetryScenarios
             TenantId = tenantId,
             Function = WorkflowRetryTestModule.StepFunction,
             Status = rootStatus,
-            ExecutionTime = now.UtcDateTime,
-            AuthoredExecutionTime = now.UtcDateTime,
+            ScheduledAt = now.UtcDateTime,
+            AuthoredScheduledAt = now.UtcDateTime,
             ExceptionMessage = rootStatus == JobStatus.Failed ? "seeded-fail" : null,
             FailureFingerprint = rootStatus == JobStatus.Failed ? "app:SeededFail" : null,
             Lease = new RowLeaseSnapshot(
@@ -1727,7 +1727,7 @@ public static class JobsWorkflowRetryScenarios
             TenantId = tenantId,
             Function = JobContract.WorkflowCompletionFunction,
             Status = status == JobWorkflowStatus.Running ? JobStatus.Idle : JobStatus.Succeeded,
-            ExecutionTime = now.UtcDateTime,
+            ScheduledAt = now.UtcDateTime,
             OnNodeDeath = NodeDeathPolicy.Retry,
             CreatedAt = now,
             UpdatedAt = now,

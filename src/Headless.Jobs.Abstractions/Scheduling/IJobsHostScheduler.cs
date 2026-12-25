@@ -33,7 +33,7 @@ public interface IJobsHostScheduler
     /// </summary>
     /// <param name="dueAtStoreUtc">
     /// The candidate occurrence <b>in the store's clock domain</b>, or <see langword="null"/> to skip. This is the
-    /// same domain every due time in the subsystem lives in: a time job's execution time, a definition's persisted
+    /// same domain every due time in the subsystem lives in: a time job's scheduled time, a definition's persisted
     /// <c>NextDueUtc</c>, a released child's re-stamped time. The scheduler converts to local time once, against the
     /// node/store offset it observed on its last poll; callers must not convert, and must never pass an instant they
     /// derived from this node's clock when the store's projection is available.

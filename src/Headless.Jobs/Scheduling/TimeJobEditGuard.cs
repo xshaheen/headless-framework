@@ -81,7 +81,7 @@ internal static class TimeJobEditGuard
         && (
             edited.ParentId != stored.ParentId
             || edited.RunCondition != stored.RunCondition
-            || edited.ExecutionTime is null
+            || edited.ScheduledAt is null
         );
 
     internal static InvalidOperationException FanOutShapeRefused() =>
@@ -135,12 +135,12 @@ internal static class TimeJobEditGuard
 
     internal static InvalidOperationException WorkflowMetadataCallerSuppliedRefused() =>
         new(
-            "Callers cannot supply AuthoredExecutionTime, StepName, ResultName, ResultVersion, DecisionPath, DeclaredDecisionPaths, SelectedDecisionPath, SignalName, SignalVersion, SignalOccurrence, WaitTimeoutTicks, WaitArmedAt, or RunCondition.OnDecision on ordinary job writes; enqueue a JobWorkflow through IJobScheduler."
+            "Callers cannot supply AuthoredScheduledAt, StepName, ResultName, ResultVersion, DecisionPath, DeclaredDecisionPaths, SelectedDecisionPath, SignalName, SignalVersion, SignalOccurrence, WaitTimeoutTicks, WaitArmedAt, or RunCondition.OnDecision on ordinary job writes; enqueue a JobWorkflow through IJobScheduler."
         );
 
     internal static bool HasCallerSuppliedWorkflowMetadata<TTimeJob>(TTimeJob job)
         where TTimeJob : TimeJobEntity<TTimeJob> =>
-        job.AuthoredExecutionTime is not null
+        job.AuthoredScheduledAt is not null
         || job.StepName is not null
         || job.ResultName is not null
         || job.ResultVersion is not null

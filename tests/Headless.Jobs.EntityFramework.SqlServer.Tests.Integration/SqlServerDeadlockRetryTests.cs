@@ -112,11 +112,11 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
         await using var tx = transaction;
 
         // Hold an exclusive lock on the nonclustered status index key without touching PK_TimeJobs; the completion
-        // write locks PK_TimeJobs first and then updates Status in IX_TimeJobs_Status_ExecutionTime.
+        // write locks PK_TimeJobs first and then updates Status in IX_TimeJobs_Status_ScheduledAt.
         await _ExecuteAsync(
             competitor,
             tx,
-            $"SELECT [Status] FROM {fixture.QualifiedTimeJobsTable} WITH (XLOCK, HOLDLOCK, ROWLOCK, INDEX([IX_TimeJobs_Status_ExecutionTime])) WHERE [Status] = 'InProgress';",
+            $"SELECT [Status] FROM {fixture.QualifiedTimeJobsTable} WITH (XLOCK, HOLDLOCK, ROWLOCK, INDEX([IX_TimeJobs_Status_ScheduledAt])) WHERE [Status] = 'InProgress';",
             ct
         );
 

@@ -96,7 +96,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         _TimeJobRuns(dbContext, query),
                         query,
                         after,
-                        static x => x.ExecutionTime ?? JobRunPosition.Unscheduled,
+                        static x => x.ScheduledAt ?? JobRunPosition.Unscheduled,
                         static x => x.Function,
                         static x => x.Status,
                         static x => x.Id
@@ -109,7 +109,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     _OccurrenceRuns(dbContext, query),
                     query,
                     after,
-                    static x => x.ExecutionTime,
+                    static x => x.ScheduledAt,
                     static x => x.Function,
                     static x => x.Status,
                     static x => x.Id
@@ -492,10 +492,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     if (JobsAttemptLedger.IsMapped<TimeJobAttemptEntity>(dbContext))
                     {
                         var attempts = dbContext.Set<TimeJobAttemptEntity>();
-                        late = await jobs.Where(x => x.ExecutionTime != null)
+                        late = await jobs.Where(x => x.ScheduledAt != null)
                             .Select(x => new
                             {
-                                Due = x.ExecutionTime!.Value,
+                                Due = x.ScheduledAt!.Value,
                                 Started = attempts.Where(a => a.RunId == x.Id).Min(a => a.StartedAt),
                             })
                             .CountAsync(
@@ -527,7 +527,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     occurrencesLate = await occurrences
                         .Select(x => new
                         {
-                            Due = x.ExecutionTime,
+                            Due = x.ScheduledAt,
                             Started = attempts.Where(a => a.RunId == x.Id).Min(a => a.StartedAt),
                         })
                         .CountAsync(
@@ -610,7 +610,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 var occurrences = dbContext.Set<CronJobOccurrenceEntity<TCronJob>>().AsNoTracking();
 
                 // One query: each cron job takes the first of its started or ended occurrences in the run list's
-                // descending order, execution time and then identifier, so a cron job with none yields no row.
+                // descending order, scheduled time and then identifier, so a cron job with none yields no row.
                 return await dbContext
                     .Set<TCronJob>()
                     .AsNoTracking()
@@ -619,7 +619,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             .Where(x =>
                                 x.CronJobId == cronJob.Id && x.Status != JobStatus.Idle && x.Status != JobStatus.Queued
                             )
-                            .OrderByDescending(x => x.ExecutionTime)
+                            .OrderByDescending(x => x.ScheduledAt)
                             .ThenByDescending(x => x.Id)
                             .Take(1)
                     )
@@ -655,21 +655,21 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         if (query.Statuses is { Count: > 0 } statuses)
         {
-            // Literals, because SQL Server uses the filtered (Status, ExecutionTime) index only for values it can read.
+            // Literals, because SQL Server uses the filtered (Status, ScheduledAt) index only for values it can read.
             var values = statuses.ToArray();
             rows = rows.Where(x => EF.Constant(values).Contains(x.Status));
         }
 
-        if (query.ExecutionFrom is { } from)
+        if (query.ScheduledFrom is { } from)
         {
             var bound = DateTime.SpecifyKind(from, DateTimeKind.Utc);
-            rows = rows.Where(x => x.ExecutionTime >= bound);
+            rows = rows.Where(x => x.ScheduledAt >= bound);
         }
 
-        if (query.ExecutionBefore is { } before)
+        if (query.ScheduledBefore is { } before)
         {
             var bound = DateTime.SpecifyKind(before, DateTimeKind.Utc);
-            rows = rows.Where(x => x.ExecutionTime < bound);
+            rows = rows.Where(x => x.ScheduledAt < bound);
         }
 
         if (query.CorrelationId is { } correlationId)
@@ -734,21 +734,21 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         if (query.Statuses is { Count: > 0 } statuses)
         {
-            // Literals, because SQL Server uses the filtered (Status, ExecutionTime) index only for values it can read.
+            // Literals, because SQL Server uses the filtered (Status, ScheduledAt) index only for values it can read.
             var values = statuses.ToArray();
             rows = rows.Where(x => EF.Constant(values).Contains(x.Status));
         }
 
-        if (query.ExecutionFrom is { } from)
+        if (query.ScheduledFrom is { } from)
         {
             var bound = DateTime.SpecifyKind(from, DateTimeKind.Utc);
-            rows = rows.Where(x => x.ExecutionTime >= bound);
+            rows = rows.Where(x => x.ScheduledAt >= bound);
         }
 
-        if (query.ExecutionBefore is { } before)
+        if (query.ScheduledBefore is { } before)
         {
             var bound = DateTime.SpecifyKind(before, DateTimeKind.Utc);
-            rows = rows.Where(x => x.ExecutionTime < bound);
+            rows = rows.Where(x => x.ScheduledAt < bound);
         }
 
         if (query.CorrelationId is { } correlationId)
@@ -870,16 +870,16 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         IQueryable<TRow> rows,
         JobRunQuery query,
         JobRunPosition? after,
-        Expression<Func<TRow, DateTime>> executionTime,
+        Expression<Func<TRow, DateTime>> scheduledAt,
         Expression<Func<TRow, string>> function,
         Expression<Func<TRow, JobStatus>> status,
         Expression<Func<TRow, Guid>> id
     )
     {
-        var row = executionTime.Parameters[0];
+        var row = scheduledAt.Parameters[0];
         var key = query.SortBy switch
         {
-            JobRunSortKey.ExecutionTime => executionTime.Body,
+            JobRunSortKey.ScheduledAt => scheduledAt.Body,
             JobRunSortKey.Function => _Rebind(function, row),
             JobRunSortKey.Status => _StatusRank(_Rebind(status, row)),
             _ => throw new ArgumentOutOfRangeException(nameof(query), query.SortBy, "Unknown sort key."),
@@ -891,9 +891,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         {
             var value = query.SortBy switch
             {
-                JobRunSortKey.ExecutionTime => _Parameter(
-                    DateTime.SpecifyKind(position.ExecutionTime, DateTimeKind.Utc)
-                ),
+                JobRunSortKey.ScheduledAt => _Parameter(DateTime.SpecifyKind(position.ScheduledAt, DateTimeKind.Utc)),
                 JobRunSortKey.Function => _Parameter(position.Function),
                 _ => _Parameter((int)position.Status),
             };
@@ -975,7 +973,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             Function = x.Function,
             ContractVersion = x.ContractVersion,
             Status = x.Status,
-            ExecutionTime = x.ExecutionTime,
+            ScheduledAt = x.ScheduledAt,
             CreatedAt = x.CreatedAt,
             ChangedAt = x.ChangedAt,
             ExecutedAt = x.ExecutedAt,
@@ -1025,7 +1023,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             Function = x.Function,
             ContractVersion = x.ContractVersion,
             Status = x.Status,
-            ExecutionTime = x.ExecutionTime,
+            ScheduledAt = x.ScheduledAt,
             CreatedAt = x.CreatedAt,
             ChangedAt = x.ChangedAt,
             ExecutedAt = x.ExecutedAt,
@@ -1071,7 +1069,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     kind == JobRunKind.TimeJob
                         ? await _CountBucketsAsync(
                                 _TimeJobRuns(dbContext, query),
-                                static x => x.ExecutionTime,
+                                static x => x.ScheduledAt,
                                 static x => x.Status,
                                 static x => x.CorrelationId,
                                 query.CorrelationId,
@@ -1081,7 +1079,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             .ConfigureAwait(false)
                         : await _CountBucketsAsync(
                                 _OccurrenceRuns(dbContext, query),
-                                static x => (DateTime?)x.ExecutionTime,
+                                static x => (DateTime?)x.ScheduledAt,
                                 static x => x.Status,
                                 static x => x.CorrelationId,
                                 query.CorrelationId,
@@ -1157,7 +1155,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     // store groups by the projected column instead of repeating the parameterized expression in GROUP BY.
     private static async Task<BucketCount[]> _CountBucketsAsync<TRow>(
         IQueryable<TRow> rows,
-        Expression<Func<TRow, DateTime?>> executionTime,
+        Expression<Func<TRow, DateTime?>> scheduledAt,
         Expression<Func<TRow, JobStatus>> status,
         Expression<Func<TRow, string?>> correlationId,
         string? exactCorrelationId,
@@ -1166,7 +1164,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         var row = Expression.Parameter(typeof(TRow), "x");
-        var at = _Rebind(executionTime, row);
+        var at = _Rebind(scheduledAt, row);
         var inRange = Expression.Lambda<Func<TRow, bool>>(
             Expression.AndAlso(
                 Expression.GreaterThanOrEqual(at, _Parameter<DateTime?>(edges[0])),

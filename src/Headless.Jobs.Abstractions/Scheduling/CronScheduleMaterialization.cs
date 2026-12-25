@@ -7,7 +7,7 @@ namespace Headless.Jobs;
 /// instant.
 /// </summary>
 /// <remarks>
-/// <see cref="ExecutionTimeUtc"/> must equal <see cref="CronScheduleAdvance.ReconciledThroughUtc"/> and the
+/// <see cref="ScheduledAtUtc"/> must equal <see cref="CronScheduleAdvance.ReconciledThroughUtc"/> and the
 /// definition's currently persisted <c>NextDueUtc</c>. Materialization is always due-gated by
 /// the provider's time authority, regardless of <see cref="CronScheduleAdvance.RequireProjectionDue"/>. The provider
 /// arbitrates that occurrence key and the schedule-position fence in one transaction or critical section. Claiming
@@ -20,7 +20,7 @@ public sealed record CronScheduleMaterialization
     public required CronScheduleAdvance Advance { get; init; }
 
     /// <summary>The exact scheduled UTC instant whose durable occurrence is being accounted for.</summary>
-    public required DateTime ExecutionTimeUtc { get; init; }
+    public required DateTime ScheduledAtUtc { get; init; }
 }
 
 /// <summary>Outcome of an atomic cron schedule-position and occurrence transition.</summary>

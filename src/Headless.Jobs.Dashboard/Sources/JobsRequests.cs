@@ -15,7 +15,7 @@ internal sealed record JobsTimeJobBody
     public string? Function { get; init; }
 
     /// <summary>The due time. Without an offset it is a wall-clock time in <see cref="TimeZoneId"/>, else UTC.</summary>
-    public DateTime? ExecutionTime { get; init; }
+    public DateTime? ScheduledAt { get; init; }
 
     public string? TimeZoneId { get; init; }
 
@@ -131,17 +131,16 @@ internal sealed record JobsRunListQuery
     public IReadOnlyList<JobStatus> ReadStatuses() =>
         [.. (Status ?? []).Select(static value => DashboardValidation.ParseEnum<JobStatus>(value)!.Value)];
 
-    /// <summary>The sort key, the execution time unless asked otherwise. Read after validation.</summary>
-    public JobRunSortKey ReadSort() =>
-        DashboardValidation.ParseEnum<JobRunSortKey>(Sort) ?? JobRunSortKey.ExecutionTime;
+    /// <summary>The sort key, the scheduled time unless asked otherwise. Read after validation.</summary>
+    public JobRunSortKey ReadSort() => DashboardValidation.ParseEnum<JobRunSortKey>(Sort) ?? JobRunSortKey.ScheduledAt;
 
     /// <summary>
-    /// The direction. The list opens on the latest runs, so the execution time reads descending unless asked otherwise;
+    /// The direction. The list opens on the latest runs, so the scheduled time reads descending unless asked otherwise;
     /// a text sort key reads A to Z. Read after validation.
     /// </summary>
     public ListSortDirection ReadDirection() =>
         DashboardValidation.ParseEnum<ListSortDirection>(Direction)
-        ?? (ReadSort() == JobRunSortKey.ExecutionTime ? ListSortDirection.Descending : ListSortDirection.Ascending);
+        ?? (ReadSort() == JobRunSortKey.ScheduledAt ? ListSortDirection.Descending : ListSortDirection.Ascending);
 
     /// <summary>The cursor of the page before, or <see langword="null"/> for the first page. Read after validation.</summary>
     public JobRunCursor? ReadCursor() => JobRunCursor.TryParse(After, out var cursor) ? cursor : null;
@@ -178,7 +177,7 @@ internal sealed class JobsRunListQueryValidator : AbstractValidator<JobsRunListQ
         RuleFor(query => query.Sort)
             .Must(JobsRequestRules.IsEnumOrEmpty<JobRunSortKey>)
             .WithErrorCode(DashboardValidation.EnumRule)
-            .WithMessage("sort must be executionTime, function, or status.");
+            .WithMessage("sort must be scheduledAt, function, or status.");
         RuleFor(query => query.Direction)
             .Must(JobsRequestRules.IsEnumOrEmpty<ListSortDirection>)
             .WithErrorCode(DashboardValidation.EnumRule)
@@ -299,8 +298,8 @@ internal sealed record JobsRunScope
             CronJobId = CronJobId,
             CorrelationId = string.IsNullOrEmpty(CorrelationId) ? null : CorrelationId,
             FailureFingerprint = string.IsNullOrEmpty(Fingerprint) ? null : Fingerprint,
-            ExecutionFrom = From is { } from ? DateTime.SpecifyKind(from, DateTimeKind.Utc) : null,
-            ExecutionBefore = Before is { } before ? DateTime.SpecifyKind(before, DateTimeKind.Utc) : null,
+            ScheduledFrom = From is { } from ? DateTime.SpecifyKind(from, DateTimeKind.Utc) : null,
+            ScheduledBefore = Before is { } before ? DateTime.SpecifyKind(before, DateTimeKind.Utc) : null,
             ActionableFailuresOnly = ActionableOnly,
             Text = string.IsNullOrEmpty(Search) ? null : Search,
         };

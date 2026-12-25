@@ -6,12 +6,12 @@ namespace Tests;
 
 /// <summary>The coalesced run a recovery pass reported, reduced to what every backend can answer for.</summary>
 /// <param name="Id">Identity of the run.</param>
-/// <param name="ExecutionTimeUtc">The instant it stands at.</param>
+/// <param name="ScheduledAtUtc">The instant it stands at.</param>
 /// <param name="RecoveredFromUtc">Its durable recovery stamp.</param>
 /// <param name="OwnerId">Lease owner, which a repurposed run must no longer carry.</param>
 public sealed record CronRecoveryRunSnapshot(
     Guid Id,
-    DateTime ExecutionTimeUtc,
+    DateTime ScheduledAtUtc,
     DateTime? RecoveredFromUtc,
     string? OwnerId
 );
@@ -34,14 +34,14 @@ public sealed record CronRecoveryOutcomeSnapshot(
 /// it as an enum would throw on the read instead of exercising the fail-closed rule.
 /// </summary>
 /// <param name="Id">Row identity.</param>
-/// <param name="ExecutionTimeUtc">The instant the row stands at.</param>
+/// <param name="ScheduledAtUtc">The instant the row stands at.</param>
 /// <param name="Status">Persisted status text.</param>
 /// <param name="Disposition">Persisted accounting disposition text.</param>
 /// <param name="OwnerId">Persisted lease owner.</param>
 /// <param name="RecoveredFromUtc">Persisted recovery stamp.</param>
 public sealed record CronOccurrenceRowSnapshot(
     Guid Id,
-    DateTime ExecutionTimeUtc,
+    DateTime ScheduledAtUtc,
     string Status,
     string Disposition,
     string? OwnerId,
@@ -69,7 +69,7 @@ public interface ICronRecoveryScenarioWorld
     /// <summary>Seeds one occurrence and returns the id it was given.</summary>
     Task<Guid> SeedOccurrenceAsync(
         CronRecoverySeedRow row,
-        DateTime executionTimeUtc,
+        DateTime scheduledAtUtc,
         CancellationToken cancellationToken
     );
 

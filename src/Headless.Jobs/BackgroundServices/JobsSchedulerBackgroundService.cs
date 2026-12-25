@@ -501,7 +501,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
     {
         foreach (var function in _executionContext.Functions)
         {
-            _owedSince = Math.Min(_owedSince, _ToTimestamp(function.ExecutionTime));
+            _owedSince = Math.Min(_owedSince, _ToTimestamp(function.ScheduledAt));
         }
     }
 

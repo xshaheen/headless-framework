@@ -8,7 +8,7 @@ namespace Tests;
 public sealed class JobSchedulerExtensionsTests : TestBase
 {
     private static readonly Request _Request = new();
-    private static readonly DateTimeOffset _ExecutionTime = new(2026, 9, 5, 18, 0, 0, TimeSpan.FromHours(3));
+    private static readonly DateTimeOffset _ScheduledAt = new(2026, 9, 5, 18, 0, 0, TimeSpan.FromHours(3));
     private static readonly TimeSpan _Delay = TimeSpan.FromMinutes(5);
 
     [Theory]
@@ -82,7 +82,7 @@ public sealed class JobSchedulerExtensionsTests : TestBase
             );
         if (methodName is nameof(IJobScheduler.ScheduleAsync))
         {
-            arguments.Should().HaveElementAt(instantIndex, _ExecutionTime);
+            arguments.Should().HaveElementAt(instantIndex, _ScheduledAt);
         }
         else if (methodName is nameof(IJobScheduler.ScheduleAfterAsync))
         {
@@ -179,8 +179,8 @@ public sealed class JobSchedulerExtensionsTests : TestBase
         {
             0 => scheduler.EnqueueAsync(_Request, configure, cancellationToken),
             1 => scheduler.EnqueueAsync<CleanupJob>(configure, cancellationToken),
-            2 => scheduler.ScheduleAsync(_Request, _ExecutionTime, configure, cancellationToken),
-            3 => scheduler.ScheduleAsync<CleanupJob>(_ExecutionTime, configure, cancellationToken),
+            2 => scheduler.ScheduleAsync(_Request, _ScheduledAt, configure, cancellationToken),
+            3 => scheduler.ScheduleAsync<CleanupJob>(_ScheduledAt, configure, cancellationToken),
             4 => scheduler.ScheduleAfterAsync(_Request, _Delay, configure, cancellationToken),
             5 => scheduler.ScheduleAfterAsync<CleanupJob>(_Delay, configure, cancellationToken),
             _ => throw new ArgumentOutOfRangeException(nameof(operation)),
@@ -192,10 +192,10 @@ public sealed class JobSchedulerExtensionsTests : TestBase
         scheduler.EnqueueAsync(_Request, Arg.Any<JobOptions>(), Arg.Any<CancellationToken>()).Returns(result);
         scheduler.EnqueueAsync<CleanupJob>(Arg.Any<JobOptions>(), Arg.Any<CancellationToken>()).Returns(result);
         scheduler
-            .ScheduleAsync(_Request, _ExecutionTime, Arg.Any<JobOptions>(), Arg.Any<CancellationToken>())
+            .ScheduleAsync(_Request, _ScheduledAt, Arg.Any<JobOptions>(), Arg.Any<CancellationToken>())
             .Returns(result);
         scheduler
-            .ScheduleAsync<CleanupJob>(_ExecutionTime, Arg.Any<JobOptions>(), Arg.Any<CancellationToken>())
+            .ScheduleAsync<CleanupJob>(_ScheduledAt, Arg.Any<JobOptions>(), Arg.Any<CancellationToken>())
             .Returns(result);
         scheduler
             .ScheduleAfterAsync(_Request, _Delay, Arg.Any<JobOptions>(), Arg.Any<CancellationToken>())

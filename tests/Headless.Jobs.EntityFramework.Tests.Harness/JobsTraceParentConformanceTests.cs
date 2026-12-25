@@ -37,7 +37,7 @@ public abstract class JobsTraceParentConformanceTests<TFixture>(TFixture fixture
             {
                 Id = Guid.NewGuid(),
                 Function = "trace-parent",
-                ExecutionTime = FixedInstants.LongPastUtc,
+                ScheduledAt = FixedInstants.LongPastUtc,
                 TraceParent = _Scheduled,
             };
             await persistence.AddTimeJobsAsync([job], ct);
@@ -82,7 +82,7 @@ public abstract class JobsTraceParentConformanceTests<TFixture>(TFixture fixture
                 Id = Guid.NewGuid(),
                 Function = "trace-parent-requeue",
                 Status = JobStatus.Failed,
-                ExecutionTime = FixedInstants.LongPastUtc,
+                ScheduledAt = FixedInstants.LongPastUtc,
                 ExceptionMessage = "boom",
                 TraceParent = _Scheduled,
             };
@@ -92,7 +92,7 @@ public abstract class JobsTraceParentConformanceTests<TFixture>(TFixture fixture
             {
                 Id = Guid.NewGuid(),
                 CronJobId = definition.Id,
-                ExecutionTime = FixedInstants.LongPastUtc,
+                ScheduledAt = FixedInstants.LongPastUtc,
                 TraceParent = _Scheduled,
             };
             await persistence.InsertCronJobOccurrencesAsync([occurrence], ct);
@@ -141,7 +141,7 @@ public abstract class JobsTraceParentConformanceTests<TFixture>(TFixture fixture
             {
                 Id = Guid.NewGuid(),
                 CronJobId = onDemandDefinition.Id,
-                ExecutionTime = FixedInstants.LongPastUtc,
+                ScheduledAt = FixedInstants.LongPastUtc,
                 TraceParent = _Scheduled,
             };
             await persistence.InsertCronJobOccurrencesAsync([onDemand], ct);
@@ -152,12 +152,12 @@ public abstract class JobsTraceParentConformanceTests<TFixture>(TFixture fixture
                 .Be(_Scheduled);
 
             var generatedDefinition = await _InsertDefinitionAsync(persistence, ct);
-            var executionTime = new DateTime(2035, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            var scheduledAt = new DateTime(2035, 1, 1, 0, 0, 0, DateTimeKind.Utc);
             var materialized = (
                 await persistence
                     .QueueCronJobOccurrencesAsync(
                         (
-                            executionTime,
+                            scheduledAt,
                             [
                                 new JobManagerDispatchContext(generatedDefinition.Id)
                                 {

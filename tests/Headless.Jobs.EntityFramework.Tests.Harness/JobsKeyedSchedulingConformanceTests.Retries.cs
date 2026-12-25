@@ -266,7 +266,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         else if (shape is "seeded-roots")
         {
             // No due time means run now: a replay that sees the failed attempt's seed would take it for the caller's.
-            root.ExecutionTime = null;
+            root.ScheduledAt = null;
         }
 
         saves.Armed = true;
@@ -282,7 +282,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
                         [root],
                         (job, storeUtcNow) =>
                         {
-                            dueTimesSeen.Add(((RetryTimeJob)job).ExecutionTime);
+                            dueTimesSeen.Add(((RetryTimeJob)job).ScheduledAt);
                             return storeUtcNow;
                         },
                         AbortToken
@@ -437,7 +437,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             Id = Guid.NewGuid(),
             Function = "deadline",
             ContractVersion = "1",
-            ExecutionTime = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddTicks(7),
+            ScheduledAt = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddTicks(7),
             Request = [1, 2, 3],
             RetryDelays = [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5)],
             CustomLabel = "consumer-value",

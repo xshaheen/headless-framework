@@ -41,7 +41,7 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
         var result = await provider.MaterializeCronScheduleOccurrenceAsync(_Materialization(definition), AbortToken);
 
         result.Outcome.Should().Be(CronScheduleMaterializationOutcome.OccurrenceSkippedForOverlap);
-        var skipped = (await _OccurrencesAsync(provider, definition.Id)).Single(x => x.ExecutionTime == _Due);
+        var skipped = (await _OccurrencesAsync(provider, definition.Id)).Single(x => x.ScheduledAt == _Due);
         skipped.Id.Should().Be(result.OccurrenceId!.Value);
         skipped.Status.Should().Be(JobStatus.Skipped);
         skipped.SkippedReason.Should().Contain("overlap policy");
@@ -64,7 +64,7 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
 
         result.Outcome.Should().Be(CronScheduleMaterializationOutcome.OccurrenceCreated);
         (await _OccurrencesAsync(provider, definition.Id))
-            .Single(x => x.ExecutionTime == _Due)
+            .Single(x => x.ScheduledAt == _Due)
             .Status.Should()
             .Be(JobStatus.Idle);
     }
@@ -199,7 +199,7 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
         }
         else
         {
-            occurrences.Should().Contain(x => x.ExecutionTime == _Next && x.Status == JobStatus.Idle);
+            occurrences.Should().Contain(x => x.ScheduledAt == _Next && x.Status == JobStatus.Idle);
         }
     }
 
@@ -280,7 +280,7 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
         {
             Id = Guid.NewGuid(),
             CronJobId = definitionId,
-            ExecutionTime = at,
+            ScheduledAt = at,
             Status = JobStatus.Idle,
             CreatedAt = _Now,
             UpdatedAt = _Now,
@@ -299,7 +299,7 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
                 NextDueUtc = _Next,
                 RequireProjectionDue = true,
             },
-            ExecutionTimeUtc = _Due,
+            ScheduledAtUtc = _Due,
         };
 
     private static CronRecoveryRequest _Recovery(FakeCronJob definition, DateTime[]? missedInstants = null) =>
@@ -350,14 +350,14 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
 
     private static CronJobOccurrenceEntity<FakeCronJob> _Occurrence(
         Guid definitionId,
-        DateTime executionTime,
+        DateTime scheduledAt,
         JobStatus status
     ) =>
         new()
         {
             Id = Guid.NewGuid(),
             CronJobId = definitionId,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
             Status = status,
             Lease = TestLeases.Held(
                 status is JobStatus.Queued or JobStatus.InProgress ? "node-b@1" : null,

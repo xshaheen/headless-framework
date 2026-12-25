@@ -48,7 +48,7 @@ internal sealed class JobsCreateEndpoints(
             return DashboardValidation.Problem(
                 DashboardValidation.BodyField,
                 DashboardValidation.JsonRule,
-                "The body must be a time job: { function, executionTime, timeZoneId, request, children }."
+                "The body must be a time job: { function, scheduledAt, timeZoneId, request, children }."
             );
         }
 
@@ -211,11 +211,11 @@ internal sealed class JobsCreateEndpoints(
         List<ValidationFailure> failures
     )
     {
-        if (body.ExecutionTime is { Kind: DateTimeKind.Unspecified } at && zone.IsInvalidTime(at))
+        if (body.ScheduledAt is { Kind: DateTimeKind.Unspecified } at && zone.IsInvalidTime(at))
         {
             failures.Add(
                 new ValidationFailure(
-                    path + "executionTime",
+                    path + "scheduledAt",
                     string.Create(
                         CultureInfo.InvariantCulture,
                         $"{at:yyyy-MM-dd HH:mm} does not exist in {zone.Id}: the clocks skip it for daylight saving. Choose a time outside the gap."
@@ -270,7 +270,7 @@ internal sealed class JobsCreateEndpoints(
         return new JobsDashboardTimeJobDraft
         {
             Function = body.Function!,
-            ExecutionTime = body.ExecutionTime is { } at ? _ToUtc(at, zone) : null,
+            ScheduledAt = body.ScheduledAt is { } at ? _ToUtc(at, zone) : null,
             RequestJson = _Json(body.Request),
             Description = body.Description,
             Retries = body.Retries,

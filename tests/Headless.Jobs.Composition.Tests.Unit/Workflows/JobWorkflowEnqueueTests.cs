@@ -274,7 +274,7 @@ public sealed class JobWorkflowEnqueueTests : TestBase
     }
 
     [Fact]
-    public async Task per_node_options_execution_time_and_payloads_land_on_the_matching_entities()
+    public async Task per_node_options_scheduled_time_and_payloads_land_on_the_matching_entities()
     {
         var (scheduler, timeManager) = _CreateScheduler();
         var adds = _CaptureAdds(timeManager);
@@ -301,7 +301,7 @@ public sealed class JobWorkflowEnqueueTests : TestBase
         root.Retries.Should().Be(1);
         root.RetryDelays.Should().BeNull();
         root.OnNodeDeath.Should().Be(NodeDeathPolicy.Retry);
-        root.ExecutionTime.Should().BeNull();
+        root.ScheduledAt.Should().BeNull();
         JobsHelper
             .ReadJobRequest<OrderRequest>(root.Request!, JobsRequestSerializationOptions.Default)
             .Should()
@@ -312,7 +312,7 @@ public sealed class JobWorkflowEnqueueTests : TestBase
         charge.Retries.Should().Be(4);
         charge.RetryDelays.Should().Equal(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10));
         charge.OnNodeDeath.Should().Be(NodeDeathPolicy.MarkFailed);
-        charge.ExecutionTime.Should().Be(chargeTime.UtcDateTime);
+        charge.ScheduledAt.Should().Be(chargeTime.UtcDateTime);
         charge.Request.Should().NotBeNull();
 
         var cleanup = root.Children.Single(child => child.RunCondition == RunCondition.OnFailure);

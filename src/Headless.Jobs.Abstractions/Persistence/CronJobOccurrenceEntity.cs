@@ -80,7 +80,7 @@ public class CronJobOccurrenceEntity<TCronJob>
     public virtual RowLeaseSnapshot Lease { get; internal set; }
 
     /// <summary>UTC timestamp when this occurrence was scheduled to run.</summary>
-    public virtual DateTime ExecutionTime { get; set; }
+    public virtual DateTime ScheduledAt { get; set; }
 
     /// <summary>Foreign key to the parent <typeparamref name="TCronJob"/> definition row.</summary>
     public virtual Guid CronJobId { get; set; }

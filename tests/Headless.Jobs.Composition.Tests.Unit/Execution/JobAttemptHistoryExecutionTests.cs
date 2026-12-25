@@ -46,7 +46,7 @@ public sealed class JobAttemptHistoryExecutionTests : TestBase
         {
             Id = Guid.NewGuid(),
             Function = _Function,
-            ExecutionTime = time.GetUtcNow().UtcDateTime,
+            ScheduledAt = time.GetUtcNow().UtcDateTime,
             Retries = 2,
             RetryDelays = [TimeSpan.Zero],
         };
@@ -58,7 +58,7 @@ public sealed class JobAttemptHistoryExecutionTests : TestBase
             FunctionName = claimed.Function,
             ContractVersion = claimed.ContractVersion,
             Type = JobType.TimeJob,
-            ExecutionTime = claimed.ExecutionTime!.Value,
+            ScheduledAt = claimed.ScheduledAt!.Value,
             Status = claimed.Status,
             RetryCount = claimed.RetryCount,
             Retries = claimed.Retries,

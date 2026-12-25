@@ -46,7 +46,7 @@ internal static class MappingExtensions
 
     /// <summary>
     /// Attaches the non-timed in-tree subtree to each already-loaded flat root, frontier by frontier, down
-    /// to <paramref name="maxChainDepth"/> (roots are depth 1). A timed descendant (<c>ExecutionTime != null</c>) is a
+    /// to <paramref name="maxChainDepth"/> (roots are depth 1). A timed descendant (<c>ScheduledAt != null</c>) is a
     /// boundary — excluded from the in-tree walk and claimed independently — so the frontier descends only
     /// through non-timed children. The tree is rebuilt by <c>ParentId</c> in memory because a recursive EF projection
     /// is not translatable.
@@ -78,7 +78,7 @@ internal static class MappingExtensions
                 .Where(x =>
                     x.ParentId != null
                     && ((IEnumerable<Guid>)parentIds).Contains(x.ParentId.Value)
-                    && x.ExecutionTime == null
+                    && x.ScheduledAt == null
                     && x.Function != JobContract.WorkflowWaitFunction
                 )
                 .Select(ForFlatTimeJob<TTimeJob>())
@@ -237,11 +237,11 @@ internal static class MappingExtensions
     }
 
     /// <summary>
-    /// Stamps the database clock's now as the execution time of an untimed chain descendant a reclaim hands back to
+    /// Stamps the database clock's now as the scheduled time of an untimed chain descendant a reclaim hands back to
     /// <c>Idle</c>. Such a row ran in-tree under its root's claim, so after the reclaim no claim selects it again. As a
     /// timed descendant it waits behind the parent-terminal claim gate and is skipped by the timed-child reconcile
     /// when its parent ends in the other terminal state. A root, a timed row, and a descendant whose run condition the
-    /// gate does not hold keep their execution time, because the gate would not stop them running before the parent.
+    /// gate does not hold keep their scheduled time, because the gate would not stop them running before the parent.
     /// </summary>
     internal static UpdateSettersBuilder<TTimeJob> StampUntimedChainDescendant<TTimeJob>(
         this UpdateSettersBuilder<TTimeJob> setters
@@ -249,9 +249,9 @@ internal static class MappingExtensions
         where TTimeJob : TimeJobEntity<TTimeJob>
     {
         return setters.SetProperty(
-            x => x.ExecutionTime,
+            x => x.ScheduledAt,
             x =>
-                x.ExecutionTime == null
+                x.ScheduledAt == null
                 && x.ParentId != null
                 && (
                     x.RunCondition == RunCondition.OnSuccess
@@ -262,7 +262,7 @@ internal static class MappingExtensions
                     || x.RunCondition == RunCondition.OnDecision
                 )
                     ? (DateTime?)DateTime.UtcNow
-                    : x.ExecutionTime
+                    : x.ScheduledAt
         );
     }
 
@@ -311,9 +311,9 @@ internal static class MappingExtensions
 
         _RenderCommon(set, functionContext);
 
-        if (propsToUpdate.Contains(nameof(JobExecutionState.ExecutionTime)))
+        if (propsToUpdate.Contains(nameof(JobExecutionState.ScheduledAt)))
         {
-            set.Value(nameof(CronJobOccurrenceEntity<>.ExecutionTime), functionContext.ExecutionTime);
+            set.Value(nameof(CronJobOccurrenceEntity<>.ScheduledAt), functionContext.ScheduledAt);
         }
 
         // Every write stamps UpdatedAt from the database clock; an occurrence's UpdatedAt otherwise freezes at its
@@ -476,7 +476,7 @@ internal static class MappingExtensions
             UpdatedAt = e.UpdatedAt,
             ParentId = e.ParentId,
             WorkflowId = e.WorkflowId,
-            ExecutionTime = e.ExecutionTime,
+            ScheduledAt = e.ScheduledAt,
             RunCondition = e.RunCondition,
             JoinId = e.JoinId,
             JoinPolicy = e.JoinPolicy,
@@ -491,7 +491,7 @@ internal static class MappingExtensions
             SignalOccurrence = e.SignalOccurrence,
             WaitTimeoutTicks = e.WaitTimeoutTicks,
             WaitArmedAt = e.WaitArmedAt,
-            AuthoredExecutionTime = e.AuthoredExecutionTime,
+            AuthoredScheduledAt = e.AuthoredScheduledAt,
             HasDirectWaitChild = e.HasDirectWaitChild,
             HasStaticCompensation = e.HasStaticCompensation,
             CompensationForStepId = e.CompensationForStepId,
@@ -557,7 +557,7 @@ internal static class MappingExtensions
                 // restart still reports the instant it stands for. Dropping it here silently demotes it to an ordinary
                 // run — the RetryCount defect shape this repo has already paid for once.
                 RecoveredFromUtc = e.RecoveredFromUtc,
-                ExecutionTime = e.ExecutionTime,
+                ScheduledAt = e.ScheduledAt,
                 OnNodeDeath = e.OnNodeDeath,
                 // The native claims return this projection, and the run fences its settling writes on the lease the
                 // claim granted, so the generation and holder must survive it.
@@ -592,7 +592,7 @@ internal static class MappingExtensions
                 Culture = e.Culture,
                 UICulture = e.UICulture,
                 // No payload: the scheduler builds a dispatch context from this row, and the run reads its request itself.
-                ExecutionTime = e.ExecutionTime,
+                ScheduledAt = e.ScheduledAt,
                 // Carry the stored death policy through the executor-pick projection (mirrors ForQueueCronJobOccurrence,
                 // which stamps BOTH the occurrence-level and the nested CronJob.OnNodeDeath). The sole consumer,
                 // InternalJobsManager._EarliestCronJobGroup, reads the NESTED `earliestStored.CronJob.OnNodeDeath`, so the

@@ -127,7 +127,7 @@ public sealed class JobsFallbackClaimReleaseTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = "fn-timed-out",
             Type = JobType.TimeJob,
-            ExecutionTime = _ScheduledAt,
+            ScheduledAt = _ScheduledAt,
             RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,
             RunCondition = RunCondition.OnSuccess,

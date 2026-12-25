@@ -164,7 +164,7 @@ public sealed class PostgreSqlCommandTimeoutTests(PostgreSqlRetryingStrategyFixt
         {
             Id = Guid.NewGuid(),
             Function = "command-timeout",
-            ExecutionTime = _PastDue,
+            ScheduledAt = _PastDue,
         };
         await store.AddTimeJobsAsync([timeJob], cancellationToken);
         var cronJob = new CronJobEntity
@@ -178,7 +178,7 @@ public sealed class PostgreSqlCommandTimeoutTests(PostgreSqlRetryingStrategyFixt
         {
             Id = Guid.NewGuid(),
             CronJobId = cronJob.Id,
-            ExecutionTime = _PastDue,
+            ScheduledAt = _PastDue,
         };
         await store.InsertCronJobOccurrencesAsync([occurrence], cancellationToken);
         var stored = await store.GetCronJobByIdAsync(cronJob.Id, cancellationToken);

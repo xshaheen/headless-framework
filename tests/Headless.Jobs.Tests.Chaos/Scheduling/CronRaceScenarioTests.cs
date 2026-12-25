@@ -218,7 +218,7 @@ public abstract class CronRaceScenarioTests<TFixture>(TFixture fixture) : TestBa
         {
             var definition = await store.GetCronJobByIdAsync(id, ct);
             var unfinished = (
-                await store.GetAllCronJobOccurrencesAsync(x => x.CronJobId == id && x.ExecutionTime <= windowEnd, ct)
+                await store.GetAllCronJobOccurrencesAsync(x => x.CronJobId == id && x.ScheduledAt <= windowEnd, ct)
             ).Count(x => x.Status is JobStatus.Idle or JobStatus.Queued or JobStatus.InProgress);
 
             if (definition is not null && definition.NextDueUtc > windowEnd && unfinished == 0)

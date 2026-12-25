@@ -40,7 +40,7 @@ options.Tune("payments.sync", job => job.ClusterConcurrency(3)); // or Headless:
 Limits:
 
 - Each node reads the limit from its own registration, not from the rows. Configure the same value on every node. During a rolling change each node enforces the value it has.
-- A chain descendant without its own execution time runs under its root's claim, so it is neither counted when claimed nor gated when it starts. Once it runs, its lease counts against new claims.
+- A chain descendant without its own scheduled time runs under its root's claim, so it is neither counted when claimed nor gated when it starts. Once it runs, its lease counts against new claims.
 - The portable EF optimistic-CAS claim path cannot enforce the limit. A host that runs background services, sets a `ClusterMaxConcurrency`, and would claim through that path fails at startup with an `InvalidOperationException` naming the limited jobs and the reason: no native claim provider, or a jobs model the native claim cannot serve (a global query filter, discriminator inheritance, or a shared table). Use `UsePostgreSql`/`UsePostgreSqlClaims()` or `UseSqlServer`/`UseSqlServerClaims()`. A host with `DisableBackgroundServices()` never claims, so it passes.
 
 **Verify:** the `jobs` section of `describe` shows `clusterMaxConcurrency` for the job. Under load, the dashboard's run list never shows more `InProgress` runs of the job than the limit.

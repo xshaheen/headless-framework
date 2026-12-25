@@ -224,7 +224,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         // asserting the clocks agree.
         var storeUtcNow = minCronGroup?.StoreUtcNow ?? minTimeJobs.StoreUtcNow ?? deadlinePeek.StoreUtcNow;
         var cronTime = minCronGroup?.Key;
-        var timeJobTime = minTimeJobs.Jobs.Length > 0 ? minTimeJobs.Jobs[0].ExecutionTime : null;
+        var timeJobTime = minTimeJobs.Jobs.Length > 0 ? minTimeJobs.Jobs[0].ScheduledAt : null;
         var deadlineTime = deadlinePeek.NextWakeUtc;
 
         if (cronTime is null && timeJobTime is null && deadlineTime is null && !deadlinePeek.HasDueExpired)
@@ -457,7 +457,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             CompensationForStepId = timeJob.CompensationForStepId,
             CompensationOrdinal = timeJob.CompensationOrdinal,
             CompensationAttemptTimeoutTicks = timeJob.CompensationAttemptTimeoutTicks,
-            ExecutionTime = timeJob.ExecutionTime ?? timeProvider.GetUtcNow().UtcDateTime,
+            ScheduledAt = timeJob.ScheduledAt ?? timeProvider.GetUtcNow().UtcDateTime,
             ClaimOwner = timeJob.Lease.Holder,
             ClaimGeneration = timeJob.Lease.Generation,
         };
@@ -694,7 +694,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             // past an instant this method then declines to return is an occurrence nothing will ever materialize, and
             // slice 1 has no recovery path to re-derive it. An already-materialized occurrence that sorts strictly
             // earlier wins outright, so in that case nothing advances and the projection waits for the next wake.
-            var storedWinsOutright = earliestStored is not null && earliestStored.ExecutionTime < earliestProjection;
+            var storedWinsOutright = earliestStored is not null && earliestStored.ScheduledAt < earliestProjection;
 
             // Due-ness compares two values from one server snapshot, so it is the store's decision, not this node's.
             // The advance re-asserts it atomically, so this comparison selects work rather than authorizing it.
@@ -717,7 +717,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                     if (
                         earliestStored is not null
                         && earliestStored.CronJobId == tieGroup[index].CronJobId
-                        && earliestStored.ExecutionTime == tieGroup[index].NextDueUtc
+                        && earliestStored.ScheduledAt == tieGroup[index].NextDueUtc
                     )
                     {
                         storedConsumed = true;
@@ -775,7 +775,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
 
         if (earliestStored is not null && !storedConsumed)
         {
-            var storedTime = earliestStored.ExecutionTime;
+            var storedTime = earliestStored.ScheduledAt;
             var storedItem = new JobManagerDispatchContext(earliestStored.CronJobId)
             {
                 FunctionName = earliestStored.CronJob.Function,
@@ -983,7 +983,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                     candidate.CronJobId,
                     candidate.FunctionName,
                     overlapSkippedRun.Id,
-                    overlapSkippedRun.ExecutionTime,
+                    overlapSkippedRun.ScheduledAt,
                     isRecoveryRun: true
                 );
 
@@ -997,7 +997,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             return null;
         }
 
-        if (recovery.CoalescedRun.ExecutionTime != earliestMissedUtc)
+        if (recovery.CoalescedRun.ScheduledAt != earliestMissedUtc)
         {
             // Coalesce stepped past the occupied earliest instant, so the run's instant no longer matches this
             // wake's dispatch key and the keyed claim would find zero rows. The run is durably Idle at a past
@@ -1094,7 +1094,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                         EvaluationFingerprint = cronScheduleCache.ComputeEvaluationFingerprint(candidate.TimeZoneId),
                         RequireProjectionDue = true,
                     },
-                    ExecutionTimeUtc = candidate.NextDueUtc,
+                    ScheduledAtUtc = candidate.NextDueUtc,
                 },
                 cancellationToken
             )

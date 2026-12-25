@@ -91,7 +91,7 @@ public sealed record CronRecoveryResult<TCronJob>
     /// <summary>
     /// The single run standing in for the backlog, or <see langword="null"/> under skip — and under coalesce only
     /// when EVERY missed instant is already accounted for by an executing or terminal occurrence. Its
-    /// <c>ExecutionTime</c> is the earliest unaccounted-for instant, which is later than the earliest missed
+    /// <c>ScheduledAt</c> is the earliest unaccounted-for instant, which is later than the earliest missed
     /// instant when recovery stepped past occupied ones.
     /// </summary>
     public CronJobOccurrenceEntity<TCronJob>? CoalescedRun { get; init; }

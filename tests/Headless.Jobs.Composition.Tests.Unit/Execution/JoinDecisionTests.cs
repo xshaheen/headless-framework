@@ -165,7 +165,7 @@ public sealed class JoinDecisionTests : TestBase
             ParentId = Guid.NewGuid(),
             FunctionName = "join",
             Type = JobType.TimeJob,
-            ExecutionTime = _Now,
+            ScheduledAt = _Now,
             RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,
             RunCondition = RunCondition.OnSuccess,

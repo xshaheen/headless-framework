@@ -276,13 +276,13 @@ public sealed class CronDispatchSelectionProviderTests : TestBase
             UpdatedAt = _Now.AddMinutes(-1),
         };
 
-    private static CronJobOccurrenceEntity<FakeCronJob> _Occurrence(Guid definitionId, DateTime executionTime) =>
+    private static CronJobOccurrenceEntity<FakeCronJob> _Occurrence(Guid definitionId, DateTime scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),
             CronJobId = definitionId,
             Status = JobStatus.Idle,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
             CreatedAt = _Now,
             UpdatedAt = _Now,
         };

@@ -14,7 +14,7 @@ internal static class TimeJobDueTimeSeeding
         {
             if (seeder(job, storeUtcNow) is { } dueUtc)
             {
-                job.ExecutionTime = dueUtc;
+                job.ScheduledAt = dueUtc;
             }
 
             foreach (var child in job.Children)

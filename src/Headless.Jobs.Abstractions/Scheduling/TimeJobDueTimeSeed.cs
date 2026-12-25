@@ -19,7 +19,7 @@ namespace Headless.Jobs;
 /// <param name="storeUtcNow">The store's instant, read once for the whole write.</param>
 /// <returns>
 /// The due time to persist on <paramref name="root"/>, or <see langword="null"/> to keep the
-/// <c>ExecutionTime</c> it already carries (an absolute schedule).
+/// <c>ScheduledAt</c> it already carries (an absolute schedule).
 /// </returns>
 [PublicAPI]
 public delegate DateTime? TimeJobDueTimeSeeder(BaseJobEntity root, DateTime storeUtcNow);

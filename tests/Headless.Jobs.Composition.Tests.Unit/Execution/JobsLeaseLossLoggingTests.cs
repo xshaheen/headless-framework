@@ -55,7 +55,7 @@ public sealed class JobsLeaseLossLoggingTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = function,
             Type = JobType.TimeJob,
-            ExecutionTime = _ScheduledAt,
+            ScheduledAt = _ScheduledAt,
             RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,
             RunCondition = RunCondition.OnSuccess,

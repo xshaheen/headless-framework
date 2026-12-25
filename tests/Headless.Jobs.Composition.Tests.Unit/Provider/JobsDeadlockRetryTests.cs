@@ -746,7 +746,7 @@ public sealed class JobsDeadlockRetryTests : TestBase
                     0, 'Coalesce', '1', 'Allow'
                 );
                 INSERT INTO CronJobOccurrences (
-                    Id, CronJobId, Function, ExecutionTime, Status, CreatedAt, UpdatedAt, ChangedAt,
+                    Id, CronJobId, Function, ScheduledAt, Status, CreatedAt, UpdatedAt, ChangedAt,
                     RetryCount, ElapsedTime, OnNodeDeath,
                     LeaseGeneration, LeaseState, LeaseExpiresAt, LeaseHolder, LeaseTakeoverCount,
                     ContractVersion, Disposition

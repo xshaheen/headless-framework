@@ -285,7 +285,7 @@ public sealed class CronOccupiedInstantMatrixTests : TestBase
             {
                 Id = replacementId,
                 CronJobId = edited.Id,
-                ExecutionTime = anchor.AddMinutes(1),
+                ScheduledAt = anchor.AddMinutes(1),
                 Status = JobStatus.Idle,
                 OnNodeDeath = NodeDeathPolicy.Retry,
                 CreatedAt = _Now,
@@ -368,7 +368,7 @@ public sealed class CronOccupiedInstantMatrixTests : TestBase
     private static CronJobOccurrenceEntity<FakeCronJob> _Occurrence(
         FakeCronJob definition,
         JobStatus status,
-        DateTime executionTime,
+        DateTime scheduledAt,
         DateTimeOffset createdAt
     ) =>
         new()
@@ -376,7 +376,7 @@ public sealed class CronOccupiedInstantMatrixTests : TestBase
             Id = Guid.NewGuid(),
             CronJobId = definition.Id,
             CronJob = definition,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
             Status = status,
             OnNodeDeath = NodeDeathPolicy.Retry,
             CreatedAt = createdAt,
@@ -419,6 +419,6 @@ public sealed class CronOccupiedInstantMatrixTests : TestBase
                 NextDueUtc = _Projection.AddMinutes(1),
                 RequireProjectionDue = true,
             },
-            ExecutionTimeUtc = _Projection,
+            ScheduledAtUtc = _Projection,
         };
 }

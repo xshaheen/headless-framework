@@ -150,7 +150,7 @@ An unknown identity, an unknown setting, or an invalid value in a `Tune` call or
 **Split execution between hosts** that share modules with `RunOnly(...)` on `JobsOptionsBuilder`. Each entry is an exact identity or an `owner.*` pattern that matches the text before the first `.`. Calls accumulate. An entry that matches no registered job fails startup.
 
 - A job outside the filter stays registered. This host still schedules it, seeds its cron definition, and shows it in the dashboard. It never claims or runs it, so a host without the filter must run it.
-- A chain step without its own execution time runs with the root that claimed it, whatever the filter says.
+- A chain step without its own scheduled time runs with the root that claimed it, whatever the filter says.
 - On the durable store each node publishes the functions it claims in its coordination metadata under `headless.jobs.claimed-functions`, and its host `MaxConcurrency` under `headless.jobs.max-concurrency` ([coordination.md](../coordination.md#node-metadata)). The run filter is fixed for the node's lifetime. The dashboard flags a function no live node claims.
 
 **Verify:** the `jobs` section of `describe` shows the effective `maxConcurrency`, `clusterMaxConcurrency`, `priority`, `timeoutSeconds` (when set), and `failurePolicy` after tuning and configuration, and `runState` is `runs-here` or `registered-not-run-here` per the filter.

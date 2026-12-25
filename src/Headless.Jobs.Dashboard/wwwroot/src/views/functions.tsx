@@ -306,7 +306,7 @@ function FunctionRuns({ name }: { name: string }) {
           label="Latest runs"
           items={runs.rows.map((run) => ({
             key: run.id,
-            time: <Timestamp value={run.executionTime ?? run.createdAt} />,
+            time: <Timestamp value={run.scheduledAt ?? run.createdAt} />,
             tone: runStatusMark(run).tone,
             state: statusLabel(run.status),
             note: run.node,

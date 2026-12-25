@@ -366,11 +366,11 @@ describe('jobs recurring jobs list', () => {
       run('InProgress', {
         kind: 'CronJobOccurrence',
         cronJobId: job.id,
-        executionTime: '2026-11-05T09:30:00Z',
+        scheduledAt: '2026-11-05T09:30:00Z',
         progressPercent: 62.5,
         progressMessage: 'step 25 of 40',
       }),
-      run('Failed', { kind: 'CronJobOccurrence', cronJobId: job.id, executionTime: '2026-11-05T08:30:00Z' }),
+      run('Failed', { kind: 'CronJobOccurrence', cronJobId: job.id, scheduledAt: '2026-11-05T08:30:00Z' }),
     ]
     const view = open({ cronJobs: [job], runs: occurrences }, { path: `cron-jobs?open=${job.id}` })
 

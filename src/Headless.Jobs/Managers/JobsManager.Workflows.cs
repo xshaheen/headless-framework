@@ -478,8 +478,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>
 
             var dueTimes = new RelativeDueTimes();
             _ResolveRootDueTime(root, TimeSpan.Zero, dueTimes);
-            _NormalizeDescendantExecutionTimes(root);
-            _FreezeAuthoredExecutionTimes(root);
+            _NormalizeDescendantScheduledTimes(root);
+            _FreezeAuthoredScheduledTimes(root);
             _LinkJoinGroups(root, TimeSpan.Zero, dueTimes);
 
             var instance = new JobWorkflowInstanceEntity
@@ -530,10 +530,10 @@ internal partial class JobsManager<TTimeJob, TCronJob>
                 Retries = 0,
                 CreatedAt = now,
                 UpdatedAt = now,
-                ExecutionTime = root.ExecutionTime,
+                ScheduledAt = root.ScheduledAt,
             };
 
-            if (completionJob.ExecutionTime is null)
+            if (completionJob.ScheduledAt is null)
             {
                 dueTimes.Add(completionJob.Id, TimeSpan.Zero);
             }
@@ -644,16 +644,16 @@ internal partial class JobsManager<TTimeJob, TCronJob>
         }
     }
 
-    private static void _FreezeAuthoredExecutionTimes(TTimeJob root)
+    private static void _FreezeAuthoredScheduledTimes(TTimeJob root)
     {
         var pending = new Stack<TTimeJob>();
         pending.Push(root);
 
         while (pending.TryPop(out var node))
         {
-            if (node.ExecutionTime is { } authored)
+            if (node.ScheduledAt is { } authored)
             {
-                node.AuthoredExecutionTime ??= DateTime.SpecifyKind(authored, DateTimeKind.Utc);
+                node.AuthoredScheduledAt ??= DateTime.SpecifyKind(authored, DateTimeKind.Utc);
             }
 
             foreach (var child in node.Children)
@@ -760,7 +760,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
                     node.SignalOccurrence,
                     node.WaitTimeoutTicks,
                     node.WaitArmedAt,
-                    node.ExecutionTime,
+                    node.ScheduledAt,
                     node.JoinId,
                     node.JoinPolicy
                 );

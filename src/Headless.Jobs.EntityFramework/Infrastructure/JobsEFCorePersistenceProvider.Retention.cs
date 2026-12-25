@@ -468,11 +468,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     var finished = occurrences
                         .AsNoTracking()
                         .Where(x => x.Status == status && x.ExecutedAt != null)
-                        .Where(x => x.ExecutionTime <= x.CronJob.ReconciledThroughUtc)
+                        .Where(x => x.ScheduledAt <= x.CronJob.ReconciledThroughUtc)
                         .Where(x =>
                             occurrences.Any(later =>
                                 later.CronJobId == x.CronJobId
-                                && later.ExecutionTime > x.ExecutionTime
+                                && later.ScheduledAt > x.ScheduledAt
                                 && later.Status != JobStatus.Idle
                                 && later.Status != JobStatus.Queued
                             )

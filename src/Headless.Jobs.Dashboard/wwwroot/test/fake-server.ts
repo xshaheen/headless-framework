@@ -20,7 +20,7 @@ export function run(status: Run['status'], overrides: Partial<Run> = {}): Run {
     kind: 'TimeJob',
     function: 'billing.charge',
     status,
-    executionTime: '2026-11-05T09:56:00Z',
+    scheduledAt: '2026-11-05T09:56:00Z',
     createdAt: '2026-11-05T09:50:00Z',
     executedAt: status === 'Idle' || status === 'Queued' ? undefined : '2026-11-05T09:56:00Z',
     elapsedMilliseconds: 340,
@@ -205,7 +205,7 @@ export const commands: CommandDefinition[] = [
       type: 'object',
       required: [],
       properties: {
-        executionTime: { type: 'string', title: 'Execution time', format: 'date-time' },
+        scheduledAt: { type: 'string', title: 'Scheduled at', format: 'date-time' },
         request: { type: 'string', title: 'Request', contentMediaType: 'application/json', maxLength: 65_536 },
         retries: { type: 'integer', title: 'Retries', minimum: 0, maximum: 100 },
         retryDelaySeconds: {
@@ -229,7 +229,7 @@ export const commands: CommandDefinition[] = [
       type: 'object',
       required: [],
       properties: {
-        executionTime: { type: 'string', title: 'Execution time', format: 'date-time', notBeforeNow: true },
+        scheduledAt: { type: 'string', title: 'Scheduled at', format: 'date-time', notBeforeNow: true },
       },
     },
   },

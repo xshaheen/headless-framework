@@ -54,7 +54,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         {
                             x.Status,
                             x.CronJobId,
-                            x.ExecutionTime,
+                            x.ScheduledAt,
                             x.ChangedAt,
                         })
                         .SingleOrDefaultAsync(ct),
@@ -124,10 +124,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     }
 
                     // The occurrence keeps its instant, which the filtered unique index allows to only one live row.
-                    var executionTime = observed.ExecutionTime;
+                    var scheduledAt = observed.ScheduledAt;
                     if (
                         await unfinishedSiblings
-                            .AnyAsync(x => x.ExecutionTime == executionTime, cancellationToken)
+                            .AnyAsync(x => x.ScheduledAt == scheduledAt, cancellationToken)
                             .ConfigureAwait(false)
                     )
                     {

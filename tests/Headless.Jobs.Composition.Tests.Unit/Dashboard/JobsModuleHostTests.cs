@@ -344,9 +344,9 @@ public sealed class JobsModuleHostTests : TestBase
             new
             {
                 function = JobsModuleNode.Charge,
-                executionTime = "2030-03-10T01:30:00",
+                scheduledAt = "2030-03-10T01:30:00",
                 timeZoneId = "America/New_York",
-                children = new[] { new { function = JobsModuleNode.Charge, executionTime = "2030-03-10T02:30:00" } },
+                children = new[] { new { function = JobsModuleNode.Charge, scheduledAt = "2030-03-10T02:30:00" } },
             },
             cookie,
             AbortToken
@@ -356,9 +356,7 @@ public sealed class JobsModuleHostTests : TestBase
         refused.StatusCode.Should().Be(HttpStatusCode.BadRequest);
         (await JobsDashboardHttpHost.RulesAsync(refused, AbortToken))
             .Should()
-            .Equal(
-                new Dictionary<string, string>(StringComparer.Ordinal) { ["children[0].executionTime"] = "invalid" }
-            );
+            .Equal(new Dictionary<string, string>(StringComparer.Ordinal) { ["children[0].scheduledAt"] = "invalid" });
         (await JobsDashboardHttpHost.ReadAsync(refused, AbortToken))
             .GetProperty("detail")
             .GetString()

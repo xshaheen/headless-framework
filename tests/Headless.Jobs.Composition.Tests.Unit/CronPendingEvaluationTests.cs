@@ -255,7 +255,7 @@ public sealed class CronPendingEvaluationTests : TestBase
             _Recovery(cache, result, watermark, storeNow, MissedRunPolicy.Coalesce),
             []
         );
-        coalesce.RunSteps.Should().ContainSingle().Which.ExecutionTimeUtc.Should().Be(_CairoFallBack.AddMinutes(-30));
+        coalesce.RunSteps.Should().ContainSingle().Which.ScheduledAtUtc.Should().Be(_CairoFallBack.AddMinutes(-30));
         coalesce.WhenRunEstablished.NextDueUtc.Should().Be(nextDay);
 
         var skip = CronRecoveryPlanner.CreatePlan(

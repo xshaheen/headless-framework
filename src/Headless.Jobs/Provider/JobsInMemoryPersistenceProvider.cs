@@ -31,7 +31,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     private readonly ConcurrentDictionary<Guid, ConcurrentDictionary<Guid, byte>> _childrenIndex = new();
 
     // E1: the incremental candidate index for the terminal-timed-child reconcile — the ids currently satisfying
-    // (Status == Idle AND ExecutionTime != null AND ParentId != null AND a parent-terminal-gated RunCondition).
+    // (Status == Idle AND ScheduledAt != null AND ParentId != null AND a parent-terminal-gated RunCondition).
     // Maintained at every _timeJobs write so _ReconcileTerminalTimedChildren iterates this small set instead of
     // scanning all _timeJobs.Values each scheduler tick. The reconcile re-verifies each entry against the live row and
     // prunes stale ids, so the index only needs to stay a SUPERSET of the true candidates.
@@ -65,7 +65,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         "Compensation attempt exceeded its configured attempt timeout.";
 
     // The maximum number of nodes on a root-to-leaf path that claim and hydration traverse (root = depth 1).
-    // A timed descendant (ExecutionTime != null) is a boundary — excluded from the in-tree walk and claimed
+    // A timed descendant (ScheduledAt != null) is a boundary — excluded from the in-tree walk and claimed
     // independently — so the walk descends only through non-timed children to this depth.
     private readonly int _maxChainDepth;
 
@@ -306,16 +306,16 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return string.Equals(claimOwner, _ownerId, StringComparison.Ordinal);
     }
 
-    // Claim gate: a timed descendant (ParentId != null AND ExecutionTime != null) with a parent-terminal-gated
+    // Claim gate: a timed descendant (ParentId != null AND ScheduledAt != null) with a parent-terminal-gated
     // run condition is claimable only once its parent reached the MATCHING terminal state. Roots (ParentId == null),
-    // non-timed children (ExecutionTime == null, walked in-tree), and InProgress/null-condition timed children stay
+    // non-timed children (ScheduledAt == null, walked in-tree), and InProgress/null-condition timed children stay
     // ungated. Mirrors the EF WhereClaimableUnderParentTerminalGate correlated-subquery predicate; the coherent
     // single-process map is this provider's authority (no DB clock).
     private bool _ParentGateAllowsClaim(TTimeJob job)
     {
         if (
             job.ParentId is not { } parentId
-            || (job.ExecutionTime is null && job.RunCondition != RunCondition.OnDecision)
+            || (job.ScheduledAt is null && job.RunCondition != RunCondition.OnDecision)
             || !ChainRunConditionRules.IsParentTerminalGated(job.RunCondition)
         )
         {
@@ -353,7 +353,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     }
 
     // A reclaim hands an untimed chain descendant back without the claim that would have run it in-tree, and no claim
-    // selects a row with no execution time. Stamping the store's now makes it a timed descendant: the parent-terminal
+    // selects a row with no scheduled time. Stamping the store's now makes it a timed descendant: the parent-terminal
     // gate still holds it until its parent reaches the matching state, and the timed-child reconcile skips it when the
     // parent ends in the other one. Ungated conditions stay untimed, because the gate would not stop them running before
     // their parent. Mirrors the EF StampUntimedChainDescendant setter.
@@ -361,11 +361,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     {
         if (
             job.ParentId is not null
-            && job.ExecutionTime is null
+            && job.ScheduledAt is null
             && ChainRunConditionRules.IsParentTerminalGated(job.RunCondition)
         )
         {
-            job.ExecutionTime = now.UtcDateTime;
+            job.ScheduledAt = now.UtcDateTime;
         }
     }
 
@@ -381,12 +381,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     // E1: the reconcile-candidate predicate — a row currently eligible for the terminal-timed-child reconcile. Mirrors
     // the first filter in _ReconcileTerminalTimedChildren exactly so the index and the reconcile agree on membership.
-    // Unarmed workflow wait rows (ExecutionTime == null) are included so parent settlement recovery and non-matching
+    // Unarmed workflow wait rows (ScheduledAt == null) are included so parent settlement recovery and non-matching
     // parent reconciliation find them too.
     private static bool _IsReconcileCandidate(TTimeJob job)
     {
         return job.Status == JobStatus.Idle
-            && (job.ExecutionTime is not null || JobContract.IsWorkflowWaitFunction(job.Function))
+            && (job.ScheduledAt is not null || JobContract.IsWorkflowWaitFunction(job.Function))
             && job.ParentId is not null
             && ChainRunConditionRules.IsParentTerminalGated(job.RunCondition);
     }
@@ -581,9 +581,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     private static bool _IsDue(TTimeJob timeJob, DateTimeOffset now)
     {
-        if (timeJob.ExecutionTime is not { } due)
+        if (timeJob.ScheduledAt is not { } due)
         {
-            // Unarmed workflow wait rows (ExecutionTime == null) must never be claimed as due.
+            // Unarmed workflow wait rows (ScheduledAt == null) must never be claimed as due.
             return !JobContract.IsWorkflowWaitFunction(timeJob.Function);
         }
 
@@ -623,7 +623,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 {
                     if (
                         !_timeJobs.TryGetValue(childId, out var child)
-                        || child.ExecutionTime is not null
+                        || child.ScheduledAt is not null
                         || JobContract.IsWorkflowWaitFunction(child.Function)
                         || !_WorkflowDeadlineAllowsClaim(child, now)
                     )
@@ -678,17 +678,17 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         //       TimeJobEntity graph after we successfully acquire the lock.
         var timeJobsToUpdate = _timeJobs
             .Values.Where(x =>
-                x.ExecutionTime != null
+                x.ScheduledAt != null
                 && _CanFallbackClaim(x.Status, x.Lease, now)
                 && _runFilter.Allows(x.Function)
                 && !_IsIncompatibleBackedOff(x, now)
                 && !saturated.Contains(x.Function)
-                && x.ExecutionTime <= fallbackThreshold
+                && x.ScheduledAt <= fallbackThreshold
                 && _WorkflowDeadlineAllowsClaim(x, now)
                 && _ParentGateAllowsClaim(x) // The fallback claims timed rows directly, so it is gated too
                 && _WorkflowCompletionAllowsClaim(x)
             ) // Only tasks older than 1 second
-            .OrderBy(x => x.ExecutionTime)
+            .OrderBy(x => x.ScheduledAt)
             .ThenBy(x => x.Id)
             .Take(_MaxFallbackClaimBatchSize)
             .ToArray();
@@ -754,7 +754,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         // Check if we can update (matching EF's Where condition)
         if (
             existingTicker.UpdatedAt != job.UpdatedAt
-            || existingTicker.ExecutionTime > fallbackThreshold
+            || existingTicker.ScheduledAt > fallbackThreshold
             || !_CanFallbackClaim(existingTicker.Status, existingTicker.Lease, now)
             || !_runFilter.Allows(existingTicker.Function)
             || _IsIncompatibleBackedOff(existingTicker, now)
@@ -1048,7 +1048,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     // The remaining wait runs from the settle's instant.
                     if (retryAfter is { } remaining)
                     {
-                        updated.ExecutionTime = now.UtcDateTime + remaining;
+                        updated.ScheduledAt = now.UtcDateTime + remaining;
                     }
 
                     _RestampEligibleAt(updated, now);
@@ -1133,9 +1133,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         // its own candidate (excluded from the in-tree walk), so the parent gate keeps it out until its parent matched.
         var baseQuery = _timeJobs
             .Values.Where(x =>
-                x.ExecutionTime != null
+                x.ScheduledAt != null
                 && _CanPeek(x, now.UtcDateTime)
-                && x.ExecutionTime >= oneSecondAgo
+                && x.ScheduledAt >= oneSecondAgo
                 && !saturated.Contains(x.Function)
                 && _WorkflowDeadlineAllowsClaim(x, now)
                 && _ParentGateAllowsClaim(x)
@@ -1143,31 +1143,31 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             )
             .ToArray();
 
-        // Get minimum execution time: a single pass, not a sort of every peekable row
-        var minExecutionTime = baseQuery.Min(x => x.ExecutionTime);
+        // Get minimum scheduled time: a single pass, not a sort of every peekable row
+        var minScheduledAt = baseQuery.Min(x => x.ScheduledAt);
 
-        if (minExecutionTime == null)
+        if (minScheduledAt == null)
         {
             return Task.FromResult(new EarliestTimeJobs { StoreUtcNow = now.UtcDateTime });
         }
 
-        // Round the minimum execution time down to its second
+        // Round the minimum scheduled time down to its second
         var minSecond = new DateTime(
-            minExecutionTime.Value.Year,
-            minExecutionTime.Value.Month,
-            minExecutionTime.Value.Day,
-            minExecutionTime.Value.Hour,
-            minExecutionTime.Value.Minute,
-            minExecutionTime.Value.Second,
+            minScheduledAt.Value.Year,
+            minScheduledAt.Value.Month,
+            minScheduledAt.Value.Day,
+            minScheduledAt.Value.Hour,
+            minScheduledAt.Value.Minute,
+            minScheduledAt.Value.Second,
             DateTimeKind.Utc
         );
 
-        var maxExecutionTime = minSecond.AddSeconds(1);
+        var maxScheduledAt = minSecond.AddSeconds(1);
 
         // Fetch all jobs within that complete second and map using the children lookup
         var result = baseQuery
-            .Where(x => x.ExecutionTime >= minSecond && x.ExecutionTime < maxExecutionTime)
-            .OrderBy(x => x.ExecutionTime)
+            .Where(x => x.ScheduledAt >= minSecond && x.ScheduledAt < maxScheduledAt)
+            .OrderBy(x => x.ScheduledAt)
             .Select(_ForQueueTimeJobs)
             .ToArray();
 
@@ -1547,7 +1547,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     }
 
     // Gives each Idle untimed child of parentId whose run condition passes releases a due time of now, and skips every
-    // other one with its subtree. Unarmed wait nodes are never stamped with ExecutionTime here — they are armed or
+    // other one with its subtree. Unarmed wait nodes are never stamped with ScheduledAt here — they are armed or
     // skipped through the wait arm/reconcile path so a Reserved key is never stamped due.
     private void _SettleUntimedChildren(
         Guid parentId,
@@ -1562,7 +1562,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         {
             while (_timeJobs.TryGetValue(childId, out var child))
             {
-                if (child.Status != JobStatus.Idle || child.ExecutionTime is not null)
+                if (child.Status != JobStatus.Idle || child.ScheduledAt is not null)
                 {
                     break;
                 }
@@ -1587,7 +1587,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 if (releases(child.RunCondition))
                 {
                     var released = _CloneTicker(child);
-                    released.ExecutionTime = now.UtcDateTime;
+                    released.ScheduledAt = now.UtcDateTime;
                     released.Lease = _Revoked(child.Lease);
                     released.UpdatedAt = now;
                     released.ChangedAt = _NextChangeMarker();
@@ -1596,7 +1596,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         continue;
                     }
 
-                    // The re-stamped non-timed child now carries an ExecutionTime, so it enters the reconcile-candidate
+                    // The re-stamped non-timed child now carries a ScheduledAt, so it enters the reconcile-candidate
                     // state (E1) — index it so the terminal-timed-child reconcile can still reach it.
                     _SyncReconcileCandidate(released);
                     break;
@@ -1624,7 +1624,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         var candidateIds = _timeJobs
             .Values.Where(x =>
                 x.Status == JobStatus.Idle
-                && x.ExecutionTime is null
+                && x.ScheduledAt is null
                 && x.ParentId is { } parentId
                 && (
                     JobContract.IsWorkflowWaitFunction(x.Function)
@@ -1642,7 +1642,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             {
                 if (
                     child.Status != JobStatus.Idle
-                    || child.ExecutionTime is not null
+                    || child.ScheduledAt is not null
                     || child.ParentId is not { } parentId
                     || !_timeJobs.TryGetValue(parentId, out var parent)
                     || !ChainRunConditionRules.IsTerminal(parent.Status)
@@ -1659,7 +1659,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         if (
                             !_timeJobs.TryGetValue(childId, out var liveWait)
                             || liveWait.Status != JobStatus.Idle
-                            || liveWait.ExecutionTime is not null
+                            || liveWait.ScheduledAt is not null
                             || !_timeJobs.TryGetValue(parentId, out var liveParent)
                             || !ChainRunConditionRules.IsTerminal(liveParent.Status)
                         )
@@ -1712,7 +1712,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 if (ChainRunConditionRules.IsParentTerminalGated(child.RunCondition))
                 {
                     var released = _CloneTicker(child);
-                    released.ExecutionTime = now.UtcDateTime;
+                    released.ScheduledAt = now.UtcDateTime;
                     if (released.WorkflowId is not null && !JobContract.IsReservedWorkflowFunction(released.Function))
                     {
                         released.EligibleAt ??= _ComputeEligibleAt(released, now);
@@ -1771,7 +1771,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     // Skips an idle branch and cascades the skip to its whole subtree, returning the number of rows skipped. The node
     // uses <paramref name="reason"/>; every descendant uses <paramref name="cascadeReason"/>. When
-    // <paramref name="requireUnscheduled"/> is set the node is skipped only if it has no ExecutionTime (the
+    // <paramref name="requireUnscheduled"/> is set the node is skipped only if it has no ScheduledAt (the
     // cancellation path's non-timed filter); the cascade always skips regardless (a skipped node's whole tail dies).
     private int _SkipRejectedBranch(
         Guid jobId,
@@ -1824,10 +1824,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         {
             if (
                 job.Status != JobStatus.Idle
-                || (requireUnscheduled && job.ExecutionTime is not null)
+                || (requireUnscheduled && job.ScheduledAt is not null)
                 || (
                     excludeUngatedTimed
-                    && job.ExecutionTime is not null
+                    && job.ScheduledAt is not null
                     && job.RunCondition is null or RunCondition.InProgress
                 )
             )
@@ -1898,7 +1898,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 _timeJobs.TryGetValue(childId, out var join)
                 && join.JoinPolicy is not null
                 && join.Status == JobStatus.Idle
-                && join.ExecutionTime is not null
+                && join.ScheduledAt is not null
                 && _ParentGateAllowsClaim(join)
             )
             {
@@ -1997,7 +1997,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             if (
                 _timeJobs.TryGetValue(childId, out var child)
                 && child.Status == JobStatus.Idle
-                && (child.ExecutionTime is null || (child.RunCondition is not null and not RunCondition.InProgress))
+                && (child.ScheduledAt is null || (child.RunCondition is not null and not RunCondition.InProgress))
             )
             {
                 return true;
@@ -2009,7 +2009,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     private static bool _IsInterruptedCascadeEligible(TTimeJob job, DateTimeOffset now) =>
         job.Status == JobStatus.Idle
-        && (job.ExecutionTime is null || (job.RunCondition is not null and not RunCondition.InProgress))
+        && (job.ScheduledAt is null || (job.RunCondition is not null and not RunCondition.InProgress))
         && !_IsLeaseLive(job.Lease, now);
 
     public Task<int> FinishInterruptedSkipCascadesAsync(int maxBatchSize, CancellationToken cancellationToken = default)
@@ -2078,7 +2078,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                             continue;
                         }
 
-                        if (child.ExecutionTime is not null && child.RunCondition is null or RunCondition.InProgress)
+                        if (child.ScheduledAt is not null && child.RunCondition is null or RunCondition.InProgress)
                         {
                             continue;
                         }
@@ -2152,7 +2152,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                             && postAttempt.ParentId == parentId
                             && postAttempt.Status == JobStatus.Idle
                             && !(
-                                postAttempt.ExecutionTime is not null
+                                postAttempt.ScheduledAt is not null
                                 && postAttempt.RunCondition is null or RunCondition.InProgress
                             )
                         )
@@ -2231,7 +2231,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     // staleness-filtered main peek claims it promptly); a NON-matching one is skipped with its subtree. parentId
     // constrains to one parent (post-terminal, from the executor/cancellation); null reconciles all terminal parents
     // (the sweep follow-up). skipOnly is the poll-time safety net that never releases. Returns the earliest released
-    // ExecutionTime (for RestartIfNeeded) and the number of rows skipped.
+    // ScheduledAt (for RestartIfNeeded) and the number of rows skipped.
     private (DateTime? Earliest, int Skipped) _ReconcileTerminalTimedChildren(
         Guid? parentId,
         bool skipOnly,
@@ -2249,7 +2249,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             if (
                 !_timeJobs.TryGetValue(candidateId, out var child)
                 || child.Status != JobStatus.Idle
-                || (child.ExecutionTime is null && !JobContract.IsWorkflowWaitFunction(child.Function))
+                || (child.ScheduledAt is null && !JobContract.IsWorkflowWaitFunction(child.Function))
                 || child.ParentId is not { } childParentId
                 || !ChainRunConditionRules.IsParentTerminalGated(child.RunCondition)
             )
@@ -2348,7 +2348,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         if (
             !_timeJobs.TryGetValue(candidateId, out var child)
             || child.Status != JobStatus.Idle
-            || (child.ExecutionTime is null && !JobContract.IsWorkflowWaitFunction(child.Function))
+            || (child.ScheduledAt is null && !JobContract.IsWorkflowWaitFunction(child.Function))
             || child.ParentId is not { } childParentId
             || !ChainRunConditionRules.IsParentTerminalGated(child.RunCondition)
         )
@@ -2393,7 +2393,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 return null;
             }
 
-            // A fan-out branch row's ExecutionTime is only re-stamped by the reconcile of its own fan-out node,
+            // A fan-out branch row's ScheduledAt is only re-stamped by the reconcile of its own fan-out node,
             // but if the worker crashed after parent commit and before that callback ran, all-parent recovery must
             // still stamp missing EligibleAt so the dispatch-grace sweep can fail an unrunnable branch.
             if (parentId is null && child.JoinId is not null)
@@ -2401,7 +2401,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 if (
                     child.WorkflowId is not null
                     && child.EligibleAt is null
-                    && child.ExecutionTime is not null
+                    && child.ScheduledAt is not null
                     && !JobContract.IsReservedWorkflowFunction(child.Function)
                 )
                 {
@@ -2418,7 +2418,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 return null;
             }
 
-            if (JobContract.IsWorkflowWaitFunction(child.Function) && child.ExecutionTime is null)
+            if (JobContract.IsWorkflowWaitFunction(child.Function) && child.ScheduledAt is null)
             {
                 discarded ??= [];
                 if (holdsKeyedOperationsLock)
@@ -2438,7 +2438,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             var peekWindowStart = now.UtcDateTime.AddSeconds(-1);
             return
                 parentId is null
-                && child.ExecutionTime is { } due
+                && child.ScheduledAt is { } due
                 && due <= now.UtcDateTime
                 && due > peekWindowStart
                 && child.ChangedAt > peekWindowStart
@@ -2520,7 +2520,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     else if (
                         currentId != parentId
                         && child.Status == JobStatus.Idle
-                        && child.ExecutionTime is { } due
+                        && child.ScheduledAt is { } due
                         && (earliest is null || due < earliest)
                     )
                     {
@@ -2534,14 +2534,14 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     }
 
     // Releases a matching idle timed child: the gate now passes (parent terminal-matched), so it is claimable at its
-    // own ExecutionTime. A future time is left untouched (it runs at its scheduled time); a past-due time is re-stamped
+    // own ScheduledAt. A future time is left untouched (it runs at its scheduled time); a past-due time is re-stamped
     // to now so the staleness-filtered main peek claims it promptly rather than the slow fallback. Returns the
-    // effective (post-restamp) ExecutionTime so the scheduler can be woken for it.
+    // effective (post-restamp) ScheduledAt so the scheduler can be woken for it.
     private DateTime? _ReleaseMatchingTimedChild(Guid childId, DateTimeOffset now)
     {
         while (_timeJobs.TryGetValue(childId, out var child))
         {
-            if (child.Status != JobStatus.Idle || child.ExecutionTime is null)
+            if (child.Status != JobStatus.Idle || child.ScheduledAt is null)
             {
                 return null;
             }
@@ -2549,10 +2549,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             // Preserve an armed wait's exact timeout deadline (parentTerminalAt + timeout) without re-stamping it.
             if (JobContract.IsWorkflowWaitFunction(child.Function))
             {
-                return child.ExecutionTime.Value > now.UtcDateTime ? child.ExecutionTime.Value : now.UtcDateTime;
+                return child.ScheduledAt.Value > now.UtcDateTime ? child.ScheduledAt.Value : now.UtcDateTime;
             }
 
-            if (child.ExecutionTime.Value > now.UtcDateTime)
+            if (child.ScheduledAt.Value > now.UtcDateTime)
             {
                 if (
                     child.WorkflowId is not null
@@ -2567,17 +2567,17 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     if (_TryUpdateTimeJob(childId, stamped, child))
                     {
                         _SyncReconcileCandidate(stamped);
-                        return stamped.ExecutionTime!.Value;
+                        return stamped.ScheduledAt!.Value;
                     }
 
                     continue;
                 }
 
-                return child.ExecutionTime.Value;
+                return child.ScheduledAt.Value;
             }
 
             var released = _CloneTicker(child);
-            released.ExecutionTime = now.UtcDateTime;
+            released.ScheduledAt = now.UtcDateTime;
             if (released.WorkflowId is not null && !JobContract.IsReservedWorkflowFunction(released.Function))
             {
                 released.EligibleAt ??= _ComputeEligibleAt(released, now);
@@ -2974,7 +2974,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         while (
             _timeJobs.TryGetValue(jobId, out var existing)
             && existing.Status == JobStatus.Idle
-            && existing.ExecutionTime is null
+            && existing.ScheduledAt is null
             && _IsHeldBy(existing.Lease, claimOwner)
             && _IsLeaseLive(existing.Lease, now)
         )
@@ -3157,7 +3157,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                                 t.AttemptStartedAt = null;
                                 t.IncompatibleBackoffUntil = null;
                                 t.RetryCount = nextRetryCount;
-                                t.ExecutionTime = now.UtcDateTime + delay;
+                                t.ScheduledAt = now.UtcDateTime + delay;
                                 t.EligibleAt = _ComputeEligibleAt(t, now);
                                 t.ExceptionMessage = _CompensationAttemptTimedOutReason;
                                 t.FailureFingerprint = JobFailureFingerprints.CompensationAttemptTimedOut;
@@ -3301,7 +3301,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         // Match EF Core - only return root items (ParentId == null) with nested children, excluding internal completion rows
         var results = query
             .Where(x => x.ParentId == null && !JobContract.IsWorkflowCompletionFunction(x.Function))
-            .OrderByDescending(x => x.ExecutionTime) // Match EF Core's OrderByDescending(x => x.ExecutionTime)
+            .OrderByDescending(x => x.ScheduledAt) // Match EF Core's OrderByDescending(x => x.ScheduledAt)
             .Select(_BuildTickerHierarchy)
             .ToArray();
 
@@ -3332,7 +3332,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         var totalCount = materialized.Length;
 
         var items = materialized
-            .OrderByDescending(x => x.ExecutionTime) // Match EF Core: execution time, then Id to break ties
+            .OrderByDescending(x => x.ScheduledAt) // Match EF Core: scheduled time, then Id to break ties
             .ThenByDescending(x => x.Id)
             .Skip((pageNumber - 1) * pageSize)
             .Take(pageSize)
@@ -3360,7 +3360,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         var counts = _timeJobs
             .Values.Where(x => x.ParentId == null && !JobContract.IsWorkflowCompletionFunction(x.Function))
             .GroupBy(x => x.Status)
-            .Select(group => (Status: group.Key, Count: group.Count(), LastSeen: group.Max(x => x.ExecutionTime)))
+            .Select(group => (Status: group.Key, Count: group.Count(), LastSeen: group.Max(x => x.ScheduledAt)))
             .OrderByDescending(x => x.LastSeen ?? DateTime.MinValue)
             .Select(x => (x.Status, x.Count))
             .ToList();
@@ -3380,11 +3380,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             .Values.Where(x =>
                 x.ParentId == null
                 && !JobContract.IsWorkflowCompletionFunction(x.Function)
-                && x.ExecutionTime != null
-                && x.ExecutionTime.Value.Date >= startDate
-                && x.ExecutionTime.Value.Date <= endDate
+                && x.ScheduledAt != null
+                && x.ScheduledAt.Value.Date >= startDate
+                && x.ScheduledAt.Value.Date <= endDate
             )
-            .GroupBy(x => new { x.ExecutionTime!.Value.Date, x.Status })
+            .GroupBy(x => new { x.ScheduledAt!.Value.Date, x.Status })
             .Select(group => (group.Key.Date, group.Key.Status, group.Count()))
             .ToList();
 
@@ -3404,7 +3404,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 && x.Lease is { State: RowLeaseState.Active, Holder: not null }
             )
             .GroupBy(x => x.Lease.Holder!)
-            .Select(group => (OwnerId: group.Key, Count: group.Count(), LastSeen: group.Max(x => x.ExecutionTime)))
+            .Select(group => (OwnerId: group.Key, Count: group.Count(), LastSeen: group.Max(x => x.ScheduledAt)))
             .OrderByDescending(x => x.LastSeen ?? DateTime.MinValue)
             .Select(x => (x.OwnerId, x.Count))
             .ToList();
@@ -3938,7 +3938,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         job.SignalOccurrence = stored.SignalOccurrence;
         job.WaitTimeoutTicks = stored.WaitTimeoutTicks;
         job.WaitArmedAt = stored.WaitArmedAt;
-        job.AuthoredExecutionTime = stored.AuthoredExecutionTime;
+        job.AuthoredScheduledAt = stored.AuthoredScheduledAt;
         job.HasDirectWaitChild = stored.HasDirectWaitChild;
         job.HasStaticCompensation = stored.HasStaticCompensation;
         job.CompensationForStepId = stored.CompensationForStepId;
@@ -4287,7 +4287,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                                 t.AttemptStartedAt = null;
                                 t.IncompatibleBackoffUntil = null;
                                 t.RetryCount = nextRetryCount;
-                                t.ExecutionTime = now.UtcDateTime + delay;
+                                t.ScheduledAt = now.UtcDateTime + delay;
                                 t.EligibleAt = _ComputeEligibleAt(t, now);
                                 t.ExceptionMessage = _CompensationAttemptTimedOutReason;
                                 t.FailureFingerprint = JobFailureFingerprints.CompensationAttemptTimedOut;
@@ -4828,8 +4828,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             var inWindow = _cronOccurrences
                 .Values.Where(x =>
                     x.CronJobId == request.CronJobId
-                    && x.ExecutionTime > window.StartExclusiveUtc
-                    && x.ExecutionTime <= window.EndInclusiveUtc
+                    && x.ScheduledAt > window.StartExclusiveUtc
+                    && x.ScheduledAt <= window.EndInclusiveUtc
                 )
                 .Select(projector)
                 .ToArray();
@@ -4849,8 +4849,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         Id = step.OccurrenceId,
                         CronJobId = request.CronJobId,
                         Status = JobStatus.Idle,
-                        ExecutionTime = step.ExecutionTimeUtc,
-                        RecoveredFromUtc = step.ExecutionTimeUtc,
+                        ScheduledAt = step.ScheduledAtUtc,
+                        RecoveredFromUtc = step.ScheduledAtUtc,
                         OnNodeDeath = request.OnNodeDeath,
                         CreatedAt = request.OperationTimeUtc,
                         UpdatedAt = request.OperationTimeUtc,
@@ -4875,7 +4875,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 var repurposed = _CloneCronOccurrence(_cronOccurrences[step.OccurrenceId]);
                 repurposed.Status = JobStatus.Idle;
                 repurposed.Lease = _Revoked(repurposed.Lease);
-                repurposed.RecoveredFromUtc = step.ExecutionTimeUtc;
+                repurposed.RecoveredFromUtc = step.ScheduledAtUtc;
                 repurposed.UpdatedAt = request.OperationTimeUtc;
                 repurposed.ChangedAt = _NextChangeMarker();
                 repurposed.CronJob ??= current;
@@ -4892,8 +4892,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             var toResolve = _cronOccurrences
                 .Values.Where(x =>
                     x.CronJobId == request.CronJobId
-                    && x.ExecutionTime > resolution.RetireFromExclusiveUtc
-                    && x.ExecutionTime <= resolution.RetireThroughInclusiveUtc
+                    && x.ScheduledAt > resolution.RetireFromExclusiveUtc
+                    && x.ScheduledAt <= resolution.RetireThroughInclusiveUtc
                 )
                 .ToArray();
 
@@ -5105,12 +5105,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         var advance = materialization.Advance;
 
         Argument.IsTrue(
-            materialization.ExecutionTimeUtc == advance.ReconciledThroughUtc,
+            materialization.ScheduledAtUtc == advance.ReconciledThroughUtc,
             "The occurrence instant must equal the schedule position's reconciled-through instant.",
             nameof(materialization)
         );
         Argument.IsTrue(
-            materialization.ExecutionTimeUtc == advance.ObservedNextDueUtc,
+            materialization.ScheduledAtUtc == advance.ObservedNextDueUtc,
             "The occurrence instant must equal the observed projection it materializes.",
             nameof(materialization)
         );
@@ -5145,9 +5145,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             // rather than the first, because accounting is an aggregate: several rows may share an instant and any
             // single accounting row takes it.
             var rowsAtInstant = _cronOccurrences
-                .Values.Where(x =>
-                    x.CronJobId == advance.CronJobId && x.ExecutionTime == materialization.ExecutionTimeUtc
-                )
+                .Values.Where(x => x.CronJobId == advance.CronJobId && x.ScheduledAt == materialization.ScheduledAtUtc)
                 .Select(CronOccurrenceAccounting.InstantViewProjector<TCronJob>())
                 .ToArray();
 
@@ -5181,7 +5179,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         Id = _guidGenerator.Create(),
                         CronJobId = current.Id,
                         CronJob = current,
-                        ExecutionTime = materialization.ExecutionTimeUtc,
+                        ScheduledAt = materialization.ScheduledAtUtc,
                         Status = skipForOverlap ? JobStatus.Skipped : JobStatus.Idle,
                         OnNodeDeath = current.OnNodeDeath,
                         CreatedAt = storeUtcNow,
@@ -5351,7 +5349,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             // The position moves with the pause state and revision, so a resumed definition never carries a
             // pre-pause watermark that would read as a backlog spanning the whole pause.
             updated.ReconciledThroughUtc = scheduleAnchorUtc;
-            updated.NextDueUtc = nextOccurrence.ExecutionTime;
+            updated.NextDueUtc = nextOccurrence.ScheduledAt;
             updated.EvaluationFingerprint = nextOccurrence.CronJob?.EvaluationFingerprint;
             updated.FingerprintFailureCount = 0;
             updated.FingerprintRetryAfterUtc = null;
@@ -5454,7 +5452,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     }
 
                     definition.ReconciledThroughUtc = scheduleAnchorUtc;
-                    definition.NextDueUtc = replacement.ExecutionTime;
+                    definition.NextDueUtc = replacement.ScheduledAt;
                 }
                 else
                 {
@@ -5730,15 +5728,15 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         var occurrence = query
             // Only recent/upcoming tasks (not heavily overdue)
-            .Where(x => _CanPeekCronOccurrence(x, now.UtcDateTime) && x.ExecutionTime >= mainSchedulerThreshold)
+            .Where(x => _CanPeekCronOccurrence(x, now.UtcDateTime) && x.ScheduledAt >= mainSchedulerThreshold)
             // MinBy keeps the first of equal instants, as the stable sort it replaces did, without sorting every row.
-            .MinBy(x => x.ExecutionTime);
+            .MinBy(x => x.ScheduledAt);
 
         return Task.FromResult(occurrence is null ? null! : _CloneCronOccurrence(occurrence));
     }
 
     // Cron-occurrence creation is intentionally NOT guarded by a coarse 'jobs.cron-occurrence-creation'
-    // distributed lock. The durable provider deduplicates first creation by (ExecutionTime, CronJobId) and requeues
+    // distributed lock. The durable provider deduplicates first creation by (ScheduledAt, CronJobId) and requeues
     // existing occurrences by id; storage-level dedup is the correctness boundary. A coarse lock would add no
     // correctness and only serialize independent occurrences. Revisit only if evidence shows storage dedup is
     // insufficient.
@@ -5768,7 +5766,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
                 var liveOccurrence = _cronOccurrences.Values.FirstOrDefault(x =>
                     x.CronJobId == context.Id
-                    && x.ExecutionTime == cronJobOccurrences.Key
+                    && x.ScheduledAt == cronJobOccurrences.Key
                     && x.Status is JobStatus.Idle or JobStatus.Queued or JobStatus.InProgress
                 );
                 if (liveOccurrence is not null && liveOccurrence.Id != context.NextCronOccurrence?.Id)
@@ -5784,7 +5782,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     context.NextCronOccurrence is null
                     && CronOccurrenceAccounting.IsInstantAccountedFor(
                         _cronOccurrences
-                            .Values.Where(x => x.CronJobId == context.Id && x.ExecutionTime == cronJobOccurrences.Key)
+                            .Values.Where(x => x.CronJobId == context.Id && x.ScheduledAt == cronJobOccurrences.Key)
                             .Select(CronOccurrenceAccounting.InstantViewProjector<TCronJob>())
                     )
                 )
@@ -5800,7 +5798,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 {
                     if (
                         existingOccurrence.CronJobId != context.Id
-                        || existingOccurrence.ExecutionTime != cronJobOccurrences.Key
+                        || existingOccurrence.ScheduledAt != cronJobOccurrences.Key
                         || !_CanAcquireCronOccurrence(existingOccurrence)
                         || !_TryGrant(existingOccurrence.Lease, now, out var granted)
                     )
@@ -5834,12 +5832,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 }
                 else
                 {
-                    // Create new occurrence (normal case - each execution time gets its own occurrence)
+                    // Create new occurrence (normal case - each scheduled time gets its own occurrence)
                     var newOccurrence = new CronJobOccurrenceEntity<TCronJob>
                     {
                         Id = occurrenceId,
                         CronJobId = context.Id,
-                        ExecutionTime = cronJobOccurrences.Key,
+                        ScheduledAt = cronJobOccurrences.Key,
                         Status = JobStatus.Queued,
                         // A new row's first lease: generation 1 under this node.
                         Lease = RowLeaseRules
@@ -5894,11 +5892,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 _CanFallbackClaim(x.Status, x.Lease, now)
                 && _runFilter.Allows(x.Function)
                 && !saturated.Contains(x.Function)
-                && x.ExecutionTime <= fallbackThreshold
+                && x.ScheduledAt <= fallbackThreshold
                 // A paused definition's occurrence waits for resume, as on the relational providers.
                 && !(_cronJobs.TryGetValue(x.CronJobId, out var definition) && definition.IsPaused)
             ) // Only tasks older than 1 second
-            .OrderBy(x => x.ExecutionTime)
+            .OrderBy(x => x.ScheduledAt)
             .ThenBy(x => x.Id)
             .Take(_MaxFallbackClaimBatchSize)
             .ToArray();
@@ -6610,10 +6608,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         cancellationToken.ThrowIfCancellationRequested();
 
         var snapshot = _cronOccurrences.Values.Where(x => x.CronJobId == cronJobId).ToArray();
-        var range = CronOccurrenceGraphRangeSelector.Select(snapshot.Select(x => x.ExecutionTime), today);
+        var range = CronOccurrenceGraphRangeSelector.Select(snapshot.Select(x => x.ScheduledAt), today);
         var counts = snapshot
-            .Where(x => x.ExecutionTime.Date >= range.StartDate && x.ExecutionTime.Date <= range.EndDate)
-            .GroupBy(x => new { x.ExecutionTime.Date, x.Status })
+            .Where(x => x.ScheduledAt.Date >= range.StartDate && x.ScheduledAt.Date <= range.EndDate)
+            .GroupBy(x => new { x.ScheduledAt.Date, x.Status })
             .Select(group => new CronOccurrenceStatusCount
             {
                 Date = group.Key.Date,
@@ -6632,7 +6630,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         var counts = _cronOccurrences
             .Values.GroupBy(x => x.Status)
-            .Select(group => (Status: group.Key, Count: group.Count(), LastSeen: group.Max(x => x.ExecutionTime)))
+            .Select(group => (Status: group.Key, Count: group.Count(), LastSeen: group.Max(x => x.ScheduledAt)))
             .OrderByDescending(x => x.LastSeen)
             .Select(x => (x.Status, x.Count))
             .ToList();
@@ -6671,10 +6669,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         var counts = _cronOccurrences
             .Values.Where(x =>
                 (cronJobId is null || x.CronJobId == cronJobId)
-                && x.ExecutionTime.Date >= startDate
-                && x.ExecutionTime.Date <= endDate
+                && x.ScheduledAt.Date >= startDate
+                && x.ScheduledAt.Date <= endDate
             )
-            .GroupBy(x => new { x.ExecutionTime.Date, x.Status })
+            .GroupBy(x => new { x.ScheduledAt.Date, x.Status })
             .Select(group => (group.Key.Date, group.Key.Status, group.Count()))
             .ToList();
 
@@ -6690,7 +6688,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         var counts = _cronOccurrences
             .Values.Where(x => x.Lease is { State: RowLeaseState.Active, Holder: not null })
             .GroupBy(x => x.Lease.Holder!)
-            .Select(group => (OwnerId: group.Key, Count: group.Count(), LastSeen: group.Max(x => x.ExecutionTime)))
+            .Select(group => (OwnerId: group.Key, Count: group.Count(), LastSeen: group.Max(x => x.ScheduledAt)))
             .OrderByDescending(x => x.LastSeen)
             .Select(x => (x.OwnerId, x.Count))
             .ToList();
@@ -6770,9 +6768,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     )
     {
         Argument.IsNotNull(occurrence);
-        occurrence.ExecutionTime = _timeProvider.GetUtcNow().UtcDateTime;
+        occurrence.ScheduledAt = _timeProvider.GetUtcNow().UtcDateTime;
         await InsertCronJobOccurrencesAsync([occurrence], cancellationToken).ConfigureAwait(false);
-        return occurrence.ExecutionTime;
+        return occurrence.ScheduledAt;
     }
 
     public Task<int> RemoveCronJobOccurrencesAsync(
@@ -6894,7 +6892,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     // Mirrors EF Core's flat-load + AttachNonTimedDescendantsAsync hydration but uses an in-memory children index.
     // Hydrate the non-timed in-tree subtree down to MaxChainDepth (root = depth 1), carrying the full field
     // set at every level (dropping RetryCount from any level silently resets the retry budget after restart, a
-    // regression that shipped once). Timed descendants (ExecutionTime != null) stay excluded — claimed independently.
+    // regression that shipped once). Timed descendants (ScheduledAt != null) stay excluded — claimed independently.
     private TimeJobEntity _ForQueueTimeJobs(TTimeJob job)
     {
         var root = new TimeJobEntity
@@ -6940,8 +6938,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             CancelRequestedAt = job.CancelRequestedAt,
             IncompatibleBackoffUntil = job.IncompatibleBackoffUntil,
             AttemptStartedAt = job.AttemptStartedAt,
-            ExecutionTime = job.ExecutionTime,
-            AuthoredExecutionTime = job.AuthoredExecutionTime,
+            ScheduledAt = job.ScheduledAt,
+            AuthoredScheduledAt = job.AuthoredScheduledAt,
             Lease = job.Lease,
             OnNodeDeath = job.OnNodeDeath,
             Children = [],
@@ -6972,11 +6970,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         foreach (var childId in directChildren.Keys)
         {
-            // Only children with null ExecutionTime and not workflow waits, matching the EF mapping (timed descendants
+            // Only children with null ScheduledAt and not workflow waits, matching the EF mapping (timed descendants
             // and wait nodes run via the parent gate and wait arming).
             if (
                 !_timeJobs.TryGetValue(childId, out var ch)
-                || ch.ExecutionTime is not null
+                || ch.ScheduledAt is not null
                 || JobContract.IsWorkflowWaitFunction(ch.Function)
             )
             {
@@ -7278,8 +7276,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             TenantId = job.TenantId,
             Culture = job.Culture,
             UICulture = job.UICulture,
-            ExecutionTime = job.ExecutionTime,
-            AuthoredExecutionTime = job.AuthoredExecutionTime,
+            ScheduledAt = job.ScheduledAt,
+            AuthoredScheduledAt = job.AuthoredScheduledAt,
             InitIdentifier = job.InitIdentifier,
             Lease = job.Lease,
             OnNodeDeath = job.OnNodeDeath,
@@ -7352,7 +7350,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             // run back into an ordinary one the moment it round-trips — the same defect shape that once reset
             // RetryCount and handed a restarted job a fresh retry budget.
             RecoveredFromUtc = occurrence.RecoveredFromUtc,
-            ExecutionTime = occurrence.ExecutionTime,
+            ScheduledAt = occurrence.ScheduledAt,
             Lease = occurrence.Lease,
             OnNodeDeath = occurrence.OnNodeDeath,
             ExceptionMessage = occurrence.ExceptionMessage,

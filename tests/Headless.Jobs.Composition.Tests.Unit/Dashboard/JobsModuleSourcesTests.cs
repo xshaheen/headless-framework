@@ -183,7 +183,7 @@ public sealed class JobsModuleSourcesTests : TestBase
 
     private static CronJobOccurrenceEntity<CronJobEntity> _Occurrence(
         CronJobEntity cronJob,
-        DateTime executionTime,
+        DateTime scheduledAt,
         JobStatus status
     ) =>
         new()
@@ -191,12 +191,12 @@ public sealed class JobsModuleSourcesTests : TestBase
             Id = Guid.NewGuid(),
             CronJobId = cronJob.Id,
             Function = cronJob.Function,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
             Status = status,
-            ExecutedAt = new DateTimeOffset(executionTime.AddSeconds(3), TimeSpan.Zero),
+            ExecutedAt = new DateTimeOffset(scheduledAt.AddSeconds(3), TimeSpan.Zero),
             ExceptionMessage = status is JobStatus.Failed ? "boom" : null,
-            CreatedAt = new DateTimeOffset(executionTime.AddMinutes(-1), TimeSpan.Zero),
-            UpdatedAt = new DateTimeOffset(executionTime.AddSeconds(3), TimeSpan.Zero),
+            CreatedAt = new DateTimeOffset(scheduledAt.AddMinutes(-1), TimeSpan.Zero),
+            UpdatedAt = new DateTimeOffset(scheduledAt.AddSeconds(3), TimeSpan.Zero),
         };
 
     [Fact]
@@ -270,7 +270,7 @@ public sealed class JobsModuleSourcesTests : TestBase
             JobsModuleNode.IdleJob(_time.GetUtcNow()),
             JobsModuleNode.IdleJob(_time.GetUtcNow()),
         };
-        batch.ForEach(job => job.ExecutionTime = _time.GetUtcNow().UtcDateTime.AddHours(1));
+        batch.ForEach(job => job.ScheduledAt = _time.GetUtcNow().UtcDateTime.AddHours(1));
 
         // when
         var added = await node
@@ -310,7 +310,7 @@ public sealed class JobsModuleSourcesTests : TestBase
             .Range(0, options.ChangePageSize + 1)
             .Select(_ => JobsModuleNode.IdleJob(_time.GetUtcNow()))
             .ToList();
-        jobs.ForEach(job => job.ExecutionTime = _time.GetUtcNow().UtcDateTime.AddHours(1));
+        jobs.ForEach(job => job.ScheduledAt = _time.GetUtcNow().UtcDateTime.AddHours(1));
         await node.Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>().AddBatchAsync(jobs, AbortToken);
 
         // when
@@ -379,9 +379,9 @@ public sealed class JobsModuleSourcesTests : TestBase
         // given: a chain scheduled through the manager, which stamps the child's causation itself
         await using var node = JobsModuleNode.Create(_time);
         var child = JobsModuleNode.IdleJob(_time.GetUtcNow());
-        child.ExecutionTime = null;
+        child.ScheduledAt = null;
         var parent = JobsModuleNode.IdleJob(_time.GetUtcNow());
-        parent.ExecutionTime = _time.GetUtcNow().UtcDateTime.AddHours(1);
+        parent.ScheduledAt = _time.GetUtcNow().UtcDateTime.AddHours(1);
         parent.CorrelationId = "ord-7";
         parent.Children = [child];
         var added = await node
@@ -501,7 +501,7 @@ public sealed class JobsModuleSourcesTests : TestBase
             .Select(i =>
             {
                 var job = JobsModuleNode.IdleJob(now);
-                job.ExecutionTime = now.UtcDateTime.AddSeconds(i);
+                job.ScheduledAt = now.UtcDateTime.AddSeconds(i);
                 job.CorrelationId = "ord-7";
                 return job;
             })
@@ -566,7 +566,7 @@ public sealed class JobsModuleSourcesTests : TestBase
     private async Task<Guid> _DrainPublisherAsync(JobsModuleNode node)
     {
         var sentinel = JobsModuleNode.IdleJob(_time.GetUtcNow());
-        sentinel.ExecutionTime = _time.GetUtcNow().UtcDateTime.AddDays(1);
+        sentinel.ScheduledAt = _time.GetUtcNow().UtcDateTime.AddDays(1);
         await node.Store.AddTimeJobsAsync([sentinel], AbortToken);
         node.Services.GetRequiredService<JobsChangePublisher>()
             .Enqueue(JobChangeKind.TimeJob, sentinel.Id, affectsAttention: false);

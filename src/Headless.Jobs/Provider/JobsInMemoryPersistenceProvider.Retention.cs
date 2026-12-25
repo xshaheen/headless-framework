@@ -108,18 +108,18 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         {
             if (
                 occurrence.Status is not (JobStatus.Idle or JobStatus.Queued)
-                && (!lastRuns.TryGetValue(occurrence.CronJobId, out var lastRun) || occurrence.ExecutionTime > lastRun)
+                && (!lastRuns.TryGetValue(occurrence.CronJobId, out var lastRun) || occurrence.ScheduledAt > lastRun)
             )
             {
-                lastRuns[occurrence.CronJobId] = occurrence.ExecutionTime;
+                lastRuns[occurrence.CronJobId] = occurrence.ScheduledAt;
             }
         }
 
         var expired = rows.Where(row =>
                 rules.IsOccurrenceExpired(row.Value.Status, row.Value.ExecutedAt)
-                && row.Value.ExecutionTime < lastRuns[row.Value.CronJobId]
+                && row.Value.ScheduledAt < lastRuns[row.Value.CronJobId]
                 && _cronJobs.TryGetValue(row.Value.CronJobId, out var cronJob)
-                && row.Value.ExecutionTime <= cronJob.ReconciledThroughUtc
+                && row.Value.ScheduledAt <= cronJob.ReconciledThroughUtc
             )
             .OrderBy(static row => row.Value.ExecutedAt)
             .Take(rules.MaxPerPass);

@@ -144,7 +144,7 @@ public abstract class JobsStoreOutageConformanceTests<TFixture>(TFixture fixture
                     Id = id,
                     Function = OutageJobsModule.FunctionName,
                     // wall-clock: the store compares the due time with its own clock
-                    ExecutionTime = DateTime.UtcNow + dueIn,
+                    ScheduledAt = DateTime.UtcNow + dueIn,
                     Retries = 3,
                     OnNodeDeath = NodeDeathPolicy.Retry,
                 },

@@ -286,9 +286,9 @@ public abstract class JobsOccupiedInstantConformanceTests<TFixture>(TFixture fix
             {
                 var cronId = Guid.NewGuid();
                 await fixture.SeedCronJobAsync(cronId, "matrix-claim", "* * * * *", NodeDeathPolicy.Retry, ct);
-                var executionTime = (await _ReadWholeSecondStoreNowAsync(ct)).AddMinutes(-1);
+                var scheduledAt = (await _ReadWholeSecondStoreNowAsync(ct)).AddMinutes(-1);
                 var occurrenceId = Guid.NewGuid();
-                await _SeedCaseAsync(cronId, occurrenceId, testCase, executionTime, ct);
+                await _SeedCaseAsync(cronId, occurrenceId, testCase, scheduledAt, ct);
 
                 var context = new JobManagerDispatchContext(cronId)
                 {
@@ -299,7 +299,7 @@ public abstract class JobsOccupiedInstantConformanceTests<TFixture>(TFixture fix
                 };
 
                 var claimed = await persistence
-                    .QueueCronJobOccurrencesAsync((executionTime, [context]), ct)
+                    .QueueCronJobOccurrencesAsync((scheduledAt, [context]), ct)
                     .ToArrayAsync(ct);
 
                 if (testCase.AccountsForInstant)
@@ -408,7 +408,7 @@ public abstract class JobsOccupiedInstantConformanceTests<TFixture>(TFixture fix
         Guid cronJobId,
         Guid occurrenceId,
         MatrixCase testCase,
-        DateTime executionTime,
+        DateTime scheduledAt,
         CancellationToken cancellationToken
     ) =>
         // A live row is seeded WITHOUT a lease so the claim path's acquire predicate is not the thing under test;
@@ -420,7 +420,7 @@ public abstract class JobsOccupiedInstantConformanceTests<TFixture>(TFixture fix
             ownerId: null,
             NodeDeathPolicy.Retry,
             lockedUntil: null,
-            executionTime,
+            scheduledAt,
             cancellationToken,
             testCase.SkippedReason,
             testCase.Disposition,
@@ -460,6 +460,6 @@ public abstract class JobsOccupiedInstantConformanceTests<TFixture>(TFixture fix
                 NextDueUtc = position.NextDueUtc.AddMinutes(1),
                 RequireProjectionDue = true,
             },
-            ExecutionTimeUtc = position.NextDueUtc,
+            ScheduledAtUtc = position.NextDueUtc,
         };
 }

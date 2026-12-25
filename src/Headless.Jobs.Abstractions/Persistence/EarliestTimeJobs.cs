@@ -22,7 +22,7 @@ public sealed record EarliestTimeJobs
     public DateTime? StoreUtcNow { get; init; }
 
     /// <summary>
-    /// Every acquirable job inside the earliest pending second, ordered by execution time, with the child hierarchy
+    /// Every acquirable job inside the earliest pending second, ordered by scheduled time, with the child hierarchy
     /// attached. Empty when nothing is due.
     /// </summary>
     public TimeJobEntity[] Jobs { get; init; } = [];

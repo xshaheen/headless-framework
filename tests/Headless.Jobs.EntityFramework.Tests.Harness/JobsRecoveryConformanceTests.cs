@@ -33,7 +33,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
             result.Should().NotBeNull();
             result!.CoalescedRun.Should().NotBeNull();
             result
-                .CoalescedRun!.ExecutionTime.Should()
+                .CoalescedRun!.ScheduledAt.Should()
                 .BeCloseTo(seeded.NextDueUtc, _Tolerance, "the run reports the earliest missed instant");
             result
                 .CoalescedRun.RecoveredFromUtc.Should()
@@ -179,7 +179,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
             );
 
             result!.CoalescedRun.Should().NotBeNull("the later tick was genuinely missed even though the earliest ran");
-            result.CoalescedRun!.ExecutionTime.Should().BeCloseTo(secondMissed, _Tolerance);
+            result.CoalescedRun!.ScheduledAt.Should().BeCloseTo(secondMissed, _Tolerance);
             result.CoalescedRun.RecoveredFromUtc.Should().NotBeNull();
             result
                 .CoalescedRun.RecoveredFromUtc!.Value.Should()
@@ -393,7 +393,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
                 };
 
                 var claimed = await persistence
-                    .QueueCronJobOccurrencesAsync((coalesced.ExecutionTime, [dispatch]), ct)
+                    .QueueCronJobOccurrencesAsync((coalesced.ScheduledAt, [dispatch]), ct)
                     .ToArrayAsync(ct);
 
                 var occurrence = claimed.Should().ContainSingle().Which;
@@ -490,7 +490,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
     private async Task<Guid> _SeedOccurrenceAsync(
         Guid cronId,
         JobStatus status,
-        DateTime executionTime,
+        DateTime scheduledAt,
         string? ownerId = null,
         bool activeLease = false,
         CancellationToken cancellationToken = default
@@ -504,7 +504,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
             ownerId,
             NodeDeathPolicy.Retry,
             activeLease ? FixedInstants.FarFutureUtc : null,
-            executionTime,
+            scheduledAt,
             cancellationToken
         );
         return id;
