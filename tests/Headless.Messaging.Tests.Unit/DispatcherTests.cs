@@ -549,17 +549,17 @@ public sealed class DispatcherTests : TestBase
         await using var dispatcher = await _CreateStartedDispatcherAsync(sender: sender, configure: o =>
             o.ShutdownTimeout = TimeSpan.FromSeconds(10)
         );
-        await _EnqueueCommittedAsync(dispatcher, 1, 2);
+        await using var idleDispatcher = await _CreateStartedDispatcherAsync();
+        await _EnqueueCommittedAsync(dispatcher, 1);
         await sender.WaitForStartedAsync(1).Bounded();
         sender.Accept(1);
-        await sender.WaitForStartedAsync(2).Bounded();
-        sender.Accept(2);
 
+        // A single pending row leaves every other slot free, so a stop that waits for one slot too few ends at once. The
+        // idle dispatcher stops later along the same path, so a stop that ends too early has ended by the time it does.
         var disposeTask = dispatcher.DisposeAsync(TimeSpan.FromSeconds(10), AbortToken).AsTask();
+        await idleDispatcher.DisposeAsync(TimeSpan.FromSeconds(10), AbortToken).AsTask().Bounded();
 
         disposeTask.IsCompleted.Should().BeFalse("a sent row left unmarked is sent again by the relay");
-        sender.Mark(2);
-        disposeTask.IsCompleted.Should().BeFalse("the first row is still being marked");
         sender.Mark(1);
         await disposeTask.Bounded();
     }
