@@ -19,6 +19,7 @@ public sealed partial class EndpointsIncrementalSourceGeneratorTests : TestBase
     [InlineData("public sealed record Orders : IEndpointGroup { @Map }", "Orders")]
     [InlineData("public struct Orders : IEndpointGroup { @Map }", "Orders")]
     [InlineData("public record struct Orders : IEndpointGroup { @Map }", "Orders")]
+    [InlineData("public ref struct Orders : IEndpointGroup { @Map }", "Orders")]
     [InlineData(
         "internal static class Feature { internal sealed class Orders : IEndpointGroup { @Map } }",
         "Feature.Orders"
@@ -54,6 +55,60 @@ public sealed partial class EndpointsIncrementalSourceGeneratorTests : TestBase
 
         _Errors(compilation).Should().BeEmpty();
         _MappedTypes(driver).Should().Equal("global::Shop.Orders");
+    }
+
+    [Theory]
+    [InlineData("[System.Obsolete] public sealed class Orders : IEndpointGroup { @Map }", "Orders")]
+    [InlineData("[System.Obsolete(\"Use V2\")] public sealed class Orders : IEndpointGroup { @Map }", "Orders")]
+    [InlineData(
+        "[System.Obsolete] public static class V1 { public sealed class Orders : IEndpointGroup { @Map } }",
+        "V1.Orders"
+    )]
+    public void should_map_an_obsolete_group_without_a_warning(string declaration, string typeName)
+    {
+        var driver = _Run(declaration, out var compilation);
+
+        compilation.Where(diagnostic => diagnostic.Id is "CS0612" or "CS0618").Should().BeEmpty();
+        _MappedTypes(driver).Should().Equal($"global::Shop.{typeName}");
+    }
+
+    [Theory]
+    [InlineData("public abstract class Base : IEndpointGroup { @Map } public sealed class Orders : Base;")]
+    [InlineData("public interface IBase : IEndpointGroup; public sealed class Orders : IBase { @Map }")]
+    public void should_report_only_the_base_when_a_group_inherits_the_interface(string declaration)
+    {
+        var driver = _Run(declaration, out _);
+
+        driver.GetRunResult().Diagnostics.Should().ContainSingle().Which.Id.Should().Be("HE001");
+        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_map_only_the_groups_of_its_own_assembly()
+    {
+        // given
+        GeneratorTestHelper.Run(
+            GeneratorTestHelper.CreateCompilation("Library", [("library.cs", _Source(_ValidGroup))]),
+            out var library
+        );
+        var host = GeneratorTestHelper.CreateCompilation(
+            "Host",
+            [
+                (
+                    "host.cs",
+                    _Source(
+                        "public sealed class HostEndpoints : IEndpointGroup { public static void Map(IEndpointRouteBuilder endpoints) => endpoints.MapEndpoints<Library.EndpointsModule>(); }"
+                    )
+                ),
+            ]
+        );
+
+        // when
+        var driver = GeneratorTestHelper.Run(host.AddReferences(library.ToMetadataReference()), out var compiled);
+
+        // then
+        _Errors(compiled.GetDiagnostics(AbortToken)).Should().BeEmpty();
+        _MappedTypes(driver).Should().Equal("global::Shop.HostEndpoints");
     }
 
     [Theory]
@@ -113,6 +168,16 @@ public sealed partial class EndpointsIncrementalSourceGeneratorTests : TestBase
     [InlineData(
         "HE003",
         "public static class Feature { private sealed class Orders : IEndpointGroup { @Map } }",
+        "Shop.Feature.Orders"
+    )]
+    [InlineData(
+        "HE003",
+        "public class Feature { protected sealed class Orders : IEndpointGroup { @Map } }",
+        "Shop.Feature.Orders"
+    )]
+    [InlineData(
+        "HE003",
+        "file static class Feature { public sealed class Orders : IEndpointGroup { @Map } }",
         "Shop.Feature.Orders"
     )]
     [InlineData("HE003", "file sealed class Orders : IEndpointGroup { @Map }", "Shop.Orders")]

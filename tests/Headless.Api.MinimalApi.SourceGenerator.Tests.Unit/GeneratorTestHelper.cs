@@ -42,6 +42,10 @@ internal static class GeneratorTestHelper
 
     public static GeneratorDriver Run(CSharpCompilation compilation) => _CreateDriver().RunGenerators(compilation);
 
+    /// <summary>Runs the generator and returns the compilation that includes the generated source.</summary>
+    public static GeneratorDriver Run(CSharpCompilation compilation, out Compilation outputCompilation) =>
+        _CreateDriver().RunGeneratorsAndUpdateCompilation(compilation, out outputCompilation, out _);
+
     public static CSharpCompilation CreateCompilation(
         string assemblyName,
         IReadOnlyCollection<(string Path, string Source)> sources

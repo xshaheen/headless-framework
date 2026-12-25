@@ -8,6 +8,8 @@
 
 #nullable enable
 
+#pragma warning disable CS0612, CS0618
+
 namespace Orders.Api
 {
     /// <summary>Every endpoint group of this assembly. Map it with <c>app.MapEndpoints&lt;EndpointsModule&gt;()</c>.</summary>

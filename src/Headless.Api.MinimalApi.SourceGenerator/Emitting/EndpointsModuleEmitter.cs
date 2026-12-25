@@ -20,6 +20,10 @@ internal static class EndpointsModuleEmitter
         var writer = new SourceCodeBuilder();
 
         writer.AppendSourceHeader("Headless.Api.MinimalApi.SourceGenerator");
+
+        // [Obsolete] warns whoever maps the group by hand, and an application cannot suppress a warning in this file.
+        writer.AppendLine("#pragma warning disable CS0612, CS0618");
+        writer.NewLine();
         writer.AppendLine($"namespace {NamespaceName.From(model.AssemblyName)}");
         writer.OpenBracket();
         writer.AppendLine(

@@ -263,7 +263,7 @@ public static class RouteBuilderExtensions
     /// <returns><paramref name="endpoints"/> for chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> is <see langword="null"/>.</exception>
     public static IEndpointRouteBuilder MapEndpoints<TGroup>(this IEndpointRouteBuilder endpoints)
-        where TGroup : IEndpointGroup
+        where TGroup : IEndpointGroup, allows ref struct
     {
         Argument.IsNotNull(endpoints);
 
