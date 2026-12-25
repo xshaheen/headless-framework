@@ -125,6 +125,11 @@ public sealed class RetryPolicyOptions
     /// dispatch-crashed message) and picks it up.
     /// Lower this for faster crash-recovery; raise it to reduce storage scan pressure during
     /// burst publishes.
+    /// <para>
+    /// A row whose first attempt follows at once is stored leased for this long, or for <see cref="DispatchTimeout"/> when
+    /// that is shorter, so the attempt starts without a second write. Below 10 seconds the row is stored unleased and the
+    /// attempt takes its own lease.
+    /// </para>
     /// </remarks>
     public TimeSpan InitialDispatchGrace { get; set; } = TimeSpan.FromSeconds(30);
 

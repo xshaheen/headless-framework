@@ -782,14 +782,29 @@ internal sealed partial class InMemoryDataStorage(
                 InboxRetention = retention,
                 SequenceKey = message.SequenceKey,
             };
+            if (message.FirstAttemptLease is { } firstLease)
+            {
+                stored.Lease = _GrantFirstAttempt(now, firstLease.Duration);
+                stored.InlineAttempts = 1;
+                stored.InboxAttemptFence = new InboxAttemptFence(
+                    stored.StorageId,
+                    stored.Lane,
+                    key.Generation,
+                    incarnationId,
+                    guidGenerator.Create(),
+                    stored.Lease.Generation
+                );
+            }
+
             _StampChange(stored);
 
             ReceivedMessages[stored.StorageId] = stored;
             _inboxIdentityIndex[key] = stored.StorageId;
 
-            return ValueTask.FromResult(
-                new InboxAdmissionResult(InboxAdmissionDisposition.Winner, _ToSnapshot(stored))
-            );
+            var admitted = _ToSnapshot(stored);
+            admitted.FirstAttemptLease = message.FirstAttemptLease;
+
+            return ValueTask.FromResult(new InboxAdmissionResult(InboxAdmissionDisposition.Winner, admitted));
         }
     }
 
@@ -1013,6 +1028,13 @@ internal sealed partial class InMemoryDataStorage(
             Retries = 0,
             InlineAttempts = 0,
         };
+        // A row that waits for its publish time is dispatched by whichever host claims it then.
+        if (publishAt is null && message.FirstAttemptLease is { } firstLease)
+        {
+            stored.Lease = _GrantFirstAttempt(added, firstLease.Duration);
+            stored.InlineAttempts = 1;
+            stored.FirstAttemptLease = firstLease;
+        }
 
         var row = new MemoryMessage
         {
@@ -1024,6 +1046,7 @@ internal sealed partial class InMemoryDataStorage(
             TransportName = stored.TransportName,
             Retries = stored.Retries,
             InlineAttempts = stored.InlineAttempts,
+            Lease = stored.Lease,
             Added = stored.Added,
             ExpiresAt = stored.ExpiresAt,
             NextRetryAt = stored.NextRetryAt,
@@ -1774,6 +1797,14 @@ internal sealed partial class InMemoryDataStorage(
 
         current.Lease = granted.Next;
         return true;
+    }
+
+    /// <summary>The lease a new row starts with when its insert takes it for the row's first attempt.</summary>
+    private RowLeaseSnapshot _GrantFirstAttempt(DateTimeOffset now, TimeSpan duration)
+    {
+        return RowLeaseRules
+            .Grant(default, now, duration, new LeaseGrantOptions { Holder = nodeMembership.GetLeaseHolder() })
+            .Next;
     }
 
     private List<MediumMessage> _ClaimMessagesOfNeedRetry(
