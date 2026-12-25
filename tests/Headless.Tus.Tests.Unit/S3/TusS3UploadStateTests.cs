@@ -8,6 +8,14 @@ namespace Tests.S3;
 
 public sealed class TusS3UploadStateTests : TestBase
 {
+    private static readonly string[] _ClaimMembers =
+    [
+        "claimToken",
+        "claimExpiresAt",
+        "isConsumed",
+        "replacedExpiresAt",
+    ];
+
     [Fact]
     public void should_round_trip_every_field()
     {
@@ -127,6 +135,44 @@ public sealed class TusS3UploadStateTests : TestBase
         plain.Should().NotContainKey("expiresAt");
         plain.Should().NotContainKey("removalClaimedAt");
         TusS3CompletedRecord.FromJson(Encoding.UTF8.GetBytes(plain.ToJsonString())).ExpiresAt.Should().BeNull();
+    }
+
+    [Fact]
+    public void should_round_trip_a_consumers_claim_and_write_nothing_for_an_upload_without_one()
+    {
+        // given
+        var now = new DateTimeOffset(2026, 10, 28, 12, 0, 0, TimeSpan.Zero);
+        var record = new TusS3CompletedRecord
+        {
+            UploadLength = 5,
+            ClaimToken = Guid.NewGuid(),
+            ClaimExpiresAt = now,
+            RemovalClaimedAt = now.AddMinutes(-1),
+            IsConsumed = true,
+            ReplacedExpiresAt = now.AddDays(7),
+        };
+
+        // when
+        var read = TusS3CompletedRecord.FromJson(record.ToJson());
+
+        // then
+        read.Should().BeEquivalentTo(record);
+
+        // and a record without a claim is the record a build without them wrote and reads
+        var plain = JsonNode.Parse(new TusS3CompletedRecord { UploadLength = 5 }.ToJson())!.AsObject();
+        plain.Should().NotContainKeys(_ClaimMembers);
+    }
+
+    [Fact]
+    public void should_never_read_a_claim_from_the_state_a_completion_copies_into_the_record()
+    {
+        // when
+        var stateMembers = TusS3JsonContext.Default.TusS3UploadState.Properties.Select(property => property.Name);
+        var recordMembers = TusS3JsonContext.Default.TusS3CompletedRecord.Properties.Select(property => property.Name);
+
+        // then
+        recordMembers.Should().Contain(_ClaimMembers);
+        stateMembers.Should().NotIntersectWith(_ClaimMembers);
     }
 
     [Fact]

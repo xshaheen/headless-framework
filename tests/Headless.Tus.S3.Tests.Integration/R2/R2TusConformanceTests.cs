@@ -30,5 +30,9 @@ public sealed class R2TusS3UploadLifecycleConformanceTests(TusS3R2Fixture fixtur
     : TusUploadLifecycleConformanceTestsBase<TusS3Store>(fixture);
 
 [Collection<TusS3R2Fixture>]
+public sealed class R2TusS3UploadClaimConformanceTests(TusS3R2Fixture fixture)
+    : TusUploadClaimConformanceTestsBase<TusS3Store>(fixture);
+
+[Collection<TusS3R2Fixture>]
 public sealed class R2TusS3ConcatenationConformanceTests(TusS3R2Fixture fixture)
     : TusConcatenationConformanceTestsBase<TusS3Store>(fixture);

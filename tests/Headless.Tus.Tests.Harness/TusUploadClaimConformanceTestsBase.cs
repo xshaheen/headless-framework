@@ -281,7 +281,7 @@ public abstract class TusUploadClaimConformanceTestsBase<TStore>(ITusConformance
     }
 
     [Fact]
-    public virtual async Task should_refuse_to_claim_an_upload_a_pass_is_removing()
+    public virtual async Task should_give_an_overdue_upload_to_the_pass_or_to_the_consumer_that_names_it_meanwhile()
     {
         // given - an overdue upload
         var (store, clock) = await _CreateHostAsync();
@@ -301,9 +301,9 @@ public abstract class TusUploadClaimConformanceTestsBase<TStore>(ITusConformance
             AbortToken
         );
 
-        // then
-        claimed.Should().BeFalse();
-        (await store.FileExistAsync(fileId, AbortToken)).Should().BeFalse();
+        // then - a store either commits the removal first, or finds the claim when it deletes, and never does both
+        claimed.Should().NotBeNull();
+        (await store.FileExistAsync(fileId, AbortToken)).Should().Be(claimed!.Value);
     }
 
     /// <summary>A host over the shared storage, whose clock runs <paramref name="ahead"/> of the first one's.</summary>
