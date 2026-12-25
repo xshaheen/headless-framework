@@ -11,8 +11,9 @@ namespace Tests;
 /// </summary>
 /// <remarks>
 /// Two dead-letter copies with different sequence numbers mean two messages were enqueued, which a retried send that had
-/// already landed would do. One sequence number taken twice means the broker handed a completed copy back. Each queue a
-/// session reads is that session's alone for the run, so the queue name keys its entries.
+/// already landed would do. One sequence number taken twice means the broker handed one message out twice, which the
+/// emulator does under two overlapping locks and accepts both completions; the lock tokens tell the two apart. Each queue
+/// a session reads is that session's alone for the run, so the queue name keys its entries.
 /// </remarks>
 internal static class AzureServiceBusDeliveryJournal
 {
@@ -20,14 +21,27 @@ internal static class AzureServiceBusDeliveryJournal
         StringComparer.Ordinal
     );
 
+    // The message id is in the key because a second emulator numbers its queues from one again.
+    private static readonly ConcurrentDictionary<
+        (string QueueName, long SequenceNumber, string MessageId),
+        byte
+    > _DeadLettersTaken = new();
+
     public static void RecordDelivery(string queueName, ServiceBusReceivedMessage message)
     {
         _Record(queueName, "delivered", message);
     }
 
-    public static void RecordDeadLetterTaken(string queueName, ServiceBusReceivedMessage message)
+    /// <summary>
+    /// Records a dead-letter copy the drain completed and returns whether it is a message no earlier read of
+    /// <paramref name="queueName"/> took, so a message the broker hands out twice counts once. A second message with the
+    /// same message id has its own sequence number and counts again.
+    /// </summary>
+    public static bool RecordDeadLetterTaken(string queueName, ServiceBusReceivedMessage message)
     {
-        _Record(queueName, "dead-letter taken", message);
+        var isFirst = _DeadLettersTaken.TryAdd((queueName, message.SequenceNumber, message.MessageId), 0);
+        _Record(queueName, isFirst ? "dead-letter taken" : "dead-letter handed out again", message);
+        return isFirst;
     }
 
     public static string Describe(string queueName)
@@ -46,7 +60,7 @@ internal static class AzureServiceBusDeliveryJournal
             .Enqueue(
                 string.Create(
                     CultureInfo.InvariantCulture,
-                    $"  {seenAt:HH:mm:ss.fff} {what}: MessageId={message.MessageId} SequenceNumber={message.SequenceNumber} EnqueuedTime={message.EnqueuedTime:HH:mm:ss.fff} DeliveryCount={message.DeliveryCount} LockedUntil={message.LockedUntil:HH:mm:ss.fff} DeadLetterReason={message.DeadLetterReason}"
+                    $"  {seenAt:HH:mm:ss.fff} {what}: MessageId={message.MessageId} SequenceNumber={message.SequenceNumber} EnqueuedTime={message.EnqueuedTime:HH:mm:ss.fff} DeliveryCount={message.DeliveryCount} LockedUntil={message.LockedUntil:HH:mm:ss.fff} LockToken={message.LockToken} DeadLetterReason={message.DeadLetterReason}"
                 )
             );
     }

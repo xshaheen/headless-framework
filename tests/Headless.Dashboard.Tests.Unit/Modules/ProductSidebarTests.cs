@@ -4,6 +4,7 @@ using System.Text.Json;
 using Headless.Dashboard;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Tests.Modules.Fixtures;
 
 namespace Tests.Modules;
@@ -118,7 +119,7 @@ public sealed class ProductSidebarTests : TestBase
             "/headless",
             provider.GetRequiredService<DashboardManifestProvider>().Manifest,
             session,
-            new HeadlessDashboardOptions(),
+            provider.GetRequiredService<IOptions<HeadlessDashboardOptions>>().Value,
             provider.GetRequiredService<DashboardAssetCatalog>()
         );
     }

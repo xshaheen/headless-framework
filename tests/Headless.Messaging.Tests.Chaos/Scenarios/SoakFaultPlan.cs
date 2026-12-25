@@ -16,6 +16,9 @@ public enum SoakFaultKind
     /// <summary>Cuts every database connection and refuses new ones for the fault's length.</summary>
     StorageCut,
 
+    /// <summary>Kills the database server and starts it again, which aborts its transactions and sessions.</summary>
+    StorageCrash,
+
     /// <summary>Stops one host gracefully and starts a replacement.</summary>
     HostRestart,
 }
@@ -24,14 +27,22 @@ public enum SoakFaultKind
 public sealed record SoakFault(TimeSpan At, SoakFaultKind Kind, TimeSpan Length, int Host)
 {
     public override string ToString() =>
-        Kind == SoakFaultKind.HostRestart
-            ? string.Create(CultureInfo.InvariantCulture, $"{At.TotalSeconds:F1}s {Kind} host {Host}")
-            : string.Create(CultureInfo.InvariantCulture, $"{At.TotalSeconds:F1}s {Kind} {Length.TotalSeconds:F1}s");
+        Kind switch
+        {
+            SoakFaultKind.HostRestart => string.Create(
+                CultureInfo.InvariantCulture,
+                $"{At.TotalSeconds:F1}s {Kind} host {Host}"
+            ),
+            // The server is back once it answers, so the plan sets no length.
+            SoakFaultKind.StorageCrash => string.Create(CultureInfo.InvariantCulture, $"{At.TotalSeconds:F1}s {Kind}"),
+            _ => string.Create(CultureInfo.InvariantCulture, $"{At.TotalSeconds:F1}s {Kind} {Length.TotalSeconds:F1}s"),
+        };
 }
 
 /// <summary>
 /// The faults one soak run injects, picked from its seed alone. The same seed always yields the same sequence, so a
-/// failed run that printed its seed replays exactly.
+/// failed run that printed its seed replays exactly. Kinds come from a shuffled bag that refills once empty, so a plan
+/// with at least as many faults as kinds injects every kind.
 /// </summary>
 public sealed record SoakFaultPlan(int Seed, IReadOnlyList<SoakFault> Faults)
 {
@@ -46,7 +57,7 @@ public sealed record SoakFaultPlan(int Seed, IReadOnlyList<SoakFault> Faults)
     {
         var random = new Random(seed);
         var slot = duration / faults;
-        var kinds = Enum.GetValues<SoakFaultKind>();
+        var bag = new List<SoakFaultKind>();
         var plan = new List<SoakFault>(faults);
 
         for (var i = 0; i < faults; i++)
@@ -54,7 +65,15 @@ public sealed record SoakFaultPlan(int Seed, IReadOnlyList<SoakFault> Faults)
             var at = (slot * i) + (slot * 0.5 * random.NextDouble());
             var longest = TimeSpan.FromTicks(Math.Min(_LongestFault.Ticks, (long)(slot.Ticks * 0.4)));
             var length = _ShortestFault + ((longest - _ShortestFault) * random.NextDouble());
-            var kind = kinds[random.Next(kinds.Length)];
+
+            if (bag.Count == 0)
+            {
+                bag.AddRange(Enum.GetValues<SoakFaultKind>());
+            }
+
+            var drawn = random.Next(bag.Count);
+            var kind = bag[drawn];
+            bag.RemoveAt(drawn);
             var host = random.Next(hosts);
 
             plan.Add(new SoakFault(at, kind, length < _ShortestFault ? _ShortestFault : length, host));

@@ -610,7 +610,7 @@ public static class SetupApi
         else
         {
             // ASP.NET Core's path overload builds fresh options and ignores the configured ones, so they are built here
-            // the same way, carrying the diagnostics callback that keeps unreadable requests out of the error log.
+            // the same way, carrying the diagnostics callback that keeps answered failures out of the error log.
             var configured = app.ApplicationServices.GetRequiredService<IOptions<ExceptionHandlerOptions>>().Value;
             app.UseExceptionHandler(
                 new ExceptionHandlerOptions

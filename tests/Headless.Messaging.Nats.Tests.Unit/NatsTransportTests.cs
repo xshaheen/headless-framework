@@ -79,7 +79,7 @@ public sealed class NatsTransportTests : TestBase
         result.Succeeded.Should().BeFalse();
         result
             .Exception.Should()
-            .BeOfType<PublisherSentFailedException>()
+            .BeOfType<MessageSendFailedException>()
             .Which.InnerException.Should()
             .BeOfType<NatsJSPublishNoResponseException>();
         result.Exception!.Message.Should().Contain("stream 'headless-bus-orders'");
@@ -113,7 +113,7 @@ public sealed class NatsTransportTests : TestBase
         result.Succeeded.Should().BeFalse();
         result
             .Exception.Should()
-            .BeOfType<PublisherSentFailedException>()
+            .BeOfType<MessageSendFailedException>()
             .Which.Message.Should()
             .Contain("seq=0")
             .And.Contain("stream 'headless-bus-orders' does not capture the subject")
@@ -173,7 +173,7 @@ public sealed class NatsTransportTests : TestBase
         result.Succeeded.Should().BeFalse();
         result
             .Exception.Should()
-            .BeOfType<PublisherSentFailedException>()
+            .BeOfType<MessageSendFailedException>()
             .Which.InnerException.Should()
             .BeAssignableTo<OperationCanceledException>();
     }

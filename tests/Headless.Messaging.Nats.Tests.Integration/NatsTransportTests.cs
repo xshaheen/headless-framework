@@ -46,10 +46,6 @@ public sealed class NatsTransportTests(NatsFixture fixture) : TransportTestsBase
     protected override TransportCapabilities Capabilities =>
         new()
         {
-            SupportsOrdering = true,
-            SupportsDeadLetter = false,
-            SupportsPriority = false,
-            SupportsDelayedDelivery = false,
             SupportsBusTransport = true,
             SupportsQueueTransport = true,
             SupportsHeaders = true,

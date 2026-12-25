@@ -4,6 +4,7 @@ using System.Data;
 using Headless;
 using Headless.Hosting;
 using Headless.Permissions;
+using Headless.Primitives;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;

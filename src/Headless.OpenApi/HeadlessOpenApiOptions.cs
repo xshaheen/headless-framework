@@ -40,7 +40,7 @@ public sealed class HeadlessOpenApiOptions
     /// Whether every operation documents the 404, 409, and 422 problem responses. Default is <see langword="true"/>.
     /// </summary>
     /// <remarks>
-    /// These are the statuses the exception handler and the <c>ApiResult</c> conversion write for not-found,
+    /// These are the statuses the exception handler and the <c>Result&lt;T&gt;</c> conversion write for not-found,
     /// conflict, and validation failures. Any handler or service can raise them, so endpoint metadata cannot tell
     /// which operations return them; the document lists them on every operation instead.
     /// </remarks>

@@ -43,7 +43,10 @@ internal static class SqlAutonomousTelemetry
     /// <summary>The last attempt failed with a transient fault before its commit; no attempt is left.</summary>
     internal const string OutcomeRetriesExhausted = "retries_exhausted";
 
-    /// <summary>An attempt failed before its commit with a fault the classifier does not call transient.</summary>
+    /// <summary>
+    /// An attempt failed before its commit with a fault the classifier does not call transient, or with a command that
+    /// ran past its timeout.
+    /// </summary>
     internal const string OutcomeNonTransient = "non_transient";
 
     /// <summary>An attempt failed after it marked its commit as started; the fault surfaced unchanged, never retried.</summary>
@@ -92,7 +95,6 @@ internal static class SqlAutonomousTelemetry
     internal static async ValueTask<T> ObserveAsync<T>(
         string operation,
         Func<Observer, ValueTask<T>> call,
-        Func<Exception, bool>? neverRetry,
         TimeProvider timeProvider,
         CancellationToken cancellationToken
     )
@@ -100,7 +102,7 @@ internal static class SqlAutonomousTelemetry
         using var activity = SqlDiagnostics.ActivitySource.StartActivity(ActivityName, ActivityKind.Internal);
         // Set at the start, not the end, so a sampler or processor that reads the span early can attribute it.
         activity?.SetTag(TagOperation, operation);
-        var observer = new Observer(operation, activity, neverRetry, timeProvider);
+        var observer = new Observer(operation, activity, timeProvider);
 
         try
         {
@@ -160,12 +162,7 @@ internal static class SqlAutonomousTelemetry
     }
 
     /// <summary>The observation of one call; the retry loop reports each attempt and each retry to it.</summary>
-    internal sealed class Observer(
-        string operation,
-        Activity? activity,
-        Func<Exception, bool>? neverRetry,
-        TimeProvider timeProvider
-    )
+    internal sealed class Observer(string operation, Activity? activity, TimeProvider timeProvider)
     {
         private readonly long _startedAt = timeProvider.GetTimestamp();
         private SqlAutonomousAttempt? _current;
@@ -226,9 +223,7 @@ internal static class SqlAutonomousTelemetry
                 return OutcomeCanceled;
             }
 
-            return RelationalTransientFaults.IsTransient(fault, cancellationToken) && neverRetry?.Invoke(fault) != true
-                ? OutcomeRetriesExhausted
-                : OutcomeNonTransient;
+            return _current?.MayRetry(fault, cancellationToken) == true ? OutcomeRetriesExhausted : OutcomeNonTransient;
         }
 
         /// <summary>Ends the span and records the call's duration and attempt count.</summary>

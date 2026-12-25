@@ -5,7 +5,9 @@ using Headless.Messaging.Redis;
 using Headless.Messaging.Transport;
 using Headless.Testing.Testcontainers;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using StackExchange.Redis;
+using Tests.Helpers;
 
 namespace Tests;
 
@@ -104,7 +106,8 @@ public sealed class RedisMessagingFixture : HeadlessRedisFixture, ICollectionFix
     )
     {
         var services = new ServiceCollection();
-        services.AddLogging();
+        var clientLog = new List<(LogLevel Level, EventId EventId, string Message)>();
+        services.AddLogging(logging => logging.AddProvider(new CapturingLoggerProvider(clientLog)));
         services.AddHeadlessMessaging(setup =>
             setup.UseRedis(options =>
             {
@@ -169,7 +172,8 @@ public sealed class RedisMessagingFixture : HeadlessRedisFixture, ICollectionFix
                         request,
                         configure,
                         listeningTimeout
-                    )
+                    ),
+                clientLog: clientLog
             );
         }
         catch

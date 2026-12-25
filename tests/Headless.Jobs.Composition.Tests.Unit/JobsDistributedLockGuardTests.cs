@@ -174,7 +174,7 @@ public sealed class JobsDistributedLockGuardTests : TestBase
 
         var act = () => _InvokeSeedAsync(manager, options, functionRegistry: registry);
 
-        (await act.Should().ThrowAsync<JobValidatorException>()).WithMessage(expectedMessage);
+        (await act.Should().ThrowAsync<JobValidationException>()).WithMessage(expectedMessage);
         await manager.DidNotReceiveWithAnyArgs().MigrateDefinedCronJobs(default!, default!, AbortToken);
     }
 

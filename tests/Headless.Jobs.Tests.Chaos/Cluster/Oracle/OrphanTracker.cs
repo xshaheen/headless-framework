@@ -9,9 +9,16 @@ namespace Tests.Cluster;
 public sealed record OrphanKey(Guid RowId, string Holder, long Generation);
 
 /// <summary>How long one row stayed owned by a non-live owner across consecutive samples.</summary>
-public sealed record OrphanInterval(OrphanKey Key, TimeSpan FirstSeen, TimeSpan LastSeen)
+/// <param name="Key">The row and the lease that stayed.</param>
+/// <param name="FirstSeen">The first sample that saw it.</param>
+/// <param name="LastSeen">The last sample that saw it.</param>
+/// <param name="Outage">
+/// How much of the interval no node could have recovered the row in, because the database was down or the cluster was
+/// still replacing the nodes the outage fenced.
+/// </param>
+public sealed record OrphanInterval(OrphanKey Key, TimeSpan FirstSeen, TimeSpan LastSeen, TimeSpan Outage = default)
 {
-    public TimeSpan Duration => LastSeen - FirstSeen;
+    public TimeSpan Duration => LastSeen - FirstSeen - Outage;
 }
 
 /// <summary>

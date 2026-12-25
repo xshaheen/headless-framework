@@ -33,7 +33,7 @@ public sealed class UnitOfWorkPermissions
     /// <param name="isGranted"><see langword="true" /> to grant; <see langword="false" /> to write an explicit denial.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
-    /// <exception cref="ConflictException">The permission or provider is not defined, or the permission is disabled.</exception>
+    /// <exception cref="Headless.Primitives.ConflictException">The permission or provider is not defined, or the permission is disabled.</exception>
     /// <exception cref="InvalidOperationException">The unit cannot host the write.</exception>
     /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
     public Task SetAsync(
@@ -61,7 +61,7 @@ public sealed class UnitOfWorkPermissions
     /// <param name="isGranted"><see langword="true" /> to grant; <see langword="false" /> to write explicit denials.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the writes ran inside the unit's transaction.</returns>
-    /// <exception cref="ConflictException">A permission or the provider is not defined, or a permission is disabled.</exception>
+    /// <exception cref="Headless.Primitives.ConflictException">A permission or the provider is not defined, or a permission is disabled.</exception>
     /// <exception cref="InvalidOperationException">The unit cannot host the write.</exception>
     /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
     public Task SetAsync(

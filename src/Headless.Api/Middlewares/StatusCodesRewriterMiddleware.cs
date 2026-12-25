@@ -20,6 +20,8 @@ namespace Headless.Api;
 /// falls through to the bare-status rewrite below, which an endpoint marked with
 /// <see cref="ISkipStatusCodePagesMetadata"/> opts out of. The mark does not opt out of a rejection: a tenant mismatch
 /// would then answer differently from an unknown tenant and tell a caller which tenants exist.
+/// A thrown failure that the exception handler answered without a body, for a client that accepts no JSON, also stays
+/// as it is.
 /// All writes are routed through <see cref="Microsoft.AspNetCore.Http.IProblemDetailsService"/> when
 /// registered, falling back to <c>Results.Problem</c> for minimal-host scenarios.
 /// </remarks>
@@ -70,6 +72,13 @@ internal sealed class StatusCodesRewriterMiddleware(IProblemDetailsCreator probl
         }
 
         if (context.GetEndpoint()?.Metadata.GetMetadata<ISkipStatusCodePagesMetadata>() is not null)
+        {
+            return;
+        }
+
+        // The exception handler answered with this status and left the body out on purpose. A body built from the bare
+        // status would also describe another failure: a missing order would read as a missing endpoint.
+        if (context.Features.Get<AnsweredFailure>() is not null)
         {
             return;
         }

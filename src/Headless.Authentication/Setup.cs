@@ -5,6 +5,7 @@ using Headless.Hosting;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace Headless.Authentication;
@@ -137,7 +138,8 @@ public static class SetupAuthentication
                         sp.GetRequiredService<ISessionStore>(),
                         sp.GetRequiredService<IGuidGenerator>(),
                         sp.GetRequiredService<IOptionsMonitor<SessionOptions>>(),
-                        sp.GetRequiredService<IServiceScopeFactory>()
+                        sp.GetRequiredService<IServiceScopeFactory>(),
+                        sp.GetRequiredService<ILogger<UnitOfWorkSessionsFeature>>()
                     );
                 });
                 services.AddUnitOfWork();

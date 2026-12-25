@@ -14,6 +14,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using tusdotnet.FileLocks;
 using tusdotnet.Interfaces;
 
@@ -113,7 +114,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
     }
 
     [Fact]
-    public virtual async Task should_consume_only_the_callers_finished_upload_and_restore_retention_on_failure_or_keep()
+    public virtual async Task should_consume_only_the_callers_finished_upload_and_leave_its_retention_on_failure_or_keep()
     {
         await _StartHostAsync(scopeByTenant: true, finishedUploadRetention: TimeSpan.FromDays(1));
         var content = Faker.Random.Bytes(80 * 1024);
@@ -439,6 +440,90 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         (await claim.Content.ReadAsByteArrayAsync(AbortToken)).Should().Equal(content);
     }
 
+    [Theory]
+    [InlineData("last-write")]
+    [InlineData("empty-upload")]
+    [InlineData("declared-length")]
+    public virtual async Task should_remove_a_finished_upload_whose_process_stopped_before_recording_its_deadline(
+        string finishedBy
+    )
+    {
+        // given - an endpoint with a retention, in a process that stops once an upload is finished
+        var clock = _StartClock();
+        await _StartHostAsync(
+            scopeByTenant: false,
+            finishedUploadRetention: TimeSpan.FromDays(1),
+            clock,
+            stopBefore: nameof(ITusUploadLifecycleStore.SetRetentionDeadlineAsync)
+        );
+        var content = Faker.Random.Bytes(300);
+        string location;
+
+        // when - an upload finishes, by its last bytes, by having none, or by declaring the length it already has
+        switch (finishedBy)
+        {
+            case "last-write":
+                location = await _CreateUploadAsync(_Alice, content.Length);
+                await _WriteAsync(_Alice, location, content, offset: 0);
+
+                break;
+            case "empty-upload":
+                location = await _CreateUploadAsync(_Alice, uploadLength: 0);
+
+                break;
+            default:
+                location = await _CreateUploadAsync(_Alice, uploadLength: null);
+                await _WriteAsync(_Alice, location, content, offset: 0);
+                using (var declared = await _PatchAsync(_Alice, location, [], content.Length, content.Length))
+                {
+                    declared.StatusCode.Should().Be(HttpStatusCode.NoContent);
+                }
+
+                break;
+        }
+
+        // then - the upload has the deadline all the same
+        var store = (ITusUploadLifecycleStore)_app!.Services.GetRequiredService<ITusStore>();
+        var deadline = await store.GetRetentionDeadlineAsync(_FileIdOf(location), AbortToken);
+        deadline.Should().BeCloseTo(clock.GetUtcNow().AddDays(1), TimeSpan.FromMinutes(5));
+
+        // and a pass keeps it until then, and leaves nothing of it afterwards
+        clock.Advance(TimeSpan.FromHours(23));
+        (await _RemoveExpiredAsync(store)).Should().BeEmpty();
+        clock.Advance(TimeSpan.FromHours(2));
+        var removed = (await _RemoveExpiredAsync(store)).Should().ContainSingle().Which;
+        removed.FileId.Should().Be(_FileIdOf(location));
+        removed.IsFinished.Should().BeTrue();
+        _NamesOf(await _backend.ListStoredNamesAsync(AbortToken), location).Should().BeEmpty();
+    }
+
+    [Fact]
+    public virtual async Task should_remove_an_upload_whose_process_stopped_before_recording_its_expiry()
+    {
+        // given - a process that stops right after the store created an upload
+        var clock = _StartClock();
+        await _StartHostAsync(
+            scopeByTenant: false,
+            clock: clock,
+            stopBefore: nameof(ITusExpirationStore.SetExpirationAsync)
+        );
+        var before = await _backend.ListStoredNamesAsync(AbortToken);
+        using var created = await _SendAsync(_Alice, HttpMethod.Post, _Route, static request =>
+            request.Headers.Add("Upload-Length", "300")
+        );
+        created.IsSuccessStatusCode.Should().BeFalse();
+        (await _backend.ListStoredNamesAsync(AbortToken)).Except(before, StringComparer.Ordinal).Should().NotBeEmpty();
+
+        // when - the endpoint's expiry passes, and a cleanup pass runs
+        clock.Advance(TimeSpan.FromHours(25));
+        var store = (ITusUploadLifecycleStore)_app!.Services.GetRequiredService<ITusStore>();
+        var removed = await _RemoveExpiredAsync(store);
+
+        // then - the upload no client can know about is gone
+        removed.Should().ContainSingle().Which.IsFinished.Should().BeFalse();
+        (await _backend.ListStoredNamesAsync(AbortToken)).Except(before, StringComparer.Ordinal).Should().BeEmpty();
+    }
+
     [Fact]
     public virtual async Task should_return_the_clients_metadata_unchanged_and_without_the_servers_entries()
     {
@@ -497,7 +582,16 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
     /// endpoint, an endpoint of the application's own that asks for a finished upload, and, when
     /// <paramref name="scopeByTenant"/> is set, the tenancy setup that scopes uploads by tenant.
     /// </summary>
-    private async Task _StartHostAsync(bool scopeByTenant, TimeSpan? finishedUploadRetention = null)
+    /// <param name="scopeByTenant">Scope uploads by tenant.</param>
+    /// <param name="finishedUploadRetention">How long the endpoint keeps a finished upload.</param>
+    /// <param name="clock">The host's clock, when the scenario moves it.</param>
+    /// <param name="stopBefore">The store call before which the process stops.</param>
+    private async Task _StartHostAsync(
+        bool scopeByTenant,
+        TimeSpan? finishedUploadRetention = null,
+        TimeProvider? clock = null,
+        string? stopBefore = null
+    )
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
@@ -506,6 +600,11 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         // A real server on a port the operating system picks. It answers an exception the application does not
         // handle with 500, where the in-memory test server would rethrow it to the client.
         builder.WebHost.UseUrls("http://127.0.0.1:0");
+
+        if (clock is not null)
+        {
+            builder.Services.AddSingleton(clock);
+        }
 
         _backend.ConfigureServices(builder.Services);
         builder.Services.AddSingleton<ITusFileLockProvider>(_locks);
@@ -524,6 +623,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
             {
                 options.MaxSize = _MaxSize;
                 options.FinishedUploadRetention = finishedUploadRetention;
+                options.AllowEmptyUploads = true;
             });
 
             // A second endpoint with a type rule, for the scenario about a write the endpoint refuses.
@@ -533,6 +633,15 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
                 options.AllowedContentTypes.Add("image/png");
             });
         });
+
+        if (stopBefore is not null)
+        {
+            // Registered last, so the endpoint gets it in place of the provider's own registration.
+            var store = builder.Services.Last(static service => service.ServiceType == typeof(ITusStore));
+            builder.Services.AddSingleton(provider =>
+                InterruptedTusStore.Create((ITusStore)store.ImplementationFactory!(provider), stopBefore)
+            );
+        }
 
         if (scopeByTenant)
         {
@@ -555,6 +664,32 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         await app.StartAsync(AbortToken);
 
         _client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+    }
+
+    /// <summary>
+    /// A clock the scenario moves. It starts at the present, because a file system stamps a write with its own clock.
+    /// </summary>
+    private static FakeTimeProvider _StartClock()
+    {
+        return new FakeTimeProvider(DateTimeOffset.UtcNow); // wall-clock: the file system stamps writes with it
+    }
+
+    /// <summary>Runs one cleanup pass and returns the uploads it handed over before it removed them.</summary>
+    private static async Task<List<TusExpiredUpload>> _RemoveExpiredAsync(ITusUploadLifecycleStore store)
+    {
+        var offered = new List<TusExpiredUpload>();
+        var removed = await store.RemoveExpiredUploadsAsync(
+            (upload, _) =>
+            {
+                offered.Add(upload);
+
+                return ValueTask.CompletedTask;
+            },
+            AbortToken
+        );
+        removed.Should().Be(offered.Count);
+
+        return offered;
     }
 
     /// <summary>
@@ -606,7 +741,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
                     var store = context.RequestServices.GetRequiredService<ITusStore>();
                     (await ((ITusUploadLifecycleStore)store).GetRetentionDeadlineAsync(fileId, token))
                         .Should()
-                        .BeNull();
+                        .Be(upload.ExpiresAt);
                     if (context.Request.Query.ContainsKey("fail"))
                     {
                         throw new InvalidDataException("Transient processing failure");
@@ -745,17 +880,27 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         return response;
     }
 
-    /// <summary>Creates an upload that must succeed and returns its location.</summary>
+    /// <summary>
+    /// Creates an upload that must succeed and returns its location. A <see langword="null"/>
+    /// <paramref name="uploadLength"/> defers the length.
+    /// </summary>
     private async Task<string> _CreateUploadAsync(
         Caller caller,
-        long uploadLength,
+        long? uploadLength,
         string? metadata = null,
         string route = _Route
     )
     {
         using var response = await _SendAsync(caller, HttpMethod.Post, route, request =>
         {
-            request.Headers.Add("Upload-Length", uploadLength.ToString(CultureInfo.InvariantCulture));
+            if (uploadLength is { } length)
+            {
+                request.Headers.Add("Upload-Length", length.ToString(CultureInfo.InvariantCulture));
+            }
+            else
+            {
+                request.Headers.Add("Upload-Defer-Length", "1");
+            }
 
             if (metadata is not null)
             {
@@ -768,11 +913,23 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         return response.Headers.Location!.ToString();
     }
 
-    private Task<HttpResponseMessage> _PatchAsync(Caller caller, string location, byte[] body, long offset)
+    private Task<HttpResponseMessage> _PatchAsync(
+        Caller caller,
+        string location,
+        byte[] body,
+        long offset,
+        long? uploadLength = null
+    )
     {
         return _SendAsync(caller, HttpMethod.Patch, location, request =>
         {
             request.Headers.Add("Upload-Offset", offset.ToString(CultureInfo.InvariantCulture));
+
+            if (uploadLength is { } length)
+            {
+                request.Headers.Add("Upload-Length", length.ToString(CultureInfo.InvariantCulture));
+            }
+
             request.Content = new ByteArrayContent(body);
             request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/offset+octet-stream");
         });

@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
+
 namespace Headless.Authentication;
 
 #pragma warning disable MA0048 // Topic file: store request/outcome envelopes paired with ISessionStore.
@@ -41,8 +43,35 @@ public sealed record SessionStoreRotateRequest
     public required TimeSpan IdleLifetime { get; init; }
     public required TimeSpan GraceWindow { get; init; }
     public required SessionGracePolicy GracePolicy { get; init; }
+
+    /// <summary>
+    /// The scope the caller decided on, or <see langword="null" /> to skip the check. When the locked session has another
+    /// scope, a refresh that would succeed returns <see cref="SessionRefreshFailureReason.ConcurrentRefreshConflict" /> and
+    /// changes nothing, because the decision was about another account. A replay still revokes the session.
+    /// </summary>
+    public SessionStoreExpectedScope? ExpectedScope { get; init; }
+
     public SessionDeviceMetadata? DeviceMetadata { get; init; }
     public IReadOnlyDictionary<string, string>? MetadataUpdates { get; init; }
+}
+
+/// <summary>The part of a session's scope that <see cref="ISessionManager.UpdateScopeAsync" /> can change.</summary>
+[PublicAPI]
+public sealed record SessionStoreExpectedScope
+{
+    public required string? TenantId { get; init; }
+    public required string? AccountId { get; init; }
+    public required string? AccountType { get; init; }
+
+    /// <summary>Returns whether <paramref name="session" /> still has this scope, compared ordinally.</summary>
+    public bool Matches(SessionRecord session)
+    {
+        Argument.IsNotNull(session);
+
+        return string.Equals(TenantId, session.TenantId, StringComparison.Ordinal)
+            && string.Equals(AccountId, session.AccountId, StringComparison.Ordinal)
+            && string.Equals(AccountType, session.AccountType, StringComparison.Ordinal);
+    }
 }
 
 /// <summary>Outcome of a store-level CAS rotation.</summary>

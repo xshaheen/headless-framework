@@ -27,7 +27,7 @@ public interface ISettingManager
     /// resolving provider.
     /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="settingName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="Headless.ConflictException">The setting named <paramref name="settingName"/> is not defined.</exception>
+    /// <exception cref="Headless.Primitives.ConflictException">The setting named <paramref name="settingName"/> is not defined.</exception>
     Task<SettingValue> GetAsync(
         string settingName,
         string? providerName = null,
@@ -113,7 +113,7 @@ public interface ISettingManager
     /// <param name="cancellationToken">The abort token.</param>
     /// <exception cref="ArgumentNullException"><paramref name="settingName"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentNullException"><paramref name="providerName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="Headless.ConflictException">
+    /// <exception cref="Headless.Primitives.ConflictException">
     /// The setting is not defined, the provider named <paramref name="providerName"/> is not registered, or that
     /// provider is read-only.
     /// </exception>
@@ -151,7 +151,7 @@ public interface ISettingManager
     /// <c>ISettingValueProvider.SetAllAsync</c> writes one value at a time and gives no such guarantee.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="values"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="Headless.ConflictException">
+    /// <exception cref="Headless.Primitives.ConflictException">
     /// A setting in <paramref name="values"/> is not defined, the provider named <paramref name="providerName"/>
     /// is not registered, or that provider is read-only.
     /// </exception>
@@ -190,7 +190,7 @@ public interface ISettingManager
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="settingNames"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="settingNames"/> is empty.</exception>
-    /// <exception cref="Headless.ConflictException">
+    /// <exception cref="Headless.Primitives.ConflictException">
     /// A setting is not defined or does not allow the provider, or the provider is not registered or is read-only.
     /// </exception>
     /// <exception cref="NotSupportedException">
@@ -227,13 +227,13 @@ public interface ISettingManager
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="values"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="values"/> is empty, or <paramref name="version"/> is empty or white space.</exception>
-    /// <exception cref="Headless.VersionMismatchException">
-    /// The group changed after <paramref name="version"/> was read (subclass of <see cref="Headless.ConflictException"/>
+    /// <exception cref="Headless.Primitives.VersionMismatchException">
+    /// The group changed after <paramref name="version"/> was read (subclass of <see cref="Headless.Primitives.ConflictException"/>
     /// with error code <c>g:setting_version_mismatch</c>, also raised when the names differ from the ones read). The
     /// Headless API exception handler maps this to 412 (<c>g:precondition_failed</c>) when the endpoint accepted an
     /// <c>If-Match</c> tag, and to 409 otherwise.
     /// </exception>
-    /// <exception cref="Headless.ConflictException">
+    /// <exception cref="Headless.Primitives.ConflictException">
     /// A setting is not defined or does not allow the provider, or the provider is not registered or is read-only.
     /// </exception>
     /// <exception cref="NotSupportedException">

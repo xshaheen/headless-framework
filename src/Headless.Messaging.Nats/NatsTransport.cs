@@ -64,7 +64,7 @@ internal sealed class NatsTransport(
 
                 return ack.Error.ErrCode == JetStreamMessageTooLargeErrCode
                     ? BrokerFailures.MessageTooLarge(reason)
-                    : OperateResult.Failed(new PublisherSentFailedException(reason));
+                    : OperateResult.Failed(new MessageSendFailedException(reason));
             }
 
             if (ack.Seq == 0)
@@ -105,7 +105,7 @@ internal sealed class NatsTransport(
         }
         catch (Exception ex)
         {
-            var failure = new PublisherSentFailedException(ex.Message, ex);
+            var failure = new MessageSendFailedException(ex.Message, ex);
 
             if (IsBrokerUnreachable(ex))
             {
@@ -196,7 +196,7 @@ internal sealed class NatsTransport(
             )
             + NatsTopologyErrors.Remedy;
 
-        return OperateResult.Failed(new PublisherSentFailedException(message, inner));
+        return OperateResult.Failed(new MessageSendFailedException(message, inner));
     }
 
     /// <summary>

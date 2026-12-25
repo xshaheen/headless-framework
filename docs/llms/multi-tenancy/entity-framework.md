@@ -60,7 +60,7 @@ The tenant concurrency predicate stays on with or without the guard, next to you
 
 The Headless exception handler maps `CrossTenantWriteException` to 409 Conflict with `g:cross_tenant_write` and logs a warning with event name `CrossTenantWriteException`. The response body carries only the code and title.
 
-`CrossTenantWriteException` is not transient. Never retry it: exclude it from catch-all retry policies such as `Policy.Handle<Exception>()`. A retry fails the same way, or, if the ambient tenant changed between attempts, persists the unsafe write.
+`CrossTenantWriteException` is not transient. Never retry it: exclude it from retry policies that catch it by a base type, such as `Policy.Handle<Exception>()` or `Policy.Handle<ConflictException>()`. A retry fails the same way, or, if the ambient tenant changed between attempts, persists the unsafe write.
 
 For an intentional admin or host-level write, keep the bypass narrow. `AddHeadlessTenancy` and `AddHeadlessDbContextServices()` both register `ITenantWriteGuardBypass`, so it resolves in a host without EF Core too:
 

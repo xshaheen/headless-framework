@@ -35,9 +35,9 @@ internal sealed class TusAzureFileWrapper(TusAzureFile azureFile, BlobClient blo
                 ? new BlobDownloadOptions { Range = new HttpRange(0, contentLength) }
                 : null;
 
-            var response = await blobClient.DownloadStreamingAsync(options, cancellationToken).ConfigureAwait(false);
-
-            return response.Value.Content;
+            return await TusAzureContentStream
+                .OpenAsync(blobClient, Id, options, cancellationToken)
+                .ConfigureAwait(false);
         }
         catch (Exception e)
         {

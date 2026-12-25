@@ -252,7 +252,7 @@ public sealed class MessagingLaneSplitTests : TestBase
             );
 
         // then
-        await act.Should().ThrowAsync<PublisherSentFailedException>();
+        await act.Should().ThrowAsync<MessageSendFailedException>();
     }
 
     [Fact]
@@ -318,7 +318,7 @@ public sealed class MessagingLaneSplitTests : TestBase
             );
 
         // then
-        await act.Should().ThrowAsync<PublisherSentFailedException>();
+        await act.Should().ThrowAsync<MessageSendFailedException>();
     }
 
     [Fact]

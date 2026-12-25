@@ -2,14 +2,14 @@
 
 using System.Reflection;
 using Headless.Caching;
+using Headless.Testing;
 using Headless.Testing.Tests;
-using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
 public sealed class InMemoryCacheTagTests : TestBase
 {
-    private readonly FakeTimeProvider _timeProvider = new();
+    private readonly TimerSignalingFakeTimeProvider _timeProvider = new();
 
     private InMemoryCache _CreateCache(InMemoryCacheOptions? options = null)
     {
@@ -426,8 +426,7 @@ public sealed class InMemoryCacheTagTests : TestBase
     [InlineData(true, false)]
     public async Task should_keep_matching_tag_history_until_detached_refresh_publishes(bool eager, bool matches)
     {
-        var clock = new TimerSignalingTimeProvider(_timeProvider);
-        using var cache = new InMemoryCache(clock, new InMemoryCacheOptions());
+        using var cache = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
         const string key = "key";
         const string tag = "refresh-tag";
         var initialOptions = new CacheEntryOptions
@@ -453,7 +452,7 @@ public sealed class InMemoryCacheTagTests : TestBase
             FactorySoftTimeout = eager ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(1),
             BackgroundFactoryCeiling = TimeSpan.FromSeconds(10),
         };
-        var timerArmed = eager ? Task.CompletedTask : clock.WatchForTimer(options.FactorySoftTimeout);
+        var timerArmed = eager ? Task.CompletedTask : _timeProvider.WatchForTimer(options.FactorySoftTimeout);
 
         async ValueTask<string?> factory(CancellationToken cancellationToken)
         {

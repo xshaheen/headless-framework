@@ -242,6 +242,20 @@ public sealed class RelationalFaultsTests : TestBase
         "Cannot insert duplicate key row in object 'dbo.Members' with unique index 'IX_it's'. The duplicate key value is (x).",
         "IX_it's"
     )]
+    // An older server ends the message after the name, and SqlException.Message appends the next error on its own line.
+    [InlineData(
+        2601,
+        "Cannot insert duplicate key row in object 'dbo.Members' with unique index 'IX_Members_Email'.",
+        "IX_Members_Email"
+    )]
+    [InlineData(
+        2601,
+        "Cannot insert duplicate key row in object 'dbo.Members' with unique index 'IX_Members_Email'.\r\nThe statement has been terminated.",
+        "IX_Members_Email"
+    )]
+    // Text that stops inside the name reports none.
+    [InlineData(2601, "Cannot insert duplicate key row in object 'dbo.Members' with unique index 'IX_Mem", null)]
+    [InlineData(2627, "Violation of UNIQUE KEY constraint 'UQ_Mem", null)]
     // A session whose language localizes the message: the violation is still known, its name is not.
     [InlineData(
         2601,

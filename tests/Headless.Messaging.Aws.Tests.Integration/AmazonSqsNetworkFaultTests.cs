@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Amazon.Runtime;
+using Headless.Messaging;
 using Headless.Messaging.Aws;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -34,6 +35,48 @@ public sealed class AmazonSqsNetworkFaultTests(LocalStackTestFixture fixture) : 
             );
 
             return new NetworkFaultSession(session, proxy, toxiproxy.DisposeAsync);
+        }
+        catch
+        {
+            await toxiproxy.DisposeAsync();
+            throw;
+        }
+    }
+
+    protected override async ValueTask<HostRoutes> CreateHostRoutesAsync(CancellationToken cancellationToken)
+    {
+        var toxiproxy = new ToxiproxyServer();
+
+        try
+        {
+            await toxiproxy.StartAsync(cancellationToken);
+            var proxy = await toxiproxy.CreateProxyAsync(
+                "localstack",
+                fixture.Container.GetMappedPublicPort(LocalStackBuilder.LocalStackPort),
+                cancellationToken
+            );
+            var visibilityTimeout = TimeSpan.FromSeconds(5);
+
+            return new HostRoutes(
+                proxy,
+                $"conformance.unacknowledged.{Guid.NewGuid():N}",
+                setup => _Configure(setup, $"http://{proxy.Host}:{proxy.Port}"),
+                setup => _Configure(setup, fixture.ConnectionString),
+                toxiproxy.DisposeAsync
+            )
+            {
+                RedeliveryDelay = visibilityTimeout,
+            };
+
+            void _Configure(MessagingSetupBuilder setup, string serviceUrl) =>
+                setup.UseAws(options =>
+                {
+                    options.Region = "us-east-1";
+                    options.SqsServiceUrl = serviceUrl;
+                    options.SnsServiceUrl = serviceUrl;
+                    options.Credentials = new BasicAWSCredentials("test", "test");
+                    options.VisibilityTimeout = visibilityTimeout;
+                });
         }
         catch
         {

@@ -26,7 +26,7 @@ internal sealed record BootstrapState
     /// <summary>The dashboard SDK version the shell serves, such as <c>1.0.0</c>.</summary>
     public required string SdkVersion { get; init; }
 
-    /// <summary><c>none</c>, <c>basic</c>, <c>apiKey</c>, or <c>host</c>: which sign-in the sign-in page offers.</summary>
+    /// <summary><c>anonymous</c>, <c>basic</c>, <c>apiKey</c>, or <c>host</c>: which sign-in the sign-in page offers.</summary>
     public required string AuthMode { get; init; }
 
     public required BootstrapSession Session { get; init; }
@@ -86,10 +86,11 @@ internal sealed record BootstrapState
             SdkVersion = manifest.ShellSdkVersion.ToString(3),
             AuthMode = options.AuthMode switch
             {
+                Dashboard.AuthMode.Anonymous => "anonymous",
                 Dashboard.AuthMode.Basic => "basic",
                 Dashboard.AuthMode.ApiKey => "apiKey",
                 Dashboard.AuthMode.Host => "host",
-                _ => "none",
+                _ => throw SetupDashboardAuthentication.UndefinedMode(SetupDashboard.AuthenticationName),
             },
             Session = new BootstrapSession { Authenticated = session.Authenticated, Name = session.Name },
             TraceLinkTemplate = string.IsNullOrEmpty(options.TraceLinkTemplate) ? null : options.TraceLinkTemplate,

@@ -2,6 +2,7 @@
 
 using Headless.Caching;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
@@ -95,5 +96,49 @@ public sealed class RedisCacheSetupTests(RedisCacheFixture fixture) : TestBase
 
         // then
         act.Should().Throw<OptionsValidationException>().WithMessage("*register an IConnectionMultiplexer*");
+    }
+
+    [Fact]
+    public async Task should_apply_the_configured_default_entry_to_a_call_without_options()
+    {
+        // given - both default entries come from configuration; the prefixes keep the two caches' keys apart
+        var prefix = Faker.Random.AlphaNumeric(12);
+        var builder = Host.CreateApplicationBuilder();
+        builder.Configuration.AddInMemoryCollection(
+            new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                ["Headless:Caching:Redis:KeyPrefix"] = $"{prefix}:default:",
+                ["Headless:Caching:Redis:DefaultEntryOptions:Duration"] = "00:07:00",
+                ["Headless:Caching:Redis:tenant:KeyPrefix"] = $"{prefix}:tenant:",
+                ["Headless:Caching:Redis:tenant:DefaultEntryOptions:Duration"] = "00:03:00",
+            }
+        );
+        builder.Services.AddSingleton<IConnectionMultiplexer>(fixture.ConnectionMultiplexer);
+        builder.Services.AddHeadlessCaching(static setup =>
+        {
+            setup.UseRedis();
+            setup.AddNamed("tenant", static instance => instance.UseRedis());
+        });
+
+        using var host = builder.Build();
+        await host.StartAsync(AbortToken);
+        var defaultCache = host.Services.GetRequiredService<ICache>();
+        var namedCache = host.Services.GetRequiredService<ICacheProvider>().GetCache("tenant");
+
+        // when
+        await defaultCache.GetOrAddAsync<string>("key", _ => ValueTask.FromResult<string?>("default"), AbortToken);
+        await namedCache.GetOrAddAsync<string>("key", _ => ValueTask.FromResult<string?>("named"), AbortToken);
+
+        // then
+        (await defaultCache.GetAsync<string>("key", AbortToken)).Value.Should().Be("default");
+        (await defaultCache.GetExpirationAsync("key", AbortToken))
+            .Should()
+            .BeCloseTo(TimeSpan.FromMinutes(7), TimeSpan.FromSeconds(30));
+        (await namedCache.GetAsync<string>("key", AbortToken)).Value.Should().Be("named");
+        (await namedCache.GetExpirationAsync("key", AbortToken))
+            .Should()
+            .BeCloseTo(TimeSpan.FromMinutes(3), TimeSpan.FromSeconds(30));
+
+        await host.StopAsync(AbortToken);
     }
 }

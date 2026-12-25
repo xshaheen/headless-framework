@@ -603,7 +603,11 @@ public static class JobsWorkflowRetryScenarios
                     var steps = await JobsSignalScenarios.LoadWorkflowStepsAsync(store, wfId, probeCt);
                     var s1 = steps.Single(static s => string.Equals(s.StepName, "s1", StringComparison.Ordinal));
                     var s2 = steps.Single(static s => string.Equals(s.StepName, "s2-future", StringComparison.Ordinal));
-                    if (s1.Status == JobStatus.Succeeded && s2.Status == JobStatus.Idle && s2.EligibleAt is not null)
+                    if (
+                        JobsScenarioReads.Success.Contains(s1.Status)
+                        && s2.Status == JobStatus.Idle
+                        && s2.EligibleAt is not null
+                    )
                     {
                         s2Released = s2;
                         return true;

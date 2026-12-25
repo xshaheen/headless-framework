@@ -1,10 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Runtime.ExceptionServices;
 using Azure;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
 using Azure.Storage.Blobs.Specialized;
 using Headless.Checks;
+using Headless.Tus.Internal;
 using Headless.Tus.Models;
 using tusdotnet.Interfaces;
 using tusdotnet.Models;
@@ -54,6 +56,7 @@ public sealed partial class TusAzureStore : ITusConcatenationStore
     /// </param>
     /// <param name="cancellationToken">token to cancel the operation</param>
     /// <returns>the unique file identifier assigned to the new partial upload</returns>
+    /// <exception cref="RequestFailedException">An upload with the generated id already exists (409).</exception>
     public async Task<string> CreatePartialFileAsync(
         long uploadLength,
         string? metadata,
@@ -81,6 +84,7 @@ public sealed partial class TusAzureStore : ITusConcatenationStore
                     content: Stream.Null,
                     httpHeaders: httpHeaders,
                     metadata: blobMetadata.ToAzure(),
+                    conditions: _IfAbsent(),
                     cancellationToken: cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -120,12 +124,24 @@ public sealed partial class TusAzureStore : ITusConcatenationStore
     /// Attempts server-side block copy (<c>StageBlockFromUri</c>) for efficiency; falls back to
     /// streaming download-and-re-upload when the operation is not supported (e.g., Azurite
     /// emulator). All partial files must be marked complete before calling this method.
+    /// <para>
+    /// <paramref name="cancellationToken"/> stops the copy. The commit that creates the final blob ignores it,
+    /// so a caller that gives up at that point never leaves a final upload it was not told about.
+    /// </para>
+    /// <para>
+    /// With <see cref="TusAzureStoreOptions.DeletePartialFilesOnConcat"/>, that commit also marks the partials
+    /// for deletion, and the mark is cleared once they are gone. A cleanup pass finishes the deletion when this
+    /// call could not.
+    /// </para>
     /// </remarks>
     /// <exception cref="ArgumentNullException">thrown if <paramref name="partialFiles"/> is null</exception>
     /// <exception cref="ArgumentException">thrown if <paramref name="partialFiles"/> is empty</exception>
     /// <exception cref="TusStoreException">
     /// thrown if any partial file id is invalid, does not exist, is not a partial upload, or has
     /// not been fully uploaded
+    /// </exception>
+    /// <exception cref="RequestFailedException">
+    /// thrown if an upload with the generated id already exists (409); its content stays as it was
     /// </exception>
     public async Task<string> CreateFinalFileAsync(
         string[] partialFiles,
@@ -230,6 +246,7 @@ public sealed partial class TusAzureStore : ITusConcatenationStore
             blobMetadata.CreatedAt = _timeProvider.GetUtcNow();
             blobMetadata.ConcatType = "final";
             blobMetadata.PartialUploads = partialFiles;
+            blobMetadata.DeletesPartials = _options.DeletePartialFilesOnConcat;
 
             // A concat final persists tus_partial_uploads (comma-joined ids, unbounded count) on top of
             // the verbatim Upload-Metadata, so the composed metadata can exceed Azure's 8 KB cap even
@@ -237,11 +254,8 @@ public sealed partial class TusAzureStore : ITusConcatenationStore
             // opaque Azure 400 the commit below would otherwise raise.
             blobMetadata.EnsureWithinAzureMetadataLimit();
 
-            // Commit all blocks to create the final file, applying the same content-type/HTTP headers the
-            // regular and partial create paths set (CreateFileAsync / CreatePartialFileAsync). The final
-            // id was just generated and this request read no prior state for it, so there is no ETag to
-            // match; If-None-Match: * instead guarantees the commit creates the blob and can never replace
-            // an existing upload that happens to carry the same id.
+            // Commit all blocks to create the final file, applying the same content-type/HTTP headers and the same
+            // condition as the regular and partial create paths (CreateFileAsync / CreatePartialFileAsync).
             _EnsureWithinBlockLimit(blockIds.Count);
             var commitOptions = new CommitBlockListOptions
             {
@@ -249,17 +263,27 @@ public sealed partial class TusAzureStore : ITusConcatenationStore
                 HttpHeaders = await _blobHttpHeadersProvider
                     .GetBlobHttpHeadersAsync(blobMetadata.ToUser())
                     .ConfigureAwait(false),
-                Conditions = new BlobRequestConditions { IfNoneMatch = ETag.All },
+                Conditions = _IfAbsent(),
             };
-            await blockBlobClient
-                .CommitBlockListAsync(blockIds, commitOptions, cancellationToken)
+
+            // A cancelled commit may still land, and nobody would then know the id of the upload it created.
+            cancellationToken.ThrowIfCancellationRequested();
+            var committed = await blockBlobClient
+                .CommitBlockListAsync(blockIds, commitOptions, CancellationToken.None)
                 .ConfigureAwait(false);
 
             _logger.LogCreatedFinalFile(fileId, partialFiles.Length, totalSize);
 
-            if (_options.DeletePartialFilesOnConcat)
+            if (blobMetadata.DeletesPartials)
             {
-                await _DeletePartialFilesBestEffortAsync(partialFiles).ConfigureAwait(false);
+                await _FinishDeletingPartialsAsync(
+                        _GetBlobClient(fileId),
+                        fileId,
+                        blobMetadata,
+                        committed.Value.ETag,
+                        _tenantScope?.GetSegment()
+                    )
+                    .ConfigureAwait(false);
             }
 
             return fileId;
@@ -304,26 +328,86 @@ public sealed partial class TusAzureStore : ITusConcatenationStore
     }
 
     /// <summary>
-    /// Deletes the partial uploads that formed a final upload. Best-effort on
-    /// <c>CancellationToken.None</c>: the final blob is already committed, so a failed or aborted
-    /// deletion must neither fail the request nor stop the remaining deletions.
+    /// Deletes the partial uploads a final upload that stays is marked to delete, then clears the mark. Never throws:
+    /// the final blob is already committed, and the mark stays for the next cleanup pass until this succeeds.
     /// </summary>
-    private async Task _DeletePartialFilesBestEffortAsync(string[] partialFiles)
+    /// <param name="blobClient">the final upload's blob</param>
+    /// <param name="fileId">the final upload's file id</param>
+    /// <param name="metadata">the final upload's metadata, all of which the clearing write keeps</param>
+    /// <param name="etag">the ETag the blob had with that metadata</param>
+    /// <param name="tenant">the tenant segment the final upload and its partials are kept under</param>
+    private async Task _FinishDeletingPartialsAsync(
+        BlobClient blobClient,
+        string fileId,
+        TusAzureMetadata metadata,
+        ETag etag,
+        string? tenant
+    )
     {
+        try
+        {
+            await _DeletePartialsAsync(metadata, tenant).ConfigureAwait(false);
+
+            metadata.DeletesPartials = false;
+            await blobClient
+                .SetMetadataAsync(
+                    metadata.ToAzure(),
+                    new BlobRequestConditions { IfMatch = etag },
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
+        }
+        catch (RequestFailedException e) when (e.Status is 412 or 404)
+        {
+            // Another writer changed the final upload, whose metadata this call must not overwrite, or deleted it. The
+            // next pass reads what is there now. The emulator answers 412 for a missing blob, and Azure 404.
+        }
+#pragma warning disable CA1031 // The final upload is durable whatever happened to its partials, and the mark brings a pass back.
+        catch (Exception e)
+#pragma warning restore CA1031
+        {
+            _logger.LogFailedToFinishDeletingPartialFiles(e, fileId);
+        }
+        finally
+        {
+            _memo.Remove(blobClient.Name);
+        }
+    }
+
+    /// <summary>
+    /// Deletes every partial upload of a final upload, going on after one that fails. It takes no token: whoever asked
+    /// for the deletion already has, or no longer needs, the final upload.
+    /// </summary>
+    /// <remarks>
+    /// Callers that delete the final upload run this first and stop when it throws, so the mark that names the
+    /// remaining partials never goes with its blob.
+    /// </remarks>
+    /// <exception cref="RequestFailedException">Storage refused to delete a partial; the others were still tried.</exception>
+    private async Task _DeletePartialsAsync(TusAzureMetadata metadata, string? tenant)
+    {
+        ExceptionDispatchInfo? failure = null;
+
         // The same partial may be listed multiple times in one Upload-Concat; delete each once. The
         // deletes are unconditional: the final blob already holds a copy of every partial, so a partial
         // is consumed whatever happened to it since it was copied.
-        foreach (var partialFileId in partialFiles.Distinct(StringComparer.Ordinal))
+        foreach (var partialFileId in (metadata.PartialUploads ?? []).Distinct(StringComparer.Ordinal))
         {
             try
             {
-                await DeleteFileAsync(partialFileId, CancellationToken.None).ConfigureAwait(false);
+                var blobClient = _containerClient.GetBlobClient(
+                    TusBlobName.Build(_options.BlobPrefix, partialFileId, tenant)
+                );
+                await _DeleteBlobAsync(blobClient, partialFileId, conditions: null, CancellationToken.None)
+                    .ConfigureAwait(false);
             }
             catch (Exception e)
             {
                 _logger.LogFailedToDeletePartialFileAfterConcat(e, partialFileId);
+                failure ??= ExceptionDispatchInfo.Capture(e);
             }
         }
+
+        failure?.Throw();
     }
 
     private async Task _ValidatePartialFilesAsync(string[] partialFiles, CancellationToken cancellationToken)

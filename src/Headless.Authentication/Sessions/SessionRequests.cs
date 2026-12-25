@@ -97,6 +97,72 @@ internal static class SessionRequests
         );
     }
 
+    /// <summary>
+    /// Returns why a parsed refresh token may not refresh <paramref name="stored" />, or <see langword="null" /> when its
+    /// signature, realm, and session permit it.
+    /// </summary>
+    public static SessionRefreshFailureReason? CheckRefresh(
+        SessionRefreshRequest request,
+        SecretKeyRing keyRing,
+        SessionStoreRecord stored,
+        in RefreshTokenProtector.ParsedRefreshToken parsed
+    )
+    {
+        if (!RefreshTokenProtector.Verify(keyRing, stored.SessionSalt.Span, in parsed))
+        {
+            return SessionRefreshFailureReason.InvalidToken;
+        }
+
+        // Enforce strict trust-domain isolation: a refresh token issued in one realm can never mint tokens or run
+        // validators/rotation in another realm.
+        var requestedRealm = NormalizeRealm(request.Realm, nameof(request.Realm));
+
+        if (!string.Equals(stored.Session.Realm, requestedRealm, StringComparison.Ordinal))
+        {
+            return SessionRefreshFailureReason.InvalidToken;
+        }
+
+        return stored.Session.AllowRefresh ? null : SessionRefreshFailureReason.RefreshNotAllowed;
+    }
+
+    public static SessionStoreRotateRequest PrepareRotate(
+        SessionRefreshRequest request,
+        SessionOptions options,
+        SessionRecord session,
+        long presentedGeneration
+    )
+    {
+        // Preserve the lifetime class and account type chosen at sign-in across every rotation.
+        var (idle, _) = options.ResolveLifetimes(
+            session.LifetimeClass,
+            session.AccountType,
+            customIdle: request.CustomIdleLifetime,
+            customAbsolute: null
+        );
+
+        return new SessionStoreRotateRequest
+        {
+            SessionId = session.SessionId,
+            PresentedGeneration = presentedGeneration,
+            IdleLifetime = SqlPortable.Truncate(idle),
+            GraceWindow = SqlPortable.Truncate(request.CustomGraceWindow ?? options.GraceWindow),
+            GracePolicy = options.GracePolicy,
+            // The validators, the guard, and the idle lifetime above all depend on the scope that was read.
+            ExpectedScope = new SessionStoreExpectedScope
+            {
+                TenantId = session.TenantId,
+                AccountId = session.AccountId,
+                AccountType = session.AccountType,
+            },
+            DeviceMetadata = request.DeviceMetadata,
+            // Copied, because an in-memory unit applies the update at commit and the caller may have changed its
+            // collection by then.
+            MetadataUpdates = request.MetadataUpdates is null
+                ? null
+                : new Dictionary<string, string>(request.MetadataUpdates, StringComparer.Ordinal),
+        };
+    }
+
     public static (SessionStoreScopeUpdate Update, string? Realm) PrepareScopeUpdate(SessionScopeUpdateRequest request)
     {
         Argument.IsNotNull(request);

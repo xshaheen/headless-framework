@@ -280,8 +280,8 @@ public sealed class AspNetCoreIntegrationTests : TestBase
         });
 
         builder
-            .Services.AddAuthentication(AuthenticationConstants.Schemas.Bearer)
-            .AddHeadlessJwtBearer(AuthenticationConstants.Schemas.Bearer)
+            .Services.AddAuthentication(AuthenticationConstants.Schemes.Bearer)
+            .AddHeadlessJwtBearer(AuthenticationConstants.Schemes.Bearer)
             .AddHeadlessJwtBearer("AdminBearer", realm: "admin");
 
         await using var app = builder.Build();
@@ -292,7 +292,7 @@ public sealed class AspNetCoreIntegrationTests : TestBase
         app.MapHeadlessJwks("/admin/.well-known/jwks.json", realm: "admin");
         app.MapGet("/tenant-only", () => Results.Ok())
             .RequireAuthorization(p =>
-                p.AddAuthenticationSchemes(AuthenticationConstants.Schemas.Bearer).RequireAuthenticatedUser()
+                p.AddAuthenticationSchemes(AuthenticationConstants.Schemes.Bearer).RequireAuthenticatedUser()
             );
         app.MapGet("/admin-only", () => Results.Ok())
             .RequireAuthorization(p => p.AddAuthenticationSchemes("AdminBearer").RequireAuthenticatedUser());
@@ -465,7 +465,7 @@ public sealed class AspNetCoreIntegrationTests : TestBase
         rsBuilder.Services.AddAuthorization();
         rsBuilder.Services.AddHeadlessAuthentication(auth => auth.AddAspNetCore());
         rsBuilder
-            .Services.AddAuthentication(AuthenticationConstants.Schemas.Bearer)
+            .Services.AddAuthentication(AuthenticationConstants.Schemes.Bearer)
             .AddJwtBearer(o =>
             {
                 o.MapInboundClaims = false;
@@ -519,7 +519,7 @@ public sealed class AspNetCoreIntegrationTests : TestBase
             auth.AddAspNetCore();
         });
         badBuilder
-            .Services.AddAuthentication(AuthenticationConstants.Schemas.Bearer)
+            .Services.AddAuthentication(AuthenticationConstants.Schemes.Bearer)
             .AddHeadlessJwtBearer(configureOptions: o =>
                 o.EventsType = typeof(Microsoft.AspNetCore.Authentication.JwtBearer.JwtBearerEvents)
             );
@@ -528,7 +528,7 @@ public sealed class AspNetCoreIntegrationTests : TestBase
         var getOptions = () =>
             badApp
                 .Services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.JwtBearer.JwtBearerOptions>>()
-                .Get(AuthenticationConstants.Schemas.Bearer);
+                .Get(AuthenticationConstants.Schemes.Bearer);
         getOptions.Should().Throw<InvalidOperationException>();
     }
 
@@ -565,7 +565,7 @@ public sealed class AspNetCoreIntegrationTests : TestBase
             auth.AddJwtTokens(builder.Configuration.GetSection("Jwt"));
             auth.AddAspNetCore();
         });
-        builder.Services.AddAuthentication(AuthenticationConstants.Schemas.Bearer).AddHeadlessJwtBearer();
+        builder.Services.AddAuthentication(AuthenticationConstants.Schemes.Bearer).AddHeadlessJwtBearer();
 
         await using var app = builder.Build();
         app.UseRouting();
@@ -738,7 +738,7 @@ public sealed class AspNetCoreIntegrationTests : TestBase
             });
         });
 
-        builder.Services.AddAuthentication(AuthenticationConstants.Schemas.Bearer).AddHeadlessJwtBearer();
+        builder.Services.AddAuthentication(AuthenticationConstants.Schemes.Bearer).AddHeadlessJwtBearer();
 
         var app = builder.Build();
         app.UseRouting();

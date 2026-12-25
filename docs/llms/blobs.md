@@ -204,10 +204,11 @@ A `false` from either call means the source was not found (or, for `MoveAsync`, 
 
 A failed or cancelled `UploadAsync` leaves the earlier blob and its metadata unchanged on every provider. On FileSystem and SFTP, `CopyAsync` gives the destination the same protection, and a concurrent reader sees the old content or the new, never a partial file.
 
-`BulkUploadAsync(container, requests, ct)` and `BulkDeleteAsync(container, paths, ct)` return `IReadOnlyList<BlobBulkResult>`, one per entry. Each carries the raw `Container` and `Path`, a `Location` (`null` when the path was invalid), and a `Result<bool, Exception>`:
+`BulkUploadAsync(container, requests, ct)` and `BulkDeleteAsync(container, paths, ct)` return `IReadOnlyList<BlobBulkResult>`, one per entry. Each carries the raw `Container` and `Path`, a `Location` (`null` when the path was invalid), an `Outcome`, and the `Exception` of a failed entry:
 
-- Upload: `Ok(true)` on success, `Fail(ex)` on failure.
-- Delete: `Ok(true)` deleted, `Ok(false)` not found, `Fail(ex)` on failure.
+- `BlobBulkOutcome.Succeeded`: the blob was uploaded or deleted.
+- `BlobBulkOutcome.NotFound`: a delete found no blob. This is not a failure.
+- `BlobBulkOutcome.Failed`: `Exception` holds the cause. `IsFailed` tests for it.
 
 Match results by `Container` and `Path`, not by position. One failed entry does not stop the batch. `DeleteAllAsync(BlobQuery)` returns a count only when every delete succeeds. Otherwise it tries every matched blob, then throws one `AggregateException` with the failures.
 
@@ -999,7 +1000,7 @@ A store can open up to `MaxPoolSize + MaxReadStreamConnections + MaxUploadStream
 - **Containers.** `EnsureContainerAsync` creates the directory, like `mkdir -p`.
 - **Metadata** lives in `.hlmeta` sidecar files, which cost a second round trip on every write and read that carries metadata.
 - **Paging** is the emulated re-scan tier.
-- **A directory is not a blob.** A key that names a directory reads as missing: `ExistsAsync` returns `false`, `GetBlobInfoAsync` returns `null`, and `DeleteAsync` returns `false` (`Ok(false)` in `BulkDeleteAsync`) and leaves the directory in place.
+- **A directory is not a blob.** A key that names a directory reads as missing: `ExistsAsync` returns `false`, `GetBlobInfoAsync` returns `null`, and `DeleteAsync` returns `false` (`BlobBulkOutcome.NotFound` in `BulkDeleteAsync`) and leaves the directory in place.
 - **Atomic replace.** `UploadAsync` and `CopyAsync` write to temporary sibling files and rename them over the final path with OpenSSH's `posix-rename@openssh.com` extension, so a failed write leaves the earlier blob in place. On a server without that extension, the earlier blob is first renamed aside, then deleted after the new file takes its path, or renamed back on failure. A partial write is never visible, but the blob is briefly absent during the replace.
 - **Download streams hold a connection.** `OpenReadStreamAsync` keeps its SFTP connection until you dispose the `BlobDownloadResult`, so a slow client holds it for the whole transfer. These connections come from the separate `MaxReadStreamConnections` set, so open downloads never block other operations.
 - **Uploads from a stream hold a connection.** An upload reads its source while it holds its SFTP connection, so a client that sends its body slowly holds it for the whole transfer. Every upload whose source is not a `MemoryStream` takes its connection from the separate `MaxUploadStreamConnections` set, a seekable source such as a buffered request body included, so slow uploads never block deletes, listings, info reads, or in-memory uploads. The body passes through unbuffered.

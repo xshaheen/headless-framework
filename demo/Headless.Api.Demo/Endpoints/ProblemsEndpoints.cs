@@ -17,7 +17,7 @@ public static class ProblemsEndpoints
 
         api.MapPost("entity-not-found", () =>
         {
-            throw new EntityNotFoundException("Entity", "Key");
+            throw Error.NotFound("Entity", "Key");
         });
 
         api.MapPost("internal-error", () =>
@@ -27,7 +27,7 @@ public static class ProblemsEndpoints
 
         api.MapPost("conflict", () =>
         {
-            throw new ConflictException(new ErrorDescriptor("error-code", "Error message"));
+            throw Error.Conflict("error-code", "Error message");
         });
 
         api.MapPost("unprocessable", () =>

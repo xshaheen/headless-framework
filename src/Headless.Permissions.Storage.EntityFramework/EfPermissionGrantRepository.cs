@@ -4,8 +4,10 @@ using System.Data;
 using System.Runtime.ExceptionServices;
 using Headless.Caching;
 using Headless.Checks;
+using Headless.EntityFramework.Internal;
 using Headless.MultiTenancy;
 using Headless.UnitOfWork;
+using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -100,10 +102,14 @@ internal sealed class EfPermissionGrantRepository<TContext>(
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
-        return await _Grants(db)
-            .OrderBy(x => x.Id)
-            .FirstOrDefaultAsync(
-                s => s.Name == name && s.ProviderName == providerName && s.ProviderKey == providerKey,
+        return await db.RunStatementAsync(
+                ct =>
+                    _Grants(db)
+                        .OrderBy(x => x.Id)
+                        .FirstOrDefaultAsync(
+                            s => s.Name == name && s.ProviderName == providerName && s.ProviderKey == providerKey,
+                            ct
+                        ),
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -118,9 +124,13 @@ internal sealed class EfPermissionGrantRepository<TContext>(
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
-        return await _Grants(db)
-            .Where(s => s.ProviderName == providerName && s.ProviderKey == providerKey)
-            .ToListAsync(cancellationToken)
+        return await db.RunStatementAsync(
+                ct =>
+                    _Grants(db)
+                        .Where(s => s.ProviderName == providerName && s.ProviderKey == providerKey)
+                        .ToListAsync(ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 
@@ -147,9 +157,13 @@ internal sealed class EfPermissionGrantRepository<TContext>(
 
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
-        return await _Grants(db)
-            .Where(s => s.ProviderName == providerName && providerKeys.Contains(s.ProviderKey))
-            .ToListAsync(cancellationToken)
+        return await db.RunStatementAsync(
+                ct =>
+                    _Grants(db)
+                        .Where(s => s.ProviderName == providerName && providerKeys.Contains(s.ProviderKey))
+                        .ToListAsync(ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 
@@ -170,12 +184,16 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         var pattern = SqlLikePattern.StartsWith(providerKeyPrefix);
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
-        return await _Grants(db)
-            .Where(s =>
-                s.ProviderName == providerName
-                && EF.Functions.Like(s.ProviderKey, pattern, SqlLikePattern.EscapeCharacter)
+        return await db.RunStatementAsync(
+                ct =>
+                    _Grants(db)
+                        .Where(s =>
+                            s.ProviderName == providerName
+                            && EF.Functions.Like(s.ProviderKey, pattern, SqlLikePattern.EscapeCharacter)
+                        )
+                        .ToListAsync(ct),
+                cancellationToken
             )
-            .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -192,9 +210,15 @@ internal sealed class EfPermissionGrantRepository<TContext>(
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
-        return await _Grants(db)
-            .Where(s => names.Contains(s.Name) && s.ProviderName == providerName && s.ProviderKey == providerKey)
-            .ToListAsync(cancellationToken)
+        return await db.RunStatementAsync(
+                ct =>
+                    _Grants(db)
+                        .Where(s =>
+                            names.Contains(s.Name) && s.ProviderName == providerName && s.ProviderKey == providerKey
+                        )
+                        .ToListAsync(ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 
@@ -211,19 +235,25 @@ internal sealed class EfPermissionGrantRepository<TContext>(
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
-        return await _Grants(db)
-            .Where(s =>
-                names.Contains(s.Name) && s.ProviderName == providerName && providerKeys.Contains(s.ProviderKey)
+        return await db.RunStatementAsync(
+                ct =>
+                    _Grants(db)
+                        .Where(s =>
+                            names.Contains(s.Name)
+                            && s.ProviderName == providerName
+                            && providerKeys.Contains(s.ProviderKey)
+                        )
+                        .ToListAsync(ct),
+                cancellationToken
             )
-            .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
     }
 
     public async Task InsertAsync(PermissionGrantRecord permissionGrant, CancellationToken cancellationToken = default)
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-
-        await _WriteAsync(db, [permissionGrant], remove: false, cancellationToken).ConfigureAwait(false);
+        await dbFactory
+            .SaveStoreChangesAsync((db, ct) => _WriteAsync(db, [permissionGrant], remove: false, ct), cancellationToken)
+            .ConfigureAwait(false);
         await _WriteCacheAsync([permissionGrant], []).ConfigureAwait(false);
     }
 
@@ -234,9 +264,9 @@ internal sealed class EfPermissionGrantRepository<TContext>(
     {
         var grants = permissionGrants as IReadOnlyCollection<PermissionGrantRecord> ?? [.. permissionGrants];
 
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-
-        await _WriteAsync(db, grants, remove: false, cancellationToken).ConfigureAwait(false);
+        await dbFactory
+            .SaveStoreChangesAsync((db, ct) => _WriteAsync(db, grants, remove: false, ct), cancellationToken)
+            .ConfigureAwait(false);
         await _WriteCacheAsync(grants, []).ConfigureAwait(false);
     }
 
@@ -261,9 +291,9 @@ internal sealed class EfPermissionGrantRepository<TContext>(
             return;
         }
 
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-
-        await _WriteAsync(db, owned, remove: true, cancellationToken).ConfigureAwait(false);
+        await dbFactory
+            .SaveStoreChangesAsync((db, ct) => _WriteAsync(db, owned, remove: true, ct), cancellationToken)
+            .ConfigureAwait(false);
         await _WriteCacheAsync([], owned).ConfigureAwait(false);
     }
 
@@ -284,19 +314,24 @@ internal sealed class EfPermissionGrantRepository<TContext>(
             return;
         }
 
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        await dbFactory
+            .SaveStoreChangesAsync(
+                async (db, ct) =>
+                {
+                    using (_BeginHostWrite([.. inserted, .. owned]))
+                    {
+                        var set = db.Set<PermissionGrantRecord>();
+                        set.RemoveRange(owned);
+                        set.AddRange(inserted);
 
-        using (_BeginHostWrite([.. inserted, .. owned]))
-        {
-            var set = db.Set<PermissionGrantRecord>();
-            set.RemoveRange(owned);
-            set.AddRange(inserted);
-
-            // One SaveChanges runs every statement in the transaction EF opens for it, and EF orders a delete before
-            // an insert that reuses its unique key, so a failing insert rolls the delete back.
-            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-        }
-
+                        // One SaveChanges runs every statement in the transaction EF opens for it, and EF orders a delete before
+                        // an insert that reuses its unique key, so a failing insert rolls the delete back.
+                        return await db.SaveChangesAsync(ct).ConfigureAwait(false);
+                    }
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
         await _WriteCacheAsync(inserted, owned).ConfigureAwait(false);
     }
 

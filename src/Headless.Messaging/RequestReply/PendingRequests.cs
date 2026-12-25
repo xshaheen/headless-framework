@@ -15,6 +15,7 @@ internal sealed class PendingRequests(int? maxPending = null)
 {
     private readonly ConcurrentDictionary<string, PendingRequestEntry> _entries = new(StringComparer.Ordinal);
     private readonly Lock _lock = new();
+    private readonly TaskCompletionSource _allEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private volatile bool _closed;
 
     // Counted rather than scanned so the limit costs nothing per request: incremented when a call registers, and
@@ -32,6 +33,11 @@ internal sealed class PendingRequests(int? maxPending = null)
 
     /// <summary>Gets whether the requester began to stop, so it accepts no new calls and sends no more requests.</summary>
     public bool IsClosed => _closed;
+
+    /// <summary>
+    /// Completes once the requester began to stop and every waiting call ended, so a call can stop waiting for its send.
+    /// </summary>
+    public Task Closed => _allEnded.Task;
 
     /// <summary>
     /// Starts tracking <paramref name="request"/> and arms its timeout, or refuses it when the requester is stopping or
@@ -64,6 +70,27 @@ internal sealed class PendingRequests(int? maxPending = null)
         }
 
         return PendingRegistration.Registered;
+    }
+
+    /// <summary>
+    /// Records that <paramref name="request"/> is about to leave the process under <paramref name="tenantId"/>, or
+    /// refuses it when the requester is stopping.
+    /// </summary>
+    /// <remarks>
+    /// Decided under the lock <see cref="Close"/> takes, so once the requester closed, an unprepared call stays unsent.
+    /// </remarks>
+    public bool TryPrepare(PendingRequest request, string? tenantId)
+    {
+        lock (_lock)
+        {
+            if (_closed)
+            {
+                return false;
+            }
+
+            request.Prepare(tenantId);
+            return true;
+        }
     }
 
     public bool TryGet(string requestId, [NotNullWhen(true)] out PendingRequestEntry? entry)
@@ -112,6 +139,8 @@ internal sealed class PendingRequests(int? maxPending = null)
             // An entry without a call is a tombstone, whose call already ended.
             entry.Call?.TryEnd(new RequestAbortedException(entry.RequestId));
         }
+
+        _allEnded.TrySetResult();
     }
 }
 

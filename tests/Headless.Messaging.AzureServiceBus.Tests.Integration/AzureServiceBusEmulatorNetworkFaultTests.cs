@@ -47,6 +47,49 @@ public sealed class AzureServiceBusEmulatorNetworkFaultTests(AzureServiceBusEmul
         }
     }
 
+    protected override async ValueTask<HostRoutes> CreateHostRoutesAsync(CancellationToken cancellationToken)
+    {
+        // Read before the proxy starts, so a run without the license opt-in skips before any container starts.
+        var amqpHostPort = fixture.AmqpHostPort;
+        var connectionString = fixture.ConnectionString;
+        var administrationConnectionString = fixture.AdministrationConnectionString;
+
+        var toxiproxy = new ToxiproxyServer();
+
+        try
+        {
+            await toxiproxy.StartAsync(cancellationToken);
+            var proxy = await toxiproxy.CreateProxyAsync("servicebus-emulator", amqpHostPort, cancellationToken);
+            var proxied = $"{proxy.Host}:{proxy.Port.ToString(CultureInfo.InvariantCulture)}";
+
+            return new HostRoutes(
+                proxy,
+                fixture.TakeQueue(),
+                setup => _Configure(setup, AzureServiceBusEmulatorContainer.ConnectionStringFor(proxied)),
+                setup => _Configure(setup, connectionString),
+                toxiproxy.DisposeAsync
+            )
+            {
+                // The lock duration Config.json gives every plain queue.
+                RedeliveryDelay = TimeSpan.FromSeconds(5),
+            };
+
+            // Only AMQP goes over the route. The administration endpoint serves the topology check at startup alone.
+            void _Configure(MessagingSetupBuilder setup, string amqpConnectionString) =>
+                setup.UseAzureServiceBus(options =>
+                {
+                    options.ConnectionString = amqpConnectionString;
+                    options.AdministrationConnectionString = administrationConnectionString;
+                    options.TopicPath = AzureServiceBusEmulatorFixture.TopicName;
+                });
+        }
+        catch
+        {
+            await toxiproxy.DisposeAsync();
+            throw;
+        }
+    }
+
     protected override ValueTask<TransportConsumerConformanceSession> CreateSessionAsync(
         CancellationToken cancellationToken
     )

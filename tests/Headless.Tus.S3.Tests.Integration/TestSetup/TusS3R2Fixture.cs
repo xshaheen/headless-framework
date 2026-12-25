@@ -5,6 +5,7 @@ using Amazon.S3;
 using Amazon.S3.Model;
 using Headless.Tus;
 using Microsoft.Extensions.Logging;
+using tusdotnet.Interfaces;
 
 namespace Tests.TestSetup;
 
@@ -86,11 +87,22 @@ public sealed class TusS3R2Fixture
         }
     }
 
-    public async Task<TusS3Store> CreateStoreAsync(ILoggerFactory loggerFactory, CancellationToken cancellationToken)
+    public async Task<TusS3Store> CreateStoreAsync(
+        ILoggerFactory loggerFactory,
+        TimeProvider? timeProvider,
+        ITusFileIdProvider? fileIdProvider,
+        CancellationToken cancellationToken
+    )
     {
         await EnsureBucketExistsAsync(cancellationToken);
 
-        return await _stores.CreateAsync(CreateClient(), loggerFactory, cancellationToken);
+        return await _stores.CreateAsync(
+            CreateClient(),
+            loggerFactory,
+            timeProvider,
+            fileIdProvider,
+            cancellationToken
+        );
     }
 
     /// <summary>

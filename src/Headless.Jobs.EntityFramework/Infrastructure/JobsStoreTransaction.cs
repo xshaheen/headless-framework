@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Runtime.ExceptionServices;
+using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 
@@ -36,7 +37,8 @@ internal static class JobsStoreTransaction
     /// <summary>
     /// Runs <paramref name="operation" /> in a fresh context and transaction per attempt. An attempt that returns
     /// without calling <see cref="JobsStoreTransactionAttempt{TDbContext}.CommitAsync" /> rolls back. A fault raised
-    /// once the commit started is rethrown and never replayed, because the commit may already be durable.
+    /// once the commit started is rethrown and never replayed, because the commit may already be durable, and so is a
+    /// statement that ran past its timeout.
     /// </summary>
     public static async Task<TResult> ExecuteAsync<TDbContext, TResult>(
         IDbContextFactory<TDbContext> dbContextFactory,
@@ -66,10 +68,14 @@ internal static class JobsStoreTransaction
                         // infer a non-nullable ExceptionDispatchInfo and the deconstruction below fails CS8619.
                         return (Result: value, Error: (ExceptionDispatchInfo?)null);
                     }
-                    catch (Exception exception) when (attempt?.CommitStarted == true)
+                    catch (Exception exception)
+                        when (attempt is not null
+                            && (attempt.CommitStarted || CommandTimeoutFaults.IsDriverTimeout(exception))
+                        )
                     {
-                        // A commit, post-commit, or disposal fault may follow a successful commit; returning it as the
-                        // attempt's outcome keeps the strategy from replaying it speculatively.
+                        // A commit, post-commit, or disposal fault may follow a successful commit, and a statement that ran
+                        // past its timeout would only hold the caller for that long again; returning the fault as the
+                        // attempt's outcome keeps the strategy from replaying it.
                         return (Result: default!, Error: ExceptionDispatchInfo.Capture(exception));
                     }
                 },

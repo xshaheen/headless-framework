@@ -757,6 +757,16 @@ describe('shell layout', () => {
     expect(screen.queryByRole('navigation', { name: 'Jobs' })).toBeNull()
   })
 
+  it('offers no Sign out in the account menu when the dashboard is anonymous', async () => {
+    const user = userEvent.setup()
+    renderShell(shellState([], { authMode: 'anonymous', session: { authenticated: true } }))
+
+    await user.click(await screen.findByRole('button', { name: /^Account/ }))
+
+    expect(screen.getByRole('dialog', { name: 'Account' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull()
+  })
+
   it('shows Sign-out failed beside Sign out in the account menu, and the operator stays signed in', async () => {
     const user = userEvent.setup()
     renderShell(shellState([]), {

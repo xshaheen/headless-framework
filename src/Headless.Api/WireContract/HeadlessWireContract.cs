@@ -16,7 +16,7 @@ namespace Headless.Api;
 /// The OpenAPI document's <c>x-headless-error-codes</c>, <c>x-headless-message-codes</c>, and <c>x-headless-headers</c>
 /// extensions are built from it, so a client reads the codes and header names from the document the server publishes,
 /// never from a copy that can drift. Error codes are decoupled from HTTP status codes; HTTP statuses are owned by
-/// <c>ApiResult</c>, the exception handler, and per-endpoint <see cref="ProducesErrorCodeAttribute"/> metadata.
+/// <c>Result&lt;T&gt;</c>, the exception handler, and per-endpoint <see cref="ProducesErrorCodeAttribute"/> metadata.
 /// </remarks>
 [PublicAPI]
 public static class HeadlessWireContract
@@ -293,7 +293,7 @@ public sealed record WireMessageCode(string Code, IReadOnlyList<WireCodeConstant
 /// <param name="Group">
 /// The group a client names the constant under: a generated catalog's class and nested groups without the namespace or
 /// the <c>Codes</c> class (<c>OrderErrors.Payment</c>), or an <c>*ErrorCodes</c> class and its nesting without the
-/// namespace (<c>ApiResultErrorCodes</c>).
+/// namespace (<c>CommonErrorCodes</c>).
 /// </param>
 [PublicAPI]
 public sealed record WireCodeConstant(string Code, string Package, string TypeName, string Name, string Group)

@@ -692,6 +692,14 @@ public sealed class FeatureValueStore(
     }
 
     /// <summary>
+    /// Whether the cache is known to answer a warm read in process: it is the in-memory cache, or it reports a memory
+    /// tier in <see cref="ICacheEvents.Memory"/>, which only a hybrid cache has. A cache that says neither, such as a
+    /// decorator that does not forward its events, counts as remote, because an unneeded batch costs one read while an
+    /// unneeded walk costs one per provider.
+    /// </summary>
+    internal bool HasInProcessCache => cache is IInMemoryCache || cache.Events.Memory is not null;
+
+    /// <summary>
     /// Reads the cached values of several (name, provider, key) entries in one cache call, without loading misses.
     /// </summary>
     /// <remarks>

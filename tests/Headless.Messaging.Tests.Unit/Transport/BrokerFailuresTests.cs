@@ -18,7 +18,7 @@ public sealed class BrokerFailuresTests : TestBase
         result.Succeeded.Should().BeFalse();
         result.IsPermanent.Should().BeTrue();
         result.IsBrokerUnreachable.Should().BeFalse();
-        result.Exception.Should().BeOfType<PublisherSentFailedException>();
+        result.Exception.Should().BeOfType<MessageSendFailedException>();
         result.Exception!.InnerException.Should().BeSameAs(brokerError);
         result.Exception.Message.Should().Contain("Broker: Message size too large").And.Contain("ClaimCheck(");
     }

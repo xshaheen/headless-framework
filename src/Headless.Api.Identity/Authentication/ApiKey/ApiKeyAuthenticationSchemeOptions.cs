@@ -16,7 +16,7 @@ public sealed class ApiKeyAuthenticationSchemeOptions
         ICredentialCacheOptions
 {
     /// <summary>Default scheme name used when none is specified during registration.</summary>
-    public const string DefaultScheme = AuthenticationConstants.Schemas.ApiKey;
+    public const string DefaultScheme = AuthenticationConstants.Schemes.ApiKey;
 
     /// <summary>Default query-string parameter name (<c>"api_key"</c>).</summary>
     public const string ParamName = "api_key";

@@ -84,7 +84,7 @@ public abstract class ConstraintFaultTests<TFixture>(TFixture fixture) : TestBas
             );
 
         var conflict = (await save.Should().ThrowAsync<ConflictException>()).Which;
-        conflict.Errors.Should().ContainSingle().Which.Should().BeSameAs(_CategoryInUse);
+        conflict.Error.Should().Be(Error.Conflict(_CategoryInUse));
         conflict.InnerException.Should().BeOfType<DbUpdateException>();
     }
 
@@ -124,7 +124,7 @@ public abstract class ConstraintFaultTests<TFixture>(TFixture fixture) : TestBas
         observed!.Kind.Should().Be(ConstraintViolationKind.Reference);
         observed.ConstraintName.Should().Be(ConstraintFaultDbContext.ProductCategoryKey);
         observed.Entries.Should().ContainSingle();
-        conflict.Errors.Should().ContainSingle().Which.Should().BeSameAs(_CategoryInUse);
+        conflict.Error.Should().Be(Error.Conflict(_CategoryInUse));
     }
 
     [Fact]
@@ -430,7 +430,7 @@ public sealed class PostgreSqlConstraintFaultTests(PostgreSqlConstraintFaultFixt
             );
 
         var conflict = (await save.Should().ThrowAsync<ConflictException>()).Which;
-        conflict.Errors.Should().ContainSingle().Which.Should().BeSameAs(_RoomTaken);
+        conflict.Error.Should().Be(Error.Conflict(_RoomTaken));
         conflict.InnerException.Should().BeOfType<DbUpdateException>();
     }
 

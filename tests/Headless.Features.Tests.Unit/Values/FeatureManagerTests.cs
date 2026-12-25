@@ -8,6 +8,7 @@ using Headless.Features;
 using Headless.Features.Resources;
 using Headless.Messaging;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute.ExceptionExtensions;
@@ -91,7 +92,7 @@ public sealed class FeatureManagerTests : TestBase
         if (stale)
         {
             var exception = (await save.Should().ThrowExactlyAsync<VersionMismatchException>()).Which;
-            exception.Errors.Should().ContainSingle().Which.Code.Should().Be("g:feature_version_mismatch");
+            exception.Error.Code.Should().Be("g:feature_version_mismatch");
             await _bus.DidNotReceive()
                 .PublishAsync(
                     Arg.Any<FeatureChangedMessage>(),
@@ -851,7 +852,12 @@ public sealed class FeatureManagerTests : TestBase
             await _sut.SetAsync(values, "Unregistered", "key1", forceToSet: true, cancellationToken: AbortToken);
 
         // then the error is about the provider, not whichever feature happened to come first
-        var error = (await act.Should().ThrowAsync<ConflictException>()).Which.Errors.Should().ContainSingle().Which;
+        var error = (await act.Should().ThrowAsync<ConflictException>())
+            .Which.Error.Should()
+            .BeOfType<ConflictError>()
+            .Which.Errors.Should()
+            .ContainSingle()
+            .Which;
         error.Code.Should().Be(FeatureErrors.Codes.FeatureProviderNotFound);
         error.Params.Should().NotBeNull();
         error.Params!.Should().ContainKey("providerName").WhoseValue.Should().Be("Unregistered");
@@ -957,6 +963,8 @@ public sealed class FeatureManagerTests : TestBase
     {
         // given
         var cache = Substitute.For<ICache>();
+        // A cache that does not say it has a memory tier, such as a decorator over a remote one.
+        cache.Events.Returns(CacheEvents.NoOp);
         var store = new FeatureValueStore(
             _definitionManager,
             Substitute.For<IFeatureValueRecordRepository>(),
@@ -1009,6 +1017,57 @@ public sealed class FeatureManagerTests : TestBase
         await cache.DidNotReceiveWithAnyArgs().GetAsync<FeatureValueCacheItem>(default!, AbortToken);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_read_no_provider_after_the_one_that_answers_when_the_cache_has_an_in_process_tier(
+        bool batch
+    )
+    {
+        // given the tenant overrides the feature, so no read ever fills the edition's entry
+        var cache = Substitute.For<ICache>();
+        var events = Substitute.For<ICacheEvents>();
+        cache.Events.Returns(events);
+        var store = new FeatureValueStore(
+            _definitionManager,
+            Substitute.For<IFeatureValueRecordRepository>(),
+            Substitute.For<IGuidGenerator>(),
+            cache,
+            NullLogger<FeatureValueStore>.Instance
+        );
+        var tenant = Substitute.For<ICurrentTenant>();
+        tenant.Id.Returns("tenant-1");
+        _valueProviderManager.ValueProviders.Returns([
+            new TenantFeatureValueProvider(store, tenant),
+            new EditionFeatureValueProvider(store, tenant),
+        ]);
+        var feature = new FeatureDefinition("Feature");
+        _definitionManager.FindAsync("Feature", AbortToken).Returns(feature);
+        _definitionManager.GetFeaturesAsync(AbortToken).Returns([feature]);
+        var tenantKey = FeatureValueCacheItem.CalculateCacheKey(
+            "Feature",
+            TenantFeatureValueProvider.ProviderName,
+            "tenant-1"
+        );
+        cache
+            .GetAsync<FeatureValueCacheItem>(tenantKey, AbortToken)
+            .Returns(new CacheValue<FeatureValueCacheItem>(new FeatureValueCacheItem("tenant-value"), hasValue: true));
+
+        // when
+        var result = batch
+            ? (await _sut.GetAllAsync(new HashSet<string>(StringComparer.Ordinal) { "Feature" }, AbortToken))["Feature"]
+            : await _sut.GetAsync("Feature", cancellationToken: AbortToken);
+
+        // then
+        result.Value.Should().Be("tenant-value");
+        result.Provider!.Name.Should().Be(TenantFeatureValueProvider.ProviderName);
+        cache
+            .ReceivedCalls()
+            .Count(call => call.GetMethodInfo().Name.StartsWith("Get", StringComparison.Ordinal))
+            .Should()
+            .Be(1);
+    }
+
     [Fact]
     public async Task should_refuse_a_write_through_a_provider_the_feature_excludes()
     {
@@ -1024,10 +1083,7 @@ public sealed class FeatureManagerTests : TestBase
         var act = () => _sut.SetAsync("Billing.Seats", "500", "Tenant", "tenant-1", cancellationToken: AbortToken);
 
         // then
-        var error = (await act.Should().ThrowExactlyAsync<ConflictException>())
-            .Which.Errors.Should()
-            .ContainSingle()
-            .Which;
+        var error = (await act.Should().ThrowExactlyAsync<ConflictException>()).Which.Error;
         error.Code.Should().Be(FeatureErrors.Codes.FeatureProviderNotAllowed);
         await tenant.DidNotReceiveWithAnyArgs().SetAsync(default!, default!, default, AbortToken);
     }

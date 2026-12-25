@@ -29,6 +29,10 @@ public sealed partial class TusS3Store
     /// finished object again, since its own object write may have landed after the sweep deleted that key.
     /// </para>
     /// <para>
+    /// The committing state carries the finished upload's removal deadline, so the completed record has it from its
+    /// first byte on, and no process that stops can leave a finished upload without one.
+    /// </para>
+    /// <para>
     /// Storage calls take no request token. The bytes are durable before this starts, and a client that disconnects
     /// after sending its last byte should still get a finished upload rather than one it must finish by re-sending.
     /// </para>
@@ -58,44 +62,120 @@ public sealed partial class TusS3Store
             {
                 await _CompleteMultipartUploadAsync(keys, fileId, upload, parts, length).ConfigureAwait(false);
             }
-
-            state.Status = TusS3UploadStatus.Committing;
-            state.CommittingAt = _timeProvider.GetUtcNow();
-            // CommitCompletionAsync copies this committing state directly into the completed record, so drop the
-            // incomplete upload's expiry (which would otherwise deserialize as a finished retention deadline) and
-            // the already-assembled part list.
-            state.ExpiresAt = null;
-            state.Parts.Clear();
-
-            try
-            {
-                upload = await _stateStore
-                    .UpdateAsync(keys, fileId, upload, CancellationToken.None)
-                    .ConfigureAwait(false);
-            }
-            catch (AmazonS3Exception e) when (TusS3StateStore.IsStaleWrite(e))
-            {
-                await _RemoveUnownedFinishedObjectAsync(keys, fileId).ConfigureAwait(false);
-
-                throw;
-            }
         }
 
-        var record = new TusS3CompletedRecord
-        {
-            UploadLength = length,
-            Metadata = state.Metadata,
-            Concat = state.Concat,
-        };
+        await _RecordFinishedObjectAsync(keys, fileId, upload, _lifetimeScope?.Current).ConfigureAwait(false);
 
-        await _stateStore
-            .CommitCompletionAsync(keys, fileId, upload, record, CancellationToken.None)
-            .ConfigureAwait(false);
         await TusS3PartWriter
             .DeleteSegmentsAsync(_appendServices, fileId, state.Segments, CancellationToken.None)
             .ConfigureAwait(false);
 
         _logger.LogS3UploadCompleted(fileId, length);
+    }
+
+    /// <summary>
+    /// Publishes the completed record of an upload whose finished object is written, and removes its state object.
+    /// </summary>
+    /// <param name="keys">the keys of the tenant the upload belongs to</param>
+    /// <param name="fileId">the upload's file id</param>
+    /// <param name="upload">the upload as this request last wrote it, with the ETag that fences the record</param>
+    /// <param name="lifetime">how long the finished upload is kept, or <see langword="null"/> when nobody said</param>
+    /// <exception cref="AmazonS3Exception">Another request, or the expiry sweep, changed or removed the state.</exception>
+    private async Task _RecordFinishedObjectAsync(
+        TusS3Keys keys,
+        string fileId,
+        TusS3LoadedUpload upload,
+        TusUploadLifetime? lifetime
+    )
+    {
+        var state = upload.State!;
+        var recordsDeadline = false;
+
+        // The record of a committed upload is already published and may have changed since, so nothing about its
+        // deadline is decided here.
+        if (state.Status != TusS3UploadStatus.Committed)
+        {
+            upload = await _WriteCommittingStateAsync(keys, fileId, upload, lifetime).ConfigureAwait(false);
+            recordsDeadline = lifetime?.FinishedUploadRetention is not null;
+        }
+
+        var record = new TusS3CompletedRecord
+        {
+            UploadLength = state.UploadLength!.Value,
+            Metadata = state.Metadata,
+            Concat = state.Concat,
+            ExpiresAt = state.ExpiresAt,
+        };
+
+        await _stateStore
+            .CommitCompletionAsync(keys, fileId, upload, record, CancellationToken.None)
+            .ConfigureAwait(false);
+
+        if (recordsDeadline)
+        {
+            lifetime!.IsDeadlineRecorded = true;
+        }
+    }
+
+    /// <summary>
+    /// Writes the state the completed record is copied from, with the deadline the finished upload gets.
+    /// </summary>
+    /// <remarks>
+    /// An upload that is already committing gets a new deadline and a new <see cref="TusS3UploadState.CommittingAt"/>:
+    /// the process that wrote the old ones stopped, possibly long enough ago for that deadline to have passed. The
+    /// old deadline's marker becomes a leftover that a pass deletes. The marker of the new one goes first, because a
+    /// pass finds a finished upload only through it.
+    /// </remarks>
+    /// <returns>the upload as written, whose ETag fences the copy into the completed record</returns>
+    /// <exception cref="AmazonS3Exception">Another request changed or removed the state.</exception>
+    private async Task<TusS3LoadedUpload> _WriteCommittingStateAsync(
+        TusS3Keys keys,
+        string fileId,
+        TusS3LoadedUpload upload,
+        TusUploadLifetime? lifetime
+    )
+    {
+        var state = upload.State!;
+        var now = _timeProvider.GetUtcNow();
+        DateTimeOffset? deadline;
+
+        if (lifetime is not null)
+        {
+            deadline = lifetime.FinishedUploadRetention is { } retention
+                ? TusUploadLifetime.After(now, retention)
+                : null;
+        }
+        else
+        {
+            // Nobody told this call how long to keep the upload, so a deadline an earlier attempt recorded stays.
+            // Before that, the value is the expiry of the unfinished upload, which must not reach the record: there
+            // it would read as the finished upload's deadline.
+            deadline = state.Status == TusS3UploadStatus.Committing ? state.ExpiresAt : null;
+        }
+
+        if (deadline is { } expiresAt)
+        {
+            await _stateStore
+                .PutMarkerAsync(keys.ExpiringMarker(fileId, expiresAt), CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+
+        state.Status = TusS3UploadStatus.Committing;
+        state.CommittingAt = now;
+        state.ExpiresAt = deadline;
+        // The finished object holds the parts, and the record must not carry their list.
+        state.Parts.Clear();
+
+        try
+        {
+            return await _stateStore.UpdateAsync(keys, fileId, upload, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (AmazonS3Exception e) when (TusS3StateStore.IsStaleWrite(e))
+        {
+            await _RemoveUnownedFinishedObjectAsync(keys, fileId).ConfigureAwait(false);
+
+            throw;
+        }
     }
 
     // An append commits parts and segments as one contiguous run, so anything else means the state was changed out of
@@ -157,8 +237,7 @@ public sealed partial class TusS3Store
                 .ReadSegmentsAsync(_appendServices, state.Segments, buffer, CancellationToken.None)
                 .ConfigureAwait(false);
 
-            await _PutFinishedObjectAsync(keys, fileId, state.Metadata, buffer, (int)length, CancellationToken.None)
-                .ConfigureAwait(false);
+            await _PutFinishedObjectAsync(keys, fileId, state.Metadata, buffer, (int)length).ConfigureAwait(false);
         }
         catch (AmazonS3Exception e) when (e.StatusCode is HttpStatusCode.PreconditionFailed)
         {
@@ -400,7 +479,8 @@ public sealed partial class TusS3Store
 
     /// <summary>
     /// Writes a finished object in one request, with the headers the provider chose for the upload. Every finished
-    /// object the store writes outside a multipart upload goes through here.
+    /// object the store writes outside a multipart upload goes through here. It takes no token: a cancelled write may
+    /// still land, and its caller must know whether there is an object to record.
     /// </summary>
     /// <exception cref="AmazonS3Exception">A finished object already exists under the id (412).</exception>
     private async Task _PutFinishedObjectAsync(
@@ -408,8 +488,7 @@ public sealed partial class TusS3Store
         string fileId,
         string? metadata,
         byte[] content,
-        int length,
-        CancellationToken cancellationToken
+        int length
     )
     {
         await using var body = new MemoryStream(content, 0, length, writable: false);
@@ -426,7 +505,7 @@ public sealed partial class TusS3Store
         _ApplyHeaders(await _GetObjectHeadersAsync(metadata).ConfigureAwait(false), request.Headers);
         TusS3RequestPresets.Apply(request, _options.Provider, _s3.Config?.ServiceURL);
 
-        await _s3.PutObjectAsync(request, cancellationToken).ConfigureAwait(false);
+        await _s3.PutObjectAsync(request, CancellationToken.None).ConfigureAwait(false);
     }
 
     private ValueTask<TusS3ObjectHeaders> _GetObjectHeadersAsync(string? metadata)

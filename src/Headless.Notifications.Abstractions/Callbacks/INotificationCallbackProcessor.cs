@@ -8,6 +8,12 @@ namespace Headless.Notifications;
 /// HTTP-agnostic pipeline that verifies provider signatures, correlates callbacks to send-ledger rows, binds provider
 /// message ids idempotently, and moves delivery status strictly forward.
 /// </summary>
+/// <remarks>
+/// When a request carries no <see cref="NotificationCallbackRequest.CallbackToken"/>, the default implementation takes
+/// the token from <see cref="NotificationCallbackRequest.QueryParameters"/>, under the name that
+/// <c>NotificationsOptions.CallbackTokenQueryParameter</c> sets, before it calls the verifier. The HTTP endpoints never
+/// read the token from the query string, so an implementation that replaces the default must do this lookup itself.
+/// </remarks>
 [PublicAPI]
 public interface INotificationCallbackProcessor
 {
@@ -84,7 +90,12 @@ public sealed record NotificationCallbackRequest
     /// <summary>Gets parsed URL-encoded or multipart form parameters, when available.</summary>
     public IReadOnlyDictionary<string, string>? FormParameters { get; init; }
 
-    /// <summary>Gets an optional callback token extracted from the route or query string.</summary>
+    /// <summary>
+    /// Gets the callback token the request carried, or <see langword="null"/>. The HTTP endpoints set it from an
+    /// explicit or route token, and the default <see cref="INotificationCallbackProcessor"/> fills a blank one from
+    /// <see cref="QueryParameters"/> before it calls the verifier. It is untrusted until the verifier decides that the
+    /// provider's signature covers it.
+    /// </summary>
     public string? CallbackToken { get; init; }
 
     /// <summary>Gets an optional tenant scope used when correlating by provider message id.</summary>

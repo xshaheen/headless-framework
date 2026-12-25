@@ -2,6 +2,7 @@
 
 using Headless.Checks;
 using Headless.Primitives;
+using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 
 namespace Headless.MultiTenancy;
@@ -27,9 +28,13 @@ internal sealed class EfTenantStore<TContext>(IDbContextFactory<TContext> dbFact
 
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
-        var record = await db.Set<TenantRecord>()
-            .AsNoTracking()
-            .FirstOrDefaultAsync(x => x.NormalizedIdentifier == normalizedIdentifier, cancellationToken)
+        var record = await db.RunStatementAsync(
+                ct =>
+                    db.Set<TenantRecord>()
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(x => x.NormalizedIdentifier == normalizedIdentifier, ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
 
         // The database compares under its column collation, which on a provider without a pinned collation can
@@ -48,9 +53,10 @@ internal sealed class EfTenantStore<TContext>(IDbContextFactory<TContext> dbFact
 
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
-        var record = await db.Set<TenantRecord>()
-            .AsNoTracking()
-            .FirstOrDefaultAsync(x => x.Id == id, cancellationToken)
+        var record = await db.RunStatementAsync(
+                ct => db.Set<TenantRecord>().AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
 
         // Id carries no pinned collation, so SQL Server's case-insensitive default matches a differently-cased id;
@@ -64,7 +70,11 @@ internal sealed class EfTenantStore<TContext>(IDbContextFactory<TContext> dbFact
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
-        var records = await db.Set<TenantRecord>().AsNoTracking().ToListAsync(cancellationToken).ConfigureAwait(false);
+        var records = await db.RunStatementAsync(
+                ct => db.Set<TenantRecord>().AsNoTracking().ToListAsync(ct),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
 
         return records.ConvertAll(_ToTenantInfo);
     }

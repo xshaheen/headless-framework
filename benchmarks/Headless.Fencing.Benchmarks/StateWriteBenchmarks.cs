@@ -2,6 +2,7 @@
 
 using System.Data.Common;
 using BenchmarkDotNet.Attributes;
+using Headless.Benchmarks;
 using Headless.Sql;
 using Headless.Sql.PostgreSql;
 using Headless.Sql.SqlServer;
@@ -37,17 +38,17 @@ public class StateWriteBenchmarks
     private string _set = null!;
     private string _condition = null!;
 
-    [Params(FencingProvider.PostgreSql, FencingProvider.SqlServer)]
-    public FencingProvider Provider { get; set; }
+    [Params(BenchmarkEngine.PostgreSql, BenchmarkEngine.SqlServer)]
+    public BenchmarkEngine Provider { get; set; }
 
     [GlobalSetup]
     public async Task SetupAsync()
     {
         _database = await BenchmarkDatabase.CreateAsync(Provider);
-        _dialect = Provider == FencingProvider.PostgreSql ? PostgreSqlDialect.Instance : SqlServerDialect.Instance;
+        _dialect = Provider == BenchmarkEngine.PostgreSql ? PostgreSqlDialect.Instance : SqlServerDialect.Instance;
 
         var (text, timestamp, uuid) =
-            Provider == FencingProvider.PostgreSql
+            Provider == BenchmarkEngine.PostgreSql
                 ? ("text", "timestamptz", "uuid")
                 : ("nvarchar(max)", "datetimeoffset(7)", "uniqueidentifier");
         var id = Guid.NewGuid();
@@ -169,7 +170,7 @@ public class StateWriteBenchmarks
         _ExpectAccepted(written.IsAccepted);
     }
 
-    private string TrueLiteral => Provider == FencingProvider.PostgreSql ? "TRUE" : "1";
+    private string TrueLiteral => Provider == BenchmarkEngine.PostgreSql ? "TRUE" : "1";
 
     // A new write and bind per call, as a store builds them per message; only the SQL fragments are the same strings.
     private FencedRowWrite _Write()

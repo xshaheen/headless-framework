@@ -38,7 +38,7 @@ public sealed class DashboardConfigurationSchemaTests
         fwdProps.TryGetProperty("IsEnabled", out _).Should().BeFalse();
 
         var authProps = dashProps.GetProperty("Authentication").GetProperty("properties");
-        authProps.GetProperty("Mode").GetProperty("default").GetString().Should().Be("None");
+        authProps.GetProperty("Mode").TryGetProperty("default", out _).Should().BeFalse();
         authProps.TryGetProperty("IsEnabled", out _).Should().BeFalse();
         authProps.TryGetProperty("SignInAvailable", out _).Should().BeFalse();
         authProps.GetProperty("Host").GetProperty("properties").TryGetProperty("Revalidate", out _).Should().BeFalse();
@@ -87,7 +87,12 @@ public sealed class DashboardConfigurationSchemaTests
             .NotBeEmpty();
 
         schema
-            .Validate("""{ "Headless": { "Dashboard": { "Authentication": { "ops": { "Mode": "Invalid" } } } } }""")
+            .Validate("""{ "Headless": { "Dashboard": { "Authentication": { "ops": { "Mode": "Anonymous" } } } } }""")
+            .Should()
+            .BeEmpty();
+
+        schema
+            .Validate("""{ "Headless": { "Dashboard": { "Authentication": { "ops": { "Mode": "None" } } } } }""")
             .Should()
             .NotBeEmpty();
 

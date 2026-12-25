@@ -134,7 +134,7 @@ The grant store caches each grant status in the registered `ICache`, keyed by th
 - **Force a reload.** A long-lived consumer that must see such a write sooner, such as a streaming connection that checks a credential per event, calls `IPermissionGrantStore.RefreshAsync(providerName, providerKey)`. It reloads every grant of that user or role and replaces the cached statuses. When the reload fails or is cancelled, it removes those cached statuses and then throws the fault, so the next check loads from storage. When the removal fails too, it logs error `FailedToRemoveGrantCacheAfterFailedSync`.
 - **Batched reads.** `IPermissionGrantStore.IsGrantedAsync(names, providerName, providerKeys)` returns every key's statuses for every name in one cache round trip and at most one repository read, so a check across N roles costs one call.
 
-**Use the hybrid cache in production.** With `UseHybrid`, an in-process tier serves a warm check with no network trip. With a distributed-only cache (`UseRedis`), every read is a round trip on the request path, and nothing memoizes a result within a request. One tenant-scoped request that resolves its tenant through the catalog, checks a permission and a feature, and reads one setting waits on about five sequential round trips before the handler's own I/O: two for the tenant catalog, one for the permission check (the user and role reads run together), one for the feature check, and one for the setting. A second check of the same name in the same request repeats its trip.
+**Use the hybrid cache in production.** With `UseHybrid`, an in-process tier serves a warm check with no network trip. With a distributed-only cache (`UseRedis`), every read is a round trip on the request path, and nothing memoizes a result within a request. One tenant-scoped request that resolves its tenant through the catalog, checks a permission and a feature, and reads one setting waits on about five sequential round trips before the handler's own I/O: two for the tenant catalog, one for the permission check (one read covers the user and every role), one for the feature check, and one for the setting. A second check of the same name in the same request repeats its trip.
 
 ### Reacting to a change
 
@@ -213,7 +213,7 @@ app.MapPut("/roles/{role}/permissions/orders", async (string role, Dictionary<st
 .RequireIfMatch();
 ```
 
-**Verify:** in a test, call `GetVersionedAsync`, change one of the permissions with `GrantToRoleAsync` or `RevokeFromRoleAsync`, then call `SetVersionedAsync` with the version you read. It throws `VersionMismatchException` (assignable to `ConflictException`) whose `Errors[0].Code` is `g:permission_version_mismatch`, and `GetVersionedAsync` returns the other write's state. Over HTTP, a stale save on a `.RequireIfMatch()` endpoint answers 412 `g:precondition_failed`; on an endpoint without `RequireIfMatch`, it answers 409 `g:permission_version_mismatch`.
+**Verify:** in a test, call `GetVersionedAsync`, change one of the permissions with `GrantToRoleAsync` or `RevokeFromRoleAsync`, then call `SetVersionedAsync` with the version you read. It throws `VersionMismatchException` (assignable to `ConflictException`) whose `Error.Code` is `g:permission_version_mismatch`, and `GetVersionedAsync` returns the other write's state. Over HTTP, a stale save on a `.RequireIfMatch()` endpoint answers 412 `g:precondition_failed`; on an endpoint without `RequireIfMatch`, it answers 409 `g:permission_version_mismatch`.
 
 - **The group.** The version covers the names you pass, for one target (`providerName` and `providerKey`) in the current tenant. Two forms over different names do not block each other. A version read in one tenant never authorizes a save in another.
 - **Same names on save.** Save exactly the names you read. Another name set has another version, so a save with fewer or more names throws `g:permission_version_mismatch`.
@@ -312,15 +312,15 @@ dotnet add package Headless.Permissions.Abstractions
 ```csharp
 public sealed class OrderService(IPermissionManager permissions, ICurrentUser currentUser)
 {
-    public async Task<ApiResult> DeleteOrderAsync(Guid orderId, CancellationToken ct)
+    public async Task<Result<Success>> DeleteOrderAsync(Guid orderId, CancellationToken ct)
     {
         var result = await permissions.GetAsync("Orders.Delete", currentUser, cancellationToken: ct);
 
         if (!result.IsGranted)
-            return ApiResult.Forbidden("Orders.Delete is not granted."); // maps to 403
+            return Error.Forbidden("Orders.Delete is not granted."); // maps to 403
 
         // Delete order...
-        return ApiResult.Ok();
+        return Result.Success;
     }
 }
 
@@ -653,6 +653,7 @@ If your context derives from `HeadlessDbContext`, call `builder.Services.AddHead
 - **Factory.** Register the factory with `AddDbContextFactory<TContext>()` or `AddPooledDbContextFactory<TContext>()` for a plain `DbContext`, or `AddHeadlessDbContext<TContext>()` or `AddHeadlessDbContextPool<TContext>()` for a `HeadlessDbContext`. All four register a singleton factory. Startup refuses a scoped or transient one with `InvalidServiceLifetimeException`.
 - **No permissions `DbContext`.** The package ships no context of its own and adds no `DbSet` to yours.
 - **Own context per write.** Reads use `AsNoTracking()`. Writes commit through a fresh context, so they never join your outer transaction. Use `unit.Permissions` to join one.
+- **`EnableRetryOnFailure`.** The store retries a transient fault as your context's strategy says, except a command that ran past its timeout: that exception reaches you after one attempt, although Npgsql calls it transient. Raise the command timeout if a permission read or write needs longer. Your own queries on the same context keep EF Core's behavior.
 - **Tenant isolation without a query filter.** Every read and delete filters on `ICurrentTenant.Id` (a null tenant matches only host rows), so a plain `DbContext` keeps one tenant's `admin` role apart from another's.
 - **Tenant write guard.** A host grant saves under a `HeadlessDbContext` with `GuardTenantWrites()` when there is no ambient tenant and every record has a null `TenantId`. A write that names a tenant stays guarded.
 - **Enlisted writes.** A `unit.Permissions` call borrows the unit's connection and transaction for that call only. A context whose options own their connection (`contextOwnsConnection: true`) is refused.

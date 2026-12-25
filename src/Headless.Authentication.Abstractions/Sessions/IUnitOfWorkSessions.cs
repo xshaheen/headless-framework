@@ -39,6 +39,87 @@ public interface IUnitOfWorkSessions : IUnitOfWorkFeature
         CancellationToken cancellationToken = default
     );
 
+    /// <summary>Refreshes a session inside <paramref name="unitOfWork" />'s transaction, after <paramref name="guard" /> allows it.</summary>
+    /// <remarks>
+    /// <para>
+    /// The refresh verifies the token, runs the registered <see cref="ISessionRefreshValidator" /> services in a service
+    /// scope of their own, runs <paramref name="guard" />, then locks the session, checks it again, and rotates it. Lock and
+    /// check your own rows in the guard: they are locked before the session, and stay locked until the unit ends, so an
+    /// account cannot be suspended between the check and the rotation. The guard runs only for a verified token of a session
+    /// that is not revoked, and never for a replayed one. When another transaction changed the session's tenant, account, or
+    /// account type meanwhile, the refresh returns <see cref="SessionRefreshFailureReason.ConcurrentRefreshConflict" />. A refusal leaves the refresh token usable, unless it asks to revoke
+    /// the session; that revocation is part of the unit.
+    /// </para>
+    /// <para>
+    /// A replayed token revokes the session in the unit. When the unit rolls back, a callback applies the revocation again
+    /// on its own connection. A process that stops between the rollback and the callback loses it until the token is replayed
+    /// again.
+    /// </para>
+    /// <para>
+    /// No access token is minted, because a signed token stays valid even if the unit rolls back: mint one with
+    /// <see cref="IAccessTokenIssuer" /> after the unit commits. <see cref="SessionRefreshRequest.AccessTokenLifetime" /> and
+    /// <see cref="SessionRefreshRequest.AdditionalClaims" /> therefore have no effect here; pass them to the issuer.
+    /// <see cref="ISessionLifecycleHook.OnRotatedAsync" /> runs after the commit, and
+    /// <see cref="ISessionLifecycleHook.OnReuseDetectedAsync" /> once the revocation is durable, both in a new service scope.
+    /// </para>
+    /// </remarks>
+    /// <param name="unitOfWork">The unit whose transaction holds the write.</param>
+    /// <param name="request">The refresh token and what to update on the session.</param>
+    /// <param name="guard">
+    /// The application's own check, or <see langword="null" /> for none. The session it receives was read without a lock.
+    /// </param>
+    /// <param name="cancellationToken">Token used to cancel the database commands.</param>
+    /// <returns>The outcome. A refusal is returned, not thrown, and leaves the unit active.</returns>
+    /// <exception cref="ArgumentException">A field of <paramref name="request" /> is invalid.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The unit is no longer active or does not own its transaction, or the configured store cannot write inside it.
+    /// </exception>
+    Task<UnitOfWorkSessionRefreshResult> RefreshAsync(
+        IUnitOfWork unitOfWork,
+        SessionRefreshRequest request,
+        Func<SessionRefreshValidationContext, CancellationToken, Task<SessionRefreshValidationResult>>? guard,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>Records newly proved factors on an active session inside <paramref name="unitOfWork" />'s transaction.</summary>
+    /// <remarks>
+    /// No access token is minted, whatever <see cref="SessionStepUpRequest.MintAccessToken" /> says: mint one with
+    /// <see cref="IAccessTokenIssuer" /> after the unit commits.
+    /// </remarks>
+    /// <param name="unitOfWork">The unit whose transaction holds the write.</param>
+    /// <param name="request">The session and its new proofs.</param>
+    /// <param name="cancellationToken">Token used to cancel the database command.</param>
+    /// <returns>The updated session, or <see langword="null" /> when it is absent, inactive, or in another realm.</returns>
+    /// <exception cref="ArgumentException">A field of <paramref name="request" /> is invalid.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The unit is no longer active, or the configured store cannot write inside it.
+    /// </exception>
+    Task<SessionRecord?> StepUpAsync(
+        IUnitOfWork unitOfWork,
+        SessionStepUpRequest request,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Replaces the factor proofs of an active session inside <paramref name="unitOfWork" />'s transaction, for example when a factor is disabled in
+    /// the same unit.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction holds the write.</param>
+    /// <param name="sessionId">The session.</param>
+    /// <param name="proofs">The proofs that remain; empty removes them all.</param>
+    /// <param name="cancellationToken">Token used to cancel the database command.</param>
+    /// <returns>The updated session, or <see langword="null" /> when it is absent or inactive.</returns>
+    /// <exception cref="ArgumentException">An argument is empty or invalid.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The unit is no longer active, or the configured store cannot write inside it.
+    /// </exception>
+    Task<SessionRecord?> ReplaceFactorProofsAsync(
+        IUnitOfWork unitOfWork,
+        Guid sessionId,
+        IReadOnlyList<AuthenticationMethodProof> proofs,
+        CancellationToken cancellationToken = default
+    );
+
     /// <summary>Updates the scope or metadata of an active session inside <paramref name="unitOfWork" />'s transaction.</summary>
     /// <remarks>
     /// No access token is minted, whatever <see cref="SessionScopeUpdateRequest.MintAccessToken" /> says: mint one with

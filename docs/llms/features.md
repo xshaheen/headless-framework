@@ -225,7 +225,7 @@ app.MapPut("/editions/{editionId}/features/reporting", async (string editionId, 
 .RequireIfMatch();
 ```
 
-**Verify:** in a test, call `GetVersionedAsync`, write one of the names with `SetForEditionAsync`, then call `SetVersionedAsync` with the version you read. It throws `VersionMismatchException` (assignable to `ConflictException`) whose `Errors[0].Code` is `g:feature_version_mismatch`, and the other write's value is still stored. Over HTTP, a stale save on a `.RequireIfMatch()` endpoint answers 412 `g:precondition_failed`; on an endpoint without `RequireIfMatch`, it answers 409 `g:feature_version_mismatch`.
+**Verify:** in a test, call `GetVersionedAsync`, write one of the names with `SetForEditionAsync`, then call `SetVersionedAsync` with the version you read. It throws `VersionMismatchException` (assignable to `ConflictException`) whose `Error.Code` is `g:feature_version_mismatch`, and the other write's value is still stored. Over HTTP, a stale save on a `.RequireIfMatch()` endpoint answers 412 `g:precondition_failed`; on an endpoint without `RequireIfMatch`, it answers 409 `g:feature_version_mismatch`.
 
 - **The group.** The version covers the names you pass, in one provider scope (`providerName` and the key the provider resolves). Two forms over different names do not block each other.
 - **Same names on save.** Save exactly the names you read. Another name set has another version, so a save with fewer or more names throws `g:feature_version_mismatch`.
@@ -258,6 +258,7 @@ await factory.RunAsync(db, async (unit, ct) =>
 - **One attempt.** An enlisted batch is not retried on a concurrent-writer collision. The failed statement aborts the unit's transaction, and the unit's owner decides whether to run the unit again.
 - **After commit.** The cache update and `FeatureChangedMessage` run after the unit commits. A rolled-back unit does neither.
 - **Replay.** Inside an owned `RunAsync` block, the writes replay with the block. Inside an observed unit (a domain-event handler in the `HeadlessDbContext` save pipeline), the first write calls `IUnitOfWork.PreventRetry()`.
+- **Custom providers.** `unit.Features` refuses an `IFeatureValueProvider` that does not also implement `IEnlistableFeatureValueProvider`. See [Custom value providers](#custom-value-providers).
 - **Replacing `IFeatureManager`.** `unit.Features` keeps using the framework's implementation.
 
 **Verify:** in a test, throw after `unit.Features.SetForTenantAsync(...)` inside `RunAsync` and assert `GetForTenantAsync` still returns the old value.
@@ -496,7 +497,7 @@ Implement `IFeatureValueReadProvider` (read-only) or `IFeatureValueProvider` (re
 
 - Implement `IFeatureValueReadProvider.GetAllAsync`. Every multi-name read (`GetAllAsync(featureNames)`, `GetAllAsync(providerName, …)`, multi-name `IsEnabledAsync` and `EnsureEnabledAsync`, and batched fallback comparisons) asks each provider once with the whole batch through it. Without it, the provider's features disappear from bulk results.
 - `IFeatureValueProvider.SetAllAsync` defaults to one `SetAsync` or `ClearAsync` per entry; override it when your source can apply a batch atomically. Implement `IFeatureValueProvider.DeleteAllAsync` to delete every value stored under a provider key in one operation.
-- To join a unit of work, override `GetAllEnlistedAsync` (and `GetOrDefaultEnlistedAsync`, both defaulting to their ordinary reads), `SetAllEnlistedAsync`, and `DeleteAllEnlistedAsync` (both default to throwing `NotSupportedException`). A custom `IFeatureValueRecordRepository` likewise implements `GetListEnlistedAsync` and `SaveEnlistedAsync`.
+- To join a unit of work, also implement `IEnlistableFeatureValueProvider` (`SetAllEnlistedAsync` and `DeleteAllEnlistedAsync`). `StoreFeatureValueProvider` already does. Without it, a write or delete through `unit.Features` throws `NotSupportedException` naming the provider and the interface, and writes nothing in the unit. A provider that reads the unit's database also overrides `GetAllEnlistedAsync` and `GetOrDefaultEnlistedAsync`, which default to the ordinary reads. A custom `IFeatureValueRecordRepository` likewise implements `GetListEnlistedAsync` and `SaveEnlistedAsync`.
 
 ### Client-visible features
 
@@ -618,6 +619,7 @@ If you use `HeadlessDbContext`, register a dispatcher with `builder.Services.Add
 ### Runtime behavior
 
 - Reads use a fresh context from `IDbContextFactory<TContext>` with `AsNoTracking()`. Writes commit through their own context, so they do not enlist in your outer transaction. Use `unit.Features` for that.
+- **`EnableRetryOnFailure`.** The store retries a transient fault as your context's strategy says, except a command that ran past its timeout: that exception reaches you after one attempt, although Npgsql calls it transient. Raise the command timeout if a feature read or write needs longer. Your own queries on the same context keep EF Core's behavior.
 - `CreatedAt` and `UpdatedAt` on each value row are stamped by the Headless audit save-processor on `SaveChanges`.
 - Value uniqueness uses two filtered unique indexes, `(Name, ProviderName, ProviderKey)` where `ProviderKey` is not null and `(Name, ProviderName)` where it is null, so values without a key stay unique on databases that treat NULLs as distinct (PostgreSQL, SQLite).
 

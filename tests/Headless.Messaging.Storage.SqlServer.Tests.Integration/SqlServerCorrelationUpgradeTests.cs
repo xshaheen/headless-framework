@@ -72,7 +72,7 @@ public sealed class SqlServerCorrelationUpgradeTests(SqlServerTestFixture fixtur
             (await start.Should().ThrowAsync<Exception>())
                 .Which.Message.Should()
                 .Contain(
-                    $"Steps {SqlServerMessagingSchemaContribution.CorrelationStepVersion}, {SqlServerMessagingSchemaContribution.SequenceIndexStepVersion} of Messaging"
+                    $"Steps {SqlServerMessagingSchemaContribution.CorrelationStepVersion}, {SqlServerMessagingSchemaContribution.SequenceIndexStepVersion}, {SqlServerMessagingSchemaContribution.TrimIndexesStepVersion} of Messaging"
                 );
 
             // when: provisioning runs
@@ -91,6 +91,11 @@ public sealed class SqlServerCorrelationUpgradeTests(SqlServerTestFixture fixtur
                         schema,
                         "Messaging",
                         SqlServerMessagingSchemaContribution.SequenceIndexStepVersion
+                    ),
+                    new SchemaAppliedStep(
+                        schema,
+                        "Messaging",
+                        SqlServerMessagingSchemaContribution.TrimIndexesStepVersion
                     )
                 );
             (await _ReadHistoryAsync(schema)).Take(historyBefore.Count).Should().Equal(historyBefore);

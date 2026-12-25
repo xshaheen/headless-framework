@@ -63,6 +63,7 @@ public sealed partial class TusS3Store
     private readonly TimeProvider _timeProvider;
     private readonly TusS3Keys _unscopedKeys;
     private readonly TusTenantScope? _tenantScope;
+    private readonly TusUploadLifetimeScope? _lifetimeScope;
     private readonly TusS3StateStore _stateStore;
     private readonly TusS3AppendServices _appendServices;
 
@@ -103,6 +104,7 @@ public sealed partial class TusS3Store
             s3,
             options,
             tenantScope: null,
+            lifetimeScope: null,
             objectHeadersProvider,
             fileIdProvider,
             loggerFactory,
@@ -112,12 +114,13 @@ public sealed partial class TusS3Store
 
     /// <summary>
     /// Initializes the store <c>UseS3</c> registers, which asks <paramref name="tenantScope"/> on every call which
-    /// tenant's uploads the call is about.
+    /// tenant's uploads the call is about, and <paramref name="lifetimeScope"/> how long the endpoint keeps them.
     /// </summary>
     internal TusS3Store(
         IAmazonS3 s3,
         TusS3StoreOptions options,
         TusTenantScope? tenantScope,
+        TusUploadLifetimeScope? lifetimeScope,
         ITusS3ObjectHeadersProvider? objectHeadersProvider,
         ITusFileIdProvider? fileIdProvider,
         ILoggerFactory? loggerFactory,
@@ -139,6 +142,7 @@ public sealed partial class TusS3Store
         _timeProvider = timeProvider ?? TimeProvider.System;
         _unscopedKeys = new TusS3Keys(options.NormalizedPrefix);
         _tenantScope = tenantScope;
+        _lifetimeScope = lifetimeScope;
         _stateStore = new TusS3StateStore(
             s3,
             options,

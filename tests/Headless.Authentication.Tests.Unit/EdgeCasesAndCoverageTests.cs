@@ -332,7 +332,7 @@ public sealed class EdgeCasesAndCoverageTests : TestBase
             });
             auth.AddAspNetCore();
         });
-        builder.Services.AddAuthentication(AuthenticationConstants.Schemas.Bearer).AddHeadlessJwtBearer();
+        builder.Services.AddAuthentication(AuthenticationConstants.Schemes.Bearer).AddHeadlessJwtBearer();
 
         await using var app = builder.Build();
         app.UseRouting();

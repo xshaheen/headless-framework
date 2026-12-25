@@ -22,6 +22,7 @@ public sealed record ChaosProfile(
     FanInSize FanIn,
     ShutdownBacklogSize ShutdownBacklog,
     KilledHostSize KilledHost,
+    StorageCrashSize StorageCrash,
     SoakSize Soak
 )
 {
@@ -73,7 +74,9 @@ public sealed record ChaosProfile(
                 MaxWork: TimeSpan.FromMilliseconds(150)
             ),
             new KilledHostSize(Survivors: 2, Messages: 30),
-            new SoakSize(Hosts: 3, MessagesPerSecond: 20, Duration: TimeSpan.FromSeconds(45), Faults: 4)
+            new StorageCrashSize(Hosts: 3, MessagesPerSecond: 20, Duration: TimeSpan.FromSeconds(45), Crashes: 2),
+            // One fault of each kind, so every smoke soak crashes the database server too.
+            new SoakSize(Hosts: 3, MessagesPerSecond: 20, Duration: TimeSpan.FromSeconds(60), Faults: 5)
         );
 
     public static ChaosProfile Full { get; } =
@@ -120,6 +123,7 @@ public sealed record ChaosProfile(
                 MaxWork: TimeSpan.FromMilliseconds(100)
             ),
             new KilledHostSize(Survivors: 2, Messages: 200),
+            new StorageCrashSize(Hosts: 3, MessagesPerSecond: 50, Duration: TimeSpan.FromMinutes(5), Crashes: 6),
             new SoakSize(Hosts: 3, MessagesPerSecond: 50, Duration: TimeSpan.FromMinutes(15), Faults: 40)
         );
 
@@ -175,6 +179,9 @@ public sealed record ShutdownBacklogSize(int Messages, TimeSpan StopBudget, Time
 
 /// <summary>A host killed with deliveries in flight, beside the hosts that must take its work over.</summary>
 public sealed record KilledHostSize(int Survivors, int Messages);
+
+/// <summary>Database server crashes under load: a steady rate while the server is killed and started again.</summary>
+public sealed record StorageCrashSize(int Hosts, int MessagesPerSecond, TimeSpan Duration, int Crashes);
 
 /// <summary>Seeded soak: a steady load while faults picked from the seed hit the stack.</summary>
 public sealed record SoakSize(int Hosts, int MessagesPerSecond, TimeSpan Duration, int Faults);

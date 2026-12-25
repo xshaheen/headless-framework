@@ -13,7 +13,7 @@ namespace Headless.Messaging;
 /// <param name="innerException">The exception that caused the failure, if any.</param>
 [PublicAPI]
 public abstract class RequestReplyException(string message, string? requestId, Exception? innerException = null)
-    : Exception(message, innerException)
+    : MessagingException(message, innerException)
 {
     /// <summary>
     /// Gets the framework-generated request identifier carried in <see cref="Headers.RequestId"/>, or

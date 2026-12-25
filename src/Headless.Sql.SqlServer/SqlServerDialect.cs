@@ -125,6 +125,13 @@ public sealed class SqlServerDialect : ISqlDialect
         return $"{table} WITH (READPAST, READCOMMITTEDLOCK)";
     }
 
+    public string ReadWithoutHoldingLock(string table)
+    {
+        // Not READCOMMITTEDLOCK: a database that runs read committed snapshot isolation then reads a row version and does
+        // not wait for a writer.
+        return $"{table} WITH (READCOMMITTED)";
+    }
+
     public void AddDuration(DbCommand command, string parameter, TimeSpan duration)
     {
         var days = checked((int)(duration.Ticks / TimeSpan.TicksPerDay));
@@ -286,7 +293,7 @@ public sealed class SqlServerDialect : ISqlDialect
             UPDATE {statement.Table}
             SET {_Clocked(statement.Set)}
             WHERE {_Key(statement.Key, alias: null)} AND ({fence});
-            {_AppliedAndReturning(statement.Table, statement.Key, statement.Returning)}
+            {_AppliedAndReturning($"{statement.Table} AS t", statement.Key, statement.Returning)}
             """;
     }
 
@@ -297,17 +304,20 @@ public sealed class SqlServerDialect : ISqlDialect
 
         // The existence check takes the key-range lock, so a concurrent insert of the same key waits here instead of
         // raising a duplicate-key error, which would doom a caller's transaction running with XACT_ABORT ON.
+        // Both reads are pinned to a seek: a plan compiled while the table was almost empty scans it and is kept as the
+        // table fills. A scanning check locks the ranges of unrelated keys, so concurrent inserts deadlock, and a scanning
+        // re-read waits on every row other transactions hold.
         return $"""
             {_Clock}
             INSERT INTO {statement.Table} ({string.Join(", ", columns)})
             SELECT {string.Join(", ", values)}
             WHERE NOT EXISTS (
-                SELECT 1 FROM {statement.Table} WITH (UPDLOCK, HOLDLOCK, ROWLOCK) WHERE {_Key(
+                SELECT 1 FROM {statement.Table} WITH (UPDLOCK, HOLDLOCK, ROWLOCK, FORCESEEK) WHERE {_Key(
                 statement.Key,
                 alias: null
             )}{_And(statement.KeyPredicate)}
             );
-            {_AppliedAndReturning(statement.Table, statement.Key, statement.Returning, statement.KeyPredicate)}
+            {_AppliedAndReturning($"{statement.Table} AS t WITH (FORCESEEK)", statement.Key, statement.Returning, statement.KeyPredicate)}
             """;
     }
 
@@ -351,7 +361,7 @@ public sealed class SqlServerDialect : ISqlDialect
             {_Clock}
             WITH candidate AS (
                 SELECT TOP ({(statement.BatchSizeParameter is null ? "1" : "@" + statement.BatchSizeParameter)}) *
-                FROM {statement.Table} WITH ({_SkipLocked})
+                FROM {statement.Table} WITH ({(statement.Seek ? "FORCESEEK, " : "")}{_SkipLocked})
                 WHERE {_Clocked(statement.Filter)}
                 ORDER BY {string.Join(", ", statement.OrderBy)}
             )
@@ -547,20 +557,21 @@ public sealed class SqlServerDialect : ISqlDialect
     }
 
     private static string _AppliedAndReturning(
-        string table,
+        string source,
         IReadOnlyList<SqlKeyColumn> key,
         IReadOnlyList<string> returning,
         string? keyPredicate = null
     )
     {
-        // @@ROWCOUNT must be read by the very next statement. The re-read runs under the lock the batch already holds.
+        // @@ROWCOUNT must be read by the very next statement. Inside a transaction the re-read runs under the
+        // lock the batch already holds; in autocommit the write has committed and released it.
         var columns = returning.Count == 0 ? "" : ", " + string.Join(", ", returning.Select(static c => "t." + c));
 
         return $"""
             DECLARE @applied bit = CASE WHEN @@ROWCOUNT > 0 THEN 1 ELSE 0 END;
             SELECT @applied{columns}
             FROM (SELECT 1 AS one) AS x
-            LEFT JOIN {table} AS t ON @applied = 1 AND {_Key(key, "t")}{_And(keyPredicate)};
+            LEFT JOIN {source} ON @applied = 1 AND {_Key(key, "t")}{_And(keyPredicate)};
             """;
     }
 

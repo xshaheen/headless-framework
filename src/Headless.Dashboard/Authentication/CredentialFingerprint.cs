@@ -42,8 +42,9 @@ internal static class CredentialFingerprint
 
     /// <summary>
     /// Whether the session <paramref name="principal"/> still matches the credential <paramref name="auth"/> configures:
-    /// under Basic or API key, it must carry the fingerprint of the current credential; under any other mode, it must
-    /// carry none, so a session issued for a credential does not outlive a switch to another mode.
+    /// under Basic or API key, it must carry the fingerprint of the current credential; under anonymous and host modes, it
+    /// must carry none, so a session issued for a credential does not outlive a switch to another mode. No session
+    /// matches an unset or undefined mode, or a credential mode with no credential.
     /// </summary>
     internal static bool IsCurrent(
         IDataProtectionProvider provider,
@@ -57,7 +58,7 @@ internal static class CredentialFingerprint
 
         if (expected is null)
         {
-            return fingerprint is null;
+            return auth.Mode is AuthMode.Anonymous or AuthMode.Host && fingerprint is null;
         }
 
         if (string.IsNullOrEmpty(fingerprint))

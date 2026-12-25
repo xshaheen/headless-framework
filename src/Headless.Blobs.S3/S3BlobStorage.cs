@@ -584,12 +584,12 @@ internal class S3BlobStorage(
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
-                results[i] = new BlobBulkResult(container, items[i], Result<bool, Exception>.Fail(e));
+                results[i] = BlobBulkResult.Failed(container, items[i], e);
             }
         }
 
         // S3 DeleteObjects is idempotent (a missing key reports as deleted), so to honor the cross-provider
-        // not-found => Ok(false) contract we HEAD each key first. Parallelize that pre-check up to MaxBulkParallelism
+        // not-found contract we HEAD each key first. Parallelize that pre-check up to MaxBulkParallelism
         // (mirroring BulkUploadAsync) instead of issuing N sequential HEADs. Each index writes a disjoint slot, so the
         // bodies need no synchronization; deleteEntries is rebuilt in input order afterward.
         var keyExists = new bool[batchEntries.Count];
@@ -613,15 +613,12 @@ internal class S3BlobStorage(
                     }
                     else
                     {
-                        results[entry.Index] = new BlobBulkResult(
-                            entry.Location,
-                            Result<bool, Exception>.Ok(value: false)
-                        );
+                        results[entry.Index] = BlobBulkResult.NotFound(entry.Location);
                     }
                 }
                 catch (Exception e) when (e is not OperationCanceledException)
                 {
-                    results[entry.Index] = new BlobBulkResult(entry.Location, Result<bool, Exception>.Fail(e));
+                    results[entry.Index] = BlobBulkResult.Failed(entry.Location, e);
                 }
             })
             .ConfigureAwait(false);
@@ -659,28 +656,22 @@ internal class S3BlobStorage(
                     foreach (var entry in chunk)
                     {
                         results[entry.Index] = errors.TryGetValue(entry.Key, out var error)
-                            ? new BlobBulkResult(
-                                entry.Location,
-                                Result<bool, Exception>.Fail(_ToDeleteException(error))
-                            )
-                            : new BlobBulkResult(entry.Location, Result<bool, Exception>.Ok(value: true));
+                            ? BlobBulkResult.Failed(entry.Location, _ToDeleteException(error))
+                            : BlobBulkResult.Succeeded(entry.Location);
                     }
                 }
                 catch (AmazonS3Exception e) when (e.StatusCode is HttpStatusCode.NotFound)
                 {
                     foreach (var entry in chunk)
                     {
-                        results[entry.Index] = new BlobBulkResult(
-                            entry.Location,
-                            Result<bool, Exception>.Ok(value: false)
-                        );
+                        results[entry.Index] = BlobBulkResult.NotFound(entry.Location);
                     }
                 }
                 catch (Exception e) when (e is not OperationCanceledException)
                 {
                     foreach (var entry in chunk)
                     {
-                        results[entry.Index] = new BlobBulkResult(entry.Location, Result<bool, Exception>.Fail(e));
+                        results[entry.Index] = BlobBulkResult.Failed(entry.Location, e);
                     }
                 }
             }

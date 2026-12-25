@@ -45,7 +45,7 @@ internal static class AwsBrokerFailures
     /// <summary>Builds the result of a send that failed with <paramref name="exception"/>.</summary>
     public static OperateResult SendFailed(Exception exception, OperateError errors)
     {
-        var failure = new PublisherSentFailedException(exception.Message, exception);
+        var failure = new MessageSendFailedException(exception.Message, exception);
 
         if (IsUnreachable(exception))
         {

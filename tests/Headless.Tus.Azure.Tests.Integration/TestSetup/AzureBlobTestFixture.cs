@@ -5,6 +5,7 @@ using Headless.Testing.Testcontainers;
 using Headless.Tus;
 using Headless.Tus.Internal;
 using Microsoft.Extensions.Logging;
+using tusdotnet.Interfaces;
 
 namespace Tests.TestSetup;
 
@@ -31,13 +32,24 @@ public sealed class TusAzureFixture
 
     // The store does not create its container; the deploy-time provisioner does, so every store is
     // provisioned before a scenario touches it.
-    public async Task<TusAzureStore> CreateStoreAsync(ILoggerFactory loggerFactory, CancellationToken cancellationToken)
+    public async Task<TusAzureStore> CreateStoreAsync(
+        ILoggerFactory loggerFactory,
+        TimeProvider? timeProvider,
+        ITusFileIdProvider? fileIdProvider,
+        CancellationToken cancellationToken
+    )
     {
         var blobServiceClient = CreateBlobServiceClient();
         var storeOptions = new TusAzureStoreOptions { ContainerName = ContainerName, BlobPrefix = BlobPrefix };
 
         await new TusAzureContainerProvisioner(blobServiceClient, storeOptions).ProvisionAsync(cancellationToken);
 
-        return new TusAzureStore(blobServiceClient, storeOptions, loggerFactory: loggerFactory);
+        return new TusAzureStore(
+            blobServiceClient,
+            storeOptions,
+            fileIdProvider: fileIdProvider,
+            loggerFactory: loggerFactory,
+            timeProvider: timeProvider
+        );
     }
 }

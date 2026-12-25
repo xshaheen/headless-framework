@@ -18,9 +18,14 @@ internal static class SqlServerMessagingSchemaContribution
     public const string HistoryIndexesStepVersion = "2";
     public const string CorrelationStepVersion = "3";
     public const string SequenceIndexStepVersion = "4";
+    public const string TrimIndexesStepVersion = "5";
 
     // The additional outbox's own history has one step before this, so its step is the second.
     public const string OutboxCorrelationStepVersion = "2";
+    public const string OutboxTrimIndexesStepVersion = "3";
+
+    private const string _TrimIndexesDescription =
+        "Replace the status and added indexes with ones a finished message writes less to, and drop the indexes no query needs.";
 
     /// <summary>Creates the contribution of the primary storage: the inbox, its history, and the published table.</summary>
     public static SchemaContribution Create(SqlServerOptions options, MessagingStorageOptions storageOptions)
@@ -65,6 +70,7 @@ internal static class SqlServerMessagingSchemaContribution
                     "Lead the received sequence index with the version column.",
                     _SequenceIndexSql(schema)
                 ),
+                new SchemaStep(TrimIndexesStepVersion, _TrimIndexesDescription, _TrimIndexesSql(schema, inbox: true)),
             ],
             // Creation order: the audit table references the receipts table, so the reverse drops it first.
             objects:
@@ -108,6 +114,11 @@ internal static class SqlServerMessagingSchemaContribution
                     OutboxCorrelationStepVersion,
                     "Add the correlation and causation id columns to the published table, with an index on the correlation id.",
                     _CorrelationSql(schema, inbox: false)
+                ),
+                new SchemaStep(
+                    OutboxTrimIndexesStepVersion,
+                    _TrimIndexesDescription,
+                    _TrimIndexesSql(schema, inbox: false)
                 ),
             ],
             exportOnly: exportOnly,
@@ -478,6 +489,42 @@ internal static class SqlServerMessagingSchemaContribution
                 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_MessagingReceived_Correlation' AND object_id = OBJECT_ID(N'{received}'))
                     EXEC(N'CREATE NONCLUSTERED INDEX [IX_MessagingReceived_Correlation] ON {received} ([CorrelationId] ASC,[Added] ASC,[Id] ASC)');
                 """;
+    }
+
+    private static string _TrimIndexesSql(string schema, bool inbox)
+    {
+        // Every state change of a message rewrites its entry in each index that names a changed column, so an index that
+        // holds only the rows its readers want costs a finished message nothing. The replacements have their own names
+        // and are built before the old ones are dropped: the build only blocks writes, while dropping first would hold
+        // the drop's schema-modification lock, which also blocks reads, for the whole build. The received table goes
+        // first: a transactional consumer locks its received row before it publishes, so the other order could deadlock
+        // with one.
+        return (inbox ? _TrimTableIndexesSql(schema, "MessagingReceived") : "")
+            + _TrimTableIndexesSql(schema, "MessagingPublished");
+    }
+
+    private static string _TrimTableIndexesSql(string schema, string tableName)
+    {
+        var table = _Table(schema, tableName);
+
+        // The (ExpiresAt, StatusName) index stays, unlike on PostgreSQL: the delayed scheduler reads it here, while
+        // PostgreSQL has partial indexes for that read.
+        return $"""
+            -- The backlog, the failure counts, and the lists by status. The succeeded rows, most of a table, stay out:
+            -- the dashboard reads those through the index below, newest first.
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_{tableName}_Unsucceeded' AND object_id = OBJECT_ID(N'{table}'))
+                EXEC(N'CREATE NONCLUSTERED INDEX [IX_{tableName}_Unsucceeded] ON {table} ([StatusName] ASC,[Added] ASC,[Id] ASC)
+                    INCLUDE ([IntentType],[ExpiresAt],[NextRetryAt]) WHERE [StatusName]<>N''Succeeded''');
+
+            -- The unfiltered list, the succeeded list, and the hourly and total counts of succeeded messages.
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_{tableName}_Added_Status' AND object_id = OBJECT_ID(N'{table}'))
+                CREATE NONCLUSTERED INDEX [IX_{tableName}_Added_Status] ON {table} ([Added] ASC,[Id] ASC) INCLUDE ([IntentType],[StatusName]);
+
+            DROP INDEX IF EXISTS [IX_{tableName}_StatusName_Added] ON {table};
+            DROP INDEX IF EXISTS [IX_{tableName}_Added_Id] ON {table};
+            DROP INDEX IF EXISTS [IX_{tableName}_Version_ExpiresAt_StatusName] ON {table};
+
+            """;
     }
 
     private static string _SequenceIndexSql(string schema)

@@ -184,6 +184,7 @@ public sealed class InMemoryProviderConformanceTests : TransportRequestReplyConf
             );
         }
 
+        // create-timer: shortens real waits by a factor; nothing advances this clock
         private sealed class ScaledInMemoryTimeProvider(int divisor, TimeSpan maxScaledDuration) : TimeProvider
         {
             public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)

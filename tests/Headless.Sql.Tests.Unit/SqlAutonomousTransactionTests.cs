@@ -386,4 +386,107 @@ public sealed class SqlAutonomousTransactionTests : TestBase
         (await act.Should().ThrowAsync<FakeDbException>()).Which.Should().BeSameAs(fault);
         runs.Should().Be(1);
     }
+
+    [Fact]
+    public async Task should_not_repeat_a_statement_that_ran_past_its_timeout()
+    {
+        var connections = new List<FakeConnection>();
+        var fault = SqlAutonomousFakes.DriverTimeout();
+
+        var act = async () =>
+            await SqlAutonomousTransaction.RunAsync<int>(
+                "test.call",
+                () => SqlAutonomousFakes.Track(connections),
+                (_, _, _) => throw fault,
+                TimeProvider.System,
+                AbortToken
+            );
+
+        (await act.Should().ThrowAsync<FakeDbException>()).Which.Should().BeSameAs(fault);
+        connections.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task should_retry_a_timeout_raised_while_the_connection_opens()
+    {
+        var connections = new List<FakeConnection>();
+
+        var result = await SqlAutonomousTransaction.RunAsync(
+            "test.call",
+            () =>
+                SqlAutonomousFakes.Track(
+                    connections,
+                    openFault: connections.Count == 0 ? SqlAutonomousFakes.DriverTimeout() : null
+                ),
+            static (_, _, _) => Task.FromResult(42),
+            TimeProvider.System,
+            AbortToken
+        );
+
+        result.Should().Be(42);
+        connections.Should().HaveCount(2, "no statement ran on the connection that never opened");
+    }
+
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 2)]
+    public async Task should_repeat_a_timed_out_attempt_only_when_it_never_opened_its_connection(
+        bool connectionOpened,
+        int expectedRuns
+    )
+    {
+        var runs = 0;
+
+        var act = async () =>
+            await SqlAutonomousTransaction.RetryAsync(
+                "test.call",
+                (attempt, _) =>
+                {
+                    if (++runs > 1)
+                    {
+                        return Task.FromResult(runs);
+                    }
+
+                    if (connectionOpened)
+                    {
+                        attempt.MarkConnectionOpened();
+                    }
+
+                    throw SqlAutonomousFakes.DriverTimeout();
+                },
+                TimeProvider.System,
+                cancellationToken: AbortToken
+            );
+
+        if (connectionOpened)
+        {
+            await act.Should().ThrowAsync<FakeDbException>();
+        }
+        else
+        {
+            await act.Should().NotThrowAsync();
+        }
+
+        runs.Should().Be(expectedRuns);
+    }
+
+    [Fact]
+    public async Task should_still_retry_another_transient_fault_once_the_connection_opened()
+    {
+        var runs = 0;
+
+        var result = await SqlAutonomousTransaction.RetryAsync(
+            "test.call",
+            (attempt, _) =>
+            {
+                attempt.MarkConnectionOpened();
+
+                return ++runs == 1 ? throw SqlAutonomousFakes.Transient("40P01") : Task.FromResult(runs);
+            },
+            TimeProvider.System,
+            cancellationToken: AbortToken
+        );
+
+        result.Should().Be(2);
+    }
 }

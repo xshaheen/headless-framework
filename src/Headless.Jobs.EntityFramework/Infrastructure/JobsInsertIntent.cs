@@ -7,7 +7,7 @@ using Microsoft.EntityFrameworkCore.ChangeTracking;
 namespace Headless.Jobs.Infrastructure;
 
 /// <summary>
-/// The values an insert was given, so a replayed attempt starts from them. A rolled-back attempt leaves its changes on
+/// The values an insert, or an update of whole entities, was given, so a replayed attempt starts from them. A rolled-back attempt leaves its changes on
 /// the caller's instances: a seeded due time, a key the database generated, or what a save interceptor rewrote and
 /// would then rewrite a second time.
 /// </summary>

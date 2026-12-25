@@ -794,7 +794,7 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
                 options.CredentialCacheDuration = cacheDuration;
                 options.CredentialCacheMaxEntries = maxEntries;
             })
-            .AddBasicSchema<CacheUser, string>(configureOptions: options =>
+            .AddBasicScheme<CacheUser, string>(configureOptions: options =>
             {
                 options.CredentialCacheDuration = cacheDuration;
                 options.CredentialCacheMaxEntries = maxEntries;

@@ -1,13 +1,14 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless;
+using Headless.Primitives;
 
 namespace Microsoft.EntityFrameworkCore;
 
 public static partial class HeadlessQueryableExtensions
 {
     /// <summary>
-    /// Returns the first element of the query, or throws <c>EntityNotFoundException</c> naming
+    /// Returns the first element of the query, or throws <c>NotFoundException</c> naming
     /// <paramref name="entity"/> and <paramref name="key"/> when the query is empty.
     /// </summary>
     /// <remarks>
@@ -22,7 +23,7 @@ public static partial class HeadlessQueryableExtensions
     /// <param name="key">The key reported in the exception. Formatted with the invariant culture when formattable.</param>
     /// <param name="cancellationToken">A token to observe while waiting for the task to complete.</param>
     /// <returns>The first element of the query.</returns>
-    /// <exception cref="EntityNotFoundException">The query returns no element.</exception>
+    /// <exception cref="Headless.Primitives.NotFoundException">The query returns no element.</exception>
     public static async ValueTask<T> FirstOrNotFoundAsync<T, TKey>(
         this IQueryable<T> source,
         string entity,
@@ -34,14 +35,6 @@ public static partial class HeadlessQueryableExtensions
     {
         var item = await source.FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
 
-        return item ?? throw new EntityNotFoundException(entity, _FormatKey(key));
-    }
-
-    private static string _FormatKey<TKey>(TKey key)
-        where TKey : notnull
-    {
-        return key is IFormattable formattable
-            ? formattable.ToString(format: null, CultureInfo.InvariantCulture)
-            : key.ToString() ?? string.Empty;
+        return item ?? throw Error.NotFound(entity, key);
     }
 }

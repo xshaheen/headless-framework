@@ -21,6 +21,11 @@ public abstract class JobsWorkflowInstanceConformanceTests<TFixture>(TFixture fi
 {
     private static readonly TimeSpan _WaitBudget = TimeSpan.FromSeconds(30);
 
+    /// <summary>
+    /// Whether a plain read sees the last committed rows instead of waiting for an uncommitted write.
+    /// <see cref="concurrent_delete_does_not_remove_uncommitted_coordinated_workflow_enqueue"/> fails when a store declares
+    /// it and its reads wait.
+    /// </summary>
     protected virtual bool SupportsNonBlockingSnapshotReads => true;
 
     [Fact]

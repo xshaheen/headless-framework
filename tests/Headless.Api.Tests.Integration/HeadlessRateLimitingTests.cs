@@ -49,7 +49,7 @@ public sealed class HeadlessRateLimitingTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(ApiResultErrorCodes.RateLimitExceeded);
+            .Be(CommonErrorCodes.RateLimitExceeded);
     }
 
     [Fact]
@@ -82,7 +82,7 @@ public sealed class HeadlessRateLimitingTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(ApiResultErrorCodes.RateLimitExceeded);
+            .Be(CommonErrorCodes.RateLimitExceeded);
     }
 
     [Fact]

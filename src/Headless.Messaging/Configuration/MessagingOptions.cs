@@ -54,8 +54,13 @@ public sealed class MessagingOptions
     internal MessagingConventions Conventions { get; set; } = new();
 
     /// <summary>
-    /// Gets or sets an optional prefix to be prepended to all message names.
+    /// Gets or sets the prefix of every message name, such as <c>prod</c> for <c>prod.order-created</c>. Names have no
+    /// prefix by default.
     /// </summary>
+    /// <remarks>
+    /// The framework adds the dot between the prefix and the name. The prefix follows the rules of a message name, so a
+    /// value with its own dot at the end, such as <c>prod.</c>, fails startup.
+    /// </remarks>
     public string? MessageNamePrefix { get; set; }
 
     /// <summary>
@@ -189,6 +194,18 @@ public sealed class MessagingOptions
     /// <summary>Maximum known orphans claimed per lane per retry cycle, independently of the ordinary retry batch. Defaults to 10.</summary>
     /// <remarks>Valid values are 1 through 100,000. Known orphans are excluded from ordinary retry pickup.</remarks>
     public int OrphanProbeBatchSize { get; set; } = 10;
+
+    /// <summary>
+    /// How long a stored message waits for a host that runs its runtime subscription before it ends as failed. Defaults
+    /// to 24 hours.
+    /// </summary>
+    /// <remarks>
+    /// Must be positive and at most 3,650 days. A runtime subscription exists only on the hosts that attached it, so when
+    /// its host stops, a message that still has a retry due waits in the store without spending a retry and runs on the
+    /// next host that attaches the subscription. The wait counts from the message's due time. When a host runs another
+    /// message under the same identity, it also counts from when the message was stored.
+    /// </remarks>
+    public TimeSpan MissingSubscriptionTimeout { get; set; } = TimeSpan.FromHours(24);
 
     /// <summary>
     /// Gets the JSON serialization options used for message content serialization and deserialization.
@@ -453,6 +470,7 @@ public sealed class MessagingOptions
         target.RetryBatchSize = RetryBatchSize;
         target.OrphanProbeInterval = OrphanProbeInterval;
         target.OrphanProbeBatchSize = OrphanProbeBatchSize;
+        target.MissingSubscriptionTimeout = MissingSubscriptionTimeout;
         target.UseStorageLock = UseStorageLock;
         target.TenantContextRequired = TenantContextRequired;
         target.PropagateCulture = PropagateCulture;
@@ -657,6 +675,14 @@ internal sealed class MessagingOptionsValidator : AbstractValidator<MessagingOpt
         RuleFor(x => x.MinimumInboxGuarantee)
             .IsInEnum()
             .WithMessage("MinimumInboxGuarantee must be a defined inbox guarantee.");
+        // Every name is validated before the prefix joins it, and nothing validates the joined name, so a bad prefix
+        // would move every message to an address nobody chose instead of failing.
+        RuleFor(x => x.MessageNamePrefix)
+            .Must(prefix => MessageContractRules.FindMessageNameError(prefix!) is null)
+            .When(x => !string.IsNullOrWhiteSpace(x.MessageNamePrefix))
+            .WithMessage(
+                "MessageNamePrefix '{PropertyValue}' breaks the message-name rules: at most 255 letters, digits, dots, hyphens, and underscores, with no dot at the start, at the end, or beside another. The framework adds the dot between the prefix and the name."
+            );
         // #2 — Version is persisted as a literal into a VARCHAR(20)/nvarchar(20) column by the SQL
         // storage providers; reject >20 chars at startup instead of failing every outbox insert at runtime.
         RuleFor(x => x.Version)
@@ -689,6 +715,11 @@ internal sealed class MessagingOptionsValidator : AbstractValidator<MessagingOpt
         RuleFor(x => x).Custom((_, _) => _ValidateMiddlewareDescriptors(middlewareDescriptorRegistry));
         RuleFor(x => x.OrphanProbeInterval).GreaterThan(TimeSpan.Zero);
         RuleFor(x => x.OrphanProbeBatchSize).InclusiveBetween(1, 100_000);
+        // The stores subtract the limit from their clock, so a value near TimeSpan.MaxValue would leave the range of a
+        // database instant and fail every retry pickup.
+        RuleFor(x => x.MissingSubscriptionTimeout)
+            .GreaterThan(TimeSpan.Zero)
+            .LessThanOrEqualTo(TimeSpan.FromDays(3650));
         RuleFor(x => x.MaxPoisonEnvelopeBytes)
             .GreaterThan(0)
             .When(x => x.MaxPoisonEnvelopeBytes.HasValue)

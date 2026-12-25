@@ -15,7 +15,7 @@ public sealed class BasicAuthenticationOptions
         ICredentialCacheOptions
 {
     /// <summary>Default scheme name used when none is specified during registration.</summary>
-    public const string DefaultScheme = AuthenticationConstants.Schemas.Basic;
+    public const string DefaultScheme = AuthenticationConstants.Schemes.Basic;
 
     /// <summary>
     /// How long a successful authentication is reused for the same user name and password without asking the Identity

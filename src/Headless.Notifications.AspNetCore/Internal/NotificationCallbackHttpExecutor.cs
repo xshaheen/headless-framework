@@ -143,20 +143,12 @@ internal static class NotificationCallbackHttpExecutor
             }
         }
 
+        // The processor reads a query token itself, under the same option the sender writes the link with.
         var callbackToken = explicitCallbackToken;
 
         if (string.IsNullOrWhiteSpace(callbackToken) && !string.IsNullOrWhiteSpace(options.TokenRouteParameter))
         {
             callbackToken = _ReadRouteString(httpContext, options.TokenRouteParameter);
-        }
-
-        if (
-            string.IsNullOrWhiteSpace(callbackToken)
-            && !string.IsNullOrWhiteSpace(options.TokenQueryParameter)
-            && httpContext.Request.Query.TryGetValue(options.TokenQueryParameter, out var tokenValues)
-        )
-        {
-            callbackToken = tokenValues.ToString();
         }
 
         string? tenantId = null;

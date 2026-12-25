@@ -101,6 +101,9 @@ public sealed class FencedRowGrantScope<TKey>
     /// <param name="deadlineExpression">
     /// A trusted SQL expression for the expiry, or <see langword="null" /> for the clock plus the bound duration.
     /// </param>
+    /// <param name="seek">
+    /// Whether SQL Server must seek an index to find the rows, as <see cref="SqlClaimNext.Seek" /> says.
+    /// </param>
     /// <returns>The claim statement, rendered for the table's dialect.</returns>
     /// <exception cref="ArgumentException">A fragment or name is empty or white space, or <paramref name="takeover" /> is not defined.</exception>
     public string RenderClaim(
@@ -110,7 +113,8 @@ public sealed class FencedRowGrantScope<TKey>
         IReadOnlyList<string> returning,
         string batchSizeParameter,
         LeaseTakeover takeover = LeaseTakeover.Allowed,
-        string? deadlineExpression = null
+        string? deadlineExpression = null,
+        bool seek = false
     )
     {
         Argument.IsNotNullOrWhiteSpace(filter);
@@ -147,7 +151,8 @@ public sealed class FencedRowGrantScope<TKey>
                 orderBy,
                 set is null ? grant : grant + ",\n    " + set,
                 [.. Returning, .. returning],
-                batchSizeParameter
+                batchSizeParameter,
+                seek
             )
         );
     }

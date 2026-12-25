@@ -16,8 +16,6 @@ namespace Headless.Permissions;
 public sealed class RolePermissionGrantProvider(IPermissionGrantStore grantStore)
     : StorePermissionGrantProvider(grantStore)
 {
-    private readonly IPermissionGrantStore _grantStore = grantStore;
-
     /// <summary>The fixed provider name (<c>"Role"</c>) used as the <c>providerName</c> key in the grant store.</summary>
     public const string ProviderName = PermissionGrantProviderNames.Role;
 
@@ -40,11 +38,8 @@ public sealed class RolePermissionGrantProvider(IPermissionGrantStore grantStore
             return new MultiplePermissionGrantStatusResult(permissionNames, roles, PermissionGrantStatus.Undefined);
         }
 
-        // Assume all are undefined by default
-        var result = new MultiplePermissionGrantStatusResult(permissionNames, roles, PermissionGrantStatus.Undefined);
-
         // One store call carries every role's grants for every pending name.
-        var grantsByRole = await _grantStore
+        var grantsByRole = await Store
             .IsGrantedAsync(
                 names: permissionNames,
                 providerName: Name,
@@ -53,63 +48,67 @@ public sealed class RolePermissionGrantProvider(IPermissionGrantStore grantStore
             )
             .ConfigureAwait(false);
 
-        // The user's roles are a set with no order, so "the first role decides" would let hash order pick the
-        // winner when roles conflict. Roles combine the way providers do: a prohibition from any role denies,
-        // otherwise a grant from any role grants. Every deciding role is reported, in ordinal order.
-        Dictionary<string, List<string>>? granting = null;
-        Dictionary<string, List<string>>? prohibiting = null;
+        string[] roleNames = [.. roles];
+        var statuses = new List<PermissionGrantStatus>(roleNames.Length * permissionNames.Count);
 
-        foreach (var role in roles)
+        foreach (var role in roleNames)
         {
-            if (!grantsByRole.TryGetValue(role, out var roleGrantStatusResults))
+            var roleStatuses = grantsByRole.GetValueOrDefault(role);
+
+            foreach (var permissionName in permissionNames)
             {
-                continue;
-            }
-
-            foreach (var (permissionName, grantStatus) in roleGrantStatusResults)
-            {
-                if (!result.Statuses.ContainsKey(permissionName))
-                {
-                    continue;
-                }
-
-                var target = grantStatus switch
-                {
-                    PermissionGrantStatus.Granted => granting ??= [with(StringComparer.Ordinal)],
-                    PermissionGrantStatus.Prohibited => prohibiting ??= [with(StringComparer.Ordinal)],
-                    _ => null,
-                };
-
-                if (target is null)
-                {
-                    continue;
-                }
-
-                if (!target.TryGetValue(permissionName, out var deciders))
-                {
-                    target[permissionName] = deciders = [];
-                }
-
-                deciders.Add(role);
+                statuses.Add(roleStatuses?.GetValueOrDefault(permissionName) ?? PermissionGrantStatus.Undefined);
             }
         }
 
-        if (granting is not null)
-        {
-            foreach (var (permissionName, deciders) in granting)
-            {
-                deciders.Sort(StringComparer.Ordinal);
-                result[permissionName] = PermissionGrantResult.Granted(deciders);
-            }
-        }
+        return Combine(permissionNames, roleNames, statuses);
+    }
 
-        if (prohibiting is not null)
+    /// <summary>
+    /// Combines what each role holds into one status per name; <paramref name="statuses"/> holds the statuses of the
+    /// first role in name order, then those of the second, and so on.
+    /// </summary>
+    /// <remarks>
+    /// The user's roles are a set with no order, so "the first role decides" would let hash order pick the winner when
+    /// roles conflict. Roles combine the way providers do: a prohibition from any role denies, otherwise a grant from
+    /// any role grants. Every deciding role is reported, in ordinal order.
+    /// </remarks>
+    internal static MultiplePermissionGrantStatusResult Combine(
+        List<string> permissionNames,
+        string[] roles,
+        List<PermissionGrantStatus> statuses
+    )
+    {
+        // Assume all are undefined by default
+        var result = new MultiplePermissionGrantStatusResult(permissionNames, roles, PermissionGrantStatus.Undefined);
+
+        for (var n = 0; n < permissionNames.Count; n++)
         {
-            // Applied after grants so a prohibition replaces any grant for the same name.
-            foreach (var (permissionName, deciders) in prohibiting)
+            List<string>? granting = null;
+            List<string>? prohibiting = null;
+
+            for (var r = 0; r < roles.Length; r++)
             {
-                deciders.Sort(StringComparer.Ordinal);
-                result[permissionName] = PermissionGrantResult.Prohibited(deciders);
+                switch (statuses[(r * permissionNames.Count) + n])
+                {
+                    case PermissionGrantStatus.Granted:
+                        (granting ??= []).Add(roles[r]);
+                        break;
+                    case PermissionGrantStatus.Prohibited:
+                        (prohibiting ??= []).Add(roles[r]);
+                        break;
+                }
+            }
+
+            if (prohibiting is not null)
+            {
+                prohibiting.Sort(StringComparer.Ordinal);
+                result[permissionNames[n]] = PermissionGrantResult.Prohibited(prohibiting);
+            }
+            else if (granting is not null)
+            {
+                granting.Sort(StringComparer.Ordinal);
+                result[permissionNames[n]] = PermissionGrantResult.Granted(granting);
             }
         }
 

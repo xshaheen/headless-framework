@@ -4,7 +4,6 @@ using System.Collections;
 using System.Collections.Concurrent;
 using System.Data.Common;
 using System.Reflection;
-using System.Text.RegularExpressions;
 using Headless.Checks;
 
 namespace Headless;
@@ -29,7 +28,7 @@ namespace Headless;
 /// </para>
 /// </remarks>
 [PublicAPI]
-public static partial class RelationalFaults
+public static class RelationalFaults
 {
     private const string _SqlClientExceptionTypeName = "Microsoft.Data.SqlClient.SqlException";
     private const string _LegacySqlClientExceptionTypeName = "System.Data.SqlClient.SqlException";
@@ -620,18 +619,24 @@ public static partial class RelationalFaults
         return found ? (false, null) : null;
     }
 
+    // Error 547: 'The DELETE statement conflicted with the REFERENCE constraint "FK_T_P". The conflict occurred in
+    // database "db", table "dbo.T", column 'PId'.' The kind is FOREIGN KEY, REFERENCE, SAME TABLE REFERENCE, FOREIGN KEY
+    // SAME TABLE, or CHECK.
     private static (bool IsCheck, string? Name)? _ParseSqlServerConstraintConflict(string message)
     {
-        var match = _SqlServerConstraintConflict.Match(message);
+        var rest = _ReadFirstLine(message);
 
-        if (!match.Success)
+        if (
+            !rest.StartsWith("The ", StringComparison.OrdinalIgnoreCase)
+            || !_TryReadUntil(ref rest, " statement conflicted with the ", out _)
+            || !_TryReadUntil(ref rest, " constraint \"", out var kind)
+            || !_TryReadUntil(ref rest, "\". The conflict occurred", out var name)
+        )
         {
             return null;
         }
 
-        var isCheck = match.Groups["kind"].Value.Contains("CHECK", StringComparison.OrdinalIgnoreCase);
-
-        return (isCheck, match.Groups["name"].Value);
+        return (kind.Contains("CHECK", StringComparison.OrdinalIgnoreCase), name.ToString());
     }
 
     private static string? _ReadUniqueConstraintName(DbException exception)
@@ -675,14 +680,75 @@ public static partial class RelationalFaults
 
     private static string? _ParseSqlServerConstraintName(int number, string message)
     {
-        var match = number switch
+        return number switch
         {
-            SqlErrorCodes.SqlServer.DuplicateKeyUniqueConstraint => _SqlServerDuplicateConstraint.Match(message),
-            SqlErrorCodes.SqlServer.DuplicateKeyUniqueIndex => _SqlServerDuplicateIndex.Match(message),
+            SqlErrorCodes.SqlServer.DuplicateKeyUniqueConstraint => _ParseSqlServerDuplicateConstraint(message),
+            SqlErrorCodes.SqlServer.DuplicateKeyUniqueIndex => _ParseSqlServerDuplicateIndex(message),
             _ => null,
         };
+    }
 
-        return match is { Success: true } ? match.Groups["name"].Value : null;
+    // Error 2627: "Violation of PRIMARY KEY constraint 'PK_T'. Cannot insert duplicate key in object 'dbo.T'. ..."
+    // (UNIQUE KEY for a unique constraint).
+    private static string? _ParseSqlServerDuplicateConstraint(string message)
+    {
+        var rest = _ReadFirstLine(message);
+
+        return
+            rest.StartsWith("Violation of ", StringComparison.OrdinalIgnoreCase)
+            && _TryReadUntil(ref rest, " constraint '", out _)
+            && _TryReadUntil(ref rest, "'. Cannot insert duplicate key", out var name)
+            ? name.ToString()
+            : null;
+    }
+
+    // Error 2601: "Cannot insert duplicate key row in object 'dbo.T' with unique index 'IX_T_Email'. The duplicate key
+    // value is (...)." Older servers end the message after the name.
+    private static string? _ParseSqlServerDuplicateIndex(string message)
+    {
+        var rest = _ReadFirstLine(message);
+
+        if (
+            !rest.StartsWith("Cannot insert duplicate key row in object '", StringComparison.OrdinalIgnoreCase)
+            || !_TryReadUntil(ref rest, "' with unique index '", out _)
+        )
+        {
+            return null;
+        }
+
+        if (_TryReadUntil(ref rest, "'. The duplicate key value is", out var name))
+        {
+            return name.ToString();
+        }
+
+        return rest.Length > 2 && rest.EndsWith("'.", StringComparison.Ordinal) ? rest[..^2].ToString() : null;
+    }
+
+    // SqlException.Message joins the messages of every error with line breaks, and only the first belongs to its Number.
+    private static ReadOnlySpan<char> _ReadFirstLine(string message)
+    {
+        var text = message.AsSpan();
+        var end = text.IndexOf('\n');
+
+        return end < 0 ? text : text[..end].TrimEnd('\r');
+    }
+
+    // Literal searches instead of a regex: a match timeout counts wall-clock time, so a thread that loses its processor
+    // would lose the constraint's name, and a regex without one can backtrack. Each search moves forward only. The end
+    // of a name is the server's whole continuation, not its closing quote, so a name that holds a quote still parses.
+    private static bool _TryReadUntil(ref ReadOnlySpan<char> text, string end, out ReadOnlySpan<char> value)
+    {
+        var index = text.IndexOf(end, StringComparison.OrdinalIgnoreCase);
+
+        if (index <= 0)
+        {
+            value = default;
+            return false;
+        }
+
+        value = text[..index];
+        text = text[(index + end.Length)..];
+        return true;
     }
 
     private static string? _ReadMessage(object error)
@@ -690,40 +756,6 @@ public static partial class RelationalFaults
         return _MessageProperties.GetOrAdd(error.GetType(), static type => type.GetProperty("Message"))?.GetValue(error)
             as string;
     }
-
-    // Error 2627: "Violation of PRIMARY KEY constraint 'PK_T'. Cannot insert duplicate key in object 'dbo.T'. ..."
-    // (UNIQUE KEY for a unique constraint). The lazy name stops at the first "'. Cannot insert", so a name holding a
-    // quote still parses.
-    [GeneratedRegex(
-        pattern: @"\Aviolation of [a-z ]+ constraint '(?<name>.+?)'\. cannot insert duplicate key",
-        options: RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture,
-        matchTimeoutMilliseconds: RegexPatterns.MatchTimeoutMilliseconds
-    )]
-    private static partial Regex _SqlServerDuplicateConstraint { get; }
-
-    // Error 2601: "Cannot insert duplicate key row in object 'dbo.T' with unique index 'IX_T_Email'. The duplicate key
-    // value is (...)." Older servers end the message after the name. The lazy name stops only where that known
-    // continuation, or the end of a line, follows "'.", so a name holding "'. " still parses.
-    [GeneratedRegex(
-        pattern: @"\Acannot insert duplicate key row in object '.+?' with unique index '(?<name>.+?)'\.(?: the duplicate key value is|\r?$)",
-        options: RegexOptions.IgnoreCase
-            | RegexOptions.CultureInvariant
-            | RegexOptions.ExplicitCapture
-            | RegexOptions.Multiline,
-        matchTimeoutMilliseconds: RegexPatterns.MatchTimeoutMilliseconds
-    )]
-    private static partial Regex _SqlServerDuplicateIndex { get; }
-
-    // Error 547: 'The DELETE statement conflicted with the REFERENCE constraint "FK_T_P". The conflict occurred in
-    // database "db", table "dbo.T", column 'PId'.' The kind is FOREIGN KEY, REFERENCE, SAME TABLE REFERENCE, FOREIGN KEY
-    // SAME TABLE, or CHECK. The lazy name stops at the first '". The conflict occurred', so a name holding a quote still
-    // parses.
-    [GeneratedRegex(
-        pattern: @"\Athe [a-z ]+? statement conflicted with the (?<kind>[a-z ]+?) constraint ""(?<name>.+?)""\. the conflict occurred",
-        options: RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture,
-        matchTimeoutMilliseconds: RegexPatterns.MatchTimeoutMilliseconds
-    )]
-    private static partial Regex _SqlServerConstraintConflict { get; }
 
     private static bool _IsSqlClientException(DbException exception)
     {
