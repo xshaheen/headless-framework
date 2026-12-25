@@ -746,6 +746,18 @@ internal static partial class LoggerExtensions
     );
 
     [LoggerMessage(
+        EventId = 4161,
+        EventName = "PoisonedMessageReportFailed",
+        Level = LogLevel.Warning,
+        Message = "Reporting that message {MessageId} was poisoned on arrival failed. Its fault reply or OnTerminal may not have finished."
+    )]
+    internal static partial void PoisonedMessageReportFailed(
+        this ILogger logger,
+        Exception exception,
+        string messageId
+    );
+
+    [LoggerMessage(
         EventId = 71,
         EventName = "SkippingSuccessfulAlreadyTerminal",
         Level = LogLevel.Information,

@@ -1485,6 +1485,45 @@ public sealed class ConsumerRegisterTests : TestBase
     }
 
     [Fact]
+    public async Task receive_poison_reports_the_broker_failure_when_a_service_on_terminal_used_fails_to_dispose()
+    {
+        var circuitBreaker = _CircuitBreakerWithProbe();
+        await using var run = await _RunReceiveDeliveryAsync(
+            "receive-dead-letter-throws-and-dispose-throws",
+            RecordingReceiveMiddleware.Rejecting("envelope-defect", new InvalidOperationException("bad envelope")),
+            circuitBreaker: circuitBreaker,
+            configureServices: static services =>
+            {
+                services.AddScoped<FailingDisposal>();
+                services.PostConfigure<MessagingOptions>(static options =>
+                    options.RetryPolicy.OnTerminal = static (info, _) =>
+                    {
+                        info.ServiceProvider.GetRequiredService<FailingDisposal>();
+                        return Task.CompletedTask;
+                    }
+                );
+            },
+            nativeDeadLetter: true,
+            deadLetterFailures: 1
+        );
+
+        run.Client.RejectCount.Should().Be(1);
+        await circuitBreaker
+            .Received(1)
+            .ReportPreHandlerFailureAsync(
+                Arg.Any<string>(),
+                Arg.Is<Exception>(e => e.Message == "broker unavailable"),
+                1L,
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    private sealed class FailingDisposal : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync() => throw new InvalidOperationException("dispose failed");
+    }
+
+    [Fact]
     public async Task receive_poison_is_counted_once_as_a_failed_on_arrival_inbox_terminal()
     {
         using var terminal = new InboxTerminalRecorder();

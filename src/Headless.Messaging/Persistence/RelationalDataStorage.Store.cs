@@ -279,8 +279,8 @@ internal sealed partial class RelationalDataStorage
 
     /// <summary>
     /// Stores a received message that failed before it could be dispatched, using its raw serialized
-    /// <paramref name="content"/> string. The row is written directly into the <c>Failed</c> state with
-    /// the maximum retry count so it will not be re-picked up by the normal retry path.
+    /// <paramref name="content"/> string. The row is written directly into the terminal <c>Failed</c> state with no
+    /// <c>NextRetryAt</c>, which keeps the retry path off it; no consume attempt ran, so it records zero retries.
     /// </summary>
     /// <returns>Whether the row was stored, already recorded the message as failed, or was refused.</returns>
     public async ValueTask<ReceivedExceptionStoreOutcome> StoreReceivedExceptionMessageAsync(
@@ -770,6 +770,12 @@ internal sealed partial class RelationalDataStorage
                             return (Found: false, Stored: (StoredReceivedRow?)null, AlreadyFailed: false);
                         }
 
+                        // No rewrite touches a row that failed for good, and the lock keeps it that way.
+                        if (current.FailedForGood)
+                        {
+                            return (Found: true, Stored: null, AlreadyFailed: true);
+                        }
+
                         var (transitioned, transitionedRow) = await RelationalCommand
                             .ExecuteReaderAsync(
                                 connection,
@@ -786,11 +792,7 @@ internal sealed partial class RelationalDataStorage
                             )
                             .ConfigureAwait(false);
 
-                        return (
-                            Found: true,
-                            Stored: transitioned ? transitionedRow : null,
-                            AlreadyFailed: !transitioned && current.FailedForGood
-                        );
+                        return (Found: true, Stored: transitioned ? transitionedRow : null, AlreadyFailed: false);
                     },
                     _timeProvider,
                     cancellationToken

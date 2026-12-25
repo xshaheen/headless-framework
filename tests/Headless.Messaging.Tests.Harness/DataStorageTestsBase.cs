@@ -3625,7 +3625,8 @@ public abstract partial class DataStorageTestsBase : TestBase
             AbortToken
         );
 
-        // when
+        // when: the redelivery's envelope differs from the stored one by the failure it carries
+        message.Headers[Headers.Exception] = "redelivery failure";
         var outcome = await _StoreFailedOnArrivalAsync(
             "undispatched-redelivery",
             GetSerializer().Serialize(message),
@@ -3635,6 +3636,14 @@ public abstract partial class DataStorageTestsBase : TestBase
         // then
         outcome.Should().Be(ReceivedExceptionStoreOutcome.Stored);
         (await storage.LeaseReceiveAsync(undispatched, TimeSpan.FromMinutes(5), AbortToken)).Should().BeFalse();
+        if (Capabilities.SupportsMonitoringApi)
+        {
+            var row = await storage.GetMonitoringApi().GetReceivedMessageAsync(undispatched.StorageId, AbortToken);
+            row!.StatusName.Should().Be(StatusName.Failed);
+            row.NextRetryAt.Should().BeNull();
+            row.ExceptionInfo.Should().Be("redelivery failure");
+            row.Origin.Headers.Should().ContainKey(Headers.Exception, "the row holds the envelope that failed");
+        }
     }
 
     private async Task<ReceivedExceptionStoreOutcome> _StoreFailedOnArrivalAsync(

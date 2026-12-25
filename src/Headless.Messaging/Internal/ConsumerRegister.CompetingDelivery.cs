@@ -810,7 +810,7 @@ internal sealed partial class ConsumerRegister
 
     /// <summary>
     /// Tells the application that a message was poisoned on arrival: answers a request's caller with a fault, then runs
-    /// <see cref="RetryPolicyOptions.OnTerminal"/>. Neither throws when its receiver fails.
+    /// <see cref="RetryPolicyOptions.OnTerminal"/>. Never throws: a failure is logged.
     /// </summary>
     private async Task _ReportPoisonedAsync(
         Message message,
@@ -820,47 +820,56 @@ internal sealed partial class ConsumerRegister
         CancellationToken hostShutdownToken
     )
     {
-        // A request rejected on arrival never reaches a consumer; its caller learns so at once.
-        if (RequestEnvelope.IsRequest(lane, message.Headers) && _GetResponderReplies() is { } replies)
+        try
         {
-            await replies
-                .SendFaultAsync(
+            // A request rejected on arrival never reaches a consumer; its caller learns so at once.
+            if (RequestEnvelope.IsRequest(lane, message.Headers) && _GetResponderReplies() is { } replies)
+            {
+                await replies
+                    .SendFaultAsync(
+                        message,
+                        cause is SubscriberNotFoundException
+                            ? RequestFaultCodes.NoResponder
+                            : RequestFaultCodes.RequestRejected,
+                        cause
+                    )
+                    .ConfigureAwait(false);
+            }
+
+            // Poisoned-on-arrival messages bypass the normal Dispatcher scope, so the callback gets a fresh
+            // async scope instead of the root provider. RetryHelper applies the configured OnTerminalTimeout
+            // and swallows handler exceptions; the subscription/host shutdown token lets a cooperative
+            // callback short-circuit when the consumer is stopping. The message never reached a consumer, so
+            // it ends as a permanent failure with no retries spent; storageId is the storage's "no row
+            // identifier" sentinel because no MediumMessage exists on this path.
+            await using var terminalScope = serviceScopeFactory.CreateAsyncScope();
+
+            await RetryHelper
+                .RunOnTerminalAsync(
+                    _options.RetryPolicy,
                     message,
-                    cause is SubscriberNotFoundException
-                        ? RequestFaultCodes.NoResponder
-                        : RequestFaultCodes.RequestRejected,
+                    lane,
+                    storageId: Guid.Empty,
+                    retryCount: 0,
                     cause
+                        ?? new InvalidOperationException(
+                            exceptionInfo ?? "Received message contains exception information."
+                        ),
+                    terminalScope.ServiceProvider,
+                    MessageType.Subscribe,
+                    MessageTerminalReason.PermanentFailure,
+                    _logger,
+                    _backoffClock,
+                    hostShutdownToken
                 )
                 .ConfigureAwait(false);
         }
-
-        // Poisoned-on-arrival messages bypass the normal Dispatcher scope, so the callback gets a fresh
-        // async scope instead of the root provider. RetryHelper applies the configured OnTerminalTimeout
-        // and swallows handler exceptions; the subscription/host shutdown token lets a cooperative
-        // callback short-circuit when the consumer is stopping. The message never reached a consumer, so
-        // it ends as a permanent failure with no retries spent; storageId is the storage's "no row
-        // identifier" sentinel because no MediumMessage exists on this path.
-        await using var terminalScope = serviceScopeFactory.CreateAsyncScope();
-
-        await RetryHelper
-            .RunOnTerminalAsync(
-                _options.RetryPolicy,
-                message,
-                lane,
-                storageId: Guid.Empty,
-                retryCount: 0,
-                cause
-                    ?? new InvalidOperationException(
-                        exceptionInfo ?? "Received message contains exception information."
-                    ),
-                terminalScope.ServiceProvider,
-                MessageType.Subscribe,
-                MessageTerminalReason.PermanentFailure,
-                _logger,
-                _backoffClock,
-                hostShutdownToken
-            )
-            .ConfigureAwait(false);
+        catch (Exception e)
+        {
+            // The helpers absorb what the receivers throw. This catches the rest, such as a scoped service the callback
+            // resolved that fails to dispose, so it never replaces the broker failure the caller is unwinding.
+            _logger.PoisonedMessageReportFailed(e, LogSanitizer.Sanitize(message.Id));
+        }
     }
 
     /// <summary>

@@ -1056,66 +1056,49 @@ internal sealed partial class InMemoryDataStorage(
         // also matches: an entry that recorded an outcome is left alone so a previously-succeeded row
         // isn't overwritten back to Failed by a redelivery-then-deserialize-fail.
         //
-        // Lookup is O(1) via the secondary identity index, outside the per-write lock. The lock is
-        // still required to serialize "decided not found → insert" against another concurrent
-        // redelivery that made the same decision in the same micro-second — otherwise both would
-        // race to insert duplicate rows. Lock scope is intentionally narrow: existence check inside
-        // the lock so two losers fall through to the update branch.
-        MemoryMessage? existing = null;
-        if (
-            _receivedIdentityIndex.TryGetValue(indexKey, out var existingId)
-            && ReceivedMessages.TryGetValue(existingId, out var found)
-        )
-        {
-            existing = found;
-        }
-
+        // The lookup runs inside the lock, so two concurrent deliveries converge to one row, and a row deleted
+        // meanwhile is stored again instead of being judged from a copy nobody can read.
         lock (_receivedUpsertLock)
         {
-            // Re-check inside the lock so two concurrent inserts for the same identity converge to
-            // a single row. The first arrival reserves the index slot below; the second observes it
-            // here and takes the update branch.
             if (
-                existing is null
-                && _receivedIdentityIndex.TryGetValue(indexKey, out existingId)
-                && ReceivedMessages.TryGetValue(existingId, out var foundUnderLock)
+                _receivedIdentityIndex.TryGetValue(indexKey, out var existingId)
+                && ReceivedMessages.TryGetValue(existingId, out var existing)
             )
             {
-                existing = foundUnderLock;
-            }
-
-            if (existing is not null)
-            {
-                if (existing.StatusName is StatusName.Failed && existing.NextRetryAt is null)
+                lock (existing)
                 {
-                    // An earlier delivery recorded this failure, and may have stopped before the broker took the
-                    // message out.
-                    return ValueTask.FromResult(ReceivedExceptionStoreOutcome.AlreadyFailed);
+                    if (existing.StatusName is StatusName.Failed && existing.NextRetryAt is null)
+                    {
+                        // An earlier delivery recorded this failure, and may have stopped before the broker took the
+                        // message out.
+                        return ValueTask.FromResult(ReceivedExceptionStoreOutcome.AlreadyFailed);
+                    }
+
+                    // A succeeded row stays succeeded. A failed row between two attempts keeps the content that arrived
+                    // intact, which its next attempt runs. A leased row is running now: revoking its lease would drop
+                    // the outcome its attempt records later and leave a handled message failed.
+                    if (
+                        existing.StatusName is StatusName.Succeeded or StatusName.Failed
+                        || _HasLiveLease(existing, timeProvider.GetUtcNow())
+                    )
+                    {
+                        return ValueTask.FromResult(ReceivedExceptionStoreOutcome.Refused);
+                    }
+
+                    // The retry counters stay, as in the relational stores.
+                    existing.StatusName = StatusName.Failed;
+                    existing.ExpiresAt = expiresAt;
+                    existing.NextRetryAt = null;
+                    existing.Lease = RowLeaseRules.Revoke(existing.Lease).Next;
+                    existing.Origin = _CloneOrigin(message.Origin);
+                    existing.Content = content;
+                    existing.ExceptionInfo = exceptionInfo;
+                    existing.FailureFingerprint = failureFingerprint;
+                    existing.SequenceKey = null;
+                    _StampChange(existing);
+
+                    return ValueTask.FromResult(ReceivedExceptionStoreOutcome.Stored);
                 }
-
-                // A succeeded row stays succeeded. A failed row between two attempts keeps the content that arrived
-                // intact, which its next attempt runs. A leased row is running now: revoking its lease would drop the
-                // outcome its attempt records later and leave a handled message failed.
-                if (
-                    existing.StatusName is StatusName.Succeeded or StatusName.Failed
-                    || _HasLiveLease(existing, timeProvider.GetUtcNow())
-                )
-                {
-                    return ValueTask.FromResult(ReceivedExceptionStoreOutcome.Refused);
-                }
-
-                existing.StatusName = StatusName.Failed;
-                existing.Retries = retries;
-                existing.ExpiresAt = expiresAt;
-                existing.NextRetryAt = null;
-                existing.Lease = RowLeaseRules.Revoke(existing.Lease).Next;
-                existing.Content = content;
-                existing.ExceptionInfo = exceptionInfo;
-                existing.FailureFingerprint = failureFingerprint;
-                existing.SequenceKey = null;
-                _StampChange(existing);
-
-                return ValueTask.FromResult(ReceivedExceptionStoreOutcome.Stored);
             }
 
             var id = guidGenerator.Create();

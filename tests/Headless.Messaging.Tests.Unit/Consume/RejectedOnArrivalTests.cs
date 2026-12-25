@@ -37,6 +37,7 @@ public sealed class RejectedOnArrivalTests : TestBase
         // when: the broker delivers the message again
         await host.EnqueueAsync(_OrderId, _Direct, AbortToken);
         await host.StepShortWaitsUntilAsync(host.Broker.WaitForEventAsync(_IsFinal, AbortToken), AbortToken);
+        await host.Broker.WhenQuiescentAsync(AbortToken);
 
         // then: the broker keeps the message in its dead-letter destination instead of dropping it
         host.Storage.AppliedFaults.Should().ContainSingle();
@@ -115,6 +116,7 @@ public sealed class RejectedOnArrivalTests : TestBase
         arrival.Active = true;
         await host.EnqueueAsync(_OrderId, _Direct, AbortToken);
         await host.WithinBoundAsync(host.Broker.WaitForEventsAsync(_IsFinal, 2, AbortToken), AbortToken);
+        await host.Broker.WhenQuiescentAsync(AbortToken);
 
         // then: the duplicate is committed, and the message stays handled
         arrival.Faults.Should().Be(1);
@@ -144,6 +146,7 @@ public sealed class RejectedOnArrivalTests : TestBase
         arrival.Active = true;
         await _PublishAsync(host);
         await host.WithinBoundAsync(host.Broker.WaitForEventsAsync(_IsFinal, 2, AbortToken), AbortToken);
+        await host.Broker.WhenQuiescentAsync(AbortToken);
 
         // then
         arrival.Faults.Should().Be(1);
@@ -168,8 +171,11 @@ public sealed class RejectedOnArrivalTests : TestBase
         };
         var retryDelay = TimeSpan.FromMinutes(5);
         var arrival = new ArrivalFault();
-        await using var host = await _StartAsync(probe, arrival, setup =>
-            setup.DefaultFailurePolicy(policy => policy.Delayed(1, retryDelay, retryDelay))
+        await using var host = await PipelineHosts.StartAsync(
+            probe,
+            AbortToken,
+            setup => setup.DefaultFailurePolicy(policy => policy.Delayed(1, retryDelay, retryDelay)),
+            configureServices: services => _AddArrivalFault(services, arrival)
         );
         await using var subscription = await _SubscribeAsync(host, probe);
         await _PublishAsync(host);
@@ -183,30 +189,23 @@ public sealed class RejectedOnArrivalTests : TestBase
         arrival.Active = true;
         await _PublishAsync(host);
         await host.WithinBoundAsync(host.Broker.WaitForEventsAsync(_IsFinal, 2, AbortToken), AbortToken);
+        await host.Broker.WhenQuiescentAsync(AbortToken);
 
         // then: the broker drops the duplicate, and the message keeps its next attempt, which handles it
         _Settlements(host).Should().Equal(BrokerEventKind.Committed, BrokerEventKind.Committed);
         (await host.ReceivedRowsAsync(AbortToken)).Should().ContainSingle().Which.NextRetryAt.Should().NotBeNull();
-        host.Advance(TimeSpan.FromMinutes(10));
+        await host.RunRetryPickupAsync(retryDelay + PipelineHosts.PollInterval, AbortToken);
         await host.WithinBoundAsync(probe.WhenCompletedAsync(_OrderId, 1), AbortToken);
         probe.Attempts(_OrderId).Should().Be(2);
         probe.Exhausted.Should().BeEmpty();
     }
 
-    private Task<SimulationHost> _StartAsync(
-        PipelineProbe probe,
-        ArrivalFault arrival,
-        Action<MessagingSetupBuilder>? configure = null
-    )
+    private Task<SimulationHost> _StartAsync(PipelineProbe probe, ArrivalFault arrival)
     {
         return PipelineHosts.StartAsync(
             probe,
             AbortToken,
-            setup =>
-            {
-                PipelineHosts.QuietRetryPickup(setup);
-                configure?.Invoke(setup);
-            },
+            PipelineHosts.QuietRetryPickup,
             configureServices: services => _AddArrivalFault(services, arrival)
         );
     }
