@@ -19,7 +19,10 @@ public static class NotificationCallbackMvcExtensions
         /// </summary>
         /// <param name="channel">The channel identifier (for example <see cref="NotificationChannels.Sms"/>).</param>
         /// <param name="provider">The provider identifier (for example <c>twilio</c>).</param>
-        /// <param name="callbackToken">Optional explicit callback token; falls back to route/query extraction.</param>
+        /// <param name="callbackToken">
+        /// Optional explicit callback token. When blank, the token comes from the route, then from the query parameter
+        /// that <c>NotificationsOptions.CallbackTokenQueryParameter</c> names.
+        /// </param>
         /// <param name="configure">Optional endpoint options configurator.</param>
         /// <param name="cancellationToken">Token used to cancel processing.</param>
         /// <returns>An <see cref="IActionResult"/> carrying the mapped HTTP status code.</returns>

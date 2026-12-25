@@ -14,6 +14,7 @@ namespace Headless.Notifications;
 /// </summary>
 internal sealed class NotificationCallbackProcessor(
     INotificationLedgerStore store,
+    NotificationRequestResolver resolver,
     IServiceScopeFactory scopeFactory,
     IEnumerable<INotificationSendObserver> observers,
     ILogger<NotificationCallbackProcessor> logger
@@ -59,6 +60,14 @@ internal sealed class NotificationCallbackProcessor(
             throw new InvalidOperationException(
                 $"Registered webhook verifier '{verifier.GetType().Name}' returned an invalid channel key."
             );
+        }
+
+        if (
+            string.IsNullOrWhiteSpace(request.CallbackToken)
+            && resolver.FindCallbackToken(request.QueryParameters) is { } queryToken
+        )
+        {
+            request = request with { CallbackToken = queryToken };
         }
 
         var verification = await verifier.VerifyAndParseAsync(request, cancellationToken).ConfigureAwait(false);
