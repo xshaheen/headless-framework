@@ -14,7 +14,7 @@ internal sealed record JobsTimeJobBody
 {
     public string? Function { get; init; }
 
-    /// <summary>The due time. Without an offset it is a wall-clock time in <see cref="TimeZoneId"/>, else UTC.</summary>
+    /// <summary>The due time. Without an offset it is a wall-clock time in <see cref="TimeZoneId"/>, else the scheduler's zone.</summary>
     public DateTime? ScheduledAt { get; init; }
 
     public string? TimeZoneId { get; init; }
@@ -30,6 +30,10 @@ internal sealed record JobsTimeJobBody
     public RunCondition? RunCondition { get; init; }
 
     public IReadOnlyList<JobsTimeJobBody>? Children { get; init; }
+
+    /// <summary>The fields of the body that name no property. The validator refuses each one.</summary>
+    [JsonExtensionData]
+    public IDictionary<string, JsonElement>? UnknownFields { get; set; }
 }
 
 /// <summary>
@@ -45,6 +49,7 @@ internal sealed class JobsTimeJobBodyValidator : AbstractValidator<JobsTimeJobBo
         RuleFor(body => body.Retries).JobsRetries();
         RuleForEach(body => body.RetryDelaySeconds).JobsRetryDelay();
         RuleFor(body => body.Request).JobsRequest();
+        RuleFor(body => body.UnknownFields).JobsNoUnknownFields();
         // A chain step is a time job of its own, so its fields are named by their path: children[0].function.
         RuleForEach(body => body.Children)
             .NotNull()
@@ -69,6 +74,10 @@ internal sealed record JobsCronJobBody
     public int Retries { get; init; }
 
     public double[]? RetryDelaySeconds { get; init; }
+
+    /// <summary>The fields of the body that name no property. The validator refuses each one.</summary>
+    [JsonExtensionData]
+    public IDictionary<string, JsonElement>? UnknownFields { get; set; }
 }
 
 /// <summary>
@@ -84,6 +93,7 @@ internal sealed class JobsCronJobBodyValidator : AbstractValidator<JobsCronJobBo
         RuleFor(body => body.Retries).JobsRetries();
         RuleForEach(body => body.RetryDelaySeconds).JobsRetryDelay();
         RuleFor(body => body.Request).JobsRequest();
+        RuleFor(body => body.UnknownFields).JobsNoUnknownFields();
     }
 }
 
@@ -347,4 +357,36 @@ internal static class JobsRequestRules
             )
             .WithErrorCode(DashboardValidation.MaxLengthRule)
             .WithMessage($"The request must be at most {JobsCommands.MaxRequestLength} characters of JSON.");
+
+    /// <summary>
+    /// Refuses each field the body does not take, by its own path (<c>children[0].dueAt</c>). Ignoring one is unsafe: a
+    /// misspelled <c>scheduledAt</c> reads as no time, which means the job runs at once.
+    /// </summary>
+    public static IRuleBuilderOptionsConditions<T, IDictionary<string, JsonElement>?> JobsNoUnknownFields<T>(
+        this IRuleBuilder<T, IDictionary<string, JsonElement>?> rule
+    ) =>
+        rule.Custom(
+            static (fields, context) =>
+            {
+                if (fields is null)
+                {
+                    return;
+                }
+
+                // The property only collects the fields, so its own name, the path's last segment, gives way to theirs.
+                var step = context.PropertyPath[
+                    ..(context.PropertyPath.LastIndexOf('.', StringComparison.Ordinal) + 1)
+                ];
+
+                foreach (var name in fields.Keys)
+                {
+                    context.AddFailure(
+                        new ValidationFailure(step + name, $"'{name}' is not a field of this body.")
+                        {
+                            ErrorCode = DashboardValidation.InvalidRule,
+                        }
+                    );
+                }
+            }
+        );
 }

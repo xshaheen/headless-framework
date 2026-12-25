@@ -915,4 +915,6 @@ internal sealed record JobsCreated(Guid Id);
 [JsonSerializable(typeof(JobsCronJobBody))]
 [JsonSerializable(typeof(JobsRunScope))]
 [JsonSerializable(typeof(JobsRunSearchBody))]
+[JsonSerializable(typeof(object))]
+[JsonSerializable(typeof(JsonElement))]
 internal sealed partial class JobsDashboardJsonContext : JsonSerializerContext;
