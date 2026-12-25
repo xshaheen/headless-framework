@@ -34,6 +34,10 @@ public sealed partial class TusS3Store
     /// passed, unless its completion has already written the finished object and is recording it. A cancelled token
     /// returns the uploads found so far instead of throwing.
     /// <para>
+    /// A concatenation that stopped before its final upload was recorded is not listed, although the pass removes it:
+    /// no client ever received its id.
+    /// </para>
+    /// <para>
     /// The listing covers the uploads kept outside any tenant and every tenant's uploads, whatever tenant is ambient,
     /// so the identifiers of different tenants come back in one sequence.
     /// </para>
@@ -46,7 +50,10 @@ public sealed partial class TusS3Store
         await _ForEachScopeAsync(
                 scan =>
                 {
-                    expired.AddRange(scan.Abandoned.Select(upload => upload.FileId));
+                    expired.AddRange(
+                        scan.Abandoned.Where(static upload => !_IsUnansweredBuild(upload.Upload.State!))
+                            .Select(static upload => upload.FileId)
+                    );
 
                     return Task.CompletedTask;
                 },
@@ -78,6 +85,10 @@ public sealed partial class TusS3Store
     /// The pass also removes working-set folders whose state object is missing (leftovers of a completion or
     /// termination that stopped partway), and aborts multipart uploads older than an hour on the key of an upload it
     /// read when that upload's state does not record them. It never touches a multipart upload on any other key.
+    /// </para>
+    /// <para>
+    /// A concatenation that stopped before its final upload was recorded is removed the same way once it is 24 hours
+    /// old, and is not counted: no client ever received its id, so no upload expired. Its partial uploads stay.
     /// </para>
     /// <para>
     /// Removal runs on <see cref="CancellationToken.None"/>: once an upload is found abandoned its removal finishes even
@@ -350,8 +361,21 @@ public sealed partial class TusS3Store
         };
     }
 
+    /// <summary>
+    /// Whether the state belongs to a concatenation that never answered its client. Only a build has a final upload's
+    /// state object, and it deletes that object before it answers.
+    /// </summary>
+    private static bool _IsUnansweredBuild(TusS3UploadState state)
+    {
+        return state.Concat is { Kind: TusS3ConcatKind.Final };
+    }
+
     /// <summary>Claims an abandoned upload as gone, then destroys its objects.</summary>
-    /// <returns><see langword="true"/> when the upload was claimed and removed</returns>
+    /// <remarks>
+    /// An interrupted concatenation is removed without <paramref name="beforeRemove"/>: nobody ever received its id, so
+    /// there is no upload to report.
+    /// </remarks>
+    /// <returns><see langword="true"/> when the upload expired and was removed</returns>
     private async Task<bool> _RemoveAbandonedUploadAsync(
         TusS3Keys keys,
         string fileId,
@@ -361,6 +385,7 @@ public sealed partial class TusS3Store
     )
     {
         var state = upload.State!;
+        var isUnansweredBuild = _IsUnansweredBuild(state);
         state.Status = TusS3UploadStatus.Gone;
 
         try
@@ -386,6 +411,7 @@ public sealed partial class TusS3Store
         // has been told. An upload the caller keeps stays claimed, and the next pass offers it again.
         if (
             beforeRemove is not null
+            && !isUnansweredBuild
             && !await _OfferForRemovalAsync(beforeRemove, fileId, state.Metadata, isFinished: false, cancellationToken)
                 .ConfigureAwait(false)
         )
@@ -413,7 +439,7 @@ public sealed partial class TusS3Store
             return false;
         }
 
-        return true;
+        return !isUnansweredBuild;
     }
 
     /// <summary>

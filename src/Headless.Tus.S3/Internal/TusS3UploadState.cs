@@ -72,7 +72,10 @@ internal sealed class TusS3UploadState
     /// </summary>
     public bool CompletingFromDeclaredLength { get; set; }
 
-    /// <summary>The expiry the upload had before it entered <see cref="TusS3UploadStatus.Completing"/>.</summary>
+    /// <summary>
+    /// The expiry the upload had before it entered <see cref="TusS3UploadStatus.Completing"/>, or the one its creation
+    /// chose when it started there, as an empty upload and a final upload do.
+    /// </summary>
     public DateTimeOffset? ExpiresAtBeforeCompleting { get; set; }
 
     /// <summary>
@@ -112,7 +115,10 @@ internal enum TusS3UploadStatus
     /// <summary>The upload accepts appends.</summary>
     Active = 0,
 
-    /// <summary>The final bytes are durable and one request owns turning them into the finished object.</summary>
+    /// <summary>
+    /// The final bytes are durable and one request owns turning them into the finished object. A final upload is in
+    /// this state while it is built, because its bytes are its partial uploads'.
+    /// </summary>
     Completing = 1,
 
     /// <summary>The upload's parts are gone (the provider aborted its multipart upload); it is reported as missing.</summary>

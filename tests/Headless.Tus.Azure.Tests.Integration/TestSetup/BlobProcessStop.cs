@@ -42,6 +42,12 @@ internal sealed class BlobProcessStop : HttpPipelinePolicy
         return request.Method == RequestMethod.Put && _HasComp(request, "metadata");
     }
 
+    /// <summary>A blob's removal (Delete Blob).</summary>
+    public static bool IsDelete(Request request)
+    {
+        return request.Method == RequestMethod.Delete;
+    }
+
     public override async ValueTask ProcessAsync(HttpMessage message, ReadOnlyMemory<HttpPipelinePolicy> pipeline)
     {
         _ThrowIfStopped();

@@ -22,6 +22,8 @@ internal sealed class S3RequestGate : DelegatingHandler
     private volatile Func<HttpRequestMessage, bool>? _armed;
     private volatile Func<HttpRequestMessage, bool>? _fail;
     private volatile Func<HttpRequestMessage, bool>? _landThenReject;
+    private volatile Func<HttpRequestMessage, bool>? _loseAnswer;
+    private Action? _onAnswerLost;
     private Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>>? _answer;
     private int _total;
 
@@ -76,6 +78,40 @@ internal sealed class S3RequestGate : DelegatingHandler
     public void FailWhen(Func<HttpRequestMessage, bool>? predicate)
     {
         _fail = predicate;
+    }
+
+    /// <summary>
+    /// Refuses every request after the first one <paramref name="isLast" /> matches, which goes through, so storage
+    /// keeps what a process that stopped at that point leaves. <see cref="FailWhen" /> with <see langword="null" />
+    /// lets requests through again.
+    /// </summary>
+    public void StopAfter(Func<HttpRequestMessage, bool> isLast)
+    {
+        var stopped = false;
+        FailWhen(request =>
+        {
+            if (Volatile.Read(ref stopped))
+            {
+                return true;
+            }
+
+            if (isLast(request))
+            {
+                Volatile.Write(ref stopped, true);
+            }
+
+            return false;
+        });
+    }
+
+    /// <summary>
+    /// Lets the first request <paramref name="predicate" /> matches land, then runs <paramref name="cancel" /> before
+    /// its answer reaches the client, as a caller that gives up at that point does.
+    /// </summary>
+    public void CancelBeforeAnswer(Func<HttpRequestMessage, bool> predicate, Action cancel)
+    {
+        _onAnswerLost = cancel;
+        _loseAnswer = predicate;
     }
 
     /// <summary>
@@ -195,7 +231,21 @@ internal sealed class S3RequestGate : DelegatingHandler
             await _release.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        var response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+
+        if (_loseAnswer?.Invoke(request) == true)
+        {
+            _loseAnswer = null;
+            _onAnswerLost?.Invoke();
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                response.Dispose();
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+        }
+
+        return response;
     }
 
     private static HttpResponseMessage _Error(

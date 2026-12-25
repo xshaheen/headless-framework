@@ -148,20 +148,6 @@ internal sealed class TusS3StateStore(
         }
     }
 
-    /// <summary>Writes the record a completed upload keeps, failing if one already exists.</summary>
-    public async Task CreateCompletedRecordAsync(
-        TusS3Keys keys,
-        string fileId,
-        TusS3CompletedRecord record,
-        CancellationToken cancellationToken
-    )
-    {
-        await _PutAsync(keys.CompletedRecord(fileId), record.ToJson(), PutCondition.Create, cancellationToken)
-            .ConfigureAwait(false);
-
-        memo.Set(_MemoKey(keys, fileId), TusS3LoadedUpload.Finished(record));
-    }
-
     /// <summary>
     /// Records a finished upload: copies its committing state into the completed record only if that exact committing
     /// ETag still owns the state, marks the state committed with <c>If-Match</c> on the same ETag, then deletes the

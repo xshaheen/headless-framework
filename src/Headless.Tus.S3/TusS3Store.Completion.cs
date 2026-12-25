@@ -64,7 +64,31 @@ public sealed partial class TusS3Store
             }
         }
 
-        var lifetime = _lifetimeScope?.Current;
+        await _RecordFinishedObjectAsync(keys, fileId, upload, _lifetimeScope?.Current).ConfigureAwait(false);
+
+        await TusS3PartWriter
+            .DeleteSegmentsAsync(_appendServices, fileId, state.Segments, CancellationToken.None)
+            .ConfigureAwait(false);
+
+        _logger.LogS3UploadCompleted(fileId, length);
+    }
+
+    /// <summary>
+    /// Publishes the completed record of an upload whose finished object is written, and removes its state object.
+    /// </summary>
+    /// <param name="keys">the keys of the tenant the upload belongs to</param>
+    /// <param name="fileId">the upload's file id</param>
+    /// <param name="upload">the upload as this request last wrote it, with the ETag that fences the record</param>
+    /// <param name="lifetime">how long the finished upload is kept, or <see langword="null"/> when nobody said</param>
+    /// <exception cref="AmazonS3Exception">Another request, or the expiry sweep, changed or removed the state.</exception>
+    private async Task _RecordFinishedObjectAsync(
+        TusS3Keys keys,
+        string fileId,
+        TusS3LoadedUpload upload,
+        TusUploadLifetime? lifetime
+    )
+    {
+        var state = upload.State!;
         var recordsDeadline = false;
 
         // The record of a committed upload is already published and may have changed since, so nothing about its
@@ -77,7 +101,7 @@ public sealed partial class TusS3Store
 
         var record = new TusS3CompletedRecord
         {
-            UploadLength = length,
+            UploadLength = state.UploadLength!.Value,
             Metadata = state.Metadata,
             Concat = state.Concat,
             ExpiresAt = state.ExpiresAt,
@@ -91,12 +115,6 @@ public sealed partial class TusS3Store
         {
             lifetime!.IsDeadlineRecorded = true;
         }
-
-        await TusS3PartWriter
-            .DeleteSegmentsAsync(_appendServices, fileId, state.Segments, CancellationToken.None)
-            .ConfigureAwait(false);
-
-        _logger.LogS3UploadCompleted(fileId, length);
     }
 
     /// <summary>
@@ -219,8 +237,7 @@ public sealed partial class TusS3Store
                 .ReadSegmentsAsync(_appendServices, state.Segments, buffer, CancellationToken.None)
                 .ConfigureAwait(false);
 
-            await _PutFinishedObjectAsync(keys, fileId, state.Metadata, buffer, (int)length, CancellationToken.None)
-                .ConfigureAwait(false);
+            await _PutFinishedObjectAsync(keys, fileId, state.Metadata, buffer, (int)length).ConfigureAwait(false);
         }
         catch (AmazonS3Exception e) when (e.StatusCode is HttpStatusCode.PreconditionFailed)
         {
@@ -462,7 +479,8 @@ public sealed partial class TusS3Store
 
     /// <summary>
     /// Writes a finished object in one request, with the headers the provider chose for the upload. Every finished
-    /// object the store writes outside a multipart upload goes through here.
+    /// object the store writes outside a multipart upload goes through here. It takes no token: a cancelled write may
+    /// still land, and its caller must know whether there is an object to record.
     /// </summary>
     /// <exception cref="AmazonS3Exception">A finished object already exists under the id (412).</exception>
     private async Task _PutFinishedObjectAsync(
@@ -470,8 +488,7 @@ public sealed partial class TusS3Store
         string fileId,
         string? metadata,
         byte[] content,
-        int length,
-        CancellationToken cancellationToken
+        int length
     )
     {
         await using var body = new MemoryStream(content, 0, length, writable: false);
@@ -488,7 +505,7 @@ public sealed partial class TusS3Store
         _ApplyHeaders(await _GetObjectHeadersAsync(metadata).ConfigureAwait(false), request.Headers);
         TusS3RequestPresets.Apply(request, _options.Provider, _s3.Config?.ServiceURL);
 
-        await _s3.PutObjectAsync(request, cancellationToken).ConfigureAwait(false);
+        await _s3.PutObjectAsync(request, CancellationToken.None).ConfigureAwait(false);
     }
 
     private ValueTask<TusS3ObjectHeaders> _GetObjectHeadersAsync(string? metadata)

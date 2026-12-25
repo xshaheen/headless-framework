@@ -372,18 +372,7 @@ public abstract class UploadLifetimeRecoveryTestsBase(IS3TestBackend backend) : 
     /// <summary>Refuses every request after the first one <paramref name="isLast" /> matches, which goes through.</summary>
     private void _StopAfter(Func<HttpRequestMessage, bool> isLast)
     {
-        var stopped = false;
-        _client.Gate.FailWhen(request =>
-        {
-            if (stopped)
-            {
-                return true;
-            }
-
-            stopped = isLast(request);
-
-            return false;
-        });
+        _client.Gate.StopAfter(isLast);
     }
 
     /// <summary>Lets requests through again, as a process that starts after the one that stopped.</summary>
