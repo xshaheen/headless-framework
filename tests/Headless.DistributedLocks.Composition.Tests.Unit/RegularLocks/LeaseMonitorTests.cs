@@ -65,8 +65,10 @@ public sealed class LeaseMonitorTests : TestBase
     [Fact]
     public async Task should_self_mark_lost_when_unknown_lifetime_reaches_lease_duration()
     {
-        // given
-        var handle = new FakeLeaseHandle(_timeProvider);
+        // given - a cadence as long as the lease, because one advance fires its timers in due order: a shorter cadence
+        // would wake the loop first, which could then probe again before the deadline declares the loss
+        var lease = TimeSpan.FromSeconds(10);
+        var handle = new FakeLeaseHandle(_timeProvider) { LeaseDuration = lease, MonitoringCadence = lease };
         handle.Enqueue(new TimeoutException("transient"));
         await using var sut = _CreateMonitor(handle);
         var lostSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
