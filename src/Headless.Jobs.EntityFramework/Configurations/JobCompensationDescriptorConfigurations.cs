@@ -68,7 +68,7 @@ internal static class JobCompensationDescriptorConfigurations
         entity.Property(row => row.RequestPayloadBytes).IsRequired().HasDefaultValue(0);
         entity.Property(row => row.Description).IsRequired(false);
         entity.Property(row => row.Retries).IsRequired();
-        entity.Property(row => row.RetryIntervals).IsRequired(false);
+        entity.Property(row => row.RetryDelays).IsRequired(false);
         entity.Property(row => row.Culture).IsRequired(false).HasMaxLength(JobContract.CultureMaxLength);
         entity.Property(row => row.UICulture).IsRequired(false).HasMaxLength(JobContract.CultureMaxLength);
         entity.Property(row => row.AttemptTimeoutTicks).IsRequired();

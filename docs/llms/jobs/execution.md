@@ -14,7 +14,7 @@ packages:
 - **Per-job limit.** A job's `MaxConcurrency` (or `Tune(...).Concurrency(n)`) caps that job on one node. A job at its cap waits in arrival order without holding a worker, so other jobs keep running. It stays `Queued` while it waits.
 - **Long-running jobs.** `JobPriority.LongRunning` work starts on a dedicated thread within a separate budget, `MaxLongRunningConcurrency` (default: the smaller of `MaxConcurrency` and 4). An `async` handler releases that thread at its first `await`, so the dedicated thread protects only the synchronous start of the handler, and the budget bounds how many such jobs run at once. A saturated budget never blocks other dispatch. An admission refused at the cap, or dropped by cancellation or shutdown, never runs: the row goes back for another claim with its retry count unchanged.
 - **Immediate dispatch.** On the built-in stores, `EnqueueAsync` of a due job (and a dashboard run-now) tries to run the job on the enqueuing node at once. The row stays `Queued` until the worker admits it. When the pool refuses it, the row is handed back to `Idle` for the next poll. Custom stores pick up due enqueues and dashboard run-now through the scheduler. The enqueue succeeds once the row is written.
-- **Polling.** The scheduler wakes on its own signals for near-zero latency, and a fallback sweep runs every `FallbackIntervalChecker` (default 30 seconds; must be positive) to pick up anything missed.
+- **Polling.** The scheduler wakes on its own signals for near-zero latency, and a fallback sweep runs every `FallbackIntervalChecker` (default 30 seconds; must be positive) to pick up anything missed. When the scheduler wakes too late to claim a due job itself, the sweep runs at once, even if the previous sweep failed.
 
 ## Cluster-wide concurrency
 
@@ -40,7 +40,7 @@ options.Tune("payments.sync", job => job.ClusterConcurrency(3)); // or Headless:
 Limits:
 
 - Each node reads the limit from its own registration, not from the rows. Configure the same value on every node. During a rolling change each node enforces the value it has.
-- A chain descendant without its own execution time runs under its root's claim, so it is neither counted when claimed nor gated when it starts. Once it runs, its lease counts against new claims.
+- A chain descendant without its own scheduled time runs under its root's claim, so it is neither counted when claimed nor gated when it starts. Once it runs, its lease counts against new claims.
 - The portable EF optimistic-CAS claim path cannot enforce the limit. A host that runs background services, sets a `ClusterMaxConcurrency`, and would claim through that path fails at startup with an `InvalidOperationException` naming the limited jobs and the reason: no native claim provider, or a jobs model the native claim cannot serve (a global query filter, discriminator inheritance, or a shared table). Use `UsePostgreSql`/`UsePostgreSqlClaims()` or `UseSqlServer`/`UseSqlServerClaims()`. A host with `DisableBackgroundServices()` never claims, so it passes.
 
 **Verify:** the `jobs` section of `describe` shows `clusterMaxConcurrency` for the job. Under load, the dashboard's run list never shows more `InProgress` runs of the job than the limit.

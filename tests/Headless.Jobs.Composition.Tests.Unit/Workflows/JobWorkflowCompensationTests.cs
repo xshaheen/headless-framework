@@ -43,7 +43,7 @@ public sealed class JobWorkflowCompensationTests : TestBase
         var actDup = () => dupBuilder.Root.CompensateWith(new CompUndoArgs("c", "u2"));
         actDup.Should().Throw<InvalidOperationException>();
 
-        // Invalid options (negative Retries, negative RetryIntervals, zero AttemptTimeout, invalid OperationKey).
+        // Invalid options (negative Retries, negative RetryDelays, zero AttemptTimeout, invalid OperationKey).
         var badRetries = () =>
             JobWorkflow
                 .Named("bad-retries")
@@ -55,7 +55,10 @@ public sealed class JobWorkflowCompensationTests : TestBase
             JobWorkflow
                 .Named("bad-interval")
                 .Start(new CompStepArgs("c", "s1", "ok"))
-                .Root.CompensateWith(new CompUndoArgs("c", "u"), new JobCompensationOptions { RetryIntervals = [-5] });
+                .Root.CompensateWith(
+                    new CompUndoArgs("c", "u"),
+                    new JobCompensationOptions { RetryDelays = [TimeSpan.FromSeconds(-5)] }
+                );
         badInterval.Should().Throw<ArgumentOutOfRangeException>();
 
         var badTimeout = () =>
@@ -809,13 +812,13 @@ public sealed class JobWorkflowCompensationTests : TestBase
                         OnNodeDeath = NodeDeathPolicy.Retry,
                         Retries = 1,
                         RetryCount = 0,
-                        RetryIntervals = [3600],
+                        RetryDelays = [TimeSpan.FromSeconds(3600)],
                         CompensationForStepId = Guid.NewGuid(),
                         CompensationOrdinal = 1,
                         CompensationRound = 1,
                         CompensationAttemptTimeoutTicks = TimeSpan.FromSeconds(1).Ticks,
                         AttemptStartedAt = old,
-                        ExecutionTime = old.UtcDateTime,
+                        ScheduledAt = old.UtcDateTime,
                         EligibleAt = old,
                         Lease = new()
                         {
@@ -839,7 +842,7 @@ public sealed class JobWorkflowCompensationTests : TestBase
         var pass1 = await store.ReclaimStalledTimeJobsAsync(AbortToken);
         pass1.Released.Should().Be(200);
 
-        // The 201st timed-out undo must NOT have been swept to Idle with its old ExecutionTime by the generic Retry arm.
+        // The 201st timed-out undo must NOT have been swept to Idle with its old ScheduledAt by the generic Retry arm.
         await using (var db = await dbFactory.CreateDbContextAsync(AbortToken))
         {
             var idleRows = await db.Set<TimeJobEntity>()
@@ -852,7 +855,7 @@ public sealed class JobWorkflowCompensationTests : TestBase
                 .AllSatisfy(r =>
                 {
                     r.RetryCount.Should().Be(1);
-                    r.ExecutionTime.Should().BeAfter(nowBeforeFirstPass.UtcDateTime.AddMinutes(30));
+                    r.ScheduledAt.Should().BeAfter(nowBeforeFirstPass.UtcDateTime.AddMinutes(30));
                 });
 
             var stillInProgress = await db.Set<TimeJobEntity>()
@@ -876,7 +879,7 @@ public sealed class JobWorkflowCompensationTests : TestBase
                 {
                     r.Status.Should().Be(JobStatus.Idle);
                     r.RetryCount.Should().Be(1);
-                    r.ExecutionTime.Should().BeAfter(nowBeforeFirstPass.UtcDateTime.AddMinutes(30));
+                    r.ScheduledAt.Should().BeAfter(nowBeforeFirstPass.UtcDateTime.AddMinutes(30));
                 });
         }
     }

@@ -220,7 +220,7 @@ public sealed class FluentOptionsConsumerCompilationTests : TestBase
             _ = bus.PublishAsync<Request>(null, p => p.WithCorrelationId("order"), ct);
             _ = queue.EnqueueAsync<Request>(null, p => p.WithCorrelationId("order"), ct);
             _ = scheduler.EnqueueAsync<Request?>(null, p => p.WithRetries(0), ct);
-            _ = scheduler.ScheduleAsync<Request?>(null, executionTime, p => p.WithRetries(0), ct);
+            _ = scheduler.ScheduleAsync<Request?>(null, scheduledAt, p => p.WithRetries(0), ct);
             _ = scheduler.ScheduleAfterAsync<Request?>(null, delay, p => p.WithRetries(0), ct);
             """,
             "JobOptions"
@@ -248,7 +248,7 @@ public sealed class FluentOptionsConsumerCompilationTests : TestBase
                 JobsOptionsBuilder<TimeJobEntity, CronJobEntity> result = jobs
                     .ConfigureDefaults(p => p.WithRetries(3))
                     .ConfigureJob<Request>(p => p.WithNodeDeathPolicy(Headless.Jobs.NodeDeathPolicy.MarkFailed))
-                    .Tune("orders.ship", job => job.Options(p => p.WithRetryIntervals(2, 5)))
+                    .Tune("orders.ship", job => job.Options(p => p.WithRetryDelays(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5))))
                     .ConfigureDefaults(new JobOptions { Retries = 3 })
                     .ConfigureJob<Request>(new JobOptions { Retries = 5 })
                     .Tune("orders.ship", job => job.Options(new JobOptions { Retries = 0 }));
@@ -296,38 +296,38 @@ public sealed class FluentOptionsConsumerCompilationTests : TestBase
         public static class InstantConsumer
         {
             public static void Run(IJobScheduler scheduler, Request request,
-                {{timeType}} executionTime, CancellationToken ct, Action<JobOptionsBuilder> configure)
+                {{timeType}} scheduledAt, CancellationToken ct, Action<JobOptionsBuilder> configure)
             {
                 var node = JobWorkflow.Start(request).Root;
                 _ = JobWorkflow.Start<CleanupJob>(options: null);
                 _ = node.Then(request, options: null);
                 _ = node.Catch<CleanupJob>();
-                _ = scheduler.ScheduleAsync(request, executionTime, ct);
-                _ = scheduler.ScheduleAsync(request, executionTime, new JobOptions(), ct);
-                _ = scheduler.ScheduleKeyedAsync(new JobKey("key"), request, executionTime, ct);
-                _ = scheduler.ScheduleKeyedAsync(new JobKey("key"), request, executionTime, new JobOptions(), ct);
-                _ = scheduler.ReplaceKeyedAsync(new JobKey("key"), 1, request, executionTime, ct);
-                _ = scheduler.ReplaceKeyedAsync(new JobKey("key"), 1, request, executionTime, new JobOptions(), ct);
-                _ = scheduler.ScheduleAsync(request, executionTime, configure, ct);
-                _ = JobWorkflow.Start(request, executionTime);
-                _ = JobWorkflow.Start(request, executionTime: executionTime, options: new JobOptions());
-                _ = node.Then(request, executionTime);
-                _ = node.Then(request, executionTime: executionTime, options: new JobOptions());
-                _ = node.Catch(request, executionTime);
-                _ = node.Catch(request, executionTime: executionTime, options: new JobOptions());
-                _ = scheduler.ScheduleAsync<CleanupJob>(executionTime, ct);
-                _ = scheduler.ScheduleAsync<CleanupJob>(executionTime, new JobOptions(), ct);
-                _ = scheduler.ScheduleKeyedAsync<CleanupJob>(new JobKey("key"), executionTime, ct);
-                _ = scheduler.ScheduleKeyedAsync<CleanupJob>(new JobKey("key"), executionTime, new JobOptions(), ct);
-                _ = scheduler.ReplaceKeyedAsync<CleanupJob>(new JobKey("key"), 1, executionTime, ct);
-                _ = scheduler.ReplaceKeyedAsync<CleanupJob>(new JobKey("key"), 1, executionTime, new JobOptions(), ct);
-                _ = scheduler.ScheduleAsync<CleanupJob>(executionTime, configure, ct);
-                _ = JobWorkflow.Start<CleanupJob>(executionTime);
-                _ = JobWorkflow.Start<CleanupJob>(executionTime: executionTime, options: new JobOptions());
-                _ = node.Then<CleanupJob>(executionTime);
-                _ = node.Then<CleanupJob>(executionTime: executionTime, options: new JobOptions());
-                _ = node.Catch<CleanupJob>(executionTime);
-                _ = node.Catch<CleanupJob>(executionTime: executionTime, options: new JobOptions());
+                _ = scheduler.ScheduleAsync(request, scheduledAt, ct);
+                _ = scheduler.ScheduleAsync(request, scheduledAt, new JobOptions(), ct);
+                _ = scheduler.ScheduleKeyedAsync(new JobKey("key"), request, scheduledAt, ct);
+                _ = scheduler.ScheduleKeyedAsync(new JobKey("key"), request, scheduledAt, new JobOptions(), ct);
+                _ = scheduler.ReplaceKeyedAsync(new JobKey("key"), 1, request, scheduledAt, ct);
+                _ = scheduler.ReplaceKeyedAsync(new JobKey("key"), 1, request, scheduledAt, new JobOptions(), ct);
+                _ = scheduler.ScheduleAsync(request, scheduledAt, configure, ct);
+                _ = JobWorkflow.Start(request, scheduledAt);
+                _ = JobWorkflow.Start(request, scheduledAt: scheduledAt, options: new JobOptions());
+                _ = node.Then(request, scheduledAt);
+                _ = node.Then(request, scheduledAt: scheduledAt, options: new JobOptions());
+                _ = node.Catch(request, scheduledAt);
+                _ = node.Catch(request, scheduledAt: scheduledAt, options: new JobOptions());
+                _ = scheduler.ScheduleAsync<CleanupJob>(scheduledAt, ct);
+                _ = scheduler.ScheduleAsync<CleanupJob>(scheduledAt, new JobOptions(), ct);
+                _ = scheduler.ScheduleKeyedAsync<CleanupJob>(new JobKey("key"), scheduledAt, ct);
+                _ = scheduler.ScheduleKeyedAsync<CleanupJob>(new JobKey("key"), scheduledAt, new JobOptions(), ct);
+                _ = scheduler.ReplaceKeyedAsync<CleanupJob>(new JobKey("key"), 1, scheduledAt, ct);
+                _ = scheduler.ReplaceKeyedAsync<CleanupJob>(new JobKey("key"), 1, scheduledAt, new JobOptions(), ct);
+                _ = scheduler.ScheduleAsync<CleanupJob>(scheduledAt, configure, ct);
+                _ = JobWorkflow.Start<CleanupJob>(scheduledAt);
+                _ = JobWorkflow.Start<CleanupJob>(scheduledAt: scheduledAt, options: new JobOptions());
+                _ = node.Then<CleanupJob>(scheduledAt);
+                _ = node.Then<CleanupJob>(scheduledAt: scheduledAt, options: new JobOptions());
+                _ = node.Catch<CleanupJob>(scheduledAt);
+                _ = node.Catch<CleanupJob>(scheduledAt: scheduledAt, options: new JobOptions());
             }
         }
 
@@ -351,7 +351,7 @@ public sealed class FluentOptionsConsumerCompilationTests : TestBase
             : "request";
         return verb switch
         {
-            "ScheduleAsync" => _Join(arguments, named ? "executionTime: executionTime" : "executionTime"),
+            "ScheduleAsync" => _Join(arguments, named ? "scheduledAt: scheduledAt" : "scheduledAt"),
             "ScheduleAfterAsync" => _Join(arguments, named ? "delay: delay" : "delay"),
             _ => arguments,
         };
@@ -394,7 +394,7 @@ public sealed class FluentOptionsConsumerCompilationTests : TestBase
         public static class Consumer
         {
             public static void Run(IBus bus, IQueue queue, IJobScheduler scheduler, Request request,
-                DateTimeOffset executionTime, TimeSpan delay,
+                DateTimeOffset scheduledAt, TimeSpan delay,
                 CancellationToken ct, Action<{{options}}Builder> configure)
             {
                 {{statements}}

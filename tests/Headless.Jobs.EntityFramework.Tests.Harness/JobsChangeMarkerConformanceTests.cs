@@ -83,7 +83,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
         {
             var before = await fixture.ReadStoreUtcNowAsync(ct);
             var scheduled = _TimeJob(FixedInstants.LongPastUtc);
-            var immediate = _TimeJob(executionTime: null);
+            var immediate = _TimeJob(scheduledAt: null);
             (await store.AddTimeJobsAsync([scheduled, immediate], ct)).Should().Be(2);
             var added = await _TimeJobMarkerAsync(scheduled.Id, ct);
             added.Should().BeOnOrAfter(before).And.BeOnOrBefore(await fixture.ReadStoreUtcNowAsync(ct));
@@ -241,7 +241,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
         _RunAsync("change-delete-child", async (store, _, ct) =>
         {
             var parent = _TimeJob(FixedInstants.FarFutureUtc);
-            var child = _TimeJob(executionTime: null);
+            var child = _TimeJob(scheduledAt: null);
             child.ParentId = parent.Id;
             child.RunCondition = RunCondition.OnSuccess;
             (await store.AddTimeJobsAsync([parent, child], ct)).Should().Be(2);
@@ -297,7 +297,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
                     Id = Guid.NewGuid(),
                     CronJobId = definition.Id,
                     Status = JobStatus.Idle,
-                    ExecutionTime = anchor.AddMinutes(5),
+                    ScheduledAt = anchor.AddMinutes(5),
                 },
                 FixedInstants.LongPast,
                 ct
@@ -433,7 +433,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
             Id = Guid.NewGuid(),
             Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
             Request = [],
-            ExecutionTime = FixedInstants.FarFutureUtc,
+            ScheduledAt = FixedInstants.FarFutureUtc,
         };
         var autonomous = _TimeJob(null);
         var seen = new ConcurrentDictionary<Guid, byte>();
@@ -570,12 +570,12 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
         return (cronId, occurrence);
     }
 
-    private static TimeJobEntity _TimeJob(DateTime? executionTime) =>
+    private static TimeJobEntity _TimeJob(DateTime? scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),
             Function = _Function,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
         };
 
     private static JobExecutionState _State(Guid id, string owner) =>

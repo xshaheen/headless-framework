@@ -216,8 +216,8 @@ public static class HeadlessJobsQueryExtensions
     internal static IQueryable<TCronJob> WhereScheduleAdvanceFenceHolds<TCronJob>(
         this IQueryable<TCronJob> q,
         Guid cronJobId,
-        DateTime observedReconciledThroughUtc,
-        DateTime observedNextDueUtc,
+        DateTime observedReconciledThrough,
+        DateTime observedNextDueAt,
         long expectedScheduleRevision
     )
         where TCronJob : CronJobEntity
@@ -226,8 +226,8 @@ public static class HeadlessJobsQueryExtensions
             e.Id == cronJobId
             && !e.IsPaused
             && e.ScheduleRevision == expectedScheduleRevision
-            && e.ReconciledThroughUtc == observedReconciledThroughUtc
-            && e.NextDueUtc == observedNextDueUtc
+            && e.ReconciledThrough == observedReconciledThrough
+            && e.NextDueAt == observedNextDueAt
         );
     }
 
@@ -243,13 +243,13 @@ public static class HeadlessJobsQueryExtensions
     internal static IQueryable<TCronJob> WhereProjectionIsDueUsingDatabaseClock<TCronJob>(this IQueryable<TCronJob> q)
         where TCronJob : CronJobEntity
     {
-        return q.Where(e => e.NextDueUtc <= DateTime.UtcNow);
+        return q.Where(e => e.NextDueAt <= DateTime.UtcNow);
     }
 
     /// <summary>
     /// Timed-descendant claim gate: keeps a timed chain descendant (<c>ParentId != null</c> AND
-    /// <c>ExecutionTime != null</c>) with a parent-terminal-gated <c>RunCondition</c> out of the claim until its parent
-    /// reached the MATCHING terminal state. Rows with no parent, no execution time, or a non-gated run condition
+    /// <c>ScheduledAt != null</c>) with a parent-terminal-gated <c>RunCondition</c> out of the claim until its parent
+    /// reached the MATCHING terminal state. Rows with no parent, no scheduled time, or a non-gated run condition
     /// (<c>InProgress</c> / <see langword="null"/>) pass untouched. The parent lookup is a correlated subquery over
     /// <paramref name="allJobs"/> (the same <c>DbSet</c>), so EF evaluates the whole predicate inside the atomic claim
     /// on the database — never a pre-evaluated local. Mirrors the in-memory <c>_ParentGateAllowsClaim</c> and the
@@ -263,7 +263,7 @@ public static class HeadlessJobsQueryExtensions
     {
         return q.Where(e =>
             e.ParentId == null
-            || (e.ExecutionTime == null && e.RunCondition != RunCondition.OnDecision)
+            || (e.ScheduledAt == null && e.RunCondition != RunCondition.OnDecision)
             || (
                 e.RunCondition != RunCondition.OnSuccess
                 && e.RunCondition != RunCondition.OnFailure

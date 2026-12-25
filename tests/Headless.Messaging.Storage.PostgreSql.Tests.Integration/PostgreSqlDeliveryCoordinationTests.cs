@@ -106,7 +106,6 @@ public sealed class PostgreSqlDeliveryCoordinationTests(PostgreSqlTestFixture fi
             options.UseNpgsql(unitConnectionString ?? fixture.ConnectionString)
         );
         services.Configure<PostgreSqlOptions>(x => x.ConnectionString = configuredConnectionString);
-        services.Configure<MessagingOptions>(x => x.Version = "v1");
         services.AddTestMessagingSchema();
         services.AddSingleton<IMessageSerializer, JsonUtf8Serializer>();
         services.AddSingleton(TimeProvider.System);

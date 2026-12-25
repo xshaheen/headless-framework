@@ -32,9 +32,6 @@ public sealed class UnitOfWorkSettings
     /// <param name="value">The value; <see langword="null" /> clears the setting for the scope.</param>
     /// <param name="providerName">The value provider name, for example <c>"Global"</c>, <c>"Tenant"</c>, or <c>"User"</c>.</param>
     /// <param name="providerKey">The provider-specific key, such as a tenant or user id.</param>
-    /// <param name="forceToSet">
-    /// <see langword="true" /> to store the value even when it equals the inherited fallback value.
-    /// </param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
     /// <exception cref="Headless.Primitives.ConflictException">The setting is not defined, or the provider is not registered or is read-only.</exception>
@@ -45,13 +42,12 @@ public sealed class UnitOfWorkSettings
         string? value,
         string providerName,
         string? providerKey,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     )
     {
         var values = new Dictionary<string, string?>(StringComparer.Ordinal) { [settingName] = value };
 
-        return _settings.SetAsync(_unitOfWork, values, providerName, providerKey, forceToSet, cancellationToken);
+        return _settings.SetAsync(_unitOfWork, values, providerName, providerKey, cancellationToken);
     }
 
     /// <summary>Writes one setting value serialized as JSON inside the bound unit's transaction.</summary>
@@ -60,9 +56,6 @@ public sealed class UnitOfWorkSettings
     /// <param name="value">The value to serialize.</param>
     /// <param name="providerName">The value provider name.</param>
     /// <param name="providerKey">The provider-specific key.</param>
-    /// <param name="forceToSet">
-    /// <see langword="true" /> to store the value even when it equals the inherited fallback value.
-    /// </param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
     public Task SetAsync<T>(
@@ -70,22 +63,18 @@ public sealed class UnitOfWorkSettings
         T? value,
         string providerName,
         string? providerKey,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     )
     {
         var valueJson = JsonSerializer.Serialize(value, StorageJson.For(_settings));
 
-        return SetAsync(settingName, valueJson, providerName, providerKey, forceToSet, cancellationToken);
+        return SetAsync(settingName, valueJson, providerName, providerKey, cancellationToken);
     }
 
     /// <summary>Writes several setting values for one provider scope inside the bound unit's transaction.</summary>
     /// <param name="values">The setting names and values; a <see langword="null" /> value clears the setting.</param>
     /// <param name="providerName">The value provider name.</param>
     /// <param name="providerKey">The provider-specific key.</param>
-    /// <param name="forceToSet">
-    /// <see langword="true" /> to store a value even when it equals the inherited fallback value.
-    /// </param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the writes ran inside the unit's transaction.</returns>
     /// <exception cref="Headless.Primitives.ConflictException">A setting is not defined, or the provider is not registered or is read-only.</exception>
@@ -95,11 +84,10 @@ public sealed class UnitOfWorkSettings
         IReadOnlyDictionary<string, string?> values,
         string providerName,
         string? providerKey,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     )
     {
-        return _settings.SetAsync(_unitOfWork, values, providerName, providerKey, forceToSet, cancellationToken);
+        return _settings.SetAsync(_unitOfWork, values, providerName, providerKey, cancellationToken);
     }
 
     /// <summary>
@@ -113,9 +101,6 @@ public sealed class UnitOfWorkSettings
     /// <param name="providerName">The value provider name.</param>
     /// <param name="providerKey">The provider-specific key, as passed to <see cref="ISettingManager.GetVersionedAsync" />.</param>
     /// <param name="expectedVersion">The <see cref="VersionedSettingValues.Version" /> the caller read.</param>
-    /// <param name="forceToSet">
-    /// <see langword="true" /> to store a value even when it equals the inherited fallback value.
-    /// </param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>The group's version after the write. It is current only once the unit commits.</returns>
     /// <remarks>
@@ -140,7 +125,6 @@ public sealed class UnitOfWorkSettings
         string providerName,
         string? providerKey,
         string expectedVersion,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     )
     {
@@ -150,7 +134,6 @@ public sealed class UnitOfWorkSettings
             providerName,
             providerKey,
             expectedVersion,
-            forceToSet,
             cancellationToken
         );
     }
@@ -175,40 +158,32 @@ public sealed class UnitOfWorkSettings
     /// <param name="tenantId">The tenant id.</param>
     /// <param name="settingName">The setting name.</param>
     /// <param name="value">The value; <see langword="null" /> clears the tenant's value.</param>
-    /// <param name="forceToSet">
-    /// <see langword="true" /> to store the value even when it equals the inherited fallback value.
-    /// </param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
     public Task SetForTenantAsync(
         string tenantId,
         string settingName,
         string? value,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     )
     {
-        return SetAsync(settingName, value, SettingValueProviderNames.Tenant, tenantId, forceToSet, cancellationToken);
+        return SetAsync(settingName, value, SettingValueProviderNames.Tenant, tenantId, cancellationToken);
     }
 
     /// <summary>Writes a setting value for a user inside the bound unit's transaction.</summary>
     /// <param name="userId">The user id.</param>
     /// <param name="settingName">The setting name.</param>
     /// <param name="value">The value; <see langword="null" /> clears the user's value.</param>
-    /// <param name="forceToSet">
-    /// <see langword="true" /> to store the value even when it equals the inherited fallback value.
-    /// </param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
     public Task SetForUserAsync(
         string userId,
         string settingName,
         string? value,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     )
     {
-        return SetAsync(settingName, value, SettingValueProviderNames.User, userId, forceToSet, cancellationToken);
+        return SetAsync(settingName, value, SettingValueProviderNames.User, userId, cancellationToken);
     }
 
     /// <summary>Deletes every value stored for one provider scope inside the bound unit's transaction.</summary>

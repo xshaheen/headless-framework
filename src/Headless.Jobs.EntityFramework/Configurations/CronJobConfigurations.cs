@@ -82,25 +82,25 @@ public class CronJobConfigurations<TCronJob>(string schema, StorageNamingStyle s
 
         builder.Property(e => e.EvaluationFingerprint).HasMaxLength(128);
         builder.Property(e => e.FingerprintFailureCount).HasDefaultValue(0);
-        builder.Property(e => e.FingerprintRetryAfterUtc).HasConversion(nullableUtcDateTimeConverter);
+        builder.Property(e => e.FingerprintRetryAfter).HasConversion(nullableUtcDateTimeConverter);
 
-        builder.Property(e => e.ReconciledThroughUtc).HasConversion(utcDateTimeConverter);
+        builder.Property(e => e.ReconciledThrough).HasConversion(utcDateTimeConverter);
 
-        builder.Property(e => e.NextDueUtc).HasConversion(utcDateTimeConverter);
+        builder.Property(e => e.NextDueAt).HasConversion(utcDateTimeConverter);
 
         // The scheduler selects due definitions by this column instead of evaluating every expression on every
         // node, so it carries the dispatch hot path and is indexed alongside the pause flag it is always filtered
         // with. The fingerprint sweep selects on staleness independently of due-ness, hence the second index.
         builder
-            .HasIndex(nameof(CronJobEntity.IsPaused), nameof(CronJobEntity.NextDueUtc))
-            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "IsPaused", "NextDueUtc"));
+            .HasIndex(nameof(CronJobEntity.IsPaused), nameof(CronJobEntity.NextDueAt))
+            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "IsPaused", "NextDueAt"));
 
         builder
             .HasIndex(nameof(CronJobEntity.EvaluationFingerprint))
             .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "EvaluationFingerprint"));
         builder
-            .HasIndex(nameof(CronJobEntity.FingerprintRetryAfterUtc), nameof(CronJobEntity.Id))
-            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "FingerprintRetryAfterUtc", "Id"));
+            .HasIndex(nameof(CronJobEntity.FingerprintRetryAfter), nameof(CronJobEntity.Id))
+            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "FingerprintRetryAfter", "Id"));
 
         // Cron is system-scope by contract (a tenant-scoped cron definition is rejected at schedule time), so
         // TenantId always persists null. Bound the column length for parity with time jobs; no tenant index — cron

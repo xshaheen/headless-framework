@@ -33,7 +33,7 @@ public sealed class SqlServerOccurrenceIdOrderingTests(SqlServerJobsCoordination
         var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
         var cronId = Guid.NewGuid();
 
-        // Far enough in the past that every advance below still leaves the projection due (each one moves NextDueUtc
+        // Far enough in the past that every advance below still leaves the projection due (each one moves NextDueAt
         // forward by a minute).
         await fixture.SeedCronJobAsync(
             cronId,
@@ -57,14 +57,14 @@ public sealed class SqlServerOccurrenceIdOrderingTests(SqlServerJobsCoordination
                     Advance = new CronScheduleAdvance
                     {
                         CronJobId = cronId,
-                        ObservedReconciledThroughUtc = position.ReconciledThroughUtc,
-                        ObservedNextDueUtc = position.NextDueUtc,
+                        ObservedReconciledThrough = position.ReconciledThrough,
+                        ObservedNextDueAt = position.NextDueAt,
                         ExpectedScheduleRevision = 0,
-                        ReconciledThroughUtc = position.NextDueUtc,
-                        NextDueUtc = position.NextDueUtc.AddMinutes(1),
+                        ReconciledThrough = position.NextDueAt,
+                        NextDueAt = position.NextDueAt.AddMinutes(1),
                         RequireProjectionDue = true,
                     },
-                    ExecutionTimeUtc = position.NextDueUtc,
+                    ScheduledAt = position.NextDueAt,
                 },
                 ct
             );

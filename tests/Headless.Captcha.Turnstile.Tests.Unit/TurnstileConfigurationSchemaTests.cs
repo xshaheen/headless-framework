@@ -11,14 +11,12 @@ namespace Tests;
 
 public sealed class TurnstileConfigurationSchemaTests
 {
-    private static readonly string _RepoRoot = _FindRepoRoot();
-
     [Fact]
     public async Task should_validate_turnstile_schema_contents_defaults_and_payloads()
     {
         TurnstileOptions.SectionPath.Should().Be("Headless:Captcha:Turnstile");
 
-        var schemaPath = Path.Combine(_RepoRoot, "src", "Headless.Captcha.Turnstile", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Captcha.Turnstile/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -124,21 +122,5 @@ public sealed class TurnstileConfigurationSchemaTests
                 .GetRequiredService<IOptionsMonitor<TurnstileOptions>>()
                 .Get(CaptchaConstants.TurnstileProvider);
         act.Should().Throw<OptionsValidationException>().WithMessage("*Headless:Captcha:Turnstile:SiteKey*");
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

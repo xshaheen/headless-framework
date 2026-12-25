@@ -49,9 +49,7 @@ public static class SetupMessagingPostgreSqlEntityFramework
 
             var options = new PostgreSqlEntityFrameworkMessagingOptions();
             configure(options);
-            setup.RegisterExtension(
-                new PostgreSqlEntityFrameworkOptionsExtension<TContext>(options, setup.Options.Version)
-            );
+            setup.RegisterExtension(new PostgreSqlEntityFrameworkOptionsExtension<TContext>(options));
 
             return setup;
         }
@@ -85,8 +83,7 @@ public static class SetupMessagingPostgreSqlEntityFramework
     }
 
     private sealed class PostgreSqlEntityFrameworkOptionsExtension<TContext>(
-        PostgreSqlEntityFrameworkMessagingOptions options,
-        string version
+        PostgreSqlEntityFrameworkMessagingOptions options
     ) : IMessagesOptionsExtension
         where TContext : DbContext
     {
@@ -95,10 +92,8 @@ public static class SetupMessagingPostgreSqlEntityFramework
             new SetupMessagingPostgreSql.PostgreSqlMessagesOptionsExtension(
                 storageServices =>
                     storageServices.Configure<PostgreSqlOptions, PostgreSqlOptionsValidator>(storageOptions =>
-                    {
-                        storageOptions.LeaseHolderMaxLength = options.LeaseHolderMaxLength;
-                        storageOptions.Version = version;
-                    }),
+                        storageOptions.LeaseHolderMaxLength = options.LeaseHolderMaxLength
+                    ),
                 // Known at registration, so composing the capability never resolves the storage options, which
                 // would build the application's DbContext.
                 isTransactionalInboxEnabled: _ => options.EnableTransactionalInbox,

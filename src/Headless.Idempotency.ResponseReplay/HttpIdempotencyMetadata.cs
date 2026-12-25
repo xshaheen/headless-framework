@@ -34,7 +34,8 @@ public sealed class HttpIdempotencyMetadata
     /// etc.) and collection/delegate properties (<see cref="HttpIdempotencyOptions.Methods"/>,
     /// <see cref="HttpIdempotencyOptions.ReplayHeaderAllowlist"/>, <see cref="HttpIdempotencyOptions.KeyDeriver"/>,
     /// <see cref="HttpIdempotencyOptions.RequestFingerprint"/>, <see cref="HttpIdempotencyOptions.ShouldApply"/>,
-    /// <see cref="HttpIdempotencyOptions.ShouldCacheResponse"/>) are honored.
+    /// <see cref="HttpIdempotencyOptions.ShouldCacheResponse"/>,
+    /// <see cref="HttpIdempotencyOptions.TransformReplayedResponse"/>) are honored.
     /// </summary>
     /// <remarks>
     /// <see cref="HttpIdempotencyOptions.HeaderName"/> overrides are ignored — the middleware reads the

@@ -10,8 +10,8 @@ namespace Tests.Scheduling;
 /// <param name="Function">The function the definition runs; each scenario gives every definition its own.</param>
 /// <param name="ScheduledFor">The instant the occurrence stands for (UTC).</param>
 /// <param name="Node">The host that ran it.</param>
-/// <param name="RecoveredFromUtc">For a coalesced recovery run, the first instant of the backlog it stands in for.</param>
-/// <param name="FiredAtStoreUtc">
+/// <param name="RecoveredFrom">For a coalesced recovery run, the first instant of the backlog it stands in for.</param>
+/// <param name="FiredAtStore">
 /// The store's clock when the handler ran, when the scenario registers a <see cref="StoreClock"/>. A recovery run
 /// executes after the pass that coalesced its backlog, so no instant it stands in for is later than this.
 /// </param>
@@ -19,11 +19,11 @@ public sealed record CronFire(
     string Function,
     DateTime ScheduledFor,
     string Node,
-    DateTime? RecoveredFromUtc = null,
-    DateTime? FiredAtStoreUtc = null
+    DateTime? RecoveredFrom = null,
+    DateTime? FiredAtStore = null
 )
 {
-    public bool IsRecoveryRun => RecoveredFromUtc is not null;
+    public bool IsRecoveryRun => RecoveredFrom is not null;
 }
 
 /// <summary>
@@ -88,9 +88,7 @@ public sealed class SchedulingChaosJobsModule : IJobsModule
                                 context.FunctionName,
                                 DateTime.SpecifyKind(context.ScheduledFor, DateTimeKind.Utc),
                                 services.GetService<ChaosNodeName>()?.Value ?? "local",
-                                context.RecoveredFromUtc is { } from
-                                    ? DateTime.SpecifyKind(from, DateTimeKind.Utc)
-                                    : null,
+                                context.RecoveredFrom is { } from ? DateTime.SpecifyKind(from, DateTimeKind.Utc) : null,
                                 firedAt
                             )
                         );

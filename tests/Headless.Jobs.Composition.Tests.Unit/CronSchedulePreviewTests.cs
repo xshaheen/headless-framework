@@ -23,7 +23,7 @@ public sealed class CronSchedulePreviewTests : TestBase
         // then
         preview.ValidationMessage.Should().BeNull();
         preview
-            .NextFiresUtc.Should()
+            .NextFires.Should()
             .Equal(
                 _Utc(2026, 4, 22, 7, 0), // Wednesday 09:00 +02:00
                 _Utc(2026, 4, 23, 7, 0), // Thursday 09:00 +02:00
@@ -43,7 +43,7 @@ public sealed class CronSchedulePreviewTests : TestBase
 
         preview.IsValid.Should().BeFalse();
         preview.ValidationMessage.Should().NotBeNullOrWhiteSpace();
-        preview.NextFiresUtc.Should().BeEmpty();
+        preview.NextFires.Should().BeEmpty();
         preview.Reading.Should().BeNull();
     }
 
@@ -55,7 +55,7 @@ public sealed class CronSchedulePreviewTests : TestBase
         var preview = cache.Preview("0 0 9 * * *", "Nowhere/Imaginary", _Utc(2026, 4, 22, 0, 0), count: 3);
 
         preview.ValidationMessage.Should().Contain("Nowhere/Imaginary");
-        preview.NextFiresUtc.Should().BeEmpty();
+        preview.NextFires.Should().BeEmpty();
         preview.Reading.Should().Be("At 09:00, every day");
     }
 
@@ -67,7 +67,7 @@ public sealed class CronSchedulePreviewTests : TestBase
         var preview = cache.Preview("0 0 0 30 2 *", timeZoneId: null, _Utc(2026, 4, 22, 0, 0), count: 3);
 
         preview.ValidationMessage.Should().Be("The expression never fires again.");
-        preview.NextFiresUtc.Should().BeEmpty();
+        preview.NextFires.Should().BeEmpty();
     }
 
     [Theory]

@@ -148,8 +148,18 @@ internal static class ConformanceCaseAllowList
         ),
         new(
             "InMemoryDataStorageTests",
-            "should_store_and_find_rows_under_a_version_containing_sql_metacharacters",
-            "The in-memory store keeps no per-row version column and builds no SQL, so there is no bound version to read back or quote to break; the relational storages run the case."
+            "should_store_rows_under_v1_and_pick_them_up",
+            "The in-memory store keeps no version with a row, so no row can carry another one; the relational storages run the case."
+        ),
+        new(
+            "InMemoryDataStorageTests",
+            "should_leave_rows_of_another_stored_version_until_the_upgrade_statements_run",
+            "The in-memory store keeps no version with a row, so no row can carry another one; the relational storages run the case."
+        ),
+        new(
+            "InMemoryDataStorageTests",
+            "should_not_block_a_keyed_row_behind_an_earlier_row_of_another_version",
+            "The in-memory store keeps no version with a row, so no row can carry another one; the relational storages run the case."
         ),
         new(
             "InMemoryDataStorageTests",

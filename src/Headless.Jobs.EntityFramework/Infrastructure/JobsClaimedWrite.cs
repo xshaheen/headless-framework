@@ -195,7 +195,7 @@ internal static class JobsClaimedWrite
 
             if (retryAfter is { } remaining)
             {
-                set.DatabaseNowPlus(nameof(TimeJobEntity.ExecutionTime), remaining);
+                set.DatabaseNowPlus(nameof(TimeJobEntity.ScheduledAt), remaining);
                 if (typeof(TimeJobEntity).IsAssignableFrom(typeof(TEntity)))
                 {
                     var workflowCol = set.Column(nameof(TimeJobEntity.WorkflowId));

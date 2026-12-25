@@ -20,9 +20,10 @@ namespace Tests;
 
 /// <summary>
 /// <c>unit.Settings</c> on every raw-ADO settings provider: a write commits or rolls back with the caller's unit, the
-/// value cache keeps its pre-commit value until the unit commits, the inherited-value comparison reads a fallback the
-/// unit already wrote, and a unit on another database is refused before any write. The versioned scenarios also run on
-/// the EF Core store over the same tables: of two saves from one version, one succeeds, whatever the units' isolation.
+/// value cache keeps its pre-commit value until the unit commits, a value equal to the inherited one is stored, an
+/// enlisted read sees what the unit already wrote, and a unit on another database is refused before any write. The
+/// versioned scenarios also run on the EF Core store over the same tables: of two saves from one version, one succeeds,
+/// whatever the units' isolation.
 /// </summary>
 public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : ISettingsStorageFixture
@@ -102,23 +103,58 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
     }
 
     [Fact]
-    public async Task should_compare_against_a_fallback_the_same_unit_wrote()
+    public async Task should_store_a_value_equal_to_the_inherited_one()
     {
         // given
         using var host = await _StartHostAsync();
+        var manager = host.Services.GetRequiredService<ISettingManager>();
         await using var connection = await _OpenAsync(fixture.ConnectionString);
 
-        // when one unit writes the global value, then the same value for a tenant
+        // when one unit writes the global value, then the same value for a tenant and a user
         await using (var unit = await _BeginAsync(host, connection))
         {
             await unit.Settings.SetGlobalAsync(_Setting, "dark", AbortToken);
             await unit.Settings.SetForTenantAsync("t1", _Setting, "dark", cancellationToken: AbortToken);
+            await unit.Settings.SetForUserAsync("u1", _Setting, "dark", cancellationToken: AbortToken);
             await unit.CompleteAsync(AbortToken);
         }
 
-        // then the tenant inherits instead of storing a copy
+        // then every scope holds its own row, so a later global change reaches neither of the other two
         (await _StoredAsync(host, SettingValueProviderNames.Global, null)).Should().ContainSingle();
+        (await _StoredAsync(host, SettingValueProviderNames.Tenant, "t1")).Should().ContainSingle();
+        (await _StoredAsync(host, SettingValueProviderNames.User, "u1")).Should().ContainSingle();
+        await manager.SetGlobalAsync(_Setting, "light", AbortToken);
+        (await manager.GetForTenantAsync("t1", _Setting, cancellationToken: AbortToken)).Should().Be("dark");
+        (await manager.GetForUserAsync("u1", _Setting, cancellationToken: AbortToken)).Should().Be("dark");
+
+        // and null returns the tenant to the inherited value
+        await manager.SetForTenantAsync("t1", _Setting, null, cancellationToken: AbortToken);
         (await _StoredAsync(host, SettingValueProviderNames.Tenant, "t1")).Should().BeEmpty();
+        (await manager.GetForTenantAsync("t1", _Setting, cancellationToken: AbortToken)).Should().Be("light");
+    }
+
+    [Fact]
+    public async Task should_read_what_the_unit_wrote_through_an_enlisted_read()
+    {
+        // given
+        using var host = await _StartHostAsync();
+        var definition = await host
+            .Services.GetRequiredService<ISettingDefinitionManager>()
+            .FindAsync(_Setting, AbortToken);
+        var global = host
+            .Services.GetRequiredService<ISettingValueProviderManager>()
+            .Providers.Single(x => string.Equals(x.Name, SettingValueProviderNames.Global, StringComparison.Ordinal));
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+        await using var unit = await _BeginAsync(host, connection);
+
+        // when
+        await unit.Settings.SetGlobalAsync(_Setting, "dark", AbortToken);
+        var single = await global.GetOrDefaultEnlistedAsync(unit, definition!, providerKey: null, AbortToken);
+        var batch = await global.GetAllEnlistedAsync(unit, [definition!], providerKey: null, AbortToken);
+
+        // then both see the value the unit has not committed yet
+        single.Should().Be("dark");
+        batch.Should().ContainSingle().Which.Value.Should().Be("dark");
     }
 
     [Fact]
@@ -375,7 +411,6 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
             SettingValueProviderNames.Tenant,
             "t1",
             read.Version,
-            forceToSet: true,
             AbortToken
         );
         await unit.CompleteAsync(AbortToken);
@@ -393,7 +428,6 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
             SettingValueProviderNames.Tenant,
             "t1",
             version,
-            forceToSet: true,
             AbortToken
         );
     }

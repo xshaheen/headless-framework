@@ -39,14 +39,6 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
         hostIdentity.HostName.Returns("prod/orders-7d");
         _writer.Name.Returns(_Writer);
         _fallback.Name.Returns(_Fallback);
-        _fallback
-            .GetAllEnlistedAsync(
-                Arg.Any<IUnitOfWork>(),
-                Arg.Any<SettingDefinition[]>(),
-                Arg.Any<string?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns([]);
         _valueProviderManager.Providers.Returns([_writer, _fallback]);
         _unit.OnCompleted(Arg.Do<Func<ValueTask>>(_afterCommit.Add)).Returns(Substitute.For<IDisposable>());
 
@@ -127,7 +119,6 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
             _Writer,
             "tenant-a",
             "v1",
-            forceToSet: true,
             AbortToken
         );
 
@@ -167,11 +158,12 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
     }
 
     [Fact]
-    public async Task should_read_the_fallback_inside_the_unit_and_store_nothing_when_it_matches()
+    public async Task should_store_every_value_in_the_unit_without_reading_a_lower_provider()
     {
-        // given fallbacks the unit already wrote, which only a read inside the unit can see
-        var theme = _Define("App.Theme");
-        var locale = _Define("App.Locale");
+        // given a lower provider that already supplies one of the written values
+        _Define("App.Theme");
+        _Define("App.Locale");
+        _Define("App.Font");
         _fallback
             .GetAllEnlistedAsync(_unit, Arg.Any<SettingDefinition[]>(), null, AbortToken)
             .Returns([new SettingValue("App.Theme", "dark"), new SettingValue("App.Locale", "en")]);
@@ -180,51 +172,44 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
         {
             ["App.Theme"] = "dark",
             ["App.Locale"] = "ar",
+            ["App.Font"] = null,
         };
 
         // when
         await _sut.SetAsync(_unit, values, _Writer, "tenant-a", cancellationToken: AbortToken);
 
-        // then one batched enlisted fallback read resolved both settings
-        await _fallback
-            .Received(1)
-            .GetAllEnlistedAsync(_unit, Arg.Is<SettingDefinition[]>(a => a.Length == 2), null, AbortToken);
-        await _fallback.DidNotReceiveWithAnyArgs().GetAllAsync(default!, default, AbortToken);
-        await _fallback.DidNotReceiveWithAnyArgs().GetOrDefaultAsync(default!, default, AbortToken);
-        await _fallback.DidNotReceiveWithAnyArgs().GetOrDefaultEnlistedAsync(default!, default!, default, AbortToken);
+        // then the equal value is stored like the other, and null still clears
         await _writer
             .Received(1)
             .SetAllEnlistedAsync(
                 _unit,
                 Arg.Is<IReadOnlyList<KeyValuePair<SettingDefinition, string?>>>(x =>
-                    x.Count == 2 && x[0].Value == null && x[1].Value == "ar"
+                    x.Count == 3 && x[0].Value == "dark" && x[1].Value == "ar" && x[2].Value == null
                 ),
                 "tenant-a",
                 AbortToken
             );
+        await _fallback.DidNotReceiveWithAnyArgs().GetAllEnlistedAsync(default!, default!, default, AbortToken);
+        await _fallback.DidNotReceiveWithAnyArgs().GetOrDefaultEnlistedAsync(default!, default!, default, AbortToken);
+        await _fallback.DidNotReceiveWithAnyArgs().GetAllAsync(default!, default, AbortToken);
     }
 
     [Fact]
-    public async Task should_read_a_non_store_fallback_through_its_ordinary_read()
+    public async Task should_answer_an_enlisted_read_from_the_ordinary_one_by_default()
     {
         // given a configuration-style provider, whose values do not live in the unit's database
         var definition = _Define("App.Theme");
         var configuration = new FakeSettingValueProvider { Name = "Configuration" };
         await configuration.SetAsync(definition, "dark", providerKey: null, AbortToken);
-        _valueProviderManager.Providers.Returns([_writer, configuration]);
+        ISettingValueReadProvider sut = configuration;
 
         // when
-        await _sut.SetAsync(_unit, _Values("App.Theme", "dark"), _Writer, "tenant-a", cancellationToken: AbortToken);
+        var single = await sut.GetOrDefaultEnlistedAsync(_unit, definition, providerKey: null, AbortToken);
+        var batch = await sut.GetAllEnlistedAsync(_unit, [definition], providerKey: null, AbortToken);
 
-        // then the default enlisted read served it, so the inherited value is not stored
-        await _writer
-            .Received(1)
-            .SetAllEnlistedAsync(
-                _unit,
-                Arg.Is<IReadOnlyList<KeyValuePair<SettingDefinition, string?>>>(x => x.Single().Value == null),
-                "tenant-a",
-                AbortToken
-            );
+        // then
+        single.Should().Be("dark");
+        batch.Should().ContainSingle().Which.Value.Should().Be("dark");
     }
 
     [Fact]

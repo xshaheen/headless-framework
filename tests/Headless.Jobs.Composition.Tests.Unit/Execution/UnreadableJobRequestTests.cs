@@ -217,9 +217,9 @@ public sealed class UnreadableJobRequestTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = _Function,
             Type = type,
-            ExecutionTime = _ScheduledAt,
+            ScheduledAt = _ScheduledAt,
             Retries = _Retries,
-            RetryIntervals = [0],
+            RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,
             CachedDelegate = async (_, context, cancellationToken) =>
             {

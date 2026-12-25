@@ -61,31 +61,22 @@ public static class EditionFeatureManagerExtensions
         /// <param name="name">The feature name.</param>
         /// <param name="value">The value to store, or <see langword="null"/> to clear it.</param>
         /// <param name="editionId">The edition identifier used as the provider key.</param>
-        /// <param name="forceToSet">When <see langword="false"/> and <paramref name="value"/> matches the fallback value, the write is skipped.</param>
-        public Task SetForEditionAsync(string name, string? value, string editionId, bool forceToSet = false)
+        public Task SetForEditionAsync(string name, string? value, string editionId)
         {
-            return featureManager.SetAsync(name, value, FeatureValueProviderNames.Edition, editionId, forceToSet);
+            return featureManager.SetAsync(name, value, FeatureValueProviderNames.Edition, editionId);
         }
 
         /// <summary>Sets several feature values for the given edition as one batch, announced in one <see cref="FeatureChangedMessage"/>.</summary>
         /// <param name="values">The values keyed by feature name. A <see langword="null"/> value clears that feature.</param>
         /// <param name="editionId">The edition identifier used as the provider key.</param>
-        /// <param name="forceToSet">When <see langword="false"/>, a value that matches its fallback value is cleared instead of stored.</param>
         /// <param name="cancellationToken">The abort token.</param>
         public Task SetAllForEditionAsync(
             IReadOnlyDictionary<string, string?> values,
             string editionId,
-            bool forceToSet = false,
             CancellationToken cancellationToken = default
         )
         {
-            return featureManager.SetAsync(
-                values,
-                FeatureValueProviderNames.Edition,
-                editionId,
-                forceToSet,
-                cancellationToken
-            );
+            return featureManager.SetAsync(values, FeatureValueProviderNames.Edition, editionId, cancellationToken);
         }
 
         /// <summary>Grants a feature to an edition by setting its value to <see langword="true"/>.</summary>

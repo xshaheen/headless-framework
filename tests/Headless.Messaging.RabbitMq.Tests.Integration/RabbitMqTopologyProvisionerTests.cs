@@ -251,11 +251,29 @@ public sealed class RabbitMqTopologyProvisionerTests(RabbitMqFixture fixture) : 
         (await _ExchangeExistsAsync(RabbitMqPhysicalAddress.Exchange(exchange, MessageLane.Queue))).Should().BeTrue();
     }
 
+    [Fact]
+    public async Task should_declare_the_queue_when_the_message_lifetime_is_the_longest_the_options_allow()
+    {
+        // given — 3650 days in milliseconds needs a 64-bit queue argument
+        var (provider, name, exchange) = _Build(messageLifetime: TimeSpan.FromDays(3650));
+        await using var _ = provider;
+        var queue = RabbitMqPhysicalAddress.Queue("", MessageLane.Queue, name, name);
+
+        // when
+        await provider.ProvisionResourcesAsync(AbortToken);
+        await _PublishAsync(exchange, name);
+
+        // then
+        (await _MessageCountAsync(queue)).Should().Be(1);
+        await provider.DeleteResourcesAsync(AbortToken);
+    }
+
     private (ServiceProvider Provider, string Name, string Exchange) _Build(
         string? name = null,
         string? exchange = null,
         bool consume = true,
-        MessageLane lane = MessageLane.Queue
+        MessageLane lane = MessageLane.Queue,
+        TimeSpan? messageLifetime = null
     )
     {
         name ??= $"topology-{Guid.NewGuid():N}";
@@ -274,6 +292,7 @@ public sealed class RabbitMqTopologyProvisionerTests(RabbitMqFixture fixture) : 
                 options.Password = fixture.Password;
                 options.ExchangeName = exchange;
                 options.QueueArguments.EnableDeadLettering = true;
+                options.QueueArguments.MessageLifetime = messageLifetime ?? options.QueueArguments.MessageLifetime;
             });
             setup.UseInMemoryStorage();
             setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;

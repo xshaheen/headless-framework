@@ -2,12 +2,15 @@
 
 using System.Collections;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.Serialization;
+using System.Text;
 using AwesomeAssertions;
 using Headless.Api;
 using Headless.Checks;
+using Headless.Testing.AspNetCore.Internal;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Metadata;
 using Microsoft.AspNetCore.Mvc.Abstractions;
@@ -18,11 +21,19 @@ using Microsoft.Extensions.Primitives;
 namespace Headless.Testing.AspNetCore;
 
 /// <summary>
-/// Asserts that every Minimal API endpoint a host maps binds its request types the way they are declared, because
-/// ASP.NET Core ignores some declarations without an error.
+/// Asserts that the endpoints a host maps work as they are declared: ASP.NET Core accepts some mistakes without an error
+/// and fails only the requests that meet them.
 /// </summary>
 /// <remarks>
-/// <para>The assertion reports:</para>
+/// <para>
+/// The assertion reports endpoints that ASP.NET Core cannot tell apart, MVC actions included. Each request that reaches
+/// them answers 500 with an <c>AmbiguousMatchException</c>. Constraints that overlap, such as <c>{id:int}</c> and
+/// <c>{id:long}</c>, are not reported.
+/// </para>
+/// <para>
+/// With <see cref="EndpointAssertionOptions.RequireValidators"/>, it also reports Mediator messages without a validator.
+/// </para>
+/// <para>It reports these declarations of a Minimal API request:</para>
 /// <list type="bullet">
 ///   <item><description>
 ///     a settable member of an <c>[AsParameters]</c> type with a default, such as <c>int Size { get; init; } = 10</c>.
@@ -79,20 +90,24 @@ namespace Headless.Testing.AspNetCore;
 /// </para>
 /// </remarks>
 [PublicAPI]
-public static class EndpointBindingAssertions
+public static class EndpointAssertions
 {
     /// <summary>
-    /// Reads every endpoint from the host's <see cref="EndpointDataSource"/> and fails once, listing each member or
-    /// parameter that does not bind as declared, its fix, and the endpoints that use it.
+    /// Reads every endpoint from the host's <see cref="EndpointDataSource"/> and fails once with every finding, grouped
+    /// by kind.
     /// </summary>
     /// <param name="services">
     /// The services of a started host, such as <c>WebApplicationFactory.Services</c> or <c>WebApplication.Services</c>.
     /// A host maps its endpoints when it starts, so an unstarted host lists none.
     /// </param>
+    /// <param name="configure">Turns on the optional checks.</param>
     /// <exception cref="ArgumentNullException"><paramref name="services"/> is <see langword="null"/>.</exception>
-    public static void ShouldBindAsDeclared(IServiceProvider services)
+    public static void ShouldBeValid(IServiceProvider services, Action<EndpointAssertionOptions>? configure = null)
     {
         Argument.IsNotNull(services);
+
+        var options = new EndpointAssertionOptions();
+        configure?.Invoke(options);
 
         var endpoints = services.GetService<EndpointDataSource>()?.Endpoints ?? [];
 
@@ -106,6 +121,57 @@ public static class EndpointBindingAssertions
             );
         }
 
+        var (missing, stale) = MissingValidators.Find(services, options);
+        var report = new StringBuilder();
+
+        _Report(report, "declaration(s) that do not bind as declared", _FindBindings(endpoints, services));
+        _Report(
+            report,
+            "set(s) of endpoints that take the same request, which answers 500 because ASP.NET Core cannot choose. Change "
+                + "a route or a verb, or remove the copy",
+            new EndpointClashes(services)
+                .Find(endpoints)
+                .Select(static clash => string.Join("; ", clash.Select(_DescribeWithHandler)))
+                .Order(StringComparer.Ordinal)
+        );
+        _Report(
+            report,
+            "message(s) without a validator. Register an IValidator<T>, or pass the type to AllowWithoutValidator when "
+                + "any value is acceptable",
+            missing.Select(_FullNameOf)
+        );
+        _Report(
+            report,
+            "type(s) passed to AllowWithoutValidator that need no entry, because each has a validator, has no "
+                + "properties, or is no message of an assembly passed to RequireValidators. Remove them",
+            stale.Select(_FullNameOf)
+        );
+
+        if (report.Length > 0)
+        {
+            _Fail($"Expected every endpoint to be valid, but found:{report}");
+        }
+    }
+
+    private static void _Report(StringBuilder report, string kind, IEnumerable<string> findings)
+    {
+        string[] lines = [.. findings];
+
+        if (lines.Length == 0)
+        {
+            return;
+        }
+
+        report.Append(CultureInfo.InvariantCulture, $"{Environment.NewLine}{lines.Length} {kind}:");
+
+        foreach (var line in lines)
+        {
+            report.Append(CultureInfo.InvariantCulture, $"{Environment.NewLine}  {line}");
+        }
+    }
+
+    private static IEnumerable<string> _FindBindings(IReadOnlyList<Endpoint> endpoints, IServiceProvider services)
+    {
         var isService = services.GetService<IServiceProviderIsService>();
         var findings = new SortedDictionary<string, SortedSet<string>>(StringComparer.Ordinal);
 
@@ -130,19 +196,7 @@ public static class EndpointBindingAssertions
             }
         }
 
-        if (findings.Count == 0)
-        {
-            return;
-        }
-
-        _Fail(
-            $"Expected every endpoint to bind its request as declared, but {findings.Count} declaration(s) do not:"
-                + Environment.NewLine
-                + string.Join(
-                    Environment.NewLine,
-                    findings.Select(finding => $"  {finding.Key} Used by {string.Join("; ", finding.Value)}.")
-                )
-        );
+        return findings.Select(static x => $"{x.Key} Used by {string.Join("; ", x.Value)}.");
     }
 
     private static IEnumerable<string> _Inspect(MethodInfo method, bool takesBody, IServiceProviderIsService? isService)
@@ -682,6 +736,33 @@ public static class EndpointBindingAssertions
 
         return $"{verb} /{(route.RoutePattern.RawText ?? string.Empty).TrimStart('/')}";
     }
+
+    // Two clashing endpoints often share a route, so the handler is what tells the reader which two they are.
+    private static string _DescribeWithHandler(Endpoint endpoint)
+    {
+        const string separator = " => ";
+        var name = endpoint.DisplayName ?? "";
+        var handler = name.IndexOf(separator, StringComparison.Ordinal);
+
+        if (handler >= 0)
+        {
+            return $"{_Describe(endpoint)} ({name[(handler + separator.Length)..]})";
+        }
+
+        // The default name of a lambda repeats the verb and the route, which the description already has.
+        var isDefault =
+            name.Length == 0
+            || (
+                endpoint is RouteEndpoint { RoutePattern.RawText: { } route }
+                && endpoint.Metadata.GetMetadata<ActionDescriptor>() is null
+                && name.EndsWith(route, StringComparison.Ordinal)
+            );
+
+        return isDefault ? _Describe(endpoint) : $"{_Describe(endpoint)} ({name})";
+    }
+
+    // The name as C# writes it, so a reader can copy it into typeof.
+    private static string _FullNameOf(Type type) => type.ToString().Replace('+', '.');
 
     [DoesNotReturn]
     private static void _Fail(string message)

@@ -18,14 +18,13 @@ namespace Tests;
 public sealed class SetupTests : TestBase
 {
     [Fact]
-    public async Task should_register_postgresql_services_and_copy_version_when_using_connection_string()
+    public async Task should_register_postgresql_services_when_using_connection_string()
     {
         var services = new ServiceCollection();
         services.AddLogging();
 
         services.AddHeadlessMessaging(setup =>
         {
-            setup.Options.Version = "v7";
             setup.UseInMemory();
             setup.UsePostgreSql("Host=localhost;Database=test");
         });
@@ -45,7 +44,6 @@ public sealed class SetupTests : TestBase
 
         var options = provider.GetRequiredService<IOptions<PostgreSqlOptions>>().Value;
         options.ConnectionString.Should().Be("Host=localhost;Database=test");
-        _GetInternalString(options, "Version").Should().Be("v7");
     }
 
     [Fact]
@@ -221,14 +219,5 @@ public sealed class SetupTests : TestBase
         var act = () => setup.UsePostgreSql((Action<PostgreSqlOptions>)null!);
 
         act.Should().Throw<ArgumentNullException>();
-    }
-
-    private static string _GetInternalString(object instance, string propertyName)
-    {
-        return (string)
-            instance
-                .GetType()
-                .GetProperty(propertyName, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!
-                .GetValue(instance)!;
     }
 }

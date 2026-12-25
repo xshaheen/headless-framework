@@ -53,9 +53,9 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         var returned = await host.TimeJobs.AddAsync(job, ct);
         var after = await fixture.ReadStoreUtcNowAsync(ct);
 
-        var stamp = await _ReadTimeJobExecutionTimeAsync(job.Id, ct);
+        var stamp = await _ReadTimeJobScheduledAtAsync(job.Id, ct);
         stamp.Should().BeOnOrAfter(before - _Tolerance).And.BeOnOrBefore(after + _Tolerance);
-        returned.ExecutionTime.Should().BeCloseTo(stamp, TimeSpan.FromMilliseconds(1));
+        returned.ScheduledAt.Should().BeCloseTo(stamp, TimeSpan.FromMilliseconds(1));
 
         await _WaitForImmediateSuccessAsync(job.Id, ct);
     }
@@ -98,12 +98,12 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
             ct
         );
 
-        var stamp = await _ReadTimeJobExecutionTimeAsync(job.Id, ct);
+        var stamp = await _ReadTimeJobScheduledAtAsync(job.Id, ct);
         stamp.Should().BeOnOrAfter(beforeWrite - _Tolerance).And.BeOnOrBefore(afterWrite + _Tolerance);
         stamp
             .Should()
             .BeAfter(transactionStart.AddSeconds(2), "the stamp is the statement's clock, not the transaction's start");
-        returned!.ExecutionTime.Should().BeCloseTo(stamp, TimeSpan.FromMilliseconds(1));
+        returned!.ScheduledAt.Should().BeCloseTo(stamp, TimeSpan.FromMilliseconds(1));
 
         await _WaitForImmediateSuccessAsync(job.Id, ct);
     }
@@ -121,7 +121,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         // Whole seconds, so neither backend's timestamp precision can round the stored value.
         var absoluteTime = new DateTime(2031, 3, 4, 5, 6, 7, DateTimeKind.Utc);
         var absolute = _RunNowJob();
-        absolute.ExecutionTime = absoluteTime;
+        absolute.ScheduledAt = absoluteTime;
 
         var before = await fixture.ReadStoreUtcNowAsync(ct);
         var returned = await host.TimeJobs.AddBatchAsync([.. runNow, absolute], ct);
@@ -130,17 +130,17 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         var stamps = new List<DateTime>(runNow.Length);
         foreach (var job in runNow)
         {
-            stamps.Add(await _ReadTimeJobExecutionTimeAsync(job.Id, ct));
+            stamps.Add(await _ReadTimeJobScheduledAtAsync(job.Id, ct));
         }
 
         stamps.Distinct().Should().ContainSingle("every run-now root of one write shares one store instant");
         stamps[0].Should().BeOnOrAfter(before - _Tolerance).And.BeOnOrBefore(after + _Tolerance);
-        (await _ReadTimeJobExecutionTimeAsync(absolute.Id, ct)).Should().Be(absoluteTime);
+        (await _ReadTimeJobScheduledAtAsync(absolute.Id, ct)).Should().Be(absoluteTime);
         returned
             .Take(3)
             .Should()
-            .AllSatisfy(x => x.ExecutionTime.Should().BeCloseTo(stamps[0], TimeSpan.FromMilliseconds(1)));
-        returned[3].ExecutionTime.Should().Be(absoluteTime);
+            .AllSatisfy(x => x.ScheduledAt.Should().BeCloseTo(stamps[0], TimeSpan.FromMilliseconds(1)));
+        returned[3].ScheduledAt.Should().Be(absoluteTime);
     }
 
     [Fact]
@@ -159,9 +159,9 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         var after = await fixture.ReadStoreUtcNowAsync(ct);
         var repeat = await manager.AddIdempotentAsync(_RunNowJob(), "store-clock-key", TimeSpan.FromMinutes(10), ct);
 
-        var stamp = await _ReadTimeJobExecutionTimeAsync(created.Id, ct);
+        var stamp = await _ReadTimeJobScheduledAtAsync(created.Id, ct);
         stamp.Should().BeOnOrAfter(before - _Tolerance).And.BeOnOrBefore(after + _Tolerance);
-        created.ExecutionTime.Should().BeCloseTo(stamp, TimeSpan.FromMilliseconds(1));
+        created.ScheduledAt.Should().BeCloseTo(stamp, TimeSpan.FromMilliseconds(1));
         repeat.Id.Should().Be(created.Id);
         (await fixture.CountTimeJobsAsync(ct)).Should().Be(1);
     }
@@ -188,7 +188,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
             configureServices: fixture.ConfigureUnitOfWork,
             cancellationToken: ct
         );
-        (Guid Id, DateTime? ExecutionTime) created = default;
+        (Guid Id, DateTime? ScheduledAt) created = default;
         DateTime transactionStart = default;
         DateTime beforeWrite = default;
         DateTime afterWrite = default;
@@ -214,20 +214,20 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
             ct
         );
 
-        var stamp = await _ReadTimeJobExecutionTimeAsync(created.Id, ct);
+        var stamp = await _ReadTimeJobScheduledAtAsync(created.Id, ct);
         stamp.Should().BeOnOrAfter(beforeWrite + delay - _Tolerance).And.BeOnOrBefore(afterWrite + delay + _Tolerance);
         (stamp - delay)
             .Should()
             .BeAfter(transactionStart.AddSeconds(2), "the stamp is the statement's clock, not the transaction's start");
         if (!delayed)
         {
-            created.ExecutionTime.Should().BeCloseTo(stamp, TimeSpan.FromMilliseconds(1));
+            created.ScheduledAt.Should().BeCloseTo(stamp, TimeSpan.FromMilliseconds(1));
         }
 
         repeatId.Should().Be(created.Id);
         (await fixture.CountTimeJobsAsync(ct)).Should().Be(1);
 
-        async Task<(Guid Id, DateTime? ExecutionTime)> enqueueAsync(IUnitOfWork unitOfWork, CancellationToken innerCt)
+        async Task<(Guid Id, DateTime? ScheduledAt)> enqueueAsync(IUnitOfWork unitOfWork, CancellationToken innerCt)
         {
             if (delayed)
             {
@@ -238,7 +238,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
             var returned = await unitOfWork
                 .TimeJobs<TimeJobEntity>()
                 .AddIdempotentAsync(_RunNowJob(), key, TimeSpan.FromHours(1), innerCt);
-            return (returned.Id, returned.ExecutionTime);
+            return (returned.Id, returned.ScheduledAt);
         }
     }
 
@@ -255,7 +255,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
             cancellationToken: ct
         );
         var job = _RunNowJob();
-        job.ExecutionTime = FixedInstants.FarFutureUtc;
+        job.ScheduledAt = FixedInstants.FarFutureUtc;
 
         capture.Clear();
         await host.TimeJobs.AddAsync(job, ct);
@@ -285,7 +285,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         var id = await host.Scheduler.ScheduleAfterAsync<CoordinatedJob>(_Delay, ct);
         var after = await fixture.ReadStoreUtcNowAsync(ct);
 
-        var stamp = await _ReadTimeJobExecutionTimeAsync(id, ct);
+        var stamp = await _ReadTimeJobScheduledAtAsync(id, ct);
         stamp.Should().BeOnOrAfter(before + _Delay - _Tolerance).And.BeOnOrBefore(after + _Delay + _Tolerance);
     }
 
@@ -305,7 +305,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         var after = await fixture.ReadStoreUtcNowAsync(ct);
         var repeat = await host.Scheduler.ScheduleAfterAsync<CoordinatedJob>(_Delay, options, ct);
 
-        var stamp = await _ReadTimeJobExecutionTimeAsync(id, ct);
+        var stamp = await _ReadTimeJobScheduledAtAsync(id, ct);
         stamp.Should().BeOnOrAfter(before + _Delay - _Tolerance).And.BeOnOrBefore(after + _Delay + _Tolerance);
         repeat.Should().Be(id);
         (await fixture.CountTimeJobsAsync(ct)).Should().Be(1);
@@ -327,7 +327,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         var id = await host.Scheduler.ScheduleAfterAsync<CoordinatedJob>(TimeSpan.Zero, ct);
         var after = await fixture.ReadStoreUtcNowAsync(ct);
 
-        var stamp = await _ReadTimeJobExecutionTimeAsync(id, ct);
+        var stamp = await _ReadTimeJobScheduledAtAsync(id, ct);
         stamp.Should().BeOnOrAfter(before - _Tolerance).And.BeOnOrBefore(after + _Tolerance);
 
         await _WaitForImmediateSuccessAsync(id, ct);
@@ -372,7 +372,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         );
 
         (await fixture.CountTimeJobsAsync(ct)).Should().Be(1);
-        (await _ReadTimeJobExecutionTimeAsync(survivor, ct)).Should().BeAfter(await fixture.ReadStoreUtcNowAsync(ct));
+        (await _ReadTimeJobScheduledAtAsync(survivor, ct)).Should().BeAfter(await fixture.ReadStoreUtcNowAsync(ct));
     }
 
     /// <summary>
@@ -406,10 +406,10 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         var returned = await persistence.InsertRunNowCronJobOccurrenceAsync(occurrence, ct);
         var after = await fixture.ReadStoreUtcNowAsync(ct);
 
-        var stamp = await _ReadExecutionTimeAsync(fixture.QualifiedCronJobOccurrencesTable, occurrence.Id, ct);
+        var stamp = await _ReadScheduledAtAsync(fixture.QualifiedCronJobOccurrencesTable, occurrence.Id, ct);
         stamp.Should().BeOnOrAfter(before - _Tolerance).And.BeOnOrBefore(after + _Tolerance);
         returned.Should().BeCloseTo(stamp, TimeSpan.FromMilliseconds(1));
-        occurrence.ExecutionTime.Should().BeCloseTo(stamp, TimeSpan.FromMilliseconds(1));
+        occurrence.ScheduledAt.Should().BeCloseTo(stamp, TimeSpan.FromMilliseconds(1));
 
         // The fallback sweep claims occurrences more than one second overdue on the database clock, so a store
         // stamp is claimed within seconds while a node stamp two minutes ahead outlasts the whole bound.
@@ -448,12 +448,12 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         status.Should().Be(JobStatus.Succeeded, "a run-now job is taken by the immediate path");
     }
 
-    private Task<DateTime> _ReadTimeJobExecutionTimeAsync(Guid id, CancellationToken cancellationToken) =>
-        _ReadExecutionTimeAsync(fixture.QualifiedTimeJobsTable, id, cancellationToken);
+    private Task<DateTime> _ReadTimeJobScheduledAtAsync(Guid id, CancellationToken cancellationToken) =>
+        _ReadScheduledAtAsync(fixture.QualifiedTimeJobsTable, id, cancellationToken);
 
-    private Task<DateTime> _ReadExecutionTimeAsync(string table, Guid id, CancellationToken cancellationToken) =>
+    private Task<DateTime> _ReadScheduledAtAsync(string table, Guid id, CancellationToken cancellationToken) =>
         fixture.QuerySingleRowAsync(
-            $"SELECT \"ExecutionTime\" FROM {table} WHERE \"Id\" = @id;",
+            $"SELECT \"ScheduledAt\" FROM {table} WHERE \"Id\" = @id;",
             static (reader, _) => Task.FromResult(_AsUtc(reader.GetValue(0))),
             $"Row {id} not found in {table}.",
             cancellationToken,

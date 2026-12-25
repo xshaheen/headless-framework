@@ -19,7 +19,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
 
-public sealed class EndpointBindingAssertionsTests : TestBase
+public sealed class EndpointAssertionsTests : TestBase
 {
     [Fact]
     public async Task should_name_a_default_that_never_applies_with_its_endpoint_and_fix()
@@ -333,7 +333,7 @@ public sealed class EndpointBindingAssertionsTests : TestBase
         using var filled = _Form(("Code", "abc"), ("Backup", "def"));
 
         using var response = await app.GetTestClient().PostAsync("/coupon", filled, AbortToken);
-        var act = () => EndpointBindingAssertions.ShouldBindAsDeclared(app.Services);
+        var act = () => EndpointAssertions.ShouldBeValid(app.Services);
 
         (await response.Content.ReadAsStringAsync(AbortToken)).Should().Be("abc,def");
         act.Should().NotThrow();
@@ -360,7 +360,7 @@ public sealed class EndpointBindingAssertionsTests : TestBase
             app.MapPost("/ignored", ([FromForm] IgnoringForm form) => form.Name ?? "")
         );
 
-        var act = () => EndpointBindingAssertions.ShouldBindAsDeclared(app.Services);
+        var act = () => EndpointAssertions.ShouldBeValid(app.Services);
 
         act.Should().NotThrow();
     }
@@ -411,7 +411,7 @@ public sealed class EndpointBindingAssertionsTests : TestBase
             app.MapGet("/raw", static (HttpContext context) => context.Response.WriteAsync("ok"));
         });
 
-        var act = () => EndpointBindingAssertions.ShouldBindAsDeclared(app.Services);
+        var act = () => EndpointAssertions.ShouldBeValid(app.Services);
 
         act.Should().NotThrow();
     }
@@ -422,7 +422,7 @@ public sealed class EndpointBindingAssertionsTests : TestBase
         await using var app = await _StartAsync(static app => app.MapControllers());
 
         app.Services.GetRequiredService<EndpointDataSource>().Endpoints.Should().NotBeEmpty();
-        var act = () => EndpointBindingAssertions.ShouldBindAsDeclared(app.Services);
+        var act = () => EndpointAssertions.ShouldBeValid(app.Services);
 
         act.Should().NotThrow();
     }
@@ -438,7 +438,7 @@ public sealed class EndpointBindingAssertionsTests : TestBase
     [Fact]
     public void should_reject_null_services()
     {
-        var act = () => EndpointBindingAssertions.ShouldBindAsDeclared(null!);
+        var act = () => EndpointAssertions.ShouldBeValid(null!);
 
         act.Should().Throw<ArgumentNullException>();
     }
@@ -462,7 +462,7 @@ public sealed class EndpointBindingAssertionsTests : TestBase
     {
         try
         {
-            EndpointBindingAssertions.ShouldBindAsDeclared(app.Services);
+            EndpointAssertions.ShouldBeValid(app.Services);
         }
         catch (Exception exception) when (exception.Message.Contains("declaration(s)", StringComparison.Ordinal))
         {
@@ -474,7 +474,7 @@ public sealed class EndpointBindingAssertionsTests : TestBase
 
     private static string _Failure(WebApplication app)
     {
-        var act = () => EndpointBindingAssertions.ShouldBindAsDeclared(app.Services);
+        var act = () => EndpointAssertions.ShouldBeValid(app.Services);
 
         return act.Should().Throw<Exception>().Which.Message;
     }
@@ -990,6 +990,6 @@ public sealed class EndpointBindingAssertionsTests : TestBase
 public sealed class DefaultedPageController : ControllerBase
 {
     [HttpGet]
-    public int Get([FromQuery] EndpointBindingAssertionsTests.DefaultedPage page, IEnumerable<string> tags) =>
+    public int Get([FromQuery] EndpointAssertionsTests.DefaultedPage page, IEnumerable<string> tags) =>
         page.Size + tags.Count();
 }

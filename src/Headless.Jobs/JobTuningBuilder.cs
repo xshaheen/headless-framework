@@ -141,7 +141,7 @@ public sealed class JobTuningBuilder
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">
-    /// The options set retries or retry intervals, contain invalid settings, or carry invocation metadata.
+    /// The options set retries or retry delays, contain invalid settings, or carry invocation metadata.
     /// </exception>
     public JobTuningBuilder Options(JobOptions options)
     {
@@ -155,7 +155,7 @@ public sealed class JobTuningBuilder
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">
-    /// The authored options set retries or retry intervals, contain invalid settings, or carry invocation metadata.
+    /// The authored options set retries or retry delays, contain invalid settings, or carry invocation metadata.
     /// </exception>
     public JobTuningBuilder Options(Action<JobOptionsBuilder> configure)
     {

@@ -47,14 +47,14 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             foreach (var entry in context.ChangeTracker.Entries<RetryTimeJob>())
             {
                 entry.Entity.Request![0] = 99;
-                entry.Entity.RetryIntervals![0] = 99;
+                entry.Entity.RetryDelays![0] = TimeSpan.FromSeconds(99);
                 entry.Entity.CustomLabel = "failed-attempt";
             }
 
             foreach (var entry in context.ChangeTracker.Entries<CronJobOccurrenceEntity<CronJobEntity>>())
             {
                 entry.Entity.Request![0] = 99;
-                entry.Entity.ExecutionTime = entry.Entity.ExecutionTime.AddHours(1);
+                entry.Entity.ScheduledAt = entry.Entity.ScheduledAt.AddHours(1);
             }
         });
         await using var host = await _CreateRetryHostAsync(fault);
@@ -83,7 +83,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         {
             var stored = await context.Set<CronJobOccurrenceEntity<CronJobEntity>>().SingleAsync(AbortToken);
             stored.Request.Should().Equal(6, 7);
-            stored.ExecutionTime.Should().Be(occurrence.ExecutionTime);
+            stored.ScheduledAt.Should().Be(occurrence.ScheduledAt);
             occurrence.Request.Should().Equal(6, 7);
         }
         else
@@ -93,7 +93,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             foreach (var row in rows)
             {
                 row.Request.Should().Equal(4, 5);
-                row.RetryIntervals.Should().Equal(2, 5);
+                row.RetryDelays.Should().Equal(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5));
                 row.CustomLabel.Should().Be("edited-value");
                 row.TenantId.Should().Be("original-tenant");
                 row.CorrelationId.Should().Be("original-correlation");
@@ -188,6 +188,6 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             Id = Guid.NewGuid(),
             CronJobId = definition.Id,
             CronJob = definition,
-            ExecutionTime = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            ScheduledAt = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc),
         };
 }

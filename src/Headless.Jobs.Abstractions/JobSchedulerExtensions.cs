@@ -22,7 +22,7 @@ public static class JobSchedulerExtensions
         [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
         public Task<Guid> ScheduleAsync<TArgs>(
             TArgs request,
-            DateTime executionTime,
+            DateTime scheduledAt,
             Action<JobOptionsBuilder> configure,
             CancellationToken cancellationToken = default
         ) =>
@@ -37,7 +37,7 @@ public static class JobSchedulerExtensions
         )]
         [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
         public Task<Guid> ScheduleAsync<TJob>(
-            DateTime executionTime,
+            DateTime scheduledAt,
             Action<JobOptionsBuilder> configure,
             CancellationToken cancellationToken = default
         )
@@ -80,7 +80,7 @@ public static class JobSchedulerExtensions
         /// <exception cref="ArgumentNullException">The scheduler or configuration callback is null.</exception>
         public Task<Guid> ScheduleAsync<TArgs>(
             TArgs request,
-            DateTimeOffset executionTime,
+            DateTimeOffset scheduledAt,
             Action<JobOptionsBuilder> configure,
             CancellationToken cancellationToken = default
         )
@@ -89,13 +89,13 @@ public static class JobSchedulerExtensions
             Argument.IsNotNull(configure);
             var builder = new JobOptionsBuilder();
             configure(builder);
-            return scheduler.ScheduleAsync(request, executionTime, builder.Build(), cancellationToken);
+            return scheduler.ScheduleAsync(request, scheduledAt, builder.Build(), cancellationToken);
         }
 
         /// <summary>Schedules a job that takes no arguments at the supplied instant with a freshly built options snapshot.</summary>
         /// <exception cref="ArgumentNullException">The scheduler or configuration callback is null.</exception>
         public Task<Guid> ScheduleAsync<TJob>(
-            DateTimeOffset executionTime,
+            DateTimeOffset scheduledAt,
             Action<JobOptionsBuilder> configure,
             CancellationToken cancellationToken = default
         )
@@ -105,7 +105,7 @@ public static class JobSchedulerExtensions
             Argument.IsNotNull(configure);
             var builder = new JobOptionsBuilder();
             configure(builder);
-            return scheduler.ScheduleAsync<TJob>(executionTime, builder.Build(), cancellationToken);
+            return scheduler.ScheduleAsync<TJob>(scheduledAt, builder.Build(), cancellationToken);
         }
 
         /// <summary>Schedules a typed job due the delay after the store's clock at write time, with a freshly built options snapshot.</summary>

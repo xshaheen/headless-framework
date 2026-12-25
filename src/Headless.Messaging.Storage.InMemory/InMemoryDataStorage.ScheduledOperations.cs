@@ -87,8 +87,7 @@ internal sealed partial class InMemoryDataStorage
     private IEnumerable<MemoryMessage> _ScheduledRows(ScheduledDeliveryQuery query)
     {
         var rows = PublishedMessages.Values.Where(message =>
-            string.Equals(message.Version, messagingOptions.Value.Version, StringComparison.Ordinal)
-            && message.StatusName is StatusName.Delayed or StatusName.Queued
+            message.StatusName is StatusName.Delayed or StatusName.Queued
             && message.InlineAttempts == 0
             && message.Retries == 0
             && message.NextRetryAt is null
@@ -194,8 +193,7 @@ internal sealed partial class InMemoryDataStorage
                             current.Retries,
                             current.NextRetryAt,
                             hasLiveLease,
-                            messagingOptions.Value.Version,
-                            current.Version,
+                            MessagingKeys.StoredVersion,
                             current.ExpiresAt
                         );
                         outcome = MessagingOperationEvaluator.Evaluate(operationType, request.ExpectedDueAt, state);

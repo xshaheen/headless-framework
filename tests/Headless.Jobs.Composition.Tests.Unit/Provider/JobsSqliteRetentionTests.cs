@@ -492,8 +492,8 @@ public sealed class JobsSqliteRetentionTests : TestBase
                 Id = Guid.NewGuid(),
                 Function = "report.build",
                 Expression = "0 0 * * * *",
-                ReconciledThroughUtc = (Now - reconciledThroughAge).UtcDateTime,
-                NextDueUtc = Now.UtcDateTime.AddHours(1),
+                ReconciledThrough = (Now - reconciledThroughAge).UtcDateTime,
+                NextDueAt = Now.UtcDateTime.AddHours(1),
             };
             await store.InsertCronJobsAsync([cronJob], cancellationToken);
 

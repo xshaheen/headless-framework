@@ -6,26 +6,21 @@ namespace Tests;
 
 /// <summary>The coalesced run a recovery pass reported, reduced to what every backend can answer for.</summary>
 /// <param name="Id">Identity of the run.</param>
-/// <param name="ExecutionTimeUtc">The instant it stands at.</param>
-/// <param name="RecoveredFromUtc">Its durable recovery stamp.</param>
+/// <param name="ScheduledAt">The instant it stands at.</param>
+/// <param name="RecoveredFrom">Its durable recovery stamp.</param>
 /// <param name="OwnerId">Lease owner, which a repurposed run must no longer carry.</param>
-public sealed record CronRecoveryRunSnapshot(
-    Guid Id,
-    DateTime ExecutionTimeUtc,
-    DateTime? RecoveredFromUtc,
-    string? OwnerId
-);
+public sealed record CronRecoveryRunSnapshot(Guid Id, DateTime ScheduledAt, DateTime? RecoveredFrom, string? OwnerId);
 
 /// <summary>What a recovery pass returned.</summary>
 /// <param name="CoalescedRun">The single run standing in for the backlog, or <see langword="null" />.</param>
 /// <param name="SkippedOccurrenceCount">How many still-claimable rows it retired.</param>
-/// <param name="ReconciledThroughUtc">The watermark it reports having persisted.</param>
-/// <param name="NextDueUtc">The projection it reports having persisted.</param>
+/// <param name="ReconciledThrough">The watermark it reports having persisted.</param>
+/// <param name="NextDueAt">The projection it reports having persisted.</param>
 public sealed record CronRecoveryOutcomeSnapshot(
     CronRecoveryRunSnapshot? CoalescedRun,
     int SkippedOccurrenceCount,
-    DateTime ReconciledThroughUtc,
-    DateTime NextDueUtc
+    DateTime ReconciledThrough,
+    DateTime NextDueAt
 );
 
 /// <summary>
@@ -34,18 +29,18 @@ public sealed record CronRecoveryOutcomeSnapshot(
 /// it as an enum would throw on the read instead of exercising the fail-closed rule.
 /// </summary>
 /// <param name="Id">Row identity.</param>
-/// <param name="ExecutionTimeUtc">The instant the row stands at.</param>
+/// <param name="ScheduledAt">The instant the row stands at.</param>
 /// <param name="Status">Persisted status text.</param>
 /// <param name="Disposition">Persisted accounting disposition text.</param>
 /// <param name="OwnerId">Persisted lease owner.</param>
-/// <param name="RecoveredFromUtc">Persisted recovery stamp.</param>
+/// <param name="RecoveredFrom">Persisted recovery stamp.</param>
 public sealed record CronOccurrenceRowSnapshot(
     Guid Id,
-    DateTime ExecutionTimeUtc,
+    DateTime ScheduledAt,
     string Status,
     string Disposition,
     string? OwnerId,
-    DateTime? RecoveredFromUtc
+    DateTime? RecoveredFrom
 );
 
 /// <summary>
@@ -58,20 +53,16 @@ public interface ICronRecoveryScenarioWorld
     Guid CronJobId { get; }
 
     /// <summary>The persisted watermark the scenario's request must observe.</summary>
-    DateTime ObservedReconciledThroughUtc { get; }
+    DateTime ObservedReconciledThrough { get; }
 
     /// <summary>The persisted schedule revision the scenario's request must observe.</summary>
     long ScheduleRevision { get; }
 
     /// <summary>Instant 0 of the grid — the definition's first missed instant.</summary>
-    DateTime FirstInstantUtc { get; }
+    DateTime FirstInstant { get; }
 
     /// <summary>Seeds one occurrence and returns the id it was given.</summary>
-    Task<Guid> SeedOccurrenceAsync(
-        CronRecoverySeedRow row,
-        DateTime executionTimeUtc,
-        CancellationToken cancellationToken
-    );
+    Task<Guid> SeedOccurrenceAsync(CronRecoverySeedRow row, DateTime scheduledAt, CancellationToken cancellationToken);
 
     /// <summary>Runs the real recovery entry point. <see langword="null" /> means the fence was lost.</summary>
     Task<CronRecoveryOutcomeSnapshot?> ApplyRecoveryAsync(

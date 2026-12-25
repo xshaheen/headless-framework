@@ -187,7 +187,7 @@ internal interface IJobsDashboardReader
         CancellationToken cancellationToken
     );
 
-    /// <summary>Counts per status the runs <paramref name="query"/> matches in each bucket, by execution time.</summary>
+    /// <summary>Counts per status the runs <paramref name="query"/> matches in each bucket, by scheduled time.</summary>
     Task<IReadOnlyList<JobRunBucket>> CountRunsByBucketAsync(
         JobRunQuery query,
         IReadOnlyList<DateTime> boundaries,

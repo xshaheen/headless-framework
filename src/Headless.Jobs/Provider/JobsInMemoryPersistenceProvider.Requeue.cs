@@ -63,13 +63,13 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             updated.SelectedDecisionPath = null;
             updated.Lease = _Revoked(updated.Lease);
             updated.ExecutedAt = null;
-            updated.ElapsedTime = 0;
+            updated.ElapsedMilliseconds = 0;
             // A requeue is a new run, so the old run's progress would misreport it.
             updated.ProgressPercent = null;
             updated.ProgressMessage = null;
             updated.ProgressUpdatedAt = null;
             updated.CancelRequested = false;
-            updated.ExecutionTime = now.UtcDateTime;
+            updated.ScheduledAt = now.UtcDateTime;
             updated.TraceParent = traceParent;
             updated.UpdatedAt = now;
             updated.ChangedAt = _NextChangeMarker();
@@ -150,12 +150,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
 
             // The occurrence keeps its instant, and an instant may hold only one live row.
-            var executionTime = current.ExecutionTime;
+            var scheduledAt = current.ScheduledAt;
             if (
                 _cronOccurrences.Values.Any(x =>
                     x.CronJobId == cronJobId
                     && x.Id != occurrenceId
-                    && x.ExecutionTime == executionTime
+                    && x.ScheduledAt == scheduledAt
                     && CronOverlapRule.IsUnfinished(x.Status)
                 )
             )
@@ -172,7 +172,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             updated.SkippedReason = null;
             updated.Lease = _Revoked(updated.Lease);
             updated.ExecutedAt = null;
-            updated.ElapsedTime = 0;
+            updated.ElapsedMilliseconds = 0;
             // A requeue is a new run, so the old run's progress would misreport it.
             updated.ProgressPercent = null;
             updated.ProgressMessage = null;

@@ -53,8 +53,6 @@ public static class SetupMessagingPostgreSql
                                 .GetService<IConfiguration>()
                                 ?.GetSection(PostgreSqlOptions.SectionPath)
                                 .Bind(options);
-
-                            options.Version = setup.Options.Version;
                         }
                     )
                     .PostConfigure<IServiceProvider>(
@@ -88,10 +86,7 @@ public static class SetupMessagingPostgreSql
         {
             Argument.IsNotNull(configuration);
             return _AddPostgreSqlStorageCore(setup, services =>
-                services
-                    .AddOptions<PostgreSqlOptions, PostgreSqlOptionsValidator>()
-                    .BindSection(configuration)
-                    .Configure(options => options.Version = setup.Options.Version)
+                services.AddOptions<PostgreSqlOptions, PostgreSqlOptionsValidator>().BindSection(configuration)
             );
         }
 
@@ -102,7 +97,6 @@ public static class SetupMessagingPostgreSql
         public MessagingSetupBuilder UsePostgreSql(Action<PostgreSqlOptions> configure)
         {
             Argument.IsNotNull(configure);
-            configure += options => options.Version = setup.Options.Version;
             return _AddPostgreSqlStorageCore(setup, services =>
                 services.Configure<PostgreSqlOptions, PostgreSqlOptionsValidator>(configure)
             );
@@ -115,7 +109,6 @@ public static class SetupMessagingPostgreSql
         public MessagingSetupBuilder UsePostgreSql(Action<PostgreSqlOptions, IServiceProvider> configure)
         {
             Argument.IsNotNull(configure);
-            configure += (options, _) => options.Version = setup.Options.Version;
             return _AddPostgreSqlStorageCore(setup, services =>
                 services.Configure<PostgreSqlOptions, PostgreSqlOptionsValidator>(configure)
             );
@@ -223,7 +216,6 @@ public static class SetupMessagingPostgreSql
         setup.Services.AddOptions<MessagingStorageOptions, PostgreSqlMessagingStorageOptionsValidator>();
         var optionsBuilder = setup.Services.AddOptions<PostgreSqlOptions, PostgreSqlOptionsValidator>(optionsName);
         configureOptions(optionsBuilder);
-        optionsBuilder.Configure(options => options.Version = setup.Options.Version);
         // The host's deploy script describes every database the host writes to, so it carries the outbox's steps too;
         // the host's runner only exports them, because the outbox's own runner applies them.
         setup.Services.AddHeadlessSchemaContribution(serviceProvider =>

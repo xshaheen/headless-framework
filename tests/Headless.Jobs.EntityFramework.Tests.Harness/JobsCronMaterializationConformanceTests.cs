@@ -118,7 +118,7 @@ public abstract class JobsCronMaterializationConformanceTests(Action<DbContextOp
         foreach (var row in stored.Concat(candidates))
         {
             row.Request.Should().Equal(definitions.Single(x => x.Id == row.CronJobId).Request!);
-            row.ExecutionTime.Should().Be(_BaseTime);
+            row.ScheduledAt.Should().Be(_BaseTime);
         }
     }
 
@@ -236,7 +236,7 @@ public abstract class JobsCronMaterializationConformanceTests(Action<DbContextOp
             CronJobId = definitionId,
             Function = "stale-caller",
             Request = [88],
-            ExecutionTime = _BaseTime.AddMinutes(minute),
+            ScheduledAt = _BaseTime.AddMinutes(minute),
         };
 
     private sealed class MaterializationContext(DbContextOptions<MaterializationContext> options) : DbContext(options)
@@ -383,7 +383,7 @@ public abstract class JobsCronMaterializationConformanceTests(Action<DbContextOp
                     foreach (var row in rows)
                     {
                         row.Request![0] = 99;
-                        row.ExecutionTime = row.ExecutionTime.AddHours(1);
+                        row.ScheduledAt = row.ScheduledAt.AddHours(1);
                     }
 
                     throw new RetryFaultException();

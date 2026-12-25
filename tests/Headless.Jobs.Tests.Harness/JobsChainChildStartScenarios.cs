@@ -32,14 +32,14 @@ public static class JobsChainChildStartScenarios
             Function = ChainChildStartJobsModule.ChildFunction,
             RunCondition = RunCondition.OnSuccess,
             Retries = 0,
-            RetryIntervals = [0],
+            RetryDelays = [TimeSpan.Zero],
         };
         var root = new TimeJobEntity
         {
             Function = ChainChildStartJobsModule.RootFunction,
             CorrelationId = correlation,
             Retries = 0,
-            RetryIntervals = [0],
+            RetryDelays = [TimeSpan.Zero],
             Children = [child],
         };
         var run = ChainChildStartJobsModule.Track(correlation);

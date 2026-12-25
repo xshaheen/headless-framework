@@ -19,12 +19,7 @@ public sealed class SqlServerConfigurationSchemaTests : TestBase
     {
         SqlServerOptions.SectionPath.Should().Be("Headless:Messaging:Storage:SqlServer");
 
-        var schemaPath = Path.Combine(
-            _FindRepoRoot(),
-            "src",
-            "Headless.Messaging.Storage.SqlServer",
-            "ConfigurationSchema.json"
-        );
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Messaging.Storage.SqlServer/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, AbortToken);
@@ -253,7 +248,6 @@ public sealed class SqlServerConfigurationSchemaTests : TestBase
         services.AddLogging();
         services.AddHeadlessMessaging(setup =>
         {
-            setup.Options.Version = "v3";
             setup.UseSqlServer();
         });
         services.Configure<SqlServerOptions>(options => options.ConnectionString = configuredConnection);
@@ -262,7 +256,6 @@ public sealed class SqlServerConfigurationSchemaTests : TestBase
         var options = provider.GetRequiredService<IOptions<SqlServerOptions>>().Value;
 
         options.ConnectionString.Should().Be(configuredConnection);
-        options.Version.Should().Be("v3");
     }
 
     [Fact]
@@ -293,21 +286,5 @@ public sealed class SqlServerConfigurationSchemaTests : TestBase
             provider.GetRequiredService<IOptionsMonitor<SqlServerOptions>>().Get("Headless.Messaging.Outbox.1");
 
         act.Should().Throw<OptionsValidationException>().WithMessage("*Headless:Messaging:Storage:SqlServer:billing*");
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

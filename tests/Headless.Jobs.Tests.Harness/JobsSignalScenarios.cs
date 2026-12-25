@@ -287,15 +287,15 @@ public static class JobsSignalScenarios
         var waitRow = steps.Single(s => string.Equals(s.StepName, "wait", StringComparison.Ordinal));
         waitRow.Status.Should().Be(JobStatus.Idle);
         waitRow.WaitArmedAt.Should().NotBeNull();
-        waitRow.ExecutionTime.Should().NotBeNull();
+        waitRow.ScheduledAt.Should().NotBeNull();
 
         // Wait until the store's own clock advances past the armed wait deadline so host/container clock skew
         // cannot make the send land before timeout. The deadline peek reads the clock the store judges a wait by; the
         // earliest-job lookup reads GETUTCDATE() on SQL Server, which can run a few milliseconds ahead of it.
-        var deadlineUtc = waitRow.ExecutionTime!.Value;
+        var deadlineAt = waitRow.ScheduledAt!.Value;
         await Eventually.UntilAsync(
             probeCt => store.GetNextWorkflowDeadlineAsync(probeCt),
-            peek => peek.StoreUtcNow >= deadlineUtc,
+            peek => peek.StoreNow >= deadlineAt,
             timeout: TimeSpan.FromSeconds(5),
             interval: TimeSpan.FromMilliseconds(25),
             cancellationToken: ct
@@ -316,7 +316,7 @@ public static class JobsSignalScenarios
 
         var catchStep = updatedSteps.Single(s => string.Equals(s.StepName, "catch-timeout", StringComparison.Ordinal));
         catchStep.Status.Should().Be(JobStatus.Idle);
-        catchStep.ExecutionTime.Should().NotBeNull("Catch branch must be released immediately on in-place timeout");
+        catchStep.ScheduledAt.Should().NotBeNull("Catch branch must be released immediately on in-place timeout");
 
         // Sending again after closing still returns Closed.
         (await scheduler.SignalAsync(PaymentKeyV1, occurrence, new PaymentReceipt("late-2", 2m), ct))
@@ -532,10 +532,10 @@ public static class JobsSignalScenarios
                 x => x.WorkflowId == wfId && JobContract.IsWorkflowCompletionFunction(x.Function),
                 ct
             );
-            claimedComp.ExecutionTime.Should().NotBeNull();
+            claimedComp.ScheduledAt.Should().NotBeNull();
             // The margins cover a store clock that differs from the node's.
             claimedComp
-                .ExecutionTime!.Value.Should()
+                .ScheduledAt!.Value.Should()
                 .BeAfter(beforeRelease.AddSeconds(-10), "a completion is due when its last step settles")
                 .And.BeBefore(timeProvider.GetUtcNow().UtcDateTime.AddMinutes(1));
 
@@ -547,7 +547,7 @@ public static class JobsSignalScenarios
         }
 
         // 1. Stranded wait without and with held reply: parent Succeeded (ExecutedAt set), wait still Idle with null
-        // ExecutionTime and Reserved key -> ReclaimStalledTimeJobsAsync arms wait with WaitArmedAt == parent.ExecutedAt
+        // ScheduledAt and Reserved key -> ReclaimStalledTimeJobsAsync arms wait with WaitArmedAt == parent.ExecutedAt
         // (or immediately consumes the held reply).
         await _VerifyStrandedWaitRecoveryAsync(store, scheduler, timeProvider, hasHeldReply: false, ct);
         await _VerifyStrandedWaitRecoveryAsync(store, scheduler, timeProvider, hasHeldReply: true, ct);
@@ -580,7 +580,7 @@ public static class JobsSignalScenarios
             var waitRow = steps.Single(s => string.Equals(s.StepName, "wait", StringComparison.Ordinal));
             waitRow.Status.Should().Be(JobStatus.Idle, "wait must stay Armed after discarding version mismatch");
             waitRow.WaitArmedAt.Should().NotBeNull();
-            waitRow.ExecutionTime.Should().NotBeNull();
+            waitRow.ScheduledAt.Should().NotBeNull();
 
             // Delivering v2 now succeeds cleanly.
             var v2Receipt = new PaymentReceipt("fresh-v2", 99m);
@@ -1225,7 +1225,7 @@ public static class JobsSignalScenarios
         run!.SignalName.Should().Be(PaymentKeyV1.Name);
         run.SignalOccurrence.Should().Be(armedOcc);
         run.WaitArmedAt.Should().NotBeNull();
-        run.ExecutionTime.Should().NotBeNull();
+        run.ScheduledAt.Should().NotBeNull();
 
         (await scheduler.SignalAsync(PaymentKeyV1, unmatched1, new PaymentReceipt("u1", 1m), ct))
             .Should()
@@ -1490,7 +1490,7 @@ public static class JobsSignalScenarios
         {
             recoveredWait.Status.Should().Be(JobStatus.Succeeded);
             recoveredWait.WaitArmedAt.Should().NotBeNull();
-            recoveredAfter.ExecutionTime.Should().NotBeNull();
+            recoveredAfter.ScheduledAt.Should().NotBeNull();
 
             var stored = await store.ReadWorkflowSignalAsync(
                 parentId,
@@ -1508,11 +1508,11 @@ public static class JobsSignalScenarios
             recoveredWait.Status.Should().Be(JobStatus.Idle);
             recoveredWait.WaitArmedAt.Should().NotBeNull();
             recoveredWait.WaitArmedAt!.Value.Should().BeCloseTo(executedAt, TimeSpan.FromSeconds(1));
-            recoveredWait.ExecutionTime.Should().NotBeNull();
+            recoveredWait.ScheduledAt.Should().NotBeNull();
             recoveredWait
-                .ExecutionTime!.Value.Should()
+                .ScheduledAt!.Value.Should()
                 .BeCloseTo(recoveredWait.WaitArmedAt.Value.UtcDateTime + timeout, TimeSpan.FromSeconds(1));
-            recoveredAfter.ExecutionTime.Should().BeNull();
+            recoveredAfter.ScheduledAt.Should().BeNull();
         }
     }
 

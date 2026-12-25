@@ -96,7 +96,7 @@ public sealed class UnitOfWorkJobsAccessorTests : TestBase
             Function = "accessor-test",
             Description = "accessor-test",
             Request = [],
-            ExecutionTime = _NotDueAt,
+            ScheduledAt = _NotDueAt,
         };
 
         // when

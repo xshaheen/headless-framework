@@ -17,7 +17,13 @@ namespace Headless.Idempotency;
 [PublicAPI]
 [ConfigurationSchema(
     SectionPath,
-    ExclusionPaths = [nameof(ShouldCacheResponse), nameof(ShouldApply), nameof(KeyDeriver), nameof(RequestFingerprint)]
+    ExclusionPaths = [
+        nameof(ShouldCacheResponse),
+        nameof(ShouldApply),
+        nameof(KeyDeriver),
+        nameof(RequestFingerprint),
+        nameof(TransformReplayedResponse),
+    ]
 )]
 public sealed class HttpIdempotencyOptions
 {
@@ -215,6 +221,34 @@ public sealed class HttpIdempotencyOptions
     public Func<HttpContext, ValueTask<byte[]>>? RequestFingerprint { get; set; }
 
     /// <summary>
+    /// Changes a stored response on its way to a retry, for example to rename a JSON field an older version of the
+    /// endpoint stored. When <see langword="null"/>, the stored response replays exactly as captured.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Runs on every replay, <see cref="IHttpIdempotencyLookup.TryReplayAsync"/> included, before anything is written to
+    /// the response, and never for a response the handler just produced. The stored record keeps its original bytes. Every
+    /// stored response reaches it, also the <c>409</c> stored for a response too large to replay and one written by a
+    /// scrub, so check the status code and content type before parsing the body.
+    /// </para>
+    /// <para>
+    /// <see cref="ReplayHeaderAllowlist"/> filters the returned headers, and <c>Content-Length</c> is computed from the
+    /// returned body. A header that describes the body, such as <c>ETag</c>, is the delegate's to update.
+    /// </para>
+    /// <para>
+    /// An exception the delegate throws propagates to the application's exception handling with the response untouched,
+    /// whatever <see cref="OnStoreError"/> says. The key stays completed, so a retry calls the delegate again and never
+    /// runs the handler a second time. Returning <see langword="null"/> or a status code outside 100-599 throws
+    /// <see cref="InvalidOperationException"/> the same way.
+    /// </para>
+    /// </remarks>
+    public Func<
+        HttpIdempotencyReplayedResponse,
+        CancellationToken,
+        ValueTask<HttpIdempotencyReplayedResponse>
+    >? TransformReplayedResponse { get; set; }
+
+    /// <summary>
     /// Returns the options an endpoint runs with: these options when it attached no overrides, otherwise a
     /// <see cref="Clone"/> with every <see cref="HttpIdempotencyMetadata"/> and
     /// <see cref="RequireIdempotencyKeyAttribute"/> applied in the order the endpoint declared them, so
@@ -272,6 +306,7 @@ public sealed class HttpIdempotencyOptions
             ShouldApply = ShouldApply,
             KeyDeriver = KeyDeriver,
             RequestFingerprint = RequestFingerprint,
+            TransformReplayedResponse = TransformReplayedResponse,
         };
     }
 }

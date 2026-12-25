@@ -26,7 +26,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <param name="cancellationToken">Token that aborts the query.</param>
     /// <returns>The runs, in keyset order.</returns>
     /// <remarks>
-    /// The sort key of a run without an execution time is <see cref="JobRunPosition.Unscheduled"/>. The keyset
+    /// The sort key of a run without a scheduled time is <see cref="JobRunPosition.Unscheduled"/>. The keyset
     /// predicate compares the sort key exactly as the order does, so a table pages without repeat or gap. The member
     /// <see cref="ListJobRunsAsync"/> is built on. The default throws.
     /// </remarks>
@@ -153,7 +153,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <param name="correlationId">The correlation id every run must carry, compared ordinally.</param>
     /// <param name="limit">The most runs to return; a caller that must know whether more exist asks for one extra.</param>
     /// <param name="cancellationToken">Token that aborts the query.</param>
-    /// <returns>The runs, ordered by <see cref="JobCorrelatedRun.ExecutionTime"/>, a run without one last.</returns>
+    /// <returns>The runs, ordered by <see cref="JobCorrelatedRun.ScheduledAt"/>, a run without one last.</returns>
     /// <remarks>
     /// A store whose text comparison is not ordinal, such as a case-insensitive column collation, still returns only
     /// runs whose correlation id equals <paramref name="correlationId"/> character for character, and fills the limit from the
@@ -190,7 +190,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
                 Id = run.Id,
                 Function = run.Function,
                 Status = run.Status,
-                ExecutionTime = run.ExecutionTime,
+                ScheduledAt = run.ScheduledAt,
                 ExecutedAt = run.ExecutedAt,
                 CausationId = run.CausationId,
             }),
@@ -712,13 +712,13 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <param name="kind">The table to count.</param>
     /// <param name="from">The window's inclusive start (UTC).</param>
     /// <param name="to">The window's exclusive end (UTC).</param>
-    /// <param name="lateAfter">How long after its execution time a run's first attempt may start before it is late.</param>
+    /// <param name="lateAfter">How long after its scheduled time a run's first attempt may start before it is late.</param>
     /// <param name="cancellationToken">Token that aborts the query.</param>
     /// <returns>The window's figures.</returns>
     /// <remarks>
     /// A run counts as succeeded (<see cref="JobRequeueRules.IsSuccess"/>) or failed when its last execution ended in
     /// the window. A run counts as late when its earliest attempt started in the window more than
-    /// <paramref name="lateAfter"/> after its execution time; a store without attempt history reports none late. The
+    /// <paramref name="lateAfter"/> after its scheduled time; a store without attempt history reports none late. The
     /// member <see cref="GetJobOverviewFiguresAsync"/> is built on. The default throws.
     /// </remarks>
     /// <exception cref="NotSupportedException">The provider does not support dashboard reads.</exception>
@@ -830,9 +830,9 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <remarks>
     /// An occurrence started or ended once its status is neither <see cref="JobStatus.Idle"/> nor
     /// <see cref="JobStatus.Queued"/>, so a waiting occurrence is never a last run, however late it is due. The latest
-    /// is the one with the greatest <see cref="CronJobOccurrenceEntity{TCronJob}.ExecutionTime"/>, the time the run
+    /// is the one with the greatest <see cref="CronJobOccurrenceEntity{TCronJob}.ScheduledAt"/>, the time the run
     /// list orders by, because a run in progress has no <see cref="CronJobOccurrenceEntity{TCronJob}.ExecutedAt"/>
-    /// yet; among occurrences of one execution time it is the one the store's identifier order puts last. A store
+    /// yet; among occurrences of one scheduled time it is the one the store's identifier order puts last. A store
     /// answers with one query, never one per cron job. The member <see cref="GetCronJobLastRunsAsync"/> is built on.
     /// The default throws.
     /// </remarks>
@@ -845,7 +845,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
 
     /// <summary>
     /// Returns, for each cron job that ran at least once, its last run: the latest occurrence that started or ended,
-    /// by execution time.
+    /// by scheduled time.
     /// </summary>
     /// <param name="cancellationToken">Token that aborts the query.</param>
     /// <returns>The last run per cron job identifier; a cron job that never ran has no entry.</returns>
@@ -902,18 +902,18 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
 
     /// <summary>
     /// Counts per status the runs of one table that <paramref name="query"/> matches, in the buckets
-    /// <paramref name="boundaries"/> bound, by execution time.
+    /// <paramref name="boundaries"/> bound, by scheduled time.
     /// </summary>
     /// <param name="kind">The table to count.</param>
     /// <param name="query">The runs to count; the kind filter is the caller's to apply.</param>
     /// <param name="boundaries">
-    /// The bucket edges (UTC), strictly ascending: bucket <c>i</c> holds execution times from <c>boundaries[i]</c>,
+    /// The bucket edges (UTC), strictly ascending: bucket <c>i</c> holds scheduled times from <c>boundaries[i]</c>,
     /// inclusive, to <c>boundaries[i + 1]</c>, exclusive.
     /// </param>
     /// <param name="cancellationToken">Token that aborts the query.</param>
     /// <returns>One bucket per pair of adjacent edges, in order.</returns>
     /// <remarks>
-    /// A run without an execution time is in no bucket. A bucket the store cannot measure carries
+    /// A run without a scheduled time is in no bucket. A bucket the store cannot measure carries
     /// <see langword="null"/> counts, never empty ones. The member <see cref="CountJobRunsByBucketAsync"/> is built
     /// on. The default throws.
     /// </remarks>
@@ -931,7 +931,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
 
     /// <summary>
     /// Counts per status the runs <paramref name="query"/> matches in the buckets <paramref name="boundaries"/>
-    /// bound, by execution time, so a future bucket counts the runs scheduled in it.
+    /// bound, by scheduled time, so a future bucket counts the runs scheduled in it.
     /// </summary>
     /// <param name="query">The runs to count.</param>
     /// <param name="boundaries">The bucket edges (UTC), strictly ascending, at least two.</param>
@@ -939,7 +939,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <returns>One bucket per pair of adjacent edges, in order.</returns>
     /// <remarks>
     /// Default method built on <see cref="CountJobRunBucketRowsAsync"/>, one grouped read per table. A bucket is
-    /// <see langword="null"/> when either table could not measure it. The buckets count by execution time, while the
+    /// <see langword="null"/> when either table could not measure it. The buckets count by scheduled time, while the
     /// Overview figures count by when a run ended, so the two can place one run on different days.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="query"/> or <paramref name="boundaries"/> is <see langword="null"/>.</exception>

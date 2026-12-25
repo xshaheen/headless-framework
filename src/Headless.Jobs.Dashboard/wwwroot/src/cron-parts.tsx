@@ -245,7 +245,7 @@ export function CronFields({ cronJob }: { cronJob: CronJob }) {
           {cronJob.reading ?? cronJob.validationMessage ?? ''}
         </GridField>
         <GridField label="Next due" span={2}>
-          {cronJob.isPaused ? 'Paused' : <Timestamp value={cronJob.nextDueUtc} zone={zone} scheduled />}
+          {cronJob.isPaused ? 'Paused' : <Timestamp value={cronJob.nextDueAt} zone={zone} scheduled />}
         </GridField>
       </FieldGrid>
     </>
@@ -427,7 +427,7 @@ function CronOccurrences({ cronJob }: { cronJob: CronJob }) {
             label="Occurrences"
             items={rows.map((run) => ({
               key: run.id,
-              time: <Timestamp value={run.executionTime ?? run.createdAt} />,
+              time: <Timestamp value={run.scheduledAt ?? run.createdAt} />,
               tone: runStatusMark(run).tone,
               state: statusLabel(run.status),
               // Progress joins the note rather than replacing it, so the node, a skip reason, or a failure's first

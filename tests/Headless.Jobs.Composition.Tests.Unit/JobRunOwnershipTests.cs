@@ -456,10 +456,10 @@ public sealed class JobRunOwnershipTests : TestBase
             {
                 Id = Guid.NewGuid(),
                 Function = _Function,
-                ExecutionTime = _ScheduledAt,
+                ScheduledAt = _ScheduledAt,
                 Retries = retries,
                 RetryCount = retryCount,
-                RetryIntervals = [0],
+                RetryDelays = [TimeSpan.Zero],
             };
             // A child that runs while its root runs, claimed with the root's tree.
             var child = withChild
@@ -470,7 +470,7 @@ public sealed class JobRunOwnershipTests : TestBase
                     ParentId = job.Id,
                     RunCondition = RunCondition.InProgress,
                     Retries = 0,
-                    RetryIntervals = [0],
+                    RetryDelays = [TimeSpan.Zero],
                 }
                 : null;
             TimeJobEntity[] rows = child is null ? [job] : [job, child];
@@ -488,11 +488,11 @@ public sealed class JobRunOwnershipTests : TestBase
                 FunctionName = claimed.Function,
                 ContractVersion = claimed.ContractVersion,
                 Type = JobType.TimeJob,
-                ExecutionTime = claimed.ExecutionTime!.Value,
+                ScheduledAt = claimed.ScheduledAt!.Value,
                 Status = claimed.Status,
                 RetryCount = claimed.RetryCount,
                 Retries = claimed.Retries,
-                RetryIntervals = claimed.RetryIntervals,
+                RetryDelays = claimed.RetryDelays,
                 ClaimOwner = claimed.Lease.Holder,
                 ClaimGeneration = claimed.Lease.Generation,
             };
@@ -509,12 +509,12 @@ public sealed class JobRunOwnershipTests : TestBase
                         FunctionName = _child.Function,
                         ContractVersion = _child.ContractVersion,
                         Type = JobType.TimeJob,
-                        ExecutionTime = _ScheduledAt,
+                        ScheduledAt = _ScheduledAt,
                         Status = _child.Status,
                         RunCondition = RunCondition.InProgress,
                         RetryCount = _child.RetryCount,
                         Retries = _child.Retries,
-                        RetryIntervals = _child.RetryIntervals,
+                        RetryDelays = _child.RetryDelays,
                         ClaimOwner = claimed.Lease.Holder,
                         ClaimGeneration = claimedChild.Lease.Generation,
                     }

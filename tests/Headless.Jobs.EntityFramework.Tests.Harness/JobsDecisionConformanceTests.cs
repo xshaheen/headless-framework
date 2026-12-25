@@ -148,7 +148,7 @@ public abstract class JobsDecisionConformanceTests<TFixture>(TFixture fixture) :
                     ParentId = parent.Id,
                     Function = DecisionTestModule.FunctionName,
                     Status = JobStatus.Idle,
-                    ExecutionTime = pastDue,
+                    ScheduledAt = pastDue,
                     RunCondition = RunCondition.OnDecision,
                     DecisionPath = declared,
                 };
@@ -207,7 +207,7 @@ public abstract class JobsDecisionConformanceTests<TFixture>(TFixture fixture) :
             ParentId = parentId,
             Function = DecisionTestModule.FunctionName,
             Status = JobStatus.Idle,
-            ExecutionTime = now,
+            ScheduledAt = now,
             RunCondition = RunCondition.OnDecision,
             DecisionPath = "approve",
         };
@@ -217,7 +217,7 @@ public abstract class JobsDecisionConformanceTests<TFixture>(TFixture fixture) :
             ParentId = parentId,
             Function = DecisionTestModule.FunctionName,
             Status = JobStatus.Idle,
-            ExecutionTime = now,
+            ScheduledAt = now,
             RunCondition = RunCondition.OnDecision,
             DecisionPath = "review",
         };
@@ -227,7 +227,7 @@ public abstract class JobsDecisionConformanceTests<TFixture>(TFixture fixture) :
             ParentId = parentId,
             Function = DecisionTestModule.FunctionName,
             Status = JobStatus.Idle,
-            ExecutionTime = now,
+            ScheduledAt = now,
             RunCondition = RunCondition.OnDecision,
             DecisionPath = "Approve",
         };
@@ -392,7 +392,7 @@ public abstract class JobsDecisionConformanceTests<TFixture>(TFixture fixture) :
                 WorkflowId = jobId,
                 Function = DecisionTestModule.FunctionName,
                 Status = JobStatus.Idle,
-                ExecutionTime = now.UtcDateTime.AddSeconds(-1),
+                ScheduledAt = now.UtcDateTime.AddSeconds(-1),
                 DeclaredDecisionPaths = ["approve"],
             },
             new TimeJobEntity

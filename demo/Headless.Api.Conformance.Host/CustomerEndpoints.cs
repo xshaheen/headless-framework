@@ -12,13 +12,14 @@ namespace ConformanceHost;
 /// The request shapes a business API is mostly made of: a paged query, a conditional write that takes its id from the
 /// route, a write with no body, a multipart form with untouched inputs, a localized lookup, and a file download.
 /// </summary>
-public static class CustomerEndpoints
+public sealed class CustomerEndpoints : IEndpointGroup
 {
     private const string _GetCustomerOperationId = "GetCustomersById";
 
-    public static void MapCustomerEndpoints(this IEndpointRouteBuilder app)
+    public static void Map(IEndpointRouteBuilder endpoints)
     {
-        var customers = app.MapGroup("/customers")
+        var customers = endpoints
+            .MapGroup("/customers")
             .RequireAuthorization()
             .RequireCors(HeadlessCorsConstants.RestrictedCors)
             .WithEntityTag();

@@ -328,7 +328,6 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
         services.AddSingleton<INodeMembership>(Membership);
         services.AddHeadlessMessaging(setup =>
         {
-            setup.Options.Version = "v1";
             setup.Options.DeadNodeReconcileInterval = _ReconcileInterval;
             ConfigureStorage(setup);
         });
@@ -454,7 +453,6 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
         });
         services.AddHeadlessMessaging(setup =>
         {
-            setup.Options.Version = "v1";
             // The reconcile also bounds its snapshot read, which reaches the real store here.
             setup.Options.DeadNodeReconcileInterval = deriveReconcileInterval ? null : TimeSpan.FromMilliseconds(250);
             ConfigureStorage(setup);

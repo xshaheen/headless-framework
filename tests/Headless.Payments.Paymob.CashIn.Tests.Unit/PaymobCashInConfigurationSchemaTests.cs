@@ -11,14 +11,12 @@ namespace Tests;
 
 public sealed class PaymobCashInConfigurationSchemaTests
 {
-    private static readonly string _RepoRoot = _FindRepoRoot();
-
     [Fact]
     public async Task should_validate_paymob_cashin_schema_contents_defaults_and_payloads()
     {
         PaymobCashInOptions.SectionPath.Should().Be("Headless:Payments:Paymob:CashIn");
 
-        var schemaPath = Path.Combine(_RepoRoot, "src", "Headless.Payments.Paymob.CashIn", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Payments.Paymob.CashIn/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -35,7 +33,7 @@ public sealed class PaymobCashInConfigurationSchemaTests
             .GetProperty("CashIn")
             .GetProperty("properties");
 
-        props.GetProperty("ExpirationPeriod").GetProperty("default").GetInt32().Should().Be(3600);
+        props.GetProperty("PaymentKeyLifetime").GetProperty("default").GetString().Should().Be("01:00:00");
         props.GetProperty("TokenRefreshBuffer").GetProperty("default").GetString().Should().Be("00:55:00");
 
         foreach (var property in props.EnumerateObject())
@@ -56,7 +54,7 @@ public sealed class PaymobCashInConfigurationSchemaTests
                           "ApiKey": "api-key",
                           "Hmac": "hmac-secret",
                           "SecretKey": "secret-key",
-                          "ExpirationPeriod": 1800,
+                          "PaymentKeyLifetime": "00:30:00",
                           "TokenRefreshBuffer": "00:50:00"
                         }
                       }
@@ -84,7 +82,7 @@ public sealed class PaymobCashInConfigurationSchemaTests
                     ["Headless:Payments:Paymob:CashIn:ApiKey"] = "api-key",
                     ["Headless:Payments:Paymob:CashIn:Hmac"] = "hmac-secret",
                     ["Headless:Payments:Paymob:CashIn:SecretKey"] = "secret-key",
-                    ["Headless:Payments:Paymob:CashIn:ExpirationPeriod"] = "1800",
+                    ["Headless:Payments:Paymob:CashIn:PaymentKeyLifetime"] = "00:30:00",
                 }
             )
             .Build();
@@ -97,7 +95,7 @@ public sealed class PaymobCashInConfigurationSchemaTests
         {
             var options = provider.GetRequiredService<IOptions<PaymobCashInOptions>>().Value;
             options.ApiKey.Should().Be("api-key");
-            options.ExpirationPeriod.Should().Be(1800);
+            options.PaymentKeyLifetime.Should().Be(TimeSpan.FromMinutes(30));
         }
 
         var invalidServices = new ServiceCollection();
@@ -107,21 +105,5 @@ public sealed class PaymobCashInConfigurationSchemaTests
         using var invalidProvider = invalidServices.BuildServiceProvider();
         var act = () => invalidProvider.GetRequiredService<IOptions<PaymobCashInOptions>>().Value;
         act.Should().Throw<OptionsValidationException>().WithMessage("*Headless:Payments:Paymob:CashIn:ApiKey*");
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

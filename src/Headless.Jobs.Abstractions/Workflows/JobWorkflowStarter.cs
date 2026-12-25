@@ -6,7 +6,7 @@ namespace Headless.Jobs;
 
 /// <summary>
 /// Fluent entry returned by <see cref="JobWorkflow.Named(string)"/> that carries the workflow's validated display
-/// name into any <c>Start</c> overload without conflicting with payload, option, or execution-time parameters.
+/// name into any <c>Start</c> overload without conflicting with payload, option, or scheduled-time parameters.
 /// </summary>
 [PublicAPI]
 public sealed class JobWorkflowStarter
@@ -87,19 +87,15 @@ public sealed class JobWorkflowStarter
             payload,
             payloadType: typeof(TRequest),
             options,
-            executionTime: null,
+            scheduledAt: null,
             name: _name,
             deadlineDuration: _deadlineDuration,
             deadlineAt: _deadlineAt
         );
     }
 
-    /// <summary>Starts a named workflow whose root runs at an explicit execution instant.</summary>
-    public JobWorkflowBuilder Start<TRequest>(
-        TRequest payload,
-        DateTimeOffset executionTime,
-        JobOptions? options = null
-    )
+    /// <summary>Starts a named workflow whose root runs at an explicit scheduled instant.</summary>
+    public JobWorkflowBuilder Start<TRequest>(TRequest payload, DateTimeOffset scheduledAt, JobOptions? options = null)
         where TRequest : notnull
     {
         Argument.IsNotNull(payload);
@@ -109,7 +105,7 @@ public sealed class JobWorkflowStarter
             payload,
             payloadType: typeof(TRequest),
             options,
-            executionTime,
+            scheduledAt,
             name: _name,
             deadlineDuration: _deadlineDuration,
             deadlineAt: _deadlineAt
@@ -122,7 +118,7 @@ public sealed class JobWorkflowStarter
         error: true
     )]
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-    public JobWorkflowBuilder Start<TRequest>(TRequest payload, DateTime executionTime, JobOptions? options = null)
+    public JobWorkflowBuilder Start<TRequest>(TRequest payload, DateTime scheduledAt, JobOptions? options = null)
         where TRequest : notnull =>
         throw new NotSupportedException(
             "Pass an explicit DateTimeOffset instant. Convert wall-clock times with an explicit time zone or offset."
@@ -140,15 +136,15 @@ public sealed class JobWorkflowStarter
             payload: null,
             payloadType: null,
             options,
-            executionTime: null,
+            scheduledAt: null,
             name: _name,
             deadlineDuration: _deadlineDuration,
             deadlineAt: _deadlineAt
         );
     }
 
-    /// <summary>Starts a named workflow whose no-argument root runs at an explicit execution instant.</summary>
-    public JobWorkflowBuilder Start<TJob>(DateTimeOffset executionTime, JobOptions? options = null)
+    /// <summary>Starts a named workflow whose no-argument root runs at an explicit scheduled instant.</summary>
+    public JobWorkflowBuilder Start<TJob>(DateTimeOffset scheduledAt, JobOptions? options = null)
         where TJob : IJob
     {
         return new JobWorkflowBuilder(
@@ -156,7 +152,7 @@ public sealed class JobWorkflowStarter
             payload: null,
             payloadType: null,
             options,
-            executionTime,
+            scheduledAt,
             name: _name,
             deadlineDuration: _deadlineDuration,
             deadlineAt: _deadlineAt
@@ -169,7 +165,7 @@ public sealed class JobWorkflowStarter
         error: true
     )]
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-    public JobWorkflowBuilder Start<TJob>(DateTime executionTime, JobOptions? options = null)
+    public JobWorkflowBuilder Start<TJob>(DateTime scheduledAt, JobOptions? options = null)
         where TJob : IJob =>
         throw new NotSupportedException(
             "Pass an explicit DateTimeOffset instant. Convert wall-clock times with an explicit time zone or offset."

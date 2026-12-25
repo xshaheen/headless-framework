@@ -267,7 +267,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             d.ContractVersion,
                             d.RequestDigest,
                             d.Retries,
-                            d.RetryIntervals,
+                            d.RetryDelays,
                             d.Description,
                             d.Culture,
                             d.UICulture,
@@ -292,7 +292,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                 existing.ContractVersion,
                                 existing.RequestDigest,
                                 existing.Retries,
-                                existing.RetryIntervals,
+                                existing.RetryDelays,
                                 existing.Description,
                                 existing.Culture,
                                 existing.UICulture,
@@ -413,7 +413,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                 RequestPayloadBytes = request.RequestPayloadBytes,
                                 Description = request.Description,
                                 Retries = request.Retries,
-                                RetryIntervals = request.RetryIntervals?.ToArray(),
+                                RetryDelays = request.RetryDelays?.ToArray(),
                                 Culture = request.Culture,
                                 UICulture = request.UICulture,
                                 AttemptTimeoutTicks = request.AttemptTimeoutTicks,
@@ -442,7 +442,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         string contractVersion,
         string requestDigest,
         int retries,
-        int[]? retryIntervals,
+        TimeSpan[]? retryDelays,
         string? description,
         string? culture,
         string? uiCulture,
@@ -463,17 +463,17 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return false;
         }
 
-        if (retryIntervals is null && request.RetryIntervals is null)
+        if (retryDelays is null && request.RetryDelays is null)
         {
             return true;
         }
 
-        if (retryIntervals is null || request.RetryIntervals is null)
+        if (retryDelays is null || request.RetryDelays is null)
         {
             return false;
         }
 
-        return retryIntervals.AsSpan().SequenceEqual(request.RetryIntervals);
+        return retryDelays.AsSpan().SequenceEqual(request.RetryDelays);
     }
 
     private static async Task<List<JobCompensationDescriptorEntity>> _LoadDescriptorPlanningShellsAsync(
@@ -1000,7 +1000,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 .For<TTimeJob>(dbContext)
                 .Value(nameof(TimeJobEntity.Status), JobStatus.Idle)
                 .Value(nameof(TimeJobEntity.RetryCount), 0)
-                .Value(nameof(TimeJobEntity.ExecutionTime), now.UtcDateTime)
+                .Value(nameof(TimeJobEntity.ScheduledAt), now.UtcDateTime)
                 .DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
             var released = await FencedRows
                 .ReleaseAsync(
@@ -1100,7 +1100,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     Request = descriptor.Request?.ToArray(),
                     Description = descriptor.Description,
                     Retries = descriptor.Retries,
-                    RetryIntervals = descriptor.RetryIntervals?.ToArray(),
+                    RetryDelays = descriptor.RetryDelays?.ToArray(),
                     OnNodeDeath = NodeDeathPolicy.Retry,
                     TenantId = instance.TenantId,
                     CorrelationId = instance.CorrelationId,
@@ -1115,7 +1115,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     CompensationRound = round,
                     CompensationAttemptTimeoutTicks = descriptor.AttemptTimeoutTicks,
                     Status = JobStatus.Idle,
-                    ExecutionTime = now.UtcDateTime,
+                    ScheduledAt = now.UtcDateTime,
                     EligibleAt = now,
                     CreatedAt = now,
                     UpdatedAt = now,
@@ -1242,7 +1242,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                         .SetProperty(x => x.CancelRequestedAt, (DateTimeOffset?)null)
                                         .SetProperty(x => x.IncompatibleBackoffUntil, (DateTimeOffset?)null)
                                         .EndLease(RowLeaseState.Revoked)
-                                        .SetProperty(x => x.ExecutionTime, now.UtcDateTime)
+                                        .SetProperty(x => x.ScheduledAt, now.UtcDateTime)
                                         .SetProperty(x => x.EligibleAt, now)
                                         .SetProperty(x => x.UpdatedAt, now),
                                 ct
@@ -1633,7 +1633,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     setters
                         .SetChangedAt()
                         .SetProperty(x => x.Status, JobStatus.Idle)
-                        .SetProperty(x => x.ExecutionTime, now.UtcDateTime)
+                        .SetProperty(x => x.ScheduledAt, now.UtcDateTime)
                         .SetProperty(x => x.RetryCount, 0)
                         .SetProperty(x => x.ExecutedAt, (DateTimeOffset?)null)
                         .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
@@ -1723,15 +1723,15 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     var set = JobsRowSet.For<TTimeJob>(dbContext);
 
                     var wfCol = set.Column(nameof(TimeJobEntity.WorkflowId));
-                    var execCol = set.Column(nameof(TimeJobEntity.ExecutionTime));
+                    var execCol = set.Column(nameof(TimeJobEntity.ScheduledAt));
                     var eligibleCol = set.Column(nameof(TimeJobEntity.EligibleAt));
-                    var execNow = set.DatabaseNowSql(nameof(TimeJobEntity.ExecutionTime));
+                    var execNow = set.DatabaseNowSql(nameof(TimeJobEntity.ScheduledAt));
                     var eligibleNow = set.DatabaseNowSql(nameof(TimeJobEntity.EligibleAt));
 
                     set.Value(nameof(TimeJobEntity.Status), JobStatus.Idle)
                         .Value(nameof(TimeJobEntity.AttemptStartedAt), value: null)
                         .DatabaseNowPlus(nameof(TimeJobEntity.IncompatibleBackoffUntil), backoff)
-                        .Expression(nameof(TimeJobEntity.ExecutionTime), $"COALESCE({execCol}, {execNow})")
+                        .Expression(nameof(TimeJobEntity.ScheduledAt), $"COALESCE({execCol}, {execNow})")
                         .Expression(nameof(TimeJobEntity.EligibleAt), $"COALESCE({eligibleCol}, {eligibleNow})")
                         .DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
 
@@ -1978,7 +1978,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             var cancelReqCol = set.Column(nameof(TimeJobEntity.CancelRequested));
             var signalCol = set.Column(nameof(TimeJobEntity.SignalName));
             var retryCol = set.Column(nameof(TimeJobEntity.RetryCount));
-            var execTimeCol = set.Column(nameof(TimeJobEntity.ExecutionTime));
+            var scheduledAtCol = set.Column(nameof(TimeJobEntity.ScheduledAt));
             var graceParam = set.Parameter(nameof(TimeJobEntity.ExceptionMessage), graceText);
 
             var msgExpr = string.Equals(provider, "Microsoft.EntityFrameworkCore.SqlServer", StringComparison.Ordinal)
@@ -1995,7 +1995,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
             var inIds = set.InIds(nameof(TimeJobEntity.Id), chunkIds);
             var cutoffParam = set.Parameter(nameof(TimeJobEntity.EligibleAt), cutoff);
-            var nowUtcParam = set.Parameter(nameof(TimeJobEntity.ExecutionTime), nowUtc);
+            var nowUtcParam = set.Parameter(nameof(TimeJobEntity.ScheduledAt), nowUtc);
             var idleParam = set.Parameter(nameof(TimeJobEntity.Status), JobStatus.Idle);
             var queuedParam = set.Parameter(nameof(TimeJobEntity.Status), JobStatus.Queued);
             var falseParam = set.Parameter(nameof(TimeJobEntity.CancelRequested), value: false);
@@ -2018,7 +2018,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 + $" AND {signalCol} IS NULL"
                 + $" AND {fnCol} <> {completionFnParam}"
                 + $" AND NOT ({lease.State} = {activeLiteral} AND {lease.ExpiresAt} > {SqlDialectTokens.Now})"
-                + $" AND NOT ({retryCol} > 0 AND {execTimeCol} IS NOT NULL AND {execTimeCol} > {nowUtcParam})";
+                + $" AND NOT ({retryCol} > 0 AND {scheduledAtCol} IS NOT NULL AND {scheduledAtCol} > {nowUtcParam})";
 
             var sql = provider switch
             {
@@ -2121,7 +2121,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
               AND {mapping.Function} <> '{JobContract.WorkflowCompletionFunction}'
               AND {mapping.EligibleAt} <= @cutoff
               AND NOT ({mapping.Lease.State} = {activeLiteral} AND {mapping.Lease.ExpiresAt} > {nowExpr})
-              AND NOT ({retryCountCol} > 0 AND {mapping.ExecutionTime} IS NOT NULL AND {mapping.ExecutionTime} > {nowUtcExpr})
+              AND NOT ({retryCountCol} > 0 AND {mapping.ScheduledAt} IS NOT NULL AND {mapping.ScheduledAt} > {nowUtcExpr})
             ORDER BY {mapping.EligibleAt}, {mapping.Id}
             {limitClause}
             """;
@@ -2188,7 +2188,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 && !x.CancelRequested
                 && x.SignalName == null
                 && x.Function != JobContract.WorkflowCompletionFunction
-                && !(x.RetryCount > 0 && x.ExecutionTime != null && x.ExecutionTime > nowUtc)
+                && !(x.RetryCount > 0 && x.ScheduledAt != null && x.ScheduledAt > nowUtc)
             )
             .Where(JobsLeaseExpressions.Expand<TTimeJob>(x => !JobsLeaseExpressions.IsLive(x.Lease)))
             .OrderBy(x => x.EligibleAt)

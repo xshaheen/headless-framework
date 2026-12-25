@@ -18,7 +18,7 @@ public sealed class NatsConfigurationSchemaTests : TestBase
     {
         NatsMessagingOptions.SectionPath.Should().Be("Headless:Messaging:Nats");
 
-        var schemaPath = Path.Combine(_FindRepoRoot(), "src", "Headless.Messaging.Nats", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Messaging.Nats/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, AbortToken);
@@ -136,21 +136,5 @@ public sealed class NatsConfigurationSchemaTests : TestBase
         var act = () => invalidProvider.GetRequiredService<IOptions<NatsMessagingOptions>>().Value;
 
         act.Should().Throw<OptionsValidationException>().WithMessage("*Headless:Messaging:Nats:ConnectionPoolSize*");
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

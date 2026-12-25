@@ -18,7 +18,7 @@ public sealed class S3BlobConfigurationSchemaTests
         S3BlobStorageOptions.SectionPath.Should().Be("Headless:Blobs:S3");
         S3CompatibleBlobStorageOptions.SectionPath.Should().Be("Headless:Blobs:S3Compatible");
 
-        var schemaPath = Path.Combine(_FindRepoRoot(), "src", "Headless.Blobs.S3", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Blobs.S3/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -227,21 +227,5 @@ public sealed class S3BlobConfigurationSchemaTests
             .Contain(static failure =>
                 failure.Contains("Headless:Blobs:S3Compatible:ServiceUrl", StringComparison.Ordinal)
             );
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

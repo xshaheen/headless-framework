@@ -28,11 +28,8 @@ public sealed class ForwardingSequentialStateTests : TestBase
     private readonly RecordingOperatorLog _log = new();
     private readonly IDistributedLock _locks = Substitute.For<IDistributedLock>();
 
-    private static readonly string _Resource = MessagingKeys.SequentialIntakeResource(
-        "v1",
-        MessageLane.Bus,
-        LedgerModule.Sequential
-    );
+    // Spelled out, not built by the code under test: the page and the consumer must agree on this exact name.
+    private const string _Resource = "messaging.sequential-intake-bus-v1-" + LedgerModule.Sequential;
 
     public ForwardingSequentialStateTests()
     {

@@ -613,9 +613,9 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
             return "This run no longer exists";
         }
 
-        if (edit.ExecutionTime is { } at)
+        if (edit.ScheduledAt is { } at)
         {
-            job.ExecutionTime = DateTime.SpecifyKind(at, DateTimeKind.Utc);
+            job.ScheduledAt = DateTime.SpecifyKind(at, DateTimeKind.Utc);
         }
 
         if (edit.ReplacesRequest)
@@ -635,9 +635,9 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
             job.Retries = retries;
         }
 
-        if (edit.RetryIntervals is { } intervals)
+        if (edit.RetryDelays is { } retryDelays)
         {
-            job.RetryIntervals = intervals;
+            job.RetryDelays = retryDelays;
         }
 
         var result = await _services
@@ -657,11 +657,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
             : _MaskedMessage(result.Exception);
     }
 
-    public async Task<Guid?> DuplicateTimeJobAsync(
-        Guid id,
-        DateTime? executionTime,
-        CancellationToken cancellationToken
-    )
+    public async Task<Guid?> DuplicateTimeJobAsync(Guid id, DateTime? scheduledAt, CancellationToken cancellationToken)
     {
         var source = await Store.GetTimeJobByIdAsync(id, cancellationToken).ConfigureAwait(false);
 
@@ -676,11 +672,11 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
         {
             Function = _RegisteredFunction(source.Function),
             ContractVersion = source.ContractVersion,
-            ExecutionTime = executionTime is { } at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null,
+            ScheduledAt = scheduledAt is { } at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null,
             Request = source.Request?.ToArray(),
             Description = source.Description,
             Retries = source.Retries,
-            RetryIntervals = source.RetryIntervals?.ToArray(),
+            RetryDelays = source.RetryDelays?.ToArray(),
             TenantId = source.TenantId,
             Culture = source.Culture,
             UICulture = source.UICulture,
@@ -791,8 +787,8 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
                 JobId = claimed.Id,
                 Type = JobType.CronJobOccurrence,
                 Retries = claimed.CronJob.Retries,
-                RetryIntervals = claimed.CronJob.RetryIntervals,
-                ExecutionTime = claimed.ExecutionTime,
+                RetryDelays = claimed.CronJob.RetryDelays,
+                ScheduledAt = claimed.ScheduledAt,
                 ClaimOwner = claimed.Lease.Holder,
                 ClaimGeneration = claimed.Lease.Generation,
             };
@@ -861,7 +857,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
             Request = _Request(draft.Function, draft.RequestJson),
             Description = draft.Description,
             Retries = draft.Retries,
-            RetryIntervals = draft.RetryIntervals,
+            RetryDelays = draft.RetryDelays,
         };
 
         var created = await _services
@@ -900,11 +896,11 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
         var job = new TTimeJob
         {
             Function = _RegisteredFunction(draft.Function),
-            ExecutionTime = draft.ExecutionTime is { } at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null,
+            ScheduledAt = draft.ScheduledAt is { } at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null,
             Request = _Request(draft.Function, draft.RequestJson),
             Description = draft.Description,
             Retries = draft.Retries,
-            RetryIntervals = draft.RetryIntervals,
+            RetryDelays = draft.RetryDelays,
             RunCondition = isRoot ? null : draft.RunCondition,
         };
 

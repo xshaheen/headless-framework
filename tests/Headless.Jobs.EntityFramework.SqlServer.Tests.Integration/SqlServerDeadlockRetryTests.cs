@@ -112,11 +112,11 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
         await using var tx = transaction;
 
         // Hold an exclusive lock on the nonclustered status index key without touching PK_TimeJobs; the completion
-        // write locks PK_TimeJobs first and then updates Status in IX_TimeJobs_Status_ExecutionTime.
+        // write locks PK_TimeJobs first and then updates Status in IX_TimeJobs_Status_ScheduledAt.
         await _ExecuteAsync(
             competitor,
             tx,
-            $"SELECT [Status] FROM {fixture.QualifiedTimeJobsTable} WITH (XLOCK, HOLDLOCK, ROWLOCK, INDEX([IX_TimeJobs_Status_ExecutionTime])) WHERE [Status] = 'InProgress';",
+            $"SELECT [Status] FROM {fixture.QualifiedTimeJobsTable} WITH (XLOCK, HOLDLOCK, ROWLOCK, INDEX([IX_TimeJobs_Status_ScheduledAt])) WHERE [Status] = 'InProgress';",
             ct
         );
 
@@ -528,7 +528,7 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
                 conn,
                 tx,
                 $"INSERT INTO {fixture.QualifiedTimeJobsTable} "
-                    + "([Id], [Function], [Description], [Status], [CreatedAt], [UpdatedAt], [ChangedAt], [Retries], [RetryCount], [ElapsedTime], [OnNodeDeath], [LeaseGeneration], [LeaseState], [LeaseTakeoverCount], [ContractVersion]) "
+                    + "([Id], [Function], [Description], [Status], [CreatedAt], [UpdatedAt], [ChangedAt], [Retries], [RetryCount], [ElapsedMilliseconds], [OnNodeDeath], [LeaseGeneration], [LeaseState], [LeaseTakeoverCount], [ContractVersion]) "
                     + "VALUES (@id, 'filler', @desc, 'Succeeded', SYSUTCDATETIME(), SYSUTCDATETIME(), SYSUTCDATETIME(), 0, 0, 0, 'Retry', 0, 0, 0, '1');",
                 ct,
                 ("@id", Guid.NewGuid()),

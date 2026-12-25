@@ -197,7 +197,7 @@ public sealed class JobsPayloadPolicyTests : TestBase
             Request = _Request(),
             CreatedAt = now,
             UpdatedAt = now,
-            ExecutionTime = now.UtcDateTime,
+            ScheduledAt = now.UtcDateTime,
         };
         var completion = new TimeJobEntity
         {
@@ -208,7 +208,7 @@ public sealed class JobsPayloadPolicyTests : TestBase
             OnNodeDeath = NodeDeathPolicy.Retry,
             CreatedAt = now,
             UpdatedAt = now,
-            ExecutionTime = now.UtcDateTime,
+            ScheduledAt = now.UtcDateTime,
         };
         var instance = new JobWorkflowInstanceEntity
         {
@@ -521,7 +521,7 @@ public sealed class JobsPayloadPolicyTests : TestBase
                 Status = JobStatus.Failed,
                 CreatedAt = now,
                 UpdatedAt = now,
-                ExecutionTime = now.UtcDateTime,
+                ScheduledAt = now.UtcDateTime,
             },
             new TimeJobEntity
             {
@@ -531,7 +531,7 @@ public sealed class JobsPayloadPolicyTests : TestBase
                 Status = JobStatus.Succeeded,
                 CreatedAt = now,
                 UpdatedAt = now,
-                ExecutionTime = now.UtcDateTime,
+                ScheduledAt = now.UtcDateTime,
             },
             [],
             deadlineDuration: null,
@@ -593,8 +593,8 @@ public sealed class JobsPayloadPolicyTests : TestBase
                 Request = _Request(),
                 CreatedAt = now,
                 UpdatedAt = now,
-                ExecutionTime = now.UtcDateTime,
-                AuthoredExecutionTime = now.UtcDateTime,
+                ScheduledAt = now.UtcDateTime,
+                AuthoredScheduledAt = now.UtcDateTime,
             },
             new TimeJobEntity
             {
@@ -604,7 +604,7 @@ public sealed class JobsPayloadPolicyTests : TestBase
                 Status = JobStatus.Succeeded,
                 CreatedAt = now,
                 UpdatedAt = now,
-                ExecutionTime = now.UtcDateTime,
+                ScheduledAt = now.UtcDateTime,
             },
             [],
             deadlineDuration: null,

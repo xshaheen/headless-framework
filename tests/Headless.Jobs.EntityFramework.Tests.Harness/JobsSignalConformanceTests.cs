@@ -247,7 +247,7 @@ public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : T
 
         (await fixture.CountProbeRowsAsync(ct)).Should().Be(1);
         (await host.Persistence.GetTimeJobByIdAsync(waitId, ct))!.Status.Should().Be(JobStatus.Succeeded);
-        (await host.Persistence.GetTimeJobByIdAsync(afterId, ct))!.ExecutionTime.Should().NotBeNull();
+        (await host.Persistence.GetTimeJobByIdAsync(afterId, ct))!.ScheduledAt.Should().NotBeNull();
 
         // 3. Key collision inside unit.Jobs.EnqueueAsync MUST roll back only its savepoint so the caller's
         //    PostgreSQL / SQL Server transaction remains usable for subsequent writes and commits cleanly!
@@ -419,7 +419,7 @@ public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : T
 
         // 2. Zero-slack wait claim gate across native SQL QueueTimeJobsAsync, portable EF CAS, and immediate
         //    acquisition: an ordinary control job due ~900ms ahead (inside JobsDueSlack = 1s) IS claimed, while an
-        //    armed wait at the exact same due time AND an unarmed wait (ExecutionTime == null) are NOT.
+        //    armed wait at the exact same due time AND an unarmed wait (ScheduledAt == null) are NOT.
         var unarmedWaitId = waitAfterParentClaim.Id;
         var unarmedCandidate = (await host.Persistence.GetTimeJobByIdAsync(unarmedWaitId, ct))!;
         (await host.Persistence.QueueTimeJobsAsync([unarmedCandidate], ct).ToArrayAsync(ct)).Should().BeEmpty();
@@ -439,7 +439,7 @@ public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : T
                         Id = futureWaitId,
                         Function = JobContract.WorkflowWaitFunction,
                         Status = JobStatus.Idle,
-                        ExecutionTime = farFuture,
+                        ScheduledAt = farFuture,
                         WaitArmedAt = nowOffset,
                         SignalName = JobsSignalScenarios.PaymentKeyV1.Name,
                         SignalVersion = JobsSignalScenarios.PaymentKeyV1.Version,
@@ -451,13 +451,13 @@ public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : T
                         Id = controlJobId,
                         Function = SignalTestModule.FunctionName,
                         Status = JobStatus.Idle,
-                        ExecutionTime = farFuture,
+                        ScheduledAt = farFuture,
                     }
                 );
             await db.SaveChangesAsync(ct);
         }
 
-        // Stamp ExecutionTime to db_now + 1s right before each claim path instead of sharing one 900ms window across
+        // Stamp ScheduledAt to db_now + 1s right before each claim path instead of sharing one 900ms window across
         // seeding and all three paths (which expires under heavy DB load). Because JobsDueSlack is 1s, db_now + 1s sits
         // inside the ordinary-job slack window while staying strictly in the future for zero-slack waits; only if a
         // single DB call stalls past 900ms and genuinely crosses the 1s boundary do we reset and re-stamp.
@@ -520,7 +520,7 @@ public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : T
             foreach (var jobId in jobIds)
             {
                 await fixture.ExecuteSqlAsync(
-                    $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"Status\" = 'Idle', \"LeaseState\" = 0, \"LeaseHolder\" = NULL, \"LeaseExpiresAt\" = NULL, \"ExecutionTime\" = {fixture.UtcNowOffsetSqlExpression(1)} WHERE \"Id\" = @id;",
+                    $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"Status\" = 'Idle', \"LeaseState\" = 0, \"LeaseHolder\" = NULL, \"LeaseExpiresAt\" = NULL, \"ScheduledAt\" = {fixture.UtcNowOffsetSqlExpression(1)} WHERE \"Id\" = @id;",
                     ct,
                     ("@id", jobId)
                 );
@@ -573,7 +573,7 @@ public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : T
                         Id = waitId1,
                         Function = JobContract.WorkflowWaitFunction,
                         Status = JobStatus.Idle,
-                        ExecutionTime = pastDue,
+                        ScheduledAt = pastDue,
                         WaitArmedAt = pastDueOffset.AddMinutes(-1),
                         SignalName = JobsSignalScenarios.PaymentKeyV1.Name,
                         SignalVersion = JobsSignalScenarios.PaymentKeyV1.Version,
@@ -585,7 +585,7 @@ public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : T
                         Id = waitId2,
                         Function = JobContract.WorkflowWaitFunction,
                         Status = JobStatus.Idle,
-                        ExecutionTime = pastDue,
+                        ScheduledAt = pastDue,
                         WaitArmedAt = pastDueOffset.AddMinutes(-1),
                         SignalName = JobsSignalScenarios.PaymentKeyV1.Name,
                         SignalVersion = JobsSignalScenarios.PaymentKeyV1.Version,
@@ -597,7 +597,7 @@ public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : T
                         Id = waitId3,
                         Function = JobContract.WorkflowWaitFunction,
                         Status = JobStatus.Idle,
-                        ExecutionTime = pastDue,
+                        ScheduledAt = pastDue,
                         WaitArmedAt = pastDueOffset.AddMinutes(-1),
                         SignalName = JobsSignalScenarios.PaymentKeyV1.Name,
                         SignalVersion = JobsSignalScenarios.PaymentKeyV1.Version,
@@ -630,7 +630,7 @@ public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : T
         await using var host = await _StartStoppedHostAsync("sig-skew", ct);
         var timeProvider = host.Services.GetRequiredService<TimeProvider>();
 
-        async Task<(DateTimeOffset WaitArmedAt, DateTime ExecutionTime, DateTimeOffset DbNow)> armWithSkewedWorkerAsync(
+        async Task<(DateTimeOffset WaitArmedAt, DateTime ScheduledAt, DateTimeOffset DbNow)> armWithSkewedWorkerAsync(
             TimeSpan workerSkew
         )
         {
@@ -659,7 +659,7 @@ public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : T
             state
                 .SetProperty(static x => x.Status, JobStatus.Succeeded)
                 .SetProperty(static x => x.ExecutedAt, dbBefore.Add(workerSkew))
-                .SetProperty(static x => x.ElapsedTime, 1L);
+                .SetProperty(static x => x.ElapsedMilliseconds, 1L);
 
             (await host.Persistence.UpdateTimeJobAsync(state, ct)).Should().Be(1);
 
@@ -667,18 +667,18 @@ public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : T
             var wait = steps.Single(s => string.Equals(s.StepName, "wait", StringComparison.Ordinal));
             wait.Status.Should()
                 .Be(JobStatus.Idle, "a 30s wait must not expire immediately under a -60s skewed worker");
-            return (wait.WaitArmedAt!.Value, wait.ExecutionTime!.Value, dbBefore);
+            return (wait.WaitArmedAt!.Value, wait.ScheduledAt!.Value, dbBefore);
         }
 
         // Behind worker (-60s): 30s wait must NOT expire immediately and must arm near database clock.
-        var (behindArmedAt, behindExecTime, behindDbNow) = await armWithSkewedWorkerAsync(TimeSpan.FromSeconds(-60));
+        var (behindArmedAt, behindScheduledAt, behindDbNow) = await armWithSkewedWorkerAsync(TimeSpan.FromSeconds(-60));
         behindArmedAt.Should().BeCloseTo(behindDbNow, TimeSpan.FromSeconds(15));
-        behindExecTime.Should().Be(behindArmedAt.UtcDateTime.AddSeconds(30));
+        behindScheduledAt.Should().Be(behindArmedAt.UtcDateTime.AddSeconds(30));
 
         // Ahead worker (+60s): 30s wait must NOT stretch to 90s; it must arm near database clock.
-        var (aheadArmedAt, aheadExecTime, aheadDbNow) = await armWithSkewedWorkerAsync(TimeSpan.FromSeconds(60));
+        var (aheadArmedAt, aheadScheduledAt, aheadDbNow) = await armWithSkewedWorkerAsync(TimeSpan.FromSeconds(60));
         aheadArmedAt.Should().BeCloseTo(aheadDbNow, TimeSpan.FromSeconds(15));
-        aheadExecTime.Should().Be(aheadArmedAt.UtcDateTime.AddSeconds(30));
+        aheadScheduledAt.Should().Be(aheadArmedAt.UtcDateTime.AddSeconds(30));
     }
 
     [Fact]

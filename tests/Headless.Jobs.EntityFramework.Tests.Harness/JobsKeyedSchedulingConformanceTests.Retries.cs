@@ -55,7 +55,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             var row = context.ChangeTracker.Entries<RetryTimeJob>().Single().Entity;
             // Mutations after the first durable write must not contaminate the replacement attempt.
             row.Request![0] = 99;
-            row.RetryIntervals![0] = 99;
+            row.RetryDelays![0] = TimeSpan.FromSeconds(99);
             row.CustomLabel = "failed-attempt";
         });
         await using var host = await _CreateRetryHostAsync(fault);
@@ -78,13 +78,13 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         candidate.BusinessKey.Should().Be(key.Value);
         candidate.Generation.Should().Be(result.Generation);
         candidate.Request.Should().Equal(1, 2, 3);
-        candidate.RetryIntervals.Should().Equal(2, 5);
+        candidate.RetryDelays.Should().Equal(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5));
         candidate.CustomLabel.Should().Be("consumer-value");
 
         await using var context = await _CreateRetryContextAsync(host);
         var stored = await context.Set<RetryTimeJob>().SingleAsync(row => row.Id == result.RunId, AbortToken);
         stored.Request.Should().Equal(1, 2, 3);
-        stored.RetryIntervals.Should().Equal(2, 5);
+        stored.RetryDelays.Should().Equal(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5));
         stored.CustomLabel.Should().Be("consumer-value");
         stored.IntentFingerprint.Should().Be(candidate.IntentFingerprint);
         (await context.Set<RetryTimeJob>().CountAsync(AbortToken)).Should().Be(replace ? 2 : 1);
@@ -172,13 +172,13 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
                 "chain" => store.AddTimeJobsAsync([root], AbortToken),
                 "seeded-roots" => store.AddTimeJobsAsync(
                     [root, other],
-                    static (_, storeUtcNow) => storeUtcNow.AddHours(1),
+                    static (_, storeNow) => storeNow.AddHours(1),
                     AbortToken
                 ),
                 "cron" => store.InsertCronJobsAsync([_CronCandidate(), _CronCandidate()], AbortToken),
                 "seeded-cron" => store.InsertCronJobsAsync(
                     [_CronCandidate(), _CronCandidate()],
-                    static (_, storeUtcNow) => _PositionSeed(storeUtcNow),
+                    static (_, storeNow) => _PositionSeed(storeNow),
                     AbortToken
                 ),
                 "workflow" => _AddWorkflowAsync(store, root),
@@ -266,7 +266,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         else if (shape is "seeded-roots")
         {
             // No due time means run now: a replay that sees the failed attempt's seed would take it for the caller's.
-            root.ExecutionTime = null;
+            root.ScheduledAt = null;
         }
 
         saves.Armed = true;
@@ -280,20 +280,20 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
                 "seeded-roots" => (Task)
                     store.AddTimeJobsAsync(
                         [root],
-                        (job, storeUtcNow) =>
+                        (job, storeNow) =>
                         {
-                            dueTimesSeen.Add(((RetryTimeJob)job).ExecutionTime);
-                            return storeUtcNow;
+                            dueTimesSeen.Add(((RetryTimeJob)job).ScheduledAt);
+                            return storeNow;
                         },
                         AbortToken
                     ),
                 "cron" => store.InsertCronJobsAsync([cron], AbortToken),
                 "seeded-cron" => store.InsertCronJobsAsync(
                     [cron],
-                    (job, storeUtcNow) =>
+                    (job, storeNow) =>
                     {
-                        positionsSeen.Add(job.ReconciledThroughUtc);
-                        return _PositionSeed(storeUtcNow);
+                        positionsSeen.Add(job.ReconciledThrough);
+                        return _PositionSeed(storeNow);
                     },
                     AbortToken
                 ),
@@ -437,9 +437,9 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             Id = Guid.NewGuid(),
             Function = "deadline",
             ContractVersion = "1",
-            ExecutionTime = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddTicks(7),
+            ScheduledAt = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddTicks(7),
             Request = [1, 2, 3],
-            RetryIntervals = [2, 5],
+            RetryDelays = [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5)],
             CustomLabel = "consumer-value",
         };
 
@@ -451,8 +451,8 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             Expression = "0 0 * * * *",
         };
 
-    private static CronSchedulePositionSeed _PositionSeed(DateTime storeUtcNow) =>
-        new() { ReconciledThroughUtc = storeUtcNow, NextDueUtc = storeUtcNow.AddHours(1) };
+    private static CronSchedulePositionSeed _PositionSeed(DateTime storeNow) =>
+        new() { ReconciledThrough = storeNow, NextDueAt = storeNow.AddHours(1) };
 
     private static Task<TimeJobDueTimeSeedResult> _AddWorkflowAsync(
         IJobPersistenceProvider<RetryTimeJob, CronJobEntity> store,

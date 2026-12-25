@@ -77,8 +77,8 @@ public class JobCompensationDescriptorEntity
     /// <summary>Frozen retry budget captured at registration.</summary>
     public virtual int Retries { get; set; }
 
-    /// <summary>Frozen per-retry delay intervals in seconds captured at registration.</summary>
-    public virtual int[]? RetryIntervals { get; set; }
+    /// <summary>Frozen delay before each retry, captured at registration.</summary>
+    public virtual TimeSpan[]? RetryDelays { get; set; }
 
     /// <summary>Frozen formatting culture tag captured at registration.</summary>
     public virtual string? Culture { get; set; }
@@ -111,7 +111,7 @@ public class JobCompensationDescriptorEntity
     {
         var clone = (JobCompensationDescriptorEntity)MemberwiseClone();
         clone.Request = Request?.ToArray();
-        clone.RetryIntervals = RetryIntervals?.ToArray();
+        clone.RetryDelays = RetryDelays?.ToArray();
         return clone;
     }
 }

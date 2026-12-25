@@ -52,8 +52,8 @@ public sealed class UnregisteredFunctionReleaseTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = "not-on-this-node",
             Type = JobType.TimeJob,
-            ExecutionTime = _ScheduledAt,
-            RetryIntervals = [0],
+            ScheduledAt = _ScheduledAt,
+            RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,
             RunCondition = RunCondition.OnSuccess,
             // CachedDelegate deliberately left unset — the registry miss shape.
@@ -110,8 +110,8 @@ public sealed class UnregisteredFunctionReleaseTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = "registered-parent",
             Type = JobType.TimeJob,
-            ExecutionTime = _ScheduledAt,
-            RetryIntervals = [0],
+            ScheduledAt = _ScheduledAt,
+            RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,
             CachedDelegate = (_, _, _) => Task.CompletedTask,
         };
@@ -121,8 +121,8 @@ public sealed class UnregisteredFunctionReleaseTests : TestBase
             ParentId = parent.JobId,
             FunctionName = "not-on-this-node",
             Type = JobType.TimeJob,
-            ExecutionTime = _ScheduledAt,
-            RetryIntervals = [0],
+            ScheduledAt = _ScheduledAt,
+            RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Idle,
             RunCondition = runCondition,
             // CachedDelegate deliberately left unset — the registry miss shape.

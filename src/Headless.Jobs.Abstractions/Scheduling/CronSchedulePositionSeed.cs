@@ -14,11 +14,11 @@ namespace Headless.Jobs;
 [PublicAPI]
 public readonly record struct CronSchedulePositionSeed
 {
-    /// <summary>The watermark: the instant through which the schedule is reconciled at creation.</summary>
-    public required DateTime ReconciledThroughUtc { get; init; }
+    /// <summary>The watermark: the UTC instant through which the schedule is reconciled at creation.</summary>
+    public required DateTime ReconciledThrough { get; init; }
 
-    /// <summary>The first occurrence after <see cref="ReconciledThroughUtc"/> — the indexed dispatch key.</summary>
-    public required DateTime NextDueUtc { get; init; }
+    /// <summary>The first occurrence (UTC) after <see cref="ReconciledThrough"/> — the indexed dispatch key.</summary>
+    public required DateTime NextDueAt { get; init; }
 
     /// <summary>Fingerprint of the rules the position was derived under.</summary>
     public string? EvaluationFingerprint { get; init; }
@@ -34,15 +34,15 @@ public readonly record struct CronSchedulePositionSeed
 /// the occurrence-factory callback <c>UpdateCronJobsAtomicallyAsync</c> already takes.
 /// </remarks>
 /// <param name="definition">The definition being inserted.</param>
-/// <param name="storeUtcNow">The store's instant, read inside the inserting transaction.</param>
+/// <param name="storeNow">The store's UTC instant, read inside the inserting transaction.</param>
 [PublicAPI]
-public delegate CronSchedulePositionSeed CronSchedulePositionSeeder(CronJobEntity definition, DateTime storeUtcNow);
+public delegate CronSchedulePositionSeed CronSchedulePositionSeeder(CronJobEntity definition, DateTime storeNow);
 
 /// <summary>
 /// What a seeded insert actually persisted: the store anchor it used and the earliest position it wrote.
 /// </summary>
 /// <remarks>
-/// Callers arm their scheduler restart from <see cref="EarliestNextDueUtc"/> rather than from a locally computed
+/// Callers arm their scheduler restart from <see cref="EarliestNextDueAt"/> rather than from a locally computed
 /// projection. Keeping a node-computed copy alive as a second source of truth is what lets the row and the wake disagree
 /// under clock skew — the row would carry the store's projection while the restart arbitrated against this node's.
 /// </remarks>
@@ -50,19 +50,19 @@ public delegate CronSchedulePositionSeed CronSchedulePositionSeeder(CronJobEntit
 public sealed record CronSchedulePositionSeedResult
 {
     /// <summary>Nothing was inserted.</summary>
-    public static readonly CronSchedulePositionSeedResult Empty = new() { StoreUtcNow = null, AffectedRows = 0 };
+    public static readonly CronSchedulePositionSeedResult Empty = new() { StoreNow = null, AffectedRows = 0 };
 
     /// <summary>
-    /// The store instant the seed was anchored on, or <see langword="null"/> when nothing was inserted.
+    /// The store's UTC instant the seed was anchored on, or <see langword="null"/> when nothing was inserted.
     /// </summary>
-    public required DateTime? StoreUtcNow { get; init; }
+    public required DateTime? StoreNow { get; init; }
 
     /// <summary>Rows written.</summary>
     public required int AffectedRows { get; init; }
 
     /// <summary>
-    /// The earliest <see cref="CronSchedulePositionSeed.NextDueUtc"/> persisted by this insert, in the STORE's clock
-    /// domain, or <see langword="null"/> when nothing was inserted.
+    /// The earliest <see cref="CronSchedulePositionSeed.NextDueAt"/> persisted by this insert (UTC), in the
+    /// STORE's clock domain, or <see langword="null"/> when nothing was inserted.
     /// </summary>
-    public DateTime? EarliestNextDueUtc { get; init; }
+    public DateTime? EarliestNextDueAt { get; init; }
 }

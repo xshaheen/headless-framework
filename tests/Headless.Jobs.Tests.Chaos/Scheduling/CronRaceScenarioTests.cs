@@ -88,7 +88,7 @@ public abstract class CronRaceScenarioTests<TFixture>(TFixture fixture) : TestBa
                 Request = [],
             };
             await hosts[0].Services.GetRequiredService<ICronJobManager<CronJobEntity>>().AddAsync(definition, ct);
-            var anchor = (await fixture.ReadCronSchedulePositionAsync(definition.Id, ct)).ReconciledThroughUtc;
+            var anchor = (await fixture.ReadCronSchedulePositionAsync(definition.Id, ct)).ReconciledThrough;
 
             foreach (var host in hosts)
             {
@@ -218,17 +218,17 @@ public abstract class CronRaceScenarioTests<TFixture>(TFixture fixture) : TestBa
         {
             var definition = await store.GetCronJobByIdAsync(id, ct);
             var unfinished = (
-                await store.GetAllCronJobOccurrencesAsync(x => x.CronJobId == id && x.ExecutionTime <= windowEnd, ct)
+                await store.GetAllCronJobOccurrencesAsync(x => x.CronJobId == id && x.ScheduledAt <= windowEnd, ct)
             ).Count(x => x.Status is JobStatus.Idle or JobStatus.Queued or JobStatus.InProgress);
 
-            if (definition is not null && definition.NextDueUtc > windowEnd && unfinished == 0)
+            if (definition is not null && definition.NextDueAt > windowEnd && unfinished == 0)
             {
                 return null;
             }
 
             pending = string.Create(
                 CultureInfo.InvariantCulture,
-                $"next due {definition?.NextDueUtc:O}, {unfinished} unfinished occurrence(s)"
+                $"next due {definition?.NextDueAt:O}, {unfinished} unfinished occurrence(s)"
             );
             // real-wait: the nodes dispatch on the database clock; the store is the only thing that shows they caught up
             await Task.Delay(_SettlePoll, ct);

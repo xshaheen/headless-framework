@@ -192,7 +192,7 @@ public class JobExecutionState
     public JobStatus Status { get; set; }
 
     /// <summary>Wall-clock duration of the execution, in milliseconds.</summary>
-    public long ElapsedTime { get; set; }
+    public long ElapsedMilliseconds { get; set; }
 
     /// <summary>Captured exception text when the execution faulted; otherwise <see langword="null"/>.</summary>
     public string? ExceptionDetails { get; set; }
@@ -222,10 +222,10 @@ public class JobExecutionState
     public DateTimeOffset ExecutedAt { get; set; }
 
     /// <summary>
-    /// Per-attempt retry backoff intervals in seconds; <see langword="null"/> falls back to the scheduler default
+    /// The delay before each retry; <see langword="null"/> falls back to the scheduler default
     /// backoff.
     /// </summary>
-    public int[]? RetryIntervals { get; set; }
+    public TimeSpan[]? RetryDelays { get; set; }
 
     /// <summary>Whether the job's distributed lock should be released as part of persisting this state.</summary>
     public bool ReleaseLock { get; set; }
@@ -303,18 +303,18 @@ public class JobExecutionState
         ClaimGeneration is { } generation ? new(JobsLeaseTables.For(Type), JobId, generation) : null;
 
     /// <summary>The time the job was scheduled to run (UTC).</summary>
-    public DateTime ExecutionTime { get; set; }
+    public DateTime ScheduledAt { get; set; }
 
     /// <summary>
-    /// For a cron occurrence materialized by misfire recovery, the first unaccounted-for missed instant it stands in
-    /// for; <see langword="null"/> otherwise. Carried from the occurrence row to <c>JobContext</c>.
+    /// For a cron occurrence materialized by misfire recovery, the first unaccounted-for missed UTC instant it stands
+    /// in for; <see langword="null"/> otherwise. Carried from the occurrence row to <c>JobContext</c>.
     /// </summary>
     /// <remarks>
     /// This is a pass-through of durable state, not something execution derives. Every path that carries an occurrence
     /// to execution must populate it — a path that drops it silently demotes a recovery run to an ordinary one, the
     /// same way a dropped <see cref="RetryCount"/> once restored a fresh retry budget after restart.
     /// </remarks>
-    public DateTime? RecoveredFromUtc { get; set; }
+    public DateTime? RecoveredFrom { get; set; }
 
     /// <summary>The run condition that governs whether a queued occurrence is eligible to execute.</summary>
     public RunCondition RunCondition { get; set; }

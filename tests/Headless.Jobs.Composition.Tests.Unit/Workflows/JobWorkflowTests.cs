@@ -104,14 +104,14 @@ public sealed class JobWorkflowTests
     }
 
     [Fact]
-    public void per_step_options_and_execution_time_are_captured_verbatim_on_each_node()
+    public void per_step_options_and_scheduled_time_are_captured_verbatim_on_each_node()
     {
         var rootOptions = new JobOptions { Description = "root", Retries = 1 };
         var childOptions = new JobOptions
         {
             Description = "child",
             Retries = 5,
-            RetryIntervals = [1, 2, 3],
+            RetryDelays = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(3)],
             OnNodeDeath = NodeDeathPolicy.Skip,
         };
         var childTime = new DateTimeOffset(2030, 1, 2, 3, 4, 5, TimeSpan.FromHours(3));
@@ -122,9 +122,9 @@ public sealed class JobWorkflowTests
         var chain = builder.Build();
 
         chain.Root.Options.Should().BeSameAs(rootOptions);
-        chain.Root.ExecutionTime.Should().BeNull();
+        chain.Root.ScheduledAt.Should().BeNull();
         chain.Root.OnSuccess!.Options.Should().BeSameAs(childOptions);
-        chain.Root.OnSuccess.ExecutionTime.Should().Be(childTime);
+        chain.Root.OnSuccess.ScheduledAt.Should().Be(childTime);
     }
 
     [Fact]

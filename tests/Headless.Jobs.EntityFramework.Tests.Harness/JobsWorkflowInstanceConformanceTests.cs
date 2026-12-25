@@ -169,7 +169,7 @@ public abstract class JobsWorkflowInstanceConformanceTests<TFixture>(TFixture fi
 
         // Move the completion row into the overdue window (> 1s past store now) without calling ReleaseWorkflowCompletionAsync.
         await fixture.ExecuteSqlAsync(
-            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ExecutionTime\" = {fixture.UtcNowOffsetSqlExpression(-10)} "
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ScheduledAt\" = {fixture.UtcNowOffsetSqlExpression(-10)} "
                 + $"WHERE \"WorkflowId\" = @wfId AND \"Function\" = @fn;",
             ct,
             ("@wfId", wfId),
@@ -261,7 +261,7 @@ public abstract class JobsWorkflowInstanceConformanceTests<TFixture>(TFixture fi
             // Simulate multiple handler crashes/reclaims having incremented RetryCount well past Retries = 0.
             await fixture.ExecuteSqlAsync(
                 $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"RetryCount\" = 10, \"Retries\" = 0, "
-                    + $"\"ExecutionTime\" = {fixture.UtcNowOffsetSqlExpression(-5)} "
+                    + $"\"ScheduledAt\" = {fixture.UtcNowOffsetSqlExpression(-5)} "
                     + $"WHERE \"WorkflowId\" = @wfId AND \"Function\" = @fn;",
                 ct,
                 ("@wfId", wfId),

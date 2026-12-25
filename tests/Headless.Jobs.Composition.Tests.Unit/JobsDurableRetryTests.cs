@@ -32,7 +32,7 @@ public sealed class JobsDurableRetryTests : TestBase
     {
         // given
         await using var fixture = HandlerFixture.Create(rescheduled: 1);
-        var context = fixture.Context(retryIntervals: [60]);
+        var context = fixture.Context(retryDelays: [TimeSpan.FromSeconds(60)]);
 
         // when: the bound is far below the 60 s delay, so the run must end without waiting it out
         await fixture
@@ -64,7 +64,7 @@ public sealed class JobsDurableRetryTests : TestBase
     {
         // given: a job that calls a service returning a result, and lets the retry policy see the failure
         await using var fixture = HandlerFixture.Create(rescheduled: 1);
-        var context = fixture.Context(retryIntervals: [60], run: () =>
+        var context = fixture.Context(retryDelays: [TimeSpan.FromSeconds(60)], run: () =>
             Result<string>.Failure(Error.NotFound("Invoice", 7)).GetValueOrThrow()
         );
 
@@ -94,7 +94,7 @@ public sealed class JobsDurableRetryTests : TestBase
     {
         // given: the store faulted, or a peer reclaimed the row first
         await using var fixture = HandlerFixture.Create(rescheduled: throws ? null : 0);
-        var context = fixture.Context(retryIntervals: [60]);
+        var context = fixture.Context(retryDelays: [TimeSpan.FromSeconds(60)]);
 
         // when
         await fixture
@@ -117,13 +117,13 @@ public sealed class JobsDurableRetryTests : TestBase
     [InlineData(JobType.CronJobOccurrence, 60, false)]
     public async Task should_wait_in_process_when_the_retry_cannot_move_to_the_store(
         JobType type,
-        int intervalSeconds,
+        int delaySeconds,
         bool chainNode
     )
     {
         // given: a frozen clock, so a retry that waits in process never reaches its next attempt
         await using var fixture = HandlerFixture.Create(rescheduled: 1);
-        var context = fixture.Context(retryIntervals: [intervalSeconds], type: type);
+        var context = fixture.Context(retryDelays: [TimeSpan.FromSeconds(delaySeconds)], type: type);
         if (chainNode)
         {
             context.ParentId = Guid.NewGuid();
@@ -160,7 +160,7 @@ public sealed class JobsDurableRetryTests : TestBase
             var scheduler = host.Services.GetRequiredService<IJobScheduler>();
             var store = _Store(host);
             var id = await scheduler.EnqueueAsync<RetryJob>(
-                o => o.WithRetries(2).WithRetryIntervals(5).WithNodeDeathPolicy(policy),
+                o => o.WithRetries(2).WithRetryDelays(TimeSpan.FromSeconds(5)).WithNodeDeathPolicy(policy),
                 AbortToken
             );
 
@@ -171,7 +171,7 @@ public sealed class JobsDurableRetryTests : TestBase
             waiting.Status.Should().Be(JobStatus.Idle);
             waiting.Lease.State.Should().NotBe(RowLeaseState.Active);
             // The store stamps both from one read of its clock, so the delay is exact.
-            waiting.ExecutionTime.Should().Be(waiting.UpdatedAt.UtcDateTime.AddSeconds(5));
+            waiting.ScheduledAt.Should().Be(waiting.UpdatedAt.UtcDateTime.AddSeconds(5));
 
             // and the only worker runs other work meanwhile
             await scheduler.EnqueueAsync<OtherJob>(o => o.WithRetries(0), AbortToken);
@@ -182,7 +182,7 @@ public sealed class JobsDurableRetryTests : TestBase
             var done = await _WaitForAsync(store, id, row => row.Status is JobStatus.Succeeded or JobStatus.DueDone);
             done.RetryCount.Should().Be(1);
             done.ExecutedAt.Should()
-                .BeOnOrAfter(new DateTimeOffset(waiting.ExecutionTime!.Value.AddSeconds(-1), TimeSpan.Zero));
+                .BeOnOrAfter(new DateTimeOffset(waiting.ScheduledAt!.Value.AddSeconds(-1), TimeSpan.Zero));
             probe.Invocations.Should().Be(2);
         }
         finally
@@ -201,7 +201,7 @@ public sealed class JobsDurableRetryTests : TestBase
         var store = _Store(first);
         var id = await first
             .Services.GetRequiredService<IJobScheduler>()
-            .EnqueueAsync<RetryJob>(o => o.WithRetries(2).WithRetryIntervals(2), AbortToken);
+            .EnqueueAsync<RetryJob>(o => o.WithRetries(2).WithRetryDelays(TimeSpan.FromSeconds(2)), AbortToken);
         var waiting = await _WaitForAsync(store, id, row => row.RetryCount == 1);
         await first.StopAsync(AbortToken);
 
@@ -209,7 +209,7 @@ public sealed class JobsDurableRetryTests : TestBase
         var stopped = await store.GetTimeJobByIdAsync(id, AbortToken);
         stopped!.Status.Should().Be(JobStatus.Idle);
         stopped.RetryCount.Should().Be(1);
-        stopped.ExecutionTime.Should().Be(waiting.ExecutionTime);
+        stopped.ScheduledAt.Should().Be(waiting.ScheduledAt);
 
         // when
         using var second = _BuildHost(probe, store);
@@ -245,7 +245,7 @@ public sealed class JobsDurableRetryTests : TestBase
             var store = _Store(host);
             var id = await host
                 .Services.GetRequiredService<IJobScheduler>()
-                .EnqueueAsync<RetryJob>(o => o.WithRetries(2).WithRetryIntervals(2), AbortToken);
+                .EnqueueAsync<RetryJob>(o => o.WithRetries(2).WithRetryDelays(TimeSpan.FromSeconds(2)), AbortToken);
 
             // when: the callback follows the stored Failed
             await exhaustedOnce.Task.WaitAsync(_RunBound, AbortToken);
@@ -276,7 +276,7 @@ public sealed class JobsDurableRetryTests : TestBase
             var store = _Store(host);
             var id = await host
                 .Services.GetRequiredService<IJobScheduler>()
-                .EnqueueAsync<RetryJob>(o => o.WithRetries(2).WithRetryIntervals(2), AbortToken);
+                .EnqueueAsync<RetryJob>(o => o.WithRetries(2).WithRetryDelays(TimeSpan.FromSeconds(2)), AbortToken);
 
             // when
             var done = await _WaitForAsync(store, id, row => row.Status is JobStatus.Succeeded or JobStatus.DueDone);
@@ -308,7 +308,7 @@ public sealed class JobsDurableRetryTests : TestBase
             var store = _Store(host);
             var id = await host
                 .Services.GetRequiredService<IJobScheduler>()
-                .EnqueueAsync<RetryJob>(o => o.WithRetries(2).WithRetryIntervals(2), AbortToken);
+                .EnqueueAsync<RetryJob>(o => o.WithRetries(2).WithRetryDelays(TimeSpan.FromSeconds(2)), AbortToken);
 
             // when
             var done = await _WaitForAsync(store, id, row => row.Status is JobStatus.Succeeded or JobStatus.DueDone);
@@ -515,15 +515,15 @@ public sealed class JobsDurableRetryTests : TestBase
             return new HandlerFixture(services, manager, exceptionHandler, scheduler, handler, observed);
         }
 
-        public JobExecutionState Context(int[] retryIntervals, JobType type = JobType.TimeJob, Action? run = null)
+        public JobExecutionState Context(TimeSpan[] retryDelays, JobType type = JobType.TimeJob, Action? run = null)
         {
             return new JobExecutionState
             {
                 JobId = Guid.NewGuid(),
                 FunctionName = _Function,
                 Type = type,
-                ExecutionTime = _Now.UtcDateTime,
-                RetryIntervals = retryIntervals,
+                ScheduledAt = _Now.UtcDateTime,
+                RetryDelays = retryDelays,
                 Retries = 3,
                 RetryCount = 0,
                 Status = JobStatus.InProgress,

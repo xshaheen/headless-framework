@@ -43,8 +43,8 @@ public sealed class TenantIdRoundTripProviderTests : TestBase
         return new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(sp);
     }
 
-    // A root that the timed-out fallback sweep will claim: Idle + unowned, ExecutionTime well past the 1s window.
-    private static FakeTimeJob _RootTimeJob(DateTime executionTime)
+    // A root that the timed-out fallback sweep will claim: Idle + unowned, ScheduledAt well past the 1s window.
+    private static FakeTimeJob _RootTimeJob(DateTime scheduledAt)
     {
         return new FakeTimeJob
         {
@@ -52,12 +52,12 @@ public sealed class TenantIdRoundTripProviderTests : TestBase
             Function = "fn",
             Status = JobStatus.Idle,
             OnNodeDeath = NodeDeathPolicy.Retry,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
             TenantId = _RootTenant,
         };
     }
 
-    // A chain descendant: null ExecutionTime so it is materialized as part of the parent's hierarchy projection.
+    // A chain descendant: null ScheduledAt so it is materialized as part of the parent's hierarchy projection.
     private static FakeTimeJob _DescendantTimeJob(string tenantId)
     {
         return new FakeTimeJob
@@ -66,7 +66,7 @@ public sealed class TenantIdRoundTripProviderTests : TestBase
             Function = "fn",
             Status = JobStatus.Idle,
             OnNodeDeath = NodeDeathPolicy.Retry,
-            ExecutionTime = null,
+            ScheduledAt = null,
             TenantId = tenantId,
         };
     }

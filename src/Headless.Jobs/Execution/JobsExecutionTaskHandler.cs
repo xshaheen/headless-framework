@@ -574,12 +574,12 @@ internal sealed class JobsExecutionTaskHandler
         // start fractionally BEFORE its scheduled instant when the store's clock and this node's differ by a few
         // milliseconds, and no consumer expects negative lateness. For a recovery run this measures from the
         // first unaccounted-for missed instant, so it spans the unresolved outage rather than the dispatch delay.
-        var queueLateness = _Lateness(context.ExecutionTime, _timeProvider.GetUtcNow().UtcDateTime);
+        var queueLateness = _Lateness(context.ScheduledAt, _timeProvider.GetUtcNow().UtcDateTime);
 
         // A recovery run's lateness spans the outage, so it is kept apart from ordinary scheduling lag.
         _metrics.QueueLag(
             queueLateness,
-            context.RecoveredFromUtc is not null ? JobsMetrics.TriggerRecovery
+            context.RecoveredFrom is not null ? JobsMetrics.TriggerRecovery
                 : runNow ? JobsMetrics.TriggerRunNow
                 : JobsMetrics.TriggerScheduled
         );
@@ -723,7 +723,7 @@ internal sealed class JobsExecutionTaskHandler
                 return;
             }
 
-            // Only a time job owns its due instant; an occurrence's execution time identifies it.
+            // Only a time job owns its due instant; an occurrence's scheduled time identifies it.
             TimeSpan? retryAfter = null;
             if (context.Type == JobType.TimeJob && plannedRetryDelay is { } delay)
             {
@@ -920,7 +920,7 @@ internal sealed class JobsExecutionTaskHandler
                     context
                         .SetProperty(x => x.Status, JobStatus.Cancelled)
                         .SetProperty(x => x.ExecutedAt, joinCancelledAt)
-                        .SetProperty(x => x.ElapsedTime, 0L)
+                        .SetProperty(x => x.ElapsedMilliseconds, 0L)
                         .SetProperty(x => x.ExceptionDetails, joinCancelledReason)
                         .SetProperty(
                             x => x.AttemptEnd,
@@ -1008,7 +1008,7 @@ internal sealed class JobsExecutionTaskHandler
                     context
                         .SetProperty(x => x.Status, JobStatus.Failed)
                         .SetProperty(x => x.ExecutedAt, joinFailedAt)
-                        .SetProperty(x => x.ElapsedTime, 0L)
+                        .SetProperty(x => x.ElapsedMilliseconds, 0L)
                         .SetProperty(x => x.ExceptionDetails, joinFailedDetails)
                         .SetProperty(x => x.FailureFingerprint, JobFailureFingerprints.JoinBranchesNotSucceeded)
                         .SetProperty(
@@ -1085,7 +1085,7 @@ internal sealed class JobsExecutionTaskHandler
                 context
                     .SetProperty(x => x.Status, JobStatus.Failed)
                     .SetProperty(x => x.ExecutedAt, exhaustedAt)
-                    .SetProperty(x => x.ElapsedTime, 0L)
+                    .SetProperty(x => x.ElapsedMilliseconds, 0L)
                     .SetProperty(x => x.ExceptionDetails, exhaustedDetails)
                     // The exception above is built here and never thrown, so it has no frames to fingerprint: the
                     // cause gets its fixed fingerprint instead.
@@ -1209,7 +1209,7 @@ internal sealed class JobsExecutionTaskHandler
             }
 
             // Only a standalone time job owns its due instant outright, so only it waits out a long retry delay in the
-            // store: an occurrence's execution time identifies it, and a chain node's due time and claim belong to its
+            // store: an occurrence's scheduled time identifies it, and a chain node's due time and claim belong to its
             // tree, which the root's run holds together.
             var canDefer =
                 context.Type == JobType.TimeJob
@@ -1363,8 +1363,8 @@ internal sealed class JobsExecutionTaskHandler
                                 Type = context.Type,
                                 RetryCount = retryCount,
                                 IsDue = isDue,
-                                ScheduledFor = context.ExecutionTime,
-                                RecoveredFromUtc = context.RecoveredFromUtc,
+                                ScheduledFor = context.ScheduledAt,
+                                RecoveredFrom = context.RecoveredFrom,
                                 JoinPolicy = context.JoinPolicy,
                                 WorkflowId = context.WorkflowId,
                                 StepName = context.StepName,
@@ -1948,7 +1948,7 @@ internal sealed class JobsExecutionTaskHandler
                     context
                         .SetProperty(x => x.Status, JobStatus.Cancelled)
                         .SetProperty(x => x.ExecutedAt, cancelledAt)
-                        .SetProperty(x => x.ElapsedTime, stopWatch.ElapsedMilliseconds)
+                        .SetProperty(x => x.ElapsedMilliseconds, stopWatch.ElapsedMilliseconds)
                         .SetProperty(x => x.ExceptionDetails, cancelledDetails)
                         .SetProperty(
                             x => x.AttemptEnd,
@@ -2019,7 +2019,7 @@ internal sealed class JobsExecutionTaskHandler
                     context
                         .SetProperty(x => x.Status, ex.Status)
                         .SetProperty(x => x.ExecutedAt, terminatedAt)
-                        .SetProperty(x => x.ElapsedTime, stopWatch.ElapsedMilliseconds)
+                        .SetProperty(x => x.ElapsedMilliseconds, stopWatch.ElapsedMilliseconds)
                         .SetProperty(
                             x => x.AttemptEnd,
                             attemptEnd(_AttemptOutcomeOf(ex.Status), terminatedAt, terminateReason)
@@ -2123,7 +2123,7 @@ internal sealed class JobsExecutionTaskHandler
 
             var completedAt = _timeProvider.GetUtcNow();
             context
-                .SetProperty(x => x.ElapsedTime, stopWatch.ElapsedMilliseconds)
+                .SetProperty(x => x.ElapsedMilliseconds, stopWatch.ElapsedMilliseconds)
                 .SetProperty(x => x.ExecutedAt, completedAt);
 
             if (success)
@@ -2554,7 +2554,7 @@ internal sealed class JobsExecutionTaskHandler
         context
             .SetProperty(x => x.Status, JobStatus.Cancelled)
             .SetProperty(x => x.ExecutedAt, cancelledAt)
-            .SetProperty(x => x.ElapsedTime, 0L)
+            .SetProperty(x => x.ElapsedMilliseconds, 0L)
             .SetProperty(x => x.ExceptionDetails, reason)
             .SetProperty(x => x.FailureFingerprint, value: null)
             .SetProperty(

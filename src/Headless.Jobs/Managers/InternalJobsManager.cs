@@ -222,35 +222,35 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         // poll — and the remaining null case (no coordination membership, or a wake driven only by an already-stored
         // occurrence, whose read reports no anchor) leaves the offset the scheduler last observed in place instead of
         // asserting the clocks agree.
-        var storeUtcNow = minCronGroup?.StoreUtcNow ?? minTimeJobs.StoreUtcNow ?? deadlinePeek.StoreUtcNow;
+        var storeNow = minCronGroup?.StoreNow ?? minTimeJobs.StoreNow ?? deadlinePeek.StoreNow;
         var cronTime = minCronGroup?.Key;
-        var timeJobTime = minTimeJobs.Jobs.Length > 0 ? minTimeJobs.Jobs[0].ExecutionTime : null;
-        var deadlineTime = deadlinePeek.NextWakeUtc;
+        var timeJobTime = minTimeJobs.Jobs.Length > 0 ? minTimeJobs.Jobs[0].ScheduledAt : null;
+        var deadlineTime = deadlinePeek.NextWakeAt;
 
         if (cronTime is null && timeJobTime is null && deadlineTime is null && !deadlinePeek.HasDueExpired)
         {
-            return (new JobsWakeSchedule(storeUtcNow, WakeAtStoreUtc: null), []);
+            return (new JobsWakeSchedule(storeNow, WakeAtStore: null), []);
         }
 
-        DateTime? wakeAtStoreUtc = null;
+        DateTime? wakeAtStore = null;
         var includeTimeJobs = false;
 
         if (cronTime is null && timeJobTime is not null)
         {
             includeTimeJobs = true;
-            wakeAtStoreUtc = _NotBefore(timeJobTime.Value, storeUtcNow);
+            wakeAtStore = _NotBefore(timeJobTime.Value, storeNow);
         }
         else if (timeJobTime is null && cronTime is not null)
         {
-            wakeAtStoreUtc = _NotBefore(cronTime.Value, storeUtcNow);
+            wakeAtStore = _NotBefore(cronTime.Value, storeNow);
         }
         else if (cronTime is not null && timeJobTime is not null)
         {
             // Both are clamped to the anchor first, so two already-overdue instants tie instead of ordering by how
             // far each fell behind — the same arbitration the previous clamped-duration comparison made, now with one
             // anchor under both sides rather than the store's under cron and this node's under time jobs.
-            var cronWake = _NotBefore(cronTime.Value, storeUtcNow);
-            var timeJobWake = _NotBefore(timeJobTime.Value, storeUtcNow);
+            var cronWake = _NotBefore(cronTime.Value, storeNow);
+            var timeJobWake = _NotBefore(timeJobTime.Value, storeNow);
             var cronSecond = new DateTime(
                 cronTime.Value.Year,
                 cronTime.Value.Month,
@@ -271,28 +271,28 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             if (cronSecond == timeSecond)
             {
                 includeTimeJobs = true;
-                wakeAtStoreUtc = cronWake < timeJobWake ? cronWake : timeJobWake;
+                wakeAtStore = cronWake < timeJobWake ? cronWake : timeJobWake;
             }
             else if (cronWake < timeJobWake)
             {
-                wakeAtStoreUtc = cronWake;
+                wakeAtStore = cronWake;
             }
             else
             {
                 includeTimeJobs = true;
-                wakeAtStoreUtc = timeJobWake;
+                wakeAtStore = timeJobWake;
             }
         }
 
         if (deadlinePeek.HasDueExpired)
         {
-            var dueNow = storeUtcNow ?? deadlineTime ?? timeProvider.GetUtcNow().UtcDateTime;
-            wakeAtStoreUtc = wakeAtStoreUtc is { } current && current < dueNow ? current : dueNow;
+            var dueNow = storeNow ?? deadlineTime ?? timeProvider.GetUtcNow().UtcDateTime;
+            wakeAtStore = wakeAtStore is { } current && current < dueNow ? current : dueNow;
         }
-        else if (deadlineTime is { } nextDeadlineUtc)
+        else if (deadlineTime is { } nextDeadlineAt)
         {
-            var deadlineWake = _NotBefore(nextDeadlineUtc, storeUtcNow);
-            wakeAtStoreUtc = wakeAtStoreUtc is { } current && current < deadlineWake ? current : deadlineWake;
+            var deadlineWake = _NotBefore(nextDeadlineAt, storeNow);
+            wakeAtStore = wakeAtStore is { } current && current < deadlineWake ? current : deadlineWake;
         }
 
         // The group's watermarks were already advanced and committed inside _GetEarliestCronJobGroupAsync, so the
@@ -305,26 +305,25 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         // refusing would re-poll without a delay, so the group is claimed.
         var cronItemsDue =
             minCronGroup is { Items.Length: > 0 } cronGroup
-            && (storeUtcNow is not { } cronAnchor || cronGroup.Key <= cronAnchor);
+            && (storeNow is not { } cronAnchor || cronGroup.Key <= cronAnchor);
 
         if (cronItemsDue)
         {
             // Materialization is the authoritative store-time due decision. A lagging node clock must not make the
             // scheduler sleep after the store has committed and claimed a due occurrence; its lease is already live.
             // Waking at the anchor itself is a zero remaining; with no anchor the schedule reports zero anyway.
-            wakeAtStoreUtc = storeUtcNow ?? wakeAtStoreUtc;
+            wakeAtStore = storeNow ?? wakeAtStore;
         }
 
         var deadlinesDue =
-            deadlinePeek.HasDueExpired
-            || (deadlineTime is { } dt && (storeUtcNow is not { } dlAnchor || dt <= dlAnchor));
+            deadlinePeek.HasDueExpired || (deadlineTime is { } dt && (storeNow is not { } dlAnchor || dt <= dlAnchor));
 
-        if (!includeTimeJobs && wakeAtStoreUtc is null && !deadlinesDue)
+        if (!includeTimeJobs && wakeAtStore is null && !deadlinesDue)
         {
-            return (new JobsWakeSchedule(storeUtcNow, WakeAtStoreUtc: null), []);
+            return (new JobsWakeSchedule(storeNow, WakeAtStore: null), []);
         }
 
-        var wake = new JobsWakeSchedule(storeUtcNow, wakeAtStoreUtc);
+        var wake = new JobsWakeSchedule(storeNow, wakeAtStore);
 
         JobExecutionState[] cronFunctions = [];
         JobExecutionState[] timeFunctions = [];
@@ -349,7 +348,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             // second, so the store is never asked for a row it would refuse and the claim-conflict count stays
             // truthful. With no store anchor there is nothing to measure due-ness against, so the provider's own due
             // filter decides.
-            var timeJobsDue = storeUtcNow is not { } anchor || timeJobTime <= anchor;
+            var timeJobsDue = storeNow is not { } anchor || timeJobTime <= anchor;
 
             if (includeTimeJobs && minTimeJobs.Jobs.Length > 0 && timeJobsDue)
             {
@@ -420,9 +419,9 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
 
     // Clamps a due instant forward to the store anchor, so an overdue instant becomes "wake now" rather than a
     // negative remaining. With no anchor the instant stands as read.
-    private static DateTime _NotBefore(DateTime target, DateTime? storeUtcNow)
+    private static DateTime _NotBefore(DateTime target, DateTime? storeNow)
     {
-        return storeUtcNow is { } anchor && target < anchor ? anchor : target;
+        return storeNow is { } anchor && target < anchor ? anchor : target;
     }
 
     private JobExecutionState _BuildQueuedTimeJobContext(TimeJobEntity timeJob)
@@ -438,7 +437,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             Type = JobType.TimeJob,
             Retries = timeJob.Retries,
             RetryCount = timeJob.RetryCount,
-            RetryIntervals = timeJob.RetryIntervals,
+            RetryDelays = timeJob.RetryDelays,
             TenantId = timeJob.TenantId,
             Culture = timeJob.Culture,
             UICulture = timeJob.UICulture,
@@ -457,7 +456,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             CompensationForStepId = timeJob.CompensationForStepId,
             CompensationOrdinal = timeJob.CompensationOrdinal,
             CompensationAttemptTimeoutTicks = timeJob.CompensationAttemptTimeoutTicks,
-            ExecutionTime = timeJob.ExecutionTime ?? timeProvider.GetUtcNow().UtcDateTime,
+            ScheduledAt = timeJob.ScheduledAt ?? timeProvider.GetUtcNow().UtcDateTime,
             ClaimOwner = timeJob.Lease.Holder,
             ClaimGeneration = timeJob.Lease.Generation,
         };
@@ -491,7 +490,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             TenantId = child.TenantId,
             Culture = child.Culture,
             UICulture = child.UICulture,
-            RetryIntervals = child.RetryIntervals,
+            RetryDelays = child.RetryDelays,
             ParentId = child.ParentId,
             WorkflowId = child.WorkflowId,
             StepName = child.StepName,
@@ -530,7 +529,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
 
     private async Task<(
         DateTime Key,
-        DateTime? StoreUtcNow,
+        DateTime? StoreNow,
         JobManagerDispatchContext[] Items
     )?> _GetEarliestCronJobGroupAsync(CancellationToken cancellationToken = default)
     {
@@ -594,7 +593,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
 
             if (selectable.Count > 0)
             {
-                return new CronDispatchCandidates { Candidates = selectable, StoreUtcNow = page.StoreUtcNow };
+                return new CronDispatchCandidates { Candidates = selectable, StoreNow = page.StoreNow };
             }
 
             // A short page means the store had nothing beyond it, so there is no healthy definition hiding behind this
@@ -605,7 +604,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             }
 
             var last = page.Candidates[^1];
-            after = new CronDispatchCandidateCursor(last.NextDueUtc, last.CronJobId);
+            after = new CronDispatchCandidateCursor(last.NextDueAt, last.CronJobId);
         }
     }
 
@@ -670,7 +669,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
     /// </summary>
     private async Task<(
         DateTime Next,
-        DateTime? StoreUtcNow,
+        DateTime? StoreNow,
         JobManagerDispatchContext[] Items
     )?> _EarliestCronJobGroupAsync(
         CronDispatchCandidates? candidates,
@@ -687,21 +686,21 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         {
             // The projection IS the wake instant. Nothing is recomputed here, which is the point: the store already
             // decided when this definition next comes up.
-            var earliestProjection = candidates.Candidates[0].NextDueUtc;
+            var earliestProjection = candidates.Candidates[0].NextDueAt;
             wakeInstant = earliestProjection;
 
             // Decide which group wins BEFORE advancing anything. The advance commits durable state: a watermark moved
             // past an instant this method then declines to return is an occurrence nothing will ever materialize, and
             // slice 1 has no recovery path to re-derive it. An already-materialized occurrence that sorts strictly
             // earlier wins outright, so in that case nothing advances and the projection waits for the next wake.
-            var storedWinsOutright = earliestStored is not null && earliestStored.ExecutionTime < earliestProjection;
+            var storedWinsOutright = earliestStored is not null && earliestStored.ScheduledAt < earliestProjection;
 
             // Due-ness compares two values from one server snapshot, so it is the store's decision, not this node's.
             // The advance re-asserts it atomically, so this comparison selects work rather than authorizing it.
-            if (!storedWinsOutright && earliestProjection <= candidates.StoreUtcNow)
+            if (!storedWinsOutright && earliestProjection <= candidates.StoreNow)
             {
                 // Ordered by projection, so the tie group is a prefix.
-                var tieGroup = candidates.Candidates.TakeWhile(x => x.NextDueUtc == earliestProjection).ToArray();
+                var tieGroup = candidates.Candidates.TakeWhile(x => x.NextDueAt == earliestProjection).ToArray();
 
                 // Decide whether the peeked row sits at this tie group's instant BEFORE any I/O starts. This is a pure
                 // comparison, and resolving it up front is what lets the advances run concurrently without racing on
@@ -717,7 +716,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                     if (
                         earliestStored is not null
                         && earliestStored.CronJobId == tieGroup[index].CronJobId
-                        && earliestStored.ExecutionTime == tieGroup[index].NextDueUtc
+                        && earliestStored.ScheduledAt == tieGroup[index].NextDueAt
                     )
                     {
                         storedConsumed = true;
@@ -741,9 +740,9 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                         // instant) and never from its occurrence history. That is what makes an upgrade unable to
                         // replay a backlog: an unset watermark sorts first and would otherwise look infinitely behind.
                         wave[index] =
-                            candidate.NextDueUtc == default
-                                ? _InitializeAndSkipDispatchAsync(candidate, candidates.StoreUtcNow, cancellationToken)
-                                : _TryAdvanceForDispatchAsync(candidate, candidates.StoreUtcNow, cancellationToken);
+                            candidate.NextDueAt == default
+                                ? _InitializeAndSkipDispatchAsync(candidate, candidates.StoreNow, cancellationToken)
+                                : _TryAdvanceForDispatchAsync(candidate, candidates.StoreNow, cancellationToken);
                     }
 
                     var waveResults = await Task.WhenAll(wave).ConfigureAwait(false);
@@ -775,7 +774,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
 
         if (earliestStored is not null && !storedConsumed)
         {
-            var storedTime = earliestStored.ExecutionTime;
+            var storedTime = earliestStored.ScheduledAt;
             var storedItem = new JobManagerDispatchContext(earliestStored.CronJobId)
             {
                 FunctionName = earliestStored.CronJob.Function,
@@ -784,11 +783,11 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                 IsPaused = earliestStored.CronJob.IsPaused,
                 ScheduleRevision = earliestStored.CronJob.ScheduleRevision,
                 Retries = earliestStored.CronJob.Retries,
-                RetryIntervals = earliestStored.CronJob.RetryIntervals,
+                RetryDelays = earliestStored.CronJob.RetryDelays,
                 OnNodeDeath = earliestStored.CronJob.OnNodeDeath,
                 NextCronOccurrence = new NextCronOccurrence(earliestStored.Id, earliestStored.CreatedAt)
                 {
-                    RecoveredFromUtc = earliestStored.RecoveredFromUtc,
+                    RecoveredFrom = earliestStored.RecoveredFrom,
                 },
             };
 
@@ -803,7 +802,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                     dispatched!.Add(storedItem);
                 }
 
-                return (dispatchInstant.Value, candidates?.StoreUtcNow, dispatched!.ToArray());
+                return (dispatchInstant.Value, candidates?.StoreNow, dispatched!.ToArray());
             }
 
             // Nothing advanced this wake, so the stored occurrence is the only thing to claim. The wake instant is
@@ -811,21 +810,21 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             // sooner would dispatch that projection late by the difference.
             if (wakeInstant is not null && wakeInstant.Value < storedTime)
             {
-                return (wakeInstant.Value, candidates?.StoreUtcNow, []);
+                return (wakeInstant.Value, candidates?.StoreNow, []);
             }
 
-            return (storedTime, candidates?.StoreUtcNow, [storedItem]);
+            return (storedTime, candidates?.StoreNow, [storedItem]);
         }
 
         if (dispatchInstant is not null)
         {
-            return (dispatchInstant.Value, candidates?.StoreUtcNow, dispatched!.ToArray());
+            return (dispatchInstant.Value, candidates?.StoreNow, dispatched!.ToArray());
         }
 
         // Nothing to claim, but still report the earliest projection so the loop sleeps to it rather than to a
         // recomputed instant. A lost advance race lands here too: the winner moved the projection, so the next wake
         // reads the new one.
-        return wakeInstant is null ? null : (wakeInstant.Value, candidates?.StoreUtcNow, []);
+        return wakeInstant is null ? null : (wakeInstant.Value, candidates?.StoreNow, []);
     }
 
     /// <summary>
@@ -839,11 +838,11 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
     /// </remarks>
     private async Task<JobManagerDispatchContext?> _InitializeAndSkipDispatchAsync(
         CronDispatchCandidate candidate,
-        DateTime storeUtcNow,
+        DateTime storeNow,
         CancellationToken cancellationToken
     )
     {
-        await _InitializeSchedulePositionAsync(candidate, storeUtcNow, cancellationToken).ConfigureAwait(false);
+        await _InitializeSchedulePositionAsync(candidate, storeNow, cancellationToken).ConfigureAwait(false);
 
         return null;
     }
@@ -858,13 +857,13 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
     /// </remarks>
     private async Task _InitializeSchedulePositionAsync(
         CronDispatchCandidate candidate,
-        DateTime storeUtcNow,
+        DateTime storeNow,
         CancellationToken cancellationToken
     )
     {
         var firstOccurrence = cronScheduleCache.GetNextOccurrenceOrDefault(
             candidate.Expression,
-            storeUtcNow,
+            storeNow,
             candidate.TimeZoneId
         );
 
@@ -873,11 +872,11 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                 new CronScheduleAdvance
                 {
                     CronJobId = candidate.CronJobId,
-                    ObservedReconciledThroughUtc = candidate.ReconciledThroughUtc,
-                    ObservedNextDueUtc = candidate.NextDueUtc,
+                    ObservedReconciledThrough = candidate.ReconciledThrough,
+                    ObservedNextDueAt = candidate.NextDueAt,
                     ExpectedScheduleRevision = candidate.ScheduleRevision,
-                    ReconciledThroughUtc = storeUtcNow,
-                    NextDueUtc = firstOccurrence ?? DateTime.MaxValue,
+                    ReconciledThrough = storeNow,
+                    NextDueAt = firstOccurrence ?? DateTime.MaxValue,
                     // Stamped with the position it describes, so the sweep can tell a definition positioned under
                     // current rules from one carrying no record of how it was positioned at all.
                     EvaluationFingerprint = cronScheduleCache.ComputeEvaluationFingerprint(candidate.TimeZoneId),
@@ -899,8 +898,8 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
     private async Task<JobManagerDispatchContext?> _ApplyRecoveryForDispatchAsync(
         CronDispatchCandidate candidate,
         CronPendingEvaluation pending,
-        DateTime earliestMissedUtc,
-        DateTime storeUtcNow,
+        DateTime earliestMissedAt,
+        DateTime storeNow,
         CancellationToken cancellationToken
     )
     {
@@ -908,13 +907,13 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         // selected again.
         var nextAfterRecovery = cronScheduleCache.GetNextOccurrenceOrDefault(
             candidate.Expression,
-            storeUtcNow,
+            storeNow,
             candidate.TimeZoneId
         );
-        var boundedProgressThroughUtc = pending.LatestPendingUtc ?? storeUtcNow;
+        var boundedProgressThrough = pending.LatestPendingAt ?? storeNow;
         var nextAfterBoundedProgress = cronScheduleCache.GetNextOccurrenceOrDefault(
             candidate.Expression,
-            boundedProgressThroughUtc,
+            boundedProgressThrough,
             candidate.TimeZoneId
         );
 
@@ -923,21 +922,21 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                 new CronRecoveryRequest
                 {
                     CronJobId = candidate.CronJobId,
-                    ObservedReconciledThroughUtc = candidate.ReconciledThroughUtc,
-                    ObservedNextDueUtc = candidate.NextDueUtc,
+                    ObservedReconciledThrough = candidate.ReconciledThrough,
+                    ObservedNextDueAt = candidate.NextDueAt,
                     ExpectedScheduleRevision = candidate.ScheduleRevision,
-                    RecoveredThroughUtc = storeUtcNow,
-                    NextDueUtc = nextAfterRecovery ?? DateTime.MaxValue,
+                    RecoveredThrough = storeNow,
+                    NextDueAt = nextAfterRecovery ?? DateTime.MaxValue,
                     EvaluationFingerprint = cronScheduleCache.ComputeEvaluationFingerprint(candidate.TimeZoneId),
-                    BoundedProgressThroughUtc = boundedProgressThroughUtc,
-                    NextDueAfterBoundedProgressUtc = nextAfterBoundedProgress ?? DateTime.MaxValue,
+                    BoundedProgressThrough = boundedProgressThrough,
+                    NextDueAfterBoundedProgress = nextAfterBoundedProgress ?? DateTime.MaxValue,
                     EvaluationSaturated = pending.CountSaturated,
                     Policy = candidate.OnMissedRun,
-                    EarliestMissedUtc = earliestMissedUtc,
-                    MissedInstantsUtc = pending.PendingInstantsUtc,
+                    EarliestMissedAt = earliestMissedAt,
+                    MissedInstants = pending.PendingInstants,
                     CoalescedOccurrenceId = guidGenerator.Create(),
                     OnNodeDeath = candidate.OnNodeDeath,
-                    OperationTimeUtc = new DateTimeOffset(storeUtcNow, TimeSpan.Zero),
+                    AuditAt = new DateTimeOffset(storeNow, TimeSpan.Zero),
                 },
                 cancellationToken
             )
@@ -956,8 +955,8 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                 candidate.OnMissedRun,
                 pending.PendingCount,
                 pending.CountSaturated,
-                earliestMissedUtc,
-                pending.LatestPendingUtc ?? earliestMissedUtc,
+                earliestMissedAt,
+                pending.LatestPendingAt ?? earliestMissedAt,
                 recovery.SkippedOccurrenceCount
             );
 
@@ -983,7 +982,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                     candidate.CronJobId,
                     candidate.FunctionName,
                     overlapSkippedRun.Id,
-                    overlapSkippedRun.ExecutionTime,
+                    overlapSkippedRun.ScheduledAt,
                     isRecoveryRun: true
                 );
 
@@ -997,7 +996,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             return null;
         }
 
-        if (recovery.CoalescedRun.ExecutionTime != earliestMissedUtc)
+        if (recovery.CoalescedRun.ScheduledAt != earliestMissedAt)
         {
             // Coalesce stepped past the occupied earliest instant, so the run's instant no longer matches this
             // wake's dispatch key and the keyed claim would find zero rows. The run is durably Idle at a past
@@ -1014,11 +1013,11 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             IsPaused = false,
             ScheduleRevision = candidate.ScheduleRevision,
             Retries = candidate.Retries,
-            RetryIntervals = candidate.RetryIntervals,
+            RetryDelays = candidate.RetryDelays,
             OnNodeDeath = candidate.OnNodeDeath,
             NextCronOccurrence = new NextCronOccurrence(recovery.CoalescedRun.Id, recovery.CoalescedRun.CreatedAt)
             {
-                RecoveredFromUtc = recovery.CoalescedRun.RecoveredFromUtc,
+                RecoveredFrom = recovery.CoalescedRun.RecoveredFrom,
             },
         };
     }
@@ -1029,7 +1028,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
     /// </summary>
     private async Task<JobManagerDispatchContext?> _TryAdvanceForDispatchAsync(
         CronDispatchCandidate candidate,
-        DateTime storeUtcNow,
+        DateTime storeNow,
         CancellationToken cancellationToken
     )
     {
@@ -1039,38 +1038,32 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         var pending = cronScheduleCache.EvaluatePending(
             candidate.Expression,
             candidate.TimeZoneId,
-            candidate.ReconciledThroughUtc,
-            storeUtcNow,
+            candidate.ReconciledThrough,
+            storeNow,
             candidate.MissedRunGraceSeconds
         );
 
-        if (pending.IsRecovery && pending.EarliestPendingUtc is { } earliestMissed)
+        if (pending.IsRecovery && pending.EarliestPendingAt is { } earliestMissed)
         {
-            return await _ApplyRecoveryForDispatchAsync(
-                    candidate,
-                    pending,
-                    earliestMissed,
-                    storeUtcNow,
-                    cancellationToken
-                )
+            return await _ApplyRecoveryForDispatchAsync(candidate, pending, earliestMissed, storeNow, cancellationToken)
                 .ConfigureAwait(false);
         }
 
         // Deriving a fire time from an expression is tz-database authority and stays here; the store owns
         // due-ness and the fence, never the derivation.
         //
-        // The pending walk above already evaluated this. It stops at the first instant past storeUtcNow, and when its
+        // The pending walk above already evaluated this. It stops at the first instant past storeNow, and when its
         // last pending instant IS the due one, that stopping value is by definition
-        // GetNextOccurrenceOrDefault(expression, candidate.NextDueUtc, timeZoneId) — same function, same input. Reusing
+        // GetNextOccurrenceOrDefault(expression, candidate.NextDueAt, timeZoneId) — same function, same input. Reusing
         // it removes the third evaluation from the ordinary tick, which is the hottest path in the scheduler. The
         // equality check is what keeps that sound: if the walk ended somewhere else (a backlog, or a projection that
         // disagrees with the watermark-derived instant), the value is not interchangeable and we derive it properly.
         var nextAfterDue =
-            pending.LatestPendingUtc == candidate.NextDueUtc
-                ? pending.NextAfterPendingUtc
+            pending.LatestPendingAt == candidate.NextDueAt
+                ? pending.NextAfterPendingAt
                 : cronScheduleCache.GetNextOccurrenceOrDefault(
                     candidate.Expression,
-                    candidate.NextDueUtc,
+                    candidate.NextDueAt,
                     candidate.TimeZoneId
                 );
 
@@ -1081,20 +1074,20 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                     Advance = new CronScheduleAdvance
                     {
                         CronJobId = candidate.CronJobId,
-                        ObservedReconciledThroughUtc = candidate.ReconciledThroughUtc,
-                        ObservedNextDueUtc = candidate.NextDueUtc,
+                        ObservedReconciledThrough = candidate.ReconciledThrough,
+                        ObservedNextDueAt = candidate.NextDueAt,
                         ExpectedScheduleRevision = candidate.ScheduleRevision,
-                        ReconciledThroughUtc = candidate.NextDueUtc,
+                        ReconciledThrough = candidate.NextDueAt,
                         // A schedule with no further occurrence (an exhausted or unparseable expression) parks its
                         // projection beyond any wake. Leaving the old projection in place would keep the definition
                         // permanently due and spin the scheduler at its minimum sleep forever.
-                        NextDueUtc = nextAfterDue ?? DateTime.MaxValue,
+                        NextDueAt = nextAfterDue ?? DateTime.MaxValue,
                         // The new projection was derived under this node's rules, so the row names them. Another
                         // node's fingerprint left in place would claim a projection its rules never produced.
                         EvaluationFingerprint = cronScheduleCache.ComputeEvaluationFingerprint(candidate.TimeZoneId),
                         RequireProjectionDue = true,
                     },
-                    ExecutionTimeUtc = candidate.NextDueUtc,
+                    ScheduledAt = candidate.NextDueAt,
                 },
                 cancellationToken
             )
@@ -1118,7 +1111,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                         candidate.CronJobId,
                         candidate.FunctionName,
                         skippedId,
-                        candidate.NextDueUtc,
+                        candidate.NextDueAt,
                         isRecoveryRun: false
                     );
             }
@@ -1151,7 +1144,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             IsPaused = false,
             ScheduleRevision = candidate.ScheduleRevision,
             Retries = candidate.Retries,
-            RetryIntervals = candidate.RetryIntervals,
+            RetryDelays = candidate.RetryDelays,
             OnNodeDeath = materialized.OnNodeDeath ?? candidate.OnNodeDeath,
             NextCronOccurrence = new NextCronOccurrence(occurrenceId, createdAt),
         };
@@ -1824,7 +1817,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
 
         definition.EvaluationFingerprint = cronScheduleCache.ComputeEvaluationFingerprint(definition.TimeZoneId);
         definition.FingerprintFailureCount = 0;
-        definition.FingerprintRetryAfterUtc = null;
+        definition.FingerprintRetryAfter = null;
         var updated = await persistenceProvider
             .ResumeCronJobAsync(
                 definition.Id,
@@ -2161,7 +2154,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (candidate.NextDueUtc == default)
+            if (candidate.NextDueAt == default)
             {
                 // No position yet (just created or just edited). Rebasing from its unset watermark would replay its
                 // whole history; dispatch's creation rule positions it at the store instant and stamps the current
@@ -2218,7 +2211,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                     {
                         rebasedNext = cronScheduleCache.GetNextOccurrenceOrDefault(
                             candidate.Expression,
-                            candidate.ReconciledThroughUtc,
+                            candidate.ReconciledThrough,
                             candidate.TimeZoneId
                         );
                     }
@@ -2263,7 +2256,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                         {
                             CronJobId = candidate.CronJobId,
                             ExpectedScheduleRevision = candidate.ScheduleRevision,
-                            ObservedReconciledThroughUtc = candidate.ReconciledThroughUtc,
+                            ObservedReconciledThrough = candidate.ReconciledThrough,
                             ObservedEvaluationFingerprint = candidate.EvaluationFingerprint,
                             // Setup validation guarantees FingerprintSweepInterval <= the ceiling, so the provider's
                             // MaximumDelay >= InitialDelay precondition holds and this defer can never throw the
@@ -2410,11 +2403,11 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                 new CronScheduleAdvance
                 {
                     CronJobId = candidate.CronJobId,
-                    ObservedReconciledThroughUtc = candidate.ReconciledThroughUtc,
-                    ObservedNextDueUtc = candidate.NextDueUtc,
+                    ObservedReconciledThrough = candidate.ReconciledThrough,
+                    ObservedNextDueAt = candidate.NextDueAt,
                     ExpectedScheduleRevision = candidate.ScheduleRevision,
-                    ReconciledThroughUtc = candidate.ReconciledThroughUtc,
-                    NextDueUtc = rebasedNext ?? DateTime.MaxValue,
+                    ReconciledThrough = candidate.ReconciledThrough,
+                    NextDueAt = rebasedNext ?? DateTime.MaxValue,
                     EvaluationFingerprint = currentFingerprint,
                     // Never gated on due-ness: a rule change that moves an occurrence earlier is invisible behind the
                     // stale later projection, which is exactly the case this sweep exists for.
@@ -2437,12 +2430,12 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                 candidate.FunctionName,
                 candidate.EvaluationFingerprint,
                 currentFingerprint,
-                candidate.ReconciledThroughUtc,
-                candidate.NextDueUtc,
-                advanced.NextDueUtc
+                candidate.ReconciledThrough,
+                candidate.NextDueAt,
+                advanced.NextDueAt
             );
 
-        return advanced.NextDueUtc;
+        return advanced.NextDueAt;
     }
 
     public async Task MigrateDefinedCronJobs(
@@ -2778,7 +2771,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                 context.FunctionName,
                 context.RetryCount
             );
-            _WakeSchedulerFor(result.EarliestWakeUtc);
+            _WakeSchedulerFor(result.EarliestWakeAt);
         }
         else if (result.Outcome == WorkflowWaitTimeoutOutcome.Cancelled)
         {
@@ -2790,11 +2783,11 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                 context.FunctionName,
                 context.RetryCount
             );
-            _WakeSchedulerFor(result.EarliestWakeUtc);
+            _WakeSchedulerFor(result.EarliestWakeAt);
         }
         else if (result.Outcome == WorkflowWaitTimeoutOutcome.Waiting)
         {
-            _WakeSchedulerFor(result.NextDueUtc);
+            _WakeSchedulerFor(result.NextDueAt);
         }
 
         return result;
@@ -3133,7 +3126,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             RequestPayloadBytes = undoBytes,
             Description = resolvedOptions.Description,
             Retries = resolvedOptions.Retries ?? 0,
-            RetryIntervals = resolvedOptions.RetryIntervals,
+            RetryDelays = resolvedOptions.RetryDelays,
             Culture = culture,
             UICulture = uiCulture,
             AttemptTimeoutTicks = attemptTimeout.Ticks,
@@ -3268,9 +3261,9 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         _WakeSchedulerFor(earliest);
     }
 
-    private void _WakeSchedulerFor(DateTime? earliestDueUtc)
+    private void _WakeSchedulerFor(DateTime? earliestDueAt)
     {
-        if (earliestDueUtc is null)
+        if (earliestDueAt is null)
         {
             return;
         }
@@ -3278,7 +3271,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         // Resolve the host scheduler lazily to break the JobsSchedulerBackgroundService (IJobsHostScheduler) ⇄
         // IInternalJobManager constructor cycle. Callers wake it only AFTER the write that moved the due time committed
         // (a pre-commit nudge would wake the scheduler into pre-commit state and it would sleep again).
-        serviceProvider.GetService<IJobsHostScheduler>()?.RestartIfNeeded(earliestDueUtc);
+        serviceProvider.GetService<IJobsHostScheduler>()?.RestartIfNeeded(earliestDueAt);
     }
 }
 

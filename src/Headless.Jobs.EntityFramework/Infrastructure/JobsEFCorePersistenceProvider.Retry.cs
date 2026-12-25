@@ -223,7 +223,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         {
                             untimedOrWaitIds.Add(id);
                         }
-                        else if (member.AuthoredExecutionTime is { } authored)
+                        else if (member.AuthoredScheduledAt is { } authored)
                         {
                             if (authored > nowUtc)
                             {
@@ -251,7 +251,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                 dbContext,
                                 frontierIds,
                                 now,
-                                executionTimeMode: RetryExecutionTimeMode.Now,
+                                scheduleMode: RetryScheduleMode.Now,
                                 eligibleAt: now,
                                 ct
                             )
@@ -264,7 +264,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                 dbContext,
                                 futureAuthoredIds,
                                 now,
-                                executionTimeMode: RetryExecutionTimeMode.KeepAuthored,
+                                scheduleMode: RetryScheduleMode.KeepAuthored,
                                 eligibleAt: null,
                                 ct
                             )
@@ -277,7 +277,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                 dbContext,
                                 immediateTimedIds,
                                 now,
-                                executionTimeMode: RetryExecutionTimeMode.Now,
+                                scheduleMode: RetryScheduleMode.Now,
                                 eligibleAt: null,
                                 ct
                             )
@@ -290,7 +290,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                 dbContext,
                                 untimedOrWaitIds,
                                 now,
-                                executionTimeMode: RetryExecutionTimeMode.Null,
+                                scheduleMode: RetryScheduleMode.Null,
                                 eligibleAt: null,
                                 ct
                             )
@@ -318,7 +318,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             dbContext,
                             completionIds,
                             now,
-                            executionTimeMode: RetryExecutionTimeMode.Now,
+                            scheduleMode: RetryScheduleMode.Now,
                             eligibleAt: null,
                             ct
                         )
@@ -450,7 +450,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         TDbContext dbContext,
         List<Guid> ids,
         DateTimeOffset now,
-        RetryExecutionTimeMode executionTimeMode,
+        RetryScheduleMode scheduleMode,
         DateTimeOffset? eligibleAt,
         CancellationToken cancellationToken
     )
@@ -462,36 +462,36 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         {
             var query = jobs.Where(x => ((IEnumerable<Guid>)chunk).Contains(x.Id));
 
-            switch (executionTimeMode)
+            switch (scheduleMode)
             {
-                case RetryExecutionTimeMode.Now:
+                case RetryScheduleMode.Now:
                     await query
                         .ExecuteUpdateAsync(
                             setters =>
                                 _SetRetryBaseFields(setters, now, eligibleAt)
-                                    .SetProperty(x => x.ExecutionTime, (DateTime?)nowUtc),
+                                    .SetProperty(x => x.ScheduledAt, (DateTime?)nowUtc),
                             cancellationToken
                         )
                         .ConfigureAwait(false);
                     break;
 
-                case RetryExecutionTimeMode.KeepAuthored:
+                case RetryScheduleMode.KeepAuthored:
                     await query
                         .ExecuteUpdateAsync(
                             setters =>
                                 _SetRetryBaseFields(setters, now, eligibleAt)
-                                    .SetProperty(x => x.ExecutionTime, x => x.AuthoredExecutionTime),
+                                    .SetProperty(x => x.ScheduledAt, x => x.AuthoredScheduledAt),
                             cancellationToken
                         )
                         .ConfigureAwait(false);
                     break;
 
-                case RetryExecutionTimeMode.Null:
+                case RetryScheduleMode.Null:
                     await query
                         .ExecuteUpdateAsync(
                             setters =>
                                 _SetRetryBaseFields(setters, now, eligibleAt)
-                                    .SetProperty(x => x.ExecutionTime, (DateTime?)null),
+                                    .SetProperty(x => x.ScheduledAt, (DateTime?)null),
                             cancellationToken
                         )
                         .ConfigureAwait(false);
@@ -511,7 +511,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             .SetProperty(x => x.CancelRequested, valueExpression: false)
             .SetProperty(x => x.CancelRequestedAt, (DateTimeOffset?)null)
             .SetProperty(x => x.ExecutedAt, (DateTimeOffset?)null)
-            .SetProperty(x => x.ElapsedTime, 0L)
+            .SetProperty(x => x.ElapsedMilliseconds, 0L)
             .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
             .SetProperty(x => x.ProgressPercent, (double?)null)
             .SetProperty(x => x.ProgressMessage, (string?)null)
@@ -559,7 +559,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     x.FailureFingerprint,
                     x.Function,
                     x.WaitArmedAt,
-                    x.AuthoredExecutionTime,
+                    x.AuthoredScheduledAt,
                     x.CompensationForStepId,
                     x.Lease.State,
                     x.Lease.ExpiresAt
@@ -575,7 +575,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             sql = $"""
                 SELECT {mapping.Id}, {mapping.ParentId}, {mapping.RunCondition}, {mapping.JoinId}, {mapping.JoinPolicy},
                        {mapping.Status}, {mapping.SkippedReason}, {mapping.FailureFingerprint}, {mapping.Function},
-                       {mapping.WaitArmedAt}, {mapping.AuthoredExecutionTime}, {mapping.CompensationForStepId},
+                       {mapping.WaitArmedAt}, {mapping.AuthoredScheduledAt}, {mapping.CompensationForStepId},
                        {mapping.Lease.State}, {mapping.Lease.ExpiresAt}
                 FROM {mapping.Table}
                 WHERE {mapping.WorkflowId} IS NOT NULL
@@ -593,7 +593,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             sql = $"""
                 SELECT {mapping.Id}, {mapping.ParentId}, {mapping.RunCondition}, {mapping.JoinId}, {mapping.JoinPolicy},
                        {mapping.Status}, {mapping.SkippedReason}, {mapping.FailureFingerprint}, {mapping.Function},
-                       {mapping.WaitArmedAt}, {mapping.AuthoredExecutionTime}, {mapping.CompensationForStepId},
+                       {mapping.WaitArmedAt}, {mapping.AuthoredScheduledAt}, {mapping.CompensationForStepId},
                        {mapping.Lease.State}, {mapping.Lease.ExpiresAt}
                 FROM {mapping.Table} {hint}
                 WHERE {mapping.WorkflowId} IS NOT NULL
@@ -639,7 +639,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             DateTimeOffset? waitArmedAt = await reader.IsDBNullAsync(9, cancellationToken).ConfigureAwait(false)
                 ? null
                 : await reader.GetFieldValueAsync<DateTimeOffset>(9, cancellationToken).ConfigureAwait(false);
-            DateTime? authoredExecutionTime = await reader.IsDBNullAsync(10, cancellationToken).ConfigureAwait(false)
+            DateTime? authoredScheduledAt = await reader.IsDBNullAsync(10, cancellationToken).ConfigureAwait(false)
                 ? null
                 : DateTime.SpecifyKind(reader.GetDateTime(10), DateTimeKind.Utc);
             Guid? compensationForStepId = await reader.IsDBNullAsync(11, cancellationToken).ConfigureAwait(false)
@@ -662,7 +662,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     failureFingerprint,
                     function,
                     waitArmedAt,
-                    authoredExecutionTime,
+                    authoredScheduledAt,
                     compensationForStepId,
                     leaseState,
                     leaseExpiresAt
@@ -905,7 +905,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return states;
     }
 
-    private enum RetryExecutionTimeMode
+    private enum RetryScheduleMode
     {
         Now,
         KeepAuthored,
@@ -924,7 +924,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         string? FailureFingerprint,
         string Function,
         DateTimeOffset? WaitArmedAt,
-        DateTime? AuthoredExecutionTime,
+        DateTime? AuthoredScheduledAt,
         Guid? CompensationForStepId,
         RowLeaseState LeaseState,
         DateTimeOffset? LeaseExpiresAt

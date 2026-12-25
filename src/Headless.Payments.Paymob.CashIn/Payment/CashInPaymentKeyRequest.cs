@@ -13,12 +13,15 @@ public sealed class CashInPaymentKeyRequest
         long amountCents,
         string currency = "EGP",
         bool lockOrderWhenPaid = true,
-        int? expiration = null
+        TimeSpan? expiration = null
     )
     {
-        if (expiration is not null)
+        if (expiration is { } lifetime)
         {
-            Argument.IsPositive(expiration.Value);
+            const string message = "The expiration must be a positive whole number of seconds that fits an Int32.";
+            Argument.IsPositive(lifetime, message, nameof(expiration));
+            Argument.IsZero(lifetime.Ticks % TimeSpan.TicksPerSecond, message, nameof(expiration));
+            Argument.IsLessThanOrEqualTo(lifetime.TotalSeconds, int.MaxValue, message, nameof(expiration));
         }
 
         Argument.IsPositive(integrationId);
@@ -45,7 +48,11 @@ public sealed class CashInPaymentKeyRequest
 
     public string Currency { get; }
 
-    public int? Expiration { get; }
+    /// <summary>
+    /// How long the payment key stays valid, in whole seconds because Paymob takes whole seconds. When
+    /// <see langword="null"/>, the key uses <see cref="PaymobCashInOptions.PaymentKeyLifetime"/>.
+    /// </summary>
+    public TimeSpan? Expiration { get; }
 
     public bool LockOrderWhenPaid { get; }
 

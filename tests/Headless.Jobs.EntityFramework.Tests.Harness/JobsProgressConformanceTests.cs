@@ -88,7 +88,7 @@ public abstract class JobsProgressConformanceTests<TFixture>(TFixture fixture) :
         await fixture.SeedCronJobAsync(cronId, _Function, "* * * * *", NodeDeathPolicy.Retry, ct);
         var owned = Guid.NewGuid();
         var foreign = Guid.NewGuid();
-        // Distinct instants: (CronJobId, ExecutionTime) is unique.
+        // Distinct instants: (CronJobId, ScheduledAt) is unique.
         var instant = FixedInstants.LongPastUtc;
         await _SeedOccurrenceAsync(cronId, owned, writer.OwnerTag, instant, ct);
         await _SeedOccurrenceAsync(cronId, foreign, _ForeignOwner, instant.AddMinutes(1), ct);
@@ -269,7 +269,7 @@ public abstract class JobsProgressConformanceTests<TFixture>(TFixture fixture) :
                 {
                     Id = id,
                     Function = JobsCoordinationFixtureExtensions.CoordinatedProgressFunctionName,
-                    ExecutionTime = FixedInstants.LongPastUtc,
+                    ScheduledAt = FixedInstants.LongPastUtc,
                 },
             ],
             ct
@@ -422,7 +422,7 @@ public abstract class JobsProgressConformanceTests<TFixture>(TFixture fixture) :
             // The probe's printed value is the entity type name, so the timeout names the fields that explain a stuck job.
             throw new TimeoutException(
                 $"Job {id} did not finish within 60 s; last state: status={job?.Status}, owner={job?.Lease.Holder}, "
-                    + $"lease={job?.Lease.State}/{job?.Lease.ExpiresAt:O}, executionTime={job?.ExecutionTime:O}, progress={job?.ProgressPercent}, "
+                    + $"lease={job?.Lease.State}/{job?.Lease.ExpiresAt:O}, scheduledAt={job?.ScheduledAt:O}, progress={job?.ProgressPercent}, "
                     + $"exception={job?.ExceptionMessage}",
                 e
             );

@@ -52,8 +52,9 @@ internal sealed partial class IdempotencyMiddleware(
     /// </exception>
     /// <exception cref="InvalidOperationException">
     /// Thrown when <see cref="HttpIdempotencyOptions.RequestFingerprint"/> returns <see langword="null"/> or an empty
-    /// array. Also propagated from the replay path when the response has already started before it is reached
-    /// (indicates incorrect middleware ordering).
+    /// array, or <see cref="HttpIdempotencyOptions.TransformReplayedResponse"/> returns an unusable response. Also
+    /// propagated from the replay path when the response has already started before it is reached (indicates incorrect
+    /// middleware ordering).
     /// </exception>
     public async Task InvokeAsync(HttpContext context, RequestDelegate next)
     {
@@ -735,7 +736,8 @@ internal sealed partial class IdempotencyMiddleware(
 
     /// <summary>
     /// Writes the stored response to the current response, replaying status code, allowlisted headers, and body
-    /// exactly as originally captured. Sets the <c>Idempotent-Replayed: true</c> response header.
+    /// exactly as originally captured unless <see cref="HttpIdempotencyOptions.TransformReplayedResponse"/> changes them.
+    /// Sets the <c>Idempotent-Replayed: true</c> response header.
     /// </summary>
     /// <exception cref="InvalidOperationException">
     /// The response has already started. Indicates <c>UseHeadlessHttpIdempotency()</c> is ordered after
@@ -749,9 +751,7 @@ internal sealed partial class IdempotencyMiddleware(
         CancellationToken ct
     )
     {
-        await IdempotencyRequestScope
-            .ReplayAsync(context, result, options.ReplayHeaderAllowlist, ct)
-            .ConfigureAwait(false);
+        await IdempotencyRequestScope.ReplayAsync(context, result, options, ct).ConfigureAwait(false);
 
         LogReplayHit(key);
     }

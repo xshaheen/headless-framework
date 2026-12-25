@@ -37,7 +37,7 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
         );
         var id = Guid.NewGuid();
         await fixture.SeedTimeJobAsync(id, "peek-skew", (int)JobStatus.Idle, null, ct);
-        await _SetExecutionTimeOnStoreClockAsync([id], offsetSeconds: 2, ct);
+        await _SetScheduledAtOnStoreClockAsync([id], offsetSeconds: 2, ct);
 
         var peek = await host.Persistence.GetEarliestTimeJobsAsync(ct);
 
@@ -104,8 +104,8 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
         var futureId = Guid.NewGuid();
         await fixture.SeedTimeJobAsync(dueId, "acquire-lead", (int)JobStatus.Idle, null, ct);
         await fixture.SeedTimeJobAsync(futureId, "acquire-lead", (int)JobStatus.Idle, null, ct);
-        await _SetExecutionTimeOnStoreClockAsync([dueId], offsetSeconds: -1, ct);
-        await _SetExecutionTimeOnStoreClockAsync([futureId], offsetSeconds: 30, ct);
+        await _SetScheduledAtOnStoreClockAsync([dueId], offsetSeconds: -1, ct);
+        await _SetScheduledAtOnStoreClockAsync([futureId], offsetSeconds: 30, ct);
 
         var acquired = await host.Persistence.AcquireImmediateTimeJobsAsync([dueId, futureId], ct);
 
@@ -133,9 +133,9 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
         await _SetBackoffOnStoreClockAsync(backedOffId, offsetSeconds: 300, ct);
 
         // One statement, so both rows share one execution instant and fall in the same peek window.
-        await _SetExecutionTimeOnStoreClockAsync([endedId, backedOffId], offsetSeconds: 2, ct);
+        await _SetScheduledAtOnStoreClockAsync([endedId, backedOffId], offsetSeconds: 2, ct);
         var peek = await host.Persistence.GetEarliestTimeJobsAsync(ct);
-        await _SetExecutionTimeOnStoreClockAsync([endedId, backedOffId], offsetSeconds: -1, ct);
+        await _SetScheduledAtOnStoreClockAsync([endedId, backedOffId], offsetSeconds: -1, ct);
         var acquired = await host.Persistence.AcquireImmediateTimeJobsAsync([endedId, backedOffId], ct);
 
         peek.Jobs.Select(x => x.Id).Should().Equal(endedId);
@@ -167,9 +167,9 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
         await _SetWorkflowDeadlineAsync(host, expiredId, storeNow.AddSeconds(-1), ct);
 
         // One statement, so both rows share one execution instant and fall in the same peek window.
-        await _SetExecutionTimeOnStoreClockAsync([openId, expiredId], offsetSeconds: 2, ct);
+        await _SetScheduledAtOnStoreClockAsync([openId, expiredId], offsetSeconds: 2, ct);
         var peek = await host.Persistence.GetEarliestTimeJobsAsync(ct);
-        await _SetExecutionTimeOnStoreClockAsync([openId, expiredId], offsetSeconds: -1, ct);
+        await _SetScheduledAtOnStoreClockAsync([openId, expiredId], offsetSeconds: -1, ct);
         var acquired = await host.Persistence.AcquireImmediateTimeJobsAsync([openId, expiredId], ct);
 
         peek.Jobs.Select(x => x.Id).Should().Equal(openId);
@@ -191,8 +191,8 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
         await _SetLeaseExpiryOnStoreClockAsync(heldId, offsetSeconds: 300, ct);
         await _SetLeaseExpiryOnStoreClockAsync(lapsedId, offsetSeconds: -60, ct);
 
-        // One statement, so both rows share one execution instant and fall in the same peek window.
-        await _SetExecutionTimeOnStoreClockAsync([heldId, lapsedId], offsetSeconds: 2, ct);
+        // One statement, so both rows share one scheduled instant and fall in the same peek window.
+        await _SetScheduledAtOnStoreClockAsync([heldId, lapsedId], offsetSeconds: 2, ct);
 
         var peek = await host.Persistence.GetEarliestTimeJobsAsync(ct);
 
@@ -228,7 +228,7 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
             owner,
             NodeDeathPolicy.Retry,
             lockedUntil: now.AddMinutes(5),
-            executionTime: now.AddSeconds(30),
+            scheduledAt: now.AddSeconds(30),
             ct
         );
         await fixture.SeedCronOccurrenceAsync(
@@ -238,7 +238,7 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
             "foreign@1",
             NodeDeathPolicy.Retry,
             lockedUntil: now.AddMinutes(-5),
-            executionTime: now.AddSeconds(31),
+            scheduledAt: now.AddSeconds(31),
             ct
         );
 
@@ -248,11 +248,11 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
         peek.Id.Should().Be(lapsedId);
     }
 
-    private Task _SetExecutionTimeOnStoreClockAsync(Guid[] ids, int offsetSeconds, CancellationToken ct)
+    private Task _SetScheduledAtOnStoreClockAsync(Guid[] ids, int offsetSeconds, CancellationToken ct)
     {
         var parameters = ids.Select((_, index) => $"@id{index}").ToArray();
         return fixture.ExecuteSqlAsync(
-            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ExecutionTime\" = {fixture.UtcNowOffsetSqlExpression(offsetSeconds)} "
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ScheduledAt\" = {fixture.UtcNowOffsetSqlExpression(offsetSeconds)} "
                 + $"WHERE \"Id\" IN ({string.Join(", ", parameters)});",
             ct,
             [.. ids.Select((id, index) => (parameters[index], (object?)id))]

@@ -853,6 +853,30 @@ public abstract class FeaturesStorageConformanceTests<TFixture>(TFixture fixture
             .BeEquivalentTo([("F1", "v1-updated"), ("F2", "v2-updated"), ("F5", "v5"), ("F6", "v6")]);
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData(" ")]
+    public async Task should_store_read_and_clear_a_blank_value(string blank)
+    {
+        // given — one name with a stored value and one without
+        await fixture.DropSchemaAsync(_Schema, AbortToken);
+        using var host = fixture.CreateHost(_Schema);
+        await host.StartAsync(AbortToken);
+        var repository = host.Services.GetRequiredService<IFeatureValueRecordRepository>();
+        var store = _CreateStore(host);
+        await store.SetAllAsync(_Values(("F1", "v1")), "Tenant", "t-blank", AbortToken);
+
+        // when
+        await store.SetAllAsync(_Values(("F1", blank), ("F2", blank)), "Tenant", "t-blank", AbortToken);
+        var stored = await repository.GetListAsync("Tenant", "t-blank", AbortToken);
+        await store.SetAllAsync(_Values(("F1", null), ("F2", null)), "Tenant", "t-blank", AbortToken);
+        var cleared = await repository.GetListAsync("Tenant", "t-blank", AbortToken);
+
+        // then
+        stored.Select(x => (x.Name, x.Value)).Should().BeEquivalentTo([("F1", blank), ("F2", blank)]);
+        cleared.Should().BeEmpty();
+    }
+
     [Fact]
     public async Task should_roll_back_whole_batch_when_any_updated_record_was_deleted_concurrently()
     {

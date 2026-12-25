@@ -373,7 +373,7 @@ internal sealed partial class RelationalDataStorage
             StatusName.Failed,
             exceptionInfo,
             message.FailureFingerprint ?? MessagingFailureFingerprints.Poison,
-            ExpiresAfter: TimeSpan.FromSeconds(Options.FailedMessageExpiredAfter),
+            ExpiresAfter: Options.FailedMessageRetention,
             DueAfter: null,
             // Written terminal, so it never holds its key.
             SequenceKey: null
@@ -651,7 +651,7 @@ internal sealed partial class RelationalDataStorage
             : _storeReceivedSql[(row.ExpiresAfter is null ? 0 : 2) | (row.DueAfter is null ? 0 : 1)];
 
         var intentType = MessageLaneCompatibility.ToPersistedValue(row.Lane);
-        var identityHash = CreateConsumerIdentityHash(Options.Version, row.MessageId, intentType, row.ConsumerIdentity);
+        var identityHash = CreateConsumerIdentityHash(row.MessageId, intentType, row.ConsumerIdentity);
 
         void bindIdentityHash(DbCommand command)
         {
@@ -707,7 +707,7 @@ internal sealed partial class RelationalDataStorage
                             await _LockSequenceKeyAsync(
                                     connection,
                                     transaction,
-                                    Options.Version,
+                                    MessagingKeys.StoredVersion,
                                     row.ConsumerIdentity,
                                     sequenceKey,
                                     ct

@@ -27,7 +27,7 @@ export interface CronJob {
   definedInCode: boolean
   onOverlap: 'Allow' | 'Skip'
   retries: number
-  nextDueUtc: string
+  nextDueAt: string
   validationMessage?: string
   nextFires: string[]
   /**
