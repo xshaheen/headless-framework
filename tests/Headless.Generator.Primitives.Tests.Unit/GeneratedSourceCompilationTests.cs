@@ -174,6 +174,61 @@ public sealed class GeneratedSourceCompilationTests : TestBase
     }
 
     [Fact]
+    public void should_accept_a_value_past_the_declared_maximum_when_the_length_check_is_off()
+    {
+        // given
+        const string source = """
+            using Headless.Generator.Primitives;
+
+            namespace Billing;
+
+            [PrimitiveLength(2, 8, validate: false)]
+            public sealed partial class Sku : IPrimitive<string>
+            {
+                public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        // when
+        var (diagnostics, compilation) = _Compile("Billing.Domain", source);
+
+        // then
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        var type = _Load(compilation).GetType("Billing.Sku", throwOnError: true)!;
+        _TryCreate(type, "abcdefghi").Created.Should().BeTrue();
+    }
+
+    [Fact]
+    public void should_resolve_string_length_to_data_annotations_when_both_namespaces_are_imported()
+    {
+        // given
+        const string source = """
+            using System.ComponentModel.DataAnnotations;
+            using Headless.Generator.Primitives;
+
+            namespace Billing;
+
+            [PrimitiveLength(2, 8)]
+            public sealed partial class Sku : IPrimitive<string>
+            {
+                public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+            }
+
+            public sealed class CreateProductRequest
+            {
+                [StringLength(50)]
+                public string? Name { get; init; }
+            }
+            """;
+
+        // when
+        var (diagnostics, _) = _Compile("Billing.Domain", source);
+
+        // then
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+    }
+
+    [Fact]
     public void should_compile_when_two_primitives_share_a_name_in_different_namespaces()
     {
         // given
