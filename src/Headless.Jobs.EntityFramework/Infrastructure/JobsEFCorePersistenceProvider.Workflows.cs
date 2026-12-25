@@ -41,12 +41,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         _ValidateWorkflowGraphMetadata(root, completionJob);
         var waits = _CollectAndValidateWorkflowWaits(root);
 
-        return await JobsStoreTransaction
-            .ExecuteAsync<TDbContext, TimeJobDueTimeSeedResult>(
-                DbContextFactory,
-                async (attempt, ct) =>
+        return await _InsertAsync(
+                [instance, root, completionJob, .. staticCompensations ?? []],
+                async (dbContext, ct) =>
                 {
-                    var dbContext = attempt.DbContext;
                     var storeUtcNow = seeder is null
                         ? (DateTime?)null
                         : await _ResolveDueTimesAsync(dbContext, [root, completionJob], seeder, ct)
@@ -111,7 +109,6 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     var affected = await dbContext
                         .SaveChangesAndStampAsync<TTimeJob, TCronJob>(ct)
                         .ConfigureAwait(false);
-                    await attempt.CommitAsync(ct).ConfigureAwait(false);
 
                     return new TimeJobDueTimeSeedResult
                     {
@@ -121,6 +118,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         WorkflowDeadlineAt = persistedDeadlineAt,
                     };
                 },
+                needsTransaction: true,
                 cancellationToken
             )
             .ConfigureAwait(false);

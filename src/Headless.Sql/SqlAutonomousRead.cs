@@ -51,16 +51,33 @@ public static class SqlAutonomousRead
         CancellationToken cancellationToken = default
     )
     {
+        return RunUnlessAsync(operation, createConnection, body, timeProvider, neverRetry: null, cancellationToken);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="body" /> like <see cref="RunAsync{T}" />, but surfaces a fault <paramref name="neverRetry" />
+    /// accepts at once, even when it is transient.
+    /// </summary>
+    internal static ValueTask<T> RunUnlessAsync<T>(
+        string operation,
+        Func<DbConnection> createConnection,
+        Func<DbConnection, CancellationToken, Task<T>> body,
+        TimeProvider timeProvider,
+        Func<Exception, bool>? neverRetry,
+        CancellationToken cancellationToken
+    )
+    {
         Argument.IsNotNullOrWhiteSpace(operation);
         Argument.IsNotNull(createConnection);
         Argument.IsNotNull(body);
 
         // No attempt ever marks a commit as started, so the retry treats every transient fault as safe to repeat.
-        return SqlAutonomousTransaction.RetryAsync(
+        return SqlAutonomousTransaction.RetryUnlessAsync(
             operation,
             (_, ct) => _RunOnceAsync(createConnection, body, ct),
             timeProvider,
             onRetry: null,
+            neverRetry,
             cancellationToken
         );
     }
