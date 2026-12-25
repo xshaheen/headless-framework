@@ -11,10 +11,11 @@ namespace Headless.Testing.Testcontainers;
 #pragma warning disable CA2100 // False positive: SQL text interpolates only owner-generated database names (hf_ plus hex, or a checked suffix); values are parameters.
 internal sealed class SqlServerDatabaseOwnership : IAsyncDisposable
 {
-    private readonly string _adminConnectionString;
+    // Asked for on every use: a private container that restarted publishes its server on another host port.
+    private readonly Func<string> _adminConnectionString;
     private readonly SqlConnection _lockConnection;
 
-    private SqlServerDatabaseOwnership(string adminConnectionString, string ownerId, SqlConnection lockConnection)
+    private SqlServerDatabaseOwnership(Func<string> adminConnectionString, string ownerId, SqlConnection lockConnection)
     {
         _adminConnectionString = adminConnectionString;
         OwnerId = ownerId;
@@ -27,18 +28,18 @@ internal sealed class SqlServerDatabaseOwnership : IAsyncDisposable
     /// <summary>
     /// Sweeps the databases of dead owners, takes a new owner's lock, and creates its database.
     /// </summary>
-    /// <param name="adminConnectionString">A <c>sa</c> connection string to <c>master</c>.</param>
+    /// <param name="adminConnectionString">Returns a <c>sa</c> connection string to <c>master</c>, on the port the server has now.</param>
     /// <param name="cancellationToken">Cancels the setup.</param>
     public static async Task<SqlServerDatabaseOwnership> CreateAsync(
-        string adminConnectionString,
+        Func<string> adminConnectionString,
         CancellationToken cancellationToken
     )
     {
-        // The lock lives exactly as long as this session, so the connection must never return to a pool where it
+        // The lock lives exactly as long as its session, so the connection must never return to a pool where it
         // would outlive the fixture or be reset under it.
-        var lockConnectionString = new SqlConnectionStringBuilder(adminConnectionString) { Pooling = false }.ToString();
+        string unpooled() => new SqlConnectionStringBuilder(adminConnectionString()) { Pooling = false }.ToString();
         var ownerId = TestDatabaseOwner.NewId();
-        var lockConnection = new SqlConnection(lockConnectionString);
+        var lockConnection = new SqlConnection(unpooled());
 
         try
         {
@@ -50,7 +51,7 @@ internal sealed class SqlServerDatabaseOwnership : IAsyncDisposable
                 throw new InvalidOperationException($"Could not take the owner lock of new test database {ownerId}.");
             }
 
-            var ownership = new SqlServerDatabaseOwnership(lockConnectionString, ownerId, lockConnection);
+            var ownership = new SqlServerDatabaseOwnership(unpooled, ownerId, lockConnection);
             await ownership._SweepDeadOwnersAsync(cancellationToken).ConfigureAwait(false);
             await ownership.CreateDatabaseAsync(ownerId, cancellationToken).ConfigureAwait(false);
 
@@ -71,7 +72,7 @@ internal sealed class SqlServerDatabaseOwnership : IAsyncDisposable
             throw new ArgumentException($"Database {database} does not belong to owner {OwnerId}.", nameof(database));
         }
 
-        await using var connection = new SqlConnection(_adminConnectionString);
+        await using var connection = new SqlConnection(_adminConnectionString());
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         await using var command = new SqlCommand(
             $"IF DB_ID(N'{database}') IS NULL CREATE DATABASE [{database}];",
@@ -110,7 +111,7 @@ internal sealed class SqlServerDatabaseOwnership : IAsyncDisposable
 
     private async Task _SweepIfDeadAsync(string owner, CancellationToken cancellationToken)
     {
-        var probe = new SqlConnection(_adminConnectionString);
+        var probe = new SqlConnection(_adminConnectionString());
         await using var _ = probe.ConfigureAwait(false);
         await probe.OpenAsync(cancellationToken).ConfigureAwait(false);
 
@@ -124,7 +125,7 @@ internal sealed class SqlServerDatabaseOwnership : IAsyncDisposable
 
     private async Task<List<string>> _ListOwnedDatabasesAsync(CancellationToken cancellationToken)
     {
-        await using var connection = new SqlConnection(_adminConnectionString);
+        await using var connection = new SqlConnection(_adminConnectionString());
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         await using var command = new SqlCommand(
             $"SELECT name FROM sys.databases WHERE name LIKE N'{TestDatabaseOwner.Prefix.Replace("_", "[_]", StringComparison.Ordinal)}%';",
@@ -150,7 +151,7 @@ internal sealed class SqlServerDatabaseOwnership : IAsyncDisposable
 
         foreach (var database in databases)
         {
-            await using var connection = new SqlConnection(_adminConnectionString);
+            await using var connection = new SqlConnection(_adminConnectionString());
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
             // SINGLE_USER WITH ROLLBACK IMMEDIATE ends any session still in the database, which DROP DATABASE

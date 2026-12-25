@@ -154,7 +154,7 @@ public class HeadlessSqlServerFixture : IAsyncLifetime
             .ConfigureAwait(false);
         await PortCheck.VerifyAsync(_container, allowRestart: !_shared, cancellationToken).ConfigureAwait(false);
         _ownership = await SqlServerDatabaseOwnership
-            .CreateAsync(AdminConnectionString, cancellationToken)
+            .CreateAsync(() => AdminConnectionString, cancellationToken)
             .ConfigureAwait(false);
     }
 

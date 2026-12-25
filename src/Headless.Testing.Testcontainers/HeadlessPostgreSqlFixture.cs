@@ -230,7 +230,7 @@ public class HeadlessPostgreSqlFixture : IAsyncLifetime
         if (templateKey is null)
         {
             _ownership = await PostgreSqlDatabaseOwnership
-                .CreateAsync(AdminConnectionString, cancellationToken)
+                .CreateAsync(() => AdminConnectionString, cancellationToken)
                 .ConfigureAwait(false);
 
             return;
@@ -273,7 +273,7 @@ public class HeadlessPostgreSqlFixture : IAsyncLifetime
     {
         return _WithTemplateRetryAsync(
             templateKey,
-            (template, ct) => PostgreSqlDatabaseOwnership.CreateAsync(AdminConnectionString, template, ct),
+            (template, ct) => PostgreSqlDatabaseOwnership.CreateAsync(() => AdminConnectionString, template, ct),
             cancellationToken
         );
     }

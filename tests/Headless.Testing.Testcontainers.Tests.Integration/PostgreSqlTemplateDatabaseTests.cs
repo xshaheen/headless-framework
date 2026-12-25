@@ -88,7 +88,7 @@ public sealed class PostgreSqlTemplateDatabaseTests(PostgreSqlTemplatedFixture f
                     );
 
                     return await PostgreSqlDatabaseOwnership.CreateAsync(
-                        fixture.AdminConnectionString,
+                        () => fixture.AdminConnectionString,
                         template,
                         AbortToken
                     );
@@ -135,7 +135,7 @@ public sealed class PostgreSqlTemplateDatabaseTests(PostgreSqlTemplatedFixture f
         await _ExecuteAsync(fixture.AdminConnectionString, $"CREATE DATABASE \"{orphan}\";");
 
         // when
-        var next = await PostgreSqlDatabaseOwnership.CreateAsync(fixture.AdminConnectionString, AbortToken);
+        var next = await PostgreSqlDatabaseOwnership.CreateAsync(() => fixture.AdminConnectionString, AbortToken);
         await next.DisposeAsync();
 
         // then

@@ -12,10 +12,15 @@ namespace Headless.Testing.Testcontainers;
 #pragma warning disable CA2100 // False positive: SQL text interpolates only owner-generated database names (hf_ plus hex, or a checked suffix); values are parameters.
 internal sealed class PostgreSqlDatabaseOwnership : IAsyncDisposable
 {
-    private readonly string _adminConnectionString;
+    // Asked for on every use: a private container that restarted publishes its server on another host port.
+    private readonly Func<string> _adminConnectionString;
     private readonly NpgsqlConnection _lockConnection;
 
-    private PostgreSqlDatabaseOwnership(string adminConnectionString, string ownerId, NpgsqlConnection lockConnection)
+    private PostgreSqlDatabaseOwnership(
+        Func<string> adminConnectionString,
+        string ownerId,
+        NpgsqlConnection lockConnection
+    )
     {
         _adminConnectionString = adminConnectionString;
         OwnerId = ownerId;
@@ -26,10 +31,10 @@ internal sealed class PostgreSqlDatabaseOwnership : IAsyncDisposable
     public string OwnerId { get; }
 
     /// <summary>Sweeps the databases of dead owners, takes a new owner's lock, and creates its database.</summary>
-    /// <param name="adminConnectionString">A superuser connection string to the <c>postgres</c> database.</param>
+    /// <param name="adminConnectionString">Returns a superuser connection string to the <c>postgres</c> database, on the port the server has now.</param>
     /// <param name="cancellationToken">Cancels the setup.</param>
     public static Task<PostgreSqlDatabaseOwnership> CreateAsync(
-        string adminConnectionString,
+        Func<string> adminConnectionString,
         CancellationToken cancellationToken
     )
     {
@@ -40,20 +45,20 @@ internal sealed class PostgreSqlDatabaseOwnership : IAsyncDisposable
     /// Sweeps the databases of dead owners, takes a new owner's lock, and creates its database, as a clone of
     /// <paramref name="template"/> when one is given.
     /// </summary>
-    /// <param name="adminConnectionString">A superuser connection string to the <c>postgres</c> database.</param>
+    /// <param name="adminConnectionString">Returns a superuser connection string to the <c>postgres</c> database, on the port the server has now.</param>
     /// <param name="template">A ready template from <see cref="PostgreSqlTemplateDatabase"/>, or null for an empty database.</param>
     /// <param name="cancellationToken">Cancels the setup.</param>
     public static async Task<PostgreSqlDatabaseOwnership> CreateAsync(
-        string adminConnectionString,
+        Func<string> adminConnectionString,
         string? template,
         CancellationToken cancellationToken
     )
     {
-        // The lock lives exactly as long as this session, so the connection must never return to a pool where it
+        // The lock lives exactly as long as its session, so the connection must never return to a pool where it
         // would outlive the fixture or be reset under it.
-        var unpooled = new NpgsqlConnectionStringBuilder(adminConnectionString) { Pooling = false }.ToString();
+        string unpooled() => new NpgsqlConnectionStringBuilder(adminConnectionString()) { Pooling = false }.ToString();
         var ownerId = TestDatabaseOwner.NewId();
-        var lockConnection = new NpgsqlConnection(unpooled);
+        var lockConnection = new NpgsqlConnection(unpooled());
 
         try
         {
@@ -109,7 +114,7 @@ internal sealed class PostgreSqlDatabaseOwnership : IAsyncDisposable
     {
         EnsureOwnsDatabase(database);
 
-        var connection = new NpgsqlConnection(_adminConnectionString);
+        var connection = new NpgsqlConnection(_adminConnectionString());
         await using var _ = connection.ConfigureAwait(false);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
@@ -141,7 +146,7 @@ internal sealed class PostgreSqlDatabaseOwnership : IAsyncDisposable
 
     private async Task _CloneAsync(string template, CancellationToken cancellationToken)
     {
-        var connection = new NpgsqlConnection(_adminConnectionString);
+        var connection = new NpgsqlConnection(_adminConnectionString());
         await using var _ = connection.ConfigureAwait(false);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         await PostgreSqlTemplateDatabase
@@ -179,7 +184,7 @@ internal sealed class PostgreSqlDatabaseOwnership : IAsyncDisposable
 
     private async Task _SweepIfDeadAsync(string owner, CancellationToken cancellationToken)
     {
-        var probe = new NpgsqlConnection(_adminConnectionString);
+        var probe = new NpgsqlConnection(_adminConnectionString());
         await using var _ = probe.ConfigureAwait(false);
         await probe.OpenAsync(cancellationToken).ConfigureAwait(false);
 
@@ -193,7 +198,7 @@ internal sealed class PostgreSqlDatabaseOwnership : IAsyncDisposable
 
     private async Task<List<string>> _ListOwnedDatabasesAsync(CancellationToken cancellationToken)
     {
-        var connection = new NpgsqlConnection(_adminConnectionString);
+        var connection = new NpgsqlConnection(_adminConnectionString());
         await using var _ = connection.ConfigureAwait(false);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
@@ -228,7 +233,7 @@ internal sealed class PostgreSqlDatabaseOwnership : IAsyncDisposable
             return;
         }
 
-        var connection = new NpgsqlConnection(_adminConnectionString);
+        var connection = new NpgsqlConnection(_adminConnectionString());
         await using var _ = connection.ConfigureAwait(false);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
