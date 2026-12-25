@@ -369,7 +369,7 @@ Set these on `setup.Options` inside `AddHeadlessMessaging`. Topic files own the 
 | `CollectorCleaningInterval` | 300 s | Pause between collector passes once a pass finds nothing to delete. |
 | `ConsumerThreadCount` | 1 | Consumer clients per subscription (1 to 1,024). Above 1, messages can run out of order. |
 | `EnableSubscriberParallelExecute` | `false` | Buffers deliveries for parallel execution; no ordering. `SubscriberParallelExecuteThreadCount` (processor count) and `SubscriberParallelExecuteBufferFactor` (1) size it; their product must not exceed 100,000. |
-| `EnablePublishParallelSend` | `false` | Sends stored rows on a sliding window of `PublishBatchSize` (1 to 500) concurrent sends, unordered. |
+| `EnablePublishParallelSend` | `false` | `false`: the next send starts once the broker accepted the previous one, so a host sends in order, while up to 8 accepted rows are still being marked as sent. A host that dies leaves those rows unmarked, and they are sent again. `true`: sends stored rows on a sliding window of `PublishBatchSize` (1 to 500) concurrent sends, unordered. Turn it on only when the broker's round trip limits the rate. |
 | `RetryBatchSize` | 200 | Rows one retry pickup claims (1 to 100,000). |
 | `RetryPolicy.ConsumeRetryConcurrency` | processor count | Persisted consume retries one host runs at once, one per consumer at a time (1 to 1,024). See [Retry concurrency and ordering](messaging/retries.md#retry-concurrency-and-ordering). |
 | `SchedulerBatchSize` | 1,000 | Rows one delayed claim takes, and the size of the in-memory scheduler queue (1 to 100,000). |

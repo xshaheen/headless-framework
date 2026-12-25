@@ -692,6 +692,49 @@ public sealed class MessageSenderTests : TestBase
     }
 
     [Fact]
+    public async Task should_signal_the_brokers_acceptance_before_the_row_is_marked_as_sent()
+    {
+        var h = _Harness();
+        var message = _CreateMediumMessage();
+        message.BrokerAccepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var acceptedAtMark = false;
+        h.Storage.ChangePublishRetryStateAsync(
+                default!,
+                default,
+                default,
+                default,
+                default,
+                default,
+                default,
+                CancellationToken.None
+            )
+            .ReturnsForAnyArgs(_ =>
+            {
+                acceptedAtMark = message.BrokerAccepted.Task.IsCompletedSuccessfully;
+                return ValueTask.FromResult(true);
+            });
+
+        var result = await h.SendAsync(message);
+
+        result.Succeeded.Should().BeTrue();
+        acceptedAtMark.Should().BeTrue("the dispatcher starts the next send while this row is being marked");
+    }
+
+    [Fact]
+    public async Task should_not_signal_acceptance_when_the_broker_refuses_every_attempt()
+    {
+        var h = _Harness(retryStrategy: TestRetryStrategies.ZeroDelay(2), maxPersistedRetries: 0);
+        h.OnSend(OperateResult.Failed(new MessageSendFailedException("topic not found")));
+        var message = _CreateMediumMessage();
+        message.BrokerAccepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var result = await h.SendAsync(message);
+
+        result.Succeeded.Should().BeFalse();
+        message.BrokerAccepted.Task.IsCompleted.Should().BeFalse("the dispatcher waits for the whole send instead");
+    }
+
+    [Fact]
     public async Task should_serialize_again_when_the_prepared_transport_no_longer_matches_the_origin()
     {
         await using var transport = new CapturingTransport();

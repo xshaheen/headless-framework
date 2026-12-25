@@ -149,8 +149,11 @@ public sealed class MessagingOptions
     public int SubscriberParallelExecuteBufferFactor { get; set; } = 1;
 
     /// <summary>
-    /// Gets or sets a value indicating whether to enable parallel execution of publish operations using the .NET thread pool.
-    /// When enabled, message publishing tasks are dispatched to the thread pool for concurrent execution, improving throughput for high-volume publishing scenarios.
+    /// Gets or sets a value indicating whether stored messages are sent side by side, without an order.
+    /// When disabled, the next send starts once the broker accepted the previous one, so messages leave the host in the
+    /// order they were handed over, while up to 8 accepted messages are still being marked as sent in storage. A host
+    /// that dies then leaves those messages unmarked, and they are sent again.
+    /// Enable it only when one broker round trip per message limits throughput and no consumer needs the send order.
     /// Default is false.
     /// </summary>
     public bool EnablePublishParallelSend { get; set; }
