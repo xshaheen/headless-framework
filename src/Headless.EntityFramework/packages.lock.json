@@ -236,7 +236,8 @@
         "type": "Project",
         "dependencies": {
           "Headless.Checks": "[1.0.0, )",
-          "Headless.Context.Abstractions": "[1.0.0, )"
+          "Headless.Context.Abstractions": "[1.0.0, )",
+          "Headless.Extensions": "[1.0.0, )"
         }
       },
       "headless.domain.eventdispatcher": {
@@ -312,8 +313,7 @@
         "type": "Project",
         "dependencies": {
           "Headless.Checks": "[1.0.0, )",
-          "Headless.Serializer.Abstractions": "[1.0.0, )",
-          "Microsoft.Extensions.DependencyInjection.Abstractions": "[10.0.16, )"
+          "Headless.Serializer.Abstractions": "[1.0.0, )"
         }
       },
       "headless.unitofwork": {
