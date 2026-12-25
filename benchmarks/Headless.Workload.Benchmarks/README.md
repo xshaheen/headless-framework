@@ -20,7 +20,9 @@ per table.
 ## Read the figures
 
 - **Allocated, Statements, and Page reads** count work, not time, so the load on the machine hardly moves them. Compare
-  these first. Page reads are the pages the server touched, in its cache or not.
+  these first. Page reads are the pages the server touched, in its cache or not. Between runs of the same code,
+  allocations and statements stay within about 3% and page reads within about 8%, so repeat a run before you trust a
+  smaller difference.
 - **Server ms, p50, p99, and Ops/s** move with whatever else the machine does. Compare them only between runs taken
   alone, one after the other.
 - Compare an engine with itself. PostgreSQL counts `BEGIN`, `COMMIT`, savepoints, and the pool's session reset as
