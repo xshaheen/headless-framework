@@ -5,6 +5,7 @@ using System.Runtime.ExceptionServices;
 using Headless.Caching;
 using Headless.Checks;
 using Headless.EntityFramework.Internal;
+using Headless.Settings.Internal;
 using Headless.UnitOfWork;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
@@ -260,41 +261,21 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
                                     await using var transaction = await db
                                         .Database.BeginTransactionAsync(IsolationLevel.Serializable, ct)
                                         .ConfigureAwait(false);
-                                    var query = db.Set<SettingValueRecord>()
-                                        .AsNoTracking()
-                                        .Where(s =>
-                                            names.Contains(s.Name)
-                                            && s.ProviderName == providerName
-                                            && s.ProviderKey == providerKey
-                                        );
-                                    var current = await query.ToListAsync(ct).ConfigureAwait(false);
-                                    var version = SettingValueVersion.Compute(
-                                        providerName,
-                                        providerKey,
-                                        names,
-                                        current
-                                    );
-                                    if (!string.Equals(version, expectedVersion, StringComparison.Ordinal))
-                                    {
-                                        throw new DBConcurrencyException(_VersionConflictMessage);
-                                    }
 
-                                    var set = db.Set<SettingValueRecord>();
-                                    set.AddRange(inserted);
-                                    set.UpdateRange(updated);
-                                    set.RemoveRange(deleted);
-                                    if (inserted.Count != 0 || updated.Count != 0 || deleted.Count != 0)
-                                    {
-                                        await db.SaveChangesAsync(ct).ConfigureAwait(false);
-                                    }
-
-                                    // Read the resulting rows before commit, not through a later GET that could observe another save.
-                                    var result = SettingValueVersion.Compute(
-                                        providerName,
-                                        providerKey,
-                                        names,
-                                        await query.ToListAsync(ct).ConfigureAwait(false)
-                                    );
+                                    // An unchanged save writes nothing, so it holds nothing either.
+                                    var result = await _SaveGroupAsync(
+                                            db,
+                                            names,
+                                            providerName,
+                                            providerKey,
+                                            expectedVersion,
+                                            inserted,
+                                            updated,
+                                            deleted,
+                                            holdGroup: inserted.Count != 0 || updated.Count != 0 || deleted.Count != 0,
+                                            ct
+                                        )
+                                        .ConfigureAwait(false);
                                     attempt.BeginCommit(result);
                                     await transaction.CommitAsync(ct).ConfigureAwait(false);
                                     return (Version: result, Error: (ExceptionDispatchInfo?)null);
@@ -417,17 +398,149 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
             )
             .ConfigureAwait(false);
 
+        _SyncCacheAfterCommit(unitOfWork, inserted.Concat(updated).Concat(deleted));
+    }
+
+    public async Task<string> SaveIfVersionEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        HashSet<string> names,
+        string providerName,
+        string? providerKey,
+        string expectedVersion,
+        IReadOnlyCollection<SettingValueRecord> inserted,
+        IReadOnlyCollection<SettingValueRecord> updated,
+        IReadOnlyCollection<SettingValueRecord> deleted,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNullOrEmpty(names);
+        Argument.IsNotNull(expectedVersion);
+
+        var version = await EntityFrameworkEnlistment
+            .RunAsync(
+                dbFactory,
+                unitOfWork,
+                _Owner,
+                _Operation,
+                (db, ct) =>
+                {
+                    // Even an unchanged save: a replay that does not run the caller's code again would skip the
+                    // version check.
+                    if (unitOfWork.Resource is { IsOwned: false })
+                    {
+                        unitOfWork.PreventRetry(_ReplayPreventedReason);
+                    }
+
+                    // Held even when nothing changes, because the unit's other writes rely on the version until it
+                    // commits.
+                    return _SaveGroupAsync(
+                        db,
+                        names,
+                        providerName,
+                        providerKey,
+                        expectedVersion,
+                        inserted,
+                        updated,
+                        deleted,
+                        holdGroup: true,
+                        ct
+                    );
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        _SyncCacheAfterCommit(unitOfWork, inserted.Concat(updated).Concat(deleted));
+
+        return version;
+    }
+
+    /// <summary>
+    /// Checks the group's version, writes the changes, and returns the version they leave. With
+    /// <paramref name="holdGroup"/>, no other transaction can change a name of the group until this one ends.
+    /// </summary>
+    /// <remarks>
+    /// The hold does not depend on the transaction's isolation level or the database engine. A stored row is held by an
+    /// update that keeps its value, and an absent name by <see cref="SettingValueNameHold"/>. Both see committed rows a
+    /// snapshot hides, so a snapshot taken before another save committed fails here (a serialization failure or a unique
+    /// violation) instead of passing the check on old rows. A named lock would miss that case.
+    /// </remarks>
+    private static async Task<string> _SaveGroupAsync(
+        TContext db,
+        HashSet<string> names,
+        string providerName,
+        string? providerKey,
+        string expectedVersion,
+        IReadOnlyCollection<SettingValueRecord> inserted,
+        IReadOnlyCollection<SettingValueRecord> updated,
+        IReadOnlyCollection<SettingValueRecord> deleted,
+        bool holdGroup,
+        CancellationToken cancellationToken
+    )
+    {
+        var set = db.Set<SettingValueRecord>();
+        var group = set.AsNoTracking()
+            .Where(s => names.Contains(s.Name) && s.ProviderName == providerName && s.ProviderKey == providerKey);
+
+        if (holdGroup)
+        {
+            // Before the read, so at read committed the read sees what the transaction it waited for committed.
+            await group
+                .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Value, x => x.Value), cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        var current = await group.ToListAsync(cancellationToken).ConfigureAwait(false);
+
+        if (
+            !string.Equals(
+                SettingValueVersion.Compute(providerName, providerKey, names, current),
+                expectedVersion,
+                StringComparison.Ordinal
+            )
+        )
+        {
+            throw new DBConcurrencyException(_VersionConflictMessage);
+        }
+
+        if (holdGroup)
+        {
+            await SettingValueNameHold
+                .TakeAsync(
+                    db,
+                    names.Except(current.Select(x => x.Name), StringComparer.Ordinal),
+                    providerName,
+                    providerKey,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+
+        if (inserted.Count != 0 || updated.Count != 0 || deleted.Count != 0)
+        {
+            set.AddRange(inserted);
+            set.UpdateRange(updated);
+            set.RemoveRange(deleted);
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        // Read the resulting rows inside the transaction, not through a later GET that could observe another save.
+        return SettingValueVersion.Compute(
+            providerName,
+            providerKey,
+            names,
+            await group.ToListAsync(cancellationToken).ConfigureAwait(false)
+        );
+    }
+
+    private void _SyncCacheAfterCommit(IUnitOfWork unitOfWork, IEnumerable<SettingValueRecord> records)
+    {
         if (!WritesCache)
         {
             return;
         }
 
-        foreach (
-            var scope in inserted
-                .Concat(updated)
-                .Concat(deleted)
-                .GroupBy(record => (record.ProviderName, record.ProviderKey))
-        )
+        foreach (var scope in records.GroupBy(record => (record.ProviderName, record.ProviderKey)))
         {
             SettingValueCacheInvalidation.SyncAfterCommit(
                 unitOfWork,

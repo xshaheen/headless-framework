@@ -17,7 +17,7 @@ public sealed class FileSystemBlobConfigurationSchemaTests
     {
         FileSystemBlobStorageOptions.SectionPath.Should().Be("Headless:Blobs:FileSystem");
 
-        var schemaPath = Path.Combine(_FindRepoRoot(), "src", "Headless.Blobs.FileSystem", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Blobs.FileSystem/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -147,21 +147,5 @@ public sealed class FileSystemBlobConfigurationSchemaTests
             .Contain(static failure =>
                 failure.Contains("Headless:Blobs:FileSystem:unconfigured:BaseDirectoryPath", StringComparison.Ordinal)
             );
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }
