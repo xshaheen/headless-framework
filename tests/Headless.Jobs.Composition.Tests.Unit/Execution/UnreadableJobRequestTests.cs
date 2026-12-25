@@ -219,7 +219,7 @@ public sealed class UnreadableJobRequestTests : TestBase
             Type = type,
             ExecutionTime = _ScheduledAt,
             Retries = _Retries,
-            RetryIntervals = [0],
+            RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,
             CachedDelegate = async (_, context, cancellationToken) =>
             {

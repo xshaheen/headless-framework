@@ -1312,7 +1312,7 @@ public sealed class RetryBehaviorTests : TestBase
             RenewalInterval = renewalInterval ?? TimeSpan.FromSeconds(100),
         };
         run.Sut = _CreateFixture(
-            [0],
+            [TimeSpan.Zero],
             retries: 0,
             schedulerOptions: new SchedulerOptionsBuilder
             {
