@@ -143,27 +143,27 @@ public sealed partial class TusAzureStore : ITusExpirationStore
     /// </remarks>
     public async Task<IEnumerable<string>> GetExpiredFilesAsync(CancellationToken cancellationToken)
     {
-        var expiredUploads = await _GetExpiredUploadsAsync(includeFinished: false, cancellationToken)
-            .ConfigureAwait(false);
+        var uploads = await _ListUploadsToCleanAsync(includeFinished: false, cancellationToken).ConfigureAwait(false);
 
-        return expiredUploads.ConvertAll(upload => upload.FileId);
+        return [.. uploads.Where(static upload => upload.IsDue).Select(static upload => upload.FileId)];
     }
 
     /// <summary>
     /// Enumerates the expired incomplete uploads, and with <paramref name="includeFinished"/> the finished uploads
     /// whose removal deadline passed, together with the tenant each blob sits under and the ETag it had when it
-    /// was judged, so the reaper can delete only blobs that are still in that state.
+    /// was judged, so the reaper can delete only blobs that are still in that state. Final uploads that stay but
+    /// still have partial uploads to delete come with them, not marked as due.
     /// </summary>
     /// <remarks>
     /// One flat listing of the prefix returns the blobs kept outside any tenant and every tenant's, so the pass
     /// never reads the ambient tenant: it takes each upload's tenant from the blob's own name.
     /// </remarks>
-    private async Task<List<ExpiredBlob>> _GetExpiredUploadsAsync(
+    private async Task<List<ListedBlob>> _ListUploadsToCleanAsync(
         bool includeFinished,
         CancellationToken cancellationToken
     )
     {
-        var expiredFiles = new List<ExpiredBlob>();
+        var uploads = new List<ListedBlob>();
         var now = _timeProvider.GetUtcNow();
 
         try
@@ -192,7 +192,7 @@ public sealed partial class TusAzureStore : ITusExpirationStore
                     ? metadata.ExpiresAt <= now
                     : includeFinished && metadata.FinishedExpiresAt <= now && !metadata.IsClaimed(now);
 
-                if (!isDue)
+                if (!isDue && !metadata.DeletesPartials)
                 {
                     continue;
                 }
@@ -203,7 +203,7 @@ public sealed partial class TusAzureStore : ITusExpirationStore
                     && blobItem.Properties.ETag is { } etag
                 )
                 {
-                    expiredFiles.Add(new ExpiredBlob(tenant, fileId, etag, metadata.RawMetadata, !isIncomplete));
+                    uploads.Add(new ListedBlob(tenant, fileId, etag, metadata, !isIncomplete, isDue));
                 }
             }
         }
@@ -218,7 +218,7 @@ public sealed partial class TusAzureStore : ITusExpirationStore
             throw;
         }
 
-        return expiredFiles;
+        return uploads;
     }
 
     /// <summary>
@@ -252,6 +252,11 @@ public sealed partial class TusAzureStore : ITusExpirationStore
     /// those of every tenant, each through the tenant its blob sits under, so the cleanup job covers them all
     /// from outside any tenant.
     /// </para>
+    /// <para>
+    /// The pass also deletes the partial uploads that a concatenation with
+    /// <see cref="TusAzureStoreOptions.DeletePartialFilesOnConcat"/> was asked to delete and did not, which it finds
+    /// in the same listing. They are not counted.
+    /// </para>
     /// </remarks>
     public Task<int> RemoveExpiredFilesAsync(CancellationToken cancellationToken)
     {
@@ -267,22 +272,37 @@ public sealed partial class TusAzureStore : ITusExpirationStore
         CancellationToken cancellationToken
     )
     {
-        var expiredUploads = await _GetExpiredUploadsAsync(includeFinished: beforeRemove is not null, cancellationToken)
+        var uploads = await _ListUploadsToCleanAsync(includeFinished: beforeRemove is not null, cancellationToken)
             .ConfigureAwait(false);
         var removedCount = 0;
 
-        foreach (var (tenant, fileId, etag, rawMetadata, isFinished) in expiredUploads)
+        foreach (var (tenant, fileId, etag, metadata, isFinished, isDue) in uploads)
         {
+            var blobClient = _containerClient.GetBlobClient(TusBlobName.Build(_options.BlobPrefix, fileId, tenant));
+
+            if (!isDue)
+            {
+                await _FinishDeletingPartialsAsync(blobClient, fileId, metadata, etag, tenant).ConfigureAwait(false);
+
+                continue;
+            }
+
             try
             {
                 await _EnsureValidFileIdAsync(fileId).ConfigureAwait(false);
+
+                // Before the callback, which may keep the upload: its partials were to go either way.
+                if (metadata.DeletesPartials)
+                {
+                    await _DeletePartialsAsync(metadata, tenant).ConfigureAwait(false);
+                }
 
                 if (beforeRemove is not null)
                 {
                     var upload = new TusExpiredUpload
                     {
                         FileId = fileId,
-                        Metadata = rawMetadata,
+                        Metadata = metadata.RawMetadata,
                         IsFinished = isFinished,
                     };
 
@@ -300,7 +320,6 @@ public sealed partial class TusAzureStore : ITusExpirationStore
                     }
                 }
 
-                var blobClient = _containerClient.GetBlobClient(TusBlobName.Build(_options.BlobPrefix, fileId, tenant));
                 var conditions = new BlobRequestConditions { IfMatch = etag };
                 await _DeleteBlobAsync(blobClient, fileId, conditions, CancellationToken.None).ConfigureAwait(false);
                 removedCount++;
@@ -332,13 +351,22 @@ public sealed partial class TusAzureStore : ITusExpirationStore
 
     private const int _MaxExpirationWriteAttempts = 3;
 
-    /// <summary>A blob the cleanup judged due for removal, as the listing showed it.</summary>
-    private readonly record struct ExpiredBlob(
+    /// <summary>A blob the cleanup has work on, as the listing showed it.</summary>
+    /// <param name="Tenant">The tenant segment the blob sits under, or <see langword="null"/> outside any tenant.</param>
+    /// <param name="FileId">The upload's file id.</param>
+    /// <param name="ETag">The ETag the blob was judged at.</param>
+    /// <param name="Metadata">The blob's metadata.</param>
+    /// <param name="IsFinished">Whether every byte of the upload is stored.</param>
+    /// <param name="IsDue">
+    /// Whether the upload itself is to be removed; otherwise only its partial uploads are.
+    /// </param>
+    private readonly record struct ListedBlob(
         string? Tenant,
         string FileId,
         ETag ETag,
-        string? RawMetadata,
-        bool IsFinished
+        TusAzureMetadata Metadata,
+        bool IsFinished,
+        bool IsDue
     );
 }
 

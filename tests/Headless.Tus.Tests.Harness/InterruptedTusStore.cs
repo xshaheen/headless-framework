@@ -15,7 +15,7 @@ public class InterruptedTusStore : DispatchProxy
     private ITusStore _inner = null!;
     private string _stopBefore = null!;
 
-    internal static ITusStore Create(ITusStore inner, string stopBefore)
+    public static ITusStore Create(ITusStore inner, string stopBefore)
     {
         var proxy = Create<ILifecycleStore, InterruptedTusStore>();
         var self = (InterruptedTusStore)(object)proxy;
@@ -35,13 +35,14 @@ public class InterruptedTusStore : DispatchProxy
         return targetMethod.Invoke(_inner, BindingFlags.DoNotWrapExceptions, binder: null, args, culture: null);
     }
 
-    /// <summary>What an upload endpoint uses of a store; the scenarios call for no checksum and no concatenation.</summary>
+    /// <summary>What an upload endpoint uses of a store; the scenarios call for no concatenation.</summary>
     public interface ILifecycleStore
         : ITusPipelineStore,
             ITusCreationStore,
             ITusCreationDeferLengthStore,
             ITusReadableStore,
             ITusTerminationStore,
+            ITusChecksumStore,
             ITusExpirationStore,
             ITusUploadLifecycleStore,
             ITusUploadClaimStore;

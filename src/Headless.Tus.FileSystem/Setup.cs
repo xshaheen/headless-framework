@@ -59,7 +59,7 @@ public static class SetupTusFileSystem
         /// it with <c>resources provision</c>, and a starting host holds readiness until it exists and is writable.
         /// An <c>ITusFileIdProvider</c> or <c>ITusFileLockProvider</c> the application registers is honored. It
         /// also adds <c>IHttpContextAccessor</c>, which carries a creating request's free-space reservation to the
-        /// store.
+        /// store and tells it about an <c>Upload-Checksum</c> trailer.
         /// </remarks>
         /// <exception cref="ArgumentNullException">Thrown when <paramref name="configuration"/> is <see langword="null"/>.</exception>
         public HeadlessTusSetupBuilder UseFileSystem(IConfiguration configuration)

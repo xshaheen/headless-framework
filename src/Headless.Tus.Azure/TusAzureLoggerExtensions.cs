@@ -65,4 +65,16 @@ internal static partial class TusAzureLoggerExtensions
         Exception exception,
         string partialFileId
     );
+
+    [LoggerMessage(
+        EventId = 3338,
+        EventName = "FailedToFinishDeletingPartialFiles",
+        Level = LogLevel.Warning,
+        Message = "Failed to finish deleting the partial files of final file {FileId}; the next expired-upload cleanup pass tries again"
+    )]
+    internal static partial void LogFailedToFinishDeletingPartialFiles(
+        this ILogger logger,
+        Exception exception,
+        string fileId
+    );
 }

@@ -1213,34 +1213,16 @@ internal sealed partial class InMemoryDataStorage(
 
         var indexKey = (version, messageId!, consumerIdentity, message.Lane);
 
-        // Extend the same lock + check-then-insert/update pattern from
-        // StoreReceivedExceptionMessageAsync to the non-exception path. Without it, two concurrent
-        // StoreReceivedMessageAsync calls with the same (Version, MessageId, ConsumerIdentity) tuple both
-        // allocated distinct StorageIds, both wrote into ReceivedMessages, and both overwrote the
-        // index slot last-writer-wins. _ClaimMessagesOfNeedRetry then returned BOTH rows, running
-        // the consume executor twice. SQL providers enforce uniqueness via the DB constraint;
-        // InMemory must enforce it explicitly under the same lock the exception path uses.
-        MemoryMessage? existing = null;
-        if (
-            _receivedIdentityIndex.TryGetValue(indexKey, out var existingId)
-            && ReceivedMessages.TryGetValue(existingId, out var found)
-        )
-        {
-            existing = found;
-        }
-
+        // The SQL providers keep one row per identity through a unique constraint; this lock does it here. The lookup
+        // runs inside it for two reasons. Two concurrent deliveries converge to one row, where two rows would run the
+        // consumer twice. And a row deleted while this delivery waited is stored again, where refreshing the removed
+        // row would hand out a storage id that no claim can find and lose the delivery.
         lock (_receivedUpsertLock)
         {
             if (
-                existing is null
-                && _receivedIdentityIndex.TryGetValue(indexKey, out existingId)
-                && ReceivedMessages.TryGetValue(existingId, out var foundUnderLock)
+                _receivedIdentityIndex.TryGetValue(indexKey, out var existingId)
+                && ReceivedMessages.TryGetValue(existingId, out var existing)
             )
-            {
-                existing = foundUnderLock;
-            }
-
-            if (existing is not null)
             {
                 // Mirror the exception path's terminal-row guard: a Succeeded/Failed entry with no
                 // scheduled retry is left alone so a redelivery cannot overwrite a previously-

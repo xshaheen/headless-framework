@@ -137,7 +137,8 @@ public sealed partial class TusAzureStore : ITusUploadClaimStore
     /// <param name="cancellationToken">Cancels the delete.</param>
     /// <returns><inheritdoc cref="ITusUploadClaimStore.TryRemoveClaimedAsync" path="/returns"/></returns>
     /// <remarks>
-    /// The removal is one delete conditional on the ETag the claim was read with, so it cannot stop partway.
+    /// The upload goes in one delete conditional on the ETag the claim was read with, so it cannot stop partway. The
+    /// partial uploads a final upload still has to delete go before it.
     /// </remarks>
     /// <exception cref="RequestFailedException">
     /// Storage refused a read or the delete, or concurrent writers kept changing the blob through every retry.
@@ -163,6 +164,11 @@ public sealed partial class TusAzureStore : ITusUploadClaimStore
             }
 
             heldUntil = file.Metadata.ClaimExpiresAt;
+
+            if (file.Metadata.DeletesPartials)
+            {
+                await _DeletePartialsAsync(file.Metadata, _tenantScope?.GetSegment()).ConfigureAwait(false);
+            }
 
             try
             {

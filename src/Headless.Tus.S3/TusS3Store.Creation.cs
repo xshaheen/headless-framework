@@ -9,8 +9,9 @@ namespace Headless.Tus;
 
 public sealed partial class TusS3Store
 {
-    // How long an empty upload whose creation stopped partway stays, when the endpoint names no expiry window.
-    private static readonly TimeSpan _DefaultEmptyUploadExpiration = TimeSpan.FromHours(24);
+    // How long an empty upload or a final upload whose creation stopped partway stays, when no endpoint names an
+    // expiry window for it.
+    private static readonly TimeSpan _InterruptedCreationExpiration = TimeSpan.FromHours(24);
 
     /// <summary>
     /// Creates a new TUS upload and returns its generated file identifier.
@@ -92,7 +93,7 @@ public sealed partial class TusS3Store
                 // A pass never takes a completing upload without an expiry, and no client re-sends a creation that
                 // failed, so this one always has an expiry.
                 state.ExpiresAtBeforeCompleting = state.ExpiresAt
-                    ?? TusUploadLifetime.After(now, _DefaultEmptyUploadExpiration);
+                    ?? TusUploadLifetime.After(now, _InterruptedCreationExpiration);
             }
 
             var upload = await _stateStore.CreateAsync(keys, fileId, state, cancellationToken).ConfigureAwait(false);
