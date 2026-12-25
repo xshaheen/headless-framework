@@ -39,6 +39,7 @@ internal sealed class MessageLeaseRenewal : IAsyncDisposable
     private MessageLeaseRenewal(
         Guid storageId,
         Func<TimeSpan, CancellationToken, ValueTask<Guid?>> renew,
+        FirstAttemptLease? firstLease,
         TimeSpan leaseDuration,
         TimeSpan interval,
         TimeProvider clock,
@@ -53,6 +54,8 @@ internal sealed class MessageLeaseRenewal : IAsyncDisposable
         _leaseDuration = leaseDuration;
         _logger = logger;
         _loop = LeaseRenewalLoop.Start(
+            firstLease?.TakenAt ?? clock.GetTimestamp(),
+            firstLease?.Duration ?? leaseDuration,
             leaseDuration,
             interval,
             _RenewAsync,
@@ -72,7 +75,7 @@ internal sealed class MessageLeaseRenewal : IAsyncDisposable
 
     /// <summary>
     /// Starts renewing <paramref name="message"/>'s lease for <see cref="RetryPolicyOptions.DispatchTimeout"/> on the
-    /// policy's renewal cadence.
+    /// policy's renewal cadence. An attempt still under the shorter lease its row's insert took renews that one early.
     /// </summary>
     public static MessageLeaseRenewal Start(
         MediumMessage message,
@@ -87,7 +90,16 @@ internal sealed class MessageLeaseRenewal : IAsyncDisposable
         return new MessageLeaseRenewal(
             message.StorageId,
             async (leaseDuration, cancellationToken) =>
-                await renew(message, leaseDuration, cancellationToken).ConfigureAwait(false) ? null : message.StorageId,
+            {
+                if (!await renew(message, leaseDuration, cancellationToken).ConfigureAwait(false))
+                {
+                    return message.StorageId;
+                }
+
+                message.FirstAttemptLease = null;
+                return null;
+            },
+            message.FirstAttemptLease,
             policy.DispatchTimeout,
             policy.ResolveLeaseRenewalInterval(),
             clock,
@@ -132,6 +144,7 @@ internal sealed class MessageLeaseRenewal : IAsyncDisposable
 
                 return null;
             },
+            firstLease: null,
             policy.DispatchTimeout,
             policy.ResolveLeaseRenewalInterval(),
             clock,

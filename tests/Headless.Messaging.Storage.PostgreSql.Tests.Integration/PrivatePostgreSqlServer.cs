@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Testing.Testcontainers;
-using Npgsql;
 
 namespace Tests;
 
@@ -12,17 +11,4 @@ internal sealed class PrivatePostgreSqlServer : HeadlessPostgreSqlFixture
     protected override bool ShareContainer => false;
 
     public ValueTask StartAsync() => InitializeAsync();
-
-    protected override async ValueTask DisposeAsyncCore()
-    {
-        try
-        {
-            await base.DisposeAsyncCore();
-        }
-        catch (NpgsqlException)
-        {
-            // A test that left the server stopped keeps its database from being dropped; removing the container does it.
-            await Container.DisposeAsync();
-        }
-    }
 }

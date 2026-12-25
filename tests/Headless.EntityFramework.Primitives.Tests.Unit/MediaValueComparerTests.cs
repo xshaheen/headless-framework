@@ -2,13 +2,12 @@
 
 using System.Reflection;
 using System.Text.Json.Serialization;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Diagnostics;
-using File = Headless.Primitives.File;
-using Image = Headless.Primitives.Image;
 
 namespace Tests;
 
@@ -31,7 +30,7 @@ public sealed class MediaValueComparerTests : TestBase
         var comparer = _Comparer(nameof(MediaRow.Attachment));
         // The column's JSON binds an explicit null to the required Id.
         var json = JsonSerializer.Serialize(_File()).Replace("\"Id\":\"f1\"", "\"Id\":null", StringComparison.Ordinal);
-        var file = JsonSerializer.Deserialize<File>(json)!;
+        var file = JsonSerializer.Deserialize<StoredFile>(json)!;
         file.Id.Should().BeNull();
 
         var hash = () => comparer.GetHashCode(file);
@@ -103,10 +102,10 @@ public sealed class MediaValueComparerTests : TestBase
 
         comparer.Equals(image, _Image()).Should().BeTrue();
         comparer.Equals(image, _Image(width: 65)).Should().BeFalse();
-        comparer.Snapshot(image).Should().BeOfType<Image>().Which.Width.Should().Be(64);
+        comparer.Snapshot(image).Should().BeOfType<StoredImage>().Which.Width.Should().Be(64);
     }
 
-    // Every settable member of File and Image, inherited ones included: a member the type gains later joins this list
+    // Every settable member of StoredFile and StoredImage, inherited ones included: a member the type gains later joins this list
     // on its own, so the test fails until the comparer compares it and the snapshot copies it.
     public static TheoryData<string, string> SettableMediaMembers
     {
@@ -114,7 +113,7 @@ public sealed class MediaValueComparerTests : TestBase
         {
             var data = new TheoryData<string, string>();
 
-            foreach (var type in new[] { typeof(File), typeof(Image) })
+            foreach (var type in new[] { typeof(StoredFile), typeof(StoredImage) })
             {
                 foreach (var property in _SettableMembers(type))
                 {
@@ -131,9 +130,9 @@ public sealed class MediaValueComparerTests : TestBase
     public void media_comparer_should_compare_and_snapshot_every_settable_member(string typeName, string member)
     {
         // given
-        var isImage = string.Equals(typeName, nameof(Image), StringComparison.Ordinal);
+        var isImage = string.Equals(typeName, nameof(StoredImage), StringComparison.Ordinal);
         var comparer = _Comparer(isImage ? nameof(MediaRow.Picture) : nameof(MediaRow.Attachment));
-        File original = isImage ? _Image() : _File();
+        StoredFile original = isImage ? _Image() : _File();
         var property = original.GetType().GetProperty(member)!;
         var changed = _CopyWith(original, property, _ChangedValue(property.PropertyType, property.GetValue(original)));
 
@@ -192,6 +191,44 @@ public sealed class MediaValueComparerTests : TestBase
         saved.Attachment!.Metadata!["pages"].Should().Be(9L);
     }
 
+    [Fact]
+    public async Task should_store_files_and_images_as_json_text_columns_named_after_their_properties()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(AbortToken);
+        await using var db = new MediaDbContext(
+            new DbContextOptionsBuilder<MediaDbContext>().UseSqlite(connection).Options
+        );
+        await db.Database.EnsureCreatedAsync(AbortToken);
+        db.Add(new MediaRow { Attachment = _File(), Picture = _Image() });
+        await db.SaveChangesAsync(AbortToken);
+
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT * FROM MediaRow";
+        await using var reader = await command.ExecuteReaderAsync(AbortToken);
+        (await reader.ReadAsync(AbortToken)).Should().BeTrue();
+
+        Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).Should().Equal("Id", "Attachment", "Picture");
+        reader.GetDataTypeName(1).Should().Be("TEXT");
+        reader.GetDataTypeName(2).Should().Be("TEXT");
+        reader
+            .GetString(1)
+            .Should()
+            .Be(
+                """
+                {"Id":"f1","DisplayName":"invoice.pdf","SavedName":"9f8e7d.pdf","Url":"https://cdn.example.com/9f8e7d.pdf","Container":["tenants","t1"],"ContentType":"application/pdf","UploadedAt":"1970-01-01T00:00:00+00:00","Length":1,"Private":true,"Md5":"a","Metadata":{"pages":3,"source":"upload"}}
+                """
+            );
+        reader
+            .GetString(2)
+            .Should()
+            .Be(
+                """
+                {"Caption":"logo","Width":64,"Height":64,"Id":"i1","DisplayName":"logo.png","SavedName":"1a2b.png","Url":"https://cdn.example.com/1a2b.png","Container":["tenants","t1"],"ContentType":"image/png","UploadedAt":"1970-01-01T00:00:00+00:00","Length":2048,"Private":false,"Md5":null,"Metadata":null}
+                """
+            );
+    }
+
     private static ValueComparer _Comparer(string property)
     {
         using var connection = new SqliteConnection("Data Source=:memory:");
@@ -221,9 +258,9 @@ public sealed class MediaValueComparerTests : TestBase
         type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
             .Where(p => p.SetMethod is { IsPublic: true } && !Attribute.IsDefined(p, typeof(JsonIgnoreAttribute)));
 
-    private static File _CopyWith(File source, PropertyInfo changedProperty, object? changedValue)
+    private static StoredFile _CopyWith(StoredFile source, PropertyInfo changedProperty, object? changedValue)
     {
-        var copy = (File)Activator.CreateInstance(source.GetType())!;
+        var copy = (StoredFile)Activator.CreateInstance(source.GetType())!;
 
         foreach (var property in _SettableMembers(source.GetType()))
         {
@@ -260,9 +297,9 @@ public sealed class MediaValueComparerTests : TestBase
 
     private static bool _Is(string? changed, string member) => string.Equals(changed, member, StringComparison.Ordinal);
 
-    private static File _File(string? changed = null)
+    private static StoredFile _File(string? changed = null)
     {
-        return new File
+        return new StoredFile
         {
             Id = _Is(changed, "Id") ? "f2" : "f1",
             DisplayName = _Is(changed, "DisplayName") ? "other.pdf" : "invoice.pdf",
@@ -286,9 +323,9 @@ public sealed class MediaValueComparerTests : TestBase
         };
     }
 
-    private static Image _Image(int width = 64)
+    private static StoredImage _Image(int width = 64)
     {
-        return new Image
+        return new StoredImage
         {
             Id = "i1",
             DisplayName = "logo.png",
@@ -309,9 +346,9 @@ public sealed class MediaValueComparerTests : TestBase
     {
         public int Id { get; set; }
 
-        public File? Attachment { get; set; }
+        public StoredFile? Attachment { get; set; }
 
-        public Image? Picture { get; set; }
+        public StoredImage? Picture { get; set; }
     }
 
     private sealed class MediaDbContext(DbContextOptions<MediaDbContext> options) : DbContext(options)

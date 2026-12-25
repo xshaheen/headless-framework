@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+#pragma warning disable CA2225 // FromImage is the named alternate; the rule accepts only a name built from the source type's name.
 using Headless.Primitives;
 
 namespace Headless.Api;
@@ -20,21 +21,21 @@ public sealed class ImageView : FileView
     public int? Height { get; init; }
 
     /// <summary>
-    /// Maps a domain <see cref="Image"/> to an <see cref="ImageView"/>.
+    /// Maps a domain <see cref="StoredImage"/> to an <see cref="ImageView"/>.
     /// Returns <see langword="null"/> when <paramref name="operand"/> is <see langword="null"/>.
     /// </summary>
     [return: NotNullIfNotNull(nameof(operand))]
-    public static ImageView? FromImage(Image? operand)
+    public static ImageView? FromImage(StoredImage? operand)
     {
         return operand;
     }
 
     /// <summary>
-    /// Implicitly converts a domain <see cref="Image"/> to an <see cref="ImageView"/>.
+    /// Implicitly converts a domain <see cref="StoredImage"/> to an <see cref="ImageView"/>.
     /// Returns <see langword="null"/> when <paramref name="operand"/> is <see langword="null"/>.
     /// </summary>
     [return: NotNullIfNotNull(nameof(operand))]
-    public static implicit operator ImageView?(Image? operand)
+    public static implicit operator ImageView?(StoredImage? operand)
     {
         if (operand is null)
         {

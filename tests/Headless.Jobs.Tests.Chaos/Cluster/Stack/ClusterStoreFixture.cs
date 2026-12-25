@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using DotNet.Testcontainers.Containers;
 using Headless.Coordination;
 using Headless.Jobs;
 using Headless.Testing.Testcontainers;
@@ -13,7 +14,8 @@ namespace Tests.Cluster;
 /// The containers one store leaf's cluster scenarios share: the database that holds both the Jobs store and the
 /// relational coordination tables, a Redis server for the split-store scenario, and one Toxiproxy server per node slot.
 /// Each server publishes the three routes one node needs (Jobs store, relational coordination, Redis coordination), so
-/// resetting one node's faults never touches another node.
+/// resetting one node's faults never touches another node. The harness reaches the database through a route of its own,
+/// which no node fault touches and which keeps its address when a crash moves the server to another host port.
 /// </summary>
 /// <remarks>Each scenario runs in its own database and cluster name, so no run meets an earlier run's rows or nodes.</remarks>
 public abstract class ClusterStoreFixture : IAsyncLifetime
@@ -24,6 +26,7 @@ public abstract class ClusterStoreFixture : IAsyncLifetime
     private readonly RedisComponent _redis = new();
     private readonly List<ToxiproxyServer> _servers = [];
     private readonly List<NodeRoutes> _routes = [];
+    private readonly ToxiproxyServer _harnessServer = new();
     private int _databases;
 
     /// <summary>The store's name in the report, such as <c>PostgreSQL</c>.</summary>
@@ -44,17 +47,71 @@ public abstract class ClusterStoreFixture : IAsyncLifetime
     /// <summary>The database port the Docker host publishes, which the store routes forward to.</summary>
     protected abstract int DatabaseHostPort { get; }
 
-    /// <summary>Creates a fresh database for one scenario run and returns its direct connection string.</summary>
+    protected abstract IContainer DatabaseContainer { get; }
+
+    /// <summary>The check that starts <see cref="DatabaseContainer"/> again once a scenario killed it.</summary>
+    protected abstract PublishedPortCheck DatabasePortCheck { get; }
+
+    private ToxiproxyProxy _Harness
+    {
+        get => field ?? throw new InvalidOperationException("The cluster store has not started.");
+        set;
+    }
+
+    /// <summary>
+    /// Kills the database server and starts it again, and returns once the database of
+    /// <paramref name="connectionString"/> opens. Every route leads to the restarted server afterwards; the pools of the
+    /// nodes keep the dead connections, as they would in production.
+    /// </summary>
+    public async Task CrashDatabaseAsync(string connectionString)
+    {
+        await DatabaseServerCrash
+            .KillAndRestartAsync(
+                DatabaseContainer,
+                container => DatabasePortCheck.StartAsync(container),
+                () => DatabaseHostPort,
+                [_Harness, .. _routes.SelectMany(routes => new[] { routes.Jobs, routes.Coordination })]
+            )
+            .ConfigureAwait(false);
+
+        // SQL Server accepts connections before it has recovered its user databases, and opening one fails until then.
+        // wall-clock: bounds the recovery of a real server
+        var started = TimeProvider.System.GetTimestamp();
+
+        while (true)
+        {
+            // Only the harness's own pool, which also replays a failed open for a while: the nodes must find their dead
+            // connections themselves.
+            ClearPool(connectionString);
+
+            try
+            {
+                await using var connection = CreateConnection(connectionString);
+                await connection.OpenAsync(CancellationToken.None).ConfigureAwait(false);
+                return;
+            }
+            catch (DbException) when (TimeProvider.System.GetElapsedTime(started) < TimeSpan.FromMinutes(2))
+            {
+                // real-wait: the database recovers on the server's own time
+                await Task.Delay(TimeSpan.FromMilliseconds(250), CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Creates a fresh database for one scenario run and returns its connection string over the harness's own route.
+    /// </summary>
     public async Task<string> CreateDatabaseAsync(CancellationToken cancellationToken)
     {
         var suffix = "c" + Interlocked.Increment(ref _databases).ToString(CultureInfo.InvariantCulture);
-        return await CreateDatabaseAsync(suffix, cancellationToken).ConfigureAwait(false);
+        var direct = await CreateDatabaseAsync(suffix, cancellationToken).ConfigureAwait(false);
+        return Proxied(direct, _Harness, "harness");
     }
 
     protected abstract Task<string> CreateDatabaseAsync(string suffix, CancellationToken cancellationToken);
 
     /// <summary>
-    /// The connection string a node uses to reach <paramref name="direct"/> through <paramref name="route"/>. Each
+    /// The connection string that reaches the database of <paramref name="direct"/> through <paramref name="route"/>. Each
     /// incarnation passes its own <paramref name="applicationName"/>, so it gets a pool of its own that no later
     /// incarnation can inherit.
     /// </summary>
@@ -89,6 +146,9 @@ public abstract class ClusterStoreFixture : IAsyncLifetime
         await Database.InitializeAsync();
         await ((IAsyncLifetime)_redis).InitializeAsync();
 
+        await _harnessServer.StartAsync();
+        _Harness = await _harnessServer.CreateProxyAsync("harness", DatabaseHostPort);
+
         for (var node = 0; node < MaxNodes; node++)
         {
             var server = new ToxiproxyServer();
@@ -112,6 +172,7 @@ public abstract class ClusterStoreFixture : IAsyncLifetime
             await server.DisposeAsync();
         }
 
+        await _harnessServer.DisposeAsync();
         await ((IAsyncLifetime)_redis).DisposeAsync();
         await Database.DisposeAsync();
         GC.SuppressFinalize(this);

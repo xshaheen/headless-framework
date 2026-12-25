@@ -255,6 +255,26 @@ internal static class JobsKeyedModelConfiguration
             )
             .HasFilter($"{executedAt} IS NOT NULL AND {parent} IS NULL AND {workflow} IS NULL AND {key} IS NULL")
             .HasDatabaseName(HeadlessStorageNaming.IndexName(style, tableName, "Retention"));
+        // The stalled sweep and the dashboard's lists and counts by status. The succeeded rows, most of the table, stay
+        // out, so a job that succeeds leaves the index instead of moving inside it. SQL Server uses the index only for a
+        // status it can read as a literal in the statement.
+        builder
+            .HasIndex(nameof(TimeJobEntity.Status), nameof(TimeJobEntity.ExecutionTime))
+            .HasFilter($"{column(nameof(TimeJobEntity.Status))} <> '{nameof(JobStatus.Succeeded)}'")
+            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, tableName, "Status", "ExecutionTime"));
+        // Failures group by cause per function: the dashboard counts and lists failed runs by this key. Only a failure has
+        // a fingerprint, so a job that never failed adds nothing.
+        var failureFingerprint = column(nameof(TimeJobEntity.FailureFingerprint));
+        builder
+            .HasIndex(
+                nameof(TimeJobEntity.Function),
+                nameof(TimeJobEntity.FailureFingerprint),
+                nameof(TimeJobEntity.Status)
+            )
+            .HasFilter($"{failureFingerprint} IS NOT NULL")
+            .HasDatabaseName(
+                HeadlessStorageNaming.IndexName(style, tableName, "Function", "FailureFingerprint", "Status")
+            );
         var tenantFilter = $"{key} IS NOT NULL AND {tenant} IS NOT NULL";
         var systemFilter = $"{key} IS NOT NULL AND {tenant} IS NULL";
         builder

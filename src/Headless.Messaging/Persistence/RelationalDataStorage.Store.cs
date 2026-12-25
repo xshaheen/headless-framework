@@ -2,7 +2,9 @@
 
 using System.Data.Common;
 using Headless.Checks;
+using Headless.Fencing;
 using Headless.Messaging.Internal;
+using Headless.Messaging.Retry;
 using Headless.Sql;
 
 namespace Headless.Messaging.Persistence;
@@ -96,6 +98,7 @@ internal sealed partial class RelationalDataStorage
                     _t.CorrelationId,
                     _t.CausationId,
                     _t.ChangedAt,
+                    .. _FirstAttemptLeaseColumns(),
                 ],
                 [
                     "@Id",
@@ -104,7 +107,7 @@ internal sealed partial class RelationalDataStorage
                     "@Content",
                     "@IntentType",
                     "0",
-                    "0",
+                    "@FirstAttempt",
                     SqlDialectTokens.Now,
                     "@ExpiresAt",
                     $"CASE WHEN @ExpiresAt IS NULL THEN {_dialect.ShiftByDuration(SqlDialectTokens.Now, "Grace")} END",
@@ -114,14 +117,47 @@ internal sealed partial class RelationalDataStorage
                     "@CorrelationId",
                     "@CausationId",
                     SqlDialectTokens.Now,
+                    .. _FirstAttemptLeaseValues(),
                 ],
-                [_t.Added, _t.NextRetryAt]
+                [_t.Added, _t.NextRetryAt, _t.LeaseExpiresAt]
             )
+        );
+    }
+
+    /// <summary>The columns an insert that can lease its row for the first attempt writes beside the attempt counter.</summary>
+    private string[] _FirstAttemptLeaseColumns() =>
+        [_t.LeaseGeneration, _t.LeaseState, _t.LeaseExpiresAt, _t.LeaseHolder];
+
+    /// <summary>
+    /// The values of <see cref="_FirstAttemptLeaseColumns"/>. <c>@FirstAttempt</c> is 1 for a row its insert leases, which
+    /// makes it the first generation and an active lease, and 0 for a row that starts idle. The database clock sets the
+    /// expiry from the same reading that sets when the relay may pick the row up.
+    /// </summary>
+    private string[] _FirstAttemptLeaseValues() =>
+        [
+            "@FirstAttempt",
+            $"CASE WHEN @FirstAttempt = 1 THEN {_t.ActiveLease} ELSE 0 END",
+            $"CASE WHEN @FirstAttempt = 1 THEN {_dialect.ShiftByDuration(SqlDialectTokens.Now, "FirstLease")} END",
+            "@LeaseHolder",
+        ];
+
+    private void _BindFirstAttemptLease(DbCommand command, FirstAttemptLease? lease)
+    {
+        _dialect.AddParameter(command, "FirstAttempt", SqlColumnType.Int16, lease is null ? (short)0 : (short)1);
+        _dialect.AddDuration(command, "FirstLease", lease?.Duration ?? TimeSpan.Zero);
+        _dialect.AddParameter(
+            command,
+            "LeaseHolder",
+            SqlColumnType.Text(_t.PublishedLease.HolderMaxLength),
+            lease is null ? null : LeaseHolder
         );
     }
 
     public MediumMessage CreatePublishedMessage(MediumMessage message, DateTimeOffset? publishAt)
     {
+        // A row that waits for its publish time is dispatched by whichever host claims it then.
+        var firstAttemptLease = publishAt is null ? message.FirstAttemptLease : null;
+
         return new MediumMessage
         {
             StorageId = _guidGenerator.Create(),
@@ -131,7 +167,8 @@ internal sealed partial class RelationalDataStorage
             TransportName = message.TransportName,
             ExpiresAt = publishAt,
             Retries = 0,
-            InlineAttempts = 0,
+            InlineAttempts = firstAttemptLease is null ? 0 : 1,
+            FirstAttemptLease = firstAttemptLease,
         };
     }
 
@@ -174,13 +211,7 @@ internal sealed partial class RelationalDataStorage
                 CommandTimeoutSeconds,
                 binds,
                 _MaxCommandParameters,
-                async (reader, index, ct) =>
-                {
-                    var (added, nextRetryAt) = await _ReadStoredPublishedAsync(reader, ct).ConfigureAwait(false);
-                    var message = rows[index].Message;
-                    message.Added = added;
-                    message.NextRetryAt = nextRetryAt;
-                },
+                (reader, index, ct) => _ReadStoredPublishedAsync(reader, rows[index].Message, ct),
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -211,20 +242,22 @@ internal sealed partial class RelationalDataStorage
             ?? ownedConnection
             ?? throw new InvalidOperationException(_NoTransactionConnection);
 
-        var (added, nextRetryAt) = await RelationalCommand
+        await RelationalCommand
             .ExecuteReaderAsync(
                 connection,
                 transaction,
                 _storePublishedSql,
                 CommandTimeoutSeconds,
                 command => _BindStorePublished(command, name, stored),
-                _ReadStoredPublishedAsync,
+                async (reader, ct) =>
+                {
+                    await _ReadStoredPublishedAsync(reader, stored, ct).ConfigureAwait(false);
+                    return true;
+                },
                 cancellationToken
             )
             .ConfigureAwait(false);
 
-        stored.Added = added;
-        stored.NextRetryAt = nextRetryAt;
         StoreInterceptor?.AfterStore(name, stored, transaction);
 
         return stored;
@@ -259,10 +292,13 @@ internal sealed partial class RelationalDataStorage
             _CorrelationType,
             StoredCorrelation.CausationId(stored.Origin.Headers)
         );
+        _BindFirstAttemptLease(command, stored.FirstAttemptLease);
     }
 
-    private static async Task<(DateTimeOffset Added, DateTimeOffset? NextRetryAt)> _ReadStoredPublishedAsync(
+    /// <summary>Mirrors onto <paramref name="stored"/> what the database clock stamped on the row it was inserted as.</summary>
+    private async Task _ReadStoredPublishedAsync(
         DbDataReader reader,
+        MediumMessage stored,
         CancellationToken cancellationToken
     )
     {
@@ -271,10 +307,13 @@ internal sealed partial class RelationalDataStorage
             throw new InvalidOperationException("The message insert returned no row.");
         }
 
-        return (
-            await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken).ConfigureAwait(false),
-            await _ReadInstantAsync(reader, 1, cancellationToken).ConfigureAwait(false)
-        );
+        stored.Added = await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken).ConfigureAwait(false);
+        stored.NextRetryAt = await _ReadInstantAsync(reader, 1, cancellationToken).ConfigureAwait(false);
+        if (stored.FirstAttemptLease is not null)
+        {
+            var expiresAt = await _ReadInstantAsync(reader, 2, cancellationToken).ConfigureAwait(false);
+            stored.Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, expiresAt, LeaseHolder, TakeoverCount: 0);
+        }
     }
 
     /// <summary>

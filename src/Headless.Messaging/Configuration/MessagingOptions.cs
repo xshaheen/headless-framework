@@ -54,8 +54,13 @@ public sealed class MessagingOptions
     internal MessagingConventions Conventions { get; set; } = new();
 
     /// <summary>
-    /// Gets or sets an optional prefix to be prepended to all message names.
+    /// Gets or sets the prefix of every message name, such as <c>prod</c> for <c>prod.order-created</c>. Names have no
+    /// prefix by default.
     /// </summary>
+    /// <remarks>
+    /// The framework adds the dot between the prefix and the name. The prefix follows the rules of a message name, so a
+    /// value with its own dot at the end, such as <c>prod.</c>, fails startup.
+    /// </remarks>
     public string? MessageNamePrefix { get; set; }
 
     /// <summary>
@@ -685,6 +690,14 @@ internal sealed class MessagingOptionsValidator : AbstractValidator<MessagingOpt
         RuleFor(x => x.MinimumInboxGuarantee)
             .IsInEnum()
             .WithMessage("MinimumInboxGuarantee must be a defined inbox guarantee.");
+        // Every name is validated before the prefix joins it, and nothing validates the joined name, so a bad prefix
+        // would move every message to an address nobody chose instead of failing.
+        RuleFor(x => x.MessageNamePrefix)
+            .Must(prefix => MessageContractRules.FindMessageNameError(prefix!) is null)
+            .When(x => !string.IsNullOrWhiteSpace(x.MessageNamePrefix))
+            .WithMessage(
+                "MessageNamePrefix '{PropertyValue}' breaks the message-name rules: at most 255 letters, digits, dots, hyphens, and underscores, with no dot at the start, at the end, or beside another. The framework adds the dot between the prefix and the name."
+            );
         // #2 — Version is persisted as a literal into a VARCHAR(20)/nvarchar(20) column by the SQL
         // storage providers; reject >20 chars at startup instead of failing every outbox insert at runtime.
         RuleFor(x => x.Version)

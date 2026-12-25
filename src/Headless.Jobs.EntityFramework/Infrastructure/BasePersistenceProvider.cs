@@ -4065,9 +4065,12 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             .RunAsync(
                 JobsClaimRetry.LoadImmediateTimeJobs,
                 DbContextFactory,
-                async (_, ct) =>
+                async (attempt, ct) =>
                 {
                     await using var loadContext = await DbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+                    // Opened here, not by the query, so a query that ran past its timeout is told from a failed open.
+                    await loadContext.Database.OpenConnectionAsync(ct).ConfigureAwait(false);
+                    attempt.MarkConnectionOpened();
 
                     return await _LoadWithDescendantsAsync(
                             loadContext

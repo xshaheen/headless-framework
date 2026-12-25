@@ -140,7 +140,10 @@ internal sealed partial class RelationalDataStorage
             [_t.NextRetryAt, _t.Id],
             attemptAssignment,
             returning,
-            "BatchSize"
+            "BatchSize",
+            // Every retry pickup compares Version, IntentType, and NextRetryAt, the key of the filtered retry index. SQL
+            // Server cannot see how few rows are due, so left to choose it reads the whole retained history.
+            seek: true
         );
 
         return await SqlAutonomousTransaction

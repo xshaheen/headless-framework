@@ -655,8 +655,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         if (query.Statuses is { Count: > 0 } statuses)
         {
+            // Literals, because SQL Server uses the filtered (Status, ExecutionTime) index only for values it can read.
             var values = statuses.ToArray();
-            rows = rows.Where(x => values.Contains(x.Status));
+            rows = rows.Where(x => EF.Constant(values).Contains(x.Status));
         }
 
         if (query.ExecutionFrom is { } from)
@@ -733,8 +734,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         if (query.Statuses is { Count: > 0 } statuses)
         {
+            // Literals, because SQL Server uses the filtered (Status, ExecutionTime) index only for values it can read.
             var values = statuses.ToArray();
-            rows = rows.Where(x => values.Contains(x.Status));
+            rows = rows.Where(x => EF.Constant(values).Contains(x.Status));
         }
 
         if (query.ExecutionFrom is { } from)

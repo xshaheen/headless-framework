@@ -108,11 +108,23 @@ public sealed class ClusterJobsModule : IJobsModule
             context.RetryCount
         );
 
+        // The job context does not carry the lease generation, so the body reads it from its own row while it still
+        // holds the lease; a read that failed, or that already shows another holder, leaves the generation unknown.
+        var claim = await incarnation.Reader.ObserveAsync(context.Id).ConfigureAwait(false);
+        var generation = claim is { } held && !held.LostBy(owner) ? held.Generation : (long?)null;
+        attempt?.RunUnder(generation);
+
         if (work.DoubleRun)
         {
-            incarnation
-                .Ledger.Start(context.Id, incarnation.Node, incarnation.Number, owner, context.RetryCount)
-                ?.End(AttemptEnd.Completed);
+            var second = incarnation.Ledger.Start(
+                context.Id,
+                incarnation.Node,
+                incarnation.Number,
+                owner,
+                context.RetryCount
+            );
+            second?.RunUnder(generation);
+            second?.End(AttemptEnd.Completed);
         }
 
         try

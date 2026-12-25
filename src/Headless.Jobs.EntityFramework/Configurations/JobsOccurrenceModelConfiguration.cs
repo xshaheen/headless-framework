@@ -33,25 +33,30 @@ internal static class JobsOccurrenceModelConfiguration
         var executedAt = entity
             .Metadata.FindProperty(nameof(CronJobOccurrenceEntity<>.ExecutedAt))!
             .GetColumnName(table)!;
+        var fingerprint = entity
+            .Metadata.FindProperty(nameof(CronJobOccurrenceEntity<>.FailureFingerprint))!
+            .GetColumnName(table)!;
         var sql = context.GetService<ISqlGenerationHelper>();
 
         ConfigureStatusIndexes(
             entity,
             JobsStorageNaming.StyleOf(context),
             sql.DelimitIdentifier(status),
-            sql.DelimitIdentifier(executedAt)
+            sql.DelimitIdentifier(executedAt),
+            sql.DelimitIdentifier(fingerprint)
         );
     }
 
     /// <summary>
-    /// Declares the filtered indexes over the delimited columns <paramref name="status"/> and
-    /// <paramref name="executedAt"/>.
+    /// Declares the filtered indexes over the delimited columns <paramref name="status"/>,
+    /// <paramref name="executedAt"/>, and <paramref name="fingerprint"/>.
     /// </summary>
     internal static void ConfigureStatusIndexes(
         EntityTypeBuilder builder,
         StorageNamingStyle style,
         string status,
-        string executedAt
+        string executedAt,
+        string fingerprint
     )
     {
         // Named after the default table rather than its final mapping, so the names stay the same whichever path
@@ -83,5 +88,24 @@ internal static class JobsOccurrenceModelConfiguration
             )
             .HasFilter($"{executedAt} IS NOT NULL")
             .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "Retention"));
+
+        // The stalled sweep and the dashboard's lists and counts by status. The succeeded rows, most of the table, stay
+        // out, so an occurrence that succeeds leaves the index instead of moving inside it. SQL Server uses the index only
+        // for a status it can read as a literal in the statement.
+        builder
+            .HasIndex(nameof(CronJobOccurrenceEntity<>.Status), nameof(CronJobOccurrenceEntity<>.ExecutionTime))
+            .HasFilter($"{status} <> '{nameof(JobStatus.Succeeded)}'")
+            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "Status", "ExecutionTime"));
+
+        // Failures group by cause per function: the dashboard counts and lists failed runs by this key. Only a failure
+        // has a fingerprint, so an occurrence that never failed adds nothing.
+        builder
+            .HasIndex(
+                nameof(CronJobOccurrenceEntity<>.Function),
+                nameof(CronJobOccurrenceEntity<>.FailureFingerprint),
+                nameof(CronJobOccurrenceEntity<>.Status)
+            )
+            .HasFilter($"{fingerprint} IS NOT NULL")
+            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "Function", "FailureFingerprint", "Status"));
     }
 }

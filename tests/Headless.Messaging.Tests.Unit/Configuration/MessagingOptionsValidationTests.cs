@@ -95,6 +95,38 @@ public sealed class MessagingOptionsValidationTests : TestBase
             .Be(nameof(MessagingOptions.MissingSubscriptionTimeout));
     }
 
+    [Theory]
+    [InlineData("prod.")]
+    [InlineData(".prod")]
+    [InlineData("prod..eu")]
+    [InlineData("prod eu")]
+    [InlineData("prod:eu")]
+    public void should_reject_a_message_name_prefix_that_breaks_the_name_rules(string prefix)
+    {
+        var options = new MessagingOptions { MessageNamePrefix = prefix };
+
+        var result = new MessagingOptionsValidator().Validate(options);
+
+        result
+            .Errors.Should()
+            .ContainSingle()
+            .Which.PropertyName.Should()
+            .Be(nameof(MessagingOptions.MessageNamePrefix));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" ")]
+    [InlineData("prod")]
+    [InlineData("prod.eu-west_1")]
+    public void should_accept_a_message_name_prefix_that_is_blank_or_follows_the_name_rules(string? prefix)
+    {
+        var options = new MessagingOptions { MessageNamePrefix = prefix };
+
+        new MessagingOptionsValidator().Validate(options).IsValid.Should().BeTrue();
+    }
+
     [Fact]
     public void should_validate_topic_name_length()
     {

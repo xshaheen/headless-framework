@@ -64,8 +64,7 @@ public interface IMessagingBuilder
     /// options.UseConventions(c =>
     /// {
     ///     c.UseKebabCaseMessageNames(); // OrderCreated → order-created
-    ///     c.WithMessageNamePrefix("prod."); // → prod.order-created
-    ///     c.WithMessageNameSuffix(".v1"); // → prod.order-created.v1
+    ///     c.WithMessageNameSuffix(".v1"); // → order-created.v1
     /// });
     /// </code>
     /// </para>

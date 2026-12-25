@@ -12,6 +12,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 using Tests.Fixture;
 
 namespace Tests;
@@ -338,6 +339,37 @@ public sealed class HeadlessSaveChangesPipelineUnitOfWorkTests(HeadlessDbContext
             evidence.Completed.Should().Be(1);
             (await _CountProbesAsync(provider)).Should().Be(1);
         }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_not_replay_a_save_whose_command_ran_past_its_timeout(bool sync)
+    {
+        // given: Npgsql calls its own command timeout transient, so EF's retrying strategy would run the save again.
+        await using var provider = await _BuildProviderAsync(configureOptions: options =>
+            options.UseNpgsql(fixture.SqlConnectionString, static npgsql =>
+                npgsql.EnableRetryOnFailure(1, TimeSpan.Zero, errorCodesToAdd: null)
+            )
+        );
+        var evidence = provider.GetRequiredService<PipelineEvidence>();
+        evidence.OnHandled = static async (_, db, ct) =>
+        {
+            db.Database.SetCommandTimeout(1);
+            await db.Database.ExecuteSqlRawAsync("SELECT 1 FROM pg_sleep(30)", ct);
+        };
+        await using var scope = provider.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<PipelineTestDbContext>();
+        db.Probes.Add(_ProbeWithEvents("timeout"));
+
+        // when
+        var act = async () => await _SaveAsync(db, sync, AbortToken);
+
+        // then
+        (await act.Should().ThrowAsync<NpgsqlException>()).Which.InnerException.Should().BeOfType<TimeoutException>();
+        evidence.HandlerCalls.Should().Be(1);
+        evidence.Failed.Should().Equal(UnitOfWorkFailureReason.RolledBack);
+        (await _CountProbesAsync(provider)).Should().Be(0);
     }
 
     [Theory]

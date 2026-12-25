@@ -33,7 +33,7 @@ internal sealed class ForwardingStartupValidator(
         var config = auth.Get(SetupDashboard.AuthenticationName);
 
         // An open dashboard admits everyone, so a forwarded call's operator name and access would be taken on trust.
-        if (config.Mode == AuthMode.None)
+        if (config.Mode is not (AuthMode.Basic or AuthMode.ApiKey or AuthMode.Host))
         {
             throw new InvalidOperationException(
                 "Dashboard forwarding cannot run under WithNoAuth(): a node would accept the operator and access any "

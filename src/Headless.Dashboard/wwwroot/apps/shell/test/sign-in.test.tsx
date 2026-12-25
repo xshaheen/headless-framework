@@ -72,6 +72,16 @@ describe('sign-in page', () => {
     expect(screen.queryByRole('link', { name: /^Sign in with / })).toBeNull()
   })
 
+  it('asks for nothing when the dashboard is anonymous, and links to the dashboard', () => {
+    const { assign } = renderSignIn('anonymous', '')
+
+    expect(screen.getByText(/This dashboard needs no sign-in/)).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Open the dashboard' }).getAttribute('href')).toBe('/headless/')
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(screen.queryByRole('button', { name: /sign in/i })).toBeNull()
+    expect(assign).not.toHaveBeenCalled()
+  })
+
   it('takes a user name and password in Basic mode, and the browser then holds only the cookie', async () => {
     const user = userEvent.setup()
     const { calls, assign } = renderSignIn('basic', '', { session: 204 })

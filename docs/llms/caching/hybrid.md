@@ -110,7 +110,7 @@ Canonical section `Headless:Caching:Hybrid` (`HybridCacheOptions.SectionPath`; n
 | Option | Default | Description |
 | --- | --- | --- |
 | `KeyPrefix` | `""` | Prefix for all cache keys. |
-| `DefaultEntryOptions` | `null` | Default `CacheEntryOptions` for the option-less `GetOrAddAsync` overloads; `null` makes them throw. |
+| `DefaultEntryOptions` | `null` | Default `CacheEntryOptions` for the option-less `GetOrAddAsync` overloads; `null` makes them throw. When set, its `Duration` must be greater than zero, or the host fails to start. |
 | `DefaultLocalExpiration` | 5 minutes | L1 TTL cap. `null` makes L1 use the L2 expiration. |
 | `InstanceId` | Generated | This instance's id; a receiver drops messages carrying its own id. |
 | `LocalCacheName` | `null` | Named `ICache` to use as L1; it must implement `IInMemoryCache` or resolution throws. `null` uses the default `IInMemoryCache`. |

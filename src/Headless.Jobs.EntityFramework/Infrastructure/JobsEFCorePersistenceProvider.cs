@@ -6,6 +6,7 @@ using Headless.Checks;
 using Headless.Fencing;
 using Headless.Jobs.Internal;
 using Headless.UnitOfWork;
+using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.Extensions.Logging;
@@ -28,6 +29,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     private static readonly ResiliencePropertyKey<bool> _TreeDeleteCommitStartedKey = new(
         "headless.jobs.tree-delete.commit-started"
+    );
+
+    // Set once an attempt's transaction began, so a timed-out statement is told from a connection that never opened.
+    private static readonly ResiliencePropertyKey<bool> _TreeDeleteConnectionOpenedKey = new(
+        "headless.jobs.tree-delete.connection-opened"
     );
 
     private static readonly ResiliencePropertyKey<int> _TreeDeleteRootIdCountKey = new(
@@ -1153,6 +1159,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         resilienceContext.Properties.Set(_TreeDeleteCommitStartedKey, value: false);
+        resilienceContext.Properties.Set(_TreeDeleteConnectionOpenedKey, value: false);
         var cancellationToken = resilienceContext.CancellationToken;
 
         // The conflict retry above wraps the context's execution strategy: the strategy replays transient faults, and
@@ -1162,6 +1169,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 DbContextFactory,
                 async (attempt, _) =>
                 {
+                    resilienceContext.Properties.Set(_TreeDeleteConnectionOpenedKey, value: true);
                     var dbContext = attempt.DbContext;
 
                     // Inspect requested rows for workflow membership BEFORE running rootGuard so workflow delete locks
@@ -1483,6 +1491,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 {
                     ShouldHandle = args => new ValueTask<bool>(
                         args.Outcome.Exception is { } exception
+                            && !(
+                                args.Context.Properties.GetValue(_TreeDeleteConnectionOpenedKey, defaultValue: false)
+                                && CommandTimeoutFaults.IsDriverTimeout(exception)
+                            )
                             && JobsTreeDeleteConflicts.IsRetryableTreeDeleteFailure(
                                 exception,
                                 args.Context.Properties.GetValue(_TreeDeleteCommitStartedKey, defaultValue: false),
@@ -2767,9 +2779,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             .RunAsync(
                 JobsClaimRetry.LoadImmediateCronOccurrences,
                 DbContextFactory,
-                async (_, ct) =>
+                async (attempt, ct) =>
                 {
                     await using var loadContext = await DbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+                    // Opened here, not by the query, so a query that ran past its timeout is told from a failed open.
+                    await loadContext.Database.OpenConnectionAsync(ct).ConfigureAwait(false);
+                    attempt.MarkConnectionOpened();
 
                     return await loadContext
                         .Set<CronJobOccurrenceEntity<TCronJob>>()

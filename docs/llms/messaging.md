@@ -360,7 +360,7 @@ Set these on `setup.Options` inside `AddHeadlessMessaging`. Topic files own the 
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `MessageNamePrefix` | `null` | Prefixes every message name, framework `headless.*` names included. Consumer identities are never prefixed. |
+| `MessageNamePrefix` | `null` | Prefixes every message name, framework `headless.*` names included. The framework adds the dot: `"prod"` turns `orders.placed` into `prod.orders.placed`, and `"prod."` fails startup. Consumer identities are never prefixed. |
 | `Version` | `v1` | Isolates services that share tables or a lock store. At most 20 characters; a longer value fails startup. |
 | `DefaultDeliveryMode` | `Durable` | Delivery mode of an `IBus` or `IQueue` publish that sets none and whose contract pins none. See [Delivery Modes](messaging/publishing.md#delivery-modes). |
 | `MinimumInboxGuarantee` | `Transactional` | Guarantee the storage must declare for durable consumers (`ProcessLocal` < `Durable` < `Transactional`). A weaker value is an explicit opt-down. |

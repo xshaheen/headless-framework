@@ -9,7 +9,6 @@ using Headless.Testing.Tests;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using File = Headless.Primitives.File;
 
 namespace Tests;
 
@@ -182,8 +181,8 @@ public sealed class EnumNamingModelTests : TestBase
         await using var provider = _Provider(connection, EnumStorageNaming.SamePolicy);
         await using var scope = provider.CreateAsyncScope();
         var type = scope.ServiceProvider.GetRequiredService<WorkDbContext>().Model.FindEntityType(typeof(MediaItem))!;
-        File reloaded = _File("in_progress");
-        File assigned = _File(WorkItemState.InProgress);
+        StoredFile reloaded = _File("in_progress");
+        StoredFile assigned = _File(WorkItemState.InProgress);
 
         type.FindProperty(nameof(MediaItem.File))!.GetValueComparer().Equals(reloaded, assigned).Should().BeTrue();
     }
@@ -204,7 +203,7 @@ public sealed class EnumNamingModelTests : TestBase
         (await command.ExecuteScalarAsync(AbortToken)).Should().Be("""{"state":"in_progress"}""");
     }
 
-    private static File _File(object state) =>
+    private static StoredFile _File(object state) =>
         new()
         {
             Id = "1",
@@ -407,7 +406,7 @@ public sealed class EnumNamingModelTests : TestBase
     {
         public ExtraProperties ExtraProperties { get; } = [];
 
-        public File? File { get; set; }
+        public StoredFile? File { get; set; }
     }
 
     public sealed class WorkDbContext(DbContextOptions<WorkDbContext> options) : HeadlessDbContext(options)

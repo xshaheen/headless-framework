@@ -75,7 +75,8 @@ public sealed class HostBehavior(string name, int seed)
 }
 
 /// <summary>Records each run of a <see cref="ChaosWork"/> message, taking the time its host's behavior asks for.</summary>
-public sealed class ChaosWorkConsumer(MessageLedger ledger, HostBehavior host) : IConsume<ChaosWork>
+public sealed class ChaosWorkConsumer(MessageLedger ledger, HostBehavior host, WorkEffects? effects = null)
+    : IConsume<ChaosWork>
 {
     public async ValueTask ConsumeAsync(ConsumeContext<ChaosWork> context, CancellationToken cancellationToken)
     {
@@ -88,6 +89,19 @@ public sealed class ChaosWorkConsumer(MessageLedger ledger, HostBehavior host) :
             throw new TimeoutException($"First attempt of {key} fails on purpose.");
         }
 
+        if (effects is null)
+        {
+            await _WorkAsync(key, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        await effects
+            .ApplyAsync(context, () => _WorkAsync(key, cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async Task _WorkAsync(string key, CancellationToken cancellationToken)
+    {
         await host.WaitWhileHeldAsync(cancellationToken).ConfigureAwait(false);
 
         var work = host.NextWork();

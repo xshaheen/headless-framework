@@ -97,7 +97,8 @@ internal sealed class ConformanceQuoteDesk(RequestReplyConformanceProbe probe)
         probe.Record("held:" + context.Message.Sku, context);
         probe.HeldStarted.TrySetResult();
 
-        // Host shutdown cancels the token, so a scenario that fails before releasing never hangs disposal.
+        // A scenario that fails before releasing disposes its container without stopping the host first. That drains the
+        // consumers for the whole ShutdownTimeout before it cancels this token, so the failed test takes that much longer.
         await probe.HeldRelease.Task.WaitAsync(cancellationToken);
         return new ConformanceQuote(context.Message.Sku, context.TenantId);
     }

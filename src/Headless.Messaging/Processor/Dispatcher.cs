@@ -96,6 +96,17 @@ internal sealed class Dispatcher
     }
 
     /// <summary>
+    /// The messages of a batch consumer on this host that joined a batch which has not started; zero when it holds none,
+    /// and <see langword="null"/> while the dispatcher is not running. A message is stored before it joins its batch, so
+    /// a test on a frozen clock waits for this count, not for the stored row, before it moves the clock past the
+    /// maximum wait.
+    /// </summary>
+    internal int? BatchBuffered(MessageLane lane, string consumerIdentity)
+    {
+        return Volatile.Read(ref _batcher)?.BufferedOf(CircuitBreakerKeys.For(lane, consumerIdentity));
+    }
+
+    /// <summary>
     /// Closes every batch the batch consumers are still gathering and hands it to its consumer without waiting for the
     /// clock, so a test on a frozen clock never waits out a maximum wait.
     /// </summary>

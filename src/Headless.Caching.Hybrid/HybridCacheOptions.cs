@@ -161,6 +161,17 @@ internal sealed class HybridCacheOptionsValidator : AbstractValidator<HybridCach
     {
         RuleFor(x => x.KeyPrefix).NotNull().WithMessage("KeyPrefix cannot be null");
 
+        // The configuration binder ignores `required`, so an entry bound without a Duration arrives here with zero.
+        RuleFor(x => x.DefaultEntryOptions!.Value.Duration)
+            .GreaterThan(TimeSpan.Zero)
+            .When(x => x.DefaultEntryOptions.HasValue)
+            .OverridePropertyName(
+                $"{nameof(HybridCacheOptions.DefaultEntryOptions)}.{nameof(CacheEntryOptions.Duration)}"
+            )
+            .WithMessage(
+                "DefaultEntryOptions needs a Duration greater than zero. Without one, every entry written with it expires at once."
+            );
+
         RuleFor(x => x.DefaultLocalExpiration)
             .Must(x => x is null || x.Value > TimeSpan.Zero)
             .WithMessage("DefaultLocalExpiration must be positive if set");

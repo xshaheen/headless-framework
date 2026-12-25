@@ -40,10 +40,7 @@ public sealed class SettingChangedMessageContractTests : TestBase
                     setup.UseInMemoryStorage();
                     setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
                     setup.UseConventions(static conventions =>
-                        conventions
-                            .UseKebabCaseMessageNames()
-                            .WithMessageNamePrefix("app.")
-                            .WithMessageNameSuffix(".event")
+                        conventions.UseKebabCaseMessageNames().WithMessageNameSuffix(".event")
                     );
                 });
                 services.ConfigureMessaging(static messaging => messaging.AddModule<TestAssemblyMessagingModule>());

@@ -94,28 +94,4 @@ public static class HeadlessObjectExtensions
 
         return collection.Contains(item);
     }
-
-    /// <summary>Safely casts the specified object to the type specified through <typeparamref name="TTo"/>.</summary>
-    /// <remarks>Has been introduced to allow casting objects without breaking the fluent API.</remarks>
-    /// <typeparam name="TTo">The <see cref="Type"/> to cast <paramref name="subject"/> to</typeparam>
-    /// <param name="subject">The object to cast.</param>
-    /// <returns><paramref name="subject"/> cast to <typeparamref name="TTo"/>, or the default value of <typeparamref name="TTo"/> if it is not of that type.</returns>
-    [JetBrainsPure]
-    [SystemPure]
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static TTo? As<TTo>(this object? subject)
-    {
-        return subject is TTo to ? to : default;
-    }
-
-    /// <summary>Directly casts the specified object to the type specified through <typeparamref name="TTo"/>.</summary>
-    /// <remarks>Has been introduced to allow casting objects without breaking the fluent API.</remarks>
-    /// <typeparam name="TTo">The <see cref="Type"/> to cast <paramref name="subject"/> to</typeparam>
-    /// <param name="subject">The object to cast.</param>
-    /// <returns><paramref name="subject"/> cast to <typeparamref name="TTo"/>.</returns>
-    /// <exception cref="InvalidCastException">Thrown when <paramref name="subject"/> cannot be cast to <typeparamref name="TTo"/>.</exception>
-    public static TTo Cast<TTo>(this object subject)
-    {
-        return (TTo)subject;
-    }
 }

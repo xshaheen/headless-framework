@@ -27,8 +27,10 @@ namespace Headless.UnitOfWork.Internal;
 /// fresh unit. The rollback is explicit on every provider, so <c>OnFailed</c> receives
 /// <see cref="UnitOfWorkFailureReason.RolledBack" /> whatever spelling ran the block. A fault that must not
 /// replay never reaches the strategy: once the commit has started (the transaction may already be durable),
-/// after <see cref="IUnitOfWork.PreventRetry()" />, or after the block ended the unit by its own hand (its
-/// committed work must not be applied twice), the fault is captured and rethrown after the strategy returns. A
+/// after <see cref="IUnitOfWork.PreventRetry()" />, after a command of the block ran past its timeout (PostgreSQL's
+/// driver calls that transient, but a replay would only repeat the slow command), or after the block ended the unit by
+/// its own hand (its committed work must not be applied twice), the fault is captured and rethrown after the strategy
+/// returns. A
 /// drain fault after a durable commit — <see cref="IUnitOfWork.CompleteAsync" /> throwing while the unit is
 /// already <see cref="UnitOfWorkState.Completed" /> — is logged and the block's result is returned: surfacing it
 /// would invite a retry that double-applies a committed transaction, and the enlisted durable rows are
@@ -42,6 +44,9 @@ internal static partial class UnitOfWorkRunner
 
     public const string OwnedBlockEndedUnitMessage =
         "The RunAsync block ended its unit without completing or rolling it back successfully. To discard the work and return a result, await unit.RollbackAsync() before returning.";
+
+    public const string CommandTimeoutMessage =
+        "A database command inside the block ran past its timeout, and a replay would hold the caller for the whole timeout again. Raise the command's timeout or make it faster.";
 
     /// <summary>
     /// The factory's logger keeps runner faults in the unit-of-work category; a foreign factory implementation
@@ -262,6 +267,16 @@ internal static partial class UnitOfWorkRunner
             // threw may have committed, and a replay would apply that work twice.
             var endedByBlock = !commitStarted && unitOfWork is { State: not UnitOfWorkState.Active };
 
+            if (
+                !commitStarted
+                && unitOfWork is { State: UnitOfWorkState.Active }
+                && CommandTimeoutFaults.IsDriverTimeout(ex)
+            )
+            {
+                // The unit had begun, so this is a command of the block and not a connection that failed to open.
+                unitOfWork.PreventRetry(CommandTimeoutMessage);
+            }
+
             if (unitOfWork is not null)
             {
                 // A no-op on a terminal unit (a commit fault, or a unit the block ended). Before the commit, the
@@ -270,9 +285,9 @@ internal static partial class UnitOfWorkRunner
                 await _RollBackQuietlyAsync(unitOfWork, logger).ConfigureAwait(false);
             }
 
-            // Once the commit has started (it may have committed before the fault), the block ended the unit, or
-            // the block marked itself non-replayable, the fault must NOT reach the strategy's replay loop: capture
-            // it and rethrow it after the strategy returns.
+            // Once the commit has started (it may have committed before the fault), the block ended the unit, a command
+            // ran past its timeout, or the block marked itself non-replayable, the fault must NOT reach the strategy's
+            // replay loop: capture it and rethrow it after the strategy returns.
             if (commitStarted || endedByBlock)
             {
                 return new AttemptOutcome<TResult>(default!, ExceptionDispatchInfo.Capture(ex));

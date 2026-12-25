@@ -315,7 +315,7 @@ public sealed class NestedStreamTests : TestBase
     [Fact]
     public async Task write_async_throws()
     {
-        var act = () => _stream.WriteAsync(new byte[1], 0, 1, AbortToken).WithCancellation(TimeoutToken);
+        var act = () => _stream.WriteAsync(new byte[1], 0, 1, AbortToken).WaitAsync(TimeoutToken);
         await act.Should().ThrowAsync<NotSupportedException>();
 
         await _stream.DisposeAsync();
@@ -335,7 +335,7 @@ public sealed class NestedStreamTests : TestBase
     [Fact]
     public async Task read_async_empty_returns_zero()
     {
-        (await _stream.ReadAsync([], 0, 0, CancellationToken.None).WithCancellation(TimeoutToken)).Should().Be(0);
+        (await _stream.ReadAsync([], 0, 0, CancellationToken.None).WaitAsync(TimeoutToken)).Should().Be(0);
     }
 
     [Fact]
@@ -346,7 +346,7 @@ public sealed class NestedStreamTests : TestBase
 
         var buffer = new byte[_underlyingStream.Length];
 
-        (await _stream.ReadAsync(buffer, 0, buffer.Length, TimeoutToken).WithCancellation(TimeoutToken)).Should().Be(0);
+        (await _stream.ReadAsync(buffer, 0, buffer.Length, TimeoutToken).WaitAsync(TimeoutToken)).Should().Be(0);
     }
 
     [Fact]
@@ -354,15 +354,11 @@ public sealed class NestedStreamTests : TestBase
     {
         var buffer = new byte[_underlyingStream.Length];
 
-        var bytesRead = await _stream.ReadAsync(buffer, 0, buffer.Length, TimeoutToken).WithCancellation(TimeoutToken);
+        var bytesRead = await _stream.ReadAsync(buffer, 0, buffer.Length, TimeoutToken).WaitAsync(TimeoutToken);
 
         bytesRead.Should().Be(_DefaultNestedLength);
 
-        (
-            await _stream
-                .ReadAsync(buffer, bytesRead, buffer.Length - bytesRead, TimeoutToken)
-                .WithCancellation(TimeoutToken)
-        )
+        (await _stream.ReadAsync(buffer, bytesRead, buffer.Length - bytesRead, TimeoutToken).WaitAsync(TimeoutToken))
             .Should()
             .Be(0);
 
@@ -423,7 +419,7 @@ public sealed class NestedStreamTests : TestBase
     {
         _stream = _underlyingStream.ReadSlice(0);
 
-        (await _stream.ReadAsync(new byte[1], 0, 1, TimeoutToken).WithCancellation(TimeoutToken)).Should().Be(0);
+        (await _stream.ReadAsync(new byte[1], 0, 1, TimeoutToken).WaitAsync(TimeoutToken)).Should().Be(0);
     }
 
     [Fact]
