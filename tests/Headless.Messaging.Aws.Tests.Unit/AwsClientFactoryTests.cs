@@ -108,11 +108,14 @@ public sealed class AwsClientFactoryTests : TestBase
             { "http://localhost:4566", _ConfiguredRegion },
             { "https://broker.example.com", _ConfiguredRegion },
             { "https://broker.example.com/eu-west-1", _ConfiguredRegion },
-            // The SDK alone reads us-proxy-1 here.
+            // The SDK alone reads us-proxy-1 or us-east-1 out of these hosts even though neither names a region.
             { "https://bus-proxy-1.example.com", _ConfiguredRegion },
+            { "https://bus-east-1.example.com", _ConfiguredRegion },
+            { "https://campus-west-2.internal", _ConfiguredRegion },
             // The host names a region other than the configured one.
             { "https://vpce-1.sqs.eu-west-1.vpce.amazonaws.com", "eu-west-1" },
             { "https://VPCE-1-EU-WEST-1A.sqs.EU-WEST-1.vpce.amazonaws.com", "eu-west-1" },
+            { "https://sns-eu-west-1.example.com", "eu-west-1" },
             { "http://sqs.us-east-1.localhost.localstack.cloud:4566", "us-east-1" },
         };
 
