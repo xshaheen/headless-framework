@@ -292,17 +292,14 @@ public sealed partial class TusFileSystemStore
 
     /// <inheritdoc />
     /// <remarks>
-    /// Removes every file stored for the upload. A delete that stops part-way is finished by the next cleanup pass,
-    /// which tells no <see cref="ITusUploadObserver"/> that the upload expired.
+    /// Removes the bytes first, and from then on the upload does not exist, then every other file stored for it. When
+    /// that stops part-way, the next cleanup pass removes the rest and tells no <see cref="ITusUploadObserver"/>.
     /// </remarks>
-    /// <exception cref="TimeoutException">
-    /// Thrown, with nothing deleted, when another call kept the upload's retention lock throughout.
-    /// </exception>
     public async Task DeleteFileAsync(string fileId, CancellationToken cancellationToken)
     {
         var folder = _CurrentFolder(create: false);
 
-        await _CommitAndDeleteAsync(folder, fileId, cancellationToken).ConfigureAwait(false);
+        await _DeleteAsync(folder, fileId, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -482,5 +479,29 @@ public sealed partial class TusFileSystemStore
                 new TusDiskStore(path, deletePartialFilesOnConcat: false, TusDiskBufferSize.Default, fileIdProvider),
             _fileIdProvider
         );
+    }
+
+    /// <summary>
+    /// Removes an upload: the data file first, without which it does not exist, then tusdotnet's sidecars and this
+    /// store's. What a delete that stops part-way leaves is found by the next cleanup pass.
+    /// </summary>
+    private async Task _DeleteAsync(string folder, string fileId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _StoreFor(folder).DeleteFileAsync(fileId, cancellationToken).ConfigureAwait(false);
+
+            foreach (var extension in TusFileSystemPaths.OwnSidecars)
+            {
+                File.Delete(TusFileSystemPaths.Sidecar(folder, fileId, extension));
+            }
+        }
+        finally
+        {
+            if (!File.Exists(Path.Combine(folder, fileId)))
+            {
+                _RecordUploadRemoved(folder, fileId);
+            }
+        }
     }
 }

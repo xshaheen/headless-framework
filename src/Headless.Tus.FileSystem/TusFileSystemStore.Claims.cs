@@ -152,9 +152,22 @@ public sealed partial class TusFileSystemStore : ITusUploadClaimStore
             return false;
         }
 
-        _DeleteCommitted(folder, fileId);
+        await _DeleteAsync(folder, fileId, CancellationToken.None).ConfigureAwait(false);
 
         return true;
+    }
+
+    /// <summary>
+    /// Whether a consumer committed the upload's removal, so that whoever finds the upload finishes it and tells no
+    /// observer.
+    /// </summary>
+    private static async Task<bool> _IsConsumedAsync(string folder, string fileId, CancellationToken cancellationToken)
+    {
+        var removing = TusFileSystemPaths.Sidecar(folder, fileId, TusFileSystemPaths.RemovingExtension);
+
+        return File.Exists(removing)
+            && await TusFileSystemPaths.ReadOptionalAsync(removing, cancellationToken).ConfigureAwait(false)
+                is { Length: > 0 };
     }
 
     /// <summary>

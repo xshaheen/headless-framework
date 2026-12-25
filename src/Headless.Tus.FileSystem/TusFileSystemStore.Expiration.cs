@@ -55,14 +55,15 @@ public sealed partial class TusFileSystemStore
     /// <inheritdoc />
     /// <remarks>
     /// Covers the current call's folder. Each upload is checked again under the upload lock before it is deleted,
-    /// and one a request is writing is skipped. A delete that stopped part-way is finished too, and not counted.
+    /// and one a request is writing is skipped. A delete or a consumer's removal that stopped part-way is finished too,
+    /// and not counted.
     /// </remarks>
     public async Task<int> RemoveExpiredFilesAsync(CancellationToken cancellationToken)
     {
         var folder = _CurrentFolder(create: false);
         var removed = 0;
 
-        await _FinishInterruptedRemovalsAsync(folder, cancellationToken).ConfigureAwait(false);
+        _DeleteLeftovers(folder, cancellationToken);
 
         foreach (var fileId in TusFileSystemPaths.EnumerateFileIds(folder).ToList())
         {
@@ -71,21 +72,17 @@ public sealed partial class TusFileSystemStore
                 break;
             }
 
-            try
+            if (await _IsConsumedAsync(folder, fileId, cancellationToken).ConfigureAwait(false))
             {
-                if (
-                    await _IsExpiredUnfinishedAsync(folder, fileId, cancellationToken).ConfigureAwait(false)
-                    && await _RemoveUnfinishedAsync(folder, fileId, beforeRemove: null, cancellationToken)
-                        .ConfigureAwait(false)
-                )
-                {
-                    removed++;
-                }
+                await _DeleteAsync(folder, fileId, CancellationToken.None).ConfigureAwait(false);
             }
-            catch (TimeoutException e)
+            else if (
+                await _IsExpiredUnfinishedAsync(folder, fileId, cancellationToken).ConfigureAwait(false)
+                && await _RemoveUnfinishedAsync(folder, fileId, beforeRemove: null, cancellationToken)
+                    .ConfigureAwait(false)
+            )
             {
-                // Another call kept this upload's retention lock; the next pass tries it again.
-                LogUploadNotRemoved(_logger, e, fileId);
+                removed++;
             }
         }
 

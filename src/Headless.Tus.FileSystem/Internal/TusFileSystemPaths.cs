@@ -32,9 +32,8 @@ internal static class TusFileSystemPaths
     public const string ClaimExtension = ".claim";
 
     /// <summary>
-    /// A committed removal: from here on the upload is being removed, whatever its deadline or expiry says. A removal
-    /// writes this file first and deletes it last, so one that stops part-way is found and finished. Empty when a
-    /// cleanup pass committed it and the observers are still to be told; any text says that nobody is.
+    /// A committed removal of a finished upload: from here on the upload is being removed. Empty when a cleanup pass
+    /// committed it, and not empty when a consumer did, for whom no observer is told.
     /// </summary>
     public const string RemovingExtension = ".removing";
 
@@ -46,6 +45,34 @@ internal static class TusFileSystemPaths
     /// answers. The bytes past it do not count as received.
     /// </summary>
     public const string UnverifiedExtension = ".unverified";
+
+    /// <summary>
+    /// The sidecars this store adds, which tusdotnet's own delete does not remove, in the order a delete removes them.
+    /// The commitment goes last, so a consumer that repeats a removal that stopped part-way still finds it.
+    /// </summary>
+    public static readonly string[] OwnSidecars =
+    [
+        RetentionExtension,
+        ClaimExtension,
+        ReservedExtension,
+        UnverifiedExtension,
+        RemovingExtension,
+    ];
+
+    // Follows a sidecar's name in the name of the temporary file it is written through.
+    private const string _TemporaryMark = ".tmp-";
+
+    // Every kind of sidecar, tusdotnet's first. A file of any other kind is not this store's to delete.
+    private static readonly string[] _SidecarKinds =
+    [
+        UploadLengthExtension,
+        MetadataExtension,
+        ExpirationExtension,
+        ".uploadconcat",
+        ".chunkstart",
+        ".chunkcomplete",
+        .. OwnSidecars,
+    ];
 
     public static string Sidecar(string folder, string fileId, string extension)
     {
@@ -86,6 +113,49 @@ internal static class TusFileSystemPaths
     }
 
     /// <summary>
+    /// The sidecars in <paramref name="folder"/> with no data file beside them, and what stopped writes left of their
+    /// temporary files, by the id of the upload they were stored for. A file of any other name is not listed.
+    /// </summary>
+    /// <remarks>
+    /// A listing is no snapshot: an upload created meanwhile can be missing from it, so ask <see cref="IsDeleted"/>
+    /// before deleting any of them.
+    /// </remarks>
+    public static ILookup<string, string> FindLeftovers(string folder)
+    {
+        var names = Directory.Exists(folder)
+            ? Directory.EnumerateFiles(folder).Select(static path => Path.GetFileName(path)).ToList()
+            : [];
+        var uploads = names
+            .Where(static name => !name.Contains('.', StringComparison.Ordinal))
+            .ToHashSet(StringComparer.Ordinal);
+
+        return names
+            .Select(static name => (FileId: _GetSidecarOwner(name), Name: name))
+            .Where(file => file.FileId is not null && !uploads.Contains(file.FileId))
+            .ToLookup(static file => file.FileId!, file => Path.Combine(folder, file.Name), StringComparer.Ordinal);
+    }
+
+    /// <summary>Whether the upload is gone: it exists exactly as long as its data file does.</summary>
+    /// <remarks>
+    /// <see cref="File.Exists(string)"/> also answers <see langword="false"/> when the file system cannot tell, and
+    /// the files of an upload that still exists would then be deleted.
+    /// </remarks>
+    /// <exception cref="IOException">Thrown when the file system cannot tell.</exception>
+    public static bool IsDeleted(string folder, string fileId)
+    {
+        try
+        {
+            _ = File.GetAttributes(Path.Combine(folder, fileId));
+
+            return false;
+        }
+        catch (FileNotFoundException)
+        {
+            return true;
+        }
+    }
+
+    /// <summary>
     /// Creates <paramref name="path"/> when it is missing. With <paramref name="restrict"/>, a Unix folder is
     /// readable only by the host's account, including one that already existed.
     /// </summary>
@@ -114,8 +184,7 @@ internal static class TusFileSystemPaths
     /// the old content or the new one, never a torn file.
     /// </summary>
     /// <returns>
-    /// <see langword="false"/> when the upload was deleted meanwhile. The sidecar is then not left behind, except the
-    /// commitment to the removal, which the delete or the next cleanup pass removes last.
+    /// <see langword="false"/> when the upload was deleted meanwhile. The sidecar is then not left behind.
     /// </returns>
     public static async Task<bool> TryWriteSidecarAsync(
         string folder,
@@ -126,72 +195,34 @@ internal static class TusFileSystemPaths
     )
     {
         var path = Sidecar(folder, fileId, extension);
-        var temporary = $"{path}.tmp-{Guid.NewGuid():N}";
+        var temporary = $"{path}{_TemporaryMark}{Guid.NewGuid():N}";
 
         try
         {
-            await _WriteNewAsync(temporary, content, cancellationToken).ConfigureAwait(false);
+            await File.WriteAllTextAsync(temporary, content, cancellationToken).ConfigureAwait(false);
             File.Move(temporary, path, overwrite: true);
         }
         catch (FileNotFoundException)
         {
-            // Only a delete of the whole upload removes another call's temporary file.
+            // Only a cleanup pass that found the upload deleted removes another call's temporary file.
             return false;
         }
         catch
         {
-            _TryDelete(temporary);
+            File.Delete(temporary);
 
             throw;
         }
 
-        // A delete removes the data file before it looks for sidecars: while the data file is there, such a delete still
-        // finds this one, and once it is gone, this one may have come too late.
-        if (File.Exists(Path.Combine(folder, fileId)))
+        if (!IsDeleted(folder, fileId))
         {
             return true;
         }
 
-        // The delete that removed the data file may still be running, or may stop: without its commitment, nothing would
-        // lead a pass to the sidecars it leaves.
-        if (!string.Equals(extension, RemovingExtension, StringComparison.Ordinal))
-        {
-            File.Delete(path);
-        }
+        // The delete may have looked for this file before it was there.
+        File.Delete(path);
 
         return false;
-    }
-
-    /// <summary>
-    /// Deletes every file of an upload: the data file first, then its sidecars and what a stopped write left of their
-    /// temporary files, and the commitment to the removal last, so a delete that stops part-way is found again.
-    /// </summary>
-    public static void DeleteUpload(string folder, string fileId)
-    {
-        if (!Directory.Exists(folder))
-        {
-            return;
-        }
-
-        File.Delete(Path.Combine(folder, fileId));
-
-        var removing = fileId + RemovingExtension;
-
-        foreach (var path in Directory.EnumerateFiles(folder, fileId + ".*"))
-        {
-            var name = Path.GetFileName(path);
-
-            // The pattern ignores case on some systems, and an id from a custom provider may differ from another by case.
-            if (
-                name.StartsWith(fileId + ".", StringComparison.Ordinal)
-                && !string.Equals(name, removing, StringComparison.Ordinal)
-            )
-            {
-                File.Delete(path);
-            }
-        }
-
-        File.Delete(Path.Combine(folder, removing));
     }
 
     /// <summary>Reads a sidecar, or <see langword="null"/> when it does not exist.</summary>
@@ -216,27 +247,34 @@ internal static class TusFileSystemPaths
         }
     }
 
-    /// <summary>Writes a new file that a delete of its upload may remove meanwhile, on Windows too.</summary>
-    private static async Task _WriteNewAsync(string path, string content, CancellationToken cancellationToken)
+    /// <summary>
+    /// The id of the upload a sidecar or its temporary file belongs to, or <see langword="null"/> for any other file.
+    /// </summary>
+    private static string? _GetSidecarOwner(string name)
     {
-        var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read | FileShare.Delete);
+        var dot = name.IndexOf('.', StringComparison.Ordinal);
 
-        await using (stream.ConfigureAwait(false))
+        if (dot <= 0)
         {
-            await stream.WriteAsync(Encoding.UTF8.GetBytes(content), cancellationToken).ConfigureAwait(false);
+            return null;
         }
-    }
 
-    /// <summary>Deletes a temporary file without hiding the failure that made it useless.</summary>
-    private static void _TryDelete(string path)
-    {
-        try
+        var kind = name.AsSpan(dot);
+        var temporary = kind.IndexOf(_TemporaryMark, StringComparison.Ordinal);
+
+        if (temporary > 0)
         {
-            File.Delete(path);
+            kind = kind[..temporary];
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+
+        foreach (var known in _SidecarKinds)
         {
-            // The delete of the upload removes it.
+            if (kind.SequenceEqual(known))
+            {
+                return name[..dot];
+            }
         }
+
+        return null;
     }
 }

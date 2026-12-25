@@ -369,6 +369,26 @@ public sealed class TusFileSystemCapacityTests : TestBase
     }
 
     [Fact]
+    public async Task should_free_the_room_of_an_upload_whose_delete_stopped_on_another_host()
+    {
+        // given - a tracked upload, and another host that died once it had deleted the data file
+        var store = _Store();
+        var context = new DefaultHttpContext();
+        _accessor.HttpContext = context;
+        (await _ReserveAsync(store, context, 600)).Should().BeNull();
+        var fileId = await store.CreateFileAsync(600, string.Empty, AbortToken);
+        _accessor.HttpContext = null;
+        File.Delete(Path.Combine(_root.FullName, fileId));
+
+        // when - the pass that deletes what is left
+        await store.RemoveExpiredFilesAsync(AbortToken);
+
+        // then - its 600 bytes are free again without another scan
+        (await _ReserveAsync(store, new DefaultHttpContext(), 900)).Should().BeNull();
+        store.OwedScanCount.Should().Be(1);
+    }
+
+    [Fact]
     public async Task should_sync_owed_bytes_from_disk_when_append_fails_after_partial_write()
     {
         // given - seeded store with an upload larger than TusDiskBufferSize.Default (50 KiB) so partial bytes flush

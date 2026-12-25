@@ -43,30 +43,6 @@ public sealed class TusFileSystemPathsTests : TestBase
     }
 
     [Fact]
-    public async Task should_keep_the_commitment_to_a_removal_whose_data_file_is_already_gone()
-    {
-        // given - what a running delete has not removed yet
-        await File.WriteAllTextAsync(Path.Combine(_root.FullName, "upload.metadata"), "", AbortToken);
-
-        // when
-        var written = await TusFileSystemPaths.TryWriteSidecarAsync(
-            _root.FullName,
-            "upload",
-            TusFileSystemPaths.RemovingExtension,
-            "deleted",
-            AbortToken
-        );
-
-        // then - should that delete stop, a pass still finds the upload
-        written.Should().BeFalse();
-        _root
-            .EnumerateFiles()
-            .Select(static file => file.Name)
-            .Should()
-            .BeEquivalentTo("upload.metadata", "upload.removing");
-    }
-
-    [Fact]
     public async Task should_leave_no_temporary_file_when_a_write_is_cancelled()
     {
         // given
@@ -88,26 +64,16 @@ public sealed class TusFileSystemPathsTests : TestBase
     }
 
     [Fact]
-    public async Task should_delete_no_file_of_an_upload_whose_id_differs_by_case()
+    public void should_not_call_an_upload_deleted_when_the_file_system_cannot_tell()
     {
-        // given
-        await File.WriteAllTextAsync(Path.Combine(_root.FullName, "upload.metadata"), "", AbortToken);
-        await File.WriteAllTextAsync(Path.Combine(_root.FullName, "UPLOAD.retention"), "", AbortToken);
+        // given - a name too long to look up, which File.Exists answers like a missing file
+        var fileId = new string('0', 300);
+        File.Exists(Path.Combine(_root.FullName, fileId)).Should().BeFalse();
 
         // when
-        TusFileSystemPaths.DeleteUpload(_root.FullName, "upload");
+        var ask = () => TusFileSystemPaths.IsDeleted(_root.FullName, fileId);
 
         // then
-        _root.EnumerateFiles().Select(static file => file.Name).Should().Equal("UPLOAD.retention");
-    }
-
-    [Fact]
-    public void should_delete_nothing_in_a_folder_that_does_not_exist()
-    {
-        // when - a tenant's folder appears with its first upload, so a delete may come before it
-        var delete = () => TusFileSystemPaths.DeleteUpload(Path.Combine(_root.FullName, "missing"), "upload");
-
-        // then
-        delete.Should().NotThrow();
+        ask.Should().Throw<IOException>().Which.Should().NotBeOfType<FileNotFoundException>();
     }
 }
