@@ -172,7 +172,7 @@ Grant the pod's service account RBAC permission to read Services in the configur
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `K8sClientConfig` | `KubernetesClientConfiguration.BuildDefaultConfig()` | The client configuration used to query the cluster. Its namespace is the only namespace eligible for discovery and forwarding. Discovery fails closed when no namespace is configured |
+| `K8sClientConfig` | `KubernetesClientConfiguration.BuildDefaultConfig()` | The client configuration used to query the cluster. Its namespace is the only namespace eligible for discovery and forwarding. Discovery fails closed when no namespace is configured. Set it in code, or pass the section that holds it to `UseK8sDiscovery(section)`: the call without arguments does not read it, so the key stops the start there |
 | `ShowOnlyExplicitVisibleNodes` | `true` | Lists only Services labeled `headless.messaging.visibility:show`. Set `false` to list every Service |
 | `Scheme` | `http` | The scheme (`http` or `https`) each discovered Service is called at. Forwarding refuses an `http` node unless `AllowInsecurePeers` is set, so a deployment that forwards serves the dashboard over HTTPS inside the cluster and sets `https` |
 

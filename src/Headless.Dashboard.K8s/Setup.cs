@@ -27,36 +27,12 @@ public static class SetupK8sDiscovery
                 .Services.AddOptions<K8sDiscoveryOptions>()
                 .Configure<IServiceProvider>(
                     static (options, serviceProvider) =>
-                    {
-                        var configuration = serviceProvider.GetService<IConfiguration>();
-                        if (configuration is null)
-                        {
-                            return;
-                        }
-
-                        // Bind the JSON-bindable properties explicitly rather than through ConfigurationBinder,
-                        // which reads K8sClientConfig's getter and triggers ambient kubeconfig loading.
-                        var section = configuration.GetSection(K8sDiscoveryOptions.SectionPath);
-
-                        if (section[nameof(K8sDiscoveryOptions.Scheme)] is { } scheme)
-                        {
-                            options.Scheme = scheme;
-                        }
-
-                        if (section[nameof(K8sDiscoveryOptions.ShowOnlyExplicitVisibleNodes)] is { } showOnly)
-                        {
-                            if (!bool.TryParse(showOnly, out var parsed))
-                            {
-                                throw new InvalidOperationException(
-                                    $"Configuration value '{showOnly}' at '{K8sDiscoveryOptions.SectionPath}:{nameof(K8sDiscoveryOptions.ShowOnlyExplicitVisibleNodes)}' is not a valid boolean."
-                                );
-                            }
-
-                            options.ShowOnlyExplicitVisibleNodes = parsed;
-                        }
-                    }
-                )
-                .TrackConfigurationSection(K8sDiscoveryOptions.SectionPath);
+                        serviceProvider
+                            .GetService<IConfiguration>()
+                            ?.GetSection(K8sDiscoveryOptions.SectionPath)
+                            .Bind(new SectionOptions { Target = options })
+                );
+            dashboard.Services.TrackOptionsConfigurationSection<SectionOptions>(K8sDiscoveryOptions.SectionPath);
 
             return _AddK8sDiscovery(dashboard);
         }
@@ -115,5 +91,26 @@ public static class SetupK8sDiscovery
         services.TryAddSingleton<INodeDiscoveryProvider, K8sNodeDiscoveryProvider>();
 
         return dashboard;
+    }
+
+    /// <summary>
+    /// The options the default section sets, which leave out <see cref="K8sDiscoveryOptions.K8sClientConfig"/>: the
+    /// binder reads each property before it fills it, and reading that one loads the machine's kubeconfig.
+    /// </summary>
+    private sealed class SectionOptions
+    {
+        internal required K8sDiscoveryOptions Target { get; init; }
+
+        public string Scheme
+        {
+            get => Target.Scheme;
+            set => Target.Scheme = value;
+        }
+
+        public bool ShowOnlyExplicitVisibleNodes
+        {
+            get => Target.ShowOnlyExplicitVisibleNodes;
+            set => Target.ShowOnlyExplicitVisibleNodes = value;
+        }
     }
 }
